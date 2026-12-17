@@ -286,6 +286,16 @@ def test_hat_dispatch_spawns_then_tasks_the_spawned_operator():
     ]
 
 
+def test_hat_dispatch_gates_colour_hats_until_the_purple_slice():
+    client, transport = _client()
+    for hat in ("specter", "wraith", "sentinel", "warden", "arbiter", "auditor", "Specter"):
+        body = client.hat_dispatch(hat=hat, task="go")
+        assert body["ok"] is False
+        assert body["hat"] == hat
+        assert body["error"].startswith("colour_hat_gated:")
+    assert transport.calls == []
+
+
 def test_hat_dispatch_truncates_task_name_and_skips_the_mission_note():
     client, transport = _client()
     log = ApprovalLog()

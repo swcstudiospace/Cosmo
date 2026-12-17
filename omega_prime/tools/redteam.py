@@ -38,6 +38,13 @@ REDTEAM_TOOL_NAMES = (
     "tempest_hat_dispatch",
 )
 
+# Colour-team hats whose MCP tools and pack skills were removed. They stay
+# gated in ``hat_dispatch`` until the Purple slice lands; dispatching one
+# must not resurrect the removed black/blue/white surface.
+_COLOUR_HATS = frozenset(
+    {"specter", "wraith", "sentinel", "warden", "arbiter", "auditor"}
+)
+
 DEFAULT_GATEWAY_URL = "http://127.0.0.1:3333"
 
 KILL_ENV_VAR = "OMEGA_PRIME_REDTEAM_KILL"
@@ -679,6 +686,16 @@ class RedteamClient:
             return {"ok": False, "error": "hat required"}
         if not isinstance(task, str) or not task:
             return {"ok": False, "error": "task required"}
+        if hat.strip().lower() in _COLOUR_HATS:
+            return _error(
+                "colour_hat_gated",
+                f"hat {hat!r} is a colour-team hat gated until the Purple "
+                "slice; no task was sent",
+                tool="tempest_hat_dispatch",
+                ok=False,
+                stage="dispatch",
+                hat=hat,
+            )
         # One gateway for the spawn and the task. Resolving again after the
         # spawn would follow a binding change, or drop the pin when an
         # external stop lands between the two posts, and the task would

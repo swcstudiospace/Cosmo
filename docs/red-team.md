@@ -160,7 +160,11 @@ detail)` with exact duplicates dropped:
 The four approval-required tools are the state-changing ones: mission
 start and stop, direct operator tasking, and hat dispatch. They are
 gated like any other tool in the host; see [Tool host](tool-host.md)
-for the gate mechanics and the `--approve` flag.
+for the gate mechanics and the `--approve` flag. Until the Purple slice
+lands, `tempest_hat_dispatch` refuses the colour-team hats `specter`,
+`wraith`, `sentinel`, `warden`, `arbiter`, and `auditor` in code (no
+spawn or task request is sent), so the removed black/blue/white tools
+cannot be reached through the retained dispatch tool.
 
 ## Slash commands
 
