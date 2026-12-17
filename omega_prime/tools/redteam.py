@@ -45,6 +45,17 @@ _COLOUR_HATS = frozenset(
     {"specter", "wraith", "sentinel", "warden", "arbiter", "auditor"}
 )
 
+
+def _is_colour_hat(hat: str) -> bool:
+    """True for any spelling of a gated colour hat.
+
+    Normalises case and separators so prefixed pack-style names such as
+    ``black-specter``, ``black_specter`` or ``BlackSpecter`` gate the same
+    as the bare ``specter`` -- a prefix must not resurrect a removed hat.
+    """
+    compact = "".join(ch for ch in hat.lower() if ch.isascii() and ch.isalnum())
+    return any(colour in compact for colour in _COLOUR_HATS)
+
 DEFAULT_GATEWAY_URL = "http://127.0.0.1:3333"
 
 KILL_ENV_VAR = "OMEGA_PRIME_REDTEAM_KILL"
@@ -686,7 +697,7 @@ class RedteamClient:
             return {"ok": False, "error": "hat required"}
         if not isinstance(task, str) or not task:
             return {"ok": False, "error": "task required"}
-        if hat.strip().lower() in _COLOUR_HATS:
+        if _is_colour_hat(hat):
             return _error(
                 "colour_hat_gated",
                 f"hat {hat!r} is a colour-team hat gated until the Purple "

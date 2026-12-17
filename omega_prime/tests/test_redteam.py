@@ -288,7 +288,24 @@ def test_hat_dispatch_spawns_then_tasks_the_spawned_operator():
 
 def test_hat_dispatch_gates_colour_hats_until_the_purple_slice():
     client, transport = _client()
-    for hat in ("specter", "wraith", "sentinel", "warden", "arbiter", "auditor", "Specter"):
+    for hat in (
+        "specter",
+        "wraith",
+        "sentinel",
+        "warden",
+        "arbiter",
+        "auditor",
+        "Specter",
+        "black-specter",
+        "black-wraith",
+        "blue-sentinel",
+        "blue-warden",
+        "white-arbiter",
+        "white-auditor",
+        "black_specter",
+        "BlackSpecter",
+        " blue.sentinel ",
+    ):
         body = client.hat_dispatch(hat=hat, task="go")
         assert body["ok"] is False
         assert body["hat"] == hat

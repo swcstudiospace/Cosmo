@@ -1,21 +1,308 @@
 {
-  "repo": "swcstudiospace/Omega-Prime",
-  "pr": 139,
-  "headSha": "15607ee7ece0581a572afe92b2221b44bc27ca92",
-  "status": "regenerated-for-current-head",
-  "supersedes": "panel snapshot for superseded head 3b73b7e65b259534688dac343d431e938e2489ac",
-  "findings": [
+  "briefHash": "76ae4915e1db494b95bf5280ed2c80f6f621d996d834d29b11fca821fe498dd1",
+  "verdict": {
+    "briefHash": "76ae4915e1db494b95bf5280ed2c80f6f621d996d834d29b11fca821fe498dd1",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 139,
+    "headSha": "9ec287a7cdf950c252b354f8533e4ce1af041724",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "9ec287a7cdf950c252b354f8533e4ce1af041724",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/tools/redteam.py"
+        },
+        "title": "The colour-hat gate is enforced only inside hat_dispatch, but the PR retains operators_list, hats_list and the approval-required operator_task tool. An agent can learn colour operator ids from the ret",
+        "body": "The colour-hat gate is enforced only inside hat_dispatch, but the PR retains operators_list, hats_list and the approval-required operator_task tool. An agent can learn colour operator ids from the retained list tools and then task that operator directly, reaching the same colour-hat capability the gate was added to withhold, without ever passing the gated hat-name check.\n\nChain: 1. Retained read-only tempest_operators_list/tempest_hats_list expose existing operator ids and hat/team/grant projections, including colour hats (hats_list is retained and projects live tool grants). 2. The agent selects a specter/wraith/sentinel/warden/arbiter/auditor operator id. 3. It calls retained tempest_operator_task with that opaque operator id and its task; this path does not go through hat_dispatch, so the _COLOUR_HATS check never runs. 4. Approval, if prompted, shows direct operator tasking by id rather than the blocked hat name, so the colour-specific refusal is bypassed and the colour operator performs the task.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: docs/red-team.md lists direct operator tasking as a retained approval-required tool alongside hat dispatch, and the receipt lists operator_task/operators_list among the eleven surviving tools while the gate exists only in hat_dispatch.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "9ec287a7cdf950c252b354f8533e4ce1af041724",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json"
+        },
+        "title": "Removal is repo-only: the backend routes and locally installed copies of the removed skills remain. The deleted skill texts instruct direct loopback curl (no token on loopback) to the removed black/bl",
+        "body": "Removal is repo-only: the backend routes and locally installed copies of the removed skills remain. The deleted skill texts instruct direct loopback curl (no token on loopback) to the removed black/blue/white routes, including PUT /api/teams/white/roe which records ROE text/actions. The receipt itself admits the Muse custom-skill copies of the 39 removed black/blue/white skills still exist outside the repository, so a seat can resurrect the removed surface and even rewrite the on-record ROE without any registered MCP tool.\n\nChain: 1. Agent loads a stale local omega-black-*/omega-blue-*/omega-white-* skill copy that the receipt admits still exists outside the repo. 2. Following that skill, agent calls the still-live loopback backend directly (127.0.0.1:3333, no token needed on loopback per the deleted skills), bypassing the roster/policy/MCP removal and the hat_dispatch gate entirely. 3. For white-roe-parse instructions, agent PUTs attacker-chosen ROE text with permissive allowedTargets/allowActive to /api/teams/white/roe. 4. Subsequent ROE adjudication and mission/operator actions are judged against the attacker-written ROE, yielding compliant verdicts for out-of-original-scope actions.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the receipt's unverified list admits the 39 removed skill copies still exist at ~/workspace/custom-skills/omega-black-*, omega-blue-*, omega-white-*, and the deleted white-roe-parse skill text in this diff documents the unauthenticated loopback PUT route that records ROE text and actions.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "8 parts across 38 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (20 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797548892999,
+    "signature": "9f40747f629f4eef9d15b5ba472bb098a620d1dd33b6b1b82457470e444f79f0"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
     {
-      "id": "F-1",
-      "title": "tempest_hat_dispatch retained with colour hats reachable",
-      "disposition": "resolved",
-      "resolution": "hat_dispatch in omega_prime/tools/redteam.py now refuses specter, wraith, sentinel, warden, arbiter and auditor (case-insensitive) before any spawn/task request until the Purple slice; covered by test_hat_dispatch_gates_colour_hats_until_the_purple_slice in omega_prime/tests/test_redteam.py and documented in docs/red-team.md."
+      "stage": "incumbent",
+      "status": "ran"
     },
     {
-      "id": "F-2",
-      "title": "Committed shadow artifact recorded superseded head and pre-fix findings",
-      "disposition": "resolved",
-      "resolution": "This artifact was regenerated for head 15607ee7ece0581a572afe92b2221b44bc27ca92; the prior snapshot's stale F-1/F-2/F-3 descriptions (byte-untouched receipt claim, dark-purple steps 3-5 dispatching, zero-byte file) no longer match the shipped receipt (.receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json) or omega_prime/redteam/pack/skills/dark-purple/SKILL.md, whose steps 3-6 are inert and forbid dispatch and direct backend calls."
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (20 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
-  ]
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json|security|Removal is repo-only: the backend routes and locally installed copies of the removed skills remain. The deleted skill te",
+      "omega_prime/tools/redteam.py|security|The colour-hat gate is enforced only inside hat_dispatch, but the PR retains operators_list, hats_list and the approval-"
+    ],
+    "incumbentOnly": [
+      "omega_prime/tools/redteam.py|security|The colour-hat gate in hat_dispatch only matches the exact bare hat name after strip/lowercase, so prefixed/alternate sp",
+      "|correctness|Installed TRACE_TRACE_TRACE_TOOLS re-export tools with 'trace' in the name for the Rouge discipline tool surface, but th"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-139-9ec287a7cdf9",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
 }
