@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -110,14 +111,31 @@ def _coerce_suites(suites: Any) -> list[tuple[str, list[str], int | float]]:
     return selected
 
 
-def _omega_suites() -> list[tuple[str, list[str], int | float]]:
+def _checkout_python(root: str) -> str:
+    """Interpreter for the built-in Python gates: the checkout's own venv.
+
+    A bare ``python3`` resolves through PATH and can land on a system
+    interpreter without the checkout's dependencies (the suite gate
+    failed with ``No module named pytest`` that way). Prefer
+    ``<root>/.venv/bin/python``; otherwise fall back to the interpreter
+    running this host, which the supported launch paths start from the
+    checkout's venv.
+    """
+    venv_python = Path(root) / ".venv" / "bin" / "python"
+    if venv_python.is_file():
+        return str(venv_python)
+    return sys.executable
+
+
+def _omega_suites(root: str) -> list[tuple[str, list[str], int | float]]:
     """The three Omega Prime commands today's tree already runs."""
+    python = _checkout_python(root)
     return [
-        ("suite", ["python3", "-m", "pytest", "omega_prime/tests", "-q"], 600),
+        ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
             "evals",
             [
-                "python3",
+                python,
                 "-m",
                 "omega_prime.evals.runner",
                 "omega_prime/evals/cases",
@@ -143,9 +161,9 @@ def _discover_suites(
     if declared.is_file():
         return _coerce_suites(json.loads(declared.read_text(encoding="utf-8")))
     if (base / "omega_prime" / "tests").exists():
-        return _omega_suites()
+        return _omega_suites(root)
     if (base / "pyproject.toml").is_file() or (base / "tests").exists():
-        return [("pytest", ["python3", "-m", "pytest", "-q"], 600)]
+        return [("pytest", [_checkout_python(root), "-m", "pytest", "-q"], 600)]
     raise ValueError("no suites configured for this repo")
 
 
