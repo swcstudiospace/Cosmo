@@ -1,16 +1,16 @@
 {
-  "briefHash": "ec4e684191352970b2d3bc20f69c0931604fac9904216b72dbb4fdc008a0b8c8",
+  "briefHash": "d2e1a0ca035407e53544c2491f020caf92bc0b4bb7bd16f84de8d221b918483d",
   "verdict": {
-    "briefHash": "ec4e684191352970b2d3bc20f69c0931604fac9904216b72dbb4fdc008a0b8c8",
+    "briefHash": "d2e1a0ca035407e53544c2491f020caf92bc0b4bb7bd16f84de8d221b918483d",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 139,
-    "headSha": "a6161ce18c8e5b97368e22f8cccf216aad180c1f",
+    "headSha": "b82092fbcddc6d108a4aed2381d19ff94a2c50a1",
     "round": 1,
     "score": {
-      "score": 1,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 3,
+      "openMajors": 0,
       "openMinors": 2,
       "openNits": 0,
       "minorDeduction": 1,
@@ -25,12 +25,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 139,
-        "headSha": "a6161ce18c8e5b97368e22f8cccf216aad180c1f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "omega_prime/tools/redteam.py operator_task gate is fail-open: if the operators/list lookup returns not-ok, an unexpected data shape, or no entry whose id field exactly matches operator_id, the code fa",
-        "body": "omega_prime/tools/redteam.py operator_task gate is fail-open: if the operators/list lookup returns not-ok, an unexpected data shape, or no entry whose id field exactly matches operator_id, the code falls through to the task POST; only a positively matched colour entry is refused. operators_list likewise returns unfiltered data for unexpected shapes.",
+        "headSha": "b82092fbcddc6d108a4aed2381d19ff94a2c50a1",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/tools/redteam.py"
+        },
+        "title": "Retained tempest_operator_task/mission_start colour gate can be evaded with a team-only or nested operator identification, and the still-live unauthenticated loopback backend lets the same seat rewrit",
+        "body": "Retained tempest_operator_task/mission_start colour gate can be evaded with a team-only or nested operator identification, and the still-live unauthenticated loopback backend lets the same seat rewrite the ROE and launder the result through retained synthesis/report tools, none of which a single gate bypass shows alone.\n\nChain: 1. Rogue seat enumerates operators directly on the still-live unauthenticated loopback backend at 127.0.0.1:3333, or via the shape-dependent tempest_operators_list passthrough, learning a colour operator id that MCP filtering withholds. 2. The operator entry identifies colour only outside the exact checks, for example archetype set to black, or a nested team object whose name value is black: _operator_is_colour returns false because _is_colour_hat(black) is false and the team check applies only to an exact team-field string, so tempest_operator_task resolves the opaque id as non-colour and sends the task POST, showing the approver only an opaque id. 3. The colour operator performs the tasked active work with its backend grants. 4. Seat rewrites the on-record ROE with a direct PUT to /api/teams/white/roe on loopback, which docs/red-team.md admits needs no token, setting permissive allowedTargets/allowActive so backend adjudication treats the action as compliant. 5. Seat calls retained no-approval tempest_purple_synthesize with crafted findings/detections, or the direct synthesize route with verdictsByFinding, and exports tempest_report; with the white audit MCP tools removed, no registered tool contradicts the rewritten compliant record.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: docs/red-team.md admits the upstream backend on 127.0.0.1:3333 still serves routes with no token required on loopback, including PUT /api/teams/white/roe, and the deleted white-roe-parse skill text in the diff documents that PUT route; the new gate code only refuses positively matched hat tokens or exact team-field strings.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,71 +46,16 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 139,
-        "headSha": "a6161ce18c8e5b97368e22f8cccf216aad180c1f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "omega_prime/tools/redteam.py _hat_tokens/_CONFUSABLES confusable folding only maps lowercase Cyrillic/Greek lookalikes and is applied before lowercasing, while token extraction is ASCII-only; uppercas",
-        "body": "omega_prime/tools/redteam.py _hat_tokens/_CONFUSABLES confusable folding only maps lowercase Cyrillic/Greek lookalikes and is applied before lowercasing, while token extraction is ASCII-only; uppercase confusables such as SP<Cyrillic-capital-Ie>CTER tokenise to ('sp','cter') and bypass _is_colour_hat/_tokens_include_colour, contrary to the stated confusable-protection claim.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 139,
-        "headSha": "a6161ce18c8e5b97368e22f8cccf216aad180c1f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "omega_prime/tools/redteam.py _operator_is_colour/_tokens_include_colour miss team-only identifications outside the exact team-field case: _tokens_include_colour('black') is False (black is not in _COL",
-        "body": "omega_prime/tools/redteam.py _operator_is_colour/_tokens_include_colour miss team-only identifications outside the exact team-field case: _tokens_include_colour('black') is False (black is not in _COLOUR_HATS nor a colour alias) and the team check requires tokens exactly ('black',)/('blue',)/('white',), so entries like {'archetype':'black'} or {'team':'Black Team'} are not flagged as colour operators.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-4",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 139,
-        "headSha": "a6161ce18c8e5b97368e22f8cccf216aad180c1f",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/tools/redteam.py"
-        },
-        "title": "The new colour gates in the retained MCP tools are fail-open and cover only positively identified entries, while the diff itself documents that the upstream loopback backend remains live without a tok",
-        "body": "The new colour gates in the retained MCP tools are fail-open and cover only positively identified entries, while the diff itself documents that the upstream loopback backend remains live without a token; combining direct-backend enumeration, an opaque-id MCP task, and a rewritten ROE produces a compliant record for an out-of-scope active action.\n\nChain: 1. Rogue seat enumerates operators directly on the still-live unauthenticated loopback backend (GET /api/operators/list on 127.0.0.1:3333), learning colour operator ids that the filtered tempest_operators_list withholds. 2. Seat calls retained approval-required tempest_operator_task with the opaque id: the in-code resolution refuses only on a positive colour identification from a fixed field list and falls through to the task POST when the list call fails, is unlisted, or the entry's colour identity sits in an unchecked/nested field (e.g. team 'black-team', template/hatId/profile fields), so the approver sees only an opaque id and task text. 3. The colour operator performs the tasked active work with its backend grants. 4. Seat uses the documented direct route PUT /api/teams/white/roe to rewrite the on-record ROE with permissive allowedTargets/allowActive, so backend adjudication judges the action compliant. 5. With the white audit tools removed from the roster, no registered tool contradicts the rewritten record, and tempest_report exports a compliant-looking mission.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: docs/red-team.md admits the upstream backend on 127.0.0.1:3333 still serves its routes with no token required on loopback, including PUT /api/teams/white/roe, and the deleted white-roe-parse skill text in the diff documents that PUT route; the operator_task code comment states only a positive colour identification refuses and an unreachable/unlisted id falls through.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-5",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 139,
-        "headSha": "a6161ce18c8e5b97368e22f8cccf216aad180c1f",
+        "headSha": "b82092fbcddc6d108a4aed2381d19ff94a2c50a1",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/redteam/pack/skills/dark-purple/SKILL.md"
         },
-        "title": "Retained no-approval tempest_purple_synthesize, combined with the removed white audit tools and the still-live direct backend synthesize route, lets a seat launder fabricated findings/detections into ",
-        "body": "Retained no-approval tempest_purple_synthesize, combined with the removed white audit tools and the still-live direct backend synthesize route, lets a seat launder fabricated findings/detections into a compliant posture verdict that downstream review trusts.\n\nChain: 1. Seat fabricates or obtains findings and crafts a detections array claiming coverage. 2. Seat calls retained tempest_purple_synthesize (no approval; schema exposes only findings/detections) ordering arrays so the backend's positional-fallback pairing attributes a benign detection to the malicious finding, or bypasses MCP with a direct POST to /api/teams/purple/synthesize supplying verdictsByFinding marked compliant, per the pre-change dark-purple text deleted in this diff. 3. Synthesis returns a coverageMatrix row with compliant verdict and low residualRisk for the target finding. 4. Seat also rewrites the on-record ROE via the direct PUT route so any ROE adjudication agrees. 5. Because tempest_white_report/tempest_white_evidence/tempest_white_roe are deregistered, no retained tool contradicts the synthesised posture, and the mission ships as covered/compliant.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the pre-change dark-purple SKILL.md text deleted here documents both the direct POST /api/teams/purple/synthesize curl with verdictsByFinding and the positional-fallback correlation when it is omitted, while the tool-catalogue diff confirms tempest_purple_synthesize is retained as read-only/no-approval and all white audit tools are removed.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Removal of the white audit tools combined with retained no-approval purple synthesis and the still-live direct backend synthesize route enables audit laundering even without tasking a colour operator.",
+        "body": "Removal of the white audit tools combined with retained no-approval purple synthesis and the still-live direct backend synthesize route enables audit laundering even without tasking a colour operator.\n\nChain: 1. Seat fabricates or reorders findings and detections, or bypasses MCP with a direct POST to /api/teams/purple/synthesize supplying verdictsByFinding marked compliant, a route and parameter documented in the pre-change dark-purple skill text deleted in this diff. 2. Via the retained MCP tool, ordering arrays so the backend positional fallback pairs a benign detection with a malicious finding produces the same effect without verdictsByFinding. 3. Synthesis returns a coverageMatrix row with compliant verdict and low residualRisk for the target finding. 4. Seat also rewrites the on-record ROE via the direct loopback PUT route so any ROE adjudication agrees. 5. Because tempest_white_report, tempest_white_evidence and tempest_white_roe are deregistered from the roster/policy/catalogue, no retained tool contradicts the synthesised posture, and tempest_report exports a compliant-looking mission that downstream review trusts.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the deleted dark-purple SKILL.md text documents both the direct POST /api/teams/purple/synthesize curl with verdictsByFinding and the positional-fallback correlation when it is omitted, while the roster, policy and tool-catalogue diffs confirm tempest_purple_synthesize is retained as no-approval and all white audit tools are removed.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -123,8 +72,8 @@
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 4 confidence 0.72"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
       },
       {
         "stage": "claude",
@@ -253,14 +202,14 @@
         }
       ]
     },
-    "synthesisAt": 1797549463366,
-    "signature": "7be39b4afb05eaf0559a4ad252d83bb3af7245adb0e4c81f1d4b302acc84ff79"
+    "synthesisAt": 1797549912192,
+    "signature": "522a0e19b256558d831d2ff5421b69af46ddf57dbd545a3dcdbd2383a69ff34c"
   },
   "panelScore": {
-    "score": 1,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
+    "openMajors": 0,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -271,10 +220,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
+    "openMajors": 2,
     "openMinors": 4,
     "openNits": 0,
     "minorDeduction": 2,
@@ -306,20 +255,16 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/redteam/pack/skills/dark-purple/SKILL.md|security|Retained no-approval tempest_purple_synthesize, combined with the removed white audit tools and the still-live direct ba",
-      "omega_prime/tools/redteam.py|security|The new colour gates in the retained MCP tools are fail-open and cover only positively identified entries, while the dif",
-      "|correctness|omega_prime/tools/redteam.py _hat_tokens/_CONFUSABLES confusable folding only maps lowercase Cyrillic/Greek lookalikes a",
-      "|correctness|omega_prime/tools/redteam.py _operator_is_colour/_tokens_include_colour miss team-only identifications outside the exact",
-      "|correctness|omega_prime/tools/redteam.py operator_task gate is fail-open: if the operators/list lookup returns not-ok, an unexpected"
+      "omega_prime/redteam/pack/skills/dark-purple/SKILL.md|security|Removal of the white audit tools combined with retained no-approval purple synthesis and the still-live direct backend s",
+      "omega_prime/tools/redteam.py|security|Retained tempest_operator_task/mission_start colour gate can be evaded with a team-only or nested operator identificatio"
     ],
     "incumbentOnly": [
-      "docs/red-team.md|security|Removing 12 tempest_* tools plus 39 pack skills is a breaking contract change: roster/policy/catalog/sidecar updated, bu",
-      "docs/red-team.md|security|Retained no-approval synthesis/reporting combined with the still-live unauthenticated loopback backend lets a seat execu",
-      "omega_prime/tools/redteam.py|correctness|_hat_tokens camel-split regexes run on original case then lowercased findall, but confusable folding before camel split ",
-      "omega_prime/tools/redteam.py|security|The new colour gate is fail-open and inconsistently applied: tempest_operator_task refuses only on a positive identifica",
-      "omega_prime/tools/redteam.py|security|_operator_is_colour matches on name/id fields via _tokens_include_colour which refuses any entry whose id/name merely co",
-      "omega_prime/tools/redteam.py|security|hats_list still exposes grants/prompts presence for non-colour hats but filters only by _is_colour_hat(hat); upstream gr",
-      "omega_prime/tools/redteam.py|security|operator_task fails open when the operators list is unreachable or the colour operator is absent from it: listed.get('ok"
+      "docs/red-team.md|security|Retained MCP tools plus removal of the white audit tools leave a compliant-record laundering path through the still-live",
+      "omega_prime/tools/redteam.py|correctness|_CONFUSABLES has no mapping for e.g. U+03C9 omega (w) or U+0432 Cyrillic ve (b), and _hat_tokens then drops non-ASCII vi",
+      "omega_prime/tools/redteam.py|security|On the unverified/unlisted paths operator_task passes result=listed to _error, and _error echoes extra kwargs into the r",
+      "omega_prime/tools/redteam.py|security|Team-only colour identifications outside the exact team-field case evade both mission_start and operator_task gates, let",
+      "omega_prime/tools/redteam.py|security|_operator_is_colour only treats a bare colour word as a team when the key normalises to team/parentteam/parent/colourtea",
+      "omega_prime/tools/redteam.py|security|operators_list filters only when data is a dict containing an operators list or a bare list; any other shape is returned"
     ]
   },
   "perLens": [
@@ -332,9 +277,9 @@
     },
     {
       "lens": "ember",
-      "raised": 3,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -360,7 +305,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-139-a6161ce18c8e",
+    "runId": "ci-swcstudiospace/Omega-Prime-139-b82092fbcddc",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

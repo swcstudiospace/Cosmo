@@ -73,6 +73,7 @@ _COMPACT_COLOUR_ALIASES = frozenset(
 _CONFUSABLES = str.maketrans(
     {
         "\u0430": "a", "\u03b1": "a",
+        "\u0432": "b", "\u03b2": "b",
         "\u0441": "c", "\u03f2": "c",
         "\u0435": "e", "\u03b5": "e",
         "\u04bb": "h", "\u03b7": "h",
@@ -86,6 +87,7 @@ _CONFUSABLES = str.maketrans(
         "\u0442": "t", "\u03c4": "t",
         "\u0445": "x", "\u03c7": "x",
         "\u0443": "y", "\u03b3": "y", "\u03bd": "y",
+        "\u03c9": "w", "\u0461": "w",
         "\u0410": "A", "\u0391": "A",
         "\u0412": "B", "\u0392": "B",
         "\u0421": "C", "\u0393": "C",
@@ -99,6 +101,7 @@ _CONFUSABLES = str.maketrans(
         "\u0425": "X", "\u03a7": "X",
         "\u0423": "Y", "\u03a5": "Y",
         "\u0396": "Z", "\u039d": "N",
+        "\u03a9": "W", "\u0409": "W",
     }
 )
 
@@ -163,17 +166,14 @@ def _operator_is_colour(entry: Any) -> bool:
     ``team``/``parentTeam`` value also gates.
     """
     if isinstance(entry, str):
-        return _is_colour_hat(entry)
+        return _is_colour_hat(entry) or _is_colour_team(entry)
     if isinstance(entry, (list, tuple, set, frozenset)):
         return any(_operator_is_colour(item) for item in entry)
     if not isinstance(entry, Mapping):
         return False
-    for key, value in entry.items():
-        norm = re.sub(r"[^a-z0-9]", "", str(key).lower())
+    for value in entry.values():
         if isinstance(value, str):
-            if norm in {"team", "parentteam", "parent", "colourteam", "colorteam"} and _is_colour_team(value):
-                return True
-            if _is_colour_hat(value):
+            if _is_colour_team(value) or _is_colour_hat(value):
                 return True
         elif isinstance(value, (Mapping, list, tuple, set, frozenset)):
             if _operator_is_colour(value):
@@ -756,6 +756,16 @@ class RedteamClient:
             kept = [e for e in data if not _operator_is_colour(e)]
             if len(kept) != len(data):
                 result = {**result, "data": kept}
+        else:
+            # Fail closed: an unrecognised shape cannot be filtered, so
+            # withhold it rather than returning it unfiltered.
+            return _error(
+                "operators_unverified",
+                "operators list returned an unexpected shape; "
+                "colour operators could not be excluded",
+                tool="tempest_operators_list",
+                ok=False,
+            )
         return result
 
     def operator_task(
@@ -787,7 +797,6 @@ class RedteamClient:
                 ok=False,
                 stage="dispatch",
                 operator=operator_id,
-                result=listed,
             )
         data = listed.get("data")
         entries = (
@@ -806,7 +815,6 @@ class RedteamClient:
                 ok=False,
                 stage="dispatch",
                 operator=operator_id,
-                result=listed,
             )
         found = False
         for entry in entries:
@@ -832,7 +840,6 @@ class RedteamClient:
                 ok=False,
                 stage="dispatch",
                 operator=operator_id,
-                result=listed,
             )
         return self._post(
             f"/api/operators/{urllib.parse.quote(operator_id, safe='')}/task",

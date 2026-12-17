@@ -313,6 +313,43 @@ def test_operator_task_fails_closed_and_gates_colour_entries():
     assert client.operator_task("warden-01", "t", "d")["data"]["accepted"] is True
 
 
+def test_colour_team_bare_confusable_and_fail_closed_lists():
+    client, transport = _client()
+    # F-1: a bare colour word gates whatever the field name (or bare entry).
+    for ops in ([{"archetype": "black"}], [{"teamId": "blue"}], ["black"], {"x": "white"}):
+        assert client.mission_start(name="n", operators=ops)["error"].startswith(
+            "colour_hat_gated:"
+        ), ops
+    # F-2: omega (w) and Cyrillic ve (b) confusables cannot slip the alias gate.
+    for hat in ("\u03c9raith", "\u0432lue-sentinel"):
+        assert client.hat_dispatch(hat=hat, task="go")["error"].startswith(
+            "colour_hat_gated:"
+        ), hat
+    assert transport.calls == []
+    # F-1 in operators_list: a team-only colour entry is excluded.
+    routes = _routes(
+        **{("GET", "/api/operators/list"): (200, {"operators": [
+            {"id": "bad-1", "archetype": "black"}, {"id": "op-1"}]})}
+    )
+    client, _ = _client(FakeTransport(routes))
+    assert client.operators_list()["data"]["operators"] == [{"id": "op-1"}]
+    # F-4: an unrecognised operators_list shape is withheld, not leaked.
+    for payload in ({"rows": [{"id": "bad-1", "archetype": "black"}]}, {"operators": "black"}):
+        routes = _routes(**{("GET", "/api/operators/list"): (200, payload)})
+        client, _ = _client(FakeTransport(routes))
+        body = client.operators_list()
+        assert body["ok"] is False and "bad-1" not in json.dumps(body)
+    # F-3: an unverified operator_task reply must not echo the raw list.
+    routes = _routes(
+        **{("GET", "/api/operators/list"): (200, {"operators": [
+            {"id": "bad-1", "archetype": "black"}]})}
+    )
+    client, _ = _client(FakeTransport(routes))
+    body = client.operator_task("ghost-1", "t", "d")
+    assert body["ok"] is False and "result" not in body
+    assert "bad-1" not in json.dumps(body)
+
+
 def test_colour_gates_cover_variants_dict_operators_and_hat_keys():
     client, transport = _client()
     for hat in ("specterblack", "Black Specter Team", "blackspecterteam",
