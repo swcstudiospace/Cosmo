@@ -1376,14 +1376,18 @@ def test_hat_dispatch_stays_on_the_gateway_that_spawned(
     assert calls == [
         ("http://127.0.0.1:9101", "/api/mission/start"),
         ("http://127.0.0.1:9101", "/api/mission/status"),
+        ("http://127.0.0.1:9101", "/api/operators/prompts"),
+        ("http://127.0.0.1:9101", "/api/operators/list"),
         ("http://127.0.0.1:9101", "/api/operators/spawn"),
         ("http://127.0.0.1:9101", "/api/operators/op-1/task"),
     ]
     ended["value"] = True
     follow = client.hat_dispatch(hat="recon", task="again")
     assert follow["ok"] is True
-    assert calls[-3:] == [
+    assert calls[-5:] == [
         ("http://127.0.0.1:9101", "/api/mission/status"),
+        ("http://127.0.0.1:9102", "/api/operators/prompts"),
+        ("http://127.0.0.1:9102", "/api/operators/list"),
         ("http://127.0.0.1:9102", "/api/operators/spawn"),
         ("http://127.0.0.1:9102", "/api/operators/op-1/task"),
     ]

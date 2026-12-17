@@ -134,6 +134,15 @@ _CONFUSABLES = str.maketrans(
         "\u1d00": "a", "\u1d01": "b", "\u1d07": "e", "\u01b2": "V",
         "\u028c": "v", "\u026a": "i", "\u02a0": "q", "\u0192": "f",
         "\u0290": "z",
+        # Remaining small-capital / latin lookalikes for letters in the
+        # gated words (specter/wraith/sentinel/warden/arbiter/auditor,
+        # black/blue/white, team/hat/operator filler).
+        "\u0299": "b", "\u1d0b": "k", "\u1d0d": "m", "\u0274": "n",
+        "\u1d18": "p", "\u0282": "s", "\ua731": "s", "\u1d1c": "u",
+        "\u1d21": "w", "\u02b7": "w", "\u029c": "h", "\u1d09": "i",
+        "\u1d0a": "j", "\u02cf": "y", "\u025b": "e", "\u0254": "o",
+        "\u0167": "t", "\u04ba": "H", "\u1d20": "v", "\u01b7": "c",
+        "\u1d02": "B", "\u1d10": "o",
     }
 )
 # Ambiguous confusables with a second plausible latin reading (palochka as
@@ -144,10 +153,29 @@ _CONFUSABLE_ALTERNATES = str.maketrans(
     {
         "\u04cf": "l", "\u04c0": "L", "\u043d": "n", "\u041d": "N",
         "\u0444": "f", "\u0424": "F", "\u03c6": "f", "\u03a6": "F",
-        "\u03bb": "a", "\u039b": "A", "\u03bd": "v", "\u03b3": "g",
+        "\u03bb": "a", "\u039b": "A", "\u03bd": "n", "\u03b3": "g",
         "\u043b": "l", "\u041b": "L", "\u03c0": "p",
+        # Cyrillic u (auditor), iota/palochka as ``l`` (blue/sentinel),
+        # upsilon as ``y``: second readings for ambiguous lookalikes.
+        "\u0443": "u", "\u03c5": "y", "\u0456": "l", "\u03b9": "l",
+        "\u0406": "L", "\u0399": "L",
     }
 )
+
+
+def _unmapped_letter_fold(ch: str) -> str:
+    """Fold an unmapped non-ASCII letter by its Unicode name's final letter.
+
+    Covers lookalike scripts whose names end in the latin letter they
+    depict (e.g. ``CHEROEKEE LETTER A``-style names, Coptic letters), so
+    an unmapped confusable cannot silently shorten a gated token.
+    """
+    if ord(ch) < 128 or not ch.isalpha():
+        return ch
+    parts = unicodedata.name(ch, "").split()
+    if parts and len(parts[-1]) == 1 and parts[-1].isascii() and parts[-1].isalpha():
+        return parts[-1]
+    return ch
 
 
 def _hat_tokens(value: str) -> tuple[str, ...]:
@@ -158,6 +186,9 @@ def _hat_tokens(value: str) -> tuple[str, ...]:
         for ch in unicodedata.normalize("NFKD", folded)
         if unicodedata.category(ch) != "Mn"
     ).translate(_CONFUSABLES)
+    folded = "".join(_unmapped_letter_fold(ch) for ch in folded).translate(
+        _CONFUSABLES
+    )
     folded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", folded)
     folded = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", folded)
     return tuple(re.findall(r"[a-z0-9]+", folded.lower()))
@@ -329,19 +360,91 @@ def _entry_identity_strings(entry: Any, keys: frozenset[str] = _ENTRY_IDENTITY_K
     return set()
 
 
+def _entry_value_strings(entry: Any) -> set[str]:
+    """Every string/int value anywhere in an entry (keys excluded)."""
+    if isinstance(entry, str):
+        return {entry}
+    if type(entry) is int:
+        return {str(entry)}
+    found: set[str] = set()
+    if isinstance(entry, Mapping):
+        for value in entry.values():
+            found.update(_entry_value_strings(value))
+    elif isinstance(entry, (list, tuple, set, frozenset)):
+        for item in entry:
+            found.update(_entry_value_strings(item))
+    return found
+
+
+_NON_ID_KEYS = frozenset(
+    {"name", "archetype", "hat", "team", "parentteam", "parent",
+     "colourteam", "colorteam", "kind", "type", "role", "description",
+     "prompt", "status", "state"}
+)
+
+
+def _entry_id_strings(entry: Any) -> set[str]:
+    """Id values under any field name except known non-id fields.
+
+    name/archetype/hat values are not ids: matching a tasked id against
+    them can resolve it to the wrong entry. Any other field name
+    (``operator_ref``, ``seat``, a custom id field, ...) counts.
+    """
+    if isinstance(entry, str):
+        return {entry}
+    if type(entry) is int:
+        return {str(entry)}
+    found: set[str] = set()
+    if isinstance(entry, Mapping):
+        for key, value in entry.items():
+            if _norm_key(key) not in _NON_ID_KEYS and isinstance(value, str):
+                found.add(value)
+            elif _norm_key(key) not in _NON_ID_KEYS and type(value) is int:
+                found.add(str(value))
+            if isinstance(value, (Mapping, list, tuple, set, frozenset)):
+                found.update(_entry_id_strings(value))
+    elif isinstance(entry, (list, tuple, set, frozenset)):
+        for item in entry:
+            found.update(_entry_id_strings(item))
+    return found
+
+
+_FIELD_NAME_KEYS = _ENTRY_IDENTITY_KEYS | _TEAM_FIELDS | frozenset(
+    {"uuid", "uid", "guid", "host", "target", "targets", "url", "grants",
+     "tools", "prompt", "prompts", "description", "task", "missionid"}
+)
+
+
 def _candidate_identifiers(candidate: Any) -> list[tuple[str, bool]]:
+    """(identifier, explicit) pairs: mapping keys and all string values.
+
+    Keys are identifiers unless they are known field names, so a
+    descriptor keyed by an operator id/archetype is resolved live.
+    Values under any field name count (the backend may resolve a
+    non-identity field differently); explicit means an id-bearing
+    field or an opaque-looking value.
+    """
     if isinstance(candidate, str):
-        return [(candidate, False)]
+        return [(candidate, _looks_opaque_id(candidate))]
     if isinstance(candidate, Mapping):
         found: list[tuple[str, bool]] = []
         for key, value in candidate.items():
             norm = _norm_key(key)
-            if norm in _ENTRY_IDENTITY_KEYS and isinstance(value, str):
-                found.append((value, norm in _ENTRY_ID_KEYS))
-            elif norm in _ENTRY_IDENTITY_KEYS and type(value) is int:
-                found.append((str(value), norm in _ENTRY_ID_KEYS))
+            if isinstance(key, str) and norm and norm not in _FIELD_NAME_KEYS:
+                found.append((key, _looks_opaque_id(key)))
+            elif type(key) is int:
+                found.append((str(key), True))
+            id_like = norm in _ENTRY_ID_KEYS or (
+                isinstance(key, str) and "id" in _hat_tokens(key)
+            )
+            if isinstance(value, str):
+                found.append((value, id_like or _looks_opaque_id(value)))
+            elif type(value) is int:
+                found.append((str(value), id_like))
             elif isinstance(value, (Mapping, list, tuple, set, frozenset)):
                 found.extend(_candidate_identifiers(value))
+            elif isinstance(value, (bool, float)):
+                found.append((str(value), False))
         return found
     if isinstance(candidate, (list, tuple, set, frozenset)):
         found = []
@@ -349,7 +452,7 @@ def _candidate_identifiers(candidate: Any) -> list[tuple[str, bool]]:
             found.extend(_candidate_identifiers(item))
         return found
     if isinstance(candidate, (bool, int, float)):
-        return [(str(candidate), False)]
+        return [(str(candidate), True)]
     return []
 
 
@@ -911,27 +1014,80 @@ class RedteamClient:
                 )
                 if not isinstance(entries, list):
                     entries = None
-            for ident, _explicit in identifiers:
+            def _unverified(ident: str) -> dict[str, Any]:
+                return _error(
+                    "operator_unverified",
+                    f"could not verify operator {ident!r} against the "
+                    "live operators list; no mission was started",
+                    tool="tempest_mission_start",
+                    ok=False,
+                    stage="dispatch",
+                    operator=ident,
+                )
+
+            prompt_entries: list[Any] | None = None
+            prompts_tried = False
+            for ident, explicit in identifiers:
+                # Match against every value in a live entry (any field
+                # name), not only identity fields: a plain archetype
+                # string colour-parented under an unfamiliar field must
+                # still gate. entries=None (list failed/unrecognised)
+                # verifies nothing.
                 matched = [
                     e
                     for e in (entries or [])
-                    if ident in _entry_identity_strings(e)
+                    if ident in _entry_value_strings(e)
+                    or ident in _entry_identity_strings(e)
                 ]
                 for entry in matched:
                     if _operator_is_colour(entry):
                         return _colour_refusal(
                             "tempest_mission_start", "operator", ident
                         )
+                if not matched and (
+                    entries is None or explicit or _looks_opaque_id(ident)
+                ):
+                    return _unverified(ident)
                 if not matched:
-                    return _error(
-                        "operator_unverified",
-                        f"could not verify operator {ident!r} against the "
-                        "live operators list; no mission was started",
-                        tool="tempest_mission_start",
-                        ok=False,
-                        stage="dispatch",
-                        operator=ident,
-                    )
+                    # Plain archetype identifiers fail closed too: they
+                    # must verify against live prompt rows (a colour-
+                    # parented archetype gates; no live row at all
+                    # verifies nothing).
+                    if not prompts_tried:
+                        prompts_tried = True
+                        prompts_resp = self._get(
+                            "/api/operators/prompts",
+                            tool="tempest_mission_start",
+                        )
+                        pdata = (
+                            prompts_resp.get("data")
+                            if prompts_resp.get("ok")
+                            else None
+                        )
+                        prompt_entries = (
+                            pdata.get("operators")
+                            if isinstance(pdata, dict)
+                            else pdata
+                            if isinstance(pdata, list)
+                            else None
+                        )
+                        if not isinstance(prompt_entries, list):
+                            prompt_entries = None
+                    if prompt_entries is None:
+                        return _unverified(ident)
+                    pmatched = [
+                        e
+                        for e in prompt_entries
+                        if ident in _entry_value_strings(e)
+                        or ident in _entry_identity_strings(e)
+                    ]
+                    for entry in pmatched:
+                        if _operator_is_colour(entry):
+                            return _colour_refusal(
+                                "tempest_mission_start", "operator", ident
+                            )
+                    if not pmatched:
+                        return _unverified(ident)
         payload = {"name": name, "targets": targets, "operators": operators}
         return self._post(
             "/api/mission/start",
@@ -1028,7 +1184,7 @@ class RedteamClient:
             )
         found = False
         for entry in entries:
-            entry_ids = _entry_identity_strings(entry, _ENTRY_ID_KEYS)
+            entry_ids = _entry_id_strings(entry)
             if operator_id in entry_ids:
                 if _operator_is_colour(entry):
                     return _colour_refusal(
@@ -1091,6 +1247,13 @@ class RedteamClient:
                 "detections must be a list; no synthesis was sent",
                 tool=tool, ok=False, stage="synthesize",
             )
+        if detections:
+            return _error(
+                "synthesis_unverified",
+                "caller-supplied detections are not ledger-verifiable; "
+                "no synthesis was sent",
+                tool=tool, ok=False, stage="synthesize",
+            )
         ledger = self.findings()
         data = ledger.get("data") if ledger.get("ok") else None
         entries = (
@@ -1130,17 +1293,46 @@ class RedteamClient:
                     return type(supplied) is type(ledger_row) and supplied == ledger_row
                 return supplied == ledger_row
 
+            def _row_id(row: Any) -> Any:
+                if isinstance(row, Mapping):
+                    for k, v in row.items():
+                        if isinstance(k, str) and _norm_key(k) in {
+                            "id", "findingid", "uuid"
+                        }:
+                            return v
+                return None
+
             try:
                 used: set[int] = set()
                 for row in findings:
-                    match = next(
-                        (
-                            i
-                            for i, entry in enumerate(entries)
-                            if i not in used and _subset(row, entry)
-                        ),
-                        None,
-                    )
+                    # Route by id and require the exact ledger row: a
+                    # minimal subset ({id} alone, omitted fields) must
+                    # not consume a row, and a subset must never match
+                    # the first unused row instead of the id's row.
+                    # No-id rows likewise require an exact unique match.
+                    row_id = _row_id(row)
+                    if row_id is not None:
+                        by_id = [
+                            i for i, e in enumerate(entries)
+                            if _row_id(e) is not None and _row_id(e) == row_id
+                            and type(_row_id(e)) is type(row_id)
+                        ]
+                        match = (
+                            by_id[0]
+                            if len(by_id) == 1
+                            and by_id[0] not in used
+                            and row == entries[by_id[0]]
+                            else None
+                        )
+                    else:
+                        exact = [
+                            i for i, e in enumerate(entries) if row == e
+                        ]
+                        match = (
+                            exact[0]
+                            if len(exact) == 1 and exact[0] not in used
+                            else None
+                        )
                     if match is None:
                         return _error(
                             "synthesis_unverified",
@@ -1188,17 +1380,26 @@ class RedteamClient:
         prompts_data = prompts_data if isinstance(prompts_data, dict) else {}
         operators = prompts_data.get("operators")
         operators = operators if isinstance(operators, list) else []
-        prompted = {
-            row.get("archetype")
-            for row in operators
-            if isinstance(row, dict) and isinstance(row.get("archetype"), str)
-        }
         # Hats whose prompt row is colour (e.g. parent team black under an
         # innocuous archetype name) are excluded however they are named.
+        # Only identity values (archetype/hat/name) of a colour row
+        # exclude: an unrelated/shared string anywhere in the row (or a
+        # colour word in a grant list) must not suppress innocent hats.
+        # ``prompted`` likewise counts only non-colour rows, so colour
+        # rows never leak into the prompted/team derivation.
         colour_prompted: set[str] = set()
+        prompted: set[str] = set()
         for row in operators:
+            if not isinstance(row, dict):
+                continue
             if _operator_is_colour(row):
-                colour_prompted.update(_entry_strings(row))
+                colour_prompted.update(
+                    _entry_identity_strings(
+                        row, frozenset({"archetype", "hat", "name"})
+                    )
+                )
+            elif isinstance(row.get("archetype"), str):
+                prompted.add(row["archetype"])
         # No hardcoded grant tables: the hat rows and the parent-team rows are
         # both projected live from the tool-grants response. Only the three
         # parent-team ids separate the two groupings.
@@ -1214,7 +1415,10 @@ class RedteamClient:
             if not _is_colour_team(hat)
             and not _is_colour_hat(hat)
             and hat not in colour_prompted
-            and not _operator_is_colour(record[hat])
+            and not (
+                isinstance(record[hat], Mapping)
+                and _operator_is_colour(record[hat])
+            )
         ]
         return {"tool": "tempest_hats_list", "ok": True, "teams": teams, "hats": hats}
 
@@ -1226,7 +1430,7 @@ class RedteamClient:
             return {"ok": False, "error": "hat required"}
         if not isinstance(task, str) or not task:
             return {"ok": False, "error": "task required"}
-        if _is_colour_hat(hat):
+        if _is_colour_hat(hat) or _is_colour_team(hat):
             return _error(
                 "colour_hat_gated",
                 f"hat {hat!r} is a colour-team hat gated until the Purple "
@@ -1244,6 +1448,50 @@ class RedteamClient:
         if refusal is not None:
             spawned: dict[str, Any] = refusal
         else:
+            # Resolve the literal hat against live prompts/operators
+            # before spawning: an innocuous archetype whose prompt row
+            # is colour-parented (or a colour live operator) must not
+            # spawn with backend colour grants. Fail closed if the
+            # live lists cannot be read.
+            live_rows: list[Any] = []
+            live_failed = False
+            for live_path in ("/api/operators/prompts", "/api/operators/list"):
+                live = self._call(
+                    "GET", live_path, tool="tempest_hat_dispatch",
+                    bound_gateway=base,
+                )
+                if not live.get("ok"):
+                    live_failed = True
+                    break
+                live_data = live.get("data")
+                live_entries = (
+                    live_data.get("operators")
+                    if isinstance(live_data, dict)
+                    else live_data if isinstance(live_data, list) else []
+                )
+                if isinstance(live_entries, list):
+                    live_rows.extend(live_entries)
+            if live_failed:
+                return _error(
+                    "hat_unverified",
+                    f"could not verify hat {hat!r} against the live "
+                    "prompts/operators list; no spawn was sent",
+                    tool="tempest_hat_dispatch",
+                    ok=False,
+                    stage="dispatch",
+                    hat=hat,
+                )
+            for row in live_rows:
+                if hat in _entry_value_strings(row) and _operator_is_colour(row):
+                    return _error(
+                        "colour_hat_gated",
+                        f"hat {hat!r} is a colour-team hat gated until the "
+                        "Purple slice; no task was sent",
+                        tool="tempest_hat_dispatch",
+                        ok=False,
+                        stage="dispatch",
+                        hat=hat,
+                    )
             spawned = self._call(
                 "POST",
                 "/api/operators/spawn",

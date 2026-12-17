@@ -200,9 +200,15 @@ loopback), and locally installed custom-skill copies of the removed
 skills remain live outside the repo. Any seat or operator with
 shell/`curl` access can therefore still call e.g. `/api/teams/black/*`,
 `/api/teams/blue/*`, `/api/teams/white/*` directly — including
-`PUT /api/teams/white/roe` to rewrite the on-record ROE — bypassing the
-roster, policy, and MCP removal entirely, so the black/blue/white
-surface is reachable despite the gate above. Do not claim the
+`PUT /api/teams/white/roe` to rewrite the on-record ROE and
+`POST /api/teams/purple/synthesize` with fabricated `verdictsByFinding`
+(which `tempest_report` then exports, with no retained tool able to
+contradict the fabricated record), as well as direct spawn/task routes —
+bypassing the roster, policy, and MCP removal entirely, so the
+black/blue/white surface is reachable despite the gate above. The MCP
+tokenised-alias gate protects only the MCP path; it does not gate the
+colour surface at all until the backend routes are removed or loopback
+auth is enforced upstream. Do not claim the
 black/blue/white surface is removed until the backend routes are
 removed upstream or loopback auth (a required bearer token even on
 `127.0.0.1`) is enforced there, and the installed custom-skill copies
