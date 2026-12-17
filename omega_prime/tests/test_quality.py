@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 from omega_prime.receipts import append_execution
@@ -84,6 +85,27 @@ def test_gates_run_failure(tmp_path):
     assert result["ok"] is False
     assert result["gates"]["evals"]["exit_code"] == 1
     assert result["gates"]["suite"]["exit_code"] == 0
+
+
+def test_gates_run_default_suites_use_checkout_venv(tmp_path):
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+    run = FakeRunner()
+    client = QualityClient(_ctx(tmp_path, run=run))
+    client.gates_run()
+    assert run.calls[0][0] == str(venv_python)
+    assert run.calls[1][0] == str(venv_python)
+    assert run.calls[2][0] == "bash"
+
+
+def test_gates_run_default_suites_never_bare_python3(tmp_path):
+    run = FakeRunner()
+    client = QualityClient(_ctx(tmp_path, run=run))
+    client.gates_run()
+    assert run.calls[0][0] == sys.executable
+    assert run.calls[1][0] == sys.executable
+    assert all(call[0] != "python3" for call in run.calls)
 
 
 def test_greptile_actions(tmp_path):
