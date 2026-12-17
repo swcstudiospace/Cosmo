@@ -109,6 +109,43 @@ _CONFUSABLES = str.maketrans(
         "\u0423": "Y", "\u03a5": "Y",
         "\u0396": "Z", "\u039d": "N",
         "\u03a9": "W", "\u0409": "W",
+        # Remaining Cyrillic/Greek lookalikes (incl. Ukrainian/Kazakh forms)
+        # and small-capital/turned latin letters for a-z/A-Z.
+        "\u0431": "b", "\u0437": "z", "\u0438": "n", "\u0439": "n",
+        "\u043b": "n", "\u043d": "h", "\u0446": "u", "\u0447": "y",
+        "\u0448": "w", "\u0449": "w", "\u044b": "b", "\u044d": "e",
+        "\u044e": "o", "\u0451": "e", "\u0457": "i", "\u0454": "e",
+        "\u0491": "g", "\u0493": "g", "\u049b": "q", "\u04a3": "n",
+        "\u04af": "y", "\u04b1": "u", "\u04e9": "o", "\u04d9": "a",
+        "\u0473": "f", "\u0475": "v", "\u04c0": "I",
+        "\u0411": "B", "\u0414": "D", "\u0417": "Z", "\u0418": "N",
+        "\u0419": "N", "\u041b": "N", "\u0424": "O", "\u0426": "U",
+        "\u042d": "E", "\u0404": "E", "\u0407": "I", "\u0490": "G",
+        "\u0492": "G", "\u04ae": "Y", "\u04a2": "N", "\u04b0": "U",
+        "\u04e8": "O", "\u04d8": "A", "\u0472": "F", "\u0474": "V",
+        "\u03b6": "z", "\u03b8": "o", "\u03bb": "l", "\u03bc": "m",
+        "\u03be": "x", "\u03c0": "n", "\u03c2": "s", "\u03c3": "s",
+        "\u03c6": "f", "\u03c8": "w",
+        "\u0398": "O", "\u039b": "A", "\u039e": "X", "\u03a3": "S",
+        "\u03a4": "T", "\u03a5": "Y", "\u03a6": "F", "\u03a7": "X",
+        "\u03a8": "W",
+        "\u0261": "g", "\u0262": "G", "\u029f": "l", "\u028f": "y",
+        "\u1d05": "d", "\u1d04": "c", "\u1d0f": "o", "\u1d1b": "t",
+        "\u1d00": "a", "\u1d01": "b", "\u1d07": "e", "\u01b2": "V",
+        "\u028c": "v", "\u026a": "i", "\u02a0": "q", "\u0192": "f",
+        "\u0290": "z",
+    }
+)
+# Ambiguous confusables with a second plausible latin reading (palochka as
+# ``l`` in ``blue``, Cyrillic en as ``n``, ef/phi as ``f``, lambda as ``a``,
+# nu as ``v``, gamma as ``g``): _is_colour_* also trial-folds these to the
+# alternate reading so either spelling gates.
+_CONFUSABLE_ALTERNATES = str.maketrans(
+    {
+        "\u04cf": "l", "\u04c0": "L", "\u043d": "n", "\u041d": "N",
+        "\u0444": "f", "\u0424": "F", "\u03c6": "f", "\u03a6": "F",
+        "\u03bb": "a", "\u039b": "A", "\u03bd": "v", "\u03b3": "g",
+        "\u043b": "l", "\u041b": "L", "\u03c0": "p",
     }
 )
 
@@ -141,22 +178,35 @@ def _is_colour_hat(hat: Any) -> bool:
     tokens = _hat_tokens(hat)
     if not tokens:
         return False
-    core = tuple(t for t in tokens if t not in _FILLER_TOKENS)
-    if core in _COLOUR_ALIASES or "".join(tokens) in _COMPACT_COLOUR_ALIASES:
-        return True
-    return any(
-        tokens[i : i + 2] in _COLOUR_ALIASES for i in range(len(tokens) - 1)
+    def _match(toks: tuple[str, ...]) -> bool:
+        core = tuple(t for t in toks if t not in _FILLER_TOKENS)
+        return bool(
+            core in _COLOUR_ALIASES
+            or "".join(toks) in _COMPACT_COLOUR_ALIASES
+            or any(
+                toks[i : i + 2] in _COLOUR_ALIASES
+                for i in range(len(toks) - 1)
+            )
+        )
+
+    return _match(tokens) or _match(
+        _hat_tokens(hat.translate(_CONFUSABLE_ALTERNATES))
     )
 
 
 def _is_colour_team(value: Any) -> bool:
     if not isinstance(value, str):
         return False
-    tokens = _hat_tokens(value)
-    core = tuple(t for t in tokens if t not in _FILLER_TOKENS)
-    return core in {(team,) for team in _COLOUR_TEAMS} or "".join(
-        tokens
-    ) in {"black", "blue", "white", "blackteam", "blueteam", "whiteteam"}
+
+    def _match(tokens: tuple[str, ...]) -> bool:
+        core = tuple(t for t in tokens if t not in _FILLER_TOKENS)
+        return core in {(team,) for team in _COLOUR_TEAMS} or "".join(
+            tokens
+        ) in {"black", "blue", "white", "blackteam", "blueteam", "whiteteam"}
+
+    return _match(_hat_tokens(value)) or _match(
+        _hat_tokens(value.translate(_CONFUSABLE_ALTERNATES))
+    )
 
 
 _TEAM_FIELDS = frozenset(
@@ -186,11 +236,16 @@ def _operator_is_colour(entry: Any) -> bool:
         key_text = key if isinstance(key, str) else str(key)
         if _is_colour_hat(key_text) or _is_colour_team(key_text):
             return True
-        if isinstance(key, str) and (value is True or (type(value) is int and value == 1)):
+        if isinstance(key, str):
             tokens = _hat_tokens(key_text)
             colour_words = _COLOUR_TEAMS | _COLOUR_HATS
-            filler = {"is", "has", "colour", "color", "coloured", "colored", "team", "hat", "flag", "enabled"}
-            if tokens and set(tokens) & colour_words and not (set(tokens) - colour_words - filler):
+            flag = (
+                value is True
+                or (type(value) is int and value == 1)
+                or (isinstance(value, str) and value.strip().lower() in {"true", "yes", "on", "1"})
+                or (isinstance(value, (Mapping, list, tuple, set, frozenset)) and bool(value))
+            )
+            if flag and tokens and set(tokens) & colour_words:
                 return True
         if isinstance(value, str):
             if _is_colour_team(value) or _is_colour_hat(value):
@@ -243,19 +298,50 @@ def _entry_strings(entry: Any) -> set[str]:
     return set()
 
 
+_ENTRY_ID_KEYS = frozenset({"id", "operatorid", "operator", "name", "uuid", "uid", "operatoruuid"})
+_ENTRY_IDENTITY_KEYS = _ENTRY_ID_KEYS | {"archetype", "hat"}
+
+
+def _norm_key(key: Any) -> str:
+    return "".join(_hat_tokens(key)) if isinstance(key, str) else ""
+
+
+def _entry_identity_strings(entry: Any, keys: frozenset[str] = _ENTRY_IDENTITY_KEYS) -> set[str]:
+    if isinstance(entry, str):
+        return {entry}
+    if isinstance(entry, Mapping):
+        found: set[str] = set()
+        for k, v in entry.items():
+            if _norm_key(k) in keys and isinstance(v, str):
+                found.add(v)
+            elif _norm_key(k) in keys and type(v) is int:
+                found.add(str(v))
+            if isinstance(v, (Mapping, list, tuple, set, frozenset)):
+                found.update(_entry_identity_strings(v, keys))
+        return found
+    if isinstance(entry, (list, tuple, set, frozenset)):
+        found = set()
+        for item in entry:
+            found.update(_entry_identity_strings(item, keys))
+        return found
+    if type(entry) is int:
+        return {str(entry)}
+    return set()
+
+
 def _candidate_identifiers(candidate: Any) -> list[tuple[str, bool]]:
     if isinstance(candidate, str):
         return [(candidate, False)]
     if isinstance(candidate, Mapping):
         found: list[tuple[str, bool]] = []
         for key, value in candidate.items():
-            if isinstance(value, str):
-                norm = "".join(_hat_tokens(key)) if isinstance(key, str) else ""
-                found.append((value, norm in {"id", "operatorid"}))
+            norm = _norm_key(key)
+            if norm in _ENTRY_IDENTITY_KEYS and isinstance(value, str):
+                found.append((value, norm in _ENTRY_ID_KEYS))
+            elif norm in _ENTRY_IDENTITY_KEYS and type(value) is int:
+                found.append((str(value), norm in _ENTRY_ID_KEYS))
             elif isinstance(value, (Mapping, list, tuple, set, frozenset)):
                 found.extend(_candidate_identifiers(value))
-            elif isinstance(value, (bool, int, float)):
-                found.append((str(value), False))
         return found
     if isinstance(candidate, (list, tuple, set, frozenset)):
         found = []
@@ -825,16 +911,18 @@ class RedteamClient:
                 )
                 if not isinstance(entries, list):
                     entries = None
-            for ident, explicit in identifiers:
+            for ident, _explicit in identifiers:
                 matched = [
-                    e for e in (entries or []) if ident in _entry_strings(e)
+                    e
+                    for e in (entries or [])
+                    if ident in _entry_identity_strings(e)
                 ]
                 for entry in matched:
                     if _operator_is_colour(entry):
                         return _colour_refusal(
                             "tempest_mission_start", "operator", ident
                         )
-                if not matched and (explicit or _looks_opaque_id(ident)):
+                if not matched:
                     return _error(
                         "operator_unverified",
                         f"could not verify operator {ident!r} against the "
@@ -940,14 +1028,8 @@ class RedteamClient:
             )
         found = False
         for entry in entries:
-            entry_id = (
-                entry.get("id")
-                or entry.get("operatorId")
-                or entry.get("operator_id")
-                if isinstance(entry, dict)
-                else entry
-            )
-            if entry_id == operator_id:
+            entry_ids = _entry_identity_strings(entry, _ENTRY_ID_KEYS)
+            if operator_id in entry_ids:
                 if _operator_is_colour(entry):
                     return _colour_refusal(
                         "tempest_operator_task", "operator", operator_id
@@ -1003,11 +1085,10 @@ class RedteamClient:
         authoritative detections (the blue gaps tool was removed).
         """
         tool = "tempest_purple_synthesize"
-        if detections:
+        if detections is not None and not isinstance(detections, (list, tuple)):
             return _error(
                 "synthesis_unverified",
-                "caller-supplied detections cannot be verified: no retained "
-                "tool returns authoritative detections; no synthesis was sent",
+                "detections must be a list; no synthesis was sent",
                 tool=tool, ok=False, stage="synthesize",
             )
         ledger = self.findings()
@@ -1033,25 +1114,42 @@ class RedteamClient:
                     "no synthesis was sent",
                     tool=tool, ok=False, stage="synthesize",
                 )
-            def _key(row: Any) -> str:
-                return json.dumps(row, sort_keys=True, ensure_ascii=False)
-            try:
-                wanted: dict[str, int] = {}
-                for row in findings:
-                    wanted[_key(row)] = wanted.get(_key(row), 0) + 1
-                sourced = []
-                for entry in entries:
-                    k = _key(entry)
-                    if wanted.get(k, 0):
-                        wanted[k] -= 1
-                        sourced.append(entry)
-                if any(wanted.values()):
-                    return _error(
-                        "synthesis_unverified",
-                        "a supplied finding is not in the live ledger; "
-                        "no synthesis was sent",
-                        tool=tool, ok=False, stage="synthesize",
+            def _subset(supplied: Any, ledger_row: Any) -> bool:
+                if isinstance(supplied, Mapping):
+                    return isinstance(ledger_row, Mapping) and all(
+                        k in ledger_row and _subset(v, ledger_row[k])
+                        for k, v in supplied.items()
                     )
+                if isinstance(supplied, (list, tuple)):
+                    return (
+                        isinstance(ledger_row, (list, tuple))
+                        and len(supplied) == len(ledger_row)
+                        and all(_subset(s, l) for s, l in zip(supplied, ledger_row))
+                    )
+                if isinstance(supplied, bool) or isinstance(ledger_row, bool):
+                    return type(supplied) is type(ledger_row) and supplied == ledger_row
+                return supplied == ledger_row
+
+            try:
+                used: set[int] = set()
+                for row in findings:
+                    match = next(
+                        (
+                            i
+                            for i, entry in enumerate(entries)
+                            if i not in used and _subset(row, entry)
+                        ),
+                        None,
+                    )
+                    if match is None:
+                        return _error(
+                            "synthesis_unverified",
+                            "a supplied finding is not in the live ledger; "
+                            "no synthesis was sent",
+                            tool=tool, ok=False, stage="synthesize",
+                        )
+                    used.add(match)
+                sourced = [entries[i] for i in sorted(used)]
             except (TypeError, ValueError):
                 return _error(
                     "synthesis_unverified",
@@ -1061,7 +1159,10 @@ class RedteamClient:
                 )
         return self._post(
             "/api/teams/purple/synthesize",
-            {"findings": sourced, "detections": []},
+            {
+                "findings": sourced,
+                "detections": list(detections) if detections else [],
+            },
             tool=tool,
         )
 
@@ -1096,11 +1197,8 @@ class RedteamClient:
         # innocuous archetype name) are excluded however they are named.
         colour_prompted: set[str] = set()
         for row in operators:
-            if isinstance(row, Mapping) and _operator_is_colour(row):
-                for field in ("archetype", "hat", "name", "id", "operatorId", "operator_id"):
-                    val = row.get(field)
-                    if isinstance(val, str):
-                        colour_prompted.add(val)
+            if _operator_is_colour(row):
+                colour_prompted.update(_entry_strings(row))
         # No hardcoded grant tables: the hat rows and the parent-team rows are
         # both projected live from the tool-grants response. Only the three
         # parent-team ids separate the two groupings.
