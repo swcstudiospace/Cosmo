@@ -2005,7 +2005,7 @@ function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) 
         )}
         <button
           type="button"
-          onClick={() => { setCustomAt(""); setIndex(sorted.length - 1); }}
+          onClick={() => { setCustomAt(""); setIndex(sorted.length - 1); setFollowing(true); }}
           className="rounded-full border px-3 py-1.5 text-[13px]"
           style={{ borderColor: "var(--border)", minHeight: "2.25rem" }}
           aria-label="Jump replay to the latest entry"

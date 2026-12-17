@@ -11,12 +11,14 @@ programme onward: changes are developed here, land through pull requests
 
 `@hatch/space-sdk` is vendored as `vendor/space-sdk.tgz`, a binary build
 artifact whose bytes cannot be reviewed in a diff. Its expected sha512
-is recorded as reviewed text in `vendor/space-sdk.sha512`, and
-console-ci runs `scripts/verify-vendor-sdk.mjs` before install: the
-build fails unless the tarball, the pin file and the `bun.lock`
-integrity hash all agree. Updating the SDK therefore requires updating
-the pin file in the same change, so the new hash is visible in the PR
-diff like any other reviewed value.
+is recorded as reviewed text in `vendor/space-sdk.sha512`, and every
+file inside it is hashed in `vendor/space-sdk.contents.json` — also
+reviewed text. console-ci runs `scripts/verify-vendor-sdk.mjs` before
+install: the build fails unless the tarball, the pin file, the
+`bun.lock` integrity hash and all 283 per-file manifest hashes agree.
+Updating the SDK therefore requires updating the pin and the manifest
+in the same change, so every changed file's new hash is visible in the
+PR diff like any other reviewed value.
 
 ## Layout
 

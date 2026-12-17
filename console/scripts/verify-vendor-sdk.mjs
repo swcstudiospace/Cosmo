@@ -41,4 +41,51 @@ if (!lock.includes(`sha512-${expected}`)) {
   process.exit(1);
 }
 
-console.log("verify-vendor-sdk: tarball matches the reviewed pin and the bun.lock integrity hash.");
+// Per-file contents manifest: every file inside the tarball is hashed
+// and compared against vendor/space-sdk.contents.json, so the SDK's
+// contents are reviewed text even though the tarball itself is binary.
+const { execFileSync } = await import("node:child_process");
+const { mkdtempSync, readdirSync, rmSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const manifest = JSON.parse(
+  readFileSync(join(consoleDir, "vendor", "space-sdk.contents.json"), "utf8"),
+);
+const extractDir = mkdtempSync(join(tmpdir(), "space-sdk-verify-"));
+try {
+  execFileSync("tar", ["-xzf", tarballPath, "-C", extractDir]);
+  const actualFiles = {};
+  const walk = (dir, prefix) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(join(dir, entry.name), rel);
+      else if (entry.isFile()) {
+        actualFiles[rel] = createHash("sha256")
+          .update(readFileSync(join(dir, entry.name)))
+          .digest("hex");
+      }
+    }
+  };
+  walk(extractDir, "");
+  const expectedFiles = manifest.files ?? {};
+  const problems = [];
+  for (const [path, hash] of Object.entries(expectedFiles)) {
+    if (actualFiles[path] === undefined) problems.push(`missing from tarball: ${path}`);
+    else if (actualFiles[path] !== hash) problems.push(`content differs: ${path}`);
+  }
+  for (const path of Object.keys(actualFiles)) {
+    if (!(path in expectedFiles)) problems.push(`not in the reviewed manifest: ${path}`);
+  }
+  if (problems.length > 0) {
+    console.error(
+      "verify-vendor-sdk: tarball contents do not match vendor/space-sdk.contents.json:\n" +
+        problems.map((p) => `  - ${p}`).join("\n") +
+        "\nIf the SDK was updated deliberately, regenerate the manifest in the same change so every file's new hash is reviewed.",
+    );
+    process.exit(1);
+  }
+  console.log(
+    `verify-vendor-sdk: tarball matches the reviewed pin, the bun.lock integrity hash, and all ${Object.keys(expectedFiles).length} per-file hashes in the contents manifest.`,
+  );
+} finally {
+  rmSync(extractDir, { recursive: true, force: true });
+}

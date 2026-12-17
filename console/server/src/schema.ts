@@ -310,6 +310,18 @@ export const templates = sqliteTable("templates", {
     .$defaultFn(() => new Date()),
 });
 
+// One-row library bookkeeping (PR #135 review F-27): whether the
+// built-in templates have ever been seeded. The marker outlives the
+// templates themselves, so an owner who deletes every template has
+// emptied the library for good — seeding is a first-run event, not a
+// refill whenever the table happens to be empty.
+export const libraryState = sqliteTable("library_state", {
+  id: integer("id").primaryKey(),
+  templatesSeeded: integer("templates_seeded", { mode: "boolean" })
+    .notNull()
+    .default(false),
+});
+
 // Harness event bus (Wave 25): an append-only event log living in the
 // Space's server layer — the "local-log" transport. Producers and
 // consumers only ever touch the transport-agnostic interface in
