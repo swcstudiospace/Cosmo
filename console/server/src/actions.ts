@@ -17,6 +17,7 @@ type Ctx,
 import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
+import vendoredRegistriesIndex from "../../registries/index.json";
 
 type TaskRow = typeof schema.tasks.$inferSelect;
 type WaveRow = typeof schema.waves.$inferSelect;
@@ -589,6 +590,59 @@ const slashLibraryResponse = z.union([
   z.object({ recorded: z.literal(true), library: slashLibraryRecord }),
 ]);
 type SlashLibraryResponse = z.infer<typeof slashLibraryResponse>;
+
+// — Vendored registry pins (Wave 75) ————————————————————————————————————————
+// Each project publishes (or exposes) a registry of record; the console
+// build vendors a machine-readable commands.manifest.json extracted from
+// that registry at a PINNED commit under console/registries/ (mechanism:
+// console/scripts/vendor-registries.mjs, pins of record:
+// console/registries/pins.json). No submodules — the manifests and this
+// index are ordinary committed files, bundled into the server build.
+// getVendoredRegistries serves the generated index so the palette can
+// display WHICH PINNED VERSION it shows per source. A pin is never the
+// live deployed version, and the display says so.
+const vendoredRegistry = z.object({
+  project: z.string(),
+  title: z.string(),
+  sourceRepo: z.string(),
+  pinnedCommit: z.string(),
+  status: z.enum(["extracted", "gap"]),
+  entryCount: z.number(),
+  extractedAt: z.string(),
+  manifest: z.string(),
+  note: z.string().optional(),
+});
+type VendoredRegistryOut = z.infer<typeof vendoredRegistry>;
+
+const vendoredRegistriesResponse = z.object({
+  generatedAt: z.string(),
+  registries: z.array(vendoredRegistry),
+});
+type VendoredRegistriesResponse = z.infer<typeof vendoredRegistriesResponse>;
+
+const VENDORED_REGISTRIES: VendoredRegistryOut[] = (
+  vendoredRegistriesIndex.registries as {
+    project: string;
+    title: string;
+    sourceRepo: string;
+    pinnedCommit: string;
+    status: string;
+    entryCount: number;
+    extractedAt: string;
+    manifest: string;
+    note?: string;
+  }[]
+).map((r) => ({
+  project: r.project,
+  title: r.title,
+  sourceRepo: r.sourceRepo,
+  pinnedCommit: r.pinnedCommit,
+  status: r.status === "gap" ? "gap" : "extracted",
+  entryCount: r.entryCount,
+  extractedAt: r.extractedAt,
+  manifest: r.manifest,
+  ...(r.note ? { note: r.note } : {}),
+}));
 
 // — Swarm connection (Wave 30) ————————————————————————————————————————————
 // The live swarm state is read host-side via the custom.swarm connector
@@ -11010,6 +11064,19 @@ export const Actions = {
         .where(eq(schema.slashLibrary.id, 1));
       if (!row) return { recorded: false };
       return { recorded: true, library: row.payload };
+    },
+  }),
+
+  getVendoredRegistries: defineAction({
+    description:
+      "Returns the vendored registry pins (Wave 75): for each project (Omega Prime, Core, Ultrathink, Realm, Substrate, Swarm, Code Actions), the source repo and pinned commit its commands.manifest.json was extracted from, the extraction status (extracted or gap), the entry count and the extraction time, plus the index generation time. The data is the committed console/registries/index.json bundled at build time — a pin names the vendored copy this console ships with, never the live deployed version of that project's registry. Read-only: nothing is stored, nothing is fetched live.",
+    request: z.object({}),
+    response: vendoredRegistriesResponse,
+    handler: async (): Promise<VendoredRegistriesResponse> => {
+      return {
+        generatedAt: vendoredRegistriesIndex.generatedAt,
+        registries: VENDORED_REGISTRIES,
+      };
     },
   }),
 
