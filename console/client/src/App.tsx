@@ -9008,10 +9008,10 @@ function VerifyView({ onOpen }: { onOpen: (id: number, entryId?: number) => void
               <span className="inline-flex flex-wrap items-center gap-1">
                 · Evidence:{" "}
                 {c.supportingEvidence.map((ev) =>
-                  ev.url ? (
+                  safeHttpHref(ev.url) ? (
                     <a
                       key={ev.id}
-                      href={ev.url}
+                      href={safeHttpHref(ev.url)}
                       target="_blank"
                       rel="noreferrer"
                       className="font-mono underline"
@@ -13117,6 +13117,16 @@ function BudgetsView({ onOpen }: { onOpen: (id: number) => void }) {
   );
 }
 
+// Only http(s) URLs may become hrefs at render sinks (PR #135 review
+// F-91): the server filters evidence URLs on read, and the sink
+// re-checks so no producer of the evidence shape can hand a view a
+// javascript: href. Returns "" for anything not http(s).
+function safeHttpHref(url: string | null | undefined): string {
+  if (!url) return "";
+  const trimmed = url.trim();
+  return /^https?:\/\//i.test(trimmed) ? trimmed : "";
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -13164,7 +13174,7 @@ function buildPackHtml(pack: ProgrammePackData): string {
             // F-58), not just trusted from the server: only http(s)
             // URLs become hrefs in the downloaded file; anything else
             // renders as inert text.
-            const safeUrl = ev.url && /^https?:\/\//i.test(ev.url.trim()) ? ev.url.trim() : null;
+            const safeUrl = safeHttpHref(ev.url) || null;
             const link = safeUrl
               ? ` · <a href="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</a>`
               : ev.url
@@ -13392,11 +13402,11 @@ function PackPanel({ taskId }: { taskId: number }) {
                     <span className="font-medium">
                       [{EVIDENCE_KIND_LABELS[ev.kind]}] {ev.label}
                     </span>
-                    {ev.url ? (
+                    {safeHttpHref(ev.url) ? (
                       <>
                         {" · "}
                         <a
-                          href={ev.url}
+                          href={safeHttpHref(ev.url)}
                           target="_blank"
                           rel="noreferrer"
                           className="underline"
@@ -13405,6 +13415,8 @@ function PackPanel({ taskId }: { taskId: number }) {
                           {ev.url}
                         </a>
                       </>
+                    ) : ev.url ? (
+                      <>{" · "}{ev.url}</>
                     ) : null}
                     {ev.textValue ? <span className="block text-[13px] text-[var(--dim)]">{ev.textValue}</span> : null}
                     <span className="block text-xs text-[var(--dim)]">
@@ -16027,9 +16039,9 @@ function EvidenceBar({ entry, onAttached }: { entry: Entry; onAttached: () => vo
                 {EVIDENCE_KIND_LABELS[ev.kind]}
               </span>
               <span className="font-medium">{ev.label}</span>
-              {ev.url && (
+              {safeHttpHref(ev.url) ? (
                 <a
-                  href={ev.url}
+                  href={safeHttpHref(ev.url)}
                   target="_blank"
                   rel="noreferrer"
                   className="break-all underline"
@@ -16037,7 +16049,9 @@ function EvidenceBar({ entry, onAttached }: { entry: Entry; onAttached: () => vo
                 >
                   {ev.url}
                 </a>
-              )}
+              ) : ev.url ? (
+                <span className="break-all">{ev.url}</span>
+              ) : null}
               {ev.textValue && <span className="break-words text-[var(--dim)]">{ev.textValue}</span>}
             </li>
           ))}

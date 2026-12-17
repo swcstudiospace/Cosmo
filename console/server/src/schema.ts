@@ -671,14 +671,20 @@ export const swarmSnapshots = sqliteTable("swarm_snapshots", {
 // snapshot. Links are data (created/removed via linkTaskSwarm /
 // unlinkTaskSwarm) — never a hard-coded mapping in code. At most one row
 // per (taskId, correlationId) pair; linkTaskSwarm is idempotent.
-export const swarmLinks = sqliteTable("swarm_links", {
-  id: integer("id").primaryKey({ autoIncrement: true }),
-  taskId: integer("task_id").notNull(),
-  correlationId: text("correlation_id").notNull(),
-  createdAt: integer("created_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
+export const swarmLinks = sqliteTable(
+  "swarm_links",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id").notNull(),
+    correlationId: text("correlation_id").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  // One link per (task, correlation) pair (PR #135 review F-90):
+  // linkTaskSwarm's idempotence is structural, not check-then-insert.
+  (t) => [uniqueIndex("swarm_links_task_correlation_unique").on(t.taskId, t.correlationId)],
+);
 
 // Substrate links (Wave 31): a stored link between a Space task and the
 // Substrate surface it works against. At most one link per task (taskId

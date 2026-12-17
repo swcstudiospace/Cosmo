@@ -1602,7 +1602,11 @@ async function appendBusEvent(
     } catch (err) {
       lastError = err;
       const message = err instanceof Error ? err.message : String(err);
-      if (!/UNIQUE constraint|SQLITE_CONSTRAINT/i.test(message)) throw err;
+      // Constraint collisions AND lock contention are transient
+      // (PR #135 review F-88): under cross-process load the losing
+      // statement more often reports SQLITE_BUSY / "database is
+      // locked" than a constraint error, and both deserve the retry.
+      if (!/UNIQUE constraint|SQLITE_CONSTRAINT|SQLITE_BUSY|database is locked|database table is locked/i.test(message)) throw err;
       // fall through and retry with a fresh MAX read
     }
   }
@@ -10115,9 +10119,17 @@ export const Actions = {
         if (!updated) throw new Error("setBudget: update returned no rows");
         row = updated;
       } else {
+        // Upsert on the unique task_id (PR #135 review F-89): two
+        // concurrent first-time calls can both read "no budget"; the
+        // loser's insert becomes an update of the winner's row
+        // instead of a raw constraint failure.
         const [inserted] = await db
           .insert(schema.budgets)
           .values({ taskId: args.taskId, ...merged })
+          .onConflictDoUpdate({
+            target: schema.budgets.taskId,
+            set: { ...merged, updatedAt: new Date() },
+          })
           .returning();
         if (!inserted) throw new Error("setBudget: insert returned no rows");
         row = inserted;
@@ -11561,16 +11573,26 @@ export const Actions = {
             checkedAt,
           },
         });
-      // A fresh recorded check honours any outstanding refresh request
-      // made at or before it: clear the pending flag.
+      // A refresh request is fleet-wide (PR #135 review F-87): it
+      // clears only when EVERY registry tool has a check recorded at
+      // or after the request — one tool's fresh check must not delete
+      // the pending request while the others are still stale.
       const [refreshRow] = await db
         .select()
         .from(schema.toolRefreshRequests)
         .where(eq(schema.toolRefreshRequests.id, 1));
-      if (refreshRow && refreshRow.requestedAt.getTime() <= checkedAt.getTime()) {
-        await db
-          .delete(schema.toolRefreshRequests)
-          .where(eq(schema.toolRefreshRequests.id, 1));
+      if (refreshRow) {
+        const statusRows = await db.select().from(schema.toolStatus);
+        const checkedByKey = new Map(statusRows.map((r) => [r.toolKey, r.checkedAt]));
+        const allCovered = TOOL_REGISTRY.every((t) => {
+          const at = checkedByKey.get(t.toolKey);
+          return at !== undefined && at.getTime() >= refreshRow.requestedAt.getTime();
+        });
+        if (allCovered) {
+          await db
+            .delete(schema.toolRefreshRequests)
+            .where(eq(schema.toolRefreshRequests.id, 1));
+        }
       }
       if (args.taskId !== undefined) {
         await appendEntry(ctx, {
@@ -11940,11 +11962,34 @@ export const Actions = {
           },
         };
       }
+      // The unique (task, correlation) index makes the insert itself
+      // idempotent (PR #135 review F-90): a concurrent link of the
+      // same pair no-ops here and the winner's row is re-read.
       const [row] = await db
         .insert(schema.swarmLinks)
         .values({ taskId: args.taskId, correlationId: args.correlationId })
+        .onConflictDoNothing()
         .returning();
-      if (!row) throw new Error("The swarm link could not be stored.");
+      if (!row) {
+        const [winner] = await db
+          .select()
+          .from(schema.swarmLinks)
+          .where(
+            and(
+              eq(schema.swarmLinks.taskId, args.taskId),
+              eq(schema.swarmLinks.correlationId, args.correlationId),
+            ),
+          );
+        if (!winner) throw new Error("The swarm link could not be stored.");
+        return {
+          link: {
+            id: winner.id,
+            taskId: winner.taskId,
+            correlationId: winner.correlationId,
+            createdAt: winner.createdAt.toISOString(),
+          },
+        };
+      }
       ctx.invalidateQueries({ queryKeys: [["swarm-links"]] });
       invalidateTask(ctx, args.taskId);
       return {
@@ -12155,6 +12200,9 @@ export const Actions = {
     }),
     response: z.object({ event: substrateEventOut }),
     handler: async (ctx, args): Promise<{ event: SubstrateEventOut }> => {
+      // Coordinator-recorded snapshots are owner-gated with the
+      // sibling recorders (PR #135 review F-86).
+      requireOwnerPrincipal(ctx, "recordSubstrateEvent");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -12235,6 +12283,9 @@ export const Actions = {
     }),
     response: z.object({ snapshot: laneSnapshotOut }),
     handler: async (ctx, args): Promise<{ snapshot: LaneSnapshotOut }> => {
+      // Coordinator-recorded snapshots are owner-gated with the
+      // sibling recorders (PR #135 review F-86).
+      requireOwnerPrincipal(ctx, "recordLaneSnapshot");
       const db = ctx.db<typeof schema>();
       const recordedAt = new Date();
       const [row] = await db
@@ -12844,6 +12895,9 @@ export const Actions = {
       ctx,
       args,
     ): Promise<{ snapshot: UpliftGraphOut }> => {
+      // Coordinator-recorded snapshots are owner-gated with the
+      // sibling recorders (PR #135 review F-86).
+      requireOwnerPrincipal(ctx, "recordUpliftGraph");
       const db = ctx.db<typeof schema>();
       const snap = args.snapshot;
       if (snap.nodes.length === 0 && snap.waves.length === 0) {
@@ -13166,6 +13220,9 @@ export const Actions = {
     }),
     response: z.object({ tree: repoTreeOut }),
     handler: async (ctx, args): Promise<{ tree: RepoTreeOut }> => {
+      // Coordinator-recorded snapshots are owner-gated with the
+      // sibling recorders (PR #135 review F-86).
+      requireOwnerPrincipal(ctx, "recordRepoTree");
       const db = ctx.db<typeof schema>();
       const recordedAt = new Date();
       const [row] = await db
@@ -13224,6 +13281,7 @@ export const Actions = {
         recordedAt: string;
       };
     }> => {
+      requireOwnerPrincipal(ctx, "recordRepoFile");
       const byteLength = new TextEncoder().encode(args.content).length;
       if (byteLength > REPO_FILE_MAX_BYTES) {
         throw new Error(
@@ -13689,6 +13747,7 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      requireOwnerPrincipal(ctx, "recordIssueTree");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select({ id: schema.tasks.id })
