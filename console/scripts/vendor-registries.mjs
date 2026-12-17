@@ -158,7 +158,7 @@ function extractVpsGitShowJson(pin) {
 }
 
 function extractConnectorListTools(pin) {
-  assertRemotePin(pin);
+  assertRemotePin(pin, { commit: true });
   const helper = expand(pin.helper);
   const raw = run("python3", [helper, "list-tools"]);
   const data = JSON.parse(raw);
@@ -196,7 +196,14 @@ function extractGhTree(pin) {
     .sort();
   const actions = tree.filter((p) => /^actions\/[^/]+\/action\.ya?ml$/.test(p)).sort();
   const readAtPin = (p) =>
-    run("gh", ["api", `repos/${repo}/contents/${p}?ref=${pin.pinnedCommit}`, "--jq", ".content"])
+    run("gh", [
+      "api",
+      // Encode each path segment (keeping "/" separators) so a space, #,
+      // ?, %, or non-ASCII in a file name cannot alter the URL or ref.
+      `repos/${repo}/contents/${p.split("/").map(encodeURIComponent).join("/")}?ref=${pin.pinnedCommit}`,
+      "--jq",
+      ".content",
+    ])
       .replace(/\s+/g, "");
   const decode = (b64) => Buffer.from(b64, "base64").toString("utf8");
   const topLevel = (text, key) => {
@@ -309,6 +316,11 @@ for (const pin of pinsDoc.projects) {
       entryCount: entries.length,
       entries,
     };
+    // Interpolate the log line before any write/push: if pinnedCommit
+    // were malformed, throwing here fails before the manifest is
+    // written, so the catch cannot re-read it as the previous manifest
+    // and push a second index row for this project.
+    const logLine = `ok ${pin.key}: ${entries.length} entries @ ${pin.pinnedCommit.slice(0, 12)}`;
     mkdirSync(dir, { recursive: true });
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
     indexRows.push({
@@ -321,7 +333,7 @@ for (const pin of pinsDoc.projects) {
       extractedAt,
       manifest: `registries/${pin.key}/commands.manifest.json`,
     });
-    console.log(`ok ${pin.key}: ${entries.length} entries @ ${pin.pinnedCommit.slice(0, 12)}`);
+    console.log(logLine);
   } catch (err) {
     const error = String(err && err.message ? err.message : err);
     if (pin.expectGap) {

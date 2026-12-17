@@ -605,9 +605,9 @@ const vendoredRegistry = z.object({
   project: z.string(),
   title: z.string(),
   sourceRepo: z.string(),
-  pinnedCommit: z.string(),
+  pinnedCommit: z.string().regex(/^[0-9a-f]{40}$/i),
   status: z.enum(["extracted", "gap"]),
-  entryCount: z.number(),
+  entryCount: z.number().int().nonnegative(),
   extractedAt: z.string(),
   manifest: z.string(),
   note: z.string().optional(),
@@ -620,32 +620,12 @@ const vendoredRegistriesResponse = z.object({
 });
 type VendoredRegistriesResponse = z.infer<typeof vendoredRegistriesResponse>;
 
-const VENDORED_REGISTRIES: VendoredRegistryOut[] = (
-  vendoredRegistriesIndex.registries as {
-    project: string;
-    title: string;
-    sourceRepo: string;
-    pinnedCommit: string;
-    status: string;
-    entryCount: number;
-    extractedAt: string;
-    manifest: string;
-    note?: string;
-  }[]
-).map((r) => ({
-  project: r.project,
-  title: r.title,
-  sourceRepo: r.sourceRepo,
-  pinnedCommit: r.pinnedCommit,
-  // Fail closed: parse against the enum instead of coercing every
-  // non-"gap" status to "extracted", so a malformed/unknown status in
-  // registries/index.json throws rather than reading as a success.
-  status: vendoredRegistry.shape.status.parse(r.status),
-  entryCount: r.entryCount,
-  extractedAt: r.extractedAt,
-  manifest: r.manifest,
-  ...(r.note ? { note: r.note } : {}),
-}));
+// Fail closed: parse every field of every imported row against
+// vendoredRegistry instead of type-casting the index JSON, so a
+// malformed pinnedCommit/entryCount/status/etc. in
+// registries/index.json throws at load rather than reaching the client.
+const VENDORED_REGISTRIES: VendoredRegistryOut[] =
+  vendoredRegistriesIndex.registries.map((r) => vendoredRegistry.parse(r));
 
 // — Swarm connection (Wave 30) ————————————————————————————————————————————
 // The live swarm state is read host-side via the custom.swarm connector
