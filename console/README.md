@@ -48,12 +48,18 @@ are untouched).
 ## Deploy (repo → Space)
 
 1. Merge the PR (5/5 + green CI).
-2. Sync the merged `console/` tree over the Space source tree
+2. **SDK anchor check (required):** the merged tree's
+   `vendor/space-sdk.tgz` sha512 must equal the platform-issued copy
+   already in the target Space tree. If they differ, **stop**: the
+   binary changed outside a platform re-export, which
+   `vendor/PROVENANCE.md` forbids — the deploy does not proceed on a
+   PR-authored tarball, however consistent its in-repo pins are.
+3. Sync the merged `console/` tree over the Space source tree
    (`~/workspace/ts-spaces/agent-tasks/` on the Muse VM) — source files
    only; the Space's data files (`app.db*`) are never part of the sync.
-3. Trigger the platform rebuild with an `artifact.edit` deploy request
+4. Trigger the platform rebuild with an `artifact.edit` deploy request
    naming the merge SHA; the platform rebuilds and re-publishes the Space.
-4. Verify live through the Space's own actions and record the deployed SHA
+5. Verify live through the Space's own actions and record the deployed SHA
    on the programme thread (Space task 14).
 
 Proven on Wave 74 itself — see the wave's completion entry in the Space.

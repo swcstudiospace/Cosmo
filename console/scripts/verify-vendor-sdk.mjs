@@ -52,6 +52,22 @@ const manifest = JSON.parse(
 );
 const extractDir = mkdtempSync(join(tmpdir(), "space-sdk-verify-"));
 try {
+  // Non-regular entries are verification problems (PR #135 review
+  // F-46): a symlink or device entry in the tarball is neither hashed
+  // nor in the manifest, so it must fail loudly rather than extract
+  // silently. The tar listing's type column is the authority.
+  const listing = execFileSync("tar", ["-tvzf", tarballPath], { encoding: "utf8" });
+  const nonRegular = listing
+    .split("\n")
+    .filter((line) => line.length > 0 && line[0] !== "-" && line[0] !== "d")
+    .map((line) => line.trim());
+  if (nonRegular.length > 0) {
+    console.error(
+      "verify-vendor-sdk: the tarball contains non-regular entries, which the contents manifest cannot cover:\n" +
+        nonRegular.map((l) => `  - ${l}`).join("\n"),
+    );
+    process.exit(1);
+  }
   execFileSync("tar", ["-xzf", tarballPath, "-C", extractDir]);
   const actualFiles = {};
   const walk = (dir, prefix) => {

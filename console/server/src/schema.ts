@@ -298,7 +298,10 @@ export type TemplateShape = "takeover" | "fix-forward" | "migration" | "custom";
 
 export const templates = sqliteTable("templates", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  name: text("name").notNull(),
+  // Unique (migration 0030, PR #135 review F-41): template names are
+  // the library's lookup key, and the constraint makes first-run
+  // seeding conflict-tolerant under concurrent reads.
+  name: text("name").notNull().unique(),
   shape: text("shape", {
     enum: ["takeover", "fix-forward", "migration", "custom"],
   }).notNull(),

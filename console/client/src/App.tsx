@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -2641,11 +2641,16 @@ function useLiveUpdates(scope: { taskId?: number }): {
 
   // Called by the view whenever its rendered data actually changes. While
   // live, a change no push announced counts as a missed push; enough
-  // consecutive misses demote the view back to polling.
-  const noteDataStamp = (stamp: string) => {
+  // consecutive misses demote the view back to polling. The callback is
+  // stable (PR #135 review F-43): callers depend on it in effects, and
+  // only the FIRST sighting of each stamp is recorded — re-recording the
+  // same stamp on every render (the views rerender every second) moved
+  // its timestamp past lastPushAt and manufactured missed pushes.
+  const noteDataStamp = useCallback((stamp: string) => {
     const prev = stampRef.current;
+    if (prev && prev.stamp === stamp) return;
     stampRef.current = { stamp, at: Date.now() };
-    if (!prev || prev.stamp === stamp) return;
+    if (!prev) return;
     if (transportRef.current !== "live") return;
     if (lastPushAtRef.current >= prev.at) {
       missesRef.current = 0;
@@ -2654,9 +2659,10 @@ function useLiveUpdates(scope: { taskId?: number }): {
     missesRef.current += 1;
     if (missesRef.current >= MISSES_BEFORE_DEMOTE) {
       missesRef.current = 0;
-      applyTransport("polling");
+      transportRef.current = "polling";
+      setTransport("polling");
     }
-  };
+  }, []);
 
   useEffect(() => {
     const viewKeys: unknown[][] =
@@ -2679,6 +2685,18 @@ function useLiveUpdates(scope: { taskId?: number }): {
     const onMessage = (event: MessageEvent) => {
       if (window.parent !== window) {
         if (event.source !== window.parent) return;
+        // A push also has to come from the origin that framed this
+        // Space (PR #135 review F-52): being window.parent is not an
+        // identity — any embedding site is its child's parent. The
+        // referrer names the embedding page; when the platform strips
+        // it, the source check above is what remains.
+        if (document.referrer) {
+          try {
+            if (event.origin !== new URL(document.referrer).origin) return;
+          } catch {
+            return;
+          }
+        }
       } else if (event.origin !== window.location.origin) {
         return;
       }
@@ -3520,12 +3538,16 @@ function HoverCard({
     if (!show) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        // The card is the top layer (PR #135 review F-44): capture
+        // the key ahead of the App-level bubble-phase handler and
+        // keep it, so dismissing a card never also unwinds the view.
+        e.stopPropagation();
         setDismissed(true);
         setOpen(false);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [show]);
   return (
     <span
@@ -3707,9 +3729,14 @@ function SparklinePair({ spark }: { spark: SparklineRow | undefined }) {
 // boundary — calls before the first boundary sit under Pre-wave, and each
 // later call sits under the wave named by the most recent boundary. Within
 // a wave, calls group by their W19 sessionId (or "unattributed session").
-function parseWaveBoundary(body: string): { position: number } | null {
+function parseWaveBoundary(body: string): { position: number; waveId: number | null } | null {
   const m = body.match(/Wave\s+(\d+)\s+—/);
-  return m ? { position: Number(m[1]) } : null;
+  if (!m) return null;
+  // Group by the stable wave id when the entry records one (PR #135
+  // review F-45), exactly as the server replay does; position is the
+  // fallback for entries written before ids were recorded.
+  const idm = body.match(/\[#(\d+)\]/);
+  return { position: Number(m[1]), waveId: idm ? Number(idm[1]) : null };
 }
 
 type SessionGroup = { key: string; label: string; calls: Entry[]; errors: number };
@@ -3733,15 +3760,15 @@ function buildCallGroups(entries: Entry[], waves: Wave[]): CallGroup[] {
       seenOrder.push(key);
     }
   };
-  let currentPos: number | null = null;
+  let currentKey: string | null = null;
   for (const e of entries) {
     if (e.kind === "status") {
       const b = parseWaveBoundary(e.body);
-      if (b) currentPos = b.position;
+      if (b) currentKey = b.waveId !== null ? `wave-id-${b.waveId}` : `wave-${b.position}`;
       continue;
     }
     if (e.kind !== "tool_call") continue;
-    assign(currentPos === null ? "pre" : `wave-${currentPos}`, e);
+    assign(currentKey === null ? "pre" : currentKey, e);
   }
   const makeGroup = (key: string, label: string, sub: string): CallGroup => {
     const calls = byKey.get(key) ?? [];
@@ -3770,11 +3797,17 @@ function buildCallGroups(entries: Entry[], waves: Wave[]): CallGroup[] {
   const groups: CallGroup[] = [];
   if (byKey.has("pre"))
     groups.push(makeGroup("pre", "Pre-wave", "Calls before the first wave status change"));
-  for (const w of waves)
-    groups.push(makeGroup(`wave-${w.position}`, `Wave ${w.position} — ${w.title}`, `Wave status: ${w.status}`));
+  for (const w of waves) {
+    const idKey = `wave-id-${w.id}`;
+    const key = byKey.has(idKey) ? idKey : `wave-${w.position}`;
+    groups.push(makeGroup(key, `Wave ${w.position} — ${w.title}`, `Wave status: ${w.status}`));
+  }
   for (const key of seenOrder) {
     if (key !== "pre" && !groups.some((g) => g.key === key)) {
-      groups.push(makeGroup(key, `Wave ${key.replace("wave-", "")}`, "Named by a status entry; no longer on the wave TODO"));
+      const label = key.startsWith("wave-id-")
+        ? `Wave #${key.slice("wave-id-".length)}`
+        : `Wave ${key.replace("wave-", "")}`;
+      groups.push(makeGroup(key, label, "Named by a status entry; no longer on the wave TODO"));
     }
   }
   return groups;
