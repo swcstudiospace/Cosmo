@@ -1,0 +1,343 @@
+{
+  "briefHash": "231f77aba31450c6b6cc3f4b1dba29aa8bb48b71045fd907ac90239aba6bfe4b",
+  "verdict": {
+    "briefHash": "231f77aba31450c6b6cc3f4b1dba29aa8bb48b71045fd907ac90239aba6bfe4b",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 139,
+    "headSha": "6052cb4c94b183b2c3da66cbde17a174d92fad2e",
+    "round": 1,
+    "score": {
+      "score": 1.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 3,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "6052cb4c94b183b2c3da66cbde17a174d92fad2e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/redteam/pack/marketplace/plugin.json still describes the pack as having 'seven hat skills' after black-specter, black-wraith, blue-sentinel, blue-warden, white-arbiter and white-auditor we",
+        "body": "omega_prime/redteam/pack/marketplace/plugin.json still describes the pack as having 'seven hat skills' after black-specter, black-wraith, blue-sentinel, blue-warden, white-arbiter and white-auditor were removed; only dark-purple remains in the skills list.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "6052cb4c94b183b2c3da66cbde17a174d92fad2e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "The surviving dark-purple full-loop skill still references the removed black/blue/white tempest tools (acknowledged in the added receipt's unverified list), so /dark-purple will dispatch to tools that",
+        "body": "The surviving dark-purple full-loop skill still references the removed black/blue/white tempest tools (acknowledged in the added receipt's unverified list), so /dark-purple will dispatch to tools that no longer exist in REDTEAM_TOOL_NAMES.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "6052cb4c94b183b2c3da66cbde17a174d92fad2e",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/redteam/roe.py's grant_scope_filter docstring example still names removed tools (acknowledged in the added receipt), leaving stale guidance whose example scope no longer matches any regist",
+        "body": "omega_prime/redteam/roe.py's grant_scope_filter docstring example still names removed tools (acknowledged in the added receipt), leaving stale guidance whose example scope no longer matches any registered tool.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "6052cb4c94b183b2c3da66cbde17a174d92fad2e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json",
+          "lineStart": 1,
+          "side": "RIGHT"
+        },
+        "title": "Incomplete decommissioning leaves a documented bypass around the removed MCP tools: the backend routes and the surviving dark-purple/external skill copies still name the retired black/blue/white endpo",
+        "body": "Incomplete decommissioning leaves a documented bypass around the removed MCP tools: the backend routes and the surviving dark-purple/external skill copies still name the retired black/blue/white endpoints, and the skills' curl fallback reaches them directly on loopback with no token, outside the roster/policy/MCP adapter the PR updated.\n\nChain: 1) PR removes tempest_black_*/blue_*/white_* from REDTEAM_TOOL_NAMES, roster, policy and catalog, but the separate backend gitlink/routes are unchanged and the receipt admits the 39 removed skills still exist as local custom-skill copies and that the surviving dark-purple skill (and roe.py docstring) still reference removed tools. 2) An attacker who can prompt a seat/agent (directly, or via prompt injection in mission/task/findings content the agent processes) invokes /dark-purple or a residual /black-*, /blue-* or /white-* skill. 3) Per the dual-path pattern documented throughout the deleted skills, the agent falls back to curl http://127.0.0.1:3333/api/teams/black/*, /api/teams/blue/* or /api/teams/white/* when the MCP tool is absent; loopback needs no bearer token. 4) The agent obtains the retired cover/noise/exfil, gaps/rules/hardening/coverage/workflow and white ROE/evidence/report/stage results while bypassing the 11-tool roster/policy gate and adapter logging, defeating the intended retirement/default-off posture (catalogue describes these endpoints as read-only/staged, hence minor).",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff itself: the receipt's unverified admissions (external omega-black-*, omega-blue-*, omega-white-* copies still present; dark-purple still naming removed tools) plus the deleted skills' documented curl-to-loopback fallback with no token required on loopback.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "7 parts across 37 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 4 confidence 0.7"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (17 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797547974290,
+    "signature": "78267262ed26feb86b8bb0cecffb381ec4e4c751e0b8c0ad6cb79e7515382767"
+  },
+  "panelScore": {
+    "score": 1.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (17 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json|security|Incomplete decommissioning leaves a documented bypass around the removed MCP tools: the backend routes and the surviving",
+      "|correctness|The surviving dark-purple full-loop skill still references the removed black/blue/white tempest tools (acknowledged in t",
+      "|correctness|omega_prime/redteam/pack/marketplace/plugin.json still describes the pack as having 'seven hat skills' after black-spect",
+      "|correctness|omega_prime/redteam/roe.py's grant_scope_filter docstring example still names removed tools (acknowledged in the added r"
+    ],
+    "incumbentOnly": [
+      "omega_prime/redteam/pack/marketplace/plugin.json|correctness|Plugin manifest description still claims 'seven hat skills' after removal of the six hat skills (black-specter, black-wr",
+      "omega_prime/redteam/pack/skills/dark-purple/SKILL.md|correctness|Removal is incomplete in retained Purple surface: dark-purple skill (kept in this PR) still references the removed tempe",
+      "omega_prime/redteam/roe.py|correctness|omega_prime/redteam/roe.py grant_scope_filter docstring example still names removed tools (acknowledged in receipt as de"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-139-6052cb4c94b1",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

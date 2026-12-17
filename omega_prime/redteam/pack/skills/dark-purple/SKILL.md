@@ -7,9 +7,15 @@ description: >-
 ---
 # Dark purple
 
+> Interim gate: until the Purple slice lands, do not run this loop
+> end-to-end. The colour MCP tools and the black, blue, and white hat
+> skills were removed (only surviving tools are registered); if invoked,
+> report the loop as parked and stop rather than dispatching to removed
+> tools. The steps below are retained for that slice.
+
 The full loop in one command: red findings, black pressure, blue
 detection, white verdict, report. This file sets the order; the hat
-details live in the black, blue, and white hat skills.
+details formerly lived in the black, blue, and white hat skills.
 
 Shared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,
 lifecycle, parked/resume): see `../GRAMMAR.md`.
@@ -51,8 +57,7 @@ Relay the finding count before moving on, quoting the mission id.
 
 Dispatch the tradecraft critique and the exfil check with
 `tempest_hat_dispatch` (hats `specter`, then `wraith`), then read the
-cover review the backend computes over the active red plan — the
-`tempest_black_cover` MCP tool, or:
+cover review the backend computes over the active red plan directly:
 
 ```bash
 curl -s http://127.0.0.1:3333/api/teams/black/cover
@@ -66,7 +71,7 @@ doctrine phase with its matched technique ids and checklist items
 
 Dispatch the coverage work with `tempest_hat_dispatch` (hats `sentinel`,
 then `warden`), then read the detection-coverage report over the whole
-findings ledger — the `tempest_blue_gaps` MCP tool, or:
+findings ledger directly:
 
 ```bash
 curl -s http://127.0.0.1:3333/api/teams/blue/gaps
@@ -79,7 +84,7 @@ Relay the `gaps` array as the backend returned it — per finding
 ## 5. White verdict
 
 Dispatch hats `arbiter`, then `auditor`, with `tempest_hat_dispatch`,
-then read the ROE state on record — the `tempest_white_roe` MCP tool, or:
+then read the ROE state on record directly:
 
 ```bash
 curl -s http://127.0.0.1:3333/api/teams/white/roe
