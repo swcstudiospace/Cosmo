@@ -5802,7 +5802,16 @@ function CommandsView() {
               </p>
               {(() => {
                 const pin = vendoredPinFor(vendoredRegistries, source.key);
-                if (!pin) return null;
+                // Recorded source keys are enum-constrained server-side to
+                // pin keys (omega-prime/realm/core/ultrathink), so a miss
+                // means a future/legacy key — say so instead of rendering
+                // nothing.
+                if (!pin)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      No vendored pin for source “{source.key}” in this build.
+                    </p>
+                  );
                 return (
                   <p className="mt-0.5 text-[13px] text-[var(--dim)]">
                     Vendored pin (Wave 75):{" "}

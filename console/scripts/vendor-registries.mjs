@@ -99,7 +99,29 @@ function extractGitFrontmatterDir(pin) {
   return { entries, observedHead };
 }
 
+// The VPS SSH wrapper executes its single string argument in a remote
+// shell, so every pins.json value interpolated into it is validated first:
+// pinnedCommit must be a 40-hex hash and paths must match a strict
+// allowlist (no whitespace or shell metacharacters, no leading "-").
+function assertRemotePin(pin, { commit = false, registry = false } = {}) {
+  if (commit && !/^[0-9a-f]{40}$/i.test(pin.pinnedCommit ?? "")) {
+    throw new Error(`pinnedCommit for ${pin.key} is not a 40-hex commit hash: ${pin.pinnedCommit}`);
+  }
+  const pathOk = (v) =>
+    typeof v === "string" &&
+    /^[A-Za-z0-9_./~:-]+$/.test(v) &&
+    !v.startsWith("-") &&
+    !v.includes("..");
+  if (!pathOk(pin.vpsPath)) {
+    throw new Error(`vpsPath for ${pin.key} is not a safe remote path: ${pin.vpsPath}`);
+  }
+  if (registry && !pathOk(pin.registryPath)) {
+    throw new Error(`registryPath for ${pin.key} is not a safe remote path: ${pin.registryPath}`);
+  }
+}
+
 function extractVpsGitShowJson(pin) {
+  assertRemotePin(pin, { commit: true, registry: true });
   const remote = `git -C ${pin.vpsPath} show ${pin.pinnedCommit}:${pin.registryPath}`;
   const raw = run(vpsSsh, [remote]);
   const data = JSON.parse(raw);
@@ -112,6 +134,7 @@ function extractVpsGitShowJson(pin) {
 }
 
 function extractConnectorListTools(pin) {
+  assertRemotePin(pin);
   const helper = expand(pin.helper);
   const raw = run("python3", [helper, "list-tools"]);
   const data = JSON.parse(raw);
@@ -146,8 +169,32 @@ function extractGhTree(pin) {
       .replace(/\s+/g, "");
   const decode = (b64) => Buffer.from(b64, "base64").toString("utf8");
   const topLevel = (text, key) => {
-    const m = text.match(new RegExp(`^${key}:\\s*["']?(.+?)["']?\\s*$`, "m"));
-    return m ? m[1] : null;
+    const lines = text.split(/\r?\n/);
+    const idx = lines.findIndex((l) => new RegExp(`^${key}:\\s*(.*)$`).test(l));
+    if (idx === -1) return null;
+    const rest = lines[idx].match(new RegExp(`^${key}:\\s*(.*)$`))[1].trim();
+    // YAML block scalar (>, >-, |, |-, optional chomping/indent indicator):
+    // the value is the following indented lines, never the indicator itself.
+    if (/^([>|])[+-]?\d*$/.test(rest) || /^([>|])\d*[+-]?$/.test(rest)) {
+      const folded = rest.startsWith(">");
+      const block = [];
+      let indent = null;
+      for (let i = idx + 1; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.trim() === "") {
+          block.push("");
+          continue;
+        }
+        const m = line.match(/^(\s+)/);
+        if (!m) break;
+        if (indent === null) indent = m[1].length;
+        if (m[1].length < indent) break;
+        block.push(line.slice(indent));
+      }
+      const value = (folded ? block.join(" ") : block.join("\n")).replace(/\s+/g, " ").trim();
+      return value || null;
+    }
+    return rest.replace(/^["']|["']$/g, "") || null;
   };
   const entries = [];
   for (const p of workflows) {
@@ -271,6 +318,38 @@ for (const pin of pinsDoc.projects) {
         extractedAt: prev.extractedAt,
         manifest: `registries/${pin.key}/commands.manifest.json`,
         note: "Previous vendored manifest kept — this run's extraction failed; see the run output.",
+      });
+    } else {
+      // No previous manifest and no declared gap: record an explicit gap
+      // (manifest + index row) so the project is never silently dropped
+      // from the index this run writes.
+      const reason = `Extraction failed and no previous vendored manifest exists: ${failures[failures.length - 1].error}`;
+      const manifest = {
+        schema: "omega-prime-console/commands.manifest/v1",
+        project: pin.key,
+        title: pin.title,
+        sourceRepo: pin.sourceRepo,
+        pinnedCommit: pin.pinnedCommit,
+        registryPath: pin.registryPath,
+        status: "gap",
+        extractedAt,
+        extraction: { method: pin.method, detail: pin.methodDetail, extractedBy: "console/scripts/vendor-registries.mjs" },
+        entryCount: 0,
+        entries: [],
+        gapReason: reason,
+      };
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+      indexRows.push({
+        project: pin.key,
+        title: pin.title,
+        sourceRepo: pin.sourceRepo,
+        pinnedCommit: pin.pinnedCommit,
+        status: "gap",
+        entryCount: 0,
+        extractedAt,
+        manifest: `registries/${pin.key}/commands.manifest.json`,
+        note: reason,
       });
     }
   }

@@ -73,17 +73,14 @@
     },
     {
       "name": "Install Muse CLI (org pinned)",
-      "description": ">-",
       "meta": "composite action · install-muse-cli"
     },
     {
       "name": "Install Omp CLI (org)",
-      "description": ">-",
       "meta": "composite action · install-omp-cli"
     },
     {
       "name": "Install Qwen CLI (org pinned)",
-      "description": ">-",
       "meta": "composite action · install-qwen-cli"
     },
     {
@@ -96,7 +93,6 @@
     },
     {
       "name": "Muse auth (org, fail-closed)",
-      "description": ">-",
       "meta": "composite action · muse-auth"
     },
     {
@@ -145,7 +141,6 @@
     },
     {
       "name": "Provider select (org, exhaustion-only hierarchy)",
-      "description": ">-",
       "meta": "composite action · provider-select"
     },
     {
@@ -154,7 +149,6 @@
     },
     {
       "name": "Qwen auth (org, soft-fail)",
-      "description": ">-",
       "meta": "composite action · qwen-auth"
     },
     {
@@ -191,17 +185,14 @@
     },
     {
       "name": "Setup Bun (org pinned)",
-      "description": ">-",
       "meta": "composite action · setup-bun-pinned"
     },
     {
       "name": "Setup Core (gsd-pstack, org pinned)",
-      "description": ">-",
       "meta": "composite action · setup-core"
     },
     {
       "name": "Setup Node (org pinned)",
-      "description": ">-",
       "meta": "composite action · setup-node-pinned"
     },
     {
