@@ -234,10 +234,7 @@ def test_hats_list_projects_teams_and_hats_from_the_responses():
     assert body == {
         "tool": "tempest_hats_list",
         "ok": True,
-        "teams": [
-            {"team": "black", "grants": ["gate"]},
-            {"team": "blue", "grants": ["detect"]},
-        ],
+        "teams": [],
         "hats": [{"hat": "recon", "grants": ["scan"], "hasPrompt": True}],
     }
     assert transport.calls == [
@@ -285,6 +282,58 @@ def test_hat_dispatch_spawns_then_tasks_the_spawned_operator():
             },
         ),
     ]
+
+
+def test_operator_task_fails_closed_and_gates_colour_entries():
+    # List failure: no task POST.
+    routes = _routes()
+    routes[("GET", "/api/operators/list")] = (503, {"error": "down"})
+    client, transport = _client(FakeTransport(routes))
+    body = client.operator_task("op-1", "t", "d")
+    assert body["ok"] is False and "operator_unverified" in body["error"]
+    assert transport.calls == [("GET", "/api/operators/list", None)]
+    # Unlisted id: no task POST.
+    client, transport = _client()
+    body = client.operator_task("ghost-1", "t", "d")
+    assert body["ok"] is False and "operator_unverified" in body["error"]
+    assert transport.calls == [("GET", "/api/operators/list", None)]
+    # Colour entry under an unfamiliar field name: refused, no POST.
+    routes = _routes(
+        **{("GET", "/api/operators/list"): (200, {"operators": [
+            {"id": "bad-1", "customHat": "Black Specter Team"},
+            {"id": "warden-01", "name": "warden-01", "archetype": "recon"},
+        ]})}
+    )
+    routes[("POST", "/api/operators/warden-01/task")] = (200, {"accepted": True})
+    client, transport = _client(FakeTransport(routes))
+    assert client.operator_task("bad-1", "t", "d")["error"].startswith(
+        "colour_hat_gated:"
+    )
+    # Innocent warden-01 (recon) is not gated by name/id substring.
+    assert client.operator_task("warden-01", "t", "d")["data"]["accepted"] is True
+
+
+def test_colour_gates_cover_variants_dict_operators_and_hat_keys():
+    client, transport = _client()
+    for hat in ("specterblack", "Black Specter Team", "blackspecterteam",
+                "Black\u0405pecter"):
+        assert client.hat_dispatch(hat=hat, task="go")["error"].startswith(
+            "colour_hat_gated:"
+        ), hat
+    for ops in ([{"archetype": "recon", "hat": "specter-black"}],
+                {"custom": "Black Specter Team"},
+                [{"nested": {"kind": "blue-warden"}}]):
+        assert client.mission_start(
+            name="n", operators=ops
+        )["error"].startswith("colour_hat_gated:")
+    assert transport.calls == []
+    routes = _routes()
+    routes[("GET", "/api/teams/tool-grants")] = (200, {"grants": {
+        "Black Specter Team": ["x"], "BLACK": ["y"], "recon": ["scan"]}})
+    client, _ = _client(FakeTransport(routes))
+    body = client.hats_list()
+    assert body["teams"] == []
+    assert body["hats"] == [{"hat": "recon", "grants": ["scan"], "hasPrompt": True}]
 
 
 def test_hat_dispatch_gates_colour_hats_until_the_purple_slice():
