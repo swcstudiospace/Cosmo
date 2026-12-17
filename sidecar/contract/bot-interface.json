@@ -19,20 +19,8 @@
     "tempest_findings",
     "tempest_providers",
     "tempest_purple_synthesize",
-    "tempest_blue_gaps",
-    "tempest_blue_rules",
-    "tempest_blue_hardening",
-    "tempest_blue_coverage",
-    "tempest_black_workflow",
-    "tempest_white_stage",
-    "tempest_black_cover",
-    "tempest_black_noise",
-    "tempest_black_exfil",
-    "tempest_white_evidence",
-    "tempest_white_report",
-    "tempest_white_roe",
     "tempest_hats_list",
     "tempest_hat_dispatch"
   ],
-  "note": "Drift baseline for the red-team adapter surface: tool_names must equal omega_prime/tools/redteam.py REDTEAM_TOOL_NAMES exactly (23 names, upstream mcp-server.ts declaration order). Phase 79 plans 79-02/79-03 diff the live adapter against this file; any mismatch fails closed."
+  "note": "Drift baseline for the red-team adapter surface: tool_names must equal omega_prime/tools/redteam.py REDTEAM_TOOL_NAMES exactly (11 names, upstream mcp-server.ts declaration order). Phase 79 plans 79-02/79-03 diff the live adapter against this file; any mismatch fails closed."
 }
