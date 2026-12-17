@@ -1,16 +1,16 @@
 {
-  "briefHash": "76ae4915e1db494b95bf5280ed2c80f6f621d996d834d29b11fca821fe498dd1",
+  "briefHash": "976a5d407541d77364db31d176101d75d2f1339e2224596ebfe475bdf8e14bdc",
   "verdict": {
-    "briefHash": "76ae4915e1db494b95bf5280ed2c80f6f621d996d834d29b11fca821fe498dd1",
+    "briefHash": "976a5d407541d77364db31d176101d75d2f1339e2224596ebfe475bdf8e14bdc",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 139,
-    "headSha": "9ec287a7cdf950c252b354f8533e4ce1af041724",
+    "headSha": "b8e79fc6005f4050d4d6f8c520b7552856f0a317",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 2,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 2,
       "openMinors": 2,
       "openNits": 0,
       "minorDeduction": 1,
@@ -25,16 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 139,
-        "headSha": "9ec287a7cdf950c252b354f8533e4ce1af041724",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/tools/redteam.py"
-        },
-        "title": "The colour-hat gate is enforced only inside hat_dispatch, but the PR retains operators_list, hats_list and the approval-required operator_task tool. An agent can learn colour operator ids from the ret",
-        "body": "The colour-hat gate is enforced only inside hat_dispatch, but the PR retains operators_list, hats_list and the approval-required operator_task tool. An agent can learn colour operator ids from the retained list tools and then task that operator directly, reaching the same colour-hat capability the gate was added to withhold, without ever passing the gated hat-name check.\n\nChain: 1. Retained read-only tempest_operators_list/tempest_hats_list expose existing operator ids and hat/team/grant projections, including colour hats (hats_list is retained and projects live tool grants). 2. The agent selects a specter/wraith/sentinel/warden/arbiter/auditor operator id. 3. It calls retained tempest_operator_task with that opaque operator id and its task; this path does not go through hat_dispatch, so the _COLOUR_HATS check never runs. 4. Approval, if prompted, shows direct operator tasking by id rather than the blocked hat name, so the colour-specific refusal is bypassed and the colour operator performs the task.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: docs/red-team.md lists direct operator tasking as a retained approval-required tool alongside hat dispatch, and the receipt lists operator_task/operators_list among the eleven surviving tools while the gate exists only in hat_dispatch.\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "b8e79fc6005f4050d4d6f8c520b7552856f0a317",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Security in omega_prime/tools/redteam.py: _is_colour_hat refusal is enforced only in hat_dispatch, while tempest_operators_list, tempest_hats_list and the approval-required tempest_operator_task remai",
+        "body": "Security in omega_prime/tools/redteam.py: _is_colour_hat refusal is enforced only in hat_dispatch, while tempest_operators_list, tempest_hats_list and the approval-required tempest_operator_task remain registered without a colour check, so a colour operator id learned from the list tools can be tasked directly and bypass the gate.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +42,54 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 139,
-        "headSha": "9ec287a7cdf950c252b354f8533e4ce1af041724",
+        "headSha": "b8e79fc6005f4050d4d6f8c520b7552856f0a317",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Security residual surface: docs state the T3MP3ST backend is separate upstream source reached via the redteam/ gitlink, deleted pack skills document unauthenticated loopback curl routes including PUT ",
+        "body": "Security residual surface: docs state the T3MP3ST backend is separate upstream source reached via the redteam/ gitlink, deleted pack skills document unauthenticated loopback curl routes including PUT /api/teams/white/roe, and .receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json admits local copies of the 39 removed skills still exist outside the repo; a seat with shell access can still reach the removed black/blue/white routes without the MCP roster or hat_dispatch gate.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "b8e79fc6005f4050d4d6f8c520b7552856f0a317",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json"
+          "path": "omega_prime/tools/redteam.py"
         },
-        "title": "Removal is repo-only: the backend routes and locally installed copies of the removed skills remain. The deleted skill texts instruct direct loopback curl (no token on loopback) to the removed black/bl",
-        "body": "Removal is repo-only: the backend routes and locally installed copies of the removed skills remain. The deleted skill texts instruct direct loopback curl (no token on loopback) to the removed black/blue/white routes, including PUT /api/teams/white/roe which records ROE text/actions. The receipt itself admits the Muse custom-skill copies of the 39 removed black/blue/white skills still exist outside the repository, so a seat can resurrect the removed surface and even rewrite the on-record ROE without any registered MCP tool.\n\nChain: 1. Agent loads a stale local omega-black-*/omega-blue-*/omega-white-* skill copy that the receipt admits still exists outside the repo. 2. Following that skill, agent calls the still-live loopback backend directly (127.0.0.1:3333, no token needed on loopback per the deleted skills), bypassing the roster/policy/MCP removal and the hat_dispatch gate entirely. 3. For white-roe-parse instructions, agent PUTs attacker-chosen ROE text with permissive allowedTargets/allowActive to /api/teams/white/roe. 4. Subsequent ROE adjudication and mission/operator actions are judged against the attacker-written ROE, yielding compliant verdicts for out-of-original-scope actions.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the receipt's unverified list admits the 39 removed skill copies still exist at ~/workspace/custom-skills/omega-black-*, omega-blue-*, omega-white-*, and the deleted white-roe-parse skill text in this diff documents the unauthenticated loopback PUT route that records ROE text and actions.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The colour-hat gate only runs in hat_dispatch, but the retained enumeration and direct-tasking tools plus the still-live unauthenticated loopback backend let a rogue seat both execute a colour operato",
+        "body": "The colour-hat gate only runs in hat_dispatch, but the retained enumeration and direct-tasking tools plus the still-live unauthenticated loopback backend let a rogue seat both execute a colour operator and rewrite the ROE that judges it, ending with a compliant record for an out-of-scope active action.\n\nChain: 1. Rogue/compromised seat calls retained no-approval tempest_hats_list/tempest_operators_list; hats_list is documented in the diff as GET /api/teams/tool-grants + /api/operators/prompts, exposing colour hats (specter/wraith/sentinel/warden/arbiter/auditor), their live grants and operator ids/prompts. 2. Seat calls retained approval-required tempest_operator_task directly with a colour operator id; this path never enters hat_dispatch, so the new _COLOUR_HATS/_is_colour_hat check in hat_dispatch never runs, and any approval prompt shows only an opaque operator id and task text. 3. Colour/black operator performs the tasked active work with its backend tool grants. 4. Using a stale local copy of a deleted skill (receipt admits the 39 omega-black-*/omega-blue-*/omega-white-* copies still exist at ~/workspace/custom-skills/ outside the repo) or the deleted skill text still in git history, seat curls the still-live loopback backend at 127.0.0.1:3333, which the deleted skills state needs no token on loopback, bypassing the roster/policy/MCP removal entirely. 5. Following deleted white-roe-parse, seat PUTs attacker-chosen ROE text with permissive allowedTargets/allowActive to /api/teams/white/roe, so subsequent backend ROE adjudication judges the action against the attacker-written ROE. 6. Result: unauthorised out-of-scope active execution is recorded with compliant ROE verdicts, and no retained white tool remains registered to contradict the rewritten record.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the receipt's unverified list admits the 39 removed skill copies still exist outside the repository, and the deleted white-roe-parse/white-*/black-* skill texts in this diff document the unauthenticated loopback routes including PUT /api/teams/white/roe; the hats_list schema independently documents /api/operators/prompts exposure.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "b8e79fc6005f4050d4d6f8c520b7552856f0a317",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/redteam/pack/skills/dark-purple/SKILL.md"
+        },
+        "title": "The retained no-approval tempest_purple_synthesize can launder fabricated findings/detections into a compliant posture verdict, especially combined with the direct backend route the removed dark-purpl",
+        "body": "The retained no-approval tempest_purple_synthesize can launder fabricated findings/detections into a compliant posture verdict, especially combined with the direct backend route the removed dark-purple skill documented.\n\nChain: 1. Seat obtains or fabricates findings (e.g. via a colour operator tasked through operator_task, or directly) and crafts a matching detections[] array claiming coverage. 2. Seat calls retained tempest_purple_synthesize, which requires no approval and whose registered schema now exposes only findings/detections with no verdictsByFinding pinning parameter. 3. Either the seat orders the findings/detections arrays so the backend's documented positional-fallback pairing (per the pre-change dark-purple text removed in this diff: omit verdictsByFinding and the backend pairs verdicts positionally) attributes a benign detection to the malicious finding, or the seat bypasses MCP with a direct POST to /api/teams/purple/synthesize supplying verdictsByFinding as the deleted skill instructed, loopback-unauthenticated. 4. Synthesis returns a coverageMatrix row with compliant verdict and low residualRisk for the target finding. 5. Downstream report/mission review trusts the synthesised posture, so an uncovered or out-of-scope finding ships as covered/compliant.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the pre-change dark-purple SKILL.md text deleted here documents both the direct POST /api/teams/purple/synthesize curl with verdictsByFinding and the positional-fallback correlation when it is omitted, while the tool-catalogue diff confirms tempest_purple_synthesize is retained as read-only/no-approval.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -72,8 +106,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+        "status": "ran",
+        "detail": "score 4 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -202,14 +236,14 @@
         }
       ]
     },
-    "synthesisAt": 1797548892999,
-    "signature": "9f40747f629f4eef9d15b5ba472bb098a620d1dd33b6b1b82457470e444f79f0"
+    "synthesisAt": 1797549162038,
+    "signature": "be00da1408ad336f026fc833bcae3e91a1a78778d03ba745664cf3bc7d56422b"
   },
   "panelScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -220,13 +254,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 1,
+    "openMajors": 2,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -249,18 +283,23 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json|security|Removal is repo-only: the backend routes and locally installed copies of the removed skills remain. The deleted skill te",
-      "omega_prime/tools/redteam.py|security|The colour-hat gate is enforced only inside hat_dispatch, but the PR retains operators_list, hats_list and the approval-"
+      "omega_prime/redteam/pack/skills/dark-purple/SKILL.md|security|The retained no-approval tempest_purple_synthesize can launder fabricated findings/detections into a compliant posture v",
+      "omega_prime/tools/redteam.py|security|The colour-hat gate only runs in hat_dispatch, but the retained enumeration and direct-tasking tools plus the still-live",
+      "|correctness|Security in omega_prime/tools/redteam.py: _is_colour_hat refusal is enforced only in hat_dispatch, while tempest_operato",
+      "|correctness|Security residual surface: docs state the T3MP3ST backend is separate upstream source reached via the redteam/ gitlink, "
     ],
     "incumbentOnly": [
-      "omega_prime/tools/redteam.py|security|The colour-hat gate in hat_dispatch only matches the exact bare hat name after strip/lowercase, so prefixed/alternate sp",
-      "|correctness|Installed TRACE_TRACE_TRACE_TOOLS re-export tools with 'trace' in the name for the Rouge discipline tool surface, but th"
+      ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json|security|Removal is repo-only: the diff deletes the skill texts but the upstream backend routes on 127.0.0.1:3333 (no token on lo",
+      "omega_prime/redteam/pack/skills/dark-purple/SKILL.md|security|Removal is enforced only at the MCP adapter/roster layer while the upstream loopback backend routes and their unauthenti",
+      "omega_prime/tools/redteam.py|correctness|_is_colour_hat uses substring matching on the compacted hat string (any colour in compact), so innocent hat names contai",
+      "omega_prime/tools/redteam.py|security|Colour-hat gate bypass via direct operator tasking: _is_colour_hat is checked only in hat_dispatch (omega_prime/tools/re",
+      "omega_prime/tools/redteam.py|security|The colour-hat gate in hat_dispatch is bypassed by combining retained discovery tools with retained direct operator task"
     ]
   },
   "perLens": [
@@ -273,9 +312,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -301,7 +340,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-139-9ec287a7cdf9",
+    "runId": "ci-swcstudiospace/Omega-Prime-139-b8e79fc6005f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

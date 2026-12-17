@@ -182,7 +182,8 @@ def test_dispatch_routes_posts_per_the_contract_table():
     )
     assert tasked["data"]["accepted"] is True
     assert transport.calls == [
-        ("POST", "/api/operators/op-1/task", {"taskName": "t", "taskDescription": "d"})
+        ("GET", "/api/operators/list", None),
+        ("POST", "/api/operators/op-1/task", {"taskName": "t", "taskDescription": "d"}),
     ]
     transport.calls.clear()
     missing = json.loads(registry.dispatch("tempest_operator_task", {"taskName": "t"}))

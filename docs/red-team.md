@@ -161,10 +161,30 @@ The four approval-required tools are the state-changing ones: mission
 start and stop, direct operator tasking, and hat dispatch. They are
 gated like any other tool in the host; see [Tool host](tool-host.md)
 for the gate mechanics and the `--approve` flag. Until the Purple slice
-lands, `tempest_hat_dispatch` refuses the colour-team hats `specter`,
-`wraith`, `sentinel`, `warden`, `arbiter`, and `auditor` in code (no
-spawn or task request is sent), so the removed black/blue/white tools
-cannot be reached through the retained dispatch tool.
+lands, the colour-team hats `specter`, `wraith`, `sentinel`, `warden`,
+`arbiter`, and `auditor` are gated in code by exact tokenised alias
+matching (bare and black/blue/white-prefixed spellings, unicode-folded;
+no spawn or task request is sent): `tempest_hat_dispatch` refuses them,
+`tempest_mission_start` refuses them in `operators`, `tempest_operators_list`
+and `tempest_hats_list` exclude colour operators/hats, and
+`tempest_operator_task` resolves the opaque operator id against the live
+operators list and refuses a positively identified colour operator. So
+the removed black/blue/white tools cannot be reached through the
+retained MCP tools.
+
+**Repo-only removal — the upstream surface is not removed.** This change
+deletes only repo texts, roster/policy entries, and MCP tools. The
+upstream backend on `127.0.0.1:3333` still serves its routes (no token
+required on loopback), and locally installed custom-skill copies of the
+removed skills remain live outside the repo. Any seat or operator with
+shell/`curl` access can therefore still call e.g. `/api/teams/black/*`,
+`/api/teams/blue/*`, `/api/teams/white/*` directly — including
+`PUT /api/teams/white/roe` to rewrite the on-record ROE — bypassing the
+roster, policy, and MCP removal entirely. Do not claim the black/blue/
+white surface is removed until the backend routes are removed upstream
+or loopback auth (a required bearer token even on `127.0.0.1`) is
+enforced there, and the installed custom-skill copies are retired;
+until then treat loopback gateway access as fully privileged.
 
 ## Slash commands
 

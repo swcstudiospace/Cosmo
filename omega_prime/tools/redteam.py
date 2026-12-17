@@ -17,6 +17,8 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
+import unicodedata
 import urllib.parse
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -39,22 +41,119 @@ REDTEAM_TOOL_NAMES = (
 )
 
 # Colour-team hats whose MCP tools and pack skills were removed. They stay
-# gated in ``hat_dispatch`` until the Purple slice lands; dispatching one
-# must not resurrect the removed black/blue/white surface.
+# gated until the Purple slice lands; dispatching or tasking one must not
+# resurrect the removed black/blue/white surface. Matching is exact against
+# known aliases (bare and black/blue/white-prefixed), tokenised after
+# unicode/confusable normalisation -- never substring matching, so a
+# distinct longer name merely containing a colour word is not gated.
 _COLOUR_HATS = frozenset(
     {"specter", "wraith", "sentinel", "warden", "arbiter", "auditor"}
 )
+_COLOUR_TEAMS = frozenset({"black", "blue", "white"})
+_COLOUR_ALIASES = frozenset(
+    {(hat,) for hat in _COLOUR_HATS}
+    | {(team, hat) for team in _COLOUR_TEAMS for hat in _COLOUR_HATS}
+)
+_COMPACT_COLOUR_ALIASES = frozenset(
+    "".join(alias) for alias in _COLOUR_ALIASES
+)
+# Cyrillic/Greek lookalikes for latin letters, folded before tokenising so
+# a confusable spelling of a gated alias cannot slip past the gate.
+_CONFUSABLES = str.maketrans(
+    {
+        "\u0430": "a", "\u03b1": "a",
+        "\u0441": "c", "\u03f2": "c",
+        "\u0435": "e", "\u03b5": "e",
+        "\u04bb": "h", "\u03b7": "h",
+        "\u0456": "i", "\u03b9": "i", "\u04cf": "i",
+        "\u0458": "j",
+        "\u043a": "k", "\u03ba": "k",
+        "\u043c": "m",
+        "\u043e": "o", "\u03bf": "o",
+        "\u0440": "p", "\u03c1": "p",
+        "\u0455": "s",
+        "\u0442": "t", "\u03c4": "t",
+        "\u0445": "x", "\u03c7": "x",
+        "\u0443": "y", "\u03b3": "y", "\u03bd": "y",
+    }
+)
 
 
-def _is_colour_hat(hat: str) -> bool:
-    """True for any spelling of a gated colour hat.
+def _hat_tokens(value: str) -> tuple[str, ...]:
+    """Normalised tokens: NFKC/confusable-folded, camel-split, alnum runs."""
+    folded = unicodedata.normalize("NFKC", value).translate(_CONFUSABLES)
+    folded = "".join(
+        ch
+        for ch in unicodedata.normalize("NFKD", folded)
+        if unicodedata.category(ch) != "Mn"
+    ).translate(_CONFUSABLES)
+    folded = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", folded)
+    folded = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", " ", folded)
+    return tuple(re.findall(r"[a-z0-9]+", folded.lower()))
 
-    Normalises case and separators so prefixed pack-style names such as
-    ``black-specter``, ``black_specter`` or ``BlackSpecter`` gate the same
-    as the bare ``specter`` -- a prefix must not resurrect a removed hat.
+
+def _is_colour_hat(hat: Any) -> bool:
+    """True only for an exact gated alias (tokenised or compacted).
+
+    ``black-specter``, ``black_specter``, ``BlackSpecter`` and the bare
+    ``specter`` gate; a longer distinct name containing a colour word as
+    part of a token (``wardenmaster``) does not.
     """
-    compact = "".join(ch for ch in hat.lower() if ch.isascii() and ch.isalnum())
-    return any(colour in compact for colour in _COLOUR_HATS)
+    if not isinstance(hat, str):
+        return False
+    tokens = _hat_tokens(hat)
+    return tokens in _COLOUR_ALIASES or "".join(tokens) in _COMPACT_COLOUR_ALIASES
+
+
+def _tokens_include_colour(value: Any) -> bool:
+    """True when any token of ``value`` is a gated colour hat/team."""
+    if not isinstance(value, str):
+        return False
+    tokens = _hat_tokens(value)
+    return bool(set(tokens) & _COLOUR_HATS) or tokens in _COLOUR_ALIASES
+
+
+def _operator_is_colour(entry: Any) -> bool:
+    """True when an operators-list entry identifies as a colour operator."""
+    if isinstance(entry, str):
+        return _tokens_include_colour(entry)
+    if not isinstance(entry, dict):
+        return False
+    for field in (
+        "archetype",
+        "hat",
+        "role",
+        "operatorType",
+        "operator_type",
+        "kind",
+        "name",
+        "id",
+        "operatorId",
+        "operator_id",
+    ):
+        if _tokens_include_colour(entry.get(field)):
+            return True
+    for field in ("team", "parentTeam", "parent_team", "parent"):
+        value = entry.get(field)
+        if isinstance(value, str) and _hat_tokens(value) in (
+            {("black",), ("blue",), ("white",)}
+        ):
+            return True
+        if _tokens_include_colour(value):
+            return True
+    return False
+
+
+def _colour_refusal(tool: str, label: str, value: Any) -> dict[str, Any]:
+    return _error(
+        "colour_hat_gated",
+        f"{label} {value!r} is a colour-team hat/operator gated until the "
+        "Purple slice; no task was sent",
+        tool=tool,
+        ok=False,
+        stage="dispatch",
+        hat=value,
+    )
 
 DEFAULT_GATEWAY_URL = "http://127.0.0.1:3333"
 
@@ -574,6 +673,18 @@ class RedteamClient:
         operators: Any = None,
     ) -> dict[str, Any]:
         """Start a mission; absent args are dropped like JSON.stringify does."""
+        candidates = (
+            [operators]
+            if isinstance(operators, str)
+            else list(operators)
+            if isinstance(operators, (list, tuple, set, frozenset))
+            else []
+        )
+        for candidate in candidates:
+            if _is_colour_hat(candidate):
+                return _colour_refusal(
+                    "tempest_mission_start", "operator", candidate
+                )
         payload = {"name": name, "targets": targets, "operators": operators}
         return self._post(
             "/api/mission/start",
@@ -595,8 +706,20 @@ class RedteamClient:
         return self._get("/api/mission/report", tool="tempest_report")
 
     def operators_list(self) -> dict[str, Any]:
-        """Backend operators and their states."""
-        return self._get("/api/operators/list", tool="tempest_operators_list")
+        """Backend operators and their states, colour operators excluded."""
+        result = self._get("/api/operators/list", tool="tempest_operators_list")
+        if not result.get("ok"):
+            return result
+        data = result.get("data")
+        if isinstance(data, dict) and isinstance(data.get("operators"), list):
+            kept = [e for e in data["operators"] if not _operator_is_colour(e)]
+            if len(kept) != len(data["operators"]):
+                result = {**result, "data": {**data, "operators": kept}}
+        elif isinstance(data, list):
+            kept = [e for e in data if not _operator_is_colour(e)]
+            if len(kept) != len(data):
+                result = {**result, "data": kept}
+        return result
 
     def operator_task(
         self,
@@ -607,6 +730,39 @@ class RedteamClient:
         """Dispatch one task to one operator seat."""
         if not isinstance(operator_id, str) or not operator_id:
             return {"ok": False, "error": "operatorId required"}
+        if _operator_is_colour(operator_id):
+            return _colour_refusal(
+                "tempest_operator_task", "operator", operator_id
+            )
+        # Resolve the opaque id against the live list: a colour operator
+        # learned any other way must not be taskable directly. Best-effort:
+        # an unreachable/unlisted id falls through to the task POST, which
+        # fails on its own; only a positive colour identification refuses.
+        listed = self._get(
+            "/api/operators/list", tool="tempest_operator_task"
+        )
+        if listed.get("ok"):
+            data = listed.get("data")
+            entries = (
+                data.get("operators")
+                if isinstance(data, dict)
+                else data
+                if isinstance(data, list)
+                else []
+            )
+            if isinstance(entries, list):
+                for entry in entries:
+                    entry_id = (
+                        entry.get("id")
+                        or entry.get("operatorId")
+                        or entry.get("operator_id")
+                        if isinstance(entry, dict)
+                        else entry
+                    )
+                    if entry_id == operator_id and _operator_is_colour(entry):
+                        return _colour_refusal(
+                            "tempest_operator_task", "operator", operator_id
+                        )
         return self._post(
             f"/api/operators/{urllib.parse.quote(operator_id, safe='')}/task",
             {"taskName": task_name, "taskDescription": task_description},
@@ -685,7 +841,7 @@ class RedteamClient:
         hats = [
             {"hat": hat, "grants": record[hat], "hasPrompt": hat in prompted}
             for hat in record
-            if hat not in parent_teams
+            if hat not in parent_teams and not _is_colour_hat(hat)
         ]
         return {"tool": "tempest_hats_list", "ok": True, "teams": teams, "hats": hats}
 
