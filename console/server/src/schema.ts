@@ -1,4 +1,4 @@
-import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 // External tracker sync state (Wave 5): the last recorded Linear + Notion
 // state for a task, so drift between this Space and the external trackers
@@ -367,7 +367,15 @@ export const busEvents = sqliteTable("bus_events", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
+}, (t) => [
+  // Sequence numbers are the bus's ordering guarantee (PR #135 review
+  // F-1): global_seq is unique across the log and (task_id, task_seq) is
+  // unique per task, so a duplicate sequence can never be stored — a
+  // racing append fails and dead-letters instead of silently corrupting
+  // the exactly-once cursors consumers rely on.
+  uniqueIndex("bus_events_global_seq_unique").on(t.globalSeq),
+  uniqueIndex("bus_events_task_seq_unique").on(t.taskId, t.taskSeq),
+]);
 
 // Dead-letter queue (Wave 25): an emission that fails (or an event a
 // consumer rejects later) lands here with the error and the intended

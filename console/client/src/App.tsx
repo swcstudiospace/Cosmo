@@ -1918,9 +1918,18 @@ function waveAtTimeColor(status: string): string {
 function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) {
   const sorted = [...entries].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
   const [index, setIndex] = useState<number>(() => Math.max(0, sorted.length - 1));
+  const [following, setFollowing] = useState(true);
   const [customAt, setCustomAt] = useState("");
-  // Keep the scrubber at the latest entry until the user moves it.
-  const clampedIndex = sorted.length === 0 ? 0 : Math.min(index, sorted.length - 1);
+  // Keep the scrubber at the latest entry until the user moves it
+  // (PR #135 review F-8): while following, the position tracks the newest
+  // entry as polling appends; scrubbing away pins the position, and
+  // scrubbing back to the end resumes following.
+  const clampedIndex =
+    sorted.length === 0
+      ? 0
+      : following
+        ? sorted.length - 1
+        : Math.min(index, sorted.length - 1);
   const scrubAt = sorted[clampedIndex]?.createdAt ?? null;
   const effectiveAt = customAt ? new Date(customAt).toISOString() : scrubAt;
 
@@ -1962,7 +1971,12 @@ function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) 
           max={Math.max(0, sorted.length - 1)}
           step={1}
           value={clampedIndex}
-          onChange={(e) => { setCustomAt(""); setIndex(Number(e.target.value)); }}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            setCustomAt("");
+            setIndex(next);
+            setFollowing(next >= sorted.length - 1);
+          }}
           className="w-full"
           style={{ minHeight: "2rem" }}
         />
@@ -2684,7 +2698,9 @@ function useLiveUpdates(scope: { taskId?: number }): {
             ),
         );
         if (!overlaps) {
-          notePush();
+          // A push targeted only at other views says nothing about this
+          // view's freshness (PR #135 review F-7): it must not promote
+          // this view to "live" or touch its miss accounting.
           return;
         }
       }

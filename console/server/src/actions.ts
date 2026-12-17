@@ -14,7 +14,7 @@ z,
 type ActionsModule,
 type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 
@@ -62,11 +62,31 @@ const liveness = z.object({
   feedDarkAfterMinutes: z.number(),
 });
 
+// URLs that will be rendered as hrefs are accepted only with an http(s)
+// scheme (PR #135 review F-3): a stored javascript:/data: URL must never
+// be persisted and handed to the client as a clickable link.
+const httpUrl = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2000)
+  .refine(
+    (value) => {
+      try {
+        const parsed = new URL(value);
+        return parsed.protocol === "http:" || parsed.protocol === "https:";
+      } catch {
+        return false;
+      }
+    },
+    { message: "URL must be an http(s) URL." },
+  );
+
 const trackerSync = z.object({
   linear: z
     .object({
       issueId: z.string(),
-      url: z.string(),
+      url: httpUrl,
       status: z.string(),
       statusType: z.string(),
     })
@@ -74,7 +94,7 @@ const trackerSync = z.object({
   notion: z
     .object({
       pageId: z.string(),
-      url: z.string(),
+      url: httpUrl,
       title: z.string(),
     })
     .nullable(),
@@ -566,7 +586,8 @@ const slashLibrarySource = z.object({
   kindNote: z.string(),
   entries: z
     .array(slashLibraryEntry)
-    .min(1, "Every library source must carry at least one entry — an empty entries array is rejected."),
+    .min(1, "Every library source must carry at least one entry — an empty entries array is rejected.")
+    .max(2000, "A library source carries at most 2000 entries — larger payloads are rejected, not stored (PR #135 review F-11)."),
   sourceDetail: z.string(),
   generatedNote: z.string(),
 });
@@ -574,7 +595,8 @@ const slashLibrarySource = z.object({
 const slashLibraryInput = z.object({
   sources: z
     .array(slashLibrarySource)
-    .min(1, "A library snapshot needs at least one source."),
+    .min(1, "A library snapshot needs at least one source.")
+    .max(16, "A library snapshot carries at most 16 sources."),
   recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
   sourceNote: z.string(),
 });
@@ -639,8 +661,8 @@ const swarmSnapshotInput = z.object({
   seq: z.number().int().nonnegative(),
   swarmState: z.string().trim().min(1, "swarmState is required — the swarm state as read."),
   counts: swarmCounts,
-  lanes: z.array(swarmLane),
-  tasks: z.array(swarmTaskState),
+  lanes: z.array(swarmLane).max(2000),
+  tasks: z.array(swarmTaskState).max(5000),
   recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
   sourceNote: z.string().default(""),
 });
@@ -803,9 +825,9 @@ const upliftGraphInput = z.object({
     .string()
     .trim()
     .min(1, "phase is required — a short label like 'planning', 'answering' or 'planned'."),
-  nodes: z.array(upliftGraphNode).default([]),
-  edges: z.array(upliftGraphEdge).default([]),
-  waves: z.array(upliftGraphWave).default([]),
+  nodes: z.array(upliftGraphNode).max(5000).default([]),
+  edges: z.array(upliftGraphEdge).max(10000).default([]),
+  waves: z.array(upliftGraphWave).max(500).default([]),
   recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
   sourceNote: z.string().default(""),
 });
@@ -923,7 +945,7 @@ const ciSnapshotInput = z.object({
   status: ciRunStatus,
   conclusion: z.string().trim().min(1).nullable().optional(),
   headSha: z.string().trim().default(""),
-  jobs: z.array(ciJob).default([]),
+  jobs: z.array(ciJob).max(2000).default([]),
   checksSummary: ciChecksSummary,
   driverVerdict: z.string().trim().min(1).nullable().optional(),
   driverNote: z.string().nullable().optional(),
@@ -1116,8 +1138,8 @@ const issueTreeNode: z.ZodType<IssueTreeNodeInput> = z.lazy(() =>
   z.object({
     key: z.string().trim().min(1).max(80),
     title: z.string().trim().min(1).max(300),
-    url: z.string().trim().min(1).max(2000),
-    notionUrl: z.string().trim().max(2000).optional(),
+    url: httpUrl,
+    notionUrl: httpUrl.optional(),
     status: z.string().trim().max(80).optional(),
     children: z.array(issueTreeNode).default([]),
   }),
@@ -1150,6 +1172,35 @@ function countIssueNodes(nodes: IssueTreeNodeInput[]): number {
   for (const node of nodes) n += 1 + countIssueNodes(node.children ?? []);
   return n;
 }
+
+// The recording budget, enforced at the schema boundary (PR #135 review
+// F-11): the recursive children shape is bounded in depth and total size
+// before the payload is validated, persisted and re-parsed on later
+// reads — the handler's own 500-node check then never sees an oversized
+// tree. Depth 12 is far beyond any real Linear/Notion hierarchy here.
+const ISSUE_TREE_MAX_DEPTH = 12;
+const ISSUE_TREE_MAX_NODES = 500;
+const issueTreeIssues = z
+  .array(issueTreeNode)
+  .max(200)
+  .superRefine((issues, refineCtx) => {
+    let total = 0;
+    const walk = (nodes: IssueTreeNodeInput[], depth: number): boolean => {
+      if (depth > ISSUE_TREE_MAX_DEPTH) return false;
+      for (const node of nodes) {
+        total += 1;
+        if (total > ISSUE_TREE_MAX_NODES) return false;
+        if (!walk(node.children ?? [], depth + 1)) return false;
+      }
+      return true;
+    };
+    if (!walk(issues as IssueTreeNodeInput[], 1)) {
+      refineCtx.addIssue({
+        code: "custom",
+        message: `Issue tree exceeds the recording budget (max depth ${ISSUE_TREE_MAX_DEPTH}, max ${ISSUE_TREE_MAX_NODES} issues including children).`,
+      });
+    }
+  });
 
 type EventFieldSpec = { name: string; type: string };
 type EventSchemaSpec = {
@@ -1444,28 +1495,21 @@ async function appendBusEvent(
   payload: Record<string, unknown>,
 ): Promise<BusEventRow> {
   const db = ctx.db<typeof schema>();
-  const [lastGlobal] = await db
-    .select({ globalSeq: schema.busEvents.globalSeq })
-    .from(schema.busEvents)
-    .orderBy(desc(schema.busEvents.globalSeq))
-    .limit(1);
-  const globalSeq = (lastGlobal?.globalSeq ?? 0) + 1;
-  let taskSeq: number | null = null;
-  if (taskId !== null) {
-    const [lastTask] = await db
-      .select({ taskSeq: schema.busEvents.taskSeq })
-      .from(schema.busEvents)
-      .where(eq(schema.busEvents.taskId, taskId))
-      .orderBy(desc(schema.busEvents.taskSeq))
-      .limit(1);
-    taskSeq = (lastTask?.taskSeq ?? 0) + 1;
-  }
+  // Sequence numbers are computed inside the INSERT statement itself
+  // (PR #135 review F-1): a single statement is atomic in SQLite, so two
+  // concurrent emissions can never read the same max and both claim it.
+  // The unique indexes on global_seq and (task_id, task_seq) are the
+  // structural backstop — a racing append fails and dead-letters via
+  // emitEvent instead of storing a duplicate sequence.
   const [row] = await db
     .insert(schema.busEvents)
     .values({
-      globalSeq,
+      globalSeq: sql`(SELECT COALESCE(MAX(global_seq), 0) + 1 FROM bus_events)`,
       taskId,
-      taskSeq,
+      taskSeq:
+        taskId === null
+          ? null
+          : sql`(SELECT COALESCE(MAX(task_seq), 0) + 1 FROM bus_events WHERE task_id = ${taskId})`,
       type,
       schemaVersion: EVENT_SCHEMA_REGISTRY[type].version,
       payload,
@@ -2196,6 +2240,19 @@ async function resealFromEntryLocked(ctx: Ctx, taskId: number, entryId: number) 
   );
   const [first, ...rest] = statements;
   if (first) await db.batch([first, ...rest]);
+}
+
+// Existence gate for task-scoped writes (PR #135 review F-4): actions
+// that create rows under a taskId must refuse a task that does not exist,
+// so a stale or deleted id can never mint orphan entries, waves or
+// updates that corrupt counts, feeds and the audit chain's own checks.
+async function assertTaskExists(ctx: Ctx, taskId: number): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const [task] = await db
+    .select({ id: schema.tasks.id })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, taskId));
+  if (!task) throw new Error("That task no longer exists.");
 }
 
 async function appendEntry(
@@ -7821,6 +7878,7 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      await assertTaskExists(ctx, args.taskId);
       const id = await appendEntry(ctx, {
         taskId: args.taskId,
         kind: "reply",
@@ -7853,6 +7911,7 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      await assertTaskExists(ctx, args.taskId);
       const now = new Date();
       // Completion path: update the running entry in place.
       if (args.callId !== undefined) {
@@ -7947,6 +8006,7 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      await assertTaskExists(ctx, args.taskId);
       const now = new Date();
       const id = await appendEntry(ctx, {
         taskId: args.taskId,
@@ -8033,6 +8093,21 @@ export const Actions = {
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<{ ok: true }> => {
       const db = ctx.db<typeof schema>();
+      // The heartbeat may only move a call that is actually this task's
+      // running tool call (PR #135 review F-5): a mismatched id must fail
+      // loudly, never stamp another task's activity and report success.
+      const [entry] = await db
+        .select()
+        .from(schema.threadEntries)
+        .where(eq(schema.threadEntries.id, args.callId));
+      if (
+        !entry ||
+        entry.taskId !== args.taskId ||
+        entry.kind !== "tool_call" ||
+        entry.toolStatus !== "running"
+      ) {
+        throw new Error("That tool call is not running for this task.");
+      }
       const now = new Date();
       await db
         .update(schema.threadEntries)
@@ -8053,6 +8128,7 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      await assertTaskExists(ctx, args.taskId);
       const id = await appendEntry(ctx, {
         taskId: args.taskId,
         kind: "update",
@@ -8224,6 +8300,7 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      await assertTaskExists(ctx, args.taskId);
       const existing = await db
         .select()
         .from(schema.waves)
@@ -8255,6 +8332,7 @@ export const Actions = {
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<{ ok: true }> => {
       const db = ctx.db<typeof schema>();
+      await assertTaskExists(ctx, args.taskId);
       await db
         .update(schema.tasks)
         .set({ upliftedPrompt: args.upliftedPrompt, updatedAt: new Date() })
@@ -8292,17 +8370,22 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      // Filter in the query, not in memory (PR #135 review F-6): the
+      // reply filter and the limit both apply to replies themselves, so
+      // older replies are never crowded out by newer non-reply entries.
+      const conditions = [eq(schema.threadEntries.kind, "reply")];
+      if (args.taskId !== undefined) {
+        conditions.push(eq(schema.threadEntries.taskId, args.taskId));
+      }
       const rows = await db
         .select()
         .from(schema.threadEntries)
+        .where(and(...conditions))
         .orderBy(desc(schema.threadEntries.id))
-        .limit(500);
+        .limit(args.limit);
       const taskRows = await db.select().from(schema.tasks);
       const titles = new Map(taskRows.map((t) => [t.id, t.title]));
       const replies = rows
-        .filter((e) => e.kind === "reply")
-        .filter((e) => args.taskId === undefined || e.taskId === args.taskId)
-        .slice(0, args.limit)
         .map((e) => ({
           id: e.id,
           taskId: e.taskId,
@@ -9574,11 +9657,27 @@ export const Actions = {
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<{ ok: true }> => {
       const db = ctx.db<typeof schema>();
+      // Deletion removes the task's data in full (PR #135 review F-2):
+      // every per-task table is cleared in the same batch, so no orphaned
+      // evidence, decisions, subscriptions, links, snapshots, graphs or
+      // trees remain listable under the deleted task's id. (Bus events
+      // and dead letters are the estate-wide log and stay: their global
+      // sequence is shared state, not the task's own data.)
       await db.batch([
         db.delete(schema.threadEntries).where(eq(schema.threadEntries.taskId, args.taskId)),
         db.delete(schema.waves).where(eq(schema.waves.taskId, args.taskId)),
         db.delete(schema.approvals).where(eq(schema.approvals.taskId, args.taskId)),
         db.delete(schema.budgets).where(eq(schema.budgets.taskId, args.taskId)),
+        db.delete(schema.evidence).where(eq(schema.evidence.taskId, args.taskId)),
+        db.delete(schema.decisions).where(eq(schema.decisions.taskId, args.taskId)),
+        db.delete(schema.subscriptions).where(eq(schema.subscriptions.taskId, args.taskId)),
+        db.delete(schema.searchFilters).where(eq(schema.searchFilters.taskId, args.taskId)),
+        db.delete(schema.swarmLinks).where(eq(schema.swarmLinks.taskId, args.taskId)),
+        db.delete(schema.substrateLinks).where(eq(schema.substrateLinks.taskId, args.taskId)),
+        db.delete(schema.substrateEvents).where(eq(schema.substrateEvents.taskId, args.taskId)),
+        db.delete(schema.ciSnapshots).where(eq(schema.ciSnapshots.taskId, args.taskId)),
+        db.delete(schema.upliftGraphs).where(eq(schema.upliftGraphs.taskId, args.taskId)),
+        db.delete(schema.issueTrees).where(eq(schema.issueTrees.taskId, args.taskId)),
         db.delete(schema.tasks).where(eq(schema.tasks.id, args.taskId)),
       ]);
       invalidateTask(ctx, args.taskId);
@@ -9666,7 +9765,7 @@ export const Actions = {
       entryId: z.number().int().positive(),
       kind: evidenceKind,
       label: z.string().trim().min(1).max(200),
-      url: z.string().trim().max(2000).optional(),
+      url: httpUrl.optional(),
       textValue: z.string().trim().max(4000).optional(),
     }),
     response: z.object({ evidence: evidenceOut }),
@@ -12352,7 +12451,7 @@ export const Actions = {
       "Records one repo tree snapshot (Wave 34) browsed host-side by the coordinator over the existing SSH channel and APPENDS it to repo_trees — snapshots are never replaced, so getRepoTree reads the latest per rootLabel. rootLabel names the tree root (e.g. 'vps:~/src/repos'); entries is a flat list of { path, kind: 'dir'|'file', sizeBytes? } — the client builds the tree. recordedAt is stamped server-side. This Space reads no filesystem itself.",
     request: z.object({
       rootLabel: z.string().trim().min(1, "rootLabel is required — the tree root, e.g. 'vps:~/src/repos'."),
-      entries: z.array(repoTreeEntry),
+      entries: z.array(repoTreeEntry).max(20000),
       recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
       sourceNote: z.string().default(""),
     }),
@@ -12846,7 +12945,7 @@ export const Actions = {
       taskId: z.number().int().positive(),
       recordedBy: z.string().trim().min(1, "recordedBy is required — who recorded this snapshot."),
       sourceNote: z.string().trim().max(1000).default(""),
-      issues: z.array(issueTreeNode).max(200),
+      issues: issueTreeIssues,
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
