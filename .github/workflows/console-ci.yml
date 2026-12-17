@@ -24,6 +24,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - run: bun scripts/verify-vendor-sdk.mjs
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run build:server

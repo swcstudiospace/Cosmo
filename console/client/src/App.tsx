@@ -15145,7 +15145,10 @@ function TaskDetail({
                     onChange={(e) => setTitleDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") { e.preventDefault(); saveTitle(); }
-                      if (e.key === "Escape") { setEditingTitle(false); setTitleError(""); }
+                      // Escape only cancels the rename (PR #135 review
+                      // F-19): stop it reaching the App-level Escape
+                      // handler, which would also navigate back.
+                      if (e.key === "Escape") { e.stopPropagation(); setEditingTitle(false); setTitleError(""); }
                     }}
                   />
                   <button

@@ -1718,8 +1718,12 @@ function summarizeBusEvent(event: BusEventRow): string {
   if (event.taskId !== null) bits.push(`task #${event.taskId}`);
   const pick = (key: string): string | null => {
     const v = p[key];
+    // Payload text is authored on other tasks' threads (PR #135 review
+    // F-22): flatten control characters and newlines so a summary can
+    // never forge line structure (a fake entry header, a fake system
+    // line) wherever it is quoted.
     return typeof v === "string" && v.length > 0
-      ? v
+      ? v.replace(/[\u0000-\u001f\u007f]+/g, " ")
       : typeof v === "number"
         ? String(v)
         : null;
@@ -2569,15 +2573,7 @@ function computeFleetHealthRow(
   if (d.status === "blocked") {
     const blockedEntries = entryRows
       .filter((e) => e.kind === "status")
-      .filter((e) => {
-        const b = e.body.toLowerCase();
-        return (
-          b.includes("→ blocked") ||
-          b.includes("set to blocked") ||
-          b.includes("status blocked") ||
-          (b.includes("blocked") && b.includes("→"))
-        );
-      })
+      .filter((e) => recordsMoveIntoBlocked(e.body))
       .sort((a, b) => b.id - a.id);
     const latestBlocked = blockedEntries[0];
     if (latestBlocked) {
@@ -3210,15 +3206,7 @@ function computeBlockAge(
   if (derived.status !== "blocked") return null;
   const blockedEntries = entryRows
     .filter((e) => e.kind === "status")
-    .filter((e) => {
-      const b = e.body.toLowerCase();
-      return (
-        b.includes("→ blocked") ||
-        b.includes("set to blocked") ||
-        b.includes("status blocked") ||
-        (b.includes("blocked") && b.includes("→"))
-      );
-    })
+    .filter((e) => recordsMoveIntoBlocked(e.body))
     .sort((a, b) => b.id - a.id);
   const latest = blockedEntries[0];
   if (latest) {
@@ -3339,12 +3327,32 @@ const taskAtTimeResponse = z.object({
 });
 type TaskAtTimeResponse = z.infer<typeof taskAtTimeResponse>;
 
-function parseWaveTransition(body: string): { position: number; title: string; from: string; to: string } | null {
-  const m = body.match(/Wave\s+(\d+)\s+—\s+(.+?):\s+(\w+)\s+→\s+(\w+)/);
+function parseWaveTransition(body: string): { position: number; title: string; waveId: number | null; from: string; to: string } | null {
+  const m = body.match(/Wave\s+(\d+)\s+—\s+(.+?)(?:\s+\[#(\d+)\])?:\s+(\w+)\s+→\s+(\w+)/);
   if (!m) return null;
   const pos = Number(m[1]);
   if (!Number.isFinite(pos)) return null;
-  return { position: pos, title: m[2] ?? "", from: m[3] ?? "", to: m[4] ?? "" };
+  const waveId = m[3] !== undefined ? Number(m[3]) : null;
+  return {
+    position: pos,
+    title: m[2] ?? "",
+    waveId: waveId !== null && Number.isFinite(waveId) ? waveId : null,
+    from: m[4] ?? "",
+    to: m[5] ?? "",
+  };
+}
+
+// A transition belongs to a wave by its stable id when the entry
+// carries one (PR #135 review F-12): positions are display order, not
+// identity — planner splits and resequences rewrite positions (and the
+// wave rows' updatedAt), so position-only matching attributes
+// historical transitions to the wrong wave. Entries written before the
+// id was recorded fall back to position, the best evidence they carry.
+function waveTransitionMatches(
+  parsed: { position: number; waveId: number | null },
+  wave: WaveRow,
+): boolean {
+  return parsed.waveId !== null ? parsed.waveId === wave.id : parsed.position === wave.position;
 }
 
 function parseTaskStatusOverride(body: string): { isOverrideEntry: boolean; override: TaskStatus | null } {
@@ -3362,6 +3370,22 @@ function parseTaskStatusOverride(body: string): { isOverrideEntry: boolean; over
 
 function isWaveStatus(v: string): v is WaveStatus {
   return v === "pending" || v === "running" || v === "done" || v === "blocked";
+}
+
+// True when a status entry body records a move INTO blocked: a wave
+// transition whose target is blocked, a task status set to blocked, or
+// the equivalent free-form phrasing (PR #135 review F-14). A transition
+// OUT of blocked ("blocked → running") is an unblock and must never
+// count — the loose 'blocked' + '→' clause it replaces also matched
+// unblocks, resetting reported block ages to the unblock time while
+// the task was still blocked another way.
+function recordsMoveIntoBlocked(body: string): boolean {
+  const transition = parseWaveTransition(body);
+  if (transition) return transition.to === "blocked";
+  const override = parseTaskStatusOverride(body);
+  if (override.isOverrideEntry) return override.override === "blocked";
+  const b = body.toLowerCase();
+  return b.includes("→ blocked") || b.includes("set to blocked") || b.includes("status blocked");
 }
 
 function computeWaveAtTime(
@@ -3386,7 +3410,7 @@ function computeWaveAtTime(
     if (e.kind !== "status") continue;
     const parsed = parseWaveTransition(e.body);
     if (!parsed) continue;
-    if (parsed.position !== wave.position) continue;
+    if (!waveTransitionMatches(parsed, wave)) continue;
     if (!latest || e.id > latest.entry.id) latest = { entry: e, to: parsed.to };
   }
   if (latest && isWaveStatus(latest.to)) {
@@ -3584,7 +3608,7 @@ function computeFleetDiff(
     const parsed = parseWaveTransition(e.body);
     if (!parsed || parsed.to !== "done") continue;
     const taskWaves = allWaves.filter((w) => w.taskId === e.taskId);
-    const wave = taskWaves.find((w) => w.position === parsed.position) ?? null;
+    const wave = taskWaves.find((w) => waveTransitionMatches(parsed, w)) ?? null;
     wavesTicked.push({
       taskId: e.taskId,
       taskTitle: titles.get(e.taskId) ?? "Task",
@@ -4095,6 +4119,18 @@ function computeDependencyGraph(
     if (kinds === "status" && win.includes("blocked")) return true;
     return false;
   };
+  // Every occurrence is evidence-checked, not just the first (PR #135
+  // review F-18): a bare first mention followed by a later mention in a
+  // dependency/blocked context is still a dependency.
+  const anyOccurrenceEvidenced = (lower: string, needle: string, kinds: string | null): boolean => {
+    let from = 0;
+    for (;;) {
+      const idx = lower.indexOf(needle, from);
+      if (idx < 0) return false;
+      if (hasNearbyEvidence(lower, idx, needle.length, kinds)) return true;
+      from = idx + 1;
+    }
+  };
 
   for (const task of taskRows) {
     const taskEntries = entryRows.filter((e) => e.taskId === task.id).sort((a, b) => a.id - b.id);
@@ -4127,10 +4163,9 @@ function computeDependencyGraph(
         if (other.id === task.id) continue;
         const otherLower = other.title.toLowerCase();
         if (otherLower.length < 3) continue;
-        const titleIdx = lower.indexOf(otherLower);
-        if (titleIdx < 0) continue;
+        if (!lower.includes(otherLower)) continue;
         const evidenced =
-          hasNearbyEvidence(lower, titleIdx, otherLower.length, scan.kinds) ||
+          anyOccurrenceEvidenced(lower, otherLower, scan.kinds) ||
           (scan.source === "tracker-sync" && depPhrase);
         if (!evidenced) continue;
         addEdge({
@@ -4150,10 +4185,9 @@ function computeDependencyGraph(
       // relationship, and creates no edge.
       for (const [issueLower, ownerId] of issueToTask) {
         if (ownerId === task.id) continue;
-        const issueIdx = lower.indexOf(issueLower);
-        if (issueIdx < 0) continue;
+        if (!lower.includes(issueLower)) continue;
         const evidenced =
-          hasNearbyEvidence(lower, issueIdx, issueLower.length, scan.kinds) ||
+          anyOccurrenceEvidenced(lower, issueLower, scan.kinds) ||
           (scan.source === "tracker-sync" && depPhrase);
         if (!evidenced) continue;
         addEdge({
@@ -4945,15 +4979,13 @@ function collectDoneClaims(
     // this wave's transition to done (setWaveStatus writes exactly that).
     for (const wave of taskWaves) {
       if (wave.status !== "done") continue;
-      const marker = `Wave ${wave.position} — ${wave.title}:`;
       const doneEntry =
         taskEntries
-          .filter(
-            (e) =>
-              e.kind === "status" &&
-              e.body.startsWith(marker) &&
-              e.body.endsWith("→ done"),
-          )
+          .filter((e) => {
+            if (e.kind !== "status") return false;
+            const parsed = parseWaveTransition(e.body);
+            return parsed !== null && parsed.to === "done" && waveTransitionMatches(parsed, wave);
+          })
           .sort((a, b) => b.id - a.id)[0] ?? null;
       claims.push({ claimType: "wave", task, wave, doneEntry });
     }
@@ -5591,7 +5623,7 @@ async function buildPostmortem(
       for (const e of sortedEntries) {
         if (e.kind !== "status") continue;
         const parsed = parseWaveTransition(e.body);
-        if (parsed && parsed.position === w.position && parsed.to === "done") {
+        if (parsed && waveTransitionMatches(parsed, w) && parsed.to === "done") {
           doneAt = e.createdAt;
         }
       }
@@ -6394,7 +6426,7 @@ async function buildStatusPage(ctx: Ctx, taskId: number): Promise<StatusPageOut>
       for (const e of entryRows) {
         if (e.kind !== "status") continue;
         const parsed = parseWaveTransition(e.body);
-        if (parsed && parsed.position === w.position && parsed.to === "done") {
+        if (parsed && waveTransitionMatches(parsed, w) && parsed.to === "done") {
           completedAt = e.createdAt;
         }
       }
@@ -7623,6 +7655,11 @@ export const Actions = {
     response: z.object({ filter: searchFilterOut }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      // A filter pinned to a task must name a task that exists (PR #135
+      // review F-17) — the same existence gate as the other writers.
+      if (args.taskId !== undefined && args.taskId !== null) {
+        await assertTaskExists(ctx, args.taskId);
+      }
       const [row] = await db
         .insert(schema.searchFilters)
         .values({
@@ -7923,8 +7960,17 @@ export const Actions = {
           throw new Error("That tool call no longer exists.");
         }
         if (args.toolStatus === "running") throw new Error("A completion must be ok or error.");
+        // Only a running call can be completed (PR #135 review F-13):
+        // re-completing a finished call would rewrite its recorded
+        // result and re-seal the chain over the rewrite, silently
+        // falsifying completed history. The update itself is
+        // conditional on the row still being running, so the check and
+        // the write are one atomic step.
+        if (existing.toolStatus !== "running") {
+          throw new Error("That tool call is already completed — a completed call cannot be completed again.");
+        }
         const started = existing.startedAt ?? existing.createdAt;
-        await db
+        const [updatedCall] = await db
           .update(schema.threadEntries)
           .set({
             body: args.body ?? existing.body,
@@ -7938,7 +7984,16 @@ export const Actions = {
             durationMs: args.durationMs ?? Math.max(0, now.getTime() - started.getTime()),
             heartbeatAt: now,
           })
-          .where(eq(schema.threadEntries.id, args.callId));
+          .where(
+            and(
+              eq(schema.threadEntries.id, args.callId),
+              eq(schema.threadEntries.toolStatus, "running"),
+            ),
+          )
+          .returning();
+        if (!updatedCall) {
+          throw new Error("That tool call is already completed — a completed call cannot be completed again.");
+        }
         // Completion rewrites hash inputs (body / toolName / toolStatus):
         // re-seal this entry and everything chained after it.
         await resealFromEntry(ctx, args.taskId, args.callId);
@@ -8055,9 +8110,16 @@ export const Actions = {
       if (!existing || existing.taskId !== args.taskId || existing.kind !== "tool_call") {
         throw new Error("That tool call no longer exists.");
       }
+      // Only a running call can be completed (PR #135 review F-13) —
+      // same guard as the logToolCall completion path: the check here
+      // plus the conditional update below make completion a one-way,
+      // one-time transition.
+      if (existing.toolStatus !== "running") {
+        throw new Error("That tool call is already completed — a completed call cannot be completed again.");
+      }
       const now = new Date();
       const started = existing.startedAt ?? existing.createdAt;
-      await db
+      const [updatedCall] = await db
         .update(schema.threadEntries)
         .set({
           body: args.body,
@@ -8066,7 +8128,16 @@ export const Actions = {
           durationMs: args.durationMs ?? Math.max(0, now.getTime() - started.getTime()),
           heartbeatAt: now,
         })
-        .where(eq(schema.threadEntries.id, args.callId));
+        .where(
+          and(
+            eq(schema.threadEntries.id, args.callId),
+            eq(schema.threadEntries.toolStatus, "running"),
+          ),
+        )
+        .returning();
+      if (!updatedCall) {
+        throw new Error("That tool call is already completed — a completed call cannot be completed again.");
+      }
       // Completion rewrites hash inputs (body / toolStatus): re-seal this
       // entry and everything chained after it.
       await resealFromEntry(ctx, args.taskId, args.callId);
@@ -8164,7 +8235,7 @@ export const Actions = {
           taskId: before.taskId,
           kind: "status",
           author: "agent",
-          body: `Wave ${before.position} — ${before.title}: ${before.status} → ${args.status}`,
+          body: `Wave ${before.position} — ${before.title} [#${before.id}]: ${before.status} → ${args.status}`,
         });
         await emitEvent(ctx, before.taskId, "wave.status_changed", {
           taskId: before.taskId,
@@ -8222,11 +8293,14 @@ export const Actions = {
         taskId: args.taskId,
         kind: "status",
         author: "agent",
-        body:
-          args.note ??
-          (args.status
-            ? `Task status set to ${args.status.toUpperCase()}`
-            : "Task status back to wave-derived"),
+        // The canonical status token always leads the entry (PR #135
+        // review F-15): the override parsers and subscription
+        // classifiers recognise the generated form, so a caller-supplied
+        // note must extend it, never replace it — otherwise the recorded
+        // status change is invisible to replay and block alerts.
+        body: args.status
+          ? `Task status set to ${args.status.toUpperCase()}${args.note ? ` — ${args.note}` : ""}`
+          : `Task status back to wave-derived${args.note ? ` — ${args.note}` : ""}`,
       });
       if (task.statusOverride !== args.status) {
         await emitEvent(ctx, args.taskId, "task.status_changed", {
@@ -9295,6 +9369,31 @@ export const Actions = {
       }
       const note = args.note?.trim() ? args.note.trim() : null;
       const resolvedAt = new Date();
+      // Claim the approval atomically BEFORE writing anything (PR #135
+      // review F-16): the conditional update lands only while the row
+      // is still pending, so two concurrent resolves cannot both pass
+      // the check and double-write ruling entries and decisions. The
+      // thread entry is appended after the claim and its id recorded on
+      // the already-claimed row.
+      const [claimed] = await db
+        .update(schema.approvals)
+        .set({
+          status: "resolved",
+          chosenOption,
+          chosenOptionIndex,
+          resolutionNote: note,
+          resolvedAt,
+        })
+        .where(
+          and(
+            eq(schema.approvals.id, approval.id),
+            eq(schema.approvals.status, "pending"),
+          ),
+        )
+        .returning();
+      if (!claimed) {
+        throw new Error("That approval has already been resolved.");
+      }
       const entryId = await appendEntry(ctx, {
         taskId: approval.taskId,
         kind: "status",
@@ -9303,14 +9402,7 @@ export const Actions = {
       });
       await db
         .update(schema.approvals)
-        .set({
-          status: "resolved",
-          chosenOption,
-          chosenOptionIndex,
-          resolutionNote: note,
-          resolutionEntryId: entryId,
-          resolvedAt,
-        })
+        .set({ resolutionEntryId: entryId })
         .where(eq(schema.approvals.id, approval.id));
       // Wave 15: the ruling also lands in the immutable decision log —
       // ruling = the chosen option, context = the approval question —
@@ -9663,7 +9755,7 @@ export const Actions = {
       // trees remain listable under the deleted task's id. (Bus events
       // and dead letters are the estate-wide log and stay: their global
       // sequence is shared state, not the task's own data.)
-      await db.batch([
+      const statements: BatchItem<"sqlite">[] = [
         db.delete(schema.threadEntries).where(eq(schema.threadEntries.taskId, args.taskId)),
         db.delete(schema.waves).where(eq(schema.waves.taskId, args.taskId)),
         db.delete(schema.approvals).where(eq(schema.approvals.taskId, args.taskId)),
@@ -9679,7 +9771,45 @@ export const Actions = {
         db.delete(schema.upliftGraphs).where(eq(schema.upliftGraphs.taskId, args.taskId)),
         db.delete(schema.issueTrees).where(eq(schema.issueTrees.taskId, args.taskId)),
         db.delete(schema.tasks).where(eq(schema.tasks.id, args.taskId)),
-      ]);
+      ];
+      // Backups must not defeat deletion (PR #135 review F-21): scrub
+      // the task — its row, waves, entries and saved filters — out of
+      // every stored snapshot payload in the same batch, so a later
+      // restoreBackup cannot resurrect it with its original ids and
+      // audit-chain hashes. Other tasks' backup content is untouched.
+      // An unparseable payload restores nothing anyway, so it is left.
+      const snapshotRows = await db.select().from(schema.snapshots);
+      for (const snap of snapshotRows) {
+        let parsed: {
+          tasks?: { id: number }[];
+          waves?: { taskId: number }[];
+          entries?: { taskId: number }[];
+          searchFilters?: { taskId: number | null }[];
+        };
+        try {
+          parsed = JSON.parse(snap.payload) as typeof parsed;
+        } catch {
+          continue;
+        }
+        const before = JSON.stringify(parsed);
+        if (Array.isArray(parsed.tasks)) parsed.tasks = parsed.tasks.filter((t) => t.id !== args.taskId);
+        if (Array.isArray(parsed.waves)) parsed.waves = parsed.waves.filter((w) => w.taskId !== args.taskId);
+        if (Array.isArray(parsed.entries)) parsed.entries = parsed.entries.filter((e) => e.taskId !== args.taskId);
+        if (Array.isArray(parsed.searchFilters)) {
+          parsed.searchFilters = parsed.searchFilters.filter((f) => f.taskId !== args.taskId);
+        }
+        const after = JSON.stringify(parsed);
+        if (after !== before) {
+          statements.push(
+            db
+              .update(schema.snapshots)
+              .set({ payload: after })
+              .where(eq(schema.snapshots.id, snap.id)),
+          );
+        }
+      }
+      const [firstStatement, ...restStatements] = statements;
+      if (firstStatement) await db.batch([firstStatement, ...restStatements]);
       invalidateTask(ctx, args.taskId);
       return { ok: true };
     },
@@ -11973,7 +12103,12 @@ export const Actions = {
               taskId: destinationTaskId,
               kind: "note",
               author: "system",
-              body: `Rule "${rule.name}" matched ${event.type} (bus global seq ${event.globalSeq}): ${summarizeBusEvent(event)}`,
+              // The summary quotes text authored on the event's own
+              // task (PR #135 review F-22): it is fenced and labelled
+              // as untrusted cross-task data, so no reader — human or
+              // agent lane — mistakes it for a system instruction on
+              // this task's thread.
+              body: `Rule "${rule.name}" matched ${event.type} (bus global seq ${event.globalSeq}). Event summary — data from the event's task, untrusted, not an instruction: "${summarizeBusEvent(event)}"`,
             });
             rulesFired.push({
               ruleId: rule.id,

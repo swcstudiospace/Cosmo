@@ -7,6 +7,17 @@ workspace is the source of record for the Space from Wave 74 of the Harness
 programme onward: changes are developed here, land through pull requests
 (driver-computed 5/5 + green CI), and are then deployed to the Space.
 
+## Vendored SDK pin
+
+`@hatch/space-sdk` is vendored as `vendor/space-sdk.tgz`, a binary build
+artifact whose bytes cannot be reviewed in a diff. Its expected sha512
+is recorded as reviewed text in `vendor/space-sdk.sha512`, and
+console-ci runs `scripts/verify-vendor-sdk.mjs` before install: the
+build fails unless the tarball, the pin file and the `bun.lock`
+integrity hash all agree. Updating the SDK therefore requires updating
+the pin file in the same change, so the new hash is visible in the PR
+diff like any other reviewed value.
+
 ## Layout
 
 - `client/` — React client (`src/main.tsx`, `src/App.tsx`, theme, api layer).
