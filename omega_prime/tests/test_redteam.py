@@ -161,11 +161,12 @@ def test_dispatch_routes_posts_per_the_contract_table():
     )
     assert started["data"]["missionId"] == "m-1"
     assert transport.calls == [
+        ("GET", "/api/operators/list", None),
         (
             "POST",
             "/api/mission/start",
             {"name": "n", "targets": [{"host": "example.com"}], "operators": ["recon"]},
-        )
+        ),
     ]
     transport.calls.clear()
     bare = json.loads(registry.dispatch("tempest_mission_start", {}))
@@ -399,6 +400,51 @@ def test_colour_gates_cover_variants_dict_operators_and_hat_keys():
     body = client.hats_list()
     assert body["teams"] == []
     assert body["hats"] == [{"hat": "recon", "grants": ["scan"], "hasPrompt": True}]
+
+
+def test_mission_start_resolves_ids_and_colour_keys_scalars_and_parent_hats():
+    routes = _routes(
+        **{("GET", "/api/operators/list"): (200, {"operators": [
+            {"id": "opaque-uuid", "archetype": "black"},
+            {"id": "op-1", "archetype": "recon"},
+            {"black": True, "id": "keybad"},
+            {"id": "flagbad", "is_black": 1},
+            {"id": "scalarok", "level": 2},
+        ]})}
+    )
+    client, transport = _client(FakeTransport(routes))
+    # Opaque string id resolving to a colour entry is refused, no POST.
+    body = client.mission_start(name="n", operators=["opaque-uuid"])
+    assert body["error"].startswith("colour_hat_gated:")
+    assert all(c[1] != "/api/mission/start" for c in transport.calls)
+    transport.calls.clear()
+    # Explicit dict id resolving to colour is refused.
+    assert client.mission_start(
+        name="n", operators=[{"id": "opaque-uuid"}]
+    )["error"].startswith("colour_hat_gated:")
+    # Unlisted opaque id fails closed; verified op-1 passes.
+    body = client.mission_start(name="n", operators=["deadbeefdeadbeef1234"])
+    assert body["ok"] is False and "operator_unverified" in body["error"]
+    assert client.mission_start(name="n", operators=["op-1"])["ok"] is True
+    # Colour encoded in a mapping key / bool-int flag gates; plain scalars do not.
+    assert client.operators_list()["data"]["operators"] == [
+        {"id": "op-1", "archetype": "recon"}, {"id": "scalarok", "level": 2}]
+    # New confusables: Cyrillic pe->n, ghe/ya->r, komi de->d.
+    client2, transport2 = _client()
+    for hat in ("\u043fentinel", "w\u0433aith", "a\u044fbiter", "war\u0501en"):
+        assert client2.hat_dispatch(hat=hat, task="go")["error"].startswith(
+            "colour_hat_gated:"), hat
+    assert transport2.calls == []
+    # Hat with innocuous name under a colour parent team is excluded.
+    routes = _routes()
+    routes[("GET", "/api/teams/tool-grants")] = (200, {"grants": {
+        "stealthy": ["scan"], "recon": ["scan"], "black": ["gate"]}})
+    routes[("GET", "/api/operators/prompts")] = (200, {"operators": [
+        {"archetype": "stealthy", "parentTeam": "black"},
+        {"archetype": "recon", "team": "grey"}]})
+    client3, _ = _client(FakeTransport(routes))
+    assert client3.hats_list()["hats"] == [
+        {"hat": "recon", "grants": ["scan"], "hasPrompt": True}]
 
 
 def test_hat_dispatch_gates_colour_hats_until_the_purple_slice():

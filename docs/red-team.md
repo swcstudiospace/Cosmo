@@ -173,12 +173,24 @@ tokenised alias matching (bare, black/blue/white-prefixed or reversed
 spellings, compact and `team`-suffixed forms, unicode/confusable-folded;
 no spawn or task request is sent for a gated value):
 `tempest_hat_dispatch` refuses them, `tempest_mission_start` refuses
-them anywhere in `operators` (string, mapping, or nested entries),
-`tempest_operators_list` and `tempest_hats_list` exclude colour
-operators/hats/teams, and `tempest_operator_task` fails closed — it
-tasks only an id resolved in the live operators list as a non-colour
-operator, and sends no task when the list call fails or the id is
-unlisted.
+them anywhere in `operators` (string, mapping, or nested entries) and
+resolves string/explicit ids against the live operators list (a match
+to a colour entry, an unverified explicit id, or an unlisted opaque id
+fails closed with no POST), `tempest_operators_list` and
+`tempest_hats_list` exclude colour operators/hats/teams (including
+hats whose parent team or grants/prompt fields are colour), and
+`tempest_operator_task` fails closed — it tasks only an id resolved
+in the live operators list as a non-colour operator, and sends no
+task when the list call fails or the id is unlisted. Colour identity
+encoded in mapping keys or non-string flag values also gates.
+
+**Approval break (purple synthesis):** `tempest_purple_synthesize`
+now requires approval, so any caller dispatching it without approval
+now gets `approval required` and must approve first (e.g. `--approve`
+in the host). No internal caller dispatches this MCP tool without
+approval — the `purple_cycle` runner does not call it — but external
+direct-dispatch callers that previously omitted approval will fail
+until they approve.
 
 **Repo-only removal — the upstream surface is not removed, and the MCP
 gate is not a security boundary.** This change deletes only repo texts,

@@ -83,9 +83,14 @@ _CONFUSABLES = str.maketrans(
         "\u0142": "l",
         "\u043c": "m",
         "\u043e": "o", "\u03bf": "o",
+        "\u043f": "n", "\u014b": "n",
         "\u0440": "p", "\u03c1": "p",
+        "\u0433": "r", "\u044f": "r", "\u0280": "R",
         "\u0455": "s", "\u017f": "s",
         "\u0442": "t", "\u03c4": "t",
+        "\u0501": "d", "\u0434": "d", "\u03b4": "d",
+        "\u028b": "v",
+        "\u03c5": "u",
         "\u0445": "x", "\u03c7": "x",
         "\u0443": "y", "\u03b3": "y", "\u03bd": "y",
         "\u03c9": "w", "\u0461": "w",
@@ -97,6 +102,7 @@ _CONFUSABLES = str.maketrans(
         "\u0406": "I", "\u0399": "I", "\u0408": "J", "\u0405": "S",
         "\u041a": "K", "\u039a": "K",
         "\u041c": "M", "\u039c": "M", "\u041e": "O", "\u039f": "O",
+        "\u041f": "N", "\u0413": "R", "\u042f": "R", "\u0500": "D", "\u0394": "D",
         "\u0420": "P", "\u03a1": "P",
         "\u0422": "T", "\u03a4": "T",
         "\u0425": "X", "\u03a7": "X",
@@ -170,16 +176,95 @@ def _operator_is_colour(entry: Any) -> bool:
         return _is_colour_hat(entry) or _is_colour_team(entry)
     if isinstance(entry, (list, tuple, set, frozenset)):
         return any(_operator_is_colour(item) for item in entry)
+    if isinstance(entry, (bool, int, float)):
+        text = str(entry)
+        return _is_colour_hat(text) or _is_colour_team(text)
     if not isinstance(entry, Mapping):
         return False
-    for value in entry.values():
+    for key, value in entry.items():
+        # Keys are identity too: {'black': True} encodes colour in the key.
+        key_text = key if isinstance(key, str) else str(key)
+        if _is_colour_hat(key_text) or _is_colour_team(key_text):
+            return True
+        if isinstance(key, str) and (value is True or (type(value) is int and value == 1)):
+            tokens = _hat_tokens(key_text)
+            colour_words = _COLOUR_TEAMS | _COLOUR_HATS
+            filler = {"is", "has", "colour", "color", "coloured", "colored", "team", "hat", "flag", "enabled"}
+            if tokens and set(tokens) & colour_words and not (set(tokens) - colour_words - filler):
+                return True
         if isinstance(value, str):
             if _is_colour_team(value) or _is_colour_hat(value):
                 return True
         elif isinstance(value, (Mapping, list, tuple, set, frozenset)):
             if _operator_is_colour(value):
                 return True
+        elif isinstance(value, (bool, int, float)):
+            text = str(value)
+            if _is_colour_hat(text) or _is_colour_team(text):
+                return True
+        elif value is not None:
+            text = str(value)
+            if _is_colour_hat(text) or _is_colour_team(text):
+                return True
     return False
+
+
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _looks_opaque_id(value: str) -> bool:
+    text = value.strip()
+    if _UUID_RE.match(text):
+        return True
+    if re.fullmatch(r"[0-9a-fA-F]{16,}", text) and any(ch.isdigit() for ch in text):
+        return True
+    if any(ch.isdigit() for ch in text):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+", text):
+        return True
+    return bool(re.fullmatch(r"[A-Za-z0-9]{24,}", text))
+
+
+def _entry_strings(entry: Any) -> set[str]:
+    if isinstance(entry, str):
+        return {entry}
+    if isinstance(entry, Mapping):
+        found: set[str] = set()
+        for key, value in entry.items():
+            if isinstance(key, str):
+                found.add(key)
+            found.update(_entry_strings(value))
+        return found
+    if isinstance(entry, (list, tuple, set, frozenset)):
+        found = set()
+        for item in entry:
+            found.update(_entry_strings(item))
+        return found
+    return set()
+
+
+def _candidate_identifiers(candidate: Any) -> list[tuple[str, bool]]:
+    if isinstance(candidate, str):
+        return [(candidate, False)]
+    if isinstance(candidate, Mapping):
+        found: list[tuple[str, bool]] = []
+        for key, value in candidate.items():
+            if isinstance(value, str):
+                norm = "".join(_hat_tokens(key)) if isinstance(key, str) else ""
+                found.append((value, norm in {"id", "operatorid"}))
+            elif isinstance(value, (Mapping, list, tuple, set, frozenset)):
+                found.extend(_candidate_identifiers(value))
+            elif isinstance(value, (bool, int, float)):
+                found.append((str(value), False))
+        return found
+    if isinstance(candidate, (list, tuple, set, frozenset)):
+        found = []
+        for item in candidate:
+            found.extend(_candidate_identifiers(item))
+        return found
+    if isinstance(candidate, (bool, int, float)):
+        return [(str(candidate), False)]
+    return []
 
 
 def _colour_refusal(tool: str, label: str, value: Any) -> dict[str, Any]:
@@ -723,6 +808,42 @@ class RedteamClient:
                 return _colour_refusal(
                     "tempest_mission_start", "operator", candidate
                 )
+        # Resolve identifiers against the live list (as operator_task does):
+        # a string matching a colour entry, an explicit id field, or any
+        # opaque id not verified as a non-colour entry fails closed.
+        identifiers: list[tuple[str, bool]] = []
+        for candidate in candidates:
+            identifiers.extend(_candidate_identifiers(candidate))
+        if identifiers:
+            listed = self._get("/api/operators/list", tool="tempest_mission_start")
+            entries = None
+            if listed.get("ok"):
+                data = listed.get("data")
+                entries = (
+                    data.get("operators") if isinstance(data, dict)
+                    else data if isinstance(data, list) else None
+                )
+                if not isinstance(entries, list):
+                    entries = None
+            for ident, explicit in identifiers:
+                matched = [
+                    e for e in (entries or []) if ident in _entry_strings(e)
+                ]
+                for entry in matched:
+                    if _operator_is_colour(entry):
+                        return _colour_refusal(
+                            "tempest_mission_start", "operator", ident
+                        )
+                if not matched and (explicit or _looks_opaque_id(ident)):
+                    return _error(
+                        "operator_unverified",
+                        f"could not verify operator {ident!r} against the "
+                        "live operators list; no mission was started",
+                        tool="tempest_mission_start",
+                        ok=False,
+                        stage="dispatch",
+                        operator=ident,
+                    )
         payload = {"name": name, "targets": targets, "operators": operators}
         return self._post(
             "/api/mission/start",
@@ -971,6 +1092,15 @@ class RedteamClient:
             for row in operators
             if isinstance(row, dict) and isinstance(row.get("archetype"), str)
         }
+        # Hats whose prompt row is colour (e.g. parent team black under an
+        # innocuous archetype name) are excluded however they are named.
+        colour_prompted: set[str] = set()
+        for row in operators:
+            if isinstance(row, Mapping) and _operator_is_colour(row):
+                for field in ("archetype", "hat", "name", "id", "operatorId", "operator_id"):
+                    val = row.get(field)
+                    if isinstance(val, str):
+                        colour_prompted.add(val)
         # No hardcoded grant tables: the hat rows and the parent-team rows are
         # both projected live from the tool-grants response. Only the three
         # parent-team ids separate the two groupings.
@@ -983,7 +1113,10 @@ class RedteamClient:
         hats = [
             {"hat": hat, "grants": record[hat], "hasPrompt": hat in prompted}
             for hat in record
-            if not _is_colour_team(hat) and not _is_colour_hat(hat)
+            if not _is_colour_team(hat)
+            and not _is_colour_hat(hat)
+            and hat not in colour_prompted
+            and not _operator_is_colour(record[hat])
         ]
         return {"tool": "tempest_hats_list", "ok": True, "teams": teams, "hats": hats}
 
@@ -1208,7 +1341,7 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
         _object({}, []),
     ),
     "tempest_purple_synthesize": (
-        "Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Requires approval. Findings are verified against the live ledger; caller-supplied detections are refused.",
+        "Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Requires approval (callers dispatching without approval now get 'approval required' and must approve first). Findings are verified against the live ledger; caller-supplied detections are refused.",
         _object(
             {
                 "findings": {

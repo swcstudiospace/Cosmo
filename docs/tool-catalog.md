@@ -1409,7 +1409,7 @@ Provider + subscription-session state (GET /api/llm/status + /api/oauth/status).
 - Approval: required
 - Required params: none
 
-Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Requires approval. Findings are verified against the live ledger; caller-supplied detections are refused.
+Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Requires approval (callers dispatching without approval now get 'approval required' and must approve first). Findings are verified against the live ledger; caller-supplied detections are refused.
 
 ## tempest_hats_list
 
