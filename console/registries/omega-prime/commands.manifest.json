@@ -1,0 +1,268 @@
+{
+  "schema": "omega-prime-console/commands.manifest/v1",
+  "project": "omega-prime",
+  "title": "Omega Prime",
+  "sourceRepo": "swcstudiospace/Omega-Prime",
+  "pinnedCommit": "ab02701235d98d9e8fe4acae2a3330900a80348a",
+  "registryPath": "omega_prime/grokbot/plugin/commands",
+  "status": "extracted",
+  "extractedAt": "2026-12-17T10:06:53.914Z",
+  "extraction": {
+    "method": "git-frontmatter-dir",
+    "detail": "Reads every .md file in omega_prime/grokbot/plugin/commands/ at the pinned commit via git ls-tree/git show in this repo itself; each file's YAML frontmatter (name, description) is one command. That directory is the generated plugin command registry, checked by `plugin --check` upstream.",
+    "extractedBy": "console/scripts/vendor-registries.mjs",
+    "observedHead": "fa3cbb72c304010bc3a2ff71dd83020974501237",
+    "driftNote": "The source's live HEAD at extraction was fa3cbb72c304010bc3a2ff71dd83020974501237, which differs from the pin ab02701235d98d9e8fe4acae2a3330900a80348a. The entries above were read AT THE PIN where the method is content-addressed, or from the live surface recorded against the pin where it is not — see the method detail."
+  },
+  "entryCount": 62,
+  "entries": [
+    {
+      "name": "omega-android",
+      "description": "Writing and reviewing Android code — Kotlin, Compose, Gradle, release. Use for any change to .kt files, Gradle build files, or Play Store release."
+    },
+    {
+      "name": "omega-audit",
+      "description": "Verify the tamper-evident tool-call audit chain."
+    },
+    {
+      "name": "omega-code-review",
+      "description": "Reviewing another bot's work — what to check, in what order, and what to let go. Use for every review."
+    },
+    {
+      "name": "omega-commands",
+      "description": "When to call omega_command. A user message that is only /omega-... runs that slash command instead of the underlying tools."
+    },
+    {
+      "name": "omega-connectors-routine",
+      "description": "Run `/omega-connectors` through the `omega_command` tool. The result names missing environment variables. It does not ask for a secret in chat."
+    },
+    {
+      "name": "omega-connectors",
+      "description": "List configured connectors and requests for missing env names."
+    },
+    {
+      "name": "omega-contract-first-changes",
+      "description": "Changing a shared contract safely — breaking-change analysis, versioning, consumer impact. Use before any change to contracts/, .proto files, or openapi.yaml."
+    },
+    {
+      "name": "omega-debugging",
+      "description": "Finding the actual cause of a failure rather than a plausible one. Use whenever something is broken and the cause is not obvious."
+    },
+    {
+      "name": "omega-delegate",
+      "description": "Delegate one goal to a child agent."
+    },
+    {
+      "name": "omega-deno-typescript",
+      "description": "Writing and reviewing TypeScript and Deno code. Use for any change to .ts/.tsx files, deno.json, or package.json."
+    },
+    {
+      "name": "omega-desk-bootstrap",
+      "description": "First-run procedure for a Bot created from a Programming Desk template: connect the seat endpoint, register, install the prompt, prove it with lead_doctor."
+    },
+    {
+      "name": "omega-desk-doctor",
+      "description": "Run and read the desk integrity report (lead_doctor check): prompt SHA, skills, memory bank, tool roster, connector, roster registration."
+    },
+    {
+      "name": "omega-desk-gateway",
+      "description": "How to use the per-seat gateway tools: rosters as contracts, fail-open reads and fail-closed writes, gate tags, deadlines, 403 and not_configured handling."
+    },
+    {
+      "name": "omega-desk-lead",
+      "description": "Load `skills/lead-pack/SKILL.md`. Run `omega_prime.routines.desk_lead.run_lead_pass` via `/omega-desk-lead` or `python -m omega_prime.routines.desk_lead`."
+    },
+    {
+      "name": "omega-desk",
+      "description": "Desk status: doctor, roster, and the next intake."
+    },
+    {
+      "name": "omega-doctor",
+      "description": "Run the lead doctor check."
+    },
+    {
+      "name": "omega-gates",
+      "description": "Run the repo gate suites."
+    },
+    {
+      "name": "omega-getting-started",
+      "description": "Self-install for a freshly imported bot: clone a pinned release into /workspace/omes-bot, bootstrap, ask the owner to add the stdio Command server, then collect secrets only through request cards."
+    },
+    {
+      "name": "omega-gotxcot-uplift",
+      "description": "Use when Programming Lead receives a plain operator ask and must run the dense double-uplift pipeline — first XML uplift, 5–8 GoT nodes, 4–8 CoT steps per node, Notion/Linear materialization, second uplift with live URLs — before trackplan-dispatch."
+    },
+    {
+      "name": "omega-greptile-merge-gate",
+      "description": "Use when QUALITY (or LEAD on QUALITY's behalf) must enforce the Greptile merge gate on a draft PR before anyone claims the change may merge. Does not weaken G-1..G-6."
+    },
+    {
+      "name": "omega-help",
+      "description": "List every slash command."
+    },
+    {
+      "name": "omega-hindsight-memory",
+      "description": "Evidence-backed retain and recall across local memory and configured shared sources."
+    },
+    {
+      "name": "omega-ios",
+      "description": "Writing and reviewing iOS code — Swift, SwiftUI, Xcode, App Review. Use for any change to .swift files, the Xcode project, or App Store release."
+    },
+    {
+      "name": "omega-lead-pack",
+      "description": "Run the desk Lead flow inside Omega Prime: claim intake, write tickets, dispatch to specialists, consolidate receipts into a report."
+    },
+    {
+      "name": "omega-nightly",
+      "description": "Run `omega_prime.routines.nightly.nightly_pass` via `/omega-nightly` or `python -m omega_prime.routines.nightly`. The curator earns a skill only when the turn asked to save one."
+    },
+    {
+      "name": "omega-onboard-routine",
+      "description": "Run `/omega-onboard` through the `omega_command` tool. That workflow checks the doctor, reads the roster, seeds memory once, and lists connector requests."
+    },
+    {
+      "name": "omega-onboard",
+      "description": "First run: doctor, roster, seed memory, connector requests."
+    },
+    {
+      "name": "omega-python-clean",
+      "description": "Run `/omega-python` through the `omega_command` tool. That workflow runs ruff, then compileall, via `run_terminal` argv. A non-zero exit stops the workflow."
+    },
+    {
+      "name": "omega-python-skill",
+      "description": "Writing and reviewing Python in this codebase. Use for any change to .py files, pyproject.toml, or Python packaging."
+    },
+    {
+      "name": "omega-python",
+      "description": "Check this package with ruff and compileall."
+    },
+    {
+      "name": "omega-ragflow-docs",
+      "description": "When to search the desk document datasets and how to cite them without treating a chunk as a repository fact."
+    },
+    {
+      "name": "omega-railway-tailscale",
+      "description": "Reach the Railway data planes over Tailscale Forwarders, cut the VPS over, retire public endpoints under G-6, and roll back."
+    },
+    {
+      "name": "omega-recall",
+      "description": "Recall memory across configured backends, preserving source and state."
+    },
+    {
+      "name": "omega-redteam-conflicts",
+      "description": "List Rules-of-Engagement grant conflicts. Read-only."
+    },
+    {
+      "name": "omega-redteam-coverage",
+      "description": "Show the per-class detection coverage matrix from stored history. Read-only."
+    },
+    {
+      "name": "omega-redteam-cycle",
+      "description": "Plan (default) or run the purple cycle: preflight, release watch, pin-bump audit, engagement digest, findings plan. Never dispatches findings."
+    },
+    {
+      "name": "omega-redteam-findings",
+      "description": "Tail recent red-team harness findings. Read-only."
+    },
+    {
+      "name": "omega-redteam-readiness",
+      "description": "Report whether a live red-team run is ready. Read-only."
+    },
+    {
+      "name": "omega-redteam-report",
+      "description": "Print the engagement digest (or one-line summary) from stored harness history. Read-only."
+    },
+    {
+      "name": "omega-redteam-roe-check",
+      "description": "Check the red-team Rules-of-Engagement authorization status."
+    },
+    {
+      "name": "omega-redteam-roe-create",
+      "description": "Build an unsigned red-team Rules-of-Engagement artifact."
+    },
+    {
+      "name": "omega-redteam-roe-sign",
+      "description": "Sign a red-team Rules-of-Engagement artifact with a key file."
+    },
+    {
+      "name": "omega-redteam-run",
+      "description": "Run a red-team simulation suite through the fail-closed gate."
+    },
+    {
+      "name": "omega-redteam-status",
+      "description": "Show the red-team harness state and recent transitions."
+    },
+    {
+      "name": "omega-redteam-sync-plan",
+      "description": "Plan the next findings sync without dispatching anything: what would sync and what is held."
+    },
+    {
+      "name": "omega-redteam-triage-apply",
+      "description": "Apply (or preview) one triage PROPOSAL into the TRIAGED block."
+    },
+    {
+      "name": "omega-redteam-triage",
+      "description": "Propose triage for one red-team finding."
+    },
+    {
+      "name": "omega-remote-dev-machine",
+      "description": "Working safely on the shared remote development machine. Use before running any command on the dev box, especially anything destructive, and when setting up or debugging the environment there."
+    },
+    {
+      "name": "omega-retain",
+      "description": "Retain a non-secret memory entry with explicit source or receipt evidence."
+    },
+    {
+      "name": "omega-roster",
+      "description": "Show the served roster status."
+    },
+    {
+      "name": "omega-rust",
+      "description": "Writing and reviewing Rust in this codebase. Use for any change to .rs files, Cargo manifests, or crate structure."
+    },
+    {
+      "name": "omega-security-secrets-handling",
+      "description": "Detecting, preventing and responding to secret exposure. Use when handling credentials, reviewing for secrets, or responding to an exposure."
+    },
+    {
+      "name": "omega-security-supply-chain",
+      "description": "Assessing dependencies before adding them and responding to vulnerabilities. Use before adding any dependency and when a CVE affects the project."
+    },
+    {
+      "name": "omega-sweep",
+      "description": "Run `omega_prime.routines.sweep.sweep_mentions` via `/omega-sweep` or `python -m omega_prime.routines.sweep`. Drafts are queued. This routine does not publish."
+    },
+    {
+      "name": "omega-terraform-k8s",
+      "description": "Infrastructure-as-code with Terraform and Kubernetes. Use before any infrastructure change, plan review, or cluster operation."
+    },
+    {
+      "name": "omega-tool-packs",
+      "description": "Load and unload application tool packs for one ticket; the 20-tool ceiling; pack authoring and consumer acknowledgement."
+    },
+    {
+      "name": "omega-trackplan-dispatch",
+      "description": "Use when the second-uplift XML already contains live Notion and Linear URLs (5–8 GoT nodes, 4–8 CoT sub-issues per node) and Programming Lead must launch Cursor Cloud Agent or VPS Hermes to implement the work as a GitHub PR."
+    },
+    {
+      "name": "omega-ultrathink-routine",
+      "description": "Load `skills/ultrathink/SKILL.md`. Run `omega_prime.routines.ultrathink_turn.resolve_turn_plan` via `/omega-ultrathink-routine` or `python -m omega_prime.routines.ultrathink_turn`."
+    },
+    {
+      "name": "omega-ultrathink-skill",
+      "description": "Use when a turn may carry an ultrathink plan (Graph of Thought + tracked issues + reviewed ship actions). Resolve the plan, work the waves, track progress, and use the bridge tools."
+    },
+    {
+      "name": "omega-vercel",
+      "description": "Deploying to Vercel, edge runtime constraints, and rollback. Use before any deploy or when debugging an edge function."
+    },
+    {
+      "name": "omega-verification-receipts",
+      "description": "Produce a verification receipt that passes gate G-2. Use before making any completion claim — this is the artefact that separates \"I ran it\" from \"it looks right\"."
+    },
+    {
+      "name": "omega-workflow",
+      "description": "Run a named workflow."
+    }
+  ]
+}
