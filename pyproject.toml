@@ -38,7 +38,7 @@ eventstream = [
   # Review dependency provenance, licenses, and the SBOM in security gates.
   "pulsar-client==3.13.0",
   "pydantic>=2.13,<3",
-  "httpx>=0.28,<1",
+  "httpx>=0.29.0,<1",
 ]
 ci-runners = [
   "uvicorn>=0.30",
