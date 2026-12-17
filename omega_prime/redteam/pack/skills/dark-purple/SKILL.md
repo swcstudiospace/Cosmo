@@ -82,11 +82,13 @@ white backend route directly. Never report "everything allowed".
 
 The registered `tempest_purple_synthesize` schema exposes only
 `findings` and `detections` (both optional arrays) — there is no
-`verdictsByFinding` parameter, so do not pass one. Until the Purple
-slice, do not run synthesis as part of this loop (step 4 supplies no
-detections); when that slice wires it, call it with `findings` and
-`detections` only, and relay its response exactly as returned. Do
-not call the backend directly.
+`verdictsByFinding` parameter, so do not pass one. It now requires
+approval and is fail-closed: supplied findings must exactly match
+live-ledger rows and any supplied detection is refused (no retained
+tool returns authoritative detections). Until the Purple slice, do
+not run synthesis as part of this loop (step 4 supplies no
+detections); when that slice wires it, relay its response exactly as
+returned. Do not call the backend directly.
 
 ## 7. Completion summary
 

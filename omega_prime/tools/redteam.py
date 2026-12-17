@@ -5,8 +5,8 @@
 Mirrors the upstream T3MP3ST MCP proxy (``redteam/src/mcp-server.ts``): every
 tool is one canonical call over the loopback HTTP API — no shells, no child
 processes, and an unreachable gateway degrades to a ``gateway_unreachable``
-error row instead of raising. Mission start/stop, operator tasking, and hat
-dispatch demand approval. The HTTP transport is an injected seam (stdlib
+error row instead of raising. Mission start/stop, operator tasking, purple
+synthesis, and hat dispatch demand approval. The HTTP transport is an injected seam (stdlib
 ``http.client`` by default); tests use fakes only and never open a socket.
 A non-loopback gateway URL is refused unless a bearer token is configured,
 per the upstream bearer contract (``T3MP3ST_BEARER_TOKEN`` / ``_FILE``).
@@ -77,13 +77,14 @@ _CONFUSABLES = str.maketrans(
         "\u0441": "c", "\u03f2": "c",
         "\u0435": "e", "\u03b5": "e",
         "\u04bb": "h", "\u03b7": "h",
-        "\u0456": "i", "\u03b9": "i", "\u04cf": "i",
+        "\u0456": "i", "\u03b9": "i", "\u04cf": "i", "\u0131": "i",
         "\u0458": "j",
         "\u043a": "k", "\u03ba": "k",
+        "\u0142": "l",
         "\u043c": "m",
         "\u043e": "o", "\u03bf": "o",
         "\u0440": "p", "\u03c1": "p",
-        "\u0455": "s",
+        "\u0455": "s", "\u017f": "s",
         "\u0442": "t", "\u03c4": "t",
         "\u0445": "x", "\u03c7": "x",
         "\u0443": "y", "\u03b3": "y", "\u03bd": "y",
@@ -870,14 +871,77 @@ class RedteamClient:
     def purple_synthesize(
         self, findings: Any = None, detections: Any = None
     ) -> dict[str, Any]:
-        """Purple posture synthesis from red findings + blue detection gaps."""
+        """Purple synthesis, fail-closed on unverifiable caller input.
+
+        The white audit tools that could contradict a synthesis were
+        removed, so a seat-supplied row must never reach the backend
+        synthesis (whose result the report then exports) unchecked.
+        Findings are sourced from / verified exactly against the live
+        ledger (``GET /api/findings``) and sent in ledger order; any
+        supplied detection is refused because no retained tool returns
+        authoritative detections (the blue gaps tool was removed).
+        """
+        tool = "tempest_purple_synthesize"
+        if detections:
+            return _error(
+                "synthesis_unverified",
+                "caller-supplied detections cannot be verified: no retained "
+                "tool returns authoritative detections; no synthesis was sent",
+                tool=tool, ok=False, stage="synthesize",
+            )
+        ledger = self.findings()
+        data = ledger.get("data") if ledger.get("ok") else None
+        entries = (
+            data.get("findings") if isinstance(data, dict)
+            else data if isinstance(data, list) else None
+        )
+        if not isinstance(entries, list):
+            return _error(
+                "synthesis_unverified",
+                "findings could not be verified against the live ledger; "
+                "no synthesis was sent",
+                tool=tool, ok=False, stage="synthesize",
+            )
+        if findings is None:
+            sourced = list(entries)
+        else:
+            if not isinstance(findings, (list, tuple)):
+                return _error(
+                    "synthesis_unverified",
+                    "findings must be a list of ledger findings; "
+                    "no synthesis was sent",
+                    tool=tool, ok=False, stage="synthesize",
+                )
+            def _key(row: Any) -> str:
+                return json.dumps(row, sort_keys=True, ensure_ascii=False)
+            try:
+                wanted: dict[str, int] = {}
+                for row in findings:
+                    wanted[_key(row)] = wanted.get(_key(row), 0) + 1
+                sourced = []
+                for entry in entries:
+                    k = _key(entry)
+                    if wanted.get(k, 0):
+                        wanted[k] -= 1
+                        sourced.append(entry)
+                if any(wanted.values()):
+                    return _error(
+                        "synthesis_unverified",
+                        "a supplied finding is not in the live ledger; "
+                        "no synthesis was sent",
+                        tool=tool, ok=False, stage="synthesize",
+                    )
+            except (TypeError, ValueError):
+                return _error(
+                    "synthesis_unverified",
+                    "a supplied finding is not ledger-verifiable; "
+                    "no synthesis was sent",
+                    tool=tool, ok=False, stage="synthesize",
+                )
         return self._post(
             "/api/teams/purple/synthesize",
-            {
-                "findings": findings if findings is not None else [],
-                "detections": detections if detections is not None else [],
-            },
-            tool="tempest_purple_synthesize",
+            {"findings": sourced, "detections": []},
+            tool=tool,
         )
 
     def hats_list(self) -> dict[str, Any]:
@@ -1019,7 +1083,7 @@ def register_redteam_tools(
     client: RedteamClient,
     allowed: Collection[str] | None = None,
 ) -> list[str]:
-    """Register the red team tools. Start/stop/task/dispatch need approval.
+    """Register the red team tools. Start/stop/task/synthesize/dispatch need approval.
 
     ``allowed`` is the signed grant's tool allowlist (``None`` means the
     full twenty-three): a grant limited to a subset registers only that
@@ -1059,6 +1123,7 @@ def register_redteam_tools(
         "tempest_mission_start",
         "tempest_mission_stop",
         "tempest_operator_task",
+        "tempest_purple_synthesize",
         "tempest_hat_dispatch",
     }
     for name in REDTEAM_TOOL_NAMES:
@@ -1143,7 +1208,7 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
         _object({}, []),
     ),
     "tempest_purple_synthesize": (
-        "Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Read-only.",
+        "Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Requires approval. Findings are verified against the live ledger; caller-supplied detections are refused.",
         _object(
             {
                 "findings": {

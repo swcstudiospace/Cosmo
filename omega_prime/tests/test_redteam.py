@@ -22,6 +22,7 @@ APPROVALS = (
     "tempest_mission_start",
     "tempest_mission_stop",
     "tempest_operator_task",
+    "tempest_purple_synthesize",
     "tempest_hat_dispatch",
 )
 
@@ -146,6 +147,7 @@ def test_dispatch_routes_posts_per_the_contract_table():
         "tempest_mission_start",
         "tempest_mission_stop",
         "tempest_operator_task",
+        "tempest_purple_synthesize",
     ):
         log.approve(name, "tester")
     client, transport = _client()
@@ -190,26 +192,50 @@ def test_dispatch_routes_posts_per_the_contract_table():
     assert missing == {"ok": False, "error": "operatorId required"}
     assert transport.calls == []
     transport.calls.clear()
+    # Unverified supplied rows (fabricated finding / any detection) never POST.
     purple = json.loads(
         registry.dispatch(
             "tempest_purple_synthesize",
             {"findings": [{"id": "f-1"}], "detections": [{"gap": "d-1"}]},
         )
     )
-    assert purple["data"]["posture"] == "mixed"
-    assert transport.calls == [
-        (
-            "POST",
-            "/api/teams/purple/synthesize",
-            {"findings": [{"id": "f-1"}], "detections": [{"gap": "d-1"}]},
-        )
-    ]
-    transport.calls.clear()
+    assert purple["ok"] is False
+    assert "synthesis_unverified" in purple["error"]
+    assert transport.calls == []
     empty = json.loads(registry.dispatch("tempest_purple_synthesize", {}))
     assert empty["ok"] is True
     assert transport.calls == [
-        ("POST", "/api/teams/purple/synthesize", {"findings": [], "detections": []})
+        ("GET", "/api/findings", None),
+        ("POST", "/api/teams/purple/synthesize", {"findings": [], "detections": []}),
     ]
+
+
+def test_purple_synthesize_verifies_findings_against_live_ledger():
+    routes = _routes(
+        **{("GET", "/api/findings"): (200, {"findings": [
+            {"id": "f-1", "severity": "high"}, {"id": "f-2"}]})}
+    )
+    client, transport = _client(FakeTransport(routes))
+    # Verified ledger row passes, sent in ledger order; unapproved at
+    # registry level and fabricated/detection inputs never reach POST.
+    body = client.purple_synthesize(findings=[{"id": "f-2"}, {"id": "f-1", "severity": "high"}])
+    assert body["data"]["posture"] == "mixed"
+    assert transport.calls[-1] == (
+        "POST", "/api/teams/purple/synthesize",
+        {"findings": [{"id": "f-1", "severity": "high"}, {"id": "f-2"}], "detections": []},
+    )
+    transport.calls.clear()
+    for kwargs in ({"findings": [{"id": "f-9"}]},
+                   {"findings": [{"id": "f-1", "severity": "low"}]},
+                   {"detections": [{"gap": "d-1"}]}):
+        body = client.purple_synthesize(**kwargs)
+        assert body["ok"] is False and "synthesis_unverified" in body["error"]
+        assert all(c[0] != "POST" for c in transport.calls)
+        transport.calls.clear()
+    registry = _registry(client)
+    assert json.loads(registry.dispatch("tempest_purple_synthesize", {})) == {
+        "error": "approval required", "tool": "tempest_purple_synthesize"}
+    assert transport.calls == []
 
 
 def test_providers_composes_llm_and_oauth_gets():
@@ -320,8 +346,10 @@ def test_colour_team_bare_confusable_and_fail_closed_lists():
         assert client.mission_start(name="n", operators=ops)["error"].startswith(
             "colour_hat_gated:"
         ), ops
-    # F-2: omega (w) and Cyrillic ve (b) confusables cannot slip the alias gate.
-    for hat in ("\u03c9raith", "\u0432lue-sentinel"):
+    # F-2: omega (w), Cyrillic ve (b), long-s (s) and dotless-i (i)
+    # confusables cannot slip the alias gate.
+    for hat in ("\u03c9raith", "\u0432lue-sentinel", "\u017fpecter",
+                "sent\u0131nel", "wh\u0131te-aud\u0131tor", "\u017fentinel"):
         assert client.hat_dispatch(hat=hat, task="go")["error"].startswith(
             "colour_hat_gated:"
         ), hat

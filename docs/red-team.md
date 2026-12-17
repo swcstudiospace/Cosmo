@@ -153,12 +153,18 @@ detail)` with exact duplicates dropped:
 | `tempest_operator_task` | Task one operator. | `POST /api/operators/{operatorId}/task` (`taskName`, `taskDescription`) | **required** |
 | `tempest_findings` | Read findings, optionally for one mission. | `GET /api/findings[?missionId=]` | no |
 | `tempest_providers` | Read LLM provider and OAuth/subscription-session state. | `GET /api/llm/status`, `GET /api/oauth/status` | no |
-| `tempest_purple_synthesize` | Merge findings with detections into a purple synthesis. | `POST /api/teams/purple/synthesize` (`findings?`, `detections?`) | no |
+| `tempest_purple_synthesize` | Merge findings with detections into a purple synthesis. | `POST /api/teams/purple/synthesize` (`findings?`, `detections?`) | **required** |
 | `tempest_hats_list` | Read hat prompts and tool grants. | `GET /api/teams/tool-grants`, `GET /api/operators/prompts` | no |
 | `tempest_hat_dispatch` | Spawn a hat operator and task it. | `POST /api/operators/spawn` (`archetype`), then `POST /api/operators/{id}/task` | **required** |
 
-The four approval-required tools are the state-changing ones: mission
-start and stop, direct operator tasking, and hat dispatch. They are
+The five approval-required tools are the state-changing ones: mission
+start and stop, direct operator tasking, purple synthesis, and hat
+dispatch. Synthesis is additionally fail-closed on caller input: supplied
+findings must exactly match live-ledger rows (sent in ledger order) and
+any supplied detection is refused, since no retained tool returns
+authoritative detections — with the white audit tools removed, nothing
+else could contradict a fabricated synthesis before `tempest_report`
+exports it. They are
 gated like any other tool in the host; see [Tool host](tool-host.md)
 for the gate mechanics and the `--approve` flag. Until the Purple slice
 lands, the colour-team hats `specter`, `wraith`, `sentinel`, `warden`,

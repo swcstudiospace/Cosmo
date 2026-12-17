@@ -1406,10 +1406,10 @@ Provider + subscription-session state (GET /api/llm/status + /api/oauth/status).
 ## tempest_purple_synthesize
 
 - Family: Red Team
-- Approval: not required
+- Approval: required
 - Required params: none
 
-Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Read-only.
+Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Requires approval. Findings are verified against the live ledger; caller-supplied detections are refused.
 
 ## tempest_hats_list
 
