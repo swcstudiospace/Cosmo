@@ -5818,7 +5818,14 @@ function CommandsView() {
                     <span className="ath-data">
                       {pin.sourceRepo}@{pin.pinnedCommit.slice(0, 12)}
                     </span>{" "}
-                    · {pin.entryCount} entries vendored{" "}
+                    ·{" "}
+                    {pin.status === "gap" ? (
+                      <span style={{ color: "var(--danger)" }}>
+                        no vendored manifest — extraction gap recorded
+                      </span>
+                    ) : (
+                      <>{pin.entryCount} entries vendored</>
+                    )}{" "}
                     {formatTime(pin.extractedAt)} — a pinned copy, not the
                     live deployed version.
                   </p>

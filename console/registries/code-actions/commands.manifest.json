@@ -9,7 +9,7 @@
   "extractedAt": "2026-12-17T10:06:53.914Z",
   "extraction": {
     "method": "gh-tree",
-    "detail": "Lists the repo tree at the pinned commit via the GitHub API (gh), then reads every .github/workflows/*.yml and actions/*/action.yml at that commit. Workflow entries take the file's top-level name: and a meta of workflow_call when the workflow declares it (a reusable) or its trigger kind otherwise; composite actions take name: + description: from action.yml.",
+    "detail": "Lists the repo tree at the pinned commit via the GitHub API (gh), then reads every .github/workflows/*.yml and actions/*/action.yml at that commit. Workflow entries take the file's top-level name: and a meta of workflow_call when the workflow declares it (a reusable) or its trigger kind otherwise; composite actions take name: from action.yml, plus description: only where action.yml declares one (the pinned files declare none, so no description is recorded — none is invented).",
     "extractedBy": "console/scripts/vendor-registries.mjs",
     "observedHead": "a2bc5659a1e5d757fb7c0c6c39994a1be3b2e649"
   },

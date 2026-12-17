@@ -1,16 +1,16 @@
 {
-  "briefHash": "814712cedd6ea5a2458aab524bc4dddf5bc2a17dd22b6ffef5ae49c8be6ab140",
+  "briefHash": "a238d6614f155bcb496fd46c171d30dc4ba99d85ac4c920195959ece78d7e0e6",
   "verdict": {
-    "briefHash": "814712cedd6ea5a2458aab524bc4dddf5bc2a17dd22b6ffef5ae49c8be6ab140",
+    "briefHash": "a238d6614f155bcb496fd46c171d30dc4ba99d85ac4c920195959ece78d7e0e6",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 138,
-    "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+    "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
     "round": 1,
     "score": {
       "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 7,
+      "openMajors": 9,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "console/scripts/vendor-registries.mjs extractGhTree topLevel() returns only the first line after `description:`, so YAML block scalars produce the literal description \">-\" for all 9 composite actions ",
-        "body": "console/scripts/vendor-registries.mjs extractGhTree topLevel() returns only the first line after `description:`, so YAML block scalars produce the literal description \">-\" for all 9 composite actions in console/registries/code-actions/commands.manifest.json instead of their actual descriptions.",
+        "title": "console/client/src/App.tsx per-source vendored-pin line (vendoredPinFor IIFE) ignores pin.status and pin.note unlike VendoredPinsPanel, so a gap pin renders '0 entries vendored' instead of the extract",
+        "body": "console/client/src/App.tsx per-source vendored-pin line (vendoredPinFor IIFE) ignores pin.status and pin.note unlike VendoredPinsPanel, so a gap pin renders '0 entries vendored' instead of the extraction-gap message; it also treats the empty array used while pinsQuery is pending or errored as a miss, rendering a false 'No vendored pin for source' note.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "extractVpsGitShowJson and extractConnectorListTools interpolate pin.vpsPath, pinnedCommit and registryPath unquoted into a shell string passed to the VPS SSH wrapper, and pin.key is used unvalidated i",
-        "body": "extractVpsGitShowJson and extractConnectorListTools interpolate pin.vpsPath, pinnedCommit and registryPath unquoted into a shell string passed to the VPS SSH wrapper, and pin.key is used unvalidated in path.join for the manifest path; a tampered pins.json yields remote shell injection / path traversal when a maintainer runs the vendoring script.",
+        "title": "console/scripts/vendor-registries.mjs main loop pushes every failure, including declared expectGap, into failures before the expectGap branch, so a declared-gap run always prints as a failure and exit",
+        "body": "console/scripts/vendor-registries.mjs main loop pushes every failure, including declared expectGap, into failures before the expectGap branch, so a declared-gap run always prints as a failure and exits 1; the expectGap branch also unconditionally overwrites any previous extracted manifest with an empty gap manifest, contradicting the header/README failure discipline.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "In App.tsx the per-source vendored-pin line ignores pin.status (unlike VendoredPinsPanel), so a gap registry would render as \"0 entries vendored\" rather than the extraction-gap message.",
-        "body": "In App.tsx the per-source vendored-pin line ignores pin.status (unlike VendoredPinsPanel), so a gap registry would render as \"0 entries vendored\" rather than the extraction-gap message.",
+        "title": "console/scripts/vendor-registries.mjs writes each successful manifest immediately and rewrites registries/index.json before the final failures check and process.exit(1), so a failed run leaves a parti",
+        "body": "console/scripts/vendor-registries.mjs writes each successful manifest immediately and rewrites registries/index.json before the final failures check and process.exit(1), so a failed run leaves a partially updated tree and index; the new no-previous-manifest branch also writes a gap manifest for unexpected failures despite the header stating gaps are written only when expectGap is declared.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "vendor-registries.mjs writes successful manifests and rewrites index.json even when the run ultimately fails and exits 1, and a declared expectGap failure is still recorded in failures so such a run c",
-        "body": "vendor-registries.mjs writes successful manifests and rewrites index.json even when the run ultimately fails and exits 1, and a declared expectGap failure is still recorded in failures so such a run can never exit 0; a failed project with no previous manifest is silently omitted from the index.",
+        "title": "console/scripts/vendor-registries.mjs uses pin.key unvalidated in path.join(registriesDir, pin.key) for mkdir/writeFileSync, and assertRemotePin validates only vpsPath/registryPath/pinnedCommit for th",
+        "body": "console/scripts/vendor-registries.mjs uses pin.key unvalidated in path.join(registriesDir, pin.key) for mkdir/writeFileSync, and assertRemotePin validates only vpsPath/registryPath/pinnedCommit for the VPS extractors; a malformed or tampered pins.json key containing ../ can write a manifest outside console/registries/, and pinnedCommit/sourceRepo remain unvalidated in the git-frontmatter-dir and gh-tree extractors.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,7 +93,41 @@
         "id": "F-5",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "console/registries/code-actions/commands.manifest.json contains no description field for any of the 9 composite actions, although pins.json and extractGhTree say composite actions take name+descriptio",
+        "body": "console/registries/code-actions/commands.manifest.json contains no description field for any of the 9 composite actions, although pins.json and extractGhTree say composite actions take name+description from action.yml and this head's topLevel block-scalar handling was added to capture those descriptions; the committed manifest therefore does not reflect the fixed extractor (descriptions dropped or manifest not regenerated).",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 138,
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "console/server/src/actions.ts maps every index status other than 'gap' to 'extracted', silently masking malformed index statuses as successful extractions.",
+        "body": "console/server/src/actions.ts maps every index status other than 'gap' to 'extracted', silently masking malformed index statuses as successful extractions.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 138,
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
@@ -111,10 +145,10 @@
         "rubricVersion": "v2"
       },
       {
-        "id": "F-6",
+        "id": "F-8",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
@@ -132,18 +166,18 @@
         "rubricVersion": "v2"
       },
       {
-        "id": "F-7",
+        "id": "F-9",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "cfbd8bb2292df42c3b59fc9ac7f78e35a972eed5",
+        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
         "location": {
           "path": "console/server/src/actions.ts"
         },
-        "title": "Combined ws+zod memory-exhaustion chain via the new continuously-polled console action: D1 (ws 8.22.0, unbounded automatic pongs) and D2 (zod 4.4.3, memory exhaustion validating oversized constrained ",
-        "body": "Combined ws+zod memory-exhaustion chain via the new continuously-polled console action: D1 (ws 8.22.0, unbounded automatic pongs) and D2 (zod 4.4.3, memory exhaustion validating oversized constrained collections) are both bundled into the console server that this PR extends. The PR adds getVendoredRegistries (console/server/src/actions.ts) with zod-validated request/response schemas and a client panel that polls it on refetchInterval: POLL_INTERVAL_MS (console/client/src/App.tsx CommandsView/VendoredPinsPanel). An unauthenticated/remote attacker who can reach the console websocket/action transport can (1) flood ping frames to trigger unbounded automatic pong generation in ws 8.22.0, consuming memory/bandwidth, while (2) simultaneously sending oversized collection payloads to zod-validated actions, including the new vendored-registries surface, to force large in-memory validation structures in zod <4.6.6. Neither alone is the full picture in this deployment: the new always-polled action keeps the transport and validation path hot for legitimate clients, so the combined pong-flood + oversized-validation memory pressure exhausts the server process serving the Space/console, denying service to all users rather than a single request.\n\nChain: 1. Attacker reaches console websocket/action endpoint bundled with ws 8.22.0 (D1) and zod 4.4.3 (D2). 2. Attacker sends rapid ping frames; vulnerable ws generates unbounded automatic pongs, allocating memory/queues. 3. Concurrently attacker sends oversized constrained collections to zod-validated actions; vulnerable zod exhausts memory during validation. 4. This PR adds getVendoredRegistries and polls it continuously from CommandsView (refetchInterval), keeping that transport/validation path active and amplifying contention. 5. Combined memory exhaustion crashes/OOMs the console server, denying the palette and all other actions for legitimate users.",
+        "title": "Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: D1 (ws 8.22.0, unbounded automatic pongs) and D2 (zod 4.4.3, memory exhaustion validating oversized constr",
+        "body": "Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: D1 (ws 8.22.0, unbounded automatic pongs) and D2 (zod 4.4.3, memory exhaustion validating oversized constrained collections) are both bundled into the server that serves the new getVendoredRegistries action (console/server/src/actions.ts), which the client panel in console/client/src/App.tsx polls continuously on refetchInterval: POLL_INTERVAL_MS. Concurrent pong flooding and oversized zod validation exhaust the shared process memory, denying the palette and all other actions to every legitimate user rather than affecting only one connection or one request.\n\nChain: 1. Attacker who can reach the console websocket/action transport reaches a server process bundling ws 8.22.0 (D1) and zod 4.4.3 (D2), now also serving the continuously polled getVendoredRegistries action. 2. Attacker floods WebSocket ping frames; vulnerable ws generates unbounded automatic pong responses that accumulate memory/queues. 3. Concurrently, attacker sends oversized constrained-collection payloads to zod-validated actions; vulnerable zod allocates exhaustively while validating them. 4. Legitimate clients keep polling getVendoredRegistries on refetchInterval, holding the transport/dispatch/validation path under constant baseline load with no idle recovery window. 5. Combined memory pressure OOM-kills the console server process, taking down the palette and all actions for all users - a server-wide DoS neither the pong flood nor a single oversized validation reaches alone.",
         "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; corroborated by deterministic finding D1",
         "disposition": {
           "status": "open",
@@ -157,12 +191,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "6 parts across 16 files"
+        "detail": "7 parts across 17 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.78"
+        "detail": "score 3 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -182,7 +216,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -291,14 +325,14 @@
         }
       ]
     },
-    "synthesisAt": 1797505172592,
-    "signature": "13d36b13ea070ae07b1bb766ab4570c4d5552c348f49fcef889bfc966da641db"
+    "synthesisAt": 1797506142319,
+    "signature": "6d973ed04db8c034d3c8546f4644d4a822e58387472e1f2324be4c173f04aa73"
   },
   "panelScore": {
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 7,
+    "openMajors": 9,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
@@ -312,10 +346,10 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 4,
+    "openMajors": 4,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -333,12 +367,12 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "3 AI finding(s) after ceiling enforcement (0 capped to major, 1 demoted to minor by the ceiling)"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
@@ -347,20 +381,20 @@
       "console/bun.lock|security|Vulnerable dependency introduced: zod 4.4.3 in console/bun.lock is affected by GHSA-mrhx-c7xc-m3w5 - Zod can exhaust mem"
     ],
     "panelOnly": [
-      "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain via the new continuously-polled console action: D1 (ws 8.22.0, unbounded automat",
-      "|correctness|In App.tsx the per-source vendored-pin line ignores pin.status (unlike VendoredPinsPanel), so a gap registry would rende",
-      "|correctness|console/scripts/vendor-registries.mjs extractGhTree topLevel() returns only the first line after `description:`, so YAML",
-      "|correctness|extractVpsGitShowJson and extractConnectorListTools interpolate pin.vpsPath, pinnedCommit and registryPath unquoted into",
-      "|correctness|vendor-registries.mjs writes successful manifests and rewrites index.json even when the run ultimately fails and exits 1"
+      "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: D1 (ws 8.22.0, unbounded a",
+      "|correctness|console/client/src/App.tsx per-source vendored-pin line (vendoredPinFor IIFE) ignores pin.status and pin.note unlike Ven",
+      "|correctness|console/registries/code-actions/commands.manifest.json contains no description field for any of the 9 composite actions,",
+      "|correctness|console/scripts/vendor-registries.mjs main loop pushes every failure, including declared expectGap, into failures before",
+      "|correctness|console/scripts/vendor-registries.mjs uses pin.key unvalidated in path.join(registriesDir, pin.key) for mkdir/writeFileS",
+      "|correctness|console/scripts/vendor-registries.mjs writes each successful manifest immediately and rewrites registries/index.json bef",
+      "|correctness|console/server/src/actions.ts maps every index status other than 'gap' to 'extracted', silently masking malformed index "
     ],
     "incumbentOnly": [
-      "console/client/src/App.tsx|correctness|VendoredPinsPanel/VendoredRegistriesData types depend on the client importing the server actions type; the new getVendor",
-      "console/scripts/vendor-registries.mjs|correctness|Composite-action descriptions are extracted as the YAML block-scalar indicator literal '>-' instead of the actual text (",
-      "console/scripts/vendor-registries.mjs|correctness|On extraction failure with no previous manifest and no expectGap, no index row is pushed, yet index.json is still writte",
-      "console/scripts/vendor-registries.mjs|security|extractVpsGitShowJson and extractConnectorListTools interpolate pin.vpsPath, pin.pinnedCommit and pin.registryPath from ",
-      "console/scripts/vendor-registries.mjs|security|vendor-registries.mjs builds a remote shell command by string interpolation of pins.json fields and passes it as a singl",
-      "console/server/src/actions.ts|security|The new server action validates its response with zod schemas declaring unbounded z.string()/z.number() fields and z.arr",
-      "console/server/src/actions.ts|security|ws 8.22.0 (in vulnerable range >=8.0.0 <8.23.0 for GHSA-37g9-w4hg-h9qr, unbounded automatic pong responses, CWE-400/770)"
+      "console/client/src/App.tsx|correctness|Per-source vendored-pin line in CommandsView ignores pin.status: for a gap registry it renders '0 entries vendored' inst",
+      "console/registries/code-actions/commands.manifest.json|correctness|Composite-action entries in the committed code-actions manifest carry no description at all despite pins.json methodDeta",
+      "console/scripts/vendor-registries.mjs|correctness|A failure declared via expectGap is still pushed to failures, so the final failures.length check exits 1: a run whose on",
+      "console/scripts/vendor-registries.mjs|correctness|README/script contract says a failed extractor writes nothing for its project, but the no-previous-manifest failure bran",
+      "console/scripts/vendor-registries.mjs|security|pin.key from pins.json is used unvalidated in path.join(registriesDir, pin.key) for both the manifest directory and mani"
     ]
   },
   "perLens": [
@@ -373,7 +407,7 @@
     },
     {
       "lens": "ember",
-      "raised": 4,
+      "raised": 6,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -390,7 +424,7 @@
       "raised": 3,
       "matched": 2,
       "precision": 0.6666666666666666,
-      "recall": 0.2222222222222222
+      "recall": 0.2857142857142857
     },
     {
       "lens": "adversary",
@@ -401,7 +435,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-138-cfbd8bb2292d",
+    "runId": "ci-swcstudiospace/Omega-Prime-138-8d39542e11d3",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

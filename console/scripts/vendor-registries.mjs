@@ -228,6 +228,22 @@ const EXTRACTORS = {
 };
 
 const pinsDoc = JSON.parse(readFileSync(path.join(registriesDir, "pins.json"), "utf8"));
+
+// pin.key becomes a path segment under registries/ (and is interpolated
+// into the index manifest path), so it must be one safe segment — a key
+// containing "/" or ".." would write outside registries/. Validate every
+// key before any directory is created or file written.
+function assertSafePinKey(pin) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(pin.key ?? "")) {
+    throw new Error(`pins.json project key is not a safe single path segment: ${pin.key}`);
+  }
+  const dir = path.resolve(registriesDir, pin.key);
+  if (path.dirname(dir) !== path.resolve(registriesDir)) {
+    throw new Error(`pins.json project key escapes registries/: ${pin.key}`);
+  }
+}
+for (const pin of pinsDoc.projects) assertSafePinKey(pin);
+
 const failures = [];
 const indexRows = [];
 
@@ -276,9 +292,11 @@ for (const pin of pinsDoc.projects) {
     });
     console.log(`ok ${pin.key}: ${entries.length} entries @ ${pin.pinnedCommit.slice(0, 12)}`);
   } catch (err) {
-    failures.push({ project: pin.key, error: String(err && err.message ? err.message : err) });
-    console.error(`FAIL ${pin.key}: ${failures[failures.length - 1].error}`);
+    const error = String(err && err.message ? err.message : err);
     if (pin.expectGap) {
+      // A declared gap is recorded honestly below, but it is not a run
+      // failure: a run whose only failures are declared gaps exits 0.
+      console.error(`FAIL ${pin.key} (declared gap): ${error}`);
       const manifest = {
         schema: "omega-prime-console/commands.manifest/v1",
         project: pin.key,
@@ -306,51 +324,26 @@ for (const pin of pinsDoc.projects) {
         manifest: `registries/${pin.key}/commands.manifest.json`,
         note: pin.expectGap,
       });
-    } else if (existsSync(manifestPath)) {
-      const prev = JSON.parse(readFileSync(manifestPath, "utf8"));
-      indexRows.push({
-        project: prev.project,
-        title: prev.title,
-        sourceRepo: prev.sourceRepo,
-        pinnedCommit: prev.pinnedCommit,
-        status: prev.status,
-        entryCount: prev.entryCount,
-        extractedAt: prev.extractedAt,
-        manifest: `registries/${pin.key}/commands.manifest.json`,
-        note: "Previous vendored manifest kept — this run's extraction failed; see the run output.",
-      });
     } else {
-      // No previous manifest and no declared gap: record an explicit gap
-      // (manifest + index row) so the project is never silently dropped
-      // from the index this run writes.
-      const reason = `Extraction failed and no previous vendored manifest exists: ${failures[failures.length - 1].error}`;
-      const manifest = {
-        schema: "omega-prime-console/commands.manifest/v1",
-        project: pin.key,
-        title: pin.title,
-        sourceRepo: pin.sourceRepo,
-        pinnedCommit: pin.pinnedCommit,
-        registryPath: pin.registryPath,
-        status: "gap",
-        extractedAt,
-        extraction: { method: pin.method, detail: pin.methodDetail, extractedBy: "console/scripts/vendor-registries.mjs" },
-        entryCount: 0,
-        entries: [],
-        gapReason: reason,
-      };
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-      indexRows.push({
-        project: pin.key,
-        title: pin.title,
-        sourceRepo: pin.sourceRepo,
-        pinnedCommit: pin.pinnedCommit,
-        status: "gap",
-        entryCount: 0,
-        extractedAt,
-        manifest: `registries/${pin.key}/commands.manifest.json`,
-        note: reason,
-      });
+      failures.push({ project: pin.key, error });
+      console.error(`FAIL ${pin.key}: ${error}`);
+      if (existsSync(manifestPath)) {
+        const prev = JSON.parse(readFileSync(manifestPath, "utf8"));
+        indexRows.push({
+          project: prev.project,
+          title: prev.title,
+          sourceRepo: prev.sourceRepo,
+          pinnedCommit: prev.pinnedCommit,
+          status: prev.status,
+          entryCount: prev.entryCount,
+          extractedAt: prev.extractedAt,
+          manifest: `registries/${pin.key}/commands.manifest.json`,
+          note: "Previous vendored manifest kept — this run's extraction failed; see the run output.",
+        });
+      }
+      // No previous manifest: write nothing for this project — no gap
+      // manifest or index row is fabricated for a failed extraction, so
+      // a transient failure is never recorded as a gap.
     }
   }
 }
