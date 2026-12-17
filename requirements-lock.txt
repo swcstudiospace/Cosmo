@@ -50,7 +50,7 @@ httpcore2==2.15.1
 httpcore==1.0.9
 httptools==0.8.0
 httpx2==2.15.1
-httpx==0.28.1
+httpx==0.29.0
 huggingface_hub==1.33.0
 hyperframe==6.1.0
 idna==3.20
