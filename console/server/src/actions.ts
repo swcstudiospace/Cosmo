@@ -1804,6 +1804,15 @@ function ruleMatches(
   return true;
 }
 
+// Flattens caller-supplied text that will be interpolated into a
+// system-authored note (PR #135 review F-85): control characters and
+// newlines become spaces, so recorded fields can never forge line
+// structure — a fake entry header, a fake system line — inside a note
+// the thread renders as system speech.
+function flattenNoteText(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]+/g, " ");
+}
+
 // One-line human summary of a bus event for a rule note: the type, the
 // owning task, and the payload's identifying fields where present.
 function summarizeBusEvent(event: BusEventRow): string {
@@ -8135,6 +8144,9 @@ export const Actions = {
     }),
     response: z.object({ id: z.number(), handoffEntryId: z.number() }),
     async handler(ctx, args) {
+      // A commission is a host-executed work order (PR #135 review
+      // F-84): creating one is an owner act, like the terminal queue.
+      requireOwnerPrincipal(ctx, "commissionTask");
       const firstLine = args.prompt.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "Commissioned programme";
       const title = args.title?.trim() ? args.title.trim() : firstLine.slice(0, 160);
       const task = await insertTaskWithThread(ctx, {
@@ -9299,6 +9311,7 @@ export const Actions = {
       }
       let restoredEntries = 0;
       let skippedEntries = 0;
+      const restoredEntryIds = new Set<number>();
       for (const e of payload.entries) {
         if (!restoredSet.has(e.taskId)) continue;
         // Entry ids ARE hash inputs, so a colliding entry cannot be
@@ -9331,6 +9344,7 @@ export const Actions = {
           }),
         );
         existingEntryIds.add(e.id);
+        restoredEntryIds.add(e.id);
         restoredEntries += 1;
       }
       let restoredFilters = 0;
@@ -9358,6 +9372,14 @@ export const Actions = {
       let skippedEvidence = 0;
       for (const ev of payload.evidence) {
         if (!restoredSet.has(ev.taskId)) continue;
+        // Evidence rides only with its host entry (PR #135 review
+        // F-81): an entry skipped on id collision (or absent from the
+        // payload) must not gain this snapshot's evidence — it would
+        // point at a pre-existing or dangling entry.
+        if (!restoredEntryIds.has(ev.entryId)) {
+          skippedEvidence += 1;
+          continue;
+        }
         if (existingEvidenceIds.has(ev.id)) {
           skippedEvidence += 1;
           continue;
@@ -11421,6 +11443,10 @@ export const Actions = {
       args,
     ): Promise<{ status: TransportStatusRecordOut }> => {
       const db = ctx.db<typeof schema>();
+      // Snapshot recorders write system-authored notes (PR #135
+      // review F-85): owner-gated, and their note bodies are
+      // flattened via flattenNoteText.
+      requireOwnerPrincipal(ctx, "recordTransportStatus");
       if (args.taskId !== undefined) {
         const [task] = await db
           .select()
@@ -11448,6 +11474,7 @@ export const Actions = {
           kind: "note",
           author: "system",
           body:
+            flattenNoteText(
             `Transport status recorded — NATS JetStream ${record.serverVersion} on the host VM: ` +
             `stream ${record.streamName} (${record.subjects.length} subject${record.subjects.length === 1 ? "" : "s"}), ` +
             `durable consumers ${record.consumers.length > 0 ? record.consumers.join(", ") : "none recorded"}, ` +
@@ -11455,7 +11482,7 @@ export const Actions = {
             `Verification at ${v.verifiedAt}: ordered delivery ${tick(v.orderedDelivery)}, ` +
             `restart replay ${tick(v.restartReplay)}, post-restart delivery ${tick(v.postRestartDelivery)}, ` +
             `${v.streamMessages} stream messages. Recorded by ${record.recordedBy}. ` +
-            `Platform boundary: ${record.platformBoundary}`,
+            `Platform boundary: ${record.platformBoundary}`)
         });
         invalidateTask(ctx, args.taskId);
       }
@@ -11494,6 +11521,10 @@ export const Actions = {
     response: z.object({ tool: toolStatusItem }),
     handler: async (ctx, args): Promise<{ tool: ToolStatusItemOut }> => {
       const db = ctx.db<typeof schema>();
+      // Snapshot recorders write system-authored notes (PR #135
+      // review F-85): owner-gated, and their note bodies are
+      // flattened via flattenNoteText.
+      requireOwnerPrincipal(ctx, "recordToolStatus");
       const registryEntry = TOOL_REGISTRY.find((t) => t.toolKey === args.toolKey);
       if (!registryEntry) {
         throw new Error(
@@ -11547,10 +11578,11 @@ export const Actions = {
           kind: "note",
           author: "system",
           body:
+            flattenNoteText(
             `Tool status recorded — ${registryEntry.displayName}: ${args.status}` +
             (args.detail ? ` — ${args.detail}` : "") +
             (args.sourceCheck ? ` (check: ${args.sourceCheck})` : "") +
-            (args.checkedBy ? ` Recorded by ${args.checkedBy}.` : ""),
+            (args.checkedBy ? ` Recorded by ${args.checkedBy}.` : ""))
         });
         invalidateTask(ctx, args.taskId);
       }
@@ -11682,6 +11714,10 @@ export const Actions = {
       args,
     ): Promise<{ library: SlashLibraryRecordOut }> => {
       const db = ctx.db<typeof schema>();
+      // Snapshot recorders write system-authored notes (PR #135
+      // review F-85): owner-gated, and their note bodies are
+      // flattened via flattenNoteText.
+      requireOwnerPrincipal(ctx, "recordSlashLibrary");
       if (args.taskId !== undefined) {
         const [task] = await db
           .select()
@@ -11708,13 +11744,14 @@ export const Actions = {
           kind: "note",
           author: "system",
           body:
+            flattenNoteText(
             `Slash command library recorded — ${record.sources.length} source${record.sources.length === 1 ? "" : "s"}, ` +
             `${total} entries: ` +
             record.sources
               .map((s) => `${s.title} (${s.entries.length})`)
               .join(", ") +
             `. Recorded by ${record.recordedBy}.` +
-            (record.sourceNote ? ` ${record.sourceNote}` : ""),
+            (record.sourceNote ? ` ${record.sourceNote}` : ""))
         });
         invalidateTask(ctx, args.taskId);
       }
@@ -11752,6 +11789,10 @@ export const Actions = {
       args,
     ): Promise<{ snapshot: SwarmSnapshotOut }> => {
       const db = ctx.db<typeof schema>();
+      // Snapshot recorders write system-authored notes (PR #135
+      // review F-85): owner-gated, and their note bodies are
+      // flattened via flattenNoteText.
+      requireOwnerPrincipal(ctx, "recordSwarmSnapshot");
       if (args.taskId !== undefined) {
         const [task] = await db
           .select()
@@ -11783,6 +11824,7 @@ export const Actions = {
           kind: "note",
           author: "system",
           body:
+            flattenNoteText(
             `Swarm snapshot recorded — correlation ${args.snapshot.correlationId}, seq ${args.snapshot.seq}: ` +
             `state ${args.snapshot.swarmState}. Counts: running ${c.running}, queued ${c.queued}, ` +
             `waiting ${c.waiting}, completed ${c.completed}, failed ${c.failed}, cancelled ${c.cancelled}, ` +
@@ -11793,7 +11835,7 @@ export const Actions = {
                   .join(", ")}. `
               : "No stalled lanes. ") +
             `Recorded by ${args.snapshot.recordedBy}.` +
-            (args.snapshot.sourceNote ? ` ${args.snapshot.sourceNote}` : ""),
+            (args.snapshot.sourceNote ? ` ${args.snapshot.sourceNote}` : ""))
         });
         invalidateTask(ctx, args.taskId);
       }
@@ -12335,6 +12377,7 @@ export const Actions = {
     }),
     response: z.object({ consumer: consumerOut }),
     handler: async (ctx, args): Promise<{ consumer: ConsumerOut }> => {
+      requireOwnerPrincipal(ctx, "registerConsumer");
       const db = ctx.db<typeof schema>();
       await ensureSeededConsumers(ctx);
       const valid = new Set<string>([...schema.BUS_EVENT_TYPES, "*"]);
@@ -12411,6 +12454,9 @@ export const Actions = {
     }),
     response: z.object({ consumer: consumerOut }),
     handler: async (ctx, args): Promise<{ consumer: ConsumerOut }> => {
+      // Consumer management is owner-gated with the rules engine
+      // (PR #135 review F-80).
+      requireOwnerPrincipal(ctx, "setConsumerEnabled");
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -12725,6 +12771,7 @@ export const Actions = {
     request: z.object({ ruleId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<{ ok: true }> => {
+      requireOwnerPrincipal(ctx, "deleteConsumerRule");
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -12748,6 +12795,7 @@ export const Actions = {
     }),
     response: z.object({ rule: consumerRuleOut }),
     handler: async (ctx, args): Promise<{ rule: ConsumerRuleOut }> => {
+      requireOwnerPrincipal(ctx, "setConsumerRuleEnabled");
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -12968,6 +13016,10 @@ export const Actions = {
       args,
     ): Promise<{ snapshot: CiSnapshotOut; noteAppended: boolean }> => {
       const db = ctx.db<typeof schema>();
+      // Snapshot recorders write system-authored notes (PR #135
+      // review F-85): owner-gated, and their note bodies are
+      // flattened via flattenNoteText.
+      requireOwnerPrincipal(ctx, "recordCiSnapshot");
       const snap = args.snapshot;
       const taskId = snap.taskId ?? null;
       if (taskId !== null) {
@@ -13020,6 +13072,7 @@ export const Actions = {
           kind: "note",
           author: "system",
           body:
+            flattenNoteText(
             `CI update — ${snap.repo}${prNumber !== null ? ` PR #${prNumber}` : " (branch run)"}: ` +
             `workflow "${snap.workflowName}" run ${String(snap.runId)} conclusion changed ` +
             `${previous.conclusion ?? "none recorded"} → ${conclusion ?? "none recorded"} ` +
@@ -13030,7 +13083,7 @@ export const Actions = {
               ? ` Review driver verdict ${snap.driverVerdict} (as recorded).`
               : "") +
             ` Recorded by ${snap.recordedBy} from a bounded gh API read.` +
-            (snap.sourceNote ? ` ${snap.sourceNote}` : ""),
+            (snap.sourceNote ? ` ${snap.sourceNote}` : ""))
         });
         noteAppended = true;
         invalidateTask(ctx, taskId);

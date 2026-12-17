@@ -14315,15 +14315,22 @@ function IssueTreeNodes({ nodes, depth }: { nodes: IssueTreeNodeItem[]; depth: n
             style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
           >
             <span className="ath-data text-xs font-bold">{node.key}</span>
-            <a
-              href={node.url}
-              target="_blank"
-              rel="noreferrer"
-              className="text-sm font-medium underline decoration-dotted underline-offset-2"
-              aria-label={`Open ${node.key} in Linear: ${node.title}`}
-            >
-              {node.title}
-            </a>
+            {node.url ? (
+              <a
+                href={node.url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-sm font-medium underline decoration-dotted underline-offset-2"
+                aria-label={`Open ${node.key} in Linear: ${node.title}`}
+              >
+                {node.title}
+              </a>
+            ) : (
+              // The read-side sanitiser drops non-http(s) URLs to ""
+              // (PR #135 review F-82): render the title as inert text
+              // — an empty href would reload the Space and lose state.
+              <span className="text-sm font-medium">{node.title}</span>
+            )}
             {node.notionUrl && (
               <a
                 href={node.notionUrl}
@@ -14437,7 +14444,10 @@ function PlannerWaveRow({
 
   const setWave = useMutation({
     mutationFn: async (status: WaveStatus) => await api.setWaveStatus({ waveId: wave.id, status }),
-    onError: () => {},
+    // A rejected status change must be visible (PR #135 review
+    // F-83): silently reverting reads as a successful tick.
+    onError: (e) =>
+      onNotify(e instanceof Error ? e.message : "The wave status change was rejected.", "block"),
     onSettled: onDone,
   });
   const planner = useMutation({
@@ -14976,13 +14986,15 @@ function TaskDetail({
   const completeCall = useMutation({
     mutationFn: async (args: { callId: number; body: string; toolStatus: "ok" | "error" }) =>
       await api.completeToolCall({ taskId, ...args }),
-    onError: () => {},
+    onError: (e) =>
+      onNotify(e instanceof Error ? e.message : "The tool-call completion was rejected.", "block"),
     onSettled: invalidate,
   });
 
   const setTaskStatus = useMutation({
     mutationFn: async (status: TaskStatus | null) => await api.setTaskStatus({ taskId, status }),
-    onError: () => {},
+    onError: (e) =>
+      onNotify(e instanceof Error ? e.message : "The task status change was rejected.", "block"),
     onSettled: invalidate,
   });
   // Wave 24: setting Done from the status control takes the same confirm
