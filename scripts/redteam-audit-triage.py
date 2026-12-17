@@ -105,6 +105,29 @@ TRIAGED: dict[str, tuple[str, str]] = {
         "2026-11-30",
         "High GHSA-xjj6-f33q-929c on undici in the vendored redteam sidecar backend. Audit-only in this repo; never in the runtime image; fix belongs in the upstream purple-team lockfile (pin 53152314 is upstream HEAD).",
     ),
+    # Audit at pin 53152314, 2026-12-17. cross-spawn 7.0.6 is the copy in
+    # the upstream purple-team lockfile at the pin (upstream HEAD carries
+    # the same copy, so no fixed upstream release exists to bump to; the
+    # fix — cross-spawn >= 7.1.1 — belongs in that repo's lockfile). All
+    # three advisories are Windows-only command/argument injection paths
+    # (spawning .bat/.cmd files and backslash-quote handling on win32);
+    # every environment that installs this tree (GitHub-hosted CI,
+    # the sidecar host) runs Linux, where those code paths never execute.
+    # In this repo the Node tree is audit-only: nothing Node enters Omega
+    # Prime's runtime path or image, and the sidecar backend that loads
+    # these packages is not adapted into Omega Prime (VENDOR.md).
+    "GHSA-ghv9-86vm-4v8m::node_modules/cross-spawn": (
+        "2026-12-17",
+        "Critical GHSA-ghv9-86vm-4v8m on cross-spawn 7.0.6 (Windows-only command injection when spawning batch files; fixed upstream in 7.1.0). Audit-only in this repo; win32 code path never executes on the Linux CI/sidecar hosts; never in the runtime image; fix belongs in the upstream purple-team lockfile (pin 53152314 is upstream HEAD).",
+    ),
+    "GHSA-m6qr-m48x-3xhh::node_modules/cross-spawn": (
+        "2026-12-17",
+        "High GHSA-m6qr-m48x-3xhh on cross-spawn 7.0.6 (Windows-only argument injection via backslashes before a double quote; fixed upstream in 7.1.0). Audit-only in this repo; win32 code path never executes on the Linux CI/sidecar hosts; never in the runtime image; fix belongs in the upstream purple-team lockfile (pin 53152314 is upstream HEAD).",
+    ),
+    "GHSA-w3gc-668g-rf8f::node_modules/cross-spawn": (
+        "2026-12-17",
+        "High GHSA-w3gc-668g-rf8f on cross-spawn 7.0.6 (Windows-only command injection when the command is not a plain program name or path; fixed upstream in 7.1.1). Audit-only in this repo; win32 code path never executes on the Linux CI/sidecar hosts; never in the runtime image; fix belongs in the upstream purple-team lockfile (pin 53152314 is upstream HEAD).",
+    ),
 }
 
 _HIGH = ("high", "critical")
