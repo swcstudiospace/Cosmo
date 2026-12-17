@@ -224,6 +224,9 @@ function formatRelativeTime(iso: string): string {
   const then = new Date(iso).getTime();
   const diffMs = Date.now() - then;
   if (Number.isNaN(then)) return formatTime(iso);
+  // A far-future timestamp is clock skew, not "just now" (PR #135
+  // review F-72): show the absolute time so the skew is visible.
+  if (diffMs < -45_000) return formatTime(iso);
   if (diffMs < 45_000) return "just now";
   const minutes = Math.floor(diffMs / 60_000);
   if (minutes < 60) return `${Math.max(1, minutes)}m ago`;
@@ -2683,19 +2686,25 @@ function useLiveUpdates(scope: { taskId?: number }): {
     // performs the invalidation; this listener adds the per-view targeting
     // and drives the transport indicator.
     const onMessage = (event: MessageEvent) => {
+      // Whether this push may promote the view to "live". Framed
+      // pushes must come from the framing page's origin (PR #135
+      // review F-52/F-70): being window.parent is not an identity —
+      // any embedding site is its child's parent. When the referrer
+      // is stripped there is no origin to verify, so the push may
+      // still invalidate (the SDK refetches its own queries anyway)
+      // but must NOT promote the transport or reset miss accounting:
+      // unverifiable pushes never make the view claim "Live".
+      let mayPromote = true;
       if (window.parent !== window) {
         if (event.source !== window.parent) return;
-        // A push also has to come from the origin that framed this
-        // Space (PR #135 review F-52): being window.parent is not an
-        // identity — any embedding site is its child's parent. The
-        // referrer names the embedding page; when the platform strips
-        // it, the source check above is what remains.
         if (document.referrer) {
           try {
             if (event.origin !== new URL(document.referrer).origin) return;
           } catch {
             return;
           }
+        } else {
+          mayPromote = false;
         }
       } else if (event.origin !== window.location.origin) {
         return;
@@ -2722,7 +2731,7 @@ function useLiveUpdates(scope: { taskId?: number }): {
           return;
         }
       }
-      notePush();
+      if (mayPromote) notePush();
       invalidateView();
     };
     window.addEventListener("message", onMessage);
@@ -3533,30 +3542,39 @@ function HoverCard({
 }) {
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [hovering, setHovering] = useState(false);
   const show = open && !dismissed;
   useEffect(() => {
-    if (!show) return;
+    // While the pointer hovers the card's layer (shown or just
+    // dismissed), Escape belongs to the card (PR #135 review F-44 +
+    // F-71): it is captured ahead of the App-level handler and kept,
+    // so a second Esc right after dismissing still does not unwind
+    // the view underneath.
+    if (!show && !hovering) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        // The card is the top layer (PR #135 review F-44): capture
-        // the key ahead of the App-level bubble-phase handler and
-        // keep it, so dismissing a card never also unwinds the view.
         e.stopPropagation();
-        setDismissed(true);
-        setOpen(false);
+        if (show) {
+          setDismissed(true);
+          setOpen(false);
+        }
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [show]);
+  }, [show, hovering]);
   return (
     <span
       className="relative inline-block max-w-full"
       onMouseEnter={() => {
         setDismissed(false);
+        setHovering(true);
         setOpen(true);
       }}
-      onMouseLeave={() => setOpen(false)}
+      onMouseLeave={() => {
+        setHovering(false);
+        setOpen(false);
+      }}
       onFocus={() => {
         setDismissed(false);
         setOpen(true);
@@ -13142,9 +13160,16 @@ function buildPackHtml(pack: ProgrammePackData): string {
       ? "<p>No evidence attached.</p>"
       : `<ul>${pack.evidence
           .map((ev) => {
-            const link = ev.url
-              ? ` · <a href="${escapeHtml(ev.url)}">${escapeHtml(ev.url)}</a>`
-              : "";
+            // The scheme is validated at this sink (PR #135 review
+            // F-58), not just trusted from the server: only http(s)
+            // URLs become hrefs in the downloaded file; anything else
+            // renders as inert text.
+            const safeUrl = ev.url && /^https?:\/\//i.test(ev.url.trim()) ? ev.url.trim() : null;
+            const link = safeUrl
+              ? ` · <a href="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</a>`
+              : ev.url
+                ? ` · ${escapeHtml(ev.url)}`
+                : "";
             const text = ev.textValue ? `<br>${escapeHtml(ev.textValue)}` : "";
             return `<li>[${escapeHtml(ev.kind)}] ${escapeHtml(ev.label)}${link}${text}<br><small>Attached ${escapeHtml(formatTime(ev.createdAt))} · entry #${ev.entryId}</small></li>`;
           })

@@ -76,6 +76,13 @@ export const waves = sqliteTable("waves", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
+  // The last time the wave's STATUS changed (PR #135 review F-53/F-55).
+  // updatedAt is rewritten by Planner moves (resequence/split) that do
+  // not change status, so replay and milestone fallbacks must read this
+  // column, never updatedAt. Only setWaveStatus (and creation) move it.
+  statusChangedAt: integer("status_changed_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
 });
 
 // Saved search filters (Wave 7): named global-search queries the user can
@@ -309,6 +316,17 @@ export const templates = sqliteTable("templates", {
   notes: text("notes").notNull().default(""),
   seeded: integer("seeded", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
+
+// Deletion tombstones (PR #135 review F-61): the ids of tasks deleted
+// through deleteTask. restoreBackup refuses to resurrect a tombstoned
+// id no matter what any snapshot payload contains, so the F-21 erasure
+// guarantee does not depend on scrub timing or backup races.
+export const deletedTasks = sqliteTable("deleted_tasks", {
+  taskId: integer("task_id").primaryKey(),
+  deletedAt: integer("deleted_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });

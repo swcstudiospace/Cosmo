@@ -57,9 +57,9 @@ try {
   // nor in the manifest, so it must fail loudly rather than extract
   // silently. The tar listing's type column is the authority.
   const listing = execFileSync("tar", ["-tvzf", tarballPath], { encoding: "utf8" });
-  const nonRegular = listing
-    .split("\n")
-    .filter((line) => line.length > 0 && line[0] !== "-" && line[0] !== "d")
+  const memberLines = listing.split("\n").filter((line) => line.length > 0);
+  const nonRegular = memberLines
+    .filter((line) => line[0] !== "-" && line[0] !== "d")
     .map((line) => line.trim());
   if (nonRegular.length > 0) {
     console.error(
@@ -68,8 +68,35 @@ try {
     );
     process.exit(1);
   }
+  // Member paths are validated BEFORE anything is extracted (PR #135
+  // review F-56): an absolute path or a `..` segment is rejected from
+  // the listing alone, so the verifier never writes outside its temp
+  // dir on an untrusted archive.
+  const memberName = (line) => {
+    const m = line.match(/^\S+\s+\S+\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.*)$/);
+    return m ? m[1] : null;
+  };
+  const unsafe = memberLines
+    .map(memberName)
+    .filter(
+      (name) =>
+        name === null ||
+        name.startsWith("/") ||
+        name.split("/").includes(".."),
+    );
+  if (unsafe.length > 0) {
+    console.error(
+      "verify-vendor-sdk: the tarball contains unsafe member paths:\n" +
+        unsafe.map((n) => `  - ${n}`).join("\n"),
+    );
+    process.exit(1);
+  }
+  // Extraction happens only after the path validation above; the
+  // validated member set contains no absolute or parent-traversing
+  // names, so a plain extract into the temp dir cannot escape it.
   execFileSync("tar", ["-xzf", tarballPath, "-C", extractDir]);
   const actualFiles = {};
+  const nonRegularOnDisk = [];
   const walk = (dir, prefix) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -78,10 +105,22 @@ try {
         actualFiles[rel] = createHash("sha256")
           .update(readFileSync(join(dir, entry.name)))
           .digest("hex");
+      } else {
+        // Anything tar created that is not a regular file or directory
+        // (a symlink, FIFO, socket) is a verification problem, never
+        // silently skipped (PR #135 review F-57).
+        nonRegularOnDisk.push(rel);
       }
     }
   };
   walk(extractDir, "");
+  if (nonRegularOnDisk.length > 0) {
+    console.error(
+      "verify-vendor-sdk: extraction produced non-regular filesystem objects:\n" +
+        nonRegularOnDisk.map((p) => `  - ${p}`).join("\n"),
+    );
+    process.exit(1);
+  }
   const expectedFiles = manifest.files ?? {};
   const problems = [];
   for (const [path, hash] of Object.entries(expectedFiles)) {

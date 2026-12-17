@@ -1,5 +1,11 @@
 name: console-ci
 
+# The job only reads the repo (PR #135 review F-74): the token gets no
+# write scope, so code executed during install/build has nothing to
+# push or publish with.
+permissions:
+  contents: read
+
 # Path-filtered CI for the Omega Prime Console (Wave 74): console/** changes
 # run the TypeScript checks; the repo's Python gates are untouched.
 on:

@@ -1177,10 +1177,33 @@ const issueTreeNode: z.ZodType<IssueTreeNodeInput> = z.lazy(() =>
   }),
 );
 
+// The read-side node shape: identical to the input node except url is
+// a plain string — after read-side sanitisation (F-59) it holds either
+// an http(s) URL or "" (dropped), which the input schema's httpUrl
+// would reject as a response value.
+type IssueTreeNodeOut = {
+  key: string;
+  title: string;
+  url: string;
+  notionUrl?: string;
+  status?: string;
+  children: IssueTreeNodeOut[];
+};
+const issueTreeNodeOut: z.ZodType<IssueTreeNodeOut> = z.lazy(() =>
+  z.object({
+    key: z.string(),
+    title: z.string(),
+    url: z.string(),
+    notionUrl: z.string().optional(),
+    status: z.string().optional(),
+    children: z.array(issueTreeNodeOut).default([]),
+  }),
+);
+
 const issueTreeOut = z.object({
   id: z.number(),
   taskId: z.number(),
-  issues: z.array(issueTreeNode),
+  issues: z.array(issueTreeNodeOut),
   recordedBy: z.string(),
   sourceNote: z.string(),
   recordedAt: z.string(),
@@ -1188,11 +1211,32 @@ const issueTreeOut = z.object({
 type IssueTreeOut = z.infer<typeof issueTreeOut>;
 type IssueTreeRow = typeof schema.issueTrees.$inferSelect;
 
+// Stored issue-tree URLs pass the same read-side http(s) re-check as
+// evidence URLs (PR #135 review F-59): a row that predates write-side
+// validation, or was restored/hand-edited, must not hand a
+// javascript:/data: URL to the renderer. Non-conforming URLs are
+// dropped to empty (url) / absent (notionUrl) at this boundary.
+function sanitizeIssueTreeNodes(nodes: IssueTreeNodeInput[]): IssueTreeNodeOut[] {
+  return nodes.map((node) => ({
+    key: node.key,
+    title: node.title,
+    url: isHttpUrlString(node.url) ? node.url : "",
+    notionUrl:
+      node.notionUrl !== undefined && node.notionUrl !== null && isHttpUrlString(node.notionUrl)
+        ? node.notionUrl
+        : undefined,
+    status: node.status,
+    children: sanitizeIssueTreeNodes(node.children ?? []),
+  }));
+}
+
 function toIssueTreeOut(row: IssueTreeRow): IssueTreeOut {
   return {
     id: row.id,
     taskId: row.taskId,
-    issues: Array.isArray(row.issues) ? (row.issues as IssueTreeNodeInput[]) : [],
+    issues: Array.isArray(row.issues)
+      ? sanitizeIssueTreeNodes(row.issues as IssueTreeNodeInput[])
+      : [],
     recordedBy: row.recordedBy,
     sourceNote: row.sourceNote,
     recordedAt: row.recordedAt.toISOString(),
@@ -1531,24 +1575,38 @@ async function appendBusEvent(
   // (PR #135 review F-1): a single statement is atomic in SQLite, so two
   // concurrent emissions can never read the same max and both claim it.
   // The unique indexes on global_seq and (task_id, task_seq) are the
-  // structural backstop — a racing append fails and dead-letters via
-  // emitEvent instead of storing a duplicate sequence.
-  const [row] = await db
-    .insert(schema.busEvents)
-    .values({
-      globalSeq: sql`(SELECT COALESCE(MAX(global_seq), 0) + 1 FROM bus_events)`,
-      taskId,
-      taskSeq:
-        taskId === null
-          ? null
-          : sql`(SELECT COALESCE(MAX(task_seq), 0) + 1 FROM bus_events WHERE task_id = ${taskId})`,
-      type,
-      schemaVersion: EVENT_SCHEMA_REGISTRY[type].version,
-      payload,
-    })
-    .returning();
-  if (!row) throw new Error("appendBusEvent: insert returned no rows");
-  return row;
+  // structural backstop. Under cross-process contention a statement can
+  // still lose the race at commit time; the insert is retried a few
+  // times before giving up (PR #135 review F-63), so a transient
+  // collision no longer dead-letters one event of a related pair while
+  // its sibling lands.
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const [row] = await db
+        .insert(schema.busEvents)
+        .values({
+          globalSeq: sql`(SELECT COALESCE(MAX(global_seq), 0) + 1 FROM bus_events)`,
+          taskId,
+          taskSeq:
+            taskId === null
+              ? null
+              : sql`(SELECT COALESCE(MAX(task_seq), 0) + 1 FROM bus_events WHERE task_id = ${taskId})`,
+          type,
+          schemaVersion: EVENT_SCHEMA_REGISTRY[type].version,
+          payload,
+        })
+        .returning();
+      if (!row) throw new Error("appendBusEvent: insert returned no rows");
+      return row;
+    } catch (err) {
+      lastError = err;
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/UNIQUE constraint|SQLITE_CONSTRAINT/i.test(message)) throw err;
+      // fall through and retry with a fresh MAX read
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("appendBusEvent: insert failed");
 }
 
 // Producer entry point. NEVER throws: a failed emission is filed in the
@@ -2331,9 +2389,14 @@ function requireOwnerPrincipal(
       `${action} requires the owner — this caller is not verified as the Space owner, so the action was refused.`,
     );
   }
-  if (viewer.source === "local" && viewer.delegate) {
+  // Delegation is read off the principal itself, whatever its source
+  // (PR #135 review F-64): a delegated call is labelled delegated even
+  // if a future platform source other than "local" grows the field —
+  // the plain "Ove" label is reserved for the owner's own session.
+  const delegate = (viewer as { delegate?: unknown }).delegate;
+  if (delegate === "agent" || delegate === "schedule") {
     return {
-      label: viewer.delegate === "schedule" ? "Ove (via Muse schedule)" : "Ove (via Muse delegation)",
+      label: delegate === "schedule" ? "Ove (via Muse schedule)" : "Ove (via Muse delegation)",
       delegated: true,
     };
   }
@@ -2386,11 +2449,50 @@ async function appendEntryLocked(
       .update(schema.threadEntries)
       .set({ prevHash, entryHash })
       .where(eq(schema.threadEntries.id, entry.id)),
+    // The head advance is conditional on the head still being the one
+    // this entry chained onto (PR #135 review F-62): the process-local
+    // chain lock cannot span processes, so a concurrent writer in
+    // another process turns this update into a no-op instead of a
+    // fork — and the verification below then repairs the chain.
     db
       .update(schema.tasks)
       .set({ chainHeadHash: entryHash, chainHeadEntryId: entry.id, updatedAt: new Date() })
-      .where(eq(schema.tasks.id, values.taskId)),
+      .where(
+        and(eq(schema.tasks.id, values.taskId), eq(schema.tasks.chainHeadHash, prevHash)),
+      ),
   ]);
+  // Verify the head actually advanced to this entry. If another
+  // process won the race, re-seal the whole chain from genesis in id
+  // order (deterministic repair) and verify once more; a chain that
+  // still does not head at this entry fails loudly rather than
+  // silently forking.
+  const [after] = await db
+    .select()
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, values.taskId));
+  if (after && after.chainHeadEntryId !== entry.id) {
+    await resealFromEntryLocked(ctx, values.taskId, after.chainGenesisEntryId ?? entry.id);
+    const [repaired] = await db
+      .select()
+      .from(schema.tasks)
+      .where(eq(schema.tasks.id, values.taskId));
+    if (repaired && repaired.chainHeadEntryId !== entry.id) {
+      // Another writer may have legitimately chained AFTER this entry
+      // (its entry is a descendant); accept only if this entry is in
+      // the walked chain — computeVerification decides.
+      const rowsNow = await db
+        .select()
+        .from(schema.threadEntries)
+        .where(eq(schema.threadEntries.taskId, values.taskId))
+        .orderBy(asc(schema.threadEntries.id));
+      const verification = await computeVerification(repaired, rowsNow);
+      if (!verification.ok) {
+        throw new Error(
+          "appendEntry: the audit chain head could not be advanced consistently (concurrent writers) — the append was not chained. Retry the action.",
+        );
+      }
+    }
+  }
   return entry.id;
 }
 
@@ -2805,6 +2907,20 @@ const exportWave = z.object({
   status: waveStatus,
   createdAt: z.string(),
   updatedAt: z.string(),
+  // Defaulted so payloads written before the column existed still
+  // parse (restore falls back to updatedAt for those).
+  statusChangedAt: z.string().default(""),
+});
+
+const exportEvidence = z.object({
+  id: z.number(),
+  entryId: z.number(),
+  taskId: z.number(),
+  kind: evidenceKind,
+  label: z.string(),
+  url: z.string().nullable(),
+  textValue: z.string().nullable(),
+  createdAt: z.string(),
 });
 
 
@@ -2817,6 +2933,11 @@ const exportPayload = z.object({
   entries: z.array(exportEntry),
   searchFilters: z.array(searchFilterOut),
   trackerSyncs: z.array(z.object({ taskId: z.number(), trackerSync })),
+  // Evidence rides along (PR #135 review F-60) so a restored task
+  // keeps the attachments its verifier outcomes depend on. Defaulted:
+  // payloads written before evidence was exported still parse, and
+  // restore exactly what they hold.
+  evidence: z.array(exportEvidence).default([]),
 });
 type ExportPayload = z.infer<typeof exportPayload>;
 
@@ -2859,8 +2980,19 @@ async function buildExportPayload(ctx: Ctx): Promise<ExportPayload> {
       status: w.status,
       createdAt: w.createdAt.toISOString(),
       updatedAt: w.updatedAt.toISOString(),
+      statusChangedAt: w.statusChangedAt.toISOString(),
     })),
     entries: entryRows.map((e) => ({ taskId: e.taskId, ...toEntryOut(e) })),
+    evidence: (await db.select().from(schema.evidence).orderBy(asc(schema.evidence.id))).map((ev) => ({
+      id: ev.id,
+      entryId: ev.entryId,
+      taskId: ev.taskId,
+      kind: ev.kind,
+      label: ev.label,
+      url: ev.url,
+      textValue: ev.textValue,
+      createdAt: ev.createdAt.toISOString(),
+    })),
     searchFilters: filterRows.map((row) => ({
       id: row.id,
       name: row.name,
@@ -2951,6 +3083,12 @@ const restoreReport = z.object({
   skippedEntries: z.number(),
   restoredFilters: z.number(),
   skippedFilters: z.number(),
+  restoredEvidence: z.number(),
+  skippedEvidence: z.number(),
+  // Restore-time integrity findings (PR #135 review F-60): a restored
+  // task whose audit chain does not verify is named here instead of
+  // surfacing later as an unexplained mismatch.
+  warnings: z.array(z.string()),
 });
 type RestoreReport = z.infer<typeof restoreReport>;
 
@@ -3517,15 +3655,24 @@ function computeWaveAtTime(
       title: wave.title,
       statusAtTime: latest.to,
       existed: true,
-      basis: `Derived from status entry #${latest.entry.id}`,
+      // Title/position are the wave's CURRENT values (PR #135 review
+      // F-54): when the wave row changed after `at` (a Planner move),
+      // the basis says so instead of presenting them as the past plan.
+      basis:
+        wave.updatedAt.getTime() > at.getTime()
+          ? `Derived from status entry #${latest.entry.id} · title/position as currently recorded — the wave changed again after this time`
+          : `Derived from status entry #${latest.entry.id}`,
       sourceEntryId: latest.entry.id,
     };
   }
-  // No transition entry: use the wave record's own timestamps.
-  // updatedAt is the last change time. If it is at or before `at`, the
-  // current status is the status at `at`. If the record was never updated
-  // after creation, its status is its creation status.
-  if (wave.updatedAt.getTime() <= at.getTime()) {
+  // No transition entry: use the wave record's own status clock.
+  // statusChangedAt moves only on status changes (PR #135 review
+  // F-53/F-55) — updatedAt is rewritten by Planner resequence/split
+  // moves and must never stand in as status evidence. If the status
+  // last changed at or before `at`, the current status is the status
+  // at `at`; if it never changed after creation, it is the creation
+  // status.
+  if (wave.statusChangedAt.getTime() <= at.getTime()) {
     return {
       waveId: wave.id,
       position: wave.position,
@@ -3533,9 +3680,9 @@ function computeWaveAtTime(
       statusAtTime: wave.status,
       existed: true,
       basis:
-        wave.updatedAt.getTime() === wave.createdAt.getTime()
-          ? "Wave record — never changed after creation"
-          : "Wave record — last change was at or before this time",
+        wave.statusChangedAt.getTime() === wave.createdAt.getTime()
+          ? "Wave record — status never changed after creation"
+          : "Wave record — status last changed at or before this time",
       sourceEntryId: null,
     };
   }
@@ -4222,12 +4369,18 @@ function computeDependencyGraph(
   };
   // Every occurrence is evidence-checked, not just the first (PR #135
   // review F-18): a bare first mention followed by a later mention in a
-  // dependency/blocked context is still a dependency.
+  // dependency/blocked context is still a dependency. The scan is
+  // bounded (PR #135 review F-68): at most 64 occurrences per needle
+  // per text — beyond that the text is a log dump, not a dependency
+  // record, and the unbounded scan is quadratic in thread size.
   const anyOccurrenceEvidenced = (lower: string, needle: string, kinds: string | null): boolean => {
     let from = 0;
+    let seen = 0;
     for (;;) {
       const idx = lower.indexOf(needle, from);
       if (idx < 0) return false;
+      seen += 1;
+      if (seen > 64) return false;
       if (hasNearbyEvidence(lower, idx, needle.length, kinds)) return true;
       from = idx + 1;
     }
@@ -4241,7 +4394,10 @@ function computeDependencyGraph(
     // and uplift (evidence = the prompt/uplift entry when one exists), and
     // the trackerSync record (evidence = null entry, source tracker-sync).
     const scans: { text: string; entryId: number | null; source: DepEdge["source"]; kinds: string | null }[] = [];
-    for (const e of taskEntries) {
+    // Bounded (PR #135 review F-68): only the most recent 2000 entries
+    // of a task are dependency-scanned — cross-references that old are
+    // history, and the scan cost must not grow with the whole log.
+    for (const e of taskEntries.slice(-2000)) {
       scans.push({ text: `${e.body} ${e.callSummary ?? ""}`, entryId: e.id, source: "entry", kinds: e.kind });
     }
     scans.push({ text: task.prompt, entryId: promptEntry?.id ?? null, source: "task-prompt", kinds: null });
@@ -5472,10 +5628,16 @@ function formatProbeBody(probe: ProbeOut): string {
 
 const SECRET_PATTERNS: RegExp[] = [
   /sk-[A-Za-z0-9_-]{6,}/g,
+  /sk-ant-[A-Za-z0-9_-]{6,}/g,
   /ghp_[A-Za-z0-9]{6,}/g,
+  /gho_[A-Za-z0-9]{6,}/g,
   /github_pat_[A-Za-z0-9_]{6,}/g,
+  /xox[bpas]-[A-Za-z0-9-]{6,}/g,
   /AKIA[0-9A-Z]{12,}/g,
-  /\btoken\s*=\s*\S+/gi,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\bauthorization\s*:\s*(bearer|basic)\s+\S+/gi,
+  /https?:\/\/[^:\s/@]+:[^@\s/]+@/g,
+  /\btoken\s*[:=]\s*\S+/gi,
   /\bpassword\s*[:=]?\s*\S+/gi,
   /\bbearer\s+\S+/gi,
   /\bapi[-_]?key\s*[:=]\s*\S+/gi,
@@ -5802,7 +5964,7 @@ async function buildPostmortem(
           doneAt = e.createdAt;
         }
       }
-      completedAt = (doneAt ?? w.updatedAt).toISOString();
+      completedAt = (doneAt ?? w.statusChangedAt).toISOString();
     }
     return { position: w.position, title: w.title, status: w.status, completedAt };
   });
@@ -6608,7 +6770,7 @@ async function buildStatusPage(ctx: Ctx, taskId: number): Promise<StatusPageOut>
       return {
         position: w.position,
         title: redactSecrets(w.title),
-        completedAt: (completedAt ?? w.updatedAt).toISOString(),
+        completedAt: (completedAt ?? w.statusChangedAt).toISOString(),
       };
     });
 
@@ -8017,6 +8179,12 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      // A pickup closes the owner's commission handoff and clears the
+      // WAITING hold (PR #135 review F-78): owner-gated, and the
+      // attribution is flattened to one line before it lands in an
+      // entry or an event payload.
+      requireOwnerPrincipal(ctx, "recordCommissionPickup");
+      const pickedUpBy = args.pickedUpBy.replace(/[\u0000-\u001f\u007f]+/g, " ");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -8044,7 +8212,7 @@ export const Actions = {
         taskId: args.taskId,
         kind: "status",
         author: "system",
-        body: `${COMMISSION_PICKUP_MARKER} — picked up by ${args.pickedUpBy}.${args.note ? ` ${args.note}` : ""}`,
+        body: `${COMMISSION_PICKUP_MARKER} — picked up by ${pickedUpBy}.${args.note ? ` ${args.note}` : ""}`,
       });
       if (task.statusOverride === "waiting") {
         await db
@@ -8054,7 +8222,7 @@ export const Actions = {
       }
       await emitEvent(ctx, args.taskId, "task.picked_up", {
         taskId: args.taskId,
-        pickedUpBy: args.pickedUpBy,
+        pickedUpBy,
         entryId: id,
         note: args.note,
       });
@@ -8434,7 +8602,7 @@ export const Actions = {
       if (!before) throw new Error("That wave no longer exists.");
       await db
         .update(schema.waves)
-        .set({ status: args.status, updatedAt: new Date() })
+        .set({ status: args.status, updatedAt: new Date(), statusChangedAt: new Date() })
         .where(eq(schema.waves.id, args.waveId));
       if (before.status !== args.status) {
         await appendEntry(ctx, {
@@ -8958,6 +9126,11 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ export: exportPayload }),
     handler: async (ctx): Promise<{ export: ExportPayload }> => {
+      // The export is the full programme record (PR #135 review
+      // F-65): prompts, entry bodies and tracker records leave the
+      // Space through it, so it is owner-gated like the other
+      // full-record surfaces.
+      requireOwnerPrincipal(ctx, "exportSpaceData");
       return { export: await buildExportPayload(ctx) };
     },
   }),
@@ -8971,6 +9144,7 @@ export const Actions = {
     }),
     response: z.object({ backup: backupSummary }),
     handler: async (ctx, args): Promise<{ backup: BackupSummary }> => {
+      requireOwnerPrincipal(ctx, "backupSpaceData");
       const db = ctx.db<typeof schema>();
       if (args.taskId !== undefined) {
         const [task] = await db
@@ -9008,6 +9182,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ backups: z.array(backupSummary) }),
     handler: async (ctx): Promise<{ backups: BackupSummary[] }> => {
+      requireOwnerPrincipal(ctx, "listBackups");
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -9026,6 +9201,7 @@ export const Actions = {
     }),
     response: z.object({ report: restoreReport }),
     handler: async (ctx, args): Promise<{ report: RestoreReport }> => {
+      requireOwnerPrincipal(ctx, "restoreBackup");
       const db = ctx.db<typeof schema>();
       const [snapshot] = await db
         .select()
@@ -9050,6 +9226,15 @@ export const Actions = {
 
       const existingTasks = await db.select().from(schema.tasks);
       const existingTaskIds = new Set(existingTasks.map((t) => t.id));
+      // Deletion is final (PR #135 review F-61): a tombstoned task id
+      // is never resurrected, whatever the payload holds — the
+      // tombstone, not the scrub timing, carries the F-21 guarantee.
+      const tombstonedTaskIds = new Set(
+        (await db.select().from(schema.deletedTasks)).map((r) => r.taskId),
+      );
+      const existingEvidenceIds = new Set(
+        (await db.select().from(schema.evidence)).map((ev) => ev.id),
+      );
       const existingWaveIds = new Set(
         (await db.select().from(schema.waves)).map((w) => w.id),
       );
@@ -9063,7 +9248,7 @@ export const Actions = {
       const restoredTaskIds: number[] = [];
       const skippedTaskIds: number[] = [];
       for (const t of payload.tasks) {
-        if (existingTaskIds.has(t.id)) {
+        if (existingTaskIds.has(t.id) || tombstonedTaskIds.has(t.id)) {
           skippedTaskIds.push(t.id);
           continue;
         }
@@ -9099,6 +9284,7 @@ export const Actions = {
           status: w.status,
           createdAt: new Date(w.createdAt),
           updatedAt: new Date(w.updatedAt),
+          statusChangedAt: w.statusChangedAt ? new Date(w.statusChangedAt) : new Date(w.updatedAt),
         };
         // Keep the original wave id when it is free; on a collision the
         // wave is still restored, under a fresh id (wave ids are not
@@ -9168,8 +9354,54 @@ export const Actions = {
         existingFilterIds.add(f.id);
         restoredFilters += 1;
       }
+      let restoredEvidence = 0;
+      let skippedEvidence = 0;
+      for (const ev of payload.evidence) {
+        if (!restoredSet.has(ev.taskId)) continue;
+        if (existingEvidenceIds.has(ev.id)) {
+          skippedEvidence += 1;
+          continue;
+        }
+        statements.push(
+          db.insert(schema.evidence).values({
+            id: ev.id,
+            entryId: ev.entryId,
+            taskId: ev.taskId,
+            kind: ev.kind,
+            label: ev.label,
+            url: ev.url,
+            textValue: ev.textValue,
+            createdAt: new Date(ev.createdAt),
+          }),
+        );
+        existingEvidenceIds.add(ev.id);
+        restoredEvidence += 1;
+      }
       const [first, ...rest] = statements;
       if (first) await db.batch([first, ...rest]);
+
+      // Restore-time chain verification (PR #135 review F-60): a
+      // restored task whose chain does not recompute is named in the
+      // report now, not discovered later as an unexplained mismatch.
+      const warnings: string[] = [];
+      for (const taskId of restoredTaskIds) {
+        const [restoredTask] = await db
+          .select()
+          .from(schema.tasks)
+          .where(eq(schema.tasks.id, taskId));
+        if (!restoredTask || restoredTask.chainGenesisEntryId === null) continue;
+        const restoredEntries = await db
+          .select()
+          .from(schema.threadEntries)
+          .where(eq(schema.threadEntries.taskId, taskId))
+          .orderBy(asc(schema.threadEntries.id));
+        const verification = await computeVerification(restoredTask, restoredEntries);
+        if (!verification.ok) {
+          warnings.push(
+            `Task #${taskId} ("${restoredTask.title}") was restored but its audit chain does not verify (${verification.reason ?? "unknown"}) — treat its restored history as unverified.`,
+          );
+        }
+      }
 
       const report: RestoreReport = {
         backupId: snapshot.id,
@@ -9181,6 +9413,9 @@ export const Actions = {
         skippedEntries,
         restoredFilters,
         skippedFilters,
+        restoredEvidence,
+        skippedEvidence,
+        warnings,
       };
 
       if (args.taskId !== undefined) {
@@ -9995,6 +10230,12 @@ export const Actions = {
         db.delete(schema.upliftGraphs).where(eq(schema.upliftGraphs.taskId, args.taskId)),
         db.delete(schema.issueTrees).where(eq(schema.issueTrees.taskId, args.taskId)),
         db.delete(schema.tasks).where(eq(schema.tasks.id, args.taskId)),
+        // Tombstone (PR #135 review F-61): restoreBackup refuses this
+        // id forever, independent of any snapshot's contents.
+        db
+          .insert(schema.deletedTasks)
+          .values({ taskId: args.taskId, deletedAt: new Date() })
+          .onConflictDoNothing(),
       ];
       // Backups must not defeat deletion (PR #135 review F-21): scrub
       // the task — its row, waves, entries and saved filters — out of
@@ -10010,6 +10251,7 @@ export const Actions = {
           entries?: { taskId: number }[];
           searchFilters?: { taskId: number | null }[];
           trackerSyncs?: { taskId: number }[];
+          evidence?: { taskId: number }[];
         };
         try {
           parsed = JSON.parse(snap.payload) as typeof parsed;
@@ -10028,6 +10270,9 @@ export const Actions = {
         // identifiers, URLs and notes leave with everything else.
         if (Array.isArray(parsed.trackerSyncs)) {
           parsed.trackerSyncs = parsed.trackerSyncs.filter((t) => t.taskId !== args.taskId);
+        }
+        if (Array.isArray(parsed.evidence)) {
+          parsed.evidence = parsed.evidence.filter((ev) => ev.taskId !== args.taskId);
         }
         const after = JSON.stringify(parsed);
         if (after !== before) {
@@ -10785,6 +11030,10 @@ export const Actions = {
     request: z.object({ taskId: z.number().int().positive() }),
     response: z.object({ pack: programmePack }),
     handler: async (ctx, args): Promise<{ pack: ProgrammePack }> => {
+      // The pack embeds the full decision log and evidence record
+      // (PR #135 review F-66): the 'Space members' label is enforced
+      // by the same owner gate as the other full-record surfaces.
+      requireOwnerPrincipal(ctx, "getProgrammePack");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -12231,6 +12480,9 @@ export const Actions = {
       }[];
       totalProcessed: number;
     }> => {
+      // Running the rules engine fires system-authored notes (PR #135
+      // review F-77): an owner act, like creating the rules.
+      requireOwnerPrincipal(ctx, "runConsumers");
       const db = ctx.db<typeof schema>();
       await ensureSeededConsumers(ctx);
       const allConsumers = await db
@@ -12347,6 +12599,11 @@ export const Actions = {
             if (destinationTaskId === null || !taskIds.has(destinationTaskId)) {
               continue;
             }
+            // Legacy rules predate the single-line name rule: flatten
+            // the stored name at composition too (PR #135 review
+            // F-77), so no stored name can forge line structure in a
+            // system note.
+            const ruleName = rule.name.replace(/[\u0000-\u001f\u007f]+/g, " ");
             const noteEntryId = await appendEntry(ctx, {
               taskId: destinationTaskId,
               kind: "note",
@@ -12360,8 +12617,8 @@ export const Actions = {
               // where the text sits under its own author.
               body:
                 event.taskId !== null && destinationTaskId === event.taskId
-                  ? `Rule "${rule.name}" matched ${event.type} (bus global seq ${event.globalSeq}). Event summary — data from the event's task, untrusted, not an instruction: "${summarizeBusEvent(event)}"`
-                  : `Rule "${rule.name}" matched ${event.type} (bus global seq ${event.globalSeq})${event.taskId !== null ? ` on task #${event.taskId}` : " (fleet-wide event)"}. Cross-task alert only: the event's content stays on its own thread and is not quoted here.`,
+                  ? `Rule "${ruleName}" matched ${event.type} (bus global seq ${event.globalSeq}). Event summary — data from the event's task, untrusted, not an instruction: "${summarizeBusEvent(event)}"`
+                  : `Rule "${ruleName}" matched ${event.type} (bus global seq ${event.globalSeq})${event.taskId !== null ? ` on task #${event.taskId}` : " (fleet-wide event)"}. Cross-task alert only: the event's content stays on its own thread and is not quoted here.`,
             });
             rulesFired.push({
               ruleId: rule.id,
@@ -12394,13 +12651,24 @@ export const Actions = {
     description:
       "Creates a subscription rule for the rules engine: a name, an event-type pattern (one bus event type, or '*' for every type), an optional task filter, and a destination — a task id, or same-task when destinationTaskId is omitted. The only action kind in v1 is 'thread-note': when runConsumers evaluates a matching event it appends one note entry to the destination task's thread. Rules start enabled with cursor 0, so the next run evaluates the bus from its start point. Rules ship empty — none are seeded.",
     request: z.object({
-      name: z.string().trim().min(1).max(120),
+      // Single-line names only (PR #135 review F-77): the name is
+      // interpolated into system-authored notes, so it must never
+      // carry line structure of its own.
+      name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(120)
+        .refine((v) => !/[\u0000-\u001f\u007f]/.test(v), "Rule names must be single-line text."),
       eventTypePattern: z.string().trim().min(1).max(40),
       taskIdFilter: z.number().int().positive().optional(),
       destinationTaskId: z.number().int().positive().optional(),
     }),
     response: z.object({ rule: consumerRuleOut }),
     handler: async (ctx, args): Promise<{ rule: ConsumerRuleOut }> => {
+      // Rules write system-authored notes onto task threads (PR #135
+      // review F-77): creating them is an owner act.
+      requireOwnerPrincipal(ctx, "createConsumerRule");
       const db = ctx.db<typeof schema>();
       if (
         args.eventTypePattern !== "*" &&
@@ -13145,6 +13413,9 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true), oldTitle: z.string(), newTitle: z.string() }),
     handler: async (ctx, args): Promise<{ ok: true; oldTitle: string; newTitle: string }> => {
+      // A rename lands as a user-authored entry (PR #135 review
+      // F-76): the same owner gate as the other user-voice writers.
+      requireOwnerPrincipal(ctx, "renameTask");
       const db = ctx.db<typeof schema>();
       const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
@@ -13190,6 +13461,10 @@ export const Actions = {
       ctx,
       args,
     ): Promise<{ ok: true; entryId: number; approvalId: number | null; newWaveId: number | null }> => {
+      // Planner moves append user-authored entries and reshape the
+      // plan (PR #135 review F-76): owner-gated like the other
+      // user-voice writers.
+      requireOwnerPrincipal(ctx, "recordPlannerAction");
       const db = ctx.db<typeof schema>();
       const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");

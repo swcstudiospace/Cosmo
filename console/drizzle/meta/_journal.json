@@ -211,6 +211,20 @@
       "when": 1797502669694,
       "tag": "0030_templates_name_unique",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1797502669695,
+      "tag": "0031_waves_status_changed_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797502669696,
+      "tag": "0032_deleted_tasks",
+      "breakpoints": true
     }
   ]
 }
