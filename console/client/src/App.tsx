@@ -5801,6 +5801,26 @@ function CommandsView() {
                 Source: {source.sourceDetail}
               </p>
               {(() => {
+                // While the pins query is pending — or has errored before
+                // its first success — there is no data to miss against:
+                // say loading/unavailable (as VendoredPinsPanel does)
+                // instead of falsely reporting no vendored pin.
+                if (pinsQuery.isPending)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      Loading the vendored pin for source “{source.key}”…
+                    </p>
+                  );
+                if (!pinsQuery.data)
+                  return (
+                    <p
+                      className="mt-0.5 text-[13px]"
+                      style={{ color: "var(--danger)" }}
+                      role="alert"
+                    >
+                      Couldn&apos;t load the vendored pin for source “{source.key}”.
+                    </p>
+                  );
                 const pin = vendoredPinFor(vendoredRegistries, source.key);
                 // Recorded source keys are enum-constrained server-side to
                 // pin keys (omega-prime/realm/core/ultrathink), so a miss
@@ -5828,6 +5848,9 @@ function CommandsView() {
                     )}{" "}
                     {formatTime(pin.extractedAt)} — a pinned copy, not the
                     live deployed version.
+                    {pin.note ? (
+                      <span className="text-[var(--dim)]"> · {pin.note}</span>
+                    ) : null}
                   </p>
                 );
               })()}

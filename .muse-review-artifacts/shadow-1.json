@@ -1,16 +1,16 @@
 {
-  "briefHash": "a238d6614f155bcb496fd46c171d30dc4ba99d85ac4c920195959ece78d7e0e6",
+  "briefHash": "a4bbe57222ab35d03f635022ad4dd03a2c71cc7bcd11c4002cbdfe5ccfc31cdc",
   "verdict": {
-    "briefHash": "a238d6614f155bcb496fd46c171d30dc4ba99d85ac4c920195959ece78d7e0e6",
+    "briefHash": "a4bbe57222ab35d03f635022ad4dd03a2c71cc7bcd11c4002cbdfe5ccfc31cdc",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 138,
-    "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+    "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
     "round": 1,
     "score": {
       "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 9,
+      "openMajors": 7,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "console/client/src/App.tsx per-source vendored-pin line (vendoredPinFor IIFE) ignores pin.status and pin.note unlike VendoredPinsPanel, so a gap pin renders '0 entries vendored' instead of the extract",
-        "body": "console/client/src/App.tsx per-source vendored-pin line (vendoredPinFor IIFE) ignores pin.status and pin.note unlike VendoredPinsPanel, so a gap pin renders '0 entries vendored' instead of the extraction-gap message; it also treats the empty array used while pinsQuery is pending or errored as a miss, rendering a false 'No vendored pin for source' note.",
+        "title": "console/server/src/actions.ts: VENDORED_REGISTRIES maps status with r.status === 'gap' ? 'gap' : 'extracted' on a string-cast index field, so any malformed, mistyped, or missing status in registries/i",
+        "body": "console/server/src/actions.ts: VENDORED_REGISTRIES maps status with r.status === 'gap' ? 'gap' : 'extracted' on a string-cast index field, so any malformed, mistyped, or missing status in registries/index.json is silently served as a successful 'extracted' registry (with its entryCount) instead of failing validation against the extracted|gap enum.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "console/scripts/vendor-registries.mjs main loop pushes every failure, including declared expectGap, into failures before the expectGap branch, so a declared-gap run always prints as a failure and exit",
-        "body": "console/scripts/vendor-registries.mjs main loop pushes every failure, including declared expectGap, into failures before the expectGap branch, so a declared-gap run always prints as a failure and exits 1; the expectGap branch also unconditionally overwrites any previous extracted manifest with an empty gap manifest, contradicting the header/README failure discipline.",
+        "title": "console/client/src/App.tsx: CommandsView defaults vendoredRegistries to [] when pinsQuery is pending or errored and passes only pinsQuery.data to the per-source vendoredPinFor IIFE, so during loading/",
+        "body": "console/client/src/App.tsx: CommandsView defaults vendoredRegistries to [] when pinsQuery is pending or errored and passes only pinsQuery.data to the per-source vendoredPinFor IIFE, so during loading/on error every source renders the false note 'No vendored pin for source ... in this build'; the per-source line also never renders pin.note, hiding the gap/previous-manifest reason that VendoredPinsPanel shows.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "console/scripts/vendor-registries.mjs writes each successful manifest immediately and rewrites registries/index.json before the final failures check and process.exit(1), so a failed run leaves a parti",
-        "body": "console/scripts/vendor-registries.mjs writes each successful manifest immediately and rewrites registries/index.json before the final failures check and process.exit(1), so a failed run leaves a partially updated tree and index; the new no-previous-manifest branch also writes a gap manifest for unexpected failures despite the header stating gaps are written only when expectGap is declared.",
+        "title": "console/scripts/vendor-registries.mjs: only the VPS extractors call assertRemotePin; extractGitFrontmatterDir uses pin.clone, pin.pinnedCommit and pin.registryPath and extractGhTree uses pin.sourceRep",
+        "body": "console/scripts/vendor-registries.mjs: only the VPS extractors call assertRemotePin; extractGitFrontmatterDir uses pin.clone, pin.pinnedCommit and pin.registryPath and extractGhTree uses pin.sourceRepo and pin.pinnedCommit unvalidated in git arguments (pinnedCommit before '--') and in gh api repos/.../trees/{commit} and contents URLs, so a malformed/tampered pins.json can inject git options or alter the GitHub API path/ref instead of being rejected as non-40-hex/unsafe like the VPS pins.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "console/scripts/vendor-registries.mjs uses pin.key unvalidated in path.join(registriesDir, pin.key) for mkdir/writeFileSync, and assertRemotePin validates only vpsPath/registryPath/pinnedCommit for th",
-        "body": "console/scripts/vendor-registries.mjs uses pin.key unvalidated in path.join(registriesDir, pin.key) for mkdir/writeFileSync, and assertRemotePin validates only vpsPath/registryPath/pinnedCommit for the VPS extractors; a malformed or tampered pins.json key containing ../ can write a manifest outside console/registries/, and pinnedCommit/sourceRepo remain unvalidated in the git-frontmatter-dir and gh-tree extractors.",
+        "title": "console/scripts/vendor-registries.mjs: manifests are written inside the loop and registries/index.json is unconditionally written before the failures.length process.exit(1) check, so a failed run leav",
+        "body": "console/scripts/vendor-registries.mjs: manifests are written inside the loop and registries/index.json is unconditionally written before the failures.length process.exit(1) check, so a failed run leaves a partially refreshed tree/index (generatedAt set to the failed run) rather than no update; in the failure branch the previous manifest is read with unguarded JSON.parse inside catch, so a corrupt/truncated previous manifest throws out of the loop and aborts remaining projects and the index write without the failure summary.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,41 +93,7 @@
         "id": "F-5",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "console/registries/code-actions/commands.manifest.json contains no description field for any of the 9 composite actions, although pins.json and extractGhTree say composite actions take name+descriptio",
-        "body": "console/registries/code-actions/commands.manifest.json contains no description field for any of the 9 composite actions, although pins.json and extractGhTree say composite actions take name+description from action.yml and this head's topLevel block-scalar handling was added to capture those descriptions; the committed manifest therefore does not reflect the fixed extractor (descriptions dropped or manifest not regenerated).",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-6",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "console/server/src/actions.ts maps every index status other than 'gap' to 'extracted', silently masking malformed index statuses as successful extractions.",
-        "body": "console/server/src/actions.ts maps every index status other than 'gap' to 'extracted', silently masking malformed index statuses as successful extractions.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-7",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
@@ -145,10 +111,10 @@
         "rubricVersion": "v2"
       },
       {
-        "id": "F-8",
+        "id": "F-6",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
@@ -166,10 +132,10 @@
         "rubricVersion": "v2"
       },
       {
-        "id": "F-9",
+        "id": "F-7",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 138,
-        "headSha": "8d39542e11d35edc08de8072f40bc6f60f0b3fed",
+        "headSha": "9fa211cafd9daedb683dfe557e06000c87c1be8c",
         "kind": "security",
         "severity": "major",
         "provenance": "panel:security",
@@ -196,7 +162,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 3 confidence 0.7"
+        "detail": "score 3 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -325,14 +291,14 @@
         }
       ]
     },
-    "synthesisAt": 1797506142319,
-    "signature": "6d973ed04db8c034d3c8546f4644d4a822e58387472e1f2324be4c173f04aa73"
+    "synthesisAt": 1797506814382,
+    "signature": "426402ff9bb37facee48403f3c9482949711792fea8511cc3ed0ac7c408b5b1b"
   },
   "panelScore": {
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 9,
+    "openMajors": 7,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
@@ -347,9 +313,9 @@
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 4,
-    "openMinors": 3,
+    "openMinors": 5,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -372,7 +338,7 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
@@ -382,19 +348,19 @@
     ],
     "panelOnly": [
       "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: D1 (ws 8.22.0, unbounded a",
-      "|correctness|console/client/src/App.tsx per-source vendored-pin line (vendoredPinFor IIFE) ignores pin.status and pin.note unlike Ven",
-      "|correctness|console/registries/code-actions/commands.manifest.json contains no description field for any of the 9 composite actions,",
-      "|correctness|console/scripts/vendor-registries.mjs main loop pushes every failure, including declared expectGap, into failures before",
-      "|correctness|console/scripts/vendor-registries.mjs uses pin.key unvalidated in path.join(registriesDir, pin.key) for mkdir/writeFileS",
-      "|correctness|console/scripts/vendor-registries.mjs writes each successful manifest immediately and rewrites registries/index.json bef",
-      "|correctness|console/server/src/actions.ts maps every index status other than 'gap' to 'extracted', silently masking malformed index "
+      "|correctness|console/client/src/App.tsx: CommandsView defaults vendoredRegistries to [] when pinsQuery is pending or errored and pass",
+      "|correctness|console/scripts/vendor-registries.mjs: manifests are written inside the loop and registries/index.json is unconditionall",
+      "|correctness|console/scripts/vendor-registries.mjs: only the VPS extractors call assertRemotePin; extractGitFrontmatterDir uses pin.c",
+      "|correctness|console/server/src/actions.ts: VENDORED_REGISTRIES maps status with r.status === 'gap' ? 'gap' : 'extracted' on a string"
     ],
     "incumbentOnly": [
-      "console/client/src/App.tsx|correctness|Per-source vendored-pin line in CommandsView ignores pin.status: for a gap registry it renders '0 entries vendored' inst",
-      "console/registries/code-actions/commands.manifest.json|correctness|Composite-action entries in the committed code-actions manifest carry no description at all despite pins.json methodDeta",
-      "console/scripts/vendor-registries.mjs|correctness|A failure declared via expectGap is still pushed to failures, so the final failures.length check exits 1: a run whose on",
-      "console/scripts/vendor-registries.mjs|correctness|README/script contract says a failed extractor writes nothing for its project, but the no-previous-manifest failure bran",
-      "console/scripts/vendor-registries.mjs|security|pin.key from pins.json is used unvalidated in path.join(registriesDir, pin.key) for both the manifest directory and mani"
+      "console/client/src/App.tsx|correctness|Per-source pin lookup uses pinsQuery.data?.registries ?? [], so while the pins query is pending (or has errored before i",
+      "console/scripts/vendor-registries.mjs|correctness|extractVpsGitShowJson and extractConnectorListTools map registry tools with name: t.name unchecked, unlike extractGitFro",
+      "console/scripts/vendor-registries.mjs|runtime|In the non-gap failure branch, JSON.parse(readFileSync(manifestPath)) for the previous manifest is unguarded inside catc",
+      "console/scripts/vendor-registries.mjs|security|Unbounded live extraction amplified into continuous zod-validation DoS: connector-list-tools and gh-tree extractors in c",
+      "console/scripts/vendor-registries.mjs|security|extractGitFrontmatterDir and extractGhTree interpolate pin.pinnedCommit (and, for gh-tree, pin.sourceRepo) into git/gh a",
+      "console/server/src/actions.ts|correctness|VENDORED_REGISTRIES maps every index status other than exactly 'gap' to 'extracted', so a malformed or unknown status in",
+      "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: vulnerable ws 8.22.0 (unbo"
     ]
   },
   "perLens": [
@@ -407,7 +373,7 @@
     },
     {
       "lens": "ember",
-      "raised": 6,
+      "raised": 4,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -424,7 +390,7 @@
       "raised": 3,
       "matched": 2,
       "precision": 0.6666666666666666,
-      "recall": 0.2857142857142857
+      "recall": 0.2222222222222222
     },
     {
       "lens": "adversary",
@@ -435,7 +401,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-138-8d39542e11d3",
+    "runId": "ci-swcstudiospace/Omega-Prime-138-9fa211cafd9d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

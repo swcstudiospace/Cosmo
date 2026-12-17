@@ -64,7 +64,28 @@ function parseFrontmatter(text) {
   return out;
 }
 
+// Every extractor interpolates pinnedCommit into git/gh arguments, so
+// it must be a 40-hex commit hash — never a leading-dash or branch-like
+// value accepted as a git argument/ref (see assertRemotePin).
+function assertPinnedCommit(pin) {
+  if (!/^[0-9a-f]{40}$/i.test(pin.pinnedCommit ?? "")) {
+    throw new Error(`pinnedCommit for ${pin.key} is not a 40-hex commit hash: ${pin.pinnedCommit}`);
+  }
+}
+
+function assertSourceRepo(pin) {
+  const segments = typeof pin.sourceRepo === "string" ? pin.sourceRepo.split("/") : [];
+  const repoOk =
+    segments.length === 2 &&
+    segments.every((s) => /^[A-Za-z0-9_.-]+$/.test(s) && !s.startsWith("-")) &&
+    !pin.sourceRepo.includes("..");
+  if (!repoOk) {
+    throw new Error(`sourceRepo for ${pin.key} is not a safe owner/repo slug: ${pin.sourceRepo}`);
+  }
+}
+
 function extractGitFrontmatterDir(pin) {
+  assertPinnedCommit(pin);
   const clone = path.resolve(consoleDir, expand(pin.clone));
   const names = run("git", [
     "-C",
@@ -104,9 +125,7 @@ function extractGitFrontmatterDir(pin) {
 // pinnedCommit must be a 40-hex hash and paths must match a strict
 // allowlist (no whitespace or shell metacharacters, no leading "-").
 function assertRemotePin(pin, { commit = false, registry = false } = {}) {
-  if (commit && !/^[0-9a-f]{40}$/i.test(pin.pinnedCommit ?? "")) {
-    throw new Error(`pinnedCommit for ${pin.key} is not a 40-hex commit hash: ${pin.pinnedCommit}`);
-  }
+  if (commit) assertPinnedCommit(pin);
   const pathOk = (v) =>
     typeof v === "string" &&
     /^[A-Za-z0-9_./~:-]+$/.test(v) &&
@@ -126,10 +145,15 @@ function extractVpsGitShowJson(pin) {
   const raw = run(vpsSsh, [remote]);
   const data = JSON.parse(raw);
   if (!Array.isArray(data.tools)) throw new Error("registry JSON has no tools array");
-  const entries = data.tools.map((t) => ({
-    name: t.name,
-    meta: [t.kind, t.suite_entry].filter(Boolean).join(" · "),
-  }));
+  const entries = data.tools.map((t, i) => {
+    if (!t || typeof t.name !== "string" || t.name.trim() === "") {
+      throw new Error(`tools[${i}] in ${pin.key} registry has no name`);
+    }
+    return {
+      name: t.name,
+      meta: [t.kind, t.suite_entry].filter(Boolean).join(" · "),
+    };
+  });
   return { entries, observedHead: pin.pinnedCommit };
 }
 
@@ -139,11 +163,16 @@ function extractConnectorListTools(pin) {
   const raw = run("python3", [helper, "list-tools"]);
   const data = JSON.parse(raw);
   if (!Array.isArray(data.tools)) throw new Error("helper list-tools returned no tools array");
-  const entries = data.tools.map((t) =>
-    typeof t === "string"
-      ? { name: t }
-      : { name: t.name, ...(t.description ? { description: t.description } : {}) },
-  );
+  const entries = data.tools.map((t, i) => {
+    const entry =
+      typeof t === "string"
+        ? { name: t }
+        : { name: t?.name, ...(t?.description ? { description: t.description } : {}) };
+    if (typeof entry.name !== "string" || entry.name.trim() === "") {
+      throw new Error(`tools[${i}] in ${pin.key} list-tools has no name`);
+    }
+    return entry;
+  });
   let observedHead = null;
   try {
     observedHead = run(vpsSsh, [`git -C ${pin.vpsPath} rev-parse HEAD`]).trim();
@@ -154,6 +183,8 @@ function extractConnectorListTools(pin) {
 }
 
 function extractGhTree(pin) {
+  assertPinnedCommit(pin);
+  assertSourceRepo(pin);
   const repo = pin.sourceRepo;
   const treeRaw = run("gh", [
     "api",
@@ -328,18 +359,28 @@ for (const pin of pinsDoc.projects) {
       failures.push({ project: pin.key, error });
       console.error(`FAIL ${pin.key}: ${error}`);
       if (existsSync(manifestPath)) {
-        const prev = JSON.parse(readFileSync(manifestPath, "utf8"));
-        indexRows.push({
-          project: prev.project,
-          title: prev.title,
-          sourceRepo: prev.sourceRepo,
-          pinnedCommit: prev.pinnedCommit,
-          status: prev.status,
-          entryCount: prev.entryCount,
-          extractedAt: prev.extractedAt,
-          manifest: `registries/${pin.key}/commands.manifest.json`,
-          note: "Previous vendored manifest kept — this run's extraction failed; see the run output.",
-        });
+        try {
+          const prev = JSON.parse(readFileSync(manifestPath, "utf8"));
+          indexRows.push({
+            project: prev.project,
+            title: prev.title,
+            sourceRepo: prev.sourceRepo,
+            pinnedCommit: prev.pinnedCommit,
+            status: prev.status,
+            entryCount: prev.entryCount,
+            extractedAt: prev.extractedAt,
+            manifest: `registries/${pin.key}/commands.manifest.json`,
+            note: "Previous vendored manifest kept — this run's extraction failed; see the run output.",
+          });
+        } catch (readErr) {
+          // A corrupt/truncated previous manifest must not abort the
+          // remaining pins or the index write: the extraction failure
+          // is already recorded above, so log and continue with no
+          // preserved row fabricated for this project.
+          console.error(
+            `FAIL ${pin.key}: previous manifest unreadable, no preserved row kept: ${String(readErr && readErr.message ? readErr.message : readErr)}`,
+          );
+        }
       }
       // No previous manifest: write nothing for this project — no gap
       // manifest or index row is fabricated for a failed extraction, so

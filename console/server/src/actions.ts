@@ -637,7 +637,10 @@ const VENDORED_REGISTRIES: VendoredRegistryOut[] = (
   title: r.title,
   sourceRepo: r.sourceRepo,
   pinnedCommit: r.pinnedCommit,
-  status: r.status === "gap" ? "gap" : "extracted",
+  // Fail closed: parse against the enum instead of coercing every
+  // non-"gap" status to "extracted", so a malformed/unknown status in
+  // registries/index.json throws rather than reading as a success.
+  status: vendoredRegistry.shape.status.parse(r.status),
   entryCount: r.entryCount,
   extractedAt: r.extractedAt,
   manifest: r.manifest,
