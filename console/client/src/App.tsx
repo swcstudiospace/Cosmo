@@ -2704,7 +2704,11 @@ function useLiveUpdates(scope: { taskId?: number }): {
             return;
           }
         } else {
-          mayPromote = false;
+          // Unverifiable origin: this listener does nothing at all
+          // with the push (PR #135 review F-100) — no promotion and
+          // no invalidation; the SDK's own listener handles its own
+          // queries under its own checks.
+          return;
         }
       } else if (event.origin !== window.location.origin) {
         return;
@@ -13123,8 +13127,15 @@ function BudgetsView({ onOpen }: { onOpen: (id: number) => void }) {
 // javascript: href. Returns "" for anything not http(s).
 function safeHttpHref(url: string | null | undefined): string {
   if (!url) return "";
-  const trimmed = url.trim();
-  return /^https?:\/\//i.test(trimmed) ? trimmed : "";
+  // Parse, don't pattern-match (PR #135 review F-96): the regex let
+  // control-character tricks through; URL parsing canonicalises and
+  // the protocol check is exact. The canonical href is returned.
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
 }
 
 function escapeHtml(text: string): string {

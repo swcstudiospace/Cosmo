@@ -198,10 +198,9 @@ function blockReasonForWave(
       e.body.toLowerCase().includes("blocked"),
   );
   if (byTitle) return byTitle.body;
-  const anyBlocked = desc.find(
-    (e) => e.kind === "status" && e.body.toLowerCase().includes("blocked"),
-  );
-  if (anyBlocked) return anyBlocked.body;
+  // No any-wave fallback (PR #135 review F-98): another wave's block
+  // entry is not this wave's unblock condition — the wave's own detail
+  // and the task status line are the honest fallbacks.
   if (wave.detail.trim().length > 0) return wave.detail;
   return statusLine;
 }
@@ -3738,16 +3737,14 @@ function computeTaskAtTime(
       overrideSeen = true;
     }
   }
-  // If no override entry exists up to `at` but the task currently has an
-  // override and `at` is at/after the task's last update, we cannot date the
-  // override — only use it when `at` >= task.updatedAt and no entries exist
-  // at all for overrides (best available, marked uncertain below).
+  // Only an override ENTRY at or before `at` establishes a manual
+  // status at `at` (PR #135 review F-99): the stored override's
+  // updatedAt proves it existed by the last update, not that it was in
+  // force at `at`, so it is never projected into the past — the replay
+  // falls back to the wave-derived status instead of presenting a
+  // possibly-later override as history.
   let statusManual = overrideSeen && overrideAt !== null;
   let effectiveOverride: TaskStatus | null = overrideSeen ? overrideAt : null;
-  if (!overrideSeen && task.statusOverride !== null && entriesUpTo.length > 0 && at.getTime() >= task.updatedAt.getTime()) {
-    effectiveOverride = task.statusOverride;
-    statusManual = true;
-  }
 
   const done = existedWaves.filter((w) => w.statusAtTime === "done").length;
   const running = existedWaves.filter((w) => w.statusAtTime === "running").length;
@@ -9061,6 +9058,10 @@ export const Actions = {
     }),
     response: z.object({ trackerSync: trackerSync }),
     async handler(ctx, args) {
+      // Coordinator-recorded, with a thread entry quoting caller
+      // fields (PR #135 review F-97): owner-gated with the sibling
+      // recorders, and the entry body is flattened below.
+      requireOwnerPrincipal(ctx, "recordTrackerSync");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -9121,12 +9122,14 @@ export const Actions = {
         parts.push(`Checked at ${next.checkedAt}`);
         if (next.note) parts.push(`Note: ${next.note}`);
         // Via appendEntry so the entry is hash-chained when the task's
-        // audit chain is active (Wave 4).
+        // audit chain is active (Wave 4). The composed summary quotes
+        // caller-supplied tracker fields — flattened (F-97) so they
+        // cannot forge line structure in the entry.
         await appendEntry(ctx, {
           taskId: args.taskId,
           kind: "update",
           author: "agent",
-          body: parts.join(". "),
+          body: flattenNoteText(parts.join(". ")),
         });
       } else {
         await touchTask(ctx, args.taskId);
