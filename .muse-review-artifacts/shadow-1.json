@@ -1,0 +1,342 @@
+{
+  "briefHash": "6abdd87e07ff0498cb566177fd4967bf27614d330a080c69734dcfc05e58e216",
+  "verdict": {
+    "briefHash": "6abdd87e07ff0498cb566177fd4967bf27614d330a080c69734dcfc05e58e216",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 139,
+    "headSha": "3b73b7e65b259534688dac343d431e938e2489ac",
+    "round": 1,
+    "score": {
+      "score": 1.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 3,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "3b73b7e65b259534688dac343d431e938e2489ac",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Receipt .receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json claims the redteam roe modules are byte-untouched and that omega_prime/redteam/roe.py and the dark-purple skill were delibe",
+        "body": "Receipt .receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json claims the redteam roe modules are byte-untouched and that omega_prime/redteam/roe.py and the dark-purple skill were deliberately not edited, but the diff edits both files (roe.py grant_scope_filter docstring and dark-purple SKILL.md); regenerate/correct the receipt so its evidence matches head.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "3b73b7e65b259534688dac343d431e938e2489ac",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/redteam/pack/skills/dark-purple/SKILL.md adds an interim gate saying to stop rather than dispatch to removed tools, yet retained steps 3-5 still direct reading black cover, blue gaps, and ",
+        "body": "omega_prime/redteam/pack/skills/dark-purple/SKILL.md adds an interim gate saying to stop rather than dispatch to removed tools, yet retained steps 3-5 still direct reading black cover, blue gaps, and white ROE projections through unnamed MCP tools after tempest_black_cover/tempest_blue_gaps/tempest_white_roe were removed and no surviving replacement is named; remove or explicitly inert those steps until the Purple slice.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "3b73b7e65b259534688dac343d431e938e2489ac",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": ".muse-review-artifacts/shadow-1.json is added as a zero-byte file, which is invalid JSON and appears to be a stray review artifact; remove it or populate it.",
+        "body": ".muse-review-artifacts/shadow-1.json is added as a zero-byte file, which is invalid JSON and appears to be a stray review artifact; remove it or populate it.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 139,
+        "headSha": "3b73b7e65b259534688dac343d431e938e2489ac",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/redteam/pack/skills/dark-purple/SKILL.md"
+        },
+        "title": "Removal of the twelve colour MCP tools is bypassable via two surviving paths documented in the retained pack: (1) tempest_hat_dispatch, explicitly retained and instructed in dark-purple to dispatch sp",
+        "body": "Removal of the twelve colour MCP tools is bypassable via two surviving paths documented in the retained pack: (1) tempest_hat_dispatch, explicitly retained and instructed in dark-purple to dispatch specter/wraith/sentinel/warden/arbiter/auditor hats, proxies to the same backend teams the removed tools fronted, and (2) the loopback backend routes (/api/teams/black/*, /blue/*, /white/* on 127.0.0.1:3333) remain unauthenticated on loopback per the deleted skills' own doctrine ('loopback needs no token'), so any seat/process with shell or HTTP access reaches them directly, bypassing the roster/policy gate the PR shrinks. The dark-purple edit replaces code enforcement with prose ('MCP tools only', 'report the loop as parked and stop') while retaining the dispatch steps below the gate, and the receipt itself notes out-of-repo copies of the 39 removed skills still exist outside the repository teaching the curl fallback. Net effect: the MCP surface shrinks 23->11 for audit/compliance purposes while the underlying capability remains reachable unauthenticated, giving a false assurance of removal.\n\nChain: 1. PR removes tempest_black_*/blue_*/white_* from REDTEAM_TOOL_NAMES, roster, policy, catalogue and sidecar drift baseline (drift check now passes at 11). 2. Surviving tempest_hat_dispatch (dark-purple steps 3-5) still dispatches the specter/wraith/sentinel/warden/arbiter/auditor hats implemented by the same upstream backend teams. 3. Independently, the upstream TypeScript backend is untouched and serves /api/teams/black/cover|noise|exfil|workflow, /blue/gaps|rules|hardening|coverage, /white/roe|stage|evidence|report-audit on loopback with no token required on loopback (stated throughout the removed skills). 4. A local attacker, rogue seat, or prompt-injected agent with shell/HTTP access curls those routes directly, or calls hat_dispatch, reaching the 'removed' functions without passing the roster/policy/approval gate. 5. Impact: the colour-team capability the programme claims removed (including white ROE adjudication substitutes and black workflow staging) remains exploitable; defenders relying on the 11-tool roster/drift baseline as the security boundary are misled.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-PR: the receipt's unverified list admits the 39 removed pack skills still exist as Muse custom-skill copies outside the repository (~/workspace/custom-skills/omega-black-*, omega-blue-*, omega-white-*) teaching direct curl to 127.0.0.1:3333, and dark-purple/SKILL.md as edited still instructs tempest_hat_dispatch to the colour hats while only prose forbids direct backend calls.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "8 parts across 38 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 4 confidence 0.78"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (20 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797548441295,
+    "signature": "83ff914ce953aa2184007c97dd53d18366b781bdb674298afa17523efc78f01d"
+  },
+  "panelScore": {
+    "score": 1.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_prime/redteam/pack/skills/dark-purple/SKILL.md|security|Removal of the twelve colour MCP tools is bypassable via two surviving paths documented in the retained pack: (1) tempes",
+      "|correctness|.muse-review-artifacts/shadow-1.json is added as a zero-byte file, which is invalid JSON and appears to be a stray revie",
+      "|correctness|Receipt .receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json claims the redteam roe modules are byte-unt",
+      "|correctness|omega_prime/redteam/pack/skills/dark-purple/SKILL.md adds an interim gate saying to stop rather than dispatch to removed"
+    ],
+    "incumbentOnly": [
+      ".muse-review-artifacts/shadow-1.json|correctness|.muse-review-artifacts/shadow-1.json is added as an empty file, which is not valid JSON; any consumer that parses this a",
+      ".receipts/bot-00-omega-prime/three-agent-port-w3-red-team-slice.json|test-quality|Receipt evidence is stale relative to the final diff: it claims the Purple surface is byte-untouched, that the grep for ",
+      "omega_prime/redteam/pack/skills/dark-purple/SKILL.md|correctness|The edited dark-purple skill instructs reading the black cover review, blue gaps report, and white ROE state 'through th"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-139-3b73b7e65b25",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
+
