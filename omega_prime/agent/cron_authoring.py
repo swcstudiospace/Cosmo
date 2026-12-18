@@ -394,17 +394,81 @@ class CronAuthoring:
         self._require_approval(
             spec, kwargs, check_allowlist=spec.kind == "command", _consume=False
         )
-        job_id = self._scheduler.add(copy.deepcopy(spec))
+        # Persist disabled so the job cannot fire before the one-time
+        # approval is consumed; enable only after consumption succeeds.
+        persisted = copy.deepcopy(spec)
+        persisted.enabled = False
+        job_id = self._scheduler.add(persisted)
+
+        def _rollback() -> str:
+            notes: list[str] = []
+            set_enabled = getattr(self._scheduler, "set_enabled", None)
+            if callable(set_enabled):
+                try:
+                    if set_enabled(job_id, False) is not True:
+                        notes.append("disable returned False")
+                except Exception as exc:
+                    notes.append(f"disable failed: {exc}")
+            removed: bool | None = None
+            remove_if = getattr(self._scheduler, "remove_if", None)
+            remove = getattr(self._scheduler, "remove", None)
+            try:
+                if callable(remove_if):
+                    removed = bool(remove_if(job_id, copy.deepcopy(persisted)))
+                elif callable(remove):
+                    removed = bool(remove(job_id))
+                else:
+                    notes.append("scheduler has no remove operation")
+            except Exception as exc:
+                notes.append(f"remove failed: {exc}")
+            if removed is False:
+                notes.append("remove returned False")
+            if removed is not True:
+                get = getattr(self._scheduler, "get", None)
+                try:
+                    remaining = get(job_id) if callable(get) else None
+                    if remaining is None and callable(get):
+                        return "; ".join(notes) or "rollback unverified"
+                    if remaining is not None and not getattr(remaining, "enabled", True):
+                        return "; ".join(notes) or "job left disabled"
+                except Exception as exc:
+                    notes.append(f"verify failed: {exc}")
+                return (
+                    "rollback unverified: job may remain persisted"
+                    + (f" ({'; '.join(notes)})" if notes else "")
+                )
+            return ""
+
         try:
             self._require_approval(spec, kwargs, check_allowlist=spec.kind == "command")
-        except Exception:
-            remove = getattr(self._scheduler, "remove", None)
-            if callable(remove):
-                try:
-                    remove(job_id)
-                except Exception:
-                    pass
+        except Exception as exc:
+            note = _rollback()
+            if note and "unverified" in note:
+                raise PermissionError(
+                    f"{exc}; {note}: refusing to leave an approved-only job persisted after failed consumption"
+                ) from exc
             raise
+        if spec.enabled:
+            enabled_ok = False
+            enable_err = ""
+            set_if = getattr(self._scheduler, "set_enabled_if", None)
+            set_enabled = getattr(self._scheduler, "set_enabled", None)
+            try:
+                if callable(set_if):
+                    enabled_ok = bool(set_if(job_id, True, copy.deepcopy(persisted)))
+                elif callable(set_enabled):
+                    enabled_ok = bool(set_enabled(job_id, True))
+                else:
+                    enable_err = "scheduler cannot enable the consumed job"
+            except Exception as exc:
+                enable_err = f"enable failed: {exc}"
+            if not enabled_ok:
+                note = _rollback()
+                raise PermissionError(
+                    f"cron job {spec.name!r} could not be enabled after approval consumption"
+                    + (f": {enable_err}" if enable_err else "")
+                    + (f"; {note}" if note else "")
+                )
         tracked = copy.deepcopy(spec)
         tracked.job_id = job_id
         self._specs[job_id] = tracked

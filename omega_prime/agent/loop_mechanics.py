@@ -519,6 +519,21 @@ class SpeculativeOutcome:
     committed: bool
     result: Any = None
     reason: str = ""
+    # Structured fail-closed signal: a discard restored only in-memory
+    # roots, so external/file executor effects are unverified reversed.
+    compensation_unverified: bool = False
+
+    @property
+    def rollback_unverified(self) -> bool:
+        return self.compensation_unverified
+
+    @property
+    def rollback_verified(self) -> bool:
+        return not self.compensation_unverified
+
+    @property
+    def external_effects_unverified(self) -> bool:
+        return self.compensation_unverified
 
 
 def _slot_names(obj: Any) -> tuple[str, ...]:
@@ -533,6 +548,17 @@ def _slot_names(obj: Any) -> tuple[str, ...]:
             if name not in ("__weakref__", "__dict__") and name not in names:
                 names.append(name)
     return tuple(names)
+
+
+def _safe_eq(a: Any, b: Any) -> bool:
+    try:
+        result = a == b
+    except Exception:
+        return False
+    try:
+        return bool(result)
+    except Exception:
+        return False
 
 
 def _restore_in_place(cur: Any, snap: Any) -> Any:
@@ -662,7 +688,13 @@ class SpeculativeRunner:
                     "external/persistent executor effects"
                 )
             if compensate is not None:
-                pre_compensate = copy.deepcopy(working)
+                try:
+                    pre_compensate = copy.deepcopy(working)
+                except Exception as _dc_exc:
+                    pre_compensate = object()
+                    notes.append(
+                        f"compensation unverified: could not snapshot working copy: {_dc_exc}"
+                    )
                 comp_result: Any = None
                 try:
                     # Compensator sees the executor's working copy (the
@@ -683,29 +715,29 @@ class SpeculativeRunner:
                 elif comp_result is False:
                     notes.append("compensation unverified: compensator did not confirm reversal")
                 else:
-                    if effective_side_effectful and pre_compensate == snapshot:
+                    if effective_side_effectful and _safe_eq(pre_compensate, snapshot):
                         notes.append(
                             "compensation unverified: executor did not "
                             "mutate the step, so external effects cannot "
                             "be verified reversed from the step"
                         )
                     try:
-                        if pre_compensate != snapshot and working == pre_compensate:
+                        if not _safe_eq(pre_compensate, snapshot) and _safe_eq(working, pre_compensate):
                             notes.append(
                                 "compensation unverified: compensator did not "
                                 "restore the step mutated by the executor"
                             )
                         elif (
                             effective_side_effectful
-                            and pre_compensate != snapshot
-                            and working == snapshot
+                            and not _safe_eq(pre_compensate, snapshot)
+                            and _safe_eq(working, snapshot)
                         ):
                             notes.append(
                                 "compensation unverified: restoring the "
                                 "in-memory step cannot verify executor "
                                 "external effects were reversed"
                             )
-                        elif pre_compensate != snapshot and working != snapshot:
+                        elif not _safe_eq(pre_compensate, snapshot) and not _safe_eq(working, snapshot):
                             notes.append(
                                 "compensation unverified: compensator left "
                                 "the step at a third value, neither restored "
@@ -729,7 +761,11 @@ class SpeculativeRunner:
             if any(n.startswith("restore failed") or n.startswith("step restore failed") for n in notes):
                 raise RuntimeError(f"{reason}; {'; '.join(notes)}: discard could not restore shared state")
             return SpeculativeOutcome(
-                False, None, reason + (f"; {'; '.join(notes)}" if notes else "")
+                False,
+                None,
+                reason + (f"; {'; '.join(notes)}" if notes else ""),
+                # In-memory restore cannot verify file/external effects.
+                compensation_unverified=True,
             )
 
         # Collect every mutable root transitively reachable from the

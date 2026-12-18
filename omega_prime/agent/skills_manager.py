@@ -536,9 +536,19 @@ class SkillsManager:
         record = records[name]
         key = str(record.path.resolve())
         if enabled:
+            # Bind to the exact bytes approved, never a fresh re-read:
+            # a swap since validation must not be enabled.
+            try:
+                current_raw = record.path.read_bytes()
+            except (OSError, UnicodeDecodeError) as exc:
+                raise PermissionError(f"cannot read skill {name!r} after approval") from exc
+            if current_raw != raw:
+                raise PermissionError(
+                    f"skill {name!r} changed between approval and enable; refusing"
+                )
             disabled.discard(name)
             enabled_set.add(name)
-            bindings[key] = self._enable_auth(name, records[name].path.read_bytes(), create=True) or enable_binding
+            bindings[key] = self._enable_auth(name, raw, create=True) or enable_binding
         else:
             disabled.add(name)
             enabled_set.discard(name)

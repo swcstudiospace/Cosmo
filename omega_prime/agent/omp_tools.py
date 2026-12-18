@@ -539,13 +539,17 @@ def _is_enforcement_module(path) -> bool:
     p = Path(path)
     if p.name in _ENFORCEMENT_MODULES:
         return True
+    # Resolve first (as _reject_skill_edit does) so a symlink with an
+    # innocent name resolving to an enforcement module is refused.
+    try:
+        resolved = p.resolve()
+    except Exception:
+        resolved = p
+    if resolved.name in _ENFORCEMENT_MODULES:
+        return True
     # Category, not only a basename list: every provider module guards a
     # credential destination / endpoint, so generic edits there are refused.
-    try:
-        parts = p.resolve().parts
-    except Exception:
-        parts = p.parts
-    return "providers" in parts
+    return "providers" in resolved.parts or "providers" in p.parts
 
 
 def _reject_enforcement_edit(source: str, path=None) -> None:
@@ -560,7 +564,7 @@ def _reject_enforcement_edit(source: str, path=None) -> None:
             "refusing generic edit of an enforcement module; approval-gated "
             "surfaces must not rewrite their own checks"
         )
-    if path is None and any(m in source for m in _ENFORCEMENT_MARKERS):
+    if any(m in source for m in _ENFORCEMENT_MARKERS):
         raise PermissionError(
             "refusing generic edit of enforcement-module content; approval-gated "
             "surfaces must not rewrite their own checks"
@@ -836,6 +840,11 @@ class CheckpointManager:
             raise OmpToolError(f"Checkpoint {label!r} already exists.")
         snapshot: dict[str, bytes | None] = {}
         for path in self._files:
+            if _is_enforcement_module(path):
+                raise PermissionError(
+                    f"refusing checkpoint of enforcement module {path}; "
+                    "approval-gated surfaces must not rewrite their own checks"
+                )
             content = path.read_bytes() if path.exists() else None
             if _is_state_store(Path(path).resolve(), content):
                 raise PermissionError(
@@ -874,6 +883,11 @@ class CheckpointManager:
         tracked = {Path(p).resolve() for p in self._files}
         for raw_path in entry.files:
             resolved = Path(raw_path).resolve()
+            if _is_enforcement_module(Path(raw_path)):
+                raise PermissionError(
+                    f"refusing checkpoint rewind of enforcement module {resolved}; "
+                    "approval-gated surfaces must not rewrite their own checks"
+                )
             if tracked and resolved not in tracked:
                 raise PermissionError(
                     f"refusing checkpoint rewind of untracked path {resolved}"
