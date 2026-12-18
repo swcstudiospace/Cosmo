@@ -1156,12 +1156,14 @@ class ToolDirectory:
             return None
         if any(_item_is_instruction(t) for t in served):
             return None
-        # No _validate_tools() here (F-1): every get() path reaches this
-        # only after the listing was validated at cache time and
-        # _cached_conflicts_with_peers() (memoised on listing/peers/
-        # live-context fingerprints) just passed for this exact
-        # fingerprint, so re-running the served/combined/live scans on
-        # every hit would defeat that memoisation.
+        # Validate the exact copy being served: a cached listing whose
+        # descriptors jointly assemble a guarded name/directive must
+        # not be returned verbatim on a path that reached here without
+        # a preceding _cached_conflicts_with_peers pass.
+        try:
+            self._validate_tools(served)
+        except Exception:
+            return None
         return served
 
     def _drop_cache(self) -> None:

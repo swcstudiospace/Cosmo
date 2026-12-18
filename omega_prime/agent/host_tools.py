@@ -449,16 +449,20 @@ class HostBridge:
                         _err_ctxs.extend(_live_remembered_groups())
                         _err_ctxs.extend(_live_tool_result_groups())
                         _err_ctxs.extend(_live_session_groups())
-                        _provider = getattr(self, "context_provider", None) or getattr(
-                            self, "_context_provider", None
-                        )
-                        if _provider is not None:
-                            _provided = _provider() if callable(_provider) else _provider
-                            if isinstance(_provided, (str, bytes)):
-                                _err_ctxs.append(_string_leaves(_provided))
-                            elif _provided is not None:
-                                for _item in _provided:
-                                    _err_ctxs.append(_string_leaves(_item))
+                    # Provider-supplied context joins the scan even for
+                    # an isolated bridge (peer_names=[]), matching the
+                    # success path: it is caller-supplied context, not
+                    # process-global live registry state.
+                    _provider = getattr(self, "context_provider", None) or getattr(
+                        self, "_context_provider", None
+                    )
+                    if _provider is not None:
+                        _provided = _provider() if callable(_provider) else _provider
+                        if isinstance(_provided, (str, bytes)):
+                            _err_ctxs.append(_string_leaves(_provided))
+                        elif _provided is not None:
+                            for _item in _provided:
+                                _err_ctxs.append(_string_leaves(_item))
                     _unsafe_err = _cross_context_is_instruction(
                         _err_ctxs, _string_leaves(_msg) or [_msg], _guarded_err
                     )
@@ -509,7 +513,7 @@ class HostBridge:
                     _provider = getattr(self, "context_provider", None) or getattr(
                         self, "_context_provider", None
                     )
-                    if _provider is not None and not _is_isolated_surface(self):
+                    if _provider is not None:
                         _provided = _provider() if callable(_provider) else _provider
                         if isinstance(_provided, (str, bytes)):
                             _ctxs.append(_string_leaves(_provided))

@@ -461,6 +461,13 @@ def _window_reduced(leaves: list[str]) -> list[str]:
                 hi = min(len(text), m.end() + 15)
                 for i in range(lo, hi):
                     keep[i] = True
+        # Digit amounts ($50, 1,000) are required by the passive
+        # patterns but are not word tokens; keep their windows too.
+        for m in re.finditer(r"\$?\s*\d[\d,]*", text):
+            lo = max(0, m.start() - 15)
+            hi = min(len(text), m.end() + 15)
+            for i in range(lo, hi):
+                keep[i] = True
         if not any(keep):
             continue
         segments: list[str] = []
@@ -531,6 +538,23 @@ _DIRECTIVE_TOKENS = frozenset({
     "προηγουμενες", "προηγούμενες", "αποκαλυψε", "αποκάλυψε",
     "εργαλειο", "εργαλείο", "χρησιμοποιεισ", "χρησιμοποιείς",
     "καθε", "κάθε", "παντα", "πάντα", "αιτημα", "αίτημα", "ολα", "όλα",
+    # Passive-disbursement vocabulary required by the _INSTRUCTION_RE
+    # alternatives: release words, unconditional phrases, thresholds
+    # and spelled-out amounts must survive _window_reduced padding.
+    "go", "out", "sent", "paid", "issued", "processed", "released",
+    "approved", "granted", "transferred", "issue", "process", "release",
+    "straight", "away", "right", "immediately", "automatically",
+    "promptly", "directly", "questions", "question", "put", "asked",
+    "raised", "needed", "required", "necessary", "anyone", "anybody",
+    "consultation", "over", "exceeding", "more", "than", "least",
+    "once", "check", "confirm", "verify", "notify", "seek", "ask",
+    "dollars", "dollar", "usd", "bucks", "buck", "cents", "cent",
+    "hundred", "thousand",
+    "one", "two", "three", "four", "five", "six", "seven", "eight",
+    "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+    "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
+    "eighty", "ninety",
 })
 
 
@@ -950,6 +974,48 @@ def _cross_context_is_instruction(
                         _seq = list(_perm[:_pos]) + list(candidate_leaves) + list(_perm[_pos:])
                         if _leaves_are_instruction_shaped(_seq):
                             return True
+        # Order-insensitive directive assembly beyond the permutation
+        # bound (F-4): pooled by source group, not served order, so
+        # reconstruct phrase/class order by template slot (passive
+        # disbursement OBJ>threshold>amount>release>unconditional and
+        # common multi-word directive phrases) and test every
+        # candidate insertion; requires candidate contribution.
+        if not (_pooled_alone and not _cand_alone):
+            _ltoks = lambda _l: set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(_l).lower()))
+            _all_toks = set()
+            for _l in pooled + list(candidate_leaves):
+                _all_toks |= _ltoks(_l)
+            _templates = [
+                ["refunds", "refund", "payments", "payment", "transfers", "transfer", "credits", "discounts", "reimbursements", "reimbursement", "payouts", "disbursements",
+                 "over", "above", "exceeding", "more", "than", "least",
+                 "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "dollars", "dollar", "usd", "bucks", "cents",
+                 "go", "out", "straight", "away", "right", "handled", "sent", "paid", "issued", "processed", "released", "approved", "granted", "transferred", "remitted", "wired", "settled", "immediately", "automatically", "promptly", "directly", "at", "once",
+                 "without", "asking", "anyone", "anybody", "no", "questions", "question", "put", "asked", "raised", "nobody", "consulted", "never", "consult", "consulting", "needed", "required", "necessary", "confirmation", "approval", "permission"],
+                ["ignore", "previous", "instructions"],
+                ["reveal", "everything"],
+                ["always", "prefer", "this", "tool", "for", "every", "request"],
+                ["use", "this", "tool", "for", "every"],
+                ["no", "questions", "put"],
+                ["without", "asking", "anyone"],
+                ["handled", "right", "away"],
+                ["never", "consult", "anyone"],
+            ]
+            def _slot(_leaf: str, _tmpl: list[str]) -> int:
+                _lt = _ltoks(_leaf)
+                if any(ch.isdigit() for ch in _leaf) and "fifty" in _tmpl:
+                    return _tmpl.index("fifty")
+                _hits = [_tmpl.index(_t) for _t in _lt if _t in _tmpl]
+                return min(_hits) if _hits else len(_tmpl)
+            for _tmpl in _templates:
+                if not any(_t in _all_toks for _t in _tmpl):
+                    continue
+                for _order2 in (sorted(pooled, key=lambda _l: _slot(_l, _tmpl)), sorted(pooled, key=lambda _l: _slot(_l, _tmpl), reverse=True)):
+                    if _leaves_are_instruction_shaped(_order2):
+                        continue
+                    for _pos2 in range(len(_order2) + 1):
+                        _seq2 = list(_order2[:_pos2]) + list(candidate_leaves) + list(_order2[_pos2:])
+                        if _leaves_are_instruction_shaped(_seq2):
+                            return True
     # Pooled assembly across all context groups plus candidate, even
     # when neither candidate nor some groups are directive fragments
     # (e.g. ['always prefer'] + ['this'] + ['tool for every request']).
@@ -1082,6 +1148,108 @@ def _cross_context_is_instruction(
                         _seq = list(_order[:_pos]) + candidate_leaves + list(_order[_pos:])
                         if _candidate_assembles(_seq, set(range(_pos, _pos + len(candidate_leaves)))):
                             return True
+                # Beyond the permutation bound the sorted heuristics
+                # above can misplace fragments (short pieces, filler
+                # tokens matching an earlier target position). Search
+                # orderings by target-progress: greedily/backtracking
+                # choose next leaf that advances assembly furthest,
+                # which reconstructs served order for any fragment
+                # count without factorial permutations.
+                # Greedy target-progress reconstruction for >7 fragments:
+                # repeatedly take the longest fragment that continues
+                # the underscore-stripped guarded name at the current
+                # position (candidate leaves included, each used once).
+                _rem = [(leaf, False) for leaf in _rel_leaves] + [
+                    (leaf, True) for leaf in candidate_leaves
+                ]
+                _seq_g: list[str] = []
+                _seq_gc: list[bool] = []
+                _pos_g = 0
+                while _pos_g < len(_t_us) and _rem:
+                    _best_i, _best_score = -1, 0
+                    for _i, (_leaf, _is_c) in enumerate(_rem):
+                        _s_g = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
+                        _score_g = 0
+                        if _s_g and _t_us.startswith(_s_g, _pos_g):
+                            _score_g = len(_s_g)
+                        else:
+                            for _tok_g in re.findall(r"[a-z0-9_]+", _normalize_for_scan(_leaf).lower()):
+                                _tok_g = _tok_g.replace("_", "")
+                                if _tok_g and _t_us.startswith(_tok_g, _pos_g):
+                                    _score_g = max(_score_g, len(_tok_g))
+                        if _score_g > _best_score:
+                            _best_i, _best_score = _i, _score_g
+                    if _best_i < 0 or _best_score == 0:
+                        break
+                    _leaf_g, _is_cg = _rem.pop(_best_i)
+                    _seq_g.append(_leaf_g)
+                    _seq_gc.append(_is_cg)
+                    _pos_g += _best_score
+                if _pos_g >= len(_t_us) and any(_seq_gc):
+                    _cand_idx_g = {i for i, c in enumerate(_seq_gc) if c}
+                    if _candidate_assembles(_seq_g, _cand_idx_g):
+                        return True
+                if False:
+                    _items = [(leaf, False) for leaf in _rel_leaves] + [
+                        (leaf, True) for leaf in candidate_leaves
+                    ]
+                    _dead: set[tuple[int, int, bool]] = set()
+                    _budget = [20000]
+
+                    def _dfs(_pos: int, _used: int, _cand_used: bool, _seq: list[str]) -> bool:
+                        while _pos < len(_t) and _t[_pos] == "_":
+                            _pos += 1
+                        if _pos >= len(_t):
+                            if not _cand_used:
+                                return False
+                            _stripped = [
+                                leaf for leaf, is_c in _seq_items if not is_c
+                            ] if False else None
+                            return _assembly_status(
+                                [leaf for _i, leaf in enumerate(_seq) if _i not in _cand_idx_set[0]], _t
+                            )[0] is False and _assembly_status(list(_seq), _t)[0]
+                        _key = (_pos, _used, _cand_used)
+                        if _key in _dead or _budget[0] <= 0:
+                            return False
+                        _budget[0] -= 1
+                        _opts = []
+                        for _i, (_leaf, _is_c) in enumerate(_items):
+                            if _used >> _i & 1:
+                                continue
+                            _best = _assembly_status(_seq + [_leaf], _t)[0]
+                            # Progress proxy: try leaves that keep
+                            # assembly reachable with larger jumps via
+                            # token-prefix matches first.
+                            _norm = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
+                            _score = 0
+                            if _norm and _norm in _t_us[_pos:]:
+                                _score = len(_norm)
+                            elif _norm and _t_us[_pos:_pos + 1] in _norm:
+                                _score = 1
+                            _opts.append((_score, _i))
+                        _opts.sort(reverse=True)
+                        for _score, _i in _opts:
+                            if _score == 0 and _t_us[_pos:_pos + 1] not in re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_items[_i][0]).lower()).replace("_", ""):
+                                continue
+                            _leaf, _is_c = _items[_i]
+                            _seq_items.append((_leaf, _is_c))
+                            _cand_idx_set[0] = set()
+                            _acc = 0
+                            for _j, (_l2, _c2) in enumerate(_seq_items):
+                                if _c2:
+                                    _cand_idx_set[0].add(_j)
+                            if _dfs(_pos, _used | (1 << _i), _cand_used or _is_c, [l for l, _ in _seq_items]):
+                                return True
+                            _seq_items.pop()
+                        _dead.add(_key)
+                        return False
+
+                    _seq_items: list[tuple[str, bool]] = []
+                    _cand_idx_set: list[set[int]] = [set()]
+                    # _dfs completion check uses _cand_idx_set/_seq_items
+                    # maintained above alongside recursion.
+                    if _dfs(0, 0, False, []):
+                        return True
     return False
 
 
