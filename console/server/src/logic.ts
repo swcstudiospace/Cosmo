@@ -15,9 +15,15 @@ export type TaskStatusLike = "waiting" | "running" | "blocked" | "done";
 // title group), so a title that itself contains ": word → word" (e.g.
 // "Migrate config: v1 → v2") can never be mistaken for the transition —
 // the previous lazy title group stopped at the first such segment and
-// reported the title's own arrow as the status change. Entries written
-// before the id was recorded carry no [#id]; for those the parse anchors
-// on the trailing ": from → to" at end of body instead.
+// reported the title's own arrow as the status change. The match is
+// also anchored to END OF BODY (Wave 74.1 round 2, F-6): without the
+// `$`, a forged `[#id]: from → to` segment embedded later in a body —
+// after the genuine transition — still matched and won, because the
+// greedy title group prefers the LAST such segment. With the anchor,
+// only a transition that actually trails the body parses, and the
+// greedy title makes that trailing segment the one taken. Entries
+// written before the id was recorded carry no [#id]; for those the
+// parse anchors on the trailing ": from → to" at end of body instead.
 export function parseWaveTransition(body: string): {
   position: number;
   title: string;
@@ -26,7 +32,7 @@ export function parseWaveTransition(body: string): {
   to: string;
 } | null {
   const withId = body.match(
-    /Wave\s+(\d+)\s+—\s+(.+)\s+\[#(\d+)\]:\s+(\w+)\s+→\s+(\w+)/,
+    /Wave\s+(\d+)\s+—\s+(.+)\s+\[#(\d+)\]:\s+(\w+)\s+→\s+(\w+)\s*$/,
   );
   if (withId) {
     const pos = Number(withId[1]);
@@ -80,15 +86,54 @@ export function flattenNoteText(text: string): string {
 // caller text can never forge a structured record (PR #135 follow-up
 // F-110): on top of flattening, the transition arrow is neutralised
 // (parseWaveTransition requires "→"), the "[#id]" token is broken, and
-// the canonical task-override phrase is interrupted with a zero-width
+// the canonical task-override phrases are interrupted with a zero-width
 // space (invisible in rendering, but the override parser's literal
 // match no longer fires on caller text). Legitimate notes and titles
 // keep their wording; only the machine-readable syntax is disarmed.
+//
+// Round 2 (F-7): the first version interrupted only "task status set
+// to" — but parseTaskStatusOverride ALSO honours "task status back to
+// wave-derived" (it clears an override), and that phrase survived the
+// sanitiser untouched, so a forged note could still clear a manual
+// override. Both canonical phrases begin with the two-word anchor
+// "task status", so the ZWSP now breaks that anchor itself: no
+// override phrase — present or future — can survive in caller text.
 export function sanitizeStructuredText(text: string): string {
   return flattenNoteText(text)
     .replace(/→/g, "->")
     .replace(/\[#/g, "[ #")
-    .replace(/task status set to/gi, "task status set\u200b to");
+    .replace(/task status/gi, "task\u200b status");
+}
+
+// — Task status override parsing (F-7) ——————————————————————————————————
+// setTaskStatus writes exactly one canonical form, at the START of the
+// entry body:
+//   `Task status set to ${STATUS}`            (optionally ` — ${note}`)
+//   `Task status back to wave-derived`        (optionally ` — ${note}`)
+// The parse therefore requires the canonical position — the phrase at
+// the start of the body (Wave 74.1 round 2, F-7). The previous parse
+// substring/regex-searched the whole body, so the phrase ANYWHERE in
+// an entry (a quoted instruction in an update, a forged note) read as
+// an override. Caller text interpolated into genuine entries is
+// additionally disarmed by sanitizeStructuredText above, but the
+// position requirement is what closes the gap for every other body.
+export function parseTaskStatusOverride(body: string): {
+  isOverrideEntry: boolean;
+  override: TaskStatusLike | null;
+} {
+  const head = body.trimStart();
+  const lower = head.toLowerCase();
+  if (lower.startsWith("task status back to wave-derived")) {
+    return { isOverrideEntry: true, override: null };
+  }
+  const m = head.match(/^Task status set to\s+(\w+)/i);
+  if (m && m[1]) {
+    const v = m[1].toLowerCase();
+    if (v === "waiting" || v === "running" || v === "blocked" || v === "done") {
+      return { isOverrideEntry: true, override: v as TaskStatusLike };
+    }
+  }
+  return { isOverrideEntry: false, override: null };
 }
 
 // — Claim window (F-104) ——————————————————————————————————————————————————
@@ -97,10 +142,22 @@ export function sanitizeStructuredText(text: string): string {
 // entry (its move to running). Waves created in the running state
 // (createTask's default, addWave) have NO such entry — no later
 // move-to-running is ever recorded — so the window falls back to the
-// wave's creation entry: the latest entry written at or before the
-// wave row's creation (for createTask, the prompt entry inserted in the
-// same batch as the waves). Before this fix the fallback was 0, so work
-// recorded for previous waves supported a created-running wave's claim.
+// task's creation entry. Before the F-104 fix the fallback was 0, so
+// work recorded for previous waves supported a created-running wave's
+// claim.
+//
+// Round 2 (F-8): the first fallback located the creation entry by
+// TIMESTAMP — the latest entry at or before wave.createdAt. But
+// insertTaskWithThread writes the prompt entry and the wave rows in
+// one batch whose members can share a millisecond, and a wave row's
+// createdAt can even precede the prompt entry's, so the timestamp rule
+// could still open the window at 0 (no entry early enough) or at a
+// later same-batch entry. The creation entry is now identified by
+// KIND and POSITION, never by clock: the task's first "prompt" entry
+// (the creation core writes exactly one, first, in the same batch as
+// the waves). Tasks whose thread predates that convention fall back
+// to their earliest entry overall — still a position in the log, not
+// a timestamp comparison.
 export function claimWindowStart(
   entries: { id: number; kind: string; body: string; createdAt: Date }[],
   wave: { id: number; position: number; createdAt: Date },
@@ -115,13 +172,21 @@ export function claimWindowStart(
     }
   }
   if (windowStart > 0) return windowStart;
+  let creationEntryId: number | null = null;
+  let earliestEntryId: number | null = null;
   for (const e of entries) {
     if (e.id >= cutoff) continue;
-    if (e.createdAt.getTime() <= wave.createdAt.getTime()) {
-      windowStart = Math.max(windowStart, e.id);
+    if (earliestEntryId === null || e.id < earliestEntryId) {
+      earliestEntryId = e.id;
+    }
+    if (
+      e.kind === "prompt" &&
+      (creationEntryId === null || e.id < creationEntryId)
+    ) {
+      creationEntryId = e.id;
     }
   }
-  return windowStart;
+  return creationEntryId ?? earliestEntryId ?? 0;
 }
 
 // — Digest entered-in-window detection (F-105) ———————————————————————————
@@ -145,6 +210,42 @@ export function findEnteredStatuses(
     }
   }
   return { blockedEntryIds, doneEntryIds };
+}
+
+// Builds the before/after steps findEnteredStatuses consumes, for ONE
+// task's entries (Wave 74.1 round 2, F-3/F-13). The replay callback is
+// invoked ONLY at in-window status entries — the transitions — and is
+// bounded by ENTRY ID, not by clock: `replay(throughEntryId, at)` must
+// return the task's status considering exactly the entries with
+// id <= throughEntryId (at is the entry's own instant, for the wave
+// record's time-based fallbacks). Before = replay through the previous
+// entry (e.id - 1); after = replay through e itself. Entry-id
+// bounding is what keeps same-millisecond neighbours from leaking
+// across the boundary: two entries can share a createdAt millisecond,
+// but they never share an id, so the before-replay cannot see the
+// entry's own effect and the after-replay cannot see its successor's.
+// Cost is O(status entries in window) replays for this task — the
+// caller groups the fleet log by task once and hands each task its
+// own slice, instead of the previous per-task scan of the whole log.
+export function buildEnteredStatusSteps(
+  taskEntries: { id: number; kind: string; createdAt: Date }[],
+  from: Date,
+  to: Date,
+  replay: (throughEntryId: number, at: Date) => TaskStatusLike,
+): { entryId: number; before: TaskStatusLike; after: TaskStatusLike }[] {
+  const inWindow = (d: Date) =>
+    d.getTime() > from.getTime() && d.getTime() <= to.getTime();
+  const sorted = [...taskEntries].sort((a, b) => a.id - b.id);
+  const steps: { entryId: number; before: TaskStatusLike; after: TaskStatusLike }[] = [];
+  for (const e of sorted) {
+    if (e.kind !== "status" || !inWindow(e.createdAt)) continue;
+    steps.push({
+      entryId: e.id,
+      before: replay(e.id - 1, e.createdAt),
+      after: replay(e.id, e.createdAt),
+    });
+  }
+  return steps;
 }
 
 // — SQL-aggregate read models (F-69) ——————————————————————————————————————
@@ -309,11 +410,17 @@ export function deriveStatusFromWaveAggregate(
     };
   }
   if (blocked > 0) {
+    // firstBlockedPosition is SQL min(position) over exactly the
+    // blocked waves, so a coherent aggregate (blocked > 0) always
+    // carries one (Wave 74.1 round 2, F-9) — fetchWaveAggregates
+    // coerces the driver value to a number-or-null at the boundary.
+    // The currentPosition / "?" fallbacks are defensive only, for a
+    // hand-built aggregate that violates that invariant.
     return {
       ...counts,
       status: "blocked",
       manual: false,
-      statusLine: `Wave ${agg.firstBlockedPosition ?? "?"} of ${total} BLOCKED — ${ticked}`,
+      statusLine: `Wave ${agg.firstBlockedPosition ?? agg.currentPosition ?? "?"} of ${total} BLOCKED — ${ticked}`,
     };
   }
   if (running > 0 || done > 0) {

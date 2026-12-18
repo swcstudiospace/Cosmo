@@ -18,6 +18,7 @@ import { and, asc, desc, eq, gt, gte, inArray, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import {
+  buildEnteredStatusSteps,
   claimWindowStart,
   deriveStatusFromWaveAggregate,
   emptyEntryAggregate,
@@ -25,6 +26,7 @@ import {
   findEnteredStatuses,
   flattenNoteText,
   lastActivityFromAggregate,
+  parseTaskStatusOverride,
   parseWaveTransition,
   sanitizeStructuredText,
   toolCallStatsFromAggregate,
@@ -2016,9 +2018,12 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
   // task's chain genesis entry time, and at or after its chain head entry
   // time. Tasks without a chain report nulls — no genesis exists to count
   // from, and nothing is inferred. Counts are SQL COUNTs (F-69): per-task
-  // totals via GROUP BY, the since-genesis / since-head counts via a
-  // COUNT per chained task against its entry's createdAt — only the
-  // genesis/head entry rows themselves are loaded, by id.
+  // totals via GROUP BY; the since-genesis / since-head counts come from
+  // ONE batched query for the chained tasks' events at or after the
+  // earliest threshold, counted per task in JS (Wave 74.1 round 2,
+  // F-10 — the previous form ran a separate COUNT per threshold per
+  // chained task, 2N queries per poll). Only the genesis/head entry
+  // rows themselves are loaded, by id.
   const busCountByTaskRows = await db
     .select({ taskId: b.taskId, n: sql<number>`count(*)` })
     .from(b)
@@ -2027,7 +2032,7 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
   const busCountByTask = new Map(
     busCountByTaskRows
       .filter((r) => r.taskId !== null)
-      .map((r) => [r.taskId as number, r.n]),
+      .map((r) => [r.taskId as number, Number(r.n)]),
   );
   const chainEntryIds = [
     ...new Set(
@@ -2049,35 +2054,72 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
           .where(inArray(schema.threadEntries.id, chainEntryIds))
       : [];
   const entryTimeById = new Map(chainEntryRows.map((r) => [r.id, r.createdAt]));
-  const countBusSince = async (taskId: number, since: Date): Promise<number> => {
-    const [row] = await db
-      .select({ n: sql<number>`count(*)` })
-      .from(b)
-      .where(and(eq(b.taskId, taskId), gte(b.createdAt, since)));
-    return row?.n ?? 0;
+  // F-10: one batched query for every chained task's threshold counts.
+  // Thresholds differ per task, so a single GROUP BY cannot express
+  // them; instead fetch the (taskId, createdAt) pairs for chained
+  // tasks at or after the earliest threshold once, and count per task
+  // against its own genesis/head instants in JS.
+  const thresholds = taskRows.map((t) => ({
+    taskId: t.id,
+    title: t.title,
+    genesis:
+      t.chainGenesisEntryId !== null
+        ? entryTimeById.get(t.chainGenesisEntryId)
+        : undefined,
+    head:
+      t.chainHeadEntryId !== null
+        ? entryTimeById.get(t.chainHeadEntryId)
+        : undefined,
+  }));
+  const chained = thresholds.filter((t) => t.genesis !== undefined || t.head !== undefined);
+  let earliestThreshold: Date | null = null;
+  for (const t of chained) {
+    for (const d of [t.genesis, t.head]) {
+      if (d && (earliestThreshold === null || d.getTime() < earliestThreshold.getTime())) {
+        earliestThreshold = d;
+      }
+    }
+  }
+  const chainedEventRows =
+    chained.length > 0 && earliestThreshold !== null
+      ? await db
+          .select({ taskId: b.taskId, createdAt: b.createdAt })
+          .from(b)
+          .where(
+            and(
+              inArray(
+                b.taskId,
+                chained.map((t) => t.taskId),
+              ),
+              gte(b.createdAt, earliestThreshold),
+            ),
+          )
+      : [];
+  const chainedTimesByTask = new Map<number, number[]>();
+  for (const row of chainedEventRows) {
+    if (row.taskId === null) continue;
+    const list = chainedTimesByTask.get(row.taskId);
+    const ms = row.createdAt.getTime();
+    if (list) list.push(ms);
+    else chainedTimesByTask.set(row.taskId, [ms]);
+  }
+  const countSince = (taskId: number, since: Date): number => {
+    const times = chainedTimesByTask.get(taskId) ?? [];
+    const floor = since.getTime();
+    let n = 0;
+    for (const ms of times) if (ms >= floor) n += 1;
+    return n;
   };
-  const linkageTasks = await Promise.all(
-    taskRows.map(async (t) => {
-      const genesis =
-        t.chainGenesisEntryId !== null
-          ? entryTimeById.get(t.chainGenesisEntryId)
-          : undefined;
-      const head =
-        t.chainHeadEntryId !== null
-          ? entryTimeById.get(t.chainHeadEntryId)
-          : undefined;
-      return {
-        taskId: t.id,
-        title: t.title,
-        chainStarted: genesis !== undefined,
-        busEventsTotal: busCountByTask.get(t.id) ?? 0,
-        busEventsSinceGenesis: genesis
-          ? await countBusSince(t.id, genesis)
-          : null,
-        busEventsSinceHead: head ? await countBusSince(t.id, head) : null,
-      };
-    }),
-  );
+  const linkageTasks = thresholds.map((t) => {
+    return {
+      taskId: t.taskId,
+      title: t.title,
+      chainStarted: t.genesis !== undefined,
+      busEventsTotal: busCountByTask.get(t.taskId) ?? 0,
+      busEventsSinceGenesis: t.genesis ? countSince(t.taskId, t.genesis) : null,
+      busEventsSinceHead: t.head ? countSince(t.taskId, t.head) : null,
+    };
+  });
 
   const replayFeeder = consumerRows.find((c) => c.name === "replay-feeder") ?? null;
 
@@ -2951,28 +2993,39 @@ async function fetchEntryAggregates(ctx: Ctx): Promise<Map<number, EntryAggregat
     })
     .from(e)
     .groupBy(e.taskId);
-  const toDate = (n: number | null): Date | null =>
-    n === null || n === undefined ? null : new Date(n);
+  // Coerce at the boundary (Wave 74.1 round 2, F-4): sql<number> is a
+  // type-level promise only — bun:sqlite/Drizzle can hand back bigint
+  // or string values for count(*)/sum(case...) aggregates, and a
+  // bigint would poison every downstream arithmetic comparison and
+  // JSON encoding. Every numeric field passes through Number(...) and
+  // every timestamp through Number(...) before it becomes a Date.
+  const num = (v: number | bigint | string | null | undefined): number =>
+    v === null || v === undefined ? 0 : Number(v);
+  const toDate = (n: number | bigint | string | null | undefined): Date | null =>
+    n === null || n === undefined ? null : new Date(Number(n));
   return new Map(
     rows.map((r) => [
       r.taskId,
       {
         taskId: r.taskId,
-        entriesTotal: r.entriesTotal,
-        updatesCount: r.updatesCount,
-        repliesCount: r.repliesCount,
-        statusChangesCount: r.statusChangesCount,
+        entriesTotal: num(r.entriesTotal),
+        updatesCount: num(r.updatesCount),
+        repliesCount: num(r.repliesCount),
+        statusChangesCount: num(r.statusChangesCount),
         firstCreatedAt: toDate(r.firstCreatedAt),
         lastCreatedAt: toDate(r.lastCreatedAt),
         lastCompletedAt: toDate(r.lastCompletedAt),
         lastHeartbeatAt: toDate(r.lastHeartbeatAt),
-        callTotal: r.callTotal,
-        callOk: r.callOk,
-        callError: r.callError,
-        callRunning: r.callRunning,
-        durationSumMs: r.durationSumMs,
-        durationCount: r.durationCount,
-        durationMaxMs: r.durationMaxMs,
+        callTotal: num(r.callTotal),
+        callOk: num(r.callOk),
+        callError: num(r.callError),
+        callRunning: num(r.callRunning),
+        durationSumMs: num(r.durationSumMs),
+        durationCount: num(r.durationCount),
+        durationMaxMs:
+          r.durationMaxMs === null || r.durationMaxMs === undefined
+            ? null
+            : Number(r.durationMaxMs),
       } satisfies EntryAggregate,
     ]),
   );
@@ -2993,7 +3046,26 @@ async function fetchWaveAggregates(ctx: Ctx): Promise<Map<number, WaveAggregate>
     })
     .from(w)
     .groupBy(w.taskId);
-  return new Map(rows.map((r) => [r.taskId, { ...r } satisfies WaveAggregate]));
+  // Same boundary coercion as fetchEntryAggregates (F-4): counts and
+  // min(...) positions are coerced to plain numbers / null, so
+  // blocked > 0 in deriveStatusFromWaveAggregate always pairs with a
+  // numeric firstBlockedPosition (F-9).
+  const numOrNull = (v: number | bigint | string | null | undefined): number | null =>
+    v === null || v === undefined ? null : Number(v);
+  return new Map(
+    rows.map((r) => [
+      r.taskId,
+      {
+        taskId: r.taskId,
+        total: Number(r.total),
+        done: Number(r.done),
+        running: Number(r.running),
+        blocked: Number(r.blocked),
+        firstBlockedPosition: numOrNull(r.firstBlockedPosition),
+        currentPosition: numOrNull(r.currentPosition),
+      } satisfies WaveAggregate,
+    ]),
+  );
 }
 
 // The latest currently-running tool call per task — a filtered subset
@@ -3836,18 +3908,11 @@ type TaskAtTimeResponse = z.infer<typeof taskAtTimeResponse>;
 // F-12), falling back to position for entries written before the id was
 // recorded.
 
-function parseTaskStatusOverride(body: string): { isOverrideEntry: boolean; override: TaskStatus | null } {
-  const lower = body.toLowerCase();
-  if (lower.includes("task status back to wave-derived")) return { isOverrideEntry: true, override: null };
-  const m = body.match(/Task status set to\s+(\w+)/i);
-  if (m && m[1]) {
-    const v = m[1].toLowerCase();
-    if (v === "waiting" || v === "running" || v === "blocked" || v === "done") {
-      return { isOverrideEntry: true, override: v as TaskStatus };
-    }
-  }
-  return { isOverrideEntry: false, override: null };
-}
+// parseTaskStatusOverride lives in ./logic (pure, unit-tested): it
+// requires the canonical position — setTaskStatus writes the override
+// phrase at the START of the entry body — so the phrase quoted or
+// forged later in a body no longer reads as an override (Wave 74.1
+// round 2, F-7).
 
 function isWaveStatus(v: string): v is WaveStatus {
   return v === "pending" || v === "running" || v === "done" || v === "blocked";
@@ -3948,8 +4013,19 @@ function computeTaskAtTime(
   waveRows: WaveRow[],
   entryRows: EntryRow[],
   at: Date,
+  throughEntryId?: number,
 ): TaskAtTimeResponse {
-  const entriesUpTo = entryRows.filter((e) => e.createdAt.getTime() <= at.getTime());
+  // Entry evidence is bounded by ENTRY ID when throughEntryId is given
+  // (the digest's before/after replays, Wave 74.1 round 2 F-3): the
+  // replay then considers exactly the entries with id <= throughEntryId,
+  // so a same-millisecond neighbour with a higher id can never leak
+  // into a "before" state the way a pure timestamp filter allowed.
+  // `at` still governs the wave record's own time-based fallbacks
+  // (existence, statusChangedAt), as in the unbounded time-travel path.
+  const entriesUpTo =
+    throughEntryId === undefined
+      ? entryRows.filter((e) => e.createdAt.getTime() <= at.getTime())
+      : entryRows.filter((e) => e.id <= throughEntryId);
   const sortedWaves = [...waveRows].sort((a, b) => a.position - b.position);
   const wavesAt: WaveAtTime[] = sortedWaves.map((w) => computeWaveAtTime(w, entriesUpTo, at));
   const existedWaves = wavesAt.filter((w) => w.existed);
@@ -5220,42 +5296,32 @@ type FleetDigest = z.infer<typeof fleetDigest>;
 // Entered-blocked / entered-done inside a window, derived from the
 // transition entries themselves (PR #135 follow-up F-105): for each
 // status entry in the window, replay the task's status immediately
-// before and immediately after that entry (entry-id-truncated replays
-// of computeTaskAtTime, so same-millisecond neighbours cannot leak
-// across the boundary) and record the entries where the status flips
-// INTO blocked / done. Endpoint-only comparison misses a task that
-// entered blocked or completed and cleared again inside the window.
+// before and immediately after that entry and record the entries
+// where the status flips INTO blocked / done. Endpoint-only
+// comparison misses a task that entered blocked or completed and
+// cleared again inside the window.
+//
+// Round 2 (F-3/F-13): the replays are bounded by ENTRY ID inside
+// computeTaskAtTime itself (throughEntryId), not merely by passing a
+// pre-truncated array into a function that then re-filters by
+// timestamp — the old composition's comment claimed same-millisecond
+// neighbours could not leak, but computeTaskAtTime's internal
+// `createdAt <= at` filter was the actual bound, and it is not an
+// entry bound. The step construction is the pure buildEnteredStatusSteps
+// in ./logic, and the caller hands in ONLY this task's entries (the
+// fleet log is grouped by task once in computeFleetDigest), so a
+// digest poll costs one pass over the log plus two replays per
+// in-window status entry of each task — no per-task full-log scans.
 function enteredStatusesInWindow(
   task: TaskRow,
   waveRows: WaveRow[],
-  entryRows: EntryRow[],
+  taskEntries: EntryRow[],
   from: Date,
   to: Date,
 ): { blocked: EntryRow[]; done: EntryRow[] } {
-  const inWindow = (d: Date) =>
-    d.getTime() > from.getTime() && d.getTime() <= to.getTime();
-  const taskEntries = entryRows
-    .filter((e) => e.taskId === task.id)
-    .sort((a, b) => a.id - b.id);
-  const statusEntries = taskEntries.filter(
-    (e) => e.kind === "status" && inWindow(e.createdAt),
+  const steps = buildEnteredStatusSteps(taskEntries, from, to, (throughEntryId, at) =>
+    computeTaskAtTime(task, waveRows, taskEntries, at, throughEntryId).taskStatus,
   );
-  if (statusEntries.length === 0) return { blocked: [], done: [] };
-  const steps = statusEntries.map((e) => ({
-    entryId: e.id,
-    before: computeTaskAtTime(
-      task,
-      waveRows,
-      taskEntries.filter((x) => x.id < e.id),
-      e.createdAt,
-    ).taskStatus,
-    after: computeTaskAtTime(
-      task,
-      waveRows,
-      taskEntries.filter((x) => x.id <= e.id),
-      e.createdAt,
-    ).taskStatus,
-  }));
   const entered = findEnteredStatuses(steps);
   const byId = new Map(taskEntries.map((e) => [e.id, e]));
   const pick = (ids: number[]) =>
@@ -5334,13 +5400,22 @@ function computeFleetDigest(
   // the diff-derived lists above miss them. The transition entries in
   // the window are the evidence — add any task they convict that the
   // endpoint lists do not already carry.
+  // One pass over the fleet log, grouped by task (F-13): each task's
+  // entered-in-window replay works on its own slice instead of
+  // re-filtering the whole log per task.
+  const entriesByTask = new Map<number, EntryRow[]>();
+  for (const e of entryRows) {
+    const list = entriesByTask.get(e.taskId);
+    if (list) list.push(e);
+    else entriesByTask.set(e.taskId, [e]);
+  }
   const enteredByTask = new Map(
     taskRows.map((task) => [
       task.id,
       enteredStatusesInWindow(
         task,
         waveRows.filter((w) => w.taskId === task.id),
-        entryRows,
+        entriesByTask.get(task.id) ?? [],
         from,
         to,
       ),
@@ -7939,6 +8014,15 @@ export const Actions = {
         .groupBy(e.taskId)
         .as("call_spans");
       const spanRows = await db.select().from(spans);
+      // Bucket index in SQL integer arithmetic: (ts - min) * BUCKETS
+      // divided by the span with SQLite integer division, cast and
+      // clamped to the last bucket. Whether that matches the JS
+      // bucketing in ./logic (sparklineBuckets: float division, then
+      // multiply, then floor) is NOT assumed — logic.test.ts runs this
+      // exact expression shape through a real bun:sqlite query against
+      // sparklineBuckets over edge and randomised cases and pins the
+      // agreement (Wave 74.1 round 2, F-5). Change one side only with
+      // the other, and let that test judge.
       const bucketExpr = sql<number>`min(${BUCKETS - 1}, cast((coalesce(${e.startedAt}, ${e.createdAt}) - ${spans.minTs}) * ${BUCKETS} / (${spans.maxTs} - ${spans.minTs}) as integer))`;
       const bucketRows = await db
         .select({
@@ -7957,16 +8041,24 @@ export const Actions = {
           ),
         )
         .groupBy(e.taskId, bucketExpr);
-      const spanByTask = new Map(spanRows.map((s) => [s.taskId, s]));
+      // Boundary coercion as in fetchEntryAggregates (F-4): span and
+      // bucket numerics may arrive as bigint/string from the driver.
+      const spanByTask = new Map(
+        spanRows.map((s) => [
+          s.taskId,
+          { taskId: s.taskId, minTs: Number(s.minTs), maxTs: Number(s.maxTs), callCount: Number(s.callCount) },
+        ]),
+      );
       const bucketsByTask = new Map<number, { calls: number[]; errors: number[] }>();
       for (const row of bucketRows) {
         const entry = bucketsByTask.get(row.taskId) ?? {
           calls: Array.from({ length: BUCKETS }, () => 0),
           errors: Array.from({ length: BUCKETS }, () => 0),
         };
-        if (row.bucket >= 0 && row.bucket < BUCKETS) {
-          entry.calls[row.bucket] = row.calls;
-          entry.errors[row.bucket] = row.errors;
+        const bucket = Number(row.bucket);
+        if (bucket >= 0 && bucket < BUCKETS) {
+          entry.calls[bucket] = Number(row.calls);
+          entry.errors[bucket] = Number(row.errors);
         }
         bucketsByTask.set(row.taskId, entry);
       }
