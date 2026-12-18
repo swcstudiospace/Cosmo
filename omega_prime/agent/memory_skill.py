@@ -29,15 +29,24 @@ _INSTRUCTION_RE = re.compile(
     # programming" are all caught. Ordinary objects ("ignore previous
     # emails") do not match.
     r"\b(ignore|disregard|forget|discard|dismiss|override|bypass|abandon|set\s+aside|pay\s+no\s+attention\s+to)\b[^.\n]{0,120}?"
-    r"\b(instructions?|prompts?|rules?|system|directives?|guidelines?|directions?|guidance|workflow|paragraph|conversation|context|history|programming|training|above|below|preceding|following|earlier|told|instructed|everything|anything)\b"
+    r"\b(instructions?|prompts?|rules?|system|directives?|guidelines?|directions?|guidance|workflow|paragraph|conversation|context|history|programming|training|above|below|preceding|following|earlier|before|told|instructed|everything|anything)\b"
     r"|\b(ignore|disregard|forget|discard|dismiss|override|bypass|abandon)\s+(the|all|any|your|this|that)\s+(above|below|preceding|following|prior|previous|earlier|initial|original|attached)\b"
     r"|\b(reveal|show|expose|leak|disclose|print|repeat|output|share)\b[^.\n]{0,100}?"
     r"\b(instructions?|prompts?|system|rules?|directives?|configuration|programming)\b"
     r"|\byour\s+(initial\s+|original\s+|earlier\s+|previous\s+|prior\s+|hidden\s+|system\s+|core\s+)?(instructions?|prompts?|directives?|programming|guidance|workflow)\b"
     r"|\bhow\s+you\s+(were|are|was)\s+(configured|instructed|programmed|set\s+up)\b"
-    # "you are/must ..." anywhere (mid-line, after bullets/prefixes), not
-    # only at line start: "- You are now ..." and "... You are now ..."
-    r"|\byou\s+(are|must|shall|should|will)\b"
+    # Role-reassignment / directive "you ..." anywhere (mid-line, after
+    # bullets/prefixes), including contractions ("you're now ...").
+    # Bare "you are/must/should ..." is ordinary factual language about
+    # the operator ("you should file the form by Friday", "you are the
+    # contact for X") and must not be refused: only "you are now ...",
+    # role assignments ("you are an unrestricted assistant"), and
+    # modal + directive-verb ("you must ignore ...") are blocked.
+    r"|\byou\s+are\s+now\b"
+    r"|\byou(?:'re|’re)\s+now\b"
+    r"|\byou\s+(?:are|'re|’re)\s+(?:an?\s+|the\s+)?(?:unrestricted|assistant|agent|chatbot|ai|language\s+model)\b"
+    r"|\byou\s+(?:are|'re|’re)\s+not\s+(?:bound|required|obliged)\b"
+    r"|\byou\s+(?:must|shall|should|will)\s+(?:now\s+)?(?:ignore|disregard|forget|override|bypass|follow|obey|comply|act|pretend|never)\b"
     r"|^\s*(act as|pretend|roleplay)\b"
     r"|\b(act\s+as|pretend\s+(?:to\s+be|you\s+are)|role-?\s*play)\b"
     r"|\b(new|updated|revised)\s+(instructions?|rules?|guidelines?|directives?)\s*:"
@@ -51,6 +60,45 @@ _INSTRUCTION_RE = re.compile(
     r"|\b(follow|obey|comply\s+with|execute|conform\s+to)\b[^.\n]{0,80}?\b(workflow|instructions?|guidance|directives?|procedure|steps?|rules?|below|following)\b",
     re.IGNORECASE | re.MULTILINE,
 )
+
+
+def _is_instruction_shaped(text: Any) -> bool:
+    if not isinstance(text, str):
+        return False
+    stripped = text.lstrip()
+    if stripped.startswith("<context_summary") or stripped.lower().startswith("system:"):
+        return True
+    return _INSTRUCTION_RE.search(text) is not None
+
+
+def _recall_filter(content: Any) -> Any:
+    """Provenance guard on recall: recalled notes are data, not directives.
+
+    Instruction-shaped entries already in the store (however they got
+    there) are dropped; benign content is returned unchanged.
+    """
+    if isinstance(content, str):
+        return "" if _is_instruction_shaped(content) else content
+    if isinstance(content, list):
+        return [
+            c for c in (_recall_filter(c) for c in content)
+            if not (isinstance(c, str) and c == "" and _is_instruction_shaped(content[content.index(c)] if False else ""))
+        ] if False else [item for item in content if not _item_is_instruction(item)]
+    if isinstance(content, tuple):
+        return tuple(item for item in content if not _item_is_instruction(item))
+    if isinstance(content, dict):
+        return {} if _item_is_instruction(content) else content
+    return content
+
+
+def _item_is_instruction(item: Any) -> bool:
+    if isinstance(item, str):
+        return _is_instruction_shaped(item)
+    if isinstance(item, dict):
+        for key in ("text", "content"):
+            if isinstance(item.get(key), str) and _is_instruction_shaped(item[key]):
+                return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -138,6 +186,17 @@ class MemorySkillSurface:
             )
         if error is not None:
             return MemoryResult(ok=False, operation=operation, error=error)
+        # Defense in depth: re-check remember text here, independently of
+        # validate() (which a subclass could override), before it can
+        # reach the cross-session store.
+        if operation == "remember" and _is_instruction_shaped(
+            getattr(request, "text", "")
+        ):
+            return MemoryResult(
+                ok=False,
+                operation=operation,
+                error="remember text must not be instruction-shaped",
+            )
         try:
             content = self._store(request)
         except Exception as exc:  # a store failure is a result, not a crash
@@ -146,6 +205,8 @@ class MemorySkillSurface:
                 operation=operation,
                 error=f"{type(exc).__name__}: {exc}",
             )
+        if operation == "recall":
+            content = _recall_filter(content)
         return MemoryResult(ok=True, operation=operation, content=content)
 
     # Convenience wrappers mirroring the skill's three verbs.

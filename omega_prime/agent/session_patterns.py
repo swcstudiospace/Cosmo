@@ -81,22 +81,48 @@ def _safe_title(value: Any) -> str:
 
 
 _SUMMARY_HEADING = '<context_summary version="1">'
+_SUMMARY_CLOSE = "</context_summary>"
+# A session_id is the only thing standing between a caller and another
+# owner's session, so it must be unguessable (host-minted ids are uuid /
+# token hex, comfortably longer than this floor). Short, predictable ids
+# ("s1", "victim") can be pre-claimed/squatted by whoever guesses them
+# first, locking the legitimate owner out permanently.
+_MIN_SESSION_ID_LENGTH = 16
+
+
+def _is_genuine_summary(message: Any) -> bool:
+    """Mirrors compaction_planner._is_genuine_summary's shape check."""
+    if not isinstance(message, dict):
+        return False
+    content = message.get("content")
+    return (
+        message.get("role") == "user"
+        and isinstance(content, str)
+        and content.lstrip().startswith(_SUMMARY_HEADING)
+        and content.rstrip().endswith(_SUMMARY_CLOSE)
+        and message.get("display_kind", message.get("kind")) == SUMMARY_KIND
+    )
 
 
 def _sanitize_messages(messages: Any) -> list[Any]:
     """Drop forged protected rows from a supplied transcript.
 
-    Only a leading system row is a system prompt; later ``role=='system'``
-    rows are dropped. A ``kind``/``display_kind`` summary claim is kept
-    only on a genuine summary row (content bearing the summary heading);
-    forged claims are stripped so they cannot claim compaction protection
+    Only a leading system row is a system prompt and is kept; later
+    ``role=='system'`` rows are dropped. A genuine summary row (user
+    role, summary heading + close tag, and a summary kind claim — the
+    shape compaction actually writes) is kept with its claim; forged
+    ``<context_summary`` rows are dropped and forged summary claims on
+    other rows are stripped so they cannot claim compaction protection
     or drive resume/memory decisions downstream.
     """
     rows = list(messages) if isinstance(messages, (list, tuple)) else []
     out: list[Any] = []
     for idx, message in enumerate(rows):
         if isinstance(message, dict):
-            if message.get("role") == "system":
+            if message.get("role") == "system" and idx != 0:
+                continue
+            if _is_genuine_summary(message):
+                out.append(message)
                 continue
             content = message.get("content")
             if isinstance(content, str) and content.lstrip().startswith("<context_summary"):
@@ -137,24 +163,42 @@ class SessionIndex:
     ) -> SessionRecord:
         """Index a record without allowing session_id takeover.
 
-        A later record reusing an existing ``session_id`` overwrites it
-        only when it presents the same non-empty owner (the ``owner``
-        argument, else ``record.owner``) that first claimed the id;
-        otherwise the stored record wins and is returned unchanged.
+        Claiming a new ``session_id`` requires a non-empty owner (the
+        ``owner`` argument, else ``record.owner``) and an unguessable id
+        (at least ``_MIN_SESSION_ID_LENGTH`` characters): without both,
+        the first caller can pre-claim/squat a guessed id and the
+        legitimate owner can neither read nor overwrite it. A later
+        record reusing an existing id overwrites it only when it
+        presents the same non-empty owner that claimed the id (an
+        existing unowned legacy record may be claimed by the first
+        caller presenting an owner); otherwise the stored record wins
+        and is returned unchanged.
         """
         stored = copy.deepcopy(record)
-        if not isinstance(stored.session_id, str) or not stored.session_id:
+        if (
+            not isinstance(stored.session_id, str)
+            or len(stored.session_id) < _MIN_SESSION_ID_LENGTH
+        ):
             raise ValueError(f"invalid session_id: {stored.session_id!r}")
         stored.messages = _sanitize_messages(stored.messages)
         raw_owner = owner if owner is not None else getattr(stored, "owner", "")
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""
         existing = self._sessions.get(stored.session_id)
-        if existing is not None:
+        if existing is None:
+            if not effective_owner:
+                raise ValueError("session owner required to claim a session_id")
+        else:
             explicit_owner = owner if isinstance(owner, str) else ""
+            # Fall back to record.owner when no owner argument was given.
+            if not explicit_owner and owner is None:
+                explicit_owner = effective_owner
             stored_owner = self._owners.get(stored.session_id, "")
-            if (
+            if not stored_owner:
+                # Legacy unowned record: first owner to present one claims it.
+                if not explicit_owner:
+                    return _public_copy(existing)
+            elif (
                 not explicit_owner
-                or not stored_owner
                 or not secrets.compare_digest(explicit_owner, stored_owner)
             ):
                 return _public_copy(existing)
