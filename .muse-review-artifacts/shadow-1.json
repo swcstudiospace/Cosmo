@@ -1,0 +1,361 @@
+{
+  "briefHash": "29a2a792255cb727cd0bdbf4dba0e2efdea7a7043bf2e5d90127d41666140b58",
+  "verdict": {
+    "briefHash": "29a2a792255cb727cd0bdbf4dba0e2efdea7a7043bf2e5d90127d41666140b58",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 140,
+    "headSha": "e2fe6fa106ed212383f544924d574eea73be839c",
+    "round": 1,
+    "score": {
+      "score": 0.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 4,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 140,
+        "headSha": "e2fe6fa106ed212383f544924d574eea73be839c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/prime/kernel.py: KernelConnector.crates() is left unguarded — it imports native_status and returns native_status() outside _guarded, unlike every other kernel method in this diff. If nativ",
+        "body": "omega_prime/prime/kernel.py: KernelConnector.crates() is left unguarded — it imports native_status and returns native_status() outside _guarded, unlike every other kernel method in this diff. If native_status raises ImportError/OSError (missing prime-agent/native bridge, the exact post-port state this PR targets), it leaks a raw loader error instead of the typed PrimeError('unavailable') the PR claims KernelConnector uniformly converts to. This breaks the stated degrade-cleanly contract for crates callers.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 140,
+        "headSha": "e2fe6fa106ed212383f544924d574eea73be839c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/integrations/submodules.py: removes public constants INIT_COMMAND and EMPTY_PRIME. Any caller outside the updated test_installer_bindings.py still importing them (installed/extended code, ",
+        "body": "omega_prime/integrations/submodules.py: removes public constants INIT_COMMAND and EMPTY_PRIME. Any caller outside the updated test_installer_bindings.py still importing them (installed/extended code, docs tooling) will now ImportError at import time. The diff shows no deprecation shim retained, so this is a breaking API removal for an exported name — verify no remaining in-repo importers or keep aliases.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 140,
+        "headSha": "e2fe6fa106ed212383f544924d574eea73be839c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/prime/kernel.py _guarded: catches OSError around the whole call, including genuine filesystem/IO errors from _run(...), apply_goal/apply_autonomous against self._base, and factory operatio",
+        "body": "omega_prime/prime/kernel.py _guarded: catches OSError around the whole call, including genuine filesystem/IO errors from _run(...), apply_goal/apply_autonomous against self._base, and factory operations, not only bridge-load failures. Those real errors (permission, disk, corrupt run state) are misreported as 'prime kernel/native bridge unavailable', masking failures and changing the error contract for populated checkouts. Narrow the guard to the import/kernel-acquisition step or re-raise non-bridge OSErrors.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 140,
+        "headSha": "e2fe6fa106ed212383f544924d574eea73be839c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/integrations/submodules.py _state and omega_prime/grokbot/doctor.py _check_submodule: new any(checkout.iterdir()) iteration can raise PermissionError/OSError on an unreadable submodule dir",
+        "body": "omega_prime/integrations/submodules.py _state and omega_prime/grokbot/doctor.py _check_submodule: new any(checkout.iterdir()) iteration can raise PermissionError/OSError on an unreadable submodule directory, crashing check_submodules/doctor where the previous is_file()-based check returned a diagnostic result. An unreadable empty/partial checkout should report state, not raise.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 140,
+        "headSha": "e2fe6fa106ed212383f544924d574eea73be839c",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/integrations/submodules.py"
+        },
+        "title": "Setup/doctor gates fail open for any prime-agent tree state, including a partially populated checkout lacking the Cargo.toml marker, while the kernel still imports and executes code from that same unv",
+        "body": "Setup/doctor gates fail open for any prime-agent tree state, including a partially populated checkout lacking the Cargo.toml marker, while the kernel still imports and executes code from that same unverified tree at sys.path primacy.\n\nChain: 1. Attacker supplies a workspace/release tree containing prime-agent/<runtime_src>/rlm code (or native bridge artifacts) but no prime-agent/Cargo.toml — e.g. a malicious fork, tarball, or PR checkout. 2. check_submodules() now returns True for 'partially populated' trees and _check_submodule() in grokbot/doctor.py always PASSes without consulting .gitmodules, so setup_check/doctor no longer block startup as the v19 FAIL/WARN behaviour did. 3. Operator/CI proceeds to run the host, which holds bound Linear/Notion/gateway credentials. 4. First prime kernel/provider tool call reaches ensure_runtime_imported(), which passes its is_dir() check, inserts the attacker-controlled runtime_src at sys.path[0], and imports rlm (providers/prime likewise lazily loads the native extension from the checkout) — executing attacker code in the host process with access to those tokens and the 130-tool registry.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: prime_kernel/checkout.py ensure_runtime_imported() inserts the checkout runtime_src at sys.path[0] and imports rlm with no pinned-commit or hash verification, and _state() labels a tree with no Cargo.toml 'partially populated' yet check_submodules() unconditionally returns True.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 11 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.72"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797552638444,
+    "signature": "11ac92ac4ce71c41297f91b52b55d99039be84504cf684ee2afc4be496a68879"
+  },
+  "panelScore": {
+    "score": 0.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 1.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_prime/integrations/submodules.py|security|Setup/doctor gates fail open for any prime-agent tree state, including a partially populated checkout lacking the Cargo.",
+      "|correctness|omega_prime/integrations/submodules.py _state and omega_prime/grokbot/doctor.py _check_submodule: new any(checkout.iterd",
+      "|correctness|omega_prime/integrations/submodules.py: removes public constants INIT_COMMAND and EMPTY_PRIME. Any caller outside the up",
+      "|correctness|omega_prime/prime/kernel.py _guarded: catches OSError around the whole call, including genuine filesystem/IO errors from",
+      "|correctness|omega_prime/prime/kernel.py: KernelConnector.crates() is left unguarded — it imports native_status and returns native_st"
+    ],
+    "incumbentOnly": [
+      "omega_prime/grokbot/doctor.py|correctness|_check_submodule now always returns PASS regardless of state and drops the .gitmodules registration check; a checkout th",
+      "omega_prime/integrations/submodules.py|correctness|EMPTY_PRIME and INIT_COMMAND removed from this module; any remaining importer in tests, docs, or other modules will now ",
+      "omega_prime/prime/kernel.py|correctness|_guarded catches broad OSError from the wrapped call, not just bridge loading: genuine filesystem/runtime OSErrors durin",
+      "omega_prime/prime/kernel.py|correctness|crates() is the only KernelConnector method not wrapped in _guarded: it calls native_status() directly, so an ImportErro",
+      "omega_prime/prime_kernel/checkout.py|security|Setup/doctor gates that previously failed on an empty prime-agent checkout (forcing `git submodule update --init --recur"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-140-e2fe6fa106ed",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

@@ -73,6 +73,29 @@ def test_doctor_run_all_checks():
     assert port_check.status == "PASS"
 
 
+def test_submodule_check_warns_on_registered_but_absent_checkout(tmp_path):
+    (tmp_path / ".gitmodules").write_text(
+        '[submodule "prime-agent"]\n\tpath = prime-agent\n', encoding="utf-8"
+    )
+    check = GrokBotDoctor(tmp_path, env={})._check_submodule()
+    assert check.status == "WARN"
+    assert ".gitmodules" in check.message
+
+
+def test_submodule_check_warns_on_partial_checkout_without_marker(tmp_path):
+    (tmp_path / "prime-agent").mkdir()
+    (tmp_path / "prime-agent" / "stray.txt").write_text("x", encoding="utf-8")
+    check = GrokBotDoctor(tmp_path, env={})._check_submodule()
+    assert check.status == "WARN"
+    assert "partially populated" in check.message
+
+
+def test_submodule_check_passes_when_absent_and_unregistered(tmp_path):
+    check = GrokBotDoctor(tmp_path, env={})._check_submodule()
+    assert check.status == "PASS"
+    assert "expected post-port state" in check.message
+
+
 def test_run_doctor_checks_summary():
     summary = run_doctor_checks(port=59124)
     assert "passed" in summary

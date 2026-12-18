@@ -38,7 +38,11 @@ from omega_prime.integrations.gateways import (
 from omega_prime.integrations.linear import LINEAR_API_URL, LinearClient, LinearError
 from omega_prime.integrations.notion import NOTION_API, NotionClient, NotionError
 from omega_prime.integrations.setup import handle
-from omega_prime.integrations.submodules import check_submodules
+from omega_prime.integrations.submodules import (
+    EMPTY_PRIME,
+    INIT_COMMAND,
+    check_submodules,
+)
 from omega_prime.integrations.transport import TransportError
 from omega_prime.mcp_server import _DeskBusClient
 from omega_prime.policy.policy import SeatPolicy
@@ -380,6 +384,14 @@ def test_empty_submodules_are_the_expected_post_port_state(
     assert ok is True
     assert "prime-agent submodule absent (expected post-port state)" in detail
     assert "redteam submodule absent (expected post-port state)" in detail
+
+
+def test_legacy_submodule_constants_remain_importable() -> None:
+    # F-1: EMPTY_PRIME/INIT_COMMAND were removed in the reviewed diff;
+    # they are retained as deprecated aliases so any remaining importer
+    # does not fail at import time.
+    assert "prime-agent" in EMPTY_PRIME
+    assert INIT_COMMAND == "git submodule update --init prime-agent"
 
 
 def test_populated_submodules_pass_as_legacy_checkouts(tmp_path: Path) -> None:

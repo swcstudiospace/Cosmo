@@ -17,6 +17,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+# Deprecated legacy constants, retained for import compatibility: an earlier
+# revision exported these names and external importers may still reference
+# them. They describe the pre-port failure/remediation wording only;
+# ``check_submodules`` no longer fails on an absent prime-agent checkout.
+EMPTY_PRIME = "prime-agent submodule is empty (expected post-port state)"
+INIT_COMMAND = "git submodule update --init prime-agent"
+
 
 def _state(root: Path, name: str, marker: str) -> str:
     checkout = root / name
