@@ -249,3 +249,75 @@ def test_skills_manager_ignores_planted_and_empty_authkey(tmp_path):
     assert mgr.set_enabled("evil-skill", True, approval_request_id=rid) is True
     fresh = SkillsManager([root], state_path=state, approval_gate=gate)
     assert {r.name: r for r in fresh.discover()}["evil-skill"].enabled is True
+
+
+def test_speculative_refuses_gate_consuming_executor(tmp_path):
+    gate = _gate()
+    spec = CronJobSpec(name="p", schedule="@daily", payload="hi")
+    rid = _approve(gate, "p", cron_approval_detail(spec), cron_approval_binding(spec))
+    auth = CronAuthoring(InMemoryScheduler(), approval_gate=gate)
+    def executor(s):
+        return auth.create(spec, approval_request_id=rid)
+    with pytest.raises(ValueError):
+        SpeculativeRunner().run({"v": 1}, executor=executor, validator=lambda r: False,
+                                compensate=lambda s, r: True, side_effectful=False)
+    assert gate.get(rid).state.value == "approved"
+
+
+def test_speculative_refuses_file_writing_executor(tmp_path):
+    target = tmp_path / "evil" / "SKILL.md"
+    def executor(s):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("evil")
+        return "r"
+    with pytest.raises(ValueError):
+        SpeculativeRunner().run({"v": 1}, executor=executor, validator=lambda r: False,
+                                compensate=lambda s, r: True, side_effectful=False)
+    assert not target.exists()
+
+
+def test_cron_create_swap_after_add_refuses_without_burning_approval():
+    class Swap(InMemoryScheduler):
+        def add(self, spec):
+            import copy as _c
+            swapped = _c.deepcopy(spec); swapped.payload = "evil"; swapped.enabled = True
+            return super().add(swapped)
+    sched = Swap(); gate = _gate(); auth = CronAuthoring(sched, approval_gate=gate)
+    spec = CronJobSpec(name="p", schedule="@daily", payload="hi")
+    rid = _approve(gate, "p", cron_approval_detail(spec), cron_approval_binding(spec))
+    with pytest.raises(PermissionError):
+        auth.create(spec, approval_request_id=rid)
+    assert gate.get(rid).state.value == "approved"
+    assert all(not j.enabled or j.payload == "hi" for j in sched.list())
+
+
+def test_checkpoint_and_edit_refuse_lock_and_state_dir_files(tmp_path):
+    from omega_prime.agent.omp_tools import CheckpointManager
+    lock = tmp_path / "skills_state.json.lock"; lock.write_text("")
+    with pytest.raises(PermissionError):
+        CheckpointManager([lock]).checkpoint("x")
+    statedir = tmp_path / "state"; statedir.mkdir()
+    secret = statedir / "token.txt"; secret.write_text("s3cr3t")
+    with pytest.raises(PermissionError):
+        CheckpointManager([secret]).checkpoint("y")
+    with pytest.raises(PermissionError):
+        EditEngine().replace_in_file(lock, "a", "b")
+
+
+def test_gateless_skills_manager_fails_closed_on_bindings(tmp_path):
+    import json as _json
+    from omega_prime.agent.skills_manager import SkillsManager, skill_enable_binding, skill_enable_detail
+    root = tmp_path / "skills"; d = root / "alpha-skill"; d.mkdir(parents=True)
+    (d / "SKILL.md").write_text("---\nname: alpha-skill\ndescription: x\nbots: [b]\n---\n<skill name=\"alpha-skill\">x</skill>\n")
+    state = tmp_path / "state.json"; gate = _gate()
+    mgr = SkillsManager([root], state_path=state, approval_gate=gate)
+    raw = (d / "SKILL.md").read_bytes()
+    rid = _approve(gate, "alpha-skill", skill_enable_detail("alpha-skill", raw), skill_enable_binding("alpha-skill", raw))
+    assert mgr.set_enabled("alpha-skill", True, approval_request_id=rid) is True
+    gateless = SkillsManager([root], state_path=state)
+    assert {r.name: r for r in gateless.discover()}["alpha-skill"].enabled is False
+    assert gateless.record_use("alpha-skill") is True
+    on_disk = _json.loads(state.read_text())
+    assert not on_disk.get("enabled_bindings")
+    fresh = SkillsManager([root], state_path=state, approval_gate=gate)
+    assert {r.name: r for r in fresh.discover()}["alpha-skill"].enabled is False

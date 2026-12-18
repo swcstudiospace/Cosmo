@@ -439,6 +439,23 @@ class CronAuthoring:
                 )
             return ""
 
+        def _assert_persisted_intact(stage: str) -> None:
+            # Re-verify the durable record after add() (and again before
+            # enabling): a payload swapped/enabled via the raw scheduler
+            # port between add and consume/enable must not burn the
+            # approval for the original spec or be left live.
+            fresh = self._find_spec(job_id)
+            if fresh is None or cron_approval_detail(
+                fresh, operation="create"
+            ) != cron_approval_detail(persisted, operation="create"):
+                note = _rollback()
+                raise PermissionError(
+                    f"cron job {spec.name!r} changed after persist ({stage}); "
+                    "refusing to consume approval or enable the swapped "
+                    "record" + (f"; {note}" if note else "")
+                )
+
+        _assert_persisted_intact("before approval consumption")
         try:
             self._require_approval(spec, kwargs, check_allowlist=spec.kind == "command")
         except Exception as exc:
@@ -449,6 +466,7 @@ class CronAuthoring:
                 ) from exc
             raise
         if spec.enabled:
+            _assert_persisted_intact("before enable")
             enabled_ok = False
             enable_err = ""
             set_if = getattr(self._scheduler, "set_enabled_if", None)

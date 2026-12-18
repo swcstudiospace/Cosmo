@@ -619,6 +619,25 @@ def _restore_in_place(cur: Any, snap: Any) -> Any:
     return copy.deepcopy(snap)
 
 
+_DURABLE_SURFACE_NAMES = frozenset(
+    {"ApprovalGate", "CronAuthoring", "SkillsManager", "ManageSkill", "InMemoryScheduler"}
+)
+
+
+def _is_durable_surface(obj: Any) -> bool:
+    """Approval-gated durable surfaces whose one-time consumption/effects
+    a speculative discard must never resurrect or claim to undo."""
+    if type(obj).__name__ in _DURABLE_SURFACE_NAMES:
+        return True
+    if callable(getattr(obj, "consume_approved", None)) and isinstance(
+        getattr(obj, "_requests", None), dict
+    ):
+        return True
+    if hasattr(obj, "_approval_gate") and hasattr(obj, "_scheduler"):
+        return True
+    return bool(hasattr(obj, "_state_path") and hasattr(obj, "_roots"))
+
+
 class SpeculativeRunner:
     """Run a predicted step speculatively; commit only if it validates.
 
@@ -676,6 +695,88 @@ class SpeculativeRunner:
                 "caller cannot prove external effects were reversed"
             )
         effective_side_effectful = True
+
+        # Fail closed before running: an executor reaching an
+        # approval-gated durable surface (gate/cron/skills/scheduler) or
+        # performing filesystem writes cannot be undone by discard, and
+        # snapshotting such a surface would resurrect a CONSUMED
+        # one-time approval. A same-caller side_effectful=False
+        # attestation or a compensator returning True proves neither.
+        import types as _types2
+
+        def _code_names(fn: Any) -> set[str]:
+            names: set[str] = set()
+            seen_codes: set[int] = set()
+
+            def _visit(code: Any) -> None:
+                if id(code) in seen_codes:
+                    return
+                seen_codes.add(id(code))
+                names.update(getattr(code, "co_names", ()))
+                for const in getattr(code, "co_consts", ()):
+                    if hasattr(const, "co_names"):
+                        _visit(const)
+
+            code = getattr(fn, "__code__", None) or getattr(
+                getattr(fn, "__call__", None), "__code__", None
+            )
+            if code is not None:
+                _visit(code)
+            return names
+
+        _dangerous = {
+            "write_text", "write_bytes", "unlink", "mkdir", "rename", "rmdir",
+            "symlink_to", "consume", "consume_approved", "set_enabled",
+            "set_enabled_if", "remove_if", "record_use", "open",
+        }
+        for _fn in (executor, pre_validator):
+            if _fn is not None and _code_names(_fn) & _dangerous:
+                raise ValueError(
+                    "speculative executor may perform irreversible durable "
+                    "effects (filesystem write / approval consumption / "
+                    "scheduler or skill-state mutation); refusing to run "
+                    "it speculatively"
+                )
+        _dstack: list = [executor] + [
+            f for f in (pre_validator, validator, compensate) if f is not None
+        ]
+        _dseen: set[int] = set()
+        while _dstack:
+            _o = _dstack.pop()
+            if _o is None or id(_o) in _dseen:
+                continue
+            _dseen.add(id(_o))
+            if _is_durable_surface(_o):
+                raise ValueError(
+                    "speculative executor reaches an approval-gated durable "
+                    "surface (approval gate/cron authoring/skills "
+                    "manager/scheduler); refusing: discard cannot undo "
+                    "durable effects or resurrect consumed approvals"
+                )
+            if isinstance(_o, _types2.MethodType):
+                _dstack.extend([_o.__self__, _o.__func__])
+                continue
+            if isinstance(_o, _types2.FunctionType):
+                for _c in _o.__closure__ or []:
+                    try:
+                        _dstack.append(_c.cell_contents)
+                    except Exception:
+                        pass
+                _dstack.extend(_o.__defaults__ or ())
+                _dstack.extend((_o.__kwdefaults__ or {}).values())
+                continue
+            if isinstance(_o, dict):
+                _dstack.extend(_o.values())
+                continue
+            if isinstance(_o, (list, set, frozenset, tuple)):
+                _dstack.extend(_o)
+                continue
+            if hasattr(_o, "__dict__"):
+                _dstack.append(vars(_o))
+                continue
+            for _slot in _slot_names(_o):
+                if hasattr(_o, _slot):
+                    _dstack.append(getattr(_o, _slot))
 
         closure_snap: list = []
 
@@ -803,6 +904,10 @@ class SpeculativeRunner:
                     # mutable registry (list/dict/set) on the class is a
                     # reachable root the executor may append to.
                     _push(_v)
+                continue
+            if _is_durable_surface(_obj):
+                # Never snapshot/restore a durable approval surface: a
+                # CONSUMED approval must stay consumed on discard.
                 continue
             if isinstance(_obj, _types.FunctionType):
                 for _c in _obj.__closure__ or []:

@@ -803,6 +803,30 @@ def _is_state_store(resolved: Path, content: bytes | None) -> bool:
         return True
     if resolved.suffix == ".json":
         return True
+    # Fail closed for non-JSON state artefacts: lock/authkey/tmp/bak
+    # siblings of a state store (e.g. '<state>.lock' from
+    # SkillsManager._cross_process_lock, '<state>.authkey'), any file
+    # under a protected state directory, and any file whose stripped
+    # base name is itself a state store / names state. Classification
+    # must not depend on JSON shape for these.
+    if resolved.suffix in {".lock", ".authkey", ".tmp", ".bak", ".swp"}:
+        return True
+    if any(
+        part in {"cron", "state", "secrets", ".secrets", ".state"}
+        for part in resolved.parts[:-1]
+    ):
+        return True
+    _base = resolved.name
+    while True:
+        _stripped = False
+        for _suf in (".lock", ".authkey", ".tmp", ".bak", ".swp"):
+            if _base.endswith(_suf):
+                _base = _base[: -len(_suf)]
+                _stripped = True
+        if not _stripped:
+            break
+    if _base in _STATE_STORE_NAMES or _base.endswith(".json") or "state" in _base:
+        return True
     if not content:
         return False
     try:

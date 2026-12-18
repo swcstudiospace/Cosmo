@@ -152,6 +152,7 @@ class SkillsManager:
             loaded = json.loads(raw.decode("utf-8"))
             if isinstance(loaded, dict):
                 self._state.update(loaded)
+                self._strip_unverifiable_bindings(self._state)
                 self._base_state = copy.deepcopy(self._state)
                 self._loaded_digest = hashlib.sha256(raw).hexdigest()
 
@@ -184,6 +185,21 @@ class SkillsManager:
         raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
         return hmac.new(key, b"enable\0" + name.encode("utf-8") + b"\0" + raw, hashlib.sha256).hexdigest()
 
+    def _strip_unverifiable_bindings(self, state: dict) -> None:
+        # Fail closed on load: enabled_bindings that cannot be validated
+        # (no gate secret available) must not be honoured or carried
+        # into a later save as if legitimately recorded.
+        bindings = state.get("enabled_bindings") or {}
+        if not isinstance(bindings, dict) or not bindings:
+            return
+        if self._auth_key() is not None:
+            return
+        names = {Path(str(k)).parent.name for k in bindings}
+        state["enabled_bindings"] = {}
+        enabled = state.get("enabled")
+        if isinstance(enabled, list):
+            state["enabled"] = [n for n in enabled if n not in names]
+
     def _reload_state(self) -> None:
         """Refresh in-memory state from disk so a stale manager cannot
         resurrect enable/disable decisions made by another manager."""
@@ -199,6 +215,7 @@ class SkillsManager:
         if isinstance(loaded, dict):
             fresh: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
             fresh.update(loaded)
+            self._strip_unverifiable_bindings(fresh)
             self._state = fresh
             self._base_state = copy.deepcopy(fresh)
             self._loaded_digest = hashlib.sha256(raw).hexdigest()
@@ -260,6 +277,17 @@ class SkillsManager:
         bindings = self._state.get("enabled_bindings") or {}
         if not isinstance(bindings, dict):
             return
+        if bindings and self._auth_key() is None:
+            # Fail closed on save: without a gate secret no binding in
+            # the merged state can be validated, so none may be
+            # persisted (record_use on a gate-less/stale manager must
+            # not silently carry unverifiable enables into disk state).
+            _names = {Path(str(k)).parent.name for k in bindings}
+            bindings.clear()
+            _en = self._state.get("enabled")
+            if isinstance(_en, list):
+                self._state["enabled"] = [n for n in _en if n not in _names]
+            return
         for key in list(bindings):
             path = Path(str(key))
             name = path.parent.name
@@ -277,9 +305,13 @@ class SkillsManager:
             real_name = str(parse_frontmatter(text).get("name") or name)
             auth = self._enable_auth(real_name, data)
             if auth is None:
-                # No gate secret to validate against: leave the binding
-                # intact (discover() still fails closed) rather than
-                # destroying a legitimate enable on a gate-less save.
+                # No gate secret to validate against: fail closed by
+                # dropping the unverifiable binding (and its enabled
+                # entry) instead of persisting it intact.
+                bindings.pop(key, None)
+                _en2 = self._state.get("enabled")
+                if isinstance(_en2, list) and real_name in _en2:
+                    self._state["enabled"] = [n for n in _en2 if n != real_name]
                 continue
             if real_name in disabled or not hmac.compare_digest(str(bindings.get(key, "")), auth):
                 bindings.pop(key, None)
