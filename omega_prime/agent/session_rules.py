@@ -1,0 +1,144 @@
+"""Session rules: declarative per-session behaviour rules (Hermes port).
+
+MIT port from Hermes Agent (the ``session_rules/`` package), (c) 2025 Nous
+Research, ported under the MIT licence. Matrix row A6: Hermes' session
+rules compose with OP's own session handling (``session_lease`` stays as
+it is). The package's hosted-surface plumbing (rooms, hosted tasks,
+attachments) is Hermes-product surface and is not ported; what ports is
+the declarative core: rules matched against a session descriptor, applied
+in order, producing an explicit effect set the loop can honour --
+context pins, a model override, tool allow/deny adjustments. Rules are
+data: they serialize to plain dicts and persist through an injected store
+(a JSON file store is provided).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+
+@dataclass
+class SessionRule:
+    """One rule: when the pattern matches, the effects apply."""
+
+    name: str
+    pattern: str
+    pin_context: tuple[str, ...] = ()
+    model_override: str = ""
+    allow_tools: tuple[str, ...] = ()
+    deny_tools: tuple[str, ...] = ()
+    enabled: bool = True
+
+    def matches(self, descriptor: dict) -> bool:
+        """Match the regex against the descriptor's match string."""
+        target = str(descriptor.get("match", ""))
+        return re.search(self.pattern, target) is not None
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "pattern": self.pattern,
+            "pin_context": list(self.pin_context),
+            "model_override": self.model_override,
+            "allow_tools": list(self.allow_tools),
+            "deny_tools": list(self.deny_tools),
+            "enabled": self.enabled,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> SessionRule:
+        return cls(
+            name=str(data["name"]),
+            pattern=str(data["pattern"]),
+            pin_context=tuple(data.get("pin_context", ())),
+            model_override=str(data.get("model_override", "")),
+            allow_tools=tuple(data.get("allow_tools", ())),
+            deny_tools=tuple(data.get("deny_tools", ())),
+            enabled=bool(data.get("enabled", True)),
+        )
+
+
+@dataclass
+class RuleEffects:
+    """The composed outcome of every matching rule, in rule order."""
+
+    pins: list[str] = field(default_factory=list)
+    model_override: str = ""
+    allow_tools: set[str] = field(default_factory=set)
+    deny_tools: set[str] = field(default_factory=set)
+    matched: list[str] = field(default_factory=list)
+
+    def tool_allowed(self, name: str) -> bool:
+        """Deny wins; a non-empty allow list restricts to its members."""
+        if name in self.deny_tools:
+            return False
+        return not (self.allow_tools and name not in self.allow_tools)
+
+
+class SessionRules:
+    """An ordered rule set with evaluation."""
+
+    def __init__(self, rules: list[SessionRule] | None = None):
+        self._rules: list[SessionRule] = list(rules or [])
+
+    def add(self, rule: SessionRule) -> None:
+        if any(existing.name == rule.name for existing in self._rules):
+            raise ValueError(f"a session rule named {rule.name!r} already exists")
+        # Compile eagerly so a bad pattern fails at authoring time.
+        re.compile(rule.pattern)
+        self._rules.append(rule)
+
+    def remove(self, name: str) -> bool:
+        before = len(self._rules)
+        self._rules = [rule for rule in self._rules if rule.name != name]
+        return len(self._rules) != before
+
+    def list(self) -> list[SessionRule]:
+        return list(self._rules)
+
+    def evaluate(self, descriptor: dict) -> RuleEffects:
+        effects = RuleEffects()
+        for rule in self._rules:
+            if not rule.enabled or not rule.matches(descriptor):
+                continue
+            effects.matched.append(rule.name)
+            for pin in rule.pin_context:
+                if pin not in effects.pins:
+                    effects.pins.append(pin)
+            if rule.model_override:
+                effects.model_override = rule.model_override
+            effects.allow_tools.update(rule.allow_tools)
+            effects.deny_tools.update(rule.deny_tools)
+        return effects
+
+
+class RuleStore(Protocol):
+    def load(self) -> list[SessionRule]: ...
+
+    def save(self, rules: list[SessionRule]) -> None: ...
+
+
+class JsonRuleStore:
+    """RuleStore over one JSON file (a missing file reads as empty)."""
+
+    def __init__(self, path: Path):
+        self._path = path
+
+    def load(self) -> list[SessionRule]:
+        if not self._path.exists():
+            return []
+        data = json.loads(self._path.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            raise ValueError(f"{self._path} does not hold a rule list")
+        return [SessionRule.from_dict(item) for item in data]
+
+    def save(self, rules: list[SessionRule]) -> None:
+        payload = [rule.to_dict() for rule in rules]
+        self._path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
+__all__ = ["JsonRuleStore", "RuleEffects", "RuleStore", "SessionRule", "SessionRules"]

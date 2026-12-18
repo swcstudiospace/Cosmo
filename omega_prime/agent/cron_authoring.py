@@ -1,0 +1,161 @@
+"""Cron authoring layer: validated job specs over OP's durable scheduler.
+
+MIT port from Hermes Agent (the ``cron`` package + ``tools`` cronjob
+surface), (c) 2025 Nous Research, ported under the MIT licence. Matrix row
+A11: Omega Prime's durable scheduler stays the system of record -- this
+module is the *authoring* layer above it. A :class:`CronJobSpec` is the
+validated, portable description of a job (name, schedule, payload,
+delivery, enabled); a scheduler adapter (anything implementing
+:class:`SchedulerPort`) persists specs wherever the deployment keeps
+them. The in-memory port is the reference implementation and the test
+double; wiring the durable scheduler onto the port is deployment work,
+not a change to the scheduler.
+
+Schedule validation is deliberately conservative: five-field cron
+expressions with per-field range checks, or the named forms ``@hourly`` /
+``@daily`` / ``@weekly``. Anything else is rejected at authoring time
+rather than failing inside the scheduler later.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+_NAMED_SCHEDULES = {
+    "@hourly": "0 * * * *",
+    "@daily": "0 0 * * *",
+    "@weekly": "0 0 * * 0",
+}
+_FIELD_RANGES = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+
+
+def _field_ok(token: str, low: int, high: int) -> bool:
+    if token == "*":
+        return True
+    for part in token.split(","):
+        base, _, step = part.partition("/")
+        if step and (not step.isdigit() or int(step) < 1):
+            return False
+        if base == "*":
+            continue
+        if "-" in base:
+            start, _, end = base.partition("-")
+            if not (start.isdigit() and end.isdigit()):
+                return False
+            if not (low <= int(start) <= int(end) <= high):
+                return False
+        elif not base.isdigit() or not (low <= int(base) <= high):
+            return False
+    return True
+
+
+def validate_schedule(schedule: str) -> str:
+    """Return the normalized schedule, or raise ValueError."""
+    if not isinstance(schedule, str) or not schedule.strip():
+        raise ValueError("schedule must be a non-empty string")
+    text = schedule.strip()
+    if text in _NAMED_SCHEDULES:
+        return _NAMED_SCHEDULES[text]
+    fields = text.split()
+    if len(fields) != 5:
+        raise ValueError(
+            f"schedule {schedule!r} is not a five-field cron expression or a named form"
+        )
+    for token, (low, high) in zip(fields, _FIELD_RANGES, strict=True):
+        if not _field_ok(token, low, high):
+            raise ValueError(f"cron field {token!r} is outside {low}-{high}")
+    return " ".join(fields)
+
+
+@dataclass
+class CronJobSpec:
+    """One authored cron job: what runs, when, and where results go."""
+
+    name: str
+    schedule: str
+    payload: str
+    kind: str = "prompt"
+    delivery: str = ""
+    enabled: bool = True
+    metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise ValueError("cron job name must be non-empty")
+        if self.kind not in ("prompt", "command"):
+            raise ValueError(
+                f"cron job kind must be 'prompt' or 'command', got {self.kind!r}"
+            )
+        if not self.payload.strip():
+            raise ValueError("cron job payload must be non-empty")
+        self.schedule = validate_schedule(self.schedule)
+
+
+class SchedulerPort(Protocol):
+    """Where authored specs are persisted (the durable scheduler adapts)."""
+
+    def add(self, spec: CronJobSpec) -> str: ...
+
+    def remove(self, job_id: str) -> bool: ...
+
+    def list(self) -> list[CronJobSpec]: ...
+
+    def set_enabled(self, job_id: str, enabled: bool) -> bool: ...
+
+
+class InMemoryScheduler:
+    """Reference SchedulerPort: process-local, insertion-ordered."""
+
+    def __init__(self) -> None:
+        self._jobs: dict[str, CronJobSpec] = {}
+        self._counter = 0
+
+    def add(self, spec: CronJobSpec) -> str:
+        if any(job.name == spec.name for job in self._jobs.values()):
+            raise ValueError(f"a cron job named {spec.name!r} already exists")
+        self._counter += 1
+        job_id = f"cron-{self._counter}"
+        self._jobs[job_id] = spec
+        return job_id
+
+    def remove(self, job_id: str) -> bool:
+        return self._jobs.pop(job_id, None) is not None
+
+    def list(self) -> list[CronJobSpec]:
+        return list(self._jobs.values())
+
+    def set_enabled(self, job_id: str, enabled: bool) -> bool:
+        spec = self._jobs.get(job_id)
+        if spec is None:
+            return False
+        spec.enabled = enabled
+        return True
+
+
+class CronAuthoring:
+    """The authoring verbs (create / list / remove / toggle) over a port."""
+
+    def __init__(self, scheduler: SchedulerPort):
+        self._scheduler = scheduler
+
+    def create(self, spec: CronJobSpec) -> str:
+        return self._scheduler.add(spec)
+
+    def list(self) -> list[CronJobSpec]:
+        return self._scheduler.list()
+
+    def remove(self, job_id: str) -> bool:
+        return self._scheduler.remove(job_id)
+
+    def set_enabled(self, job_id: str, enabled: bool) -> bool:
+        return self._scheduler.set_enabled(job_id, enabled)
+
+
+__all__ = [
+    "CronAuthoring",
+    "CronJobSpec",
+    "InMemoryScheduler",
+    "SchedulerPort",
+    "validate_schedule",
+]

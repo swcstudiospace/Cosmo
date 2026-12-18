@@ -1,0 +1,256 @@
+"""Hermes ops ports: process registry, approval gate, memory/session facades.
+
+MIT ports from Hermes Agent, (c) 2025 Nous Research, ported under the MIT
+licence:
+
+- ``ProcessRegistry`` (matrix C19) -- from Hermes' process manager /
+  process registry surfaces (``tools/process_registry_handoff.py`` and the
+  terminal background-process bookkeeping): a record of spawned processes
+  with lifecycle states, exit codes and an output tail. It tracks records;
+  spawning and signalling stay with the caller's executor.
+- ``ApprovalGate`` (matrix C38) -- from the ``approval/`` package's gate
+  semantics: a request is created pending, decided exactly once
+  (approve / deny), and expires on a TTL; expired or already-decided
+  requests refuse further decisions. Decisions are reported to an injected
+  sink (OP's own ``tools/approvals.py`` ApprovalLog can be adapted onto
+  it); the gate itself keeps the authoritative in-memory state.
+- ``MemoryTool`` / ``SessionSearchTool`` (matrix C20 / C21) -- the tool
+  contracts of Hermes' ``tools/memory_tool.py`` and
+  ``tools/session_search_tool.py`` as facades over injected backends: the
+  working-memory layer (Wave 6.2) and a session index respectively. The
+  facades validate and shape calls; they own no storage.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+
+class ProcessState(StrEnum):
+    RUNNING = "running"
+    EXITED = "exited"
+    KILLED = "killed"
+    FAILED = "failed"
+
+
+@dataclass
+class ProcessRecord:
+    """One tracked process: identity, lifecycle, output tail."""
+
+    process_id: str
+    label: str
+    command: str
+    state: ProcessState = ProcessState.RUNNING
+    exit_code: int | None = None
+    started_at: float = 0.0
+    ended_at: float | None = None
+    output_tail: list[str] = field(default_factory=list)
+
+
+class ProcessRegistry:
+    """Records of spawned processes, with a bounded output tail per record."""
+
+    def __init__(self, *, tail_lines: int = 50, clock: Callable[[], float] = time.time):
+        self._tail_lines = tail_lines
+        self._clock = clock
+        self._records: dict[str, ProcessRecord] = {}
+        self._counter = 0
+
+    def register(self, label: str, command: str) -> ProcessRecord:
+        self._counter += 1
+        record = ProcessRecord(
+            process_id=f"proc-{self._counter}",
+            label=label,
+            command=command,
+            started_at=self._clock(),
+        )
+        self._records[record.process_id] = record
+        return record
+
+    def get(self, process_id: str) -> ProcessRecord | None:
+        return self._records.get(process_id)
+
+    def list(self, *, state: ProcessState | None = None) -> list[ProcessRecord]:
+        records = list(self._records.values())
+        if state is not None:
+            records = [r for r in records if r.state == state]
+        return records
+
+    def append_output(self, process_id: str, line: str) -> bool:
+        record = self._records.get(process_id)
+        if record is None:
+            return False
+        record.output_tail.append(line)
+        overflow = len(record.output_tail) - self._tail_lines
+        if overflow > 0:
+            del record.output_tail[:overflow]
+        return True
+
+    def finish(
+        self, process_id: str, *, exit_code: int, killed: bool = False
+    ) -> ProcessRecord | None:
+        """Close a record exactly once; a second finish is a no-op."""
+        record = self._records.get(process_id)
+        if record is None or record.state != ProcessState.RUNNING:
+            return record
+        record.exit_code = exit_code
+        record.ended_at = self._clock()
+        if killed:
+            record.state = ProcessState.KILLED
+        elif exit_code == 0:
+            record.state = ProcessState.EXITED
+        else:
+            record.state = ProcessState.FAILED
+        return record
+
+
+class ApprovalState(StrEnum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    DENIED = "denied"
+    EXPIRED = "expired"
+
+
+@dataclass
+class ApprovalRequest:
+    request_id: str
+    subject: str
+    detail: str
+    state: ApprovalState = ApprovalState.PENDING
+    created_at: float = 0.0
+    decided_at: float | None = None
+    decided_by: str = ""
+    note: str = ""
+
+
+class ApprovalGate:
+    """Pending -> decided-exactly-once approval lifecycle with TTL expiry."""
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = 900.0,
+        clock: Callable[[], float] = time.time,
+        sink: Callable[[ApprovalRequest], None] | None = None,
+    ):
+        self._ttl = ttl_seconds
+        self._clock = clock
+        self._sink = sink
+        self._requests: dict[str, ApprovalRequest] = {}
+        self._counter = 0
+
+    def _expire_stale(self, request: ApprovalRequest) -> None:
+        if (
+            request.state == ApprovalState.PENDING
+            and self._clock() - request.created_at > self._ttl
+        ):
+            request.state = ApprovalState.EXPIRED
+
+    def create(self, subject: str, detail: str = "") -> ApprovalRequest:
+        self._counter += 1
+        request = ApprovalRequest(
+            request_id=f"appr-{self._counter}",
+            subject=subject,
+            detail=detail,
+            created_at=self._clock(),
+        )
+        self._requests[request.request_id] = request
+        return request
+
+    def get(self, request_id: str) -> ApprovalRequest | None:
+        request = self._requests.get(request_id)
+        if request is not None:
+            self._expire_stale(request)
+        return request
+
+    def list_pending(self) -> list[ApprovalRequest]:
+        pending = []
+        for request in self._requests.values():
+            self._expire_stale(request)
+            if request.state == ApprovalState.PENDING:
+                pending.append(request)
+        return pending
+
+    def decide(
+        self, request_id: str, *, approve: bool, decided_by: str, note: str = ""
+    ) -> ApprovalRequest:
+        """Decide a pending request; decided/expired requests refuse."""
+        request = self._requests.get(request_id)
+        if request is None:
+            raise KeyError(f"unknown approval request {request_id}")
+        self._expire_stale(request)
+        if request.state != ApprovalState.PENDING:
+            raise ValueError(
+                f"approval request {request_id} is {request.state}, not pending"
+            )
+        request.state = ApprovalState.APPROVED if approve else ApprovalState.DENIED
+        request.decided_at = self._clock()
+        request.decided_by = decided_by
+        request.note = note
+        if self._sink is not None:
+            self._sink(request)
+        return request
+
+
+class MemoryTool:
+    """Hermes memory-tool contract over an injected working-memory backend.
+
+    The backend is any object with ``retain`` / ``recall`` / ``forget``
+    callables (the Wave 6.2 working-memory layer satisfies it). Unknown
+    actions and backend failures come back as error results, never raises.
+    """
+
+    def __init__(self, backend: Any):
+        self._backend = backend
+
+    def call(self, action: str, **kwargs: Any) -> dict:
+        handler = {
+            "retain": getattr(self._backend, "retain", None),
+            "recall": getattr(self._backend, "recall", None),
+            "forget": getattr(self._backend, "forget", None),
+        }.get(action)
+        if handler is None:
+            return {"ok": False, "error": f"unknown memory action {action!r}"}
+        try:
+            return {"ok": True, "result": handler(**kwargs)}
+        except Exception as exc:  # Tool boundary: errors are values, never raises.
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+class SessionSearchTool:
+    """Hermes session-search contract over an injected session index.
+
+    The backend is a callable ``search(query, limit) -> list`` (a session
+    index such as the Wave 5 session-patterns surface satisfies it once
+    the waves stack). The facade owns validation and result shaping only.
+    """
+
+    def __init__(self, search: Callable[..., list]):
+        self._search = search
+
+    def call(self, query: str, *, limit: int = 10) -> dict:
+        if not isinstance(query, str) or not query.strip():
+            return {"ok": False, "error": "query must be a non-empty string"}
+        if limit < 1:
+            return {"ok": False, "error": "limit must be at least 1"}
+        try:
+            hits = self._search(query.strip(), limit=limit)
+        except Exception as exc:  # Tool boundary: errors are values, never raises.
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        return {"ok": True, "hits": list(hits)}
+
+
+__all__ = [
+    "ApprovalGate",
+    "ApprovalRequest",
+    "ApprovalState",
+    "MemoryTool",
+    "ProcessRecord",
+    "ProcessRegistry",
+    "ProcessState",
+    "SessionSearchTool",
+]

@@ -1,0 +1,271 @@
+"""Wave 6 ops ports: clarify, process registry, approval gate, cron
+authoring, session rules, skills manager, tool facades.
+
+Sources: Hermes clarify_tool (C28), process registry + approval package
+(C19/C38), cron package (C18), session_rules (C36), skills hub/manager
+(C29) layered with Omp skills machinery (B50/B51); memory/session-search
+tool contracts (C20/C21).
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from omega_prime.agent.clarify import (
+    clarify,
+    mark_recommended,
+    normalize_questions,
+    strip_recommended,
+)
+from omega_prime.agent.cron_authoring import (
+    CronAuthoring,
+    CronJobSpec,
+    InMemoryScheduler,
+    validate_schedule,
+)
+from omega_prime.agent.hermes_ops import (
+    ApprovalGate,
+    ApprovalState,
+    MemoryTool,
+    ProcessRegistry,
+    ProcessState,
+    SessionSearchTool,
+)
+from omega_prime.agent.session_rules import (
+    JsonRuleStore,
+    SessionRule,
+    SessionRules,
+)
+from omega_prime.agent.skills_manager import SkillsManager, validate_skill
+
+# --- clarify (C28) ----------------------------------------------------------
+
+
+def test_clarify_recommendation_label_round_trip():
+    assert mark_recommended(["a", "b"]) == ["a (Recommended)", "b"]
+    assert mark_recommended(["a (Recommended)", "b"]) == ["a (Recommended)", "b"]
+    assert mark_recommended(["only"]) == ["only"]
+    assert strip_recommended("a (Recommended)") == "a"
+
+
+def test_clarify_validation_limits():
+    _ok, error = normalize_questions([{"question": "q"}] * 6)
+    assert error is not None and "at most 5" in error
+    _ok, error = normalize_questions([{"question": "q", "choices": ["a"] * 5}])
+    assert error is not None and "at most 4" in error
+    _ok, error = normalize_questions([{"question": "q", "choices": ["x" * 8001]}])
+    assert error is not None and "8000" in error
+    _ok, error = normalize_questions([])
+    assert error is not None
+
+
+def test_clarify_dispatch_cleans_answers():
+    def ask(normalized):
+        return {"q0": "Fast (Recommended)", "q1": '["a", "b (Recommended)"]'}
+
+    result = clarify(
+        [
+            {"question": "Speed?", "choices": ["Fast", "Slow"]},
+            {"question": "Pick", "choices": ["a", "b"], "multi_select": True},
+        ],
+        ask,
+    )
+    assert result["ok"] is True
+    assert result["answers"] == {"q0": "Fast", "q1": ["a", "b"]}
+    assert result["questions"][0]["choices_offered"] == ["Fast", "Slow"]
+
+
+def test_clarify_unavailable_without_callback():
+    result = clarify([{"question": "q"}], None)
+    assert result["ok"] is False
+    assert "not available" in result["error"]
+
+
+# --- process registry (C19) ---------------------------------------------------
+
+
+def test_process_registry_lifecycle_and_tail():
+    ticks = iter([100.0, 105.0])
+    registry = ProcessRegistry(tail_lines=2, clock=lambda: next(ticks))
+    record = registry.register("build", "make all")
+    assert record.state == ProcessState.RUNNING
+    for line in ("one", "two", "three"):
+        assert registry.append_output(record.process_id, line)
+    assert record.output_tail == ["two", "three"]
+    finished = registry.finish(record.process_id, exit_code=3)
+    assert finished is not None and finished.state == ProcessState.FAILED
+    assert finished.ended_at == 105.0
+    assert registry.finish(record.process_id, exit_code=0) is finished
+    assert registry.list(state=ProcessState.FAILED) == [record]
+    assert registry.append_output("proc-999", "x") is False
+
+
+# --- approval gate (C38) ------------------------------------------------------
+
+
+def test_approval_gate_decide_once_and_expire():
+    now = [1000.0]
+    decided: list = []
+    gate = ApprovalGate(ttl_seconds=60.0, clock=lambda: now[0], sink=decided.append)
+    request = gate.create("deploy", "ship it")
+    assert gate.list_pending() == [request]
+    done = gate.decide(request.request_id, approve=True, decided_by="ove", note="go")
+    assert done.state == ApprovalState.APPROVED
+    assert decided == [done]
+    with pytest.raises(ValueError, match="not pending"):
+        gate.decide(request.request_id, approve=False, decided_by="ove")
+    stale = gate.create("old")
+    now[0] += 61.0
+    expired = gate.get(stale.request_id)
+    assert expired is not None
+    assert expired.state == ApprovalState.EXPIRED
+    assert gate.list_pending() == []
+    with pytest.raises(KeyError):
+        gate.decide("appr-999", approve=True, decided_by="ove")
+
+
+# --- cron authoring (C18) -----------------------------------------------------
+
+
+def test_cron_schedule_validation():
+    assert validate_schedule("@daily") == "0 0 * * *"
+    assert validate_schedule("*/15 9-17 * * 1-5") == "*/15 9-17 * * 1-5"
+    for bad in ("", "0 0 * *", "61 * * * *", "* * * * 8", "a b c d e", "@monthly"):
+        with pytest.raises(ValueError):
+            validate_schedule(bad)
+
+
+def test_cron_authoring_over_in_memory_port():
+    authoring = CronAuthoring(InMemoryScheduler())
+    spec = CronJobSpec(name="nightly", schedule="@daily", payload="run the thing")
+    job_id = authoring.create(spec)
+    assert authoring.list() == [spec]
+    with pytest.raises(ValueError, match="already exists"):
+        authoring.create(CronJobSpec(name="nightly", schedule="@daily", payload="x"))
+    assert authoring.set_enabled(job_id, False) is True
+    assert spec.enabled is False
+    assert authoring.remove(job_id) is True
+    assert authoring.list() == []
+    with pytest.raises(ValueError, match="kind"):
+        CronJobSpec(name="bad", schedule="@daily", payload="x", kind="weird")
+
+
+# --- session rules (C36) ------------------------------------------------------
+
+
+def test_session_rules_compose_effects_deny_wins():
+    rules = SessionRules()
+    rules.add(
+        SessionRule(
+            name="careful",
+            pattern="prod",
+            pin_context=("runbook",),
+            deny_tools=("shell",),
+            allow_tools=("read", "shell"),
+        )
+    )
+    rules.add(SessionRule(name="fast-model", pattern="prod", model_override="m-fast"))
+    effects = rules.evaluate({"match": "session prod deploy"})
+    assert effects.matched == ["careful", "fast-model"]
+    assert effects.pins == ["runbook"]
+    assert effects.model_override == "m-fast"
+    assert effects.tool_allowed("read") is True
+    assert effects.tool_allowed("shell") is False  # deny wins over allow
+    assert effects.tool_allowed("write") is False  # allow list restricts
+    assert rules.evaluate({"match": "dev"}).matched == []
+    with pytest.raises(ValueError, match="already exists"):
+        rules.add(SessionRule(name="careful", pattern="x"))
+
+
+def test_session_rules_json_store_round_trip(tmp_path):
+    store = JsonRuleStore(tmp_path / "rules.json")
+    assert store.load() == []
+    rules = [SessionRule(name="r1", pattern="a", pin_context=("p",))]
+    store.save(rules)
+    loaded = store.load()
+    assert loaded == rules
+
+
+# --- skills manager (C29/B50/B51) ----------------------------------------------
+
+_SKILL = """---
+name: demo-skill
+description: A demo skill for tests.
+bots: [bot-00-omega-prime]
+---
+<skill name="demo-skill" version="1">
+# Demo
+</skill>
+"""
+
+
+def _make_skill(root, name: str, body: str = _SKILL):
+    directory = root / name
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(
+        body.replace("demo-skill", name), encoding="utf-8"
+    )
+
+
+def test_skills_manager_discover_search_state(tmp_path):
+    root = tmp_path / "skills"
+    _make_skill(root, "alpha-skill")
+    _make_skill(root, "beta-skill")
+    state = tmp_path / "state.json"
+    manager = SkillsManager([root], state_path=state)
+    records = manager.discover()
+    assert [r.name for r in records] == ["alpha-skill", "beta-skill"]
+    assert all(r.enabled for r in records)
+    assert [r.name for r in manager.search("demo")] == ["alpha-skill", "beta-skill"]
+    assert manager.set_enabled("alpha-skill", False) is True
+    assert manager.set_enabled("nope", False) is False
+    assert manager.record_use("beta-skill") is True
+    reloaded = SkillsManager([root], state_path=state)
+    by_name = {r.name: r for r in reloaded.discover()}
+    assert by_name["alpha-skill"].enabled is False
+    assert by_name["beta-skill"].uses == 1
+    assert reloaded.unused() == ["alpha-skill"]
+
+
+def test_validate_skill_reports_problems(tmp_path):
+    root = tmp_path / "skills"
+    _make_skill(root, "good-skill")
+    assert validate_skill(root / "good-skill" / "SKILL.md") == []
+    bad = root / "bad-skill"
+    bad.mkdir(parents=True)
+    (bad / "SKILL.md").write_text("no frontmatter here", encoding="utf-8")
+    problems = validate_skill(bad / "SKILL.md")
+    assert any("frontmatter" in problem for problem in problems)
+
+
+# --- tool facades (C20/C21) -----------------------------------------------------
+
+
+class _Backend:
+    def retain(self, text: str) -> str:
+        return f"stored:{text}"
+
+    def recall(self, query: str) -> list:
+        return [query]
+
+    def forget(self, entry_id: str) -> bool:
+        raise RuntimeError("boom")
+
+
+def test_memory_tool_facade_shapes_errors_as_values():
+    tool = MemoryTool(_Backend())
+    assert tool.call("retain", text="x") == {"ok": True, "result": "stored:x"}
+    assert tool.call("recall", query="y") == {"ok": True, "result": ["y"]}
+    failure = tool.call("forget", entry_id="1")
+    assert failure["ok"] is False and "boom" in failure["error"]
+    assert tool.call("explode")["ok"] is False
+
+
+def test_session_search_facade_validates():
+    tool = SessionSearchTool(lambda query, limit: [{"q": query, "limit": limit}])
+    assert tool.call("hello", limit=3) == {
+        "ok": True,
+        "hits": [{"q": "hello", "limit": 3}],
+    }
+    assert tool.call("  ")["ok"] is False
+    assert tool.call("x", limit=0)["ok"] is False
