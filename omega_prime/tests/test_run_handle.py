@@ -635,3 +635,43 @@ def test_steer_requires_credential_not_just_origin_label():
     handle.submit_text("work")
     steer = handle.submit_steer("correct", steer_token=handle.steer_token)
     assert handle.queue.next() is steer
+
+
+def test_submit_item_does_not_mutate_caller_and_snapshots_nested_result():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    q = PromptQueue()
+    item = PromptItem(
+        text="correct course", kind="prompt", origin="untrusted", result={"nested": [1]}
+    )
+    q.submit_item(item, kind="steer", origin="operator", steer_token=q.steer_token)
+    assert item.kind == "prompt" and item.origin == "untrusted"
+    item.result["nested"].append(2)
+    popped = q.next()
+    assert popped is item
+    assert popped.kind == "steer" and popped.origin == "operator"
+    assert popped.result == {"nested": [1]}
+
+
+def test_reuse_of_same_object_after_cancel_is_refused():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    q = PromptQueue()
+    item = PromptItem(text="work")
+    q.submit_item(item)
+    q.cancel_all("stop")
+    item.status = PromptStatus.QUEUED
+    with pytest.raises(ValueError):
+        q.submit_item(item)
+
+
+def test_handle_validation_precedes_steer_authorization():
+    handle = RunHandle(runner=lambda item: item.text)
+    with pytest.raises(ValueError):
+        handle.submit("", kind="steer", steer_token="wrong-token-123456")
+    with pytest.raises(ValueError):
+        handle.submit("x", kind="bogus", steer_token="wrong-token-123456")
+    with pytest.raises(ValueError):
+        handle.submit_steer("   ", steer_token="wrong-token-123456")
+    with pytest.raises(PermissionError):
+        handle.submit_steer("valid text", steer_token="wrong-token-123456")

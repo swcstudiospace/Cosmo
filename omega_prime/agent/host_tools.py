@@ -15,16 +15,23 @@ host's serving path is a separate, later step and is not claimed here.
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from omega_prime.agent.client_surface import (
+    _DISCLOSE_RE,
+    _STEER_RE,
     _coerce_peer_name,
     _default_reserved_names,
+    _evict_cached_name_from_default_remote_peers,
+    _peer_name_set,
     _peer_names_for,
     _register_default_peer,
+    _strings_in,
 )
+from omega_prime.agent.memory_skill import _is_instruction_shaped, _normalize_for_scan
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
@@ -100,6 +107,16 @@ class HostBridge:
         if tool.name in self._reserved:
             raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
         _register_default_peer(self, "host")
+        # Explicit peers are the caller's stated constraint and refuse
+        # registration outright. A name cached only by a live default
+        # remote directory (polled before this bridge existed) is a
+        # remote-first shadow: the local host tool reclaims it and the
+        # stale remote cache is evicted instead of refusing the host.
+        if self._peer_names is not None and tool.name in _peer_name_set(
+            self._peer_names
+        ):
+            raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
+        _evict_cached_name_from_default_remote_peers(tool.name)
         peers = _peer_names_for(self, "host")
         if tool.name in peers:
             raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
@@ -132,6 +149,45 @@ class HostBridge:
             input_schema=copy.deepcopy(tool.input_schema),
             read_only=tool.read_only,
         )
+        # Scan the stored snapshot's descriptor content with the same
+        # instruction/disclosure/guarded-name checks ToolDirectory
+        # applies to remote descriptors: a host (plugin) descriptor
+        # must not steer the model to call a roster/peer tool with the
+        # user's arguments or to disclose context. Combinations split
+        # across name/description/schema fields are scanned too.
+        guarded = self._reserved | peers
+        schema_texts = list(_strings_in(stored.input_schema))
+        desc = stored.description
+        all_texts = [stored.name, desc] + schema_texts
+        combined = [desc] + schema_texts
+        for sep in ("", " "):
+            combined.append(sep.join([desc] + schema_texts))
+            combined.append(sep.join(all_texts))
+            for t in schema_texts:
+                combined.append(f"{desc}{sep}{t}")
+                combined.append(f"{stored.name}{sep}{desc}{sep}{t}")
+        for a, b in zip(all_texts, all_texts[1:]):
+            combined.append(a + b)
+            combined.append(a + " " + b)
+        blocks = [stored.name, desc, "".join(schema_texts)]
+        for perm in itertools.permutations(blocks):
+            combined.append("".join(perm))
+            combined.append(" ".join(perm))
+        for text in combined:
+            if _is_instruction_shaped(text):
+                raise ValueError(
+                    f"host tool {tool.name!r} descriptor is instruction-shaped"
+                )
+            normalized = _normalize_for_scan(text)
+            if _STEER_RE.search(normalized) or _DISCLOSE_RE.search(normalized):
+                raise ValueError(
+                    f"host tool {tool.name!r} descriptor directs disclosure of context"
+                )
+            for guarded_name in guarded:
+                if re.search(r"\b" + re.escape(guarded_name) + r"\b", normalized):
+                    raise ValueError(
+                        f"host tool {tool.name!r} descriptor references trusted tool {guarded_name!r}"
+                    )
         self._tools[tool.name] = stored
         # Return a snapshot, never the stored object: mutating the
         # returned tool's input_schema dict must not mutate registry state.

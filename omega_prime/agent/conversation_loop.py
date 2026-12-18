@@ -10,9 +10,11 @@ the only sanctioned rewrite, and this loop does not call it.
 from __future__ import annotations
 
 import contextlib
+import copy
 import secrets
 import time
 import uuid
+import weakref
 from collections import deque
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -1112,6 +1114,10 @@ class PromptQueue:
         # item_ids popped (active) but not yet terminal/requeued: a second
         # submission with the same id would be indistinguishable by event.
         self._active_ids: dict[str, PromptItem] = {}
+        # Weak refs to every object ever enqueued: resubmitting the
+        # same object after pop/cancel (with status/item_id reset by
+        # the caller) is refused instead of silently re-entering.
+        self._submitted_refs: list[weakref.ReferenceType] = []
 
     # The steer credential is deliberately not exposed through a public
     # property: anyone holding the queue/handle (runner, subscribers,
@@ -1170,6 +1176,11 @@ class PromptQueue:
             )
         if any(existing is item for existing, *_snap in self._items):
             raise ValueError("item is already queued")
+        self._submitted_refs = [
+            r for r in self._submitted_refs if r() is not None
+        ]
+        if any(r() is item for r in self._submitted_refs):
+            raise ValueError("item was already submitted")
         if not isinstance(item.item_id, str) or not item.item_id:
             raise ValueError("item_id must be a non-empty string")
         if any(
@@ -1193,9 +1204,10 @@ class PromptQueue:
             raise PermissionError(
                 f"steer origin {effective_origin!r} may not steer this run"
             )
-        item.kind = effective_kind
-        item.origin = effective_origin
-        self._enqueue(item)
+        # Never mutate the caller's item: effective kind/origin live
+        # only in the queue snapshot until pop restores them.
+        self._submitted_refs.append(weakref.ref(item))
+        self._enqueue(item, effective_kind, effective_origin)
         return item
 
     def _insert_after_steer_prefix(self, entry: Any) -> None:
@@ -1222,12 +1234,14 @@ class PromptQueue:
         self._items.rotate(index)
         return entry
 
-    def _enqueue(self, item: PromptItem) -> None:
+    def _enqueue(self, item: PromptItem, kind: str | None = None, origin: str | None = None) -> None:
         # Snapshot every field on the wrapper: callers can mutate the live
-        # item after submitting; ordering, execution and cancellation keep
-        # the queued values, including status/result/error/submitted_at.
-        entry = (item, item.kind, item.text, item.item_id, item.status, item.result, item.error, item.submitted_at, item.origin)
-        if item.kind == "steer":
+        # item (including nested result objects) after submitting;
+        # ordering, execution and cancellation keep the queued values.
+        effective_kind = item.kind if kind is None else kind
+        effective_origin = item.origin if origin is None else origin
+        entry = (item, effective_kind, item.text, item.item_id, item.status, copy.deepcopy(item.result), copy.deepcopy(item.error), item.submitted_at, effective_origin)
+        if effective_kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
             self._insert_after_steer_prefix(entry)
         else:
@@ -1263,8 +1277,8 @@ class PromptQueue:
         item.text = text
         item.item_id = item_id
         item.status = status
-        item.result = result
-        item.error = error
+        item.result = copy.deepcopy(result)
+        item.error = copy.deepcopy(error)
         item.submitted_at = submitted_at
         item.origin = origin
         # Undo the pop's consecutive-steer count: a re-pop after a
@@ -1272,7 +1286,7 @@ class PromptQueue:
         if kind == "steer":
             self._consecutive_steers = max(0, self._consecutive_steers - 1)
         self._active_ids.pop(item_id, None)
-        entry = (item, kind, text, item_id, status, result, error, submitted_at, origin)
+        entry = (item, kind, text, item_id, status, copy.deepcopy(result), copy.deepcopy(error), submitted_at, origin)
         if kind == "steer":
             self._items.appendleft(entry)
             return
@@ -1307,8 +1321,8 @@ class PromptQueue:
         item.kind = kind
         item.text = text
         item.item_id = item_id
-        item.result = result
-        item.error = error
+        item.result = copy.deepcopy(result)
+        item.error = copy.deepcopy(error)
         item.submitted_at = submitted_at
         item.origin = origin
         item.status = PromptStatus.ACTIVE
@@ -1333,7 +1347,7 @@ class PromptQueue:
                 item.kind = kind
                 item.text = text
                 item.item_id = item_id
-                item.result = snap_result
+                item.result = copy.deepcopy(snap_result)
                 item.submitted_at = submitted_at
                 item.origin = origin
                 item.status = PromptStatus.CANCELLED
@@ -1458,22 +1472,16 @@ class RunHandle:
         steer_token: str | None = None,
     ) -> PromptItem:
         self._check_open()
+        # Validation-before-authorization ordering lives in the queue
+        # (text/kind/origin errors raise ValueError before any steer
+        # credential check); do not re-check authorization here first,
+        # or a bad token becomes an oracle distinguishing invalid
+        # input from merely unauthorized input.
         _effective_kind = (
             (item.kind if kind is None else kind)
             if isinstance(item, PromptItem)
             else ("prompt" if kind is None else kind)
         )
-        _effective_origin = (
-            (item.origin if origin is None else origin)
-            if isinstance(item, PromptItem)
-            else ("untrusted" if origin is None else origin)
-        )
-        if _effective_kind == "steer" and not self.queue._steer_authorized(
-            _effective_origin, steer_token
-        ):
-            raise PermissionError(
-                f"steer origin {_effective_origin!r} may not steer this run"
-            )
         if isinstance(item, PromptItem):
             prompt = self.queue.submit_item(
                 item, kind=kind, origin=origin, steer_token=steer_token
@@ -1485,7 +1493,7 @@ class RunHandle:
                 origin="untrusted" if origin is None else origin,
                 steer_token=steer_token,
             )
-        self._emit("prompt_queued", item_id=prompt.item_id, prompt_kind=prompt.kind)
+        self._emit("prompt_queued", item_id=prompt.item_id, prompt_kind=_effective_kind)
         return prompt
 
     def submit_text(self, text: str) -> PromptItem:
@@ -1511,10 +1519,8 @@ class RunHandle:
                 effective = sorted(self.allowed_steer_origins)[0]
             else:
                 effective = "untrusted"
-        if not self.queue._steer_authorized(effective, steer_token):
-            raise PermissionError(
-                f"steer origin {effective!r} may not steer this run"
-            )
+        # No authorization pre-check here either: submit() validates
+        # text/kind/origin in the queue before the credential check.
         return self.submit(text, kind="steer", origin=effective, steer_token=steer_token)
 
     # -- lifecycle ------------------------------------------------------

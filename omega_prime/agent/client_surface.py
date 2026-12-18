@@ -184,6 +184,27 @@ def _strings_in(value: Any) -> Any:
             yield from _strings_in(item)
 
 
+def _evict_cached_name_from_default_remote_peers(name: str) -> None:
+    """Drop a cached remote listing holding ``name`` from live default
+    (non-explicit) remote directories. A host bridge reclaiming a name
+    a remote server cached first (remote-first race) must not be
+    refused by its own peer check: the local host tool takes
+    precedence and the stale remote cache is invalidated so it is
+    never served again. Explicit peers are the caller's stated
+    constraint and are not evicted here."""
+    for obj in list(_DEFAULT_REMOTE_PEERS):
+        tools = getattr(obj, "_tools", None)
+        if not isinstance(tools, list):
+            continue
+        if any(isinstance(t, dict) and t.get("name") == name for t in tools):
+            invalidate = getattr(obj, "invalidate", None)
+            if callable(invalidate):
+                try:
+                    invalidate()
+                except Exception:
+                    pass
+
+
 @dataclass(frozen=True)
 class Negotiation:
     agreed: tuple[str, ...]
