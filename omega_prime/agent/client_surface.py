@@ -185,12 +185,12 @@ class ToolDirectory:
             self._fetched_at is not None
             and 0 <= (moment - self._fetched_at) < self.ttl_seconds
         )
-        if fresh:
-            if self._stale_beyond_bound(moment):
-                self._tools = []
-                self._fetched_at = None
-                return []
+        if fresh and not self._stale_beyond_bound(moment):
             return copy.deepcopy(self._tools)
+        # Fresh but beyond max_stale_seconds (ttl > max_stale): fall
+        # through to a refresh attempt instead of spuriously emptying
+        # the directory for this call; the failure path re-checks the
+        # staleness bound and drops the listing only if refresh fails.
         if self._retry_after is not None and moment < self._retry_after:
             if self._stale_beyond_bound(moment):
                 self._tools = []

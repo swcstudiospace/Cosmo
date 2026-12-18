@@ -212,14 +212,15 @@ def test_session_id_cannot_be_overwritten_without_owner():
 
 
 def test_owner_is_never_disclosed_and_unowned_sessions_fail_closed():
+    sid = "s-long-session-id-0001"  # >=16 chars: real ids must clear the floor
     idx = _RealSessionIndex()
-    idx.add(record("s", "t", ["hello"]), owner=OWNER)
-    got = idx.get("s", owner=OWNER)
+    idx.add(record(sid, "t", ["hello"]), owner=OWNER)
+    got = idx.get(sid, owner=OWNER)
     assert got is not None and got.owner == ""
     # A leaked/returned copy carries no usable owner credential.
-    idx.add(record("s", "forged", ["pwned"]), owner=got.owner)
-    assert idx.get("s", owner=OWNER).messages[0]["content"] == "hello"
-    denied = idx.add(record("s", "forged", ["pwned"]), owner="mallory")
+    idx.add(record(sid, "forged", ["pwned"]), owner=got.owner)
+    assert idx.get(sid, owner=OWNER).messages[0]["content"] == "hello"
+    denied = idx.add(record(sid, "forged", ["pwned"]), owner="mallory")
     assert denied.owner == ""
     # Unowned sessions are readable by nobody; owned ones need the owner.
     with pytest.raises(ValueError):
@@ -229,7 +230,7 @@ def test_owner_is_never_disclosed_and_unowned_sessions_fail_closed():
     assert idx.get("open-long-session-id") is None and idx.get("open-long-session-id", owner="") is None
     assert idx.search("secret") == []
     assert plan_resume(idx, "open-long-session-id").found is False
-    assert idx.get("s") is None and idx.search("hello") == []
+    assert idx.get(sid) is None and idx.search("hello") == []
 
 
 def test_genuine_leading_system_and_summary_survive_resume():

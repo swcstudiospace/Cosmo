@@ -1543,6 +1543,10 @@ class RunHandle:
                 item_id=queued_id,
                 error=requeued_item.error or f"run finished: {reason}",
             )
+        # Terminal: no popped item may linger in _active_ids (started,
+        # active-in-runner, or popped via queue.next()); a long-lived
+        # handle must not retain every completed PromptItem forever.
+        self.queue._active_ids.clear()
         self._emit("run_finished", reason=reason, cancelled=cancelled)
         return True
 
@@ -1682,6 +1686,15 @@ class RunHandle:
                 self.state = RunState.IDLE
             return item
         finally:
+            # Terminal paths (done/failed/cancelled-by-finish) release
+            # the _active_ids entry _pop_next created; the paused
+            # requeue already removed it, and a still-ACTIVE item
+            # (e.g. BaseException unwinding) stays tracked.
+            if (
+                self.queue._active_ids.get(popped_id) is item
+                and item.status is not PromptStatus.ACTIVE
+            ):
+                self.queue._active_ids.pop(popped_id, None)
             self._executing = False
 
     def drain(self) -> list[PromptItem]:

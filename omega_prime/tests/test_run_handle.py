@@ -96,6 +96,47 @@ def test_runner_failure_fails_item_and_run_with_error_recorded():
     assert handle.state is RunState.FAILED
 
 
+def test_active_ids_released_on_all_terminal_paths():
+    # Success: drained items must not linger in _active_ids.
+    handle = RunHandle(runner=lambda item: item.text)
+    handle.submit_text("one")
+    handle.submit_text("two")
+    handle.drain()
+    assert handle.queue._active_ids == {}
+    # Failure: the failed item's entry is released too.
+    def boom(item):
+        raise RuntimeError("engine gone")
+
+    failing = RunHandle(runner=boom)
+    failing.submit_text("do it")
+    failing.run_next()
+    assert failing.queue._active_ids == {}
+    # finish() during the runner releases the entry immediately and
+    # it stays released after the late runner result lands.
+    finishing = None
+
+    def finish_runner(item):
+        finishing.finish("stop")
+        assert finishing.queue._active_ids == {}
+        return "late"
+
+    finishing = RunHandle(runner=finish_runner)
+    finishing.submit_text("work")
+    finishing.run_next()
+    assert finishing.queue._active_ids == {}
+    # finish() during prompt_started likewise leaves nothing behind.
+    started = RunHandle(runner=lambda item: item.text)
+
+    def listener(event):
+        if event.kind == "prompt_started":
+            started.finish("stop")
+
+    started.subscribe(listener)
+    started.submit_text("work")
+    started.run_next()
+    assert started.queue._active_ids == {}
+
+
 def test_pause_blocks_delivery_until_resume():
     parked = RunHandle(runner=lambda item: item.text)
     parked.submit_text("held")

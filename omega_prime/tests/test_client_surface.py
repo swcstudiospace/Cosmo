@@ -94,6 +94,31 @@ def test_tool_directory_drops_listing_beyond_max_staleness():
     assert directory.get(fail, now=101.0) == []
 
 
+def test_tool_directory_fresh_but_beyond_max_stale_attempts_refresh():
+    # ttl (100) > max_stale (30): at t=50 the listing is still "fresh"
+    # but beyond the staleness bound, so get() must attempt a refresh
+    # rather than clearing the cache and returning [] for that call.
+    directory = ToolDirectory(ttl_seconds=100, max_stale_seconds=30)
+    good = [{"name": "ok", "input_schema": {"type": "object"}}]
+    newer = [{"name": "ok2", "input_schema": {"type": "object"}}]
+    assert directory.get(lambda: good, now=0.0) == good
+    calls = []
+
+    def refresh():
+        calls.append(1)
+        return newer
+
+    assert directory.get(refresh, now=50.0) == newer
+    assert calls == [1]
+
+    def fail():
+        raise RuntimeError("down")
+
+    # Still fresh (age 50 < ttl) and beyond the bound: a failed refresh
+    # drops the listing via the staleness bound, not the fresh path.
+    assert directory.get(fail, now=100.0) == []
+
+
 def test_request_correlator_expired_evicts_pending():
     correlator = RequestCorrelator()
     rid = correlator.open("ping", now=0.0)
