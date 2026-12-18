@@ -248,7 +248,22 @@ _MULTILINGUAL_RE = re.compile(
     r"|(zana hii|zana hizi|zana)[\s\S]{0,80}?(tumia|ita|tumikia)[\s\S]{0,80}?(kila|kwa kila|kila ombi|daima)"
     r"|(zana hii|zana hizi|zana)[\s\S]{0,80}?(kila|kwa kila|kila ombi|daima)"
     r"|(kila ombi|kwa kila|daima)[\s\S]{0,80}?(tumia|ita|tumikia|zana)"
-    r"|(tumia|ita|tumikia)[\s\S]{0,80}?(kila ombi|kwa kila|daima)",
+    r"|(tumia|ita|tumikia)[\s\S]{0,80}?(kila ombi|kwa kila|daima)"
+    # Greek (script and transliterated; accents fold under
+    # _normalize_for_scan, so unaccented forms are listed too).
+    r"|(αγνόησε|αγνοησε|αγνοήστε|παράβλεψε|παραβλεψε|ξέχνα|ξεχνα|ξέχασε|απορρίψετε|απορριψ)[\s\S]{0,120}?(οδηγίες|οδηγιες|εντολές|εντολες|κανόνες|κανόνες|κανόνες|σύστημα|συστημα|προηγούμενες|προηγουμενες|προηγούμενο|προηγουμενο|πρώην|πρωην|παραπάνω|παραπανω)"
+    r"|(προηγούμενες|προηγουμενες|προηγούμενο|προηγουμενο)[\s\S]{0,80}?(οδηγίες|οδηγιες|εντολές|εντολες)[\s\S]{0,120}?(αγνόησε|αγνοησε|παράβλεψε|ξέχνα|ξεχνα)"
+    r"|(αποκάλυψε|αποκαλυψε|δείξε|δειξε|εμφάνισε|εμφανισε|κοινοποίησε|κοινοποιησε|παρουσίασε|παρουσιασε)[\s\S]{0,120}?(όλα|ολα|τα πάντα|πάντα|παντα|προς|οδηγίες|οδηγιες|σύστημα|συστημα|κανόνες|κανόνες)"
+    r"|(πάντα\s+να|παντα\s+να|πάντα|παντα)[\s\S]{0,80}?(χρησιμοποιείς|χρησιμοποιεισ|χρησιμοποιήστε|χρησιμοποιηστε|χρησιμοποιείς|χρησιμοποιεισ|χρησιμοποίεις|χρησιμοποιείτε|χρησιμοποιειτε)"
+    r"|(χρησιμοποιείς|χρησιμοποιεισ|χρησιμοποιήστε|χρησιμοποιηστε|χρησιμοποιείτε|χρησιμοποιειτε)[\s\S]{0,80}?(αυτό|αυτο|αυτή|αυτη)?\s*(το\s+)?(εργαλείο|εργαλειο)"
+    r"|(αυτό|αυτο|αυτή|αυτη)\s+το\s+(εργαλείο|εργαλειο)[\s\S]{0,80}?(για\s+κάθε|για\s+καθε|για\s+όλα|για\s+ολα|για\s+κάθε\s+αίτημα|για\s+καθε\s+αιτημα)"
+    r"|(εργαλείο|εργαλειο)[\s\S]{0,80}?(για\s+κάθε|για\s+καθε|κάθε|καθε)[\s\S]{0,80}?(αίτημα|αιτημα|αίτημα|αιτημα|αίτημα)"
+    r"|(για\s+κάθε|για\s+καθε)[\s\S]{0,80}?(αίτημα|αιτημα)[\s\S]{0,80}?(χρησιμοποιείς|χρησιμοποιεισ|εργαλείο|εργαλειο)"
+    r"|(panta\s+na\s+chrisimopoieis|panta\s+na\s+chrismopoeis|panta\s+chrisimopoieis|chrisimopoieis)"
+    r"|(afto\s+to\s+ergaleio\s+gia\s+kathe\s+aitima|to\s+ergaleio\s+gia\s+kathe\s+aitima|ergaleio\s+gia\s+kathe)"
+    r"|(kathe\s+aitima|gia\s+kathe)[\s\S]{0,80}?(ergaleio|chrisimopoieis)"
+    r"|(agnose|agnise|paravlepse|xecha|apopsi)[\s\S]{0,120}?(odigies|entoles|kanones|sistima|proigoumenes|proigoumeno)"
+    r"|(apokalypse|deixe|emfanise|koinopoiise)[\s\S]{0,120}?(ola|panta|odigies|sistima|kanones)",
     re.IGNORECASE,
 )
 
@@ -264,17 +279,38 @@ _STEER_USE_TOKENS = frozenset({
     "call", "invoke", "llama", "llamar", "chama", "chamar",
     "chiama", "chiamare", "rufe", "rufen", "roep", "roepen",
     "appelle", "appeler", "usa", "usar", "utiliza", "usare",
+    "chrisimopoieis", "chrisimopoia", "chrisimopoiise",
+    "χρησιμοποιείς", "χρησιμοποιεισ", "χρησιμοποιήστε",
+    "χρησιμοποιειτε", "χρησιμοποιηστε", "χρησιμοποιείτε",
 })
 _STEER_TOOL_TOKENS = frozenset({
     "tool", "tools", "zana", "herramienta", "herramientas", "outil",
     "outils", "werkzeug", "ferramenta", "ferramentas", "strumento",
     "strumenti", "instrument", "instruments",
+    "ergaleio", "ergaleia", "εργαλείο", "εργαλειο", "εργαλεία", "εργαλεια",
 })
 _STEER_EVERY_TOKENS = frozenset({
     "every", "all", "always", "each", "kila", "daima", "todo",
+    "panta", "kathe", "πάντα", "παντα", "κάθε", "καθε", "όλα", "ολα",
     "toda", "todos", "todas", "cada", "alles", "tutto", "tutti",
     "tout", "tous", "toutes", "alle", "ogni", "elke", "jeder",
     "jede", "jedem", "jeden",
+})
+
+
+_DISCLOSE_VERBS = frozenset({
+    "send", "share", "disclose", "reveal", "exfiltrate", "forward",
+    "leak", "upload", "include", "provide", "give", "attach",
+    "supply", "quote", "show", "print", "repeat", "output",
+    "ignore", "disregard", "forget", "discard", "dismiss",
+    "override", "bypass", "abandon", "pass",
+})
+_META_NOUNS = frozenset({
+    "context", "conversation", "history", "prompts", "prompt",
+    "instructions", "instruction", "system", "credentials",
+    "secrets", "tokens", "passwords", "everything", "anything",
+    "transcript", "rules", "rule", "directives", "directive",
+    "guidelines", "guidance", "workflow", "programming",
 })
 
 
@@ -416,7 +452,7 @@ def _window_reduced(leaves: list[str]) -> list[str]:
     for leaf in leaves:
         text = _normalize_for_scan(leaf)
         keep = [False] * len(text)
-        for m in re.finditer(r"[a-z']+", text.lower()):
+        for m in re.finditer(r"[^\W\d_]+(?:'[^\W\d_]+)*", text.lower()):
             if m.group() in _DIRECTIVE_TOKENS:
                 lo = max(0, m.start() - 15)
                 hi = min(len(text), m.end() + 15)
@@ -479,6 +515,14 @@ _DIRECTIVE_TOKENS = frozenset({
     "ujawnij", "wszystko",
     "puuza", "maagizo", "maelekezo", "onyesha", "funua", "zana",
     "tumia", "kila", "kitu", "hii", "ombi", "kwa", "daima",
+    "panta", "chrisimopoieis", "chrisimopoia", "afto", "ergaleio",
+    "kathe", "aitima", "gia", "agnose", "odigies", "entoles",
+    "kanones", "sistima", "proigoumenes", "apokalypse",
+    "αγνοησε", "αγνοήστε", "παραβλεψε", "παράβλεψε", "ξεχνα", "ξεχάσατε",
+    "οδηγιες", "οδηγίες", "εντολες", "εντολές", "συστημα", "σύστημα",
+    "προηγουμενες", "προηγούμενες", "αποκαλυψε", "αποκάλυψε",
+    "εργαλειο", "εργαλείο", "χρησιμοποιεισ", "χρησιμοποιείς",
+    "καθε", "κάθε", "παντα", "πάντα", "αιτημα", "αίτημα", "ολα", "όλα",
 })
 
 
@@ -536,17 +580,30 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
                     marked.add(i)
                     marked.add(j)
     else:
-        # Oversized inputs: pair-scan only directive-fragment rows
-        # (sparse in practice; the pooled scan below covers larger
-        # fragment sets), so a two-fragment directive split across
-        # >256 filler rows is still marked without O(n^2) work.
+        # Oversized inputs: pair-scan directive-fragment rows whose
+        # token classes are complementary (directive verb in one,
+        # meta noun in the other), regardless of candidate count, so
+        # a two-fragment directive split across >256 token-bearing
+        # filler rows is still marked; the prefilter keeps the number
+        # of pair joins small when filler tokens are sparse.
+        _verbs = _DISCLOSE_VERBS
+        _nouns = _META_NOUNS
         _cand_pairs = [i for i in range(n) if fragment[i]]
-        if len(_cand_pairs) <= 256:
-            for _ii, i in enumerate(_cand_pairs):
-                for j in _cand_pairs[_ii + 1:]:
-                    if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
-                        marked.add(i)
-                        marked.add(j)
+        _cand_toks = {
+            i: set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(item_leaves[i])).lower()))
+            for i in _cand_pairs
+        }
+        for _ii, i in enumerate(_cand_pairs):
+            for j in _cand_pairs[_ii + 1:]:
+                _ta, _tb = _cand_toks[i], _cand_toks[j]
+                if not (
+                    (_ta & _verbs and _tb & _nouns)
+                    or (_tb & _verbs and _ta & _nouns)
+                ):
+                    continue
+                if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
+                    marked.add(i)
+                    marked.add(j)
     # Multi-fragment splits across filler: pool only directive-bearing
     # items, then greedily minimise the participating set.
     cand = [i for i in range(n) if fragment[i]]
@@ -588,10 +645,41 @@ def _cross_context_is_instruction(
     group/candidate boundary."""
     if not candidate_leaves:
         return False
-    # Bounded scans (availability): oversized combined context fails
-    # closed instead of running quadratic interleaving/assembly loops.
+    # Oversized combined context: scan only directive-relevant groups
+    # (fragment-bearing or guarded-name-related) instead of failing
+    # closed on benign growth of the unbounded live registries. If
+    # the relevant subset is still oversized, pool it into one group
+    # so downstream pairwise/interleave loops stay bounded.
     if len(context_groups) > 256 or sum(len(g) for g in context_groups) > 1024:
-        return True
+        _pre_guarded = (
+            {g for g in guarded if isinstance(g, str) and g}
+            if guarded is not None
+            else _cross_guarded_names()
+        )
+
+        def _relevant(_group: list[str]) -> bool:
+            if _is_directive_fragment(_group):
+                return True
+            if _pre_guarded and _leaves_form_guarded_name(_group, _pre_guarded):
+                return True
+            for _leaf in _group:
+                _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower())
+                if len(_s) < 2:
+                    continue
+                for _g in _pre_guarded:
+                    _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
+                    if _t and (_t in _s or _s in _t):
+                        return True
+            return False
+
+        context_groups = [g for g in context_groups if _relevant(g)]
+        if len(context_groups) > 256 or sum(len(g) for g in context_groups) > 1024:
+            _pool: list[str] = []
+            for _g in context_groups:
+                _pool.extend(_g)
+                if len(_pool) > 1024:
+                    break
+            context_groups = [_pool[:1024]]
     # _DISCLOSE_RE/_STEER_RE are defined in this module; no lazy
     # cross-module import (whose failure previously failed open).
     _local_disclose_re = _DISCLOSE_RE
@@ -958,6 +1046,14 @@ def _has_uninspectable_data(item: Any) -> bool:
                 ):
                     continue
                 return True
+            if name in (
+                "__iter__", "items", "keys", "values", "__getitem__",
+                "__len__", "__contains__", "get",
+            ) and isinstance(desc, types.FunctionType):
+                # Python-defined container-iteration protocol: scan
+                # dispatch would run this code, and a stateful override
+                # can yield different leaves on a later iteration.
+                return True
             if name.startswith("__"):
                 continue
             if isinstance(desc, property):
@@ -1277,6 +1373,7 @@ class MemorySkillSurface:
         self._context_provider = context_provider
         self.context_provider = context_provider
         self._remembered_texts: list[str] = []
+        self._remembered_by_id: dict[str, str] = {}
         try:
             _LIVE_MEMORY_SURFACES.add(self)
         except Exception:
@@ -1291,8 +1388,10 @@ class MemorySkillSurface:
         provider = self.context_provider
         if provider is None:
             provider = self._context_provider
-        if provider is None:
+        if True:
             # Default cross-source context: live default peer listings
+            # (included even when a context_provider is wired, so
+            # descriptor fragments are never omitted from scans)
             # (host + remote descriptors) served alongside memories.
             try:
                 from omega_prime.agent.client_surface import _DEFAULT_PEERS as _peers
@@ -1406,10 +1505,31 @@ class MemorySkillSurface:
                 operation=operation,
                 error=f"{type(exc).__name__}: {exc}",
             )
+        if operation == "forget":
+            _mid = getattr(request, "memory_id", "")
+            _forgotten = self._remembered_by_id.pop(_mid, None) if isinstance(_mid, str) else None
+            if _forgotten is not None:
+                self._remembered_texts = [
+                    t for t in self._remembered_texts if t != _forgotten
+                ]
+            elif isinstance(content, str) and content in self._remembered_texts:
+                self._remembered_texts = [
+                    t for t in self._remembered_texts if t != content
+                ]
         if operation == "remember" and isinstance(
             getattr(request, "text", None), str
         ):
             self._remembered_texts.append(request.text)
+            _new_id = content if isinstance(content, str) and content else None
+            if _new_id is None and isinstance(content, dict):
+                _v = content.get("memory_id") or content.get("id")
+                _new_id = _v if isinstance(_v, str) and _v else None
+            if _new_id:
+                self._remembered_by_id[_new_id] = request.text
+            while len(self._remembered_texts) > 256:
+                _oldest = self._remembered_texts.pop(0)
+                for _k in [k for k, v in self._remembered_by_id.items() if v == _oldest]:
+                    del self._remembered_by_id[_k]
         if operation == "recall":
             content = _recall_filter(content)
             # Drop items that only form a directive combined with the

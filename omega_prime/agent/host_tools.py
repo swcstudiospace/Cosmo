@@ -28,6 +28,8 @@ from omega_prime.agent.client_surface import (
     _evict_cached_name_from_default_remote_peers,
     _combined_served_listing_unsafe,
     _evict_cached_name_from_peer,
+    _MAX_DESCRIPTOR_STRING_BYTES,
+    _MAX_DESCRIPTOR_TOTAL_BYTES,
     _listing_conflicts_with_live_context,
     _peer_eviction_candidates,
     _peer_listed_tools,
@@ -219,6 +221,16 @@ class HostBridge:
         schema_texts = list(_strings_in(stored.input_schema))
         desc = stored.description
         all_texts = [stored.name, desc] + schema_texts
+        _total_bytes = 0
+        for _t in [_strings_in(stored.input_schema)]:
+            pass
+        for _t in all_texts:
+            _b = len(_t.encode("utf-8", "ignore")) if isinstance(_t, str) else 0
+            if _b > _MAX_DESCRIPTOR_STRING_BYTES:
+                raise ValueError(f"host tool {tool.name!r} descriptor too large to validate")
+            _total_bytes += _b
+            if _total_bytes > _MAX_DESCRIPTOR_TOTAL_BYTES:
+                raise ValueError(f"host tool {tool.name!r} descriptor too large to validate")
         combined = [desc] + schema_texts
         for sep in ("", " "):
             combined.append(sep.join([desc] + schema_texts))
@@ -366,6 +378,7 @@ class HostBridge:
                 _served_listing_unsafe(served, guarded_refs)
                 or any(_tool_references_guarded(d, guarded_refs) for d in served)
                 or _combined_served_listing_unsafe(served, _peer_listed_tools(self, "host"), guarded)
+                or _listing_conflicts_with_live_context(served, guarded)
             )
         finally:
             self._revalidating_descriptors = False
@@ -520,6 +533,9 @@ class HostBridge:
                     return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
         try:
             self._served_result_leaves.append(list(final_leaves))
+            while len(self._served_result_leaves) > 256:
+                self._served_result_leaves.pop(0)
+            del self._served_result_leaves[:-256]
         except Exception:
             pass
         return HostToolResult(ok=True, tool=name, content=final_content)

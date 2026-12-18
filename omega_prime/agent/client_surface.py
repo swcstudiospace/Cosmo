@@ -41,6 +41,8 @@ _TOOL_KEYS = frozenset({"name", "description", "input_schema", "read_only", "ori
 # amplifying CPU on every validation/revalidation pass.
 _MAX_LISTING_TOOLS = 128
 _MAX_DESCRIPTOR_TEXTS = 64
+_MAX_DESCRIPTOR_STRING_BYTES = 65536
+_MAX_DESCRIPTOR_TOTAL_BYTES = 262144
 
 
 def _default_reserved_names() -> frozenset[str]:
@@ -692,7 +694,7 @@ def _listing_conflicts_with_live_context(tools: Any, guarded: Any) -> bool:
     if not contexts:
         return False
     dicts = [t for t in tools if isinstance(t, dict)]
-    if len(dicts) > _MAX_LISTING_TOOLS or len(contexts) > 256:
+    if len(dicts) > _MAX_LISTING_TOOLS:
         return True
     for tool in dicts:
         if _cross_context_is_instruction(contexts, list(_strings_in(tool)), guarded):
@@ -937,6 +939,14 @@ class ToolDirectory:
             # scan no-separator joins too (a word or guarded name split
             # across two schema fields, or across name/description/schema
             # in any order, must not evade), plus every adjacent pairing.
+            _total_bytes = 0
+            for _t in list(_strings_in(tool)):
+                _b = len(_t.encode("utf-8", "ignore")) if isinstance(_t, str) else 0
+                if _b > _MAX_DESCRIPTOR_STRING_BYTES:
+                    raise ValueError(f"remote tool {name!r} descriptor string too large to validate")
+                _total_bytes += _b
+                if _total_bytes > _MAX_DESCRIPTOR_TOTAL_BYTES:
+                    raise ValueError(f"remote tool {name!r} descriptor too large to validate")
             desc = descriptor_texts[0] if descriptor_texts else ""
             all_texts = [name, desc] + schema_texts
             combined = list(descriptor_texts)
