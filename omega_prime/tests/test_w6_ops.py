@@ -21,6 +21,7 @@ from omega_prime.agent.cron_authoring import (
     CronAuthoring,
     CronJobSpec,
     InMemoryScheduler,
+    cron_approval_binding,
     validate_schedule,
 )
 from omega_prime.agent.hermes_ops import (
@@ -147,16 +148,25 @@ def test_cron_schedule_validation():
             validate_schedule(bad)
 
 
+def _approve_cron(gate, spec) -> str:
+    req = gate.create(spec.name, binding=cron_approval_binding(spec))
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    return req.request_id
+
+
 def test_cron_authoring_over_in_memory_port():
-    authoring = CronAuthoring(InMemoryScheduler())
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    authoring = CronAuthoring(InMemoryScheduler(), approval_gate=gate)
     spec = CronJobSpec(name="nightly", schedule="@daily", payload="run the thing")
-    job_id = authoring.create(spec)
+    job_id = authoring.create(spec, approval_request_id=_approve_cron(gate, spec))
     assert authoring.list() == [spec]
+    dup = CronJobSpec(name="nightly", schedule="@daily", payload="x")
     with pytest.raises(ValueError, match="already exists"):
-        authoring.create(CronJobSpec(name="nightly", schedule="@daily", payload="x"))
+        authoring.create(dup, approval_request_id=_approve_cron(gate, dup))
     assert authoring.set_enabled(job_id, False) is True
-    assert spec.enabled is False
-    assert authoring.remove(job_id) is True
+    assert authoring.list()[0].enabled is False
+    req_id = _approve_cron(gate, authoring.list()[0])
+    assert authoring.remove(job_id, approval_request_id=req_id) is True
     assert authoring.list() == []
     with pytest.raises(ValueError, match="kind"):
         CronJobSpec(name="bad", schedule="@daily", payload="x", kind="weird")
@@ -319,7 +329,7 @@ def test_cron_command_job_requires_approval():
         )
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
     authoring2 = CronAuthoring(InMemoryScheduler(), approval_gate=gate)
-    req = gate.create("cmd")
+    req = gate.create("cmd", binding=cron_approval_binding(CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")))
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     job_id = authoring2.create(
         CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")

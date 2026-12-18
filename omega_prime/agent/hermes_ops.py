@@ -242,15 +242,17 @@ class ApprovalGate:
         # be configured AND presented: a per-approver token, or the shared
         # decider_token. Approvers configured without either refuse.
         authenticated = False
-        if self._approver_tokens:
-            expected = self._approver_tokens.get(decider)
-            if not expected or not token or not secrets.compare_digest(token, expected):
-                raise PermissionError("decide requires a valid token for this approver")
-            authenticated = True
-        if self._decider_token is not None:
-            if not token or not secrets.compare_digest(token, self._decider_token):
-                raise PermissionError("decide requires a valid decider token")
-            authenticated = True
+        if token:
+            if self._approver_tokens:
+                expected = self._approver_tokens.get(decider)
+                if expected and secrets.compare_digest(token, expected):
+                    authenticated = True
+            if self._decider_token is not None and secrets.compare_digest(
+                token, self._decider_token
+            ):
+                authenticated = True
+        if (self._approver_tokens or self._decider_token is not None) and not authenticated:
+            raise PermissionError("decide requires a valid approver or decider token")
         if self._approvers is not None:
             if decider not in self._approvers:
                 raise PermissionError(f"{decider!r} is not an authorized approver")
@@ -294,13 +296,15 @@ class ApprovalGate:
         if request.state != ApprovalState.APPROVED:
             return None
         bound = request.binding or ""
-        if bound and binding and bound != binding:
-            raise PermissionError("approval binding does not match this payload")
-        if bound and not binding:
-            raise PermissionError("approval requires a payload binding")
         detail_digest = (request.detail or "").strip()
-        if not bound and detail_digest and binding and detail_digest != binding:
-            raise PermissionError("approval binding does not match this payload")
+        stored = bound or detail_digest
+        if binding:
+            # A presented payload binding must match a binding stored at
+            # approval-creation time; unbound approvals authorize nothing.
+            if not stored or stored != binding:
+                raise PermissionError("approval binding does not match this payload")
+        elif bound:
+            raise PermissionError("approval requires a payload binding")
         request.state = ApprovalState.CONSUMED
         return request
 

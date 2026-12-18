@@ -409,8 +409,12 @@ class SpeculativeRunner:
         pre_validator: Callable[[Any], bool] | None = None,
         compensate: Callable[[Any, Any], Any] | None = None,
         rollback: Callable[[Any, Any], Any] | None = None,
-        side_effectful: bool = False,
+        side_effectful: bool | None = None,
     ) -> SpeculativeOutcome:
+        # Default to side-effectful: pure executors must opt out explicitly,
+        # so external effects never run before validation unguarded.
+        if side_effectful is None:
+            side_effectful = True
         compensate = compensate or rollback
         if side_effectful and pre_validator is None and compensate is None:
             raise ValueError(

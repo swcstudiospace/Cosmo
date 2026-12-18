@@ -19,6 +19,7 @@ rather than failing inside the scheduler later.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Collection
@@ -135,14 +136,18 @@ class InMemoryScheduler:
             raise ValueError(f"a cron job named {spec.name!r} already exists")
         self._counter += 1
         job_id = f"cron-{self._counter}"
-        self._jobs[job_id] = spec
+        self._jobs[job_id] = copy.deepcopy(spec)
         return job_id
+
+    def get(self, job_id: str) -> CronJobSpec | None:
+        spec = self._jobs.get(job_id)
+        return copy.deepcopy(spec) if spec is not None else None
 
     def remove(self, job_id: str) -> bool:
         return self._jobs.pop(job_id, None) is not None
 
     def list(self) -> list[CronJobSpec]:
-        return list(self._jobs.values())
+        return [copy.deepcopy(spec) for spec in self._jobs.values()]
 
     def set_enabled(self, job_id: str, enabled: bool) -> bool:
         spec = self._jobs.get(job_id)
@@ -173,9 +178,12 @@ class CronAuthoring:
         self._allowed_commands = (
             frozenset(allowed_commands) if allowed_commands is not None else None
         )
+        self._specs: dict[str, CronJobSpec] = {}
 
-    def _require_command_approval(self, spec: CronJobSpec, kwargs: dict) -> None:
-        if self._allowed_commands is not None and spec.payload.strip() not in self._allowed_commands:
+    def _require_approval(
+        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False
+    ) -> None:
+        if check_allowlist and self._allowed_commands is not None and spec.payload.strip() not in self._allowed_commands:
             raise PermissionError(f"command payload {spec.payload!r} is not allowlisted")
         gate = self._approval_gate
         if gate is None:
@@ -210,19 +218,54 @@ class CronAuthoring:
                 f"not cron command job {spec.name!r}"
             )
 
+    def _find_spec(self, job_id: str) -> CronJobSpec | None:
+        tracked = self._specs.get(job_id)
+        if tracked is not None:
+            return copy.deepcopy(tracked)
+        get = getattr(self._scheduler, "get", None)
+        if callable(get):
+            found = get(job_id)
+            return copy.deepcopy(found) if found is not None else None
+        return None
+
     def create(self, spec: CronJobSpec, **kwargs: Any) -> str:
         if spec.kind == "command":
-            self._require_command_approval(spec, kwargs)
-        return self._scheduler.add(spec)
+            self._require_approval(spec, kwargs, check_allowlist=True)
+        elif spec.enabled:
+            self._require_approval(spec, kwargs)
+        job_id = self._scheduler.add(copy.deepcopy(spec))
+        self._specs[job_id] = copy.deepcopy(spec)
+        return job_id
 
     def list(self) -> list[CronJobSpec]:
         return self._scheduler.list()
 
-    def remove(self, job_id: str) -> bool:
-        return self._scheduler.remove(job_id)
+    def remove(self, job_id: str, **kwargs: Any) -> bool:
+        spec = self._find_spec(job_id)
+        if spec is None:
+            raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
+        self._require_approval(spec, kwargs)
+        removed = self._scheduler.remove(job_id)
+        if removed:
+            self._specs.pop(job_id, None)
+        return removed
 
-    def set_enabled(self, job_id: str, enabled: bool) -> bool:
-        return self._scheduler.set_enabled(job_id, enabled)
+    def set_enabled(self, job_id: str, enabled: bool, **kwargs: Any) -> bool:
+        if not enabled:
+            ok = self._scheduler.set_enabled(job_id, enabled)
+            if ok and job_id in self._specs:
+                self._specs[job_id].enabled = False
+            return ok
+        spec = self._find_spec(job_id)
+        if spec is None:
+            raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
+        target = copy.deepcopy(spec)
+        target.enabled = True
+        self._require_approval(target, kwargs)
+        ok = self._scheduler.set_enabled(job_id, enabled)
+        if ok and job_id in self._specs:
+            self._specs[job_id].enabled = True
+        return ok
 
 
 __all__ = [

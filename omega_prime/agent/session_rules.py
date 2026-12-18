@@ -49,7 +49,7 @@ def _has_dangerous_alternation(pattern: str) -> bool:
 _MATCH_TIMEOUT_SECONDS = 1.0
 
 
-class _MatchTimeout(Exception):
+class _MatchTimeout(TimeoutError):
     pass
 
 
@@ -64,7 +64,7 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         try:
             return compiled.search(target) is not None
         except _MatchTimeout:
-            return False
+            raise
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
@@ -76,6 +76,8 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
     worker.join(_MATCH_TIMEOUT_SECONDS)
+    if worker.is_alive():
+        raise _MatchTimeout("session rule match timed out")
     return bool(result and result[0])
 
 
@@ -194,7 +196,13 @@ class SessionRules:
     def evaluate(self, descriptor: dict) -> RuleEffects:
         effects = RuleEffects()
         for rule in self._rules:
-            if not rule.enabled or not rule.matches(descriptor):
+            if not rule.enabled:
+                continue
+            try:
+                matched = rule.matches(descriptor)
+            except TimeoutError:
+                matched = True  # fail closed: protective effects still apply
+            if not matched:
                 continue
             effects.matched.append(rule.name)
             for pin in rule.pin_context:

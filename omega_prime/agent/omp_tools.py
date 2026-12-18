@@ -167,7 +167,11 @@ class EditEngine:
     """
 
     def __init__(self, protected_roots=None) -> None:
-        self._protected_roots = [Path(p).resolve() for p in (protected_roots or [])]
+        roots = [Path(p).resolve() for p in (protected_roots or [])]
+        default_skills = Path(__file__).resolve().parent.parent / "skills"
+        if default_skills not in roots:
+            roots.append(default_skills)
+        self._protected_roots = roots
 
     def replace(
         self,
@@ -227,6 +231,11 @@ class EditEngine:
     ) -> EditResult:
         """Apply :meth:`replace` to a file's UTF-8 text and write it back."""
         resolved = Path(path).resolve()
+        if resolved.name == "SKILL.md" or "skills" in resolved.parts[-3:-1]:
+            raise PermissionError(
+                "refusing generic edit of a skill document; "
+                "use the approval-gated ManageSkill surface"
+            )
         for root in self._protected_roots:
             if resolved == root or root in resolved.parents:
                 raise PermissionError(

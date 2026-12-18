@@ -223,12 +223,12 @@ class WorkingMemory:
             if entry is None:
                 raise MemoryNotFoundError(entry_id)
             originals.append(entry)
-        summary_text = summarizer(list(originals))
-        # A reflection can never gain importance over its least important
-        # original, and only originals no more important than the capped
-        # reflection are superseded, so a low-importance planted entry
-        # cannot displace higher-importance legitimate entries.
-        cap = min(e.importance for e in originals)
+        # Snapshot pristine copies and fix the cap before the summarizer
+        # runs; it receives its own copies, so its mutations can neither
+        # lower the cap nor be persisted by the supersession writes below.
+        pristine = [replace(e) for e in originals]
+        cap = min(e.importance for e in pristine)
+        summary_text = summarizer([replace(e) for e in pristine])
         effective = cap if importance is None else max(0.0, min(cap, importance))
         new_id = self.retain(
             summary_text,
@@ -237,7 +237,7 @@ class WorkingMemory:
             source="reflect",
             importance=effective,
         )
-        for entry in originals:
+        for entry in pristine:
             if entry.importance <= effective:
                 self.store.update(replace(entry, superseded=True, superseded_by=new_id))
         return new_id
