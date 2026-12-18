@@ -14,9 +14,24 @@ z,
 type ActionsModule,
 type Ctx,
 } from "@hatch/space-sdk";
-import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
+import {
+  claimWindowStart,
+  deriveStatusFromWaveAggregate,
+  emptyEntryAggregate,
+  emptyWaveAggregate,
+  findEnteredStatuses,
+  flattenNoteText,
+  lastActivityFromAggregate,
+  parseWaveTransition,
+  sanitizeStructuredText,
+  toolCallStatsFromAggregate,
+  waveTransitionMatches,
+  type EntryAggregate,
+  type WaveAggregate,
+} from "./logic";
 
 type TaskRow = typeof schema.tasks.$inferSelect;
 type WaveRow = typeof schema.waves.$inferSelect;
@@ -346,37 +361,6 @@ function computeLiveness(
     ageMinutes,
     limitMinutes,
     feedDarkAfterMinutes: FEED_DARK_AFTER_MINUTES,
-  };
-}
-
-function summarize(
-  task: TaskRow,
-  waveRows: WaveRow[],
-  entryRows: EntryRow[],
-): z.infer<typeof taskSummary> {
-  const d = deriveStatus(task, waveRows);
-  const lastActivity = computeLastActivity(task, entryRows);
-  const current = computeCurrentActivity(entryRows);
-  return {
-    id: task.id,
-    title: task.title,
-    promptPreview: task.prompt.length > 140 ? `${task.prompt.slice(0, 140)}…` : task.prompt,
-    status: d.status,
-    statusManual: d.manual,
-    statusLine: d.statusLine,
-    waveTotal: d.total,
-    wavesDone: d.done,
-    wavesRunning: d.running,
-    wavesBlocked: d.blocked,
-    entryCount: entryRows.length,
-    replyCount: entryRows.filter((e) => e.kind === "reply").length,
-    createdAt: task.createdAt.toISOString(),
-    updatedAt: task.updatedAt.toISOString(),
-    lastActivityAt: lastActivity.toISOString(),
-    currentActivity: current,
-    slaLimitMinutes: task.slaLimitMinutes ?? null,
-    liveness: computeLiveness(task, d.status, lastActivity, current),
-    trackerSync: normalizeTrackerSync(task.trackerSync),
   };
 }
 
@@ -1807,14 +1791,11 @@ function ruleMatches(
   return true;
 }
 
-// Flattens caller-supplied text that will be interpolated into a
-// system-authored note (PR #135 review F-85): control characters and
-// newlines become spaces, so recorded fields can never forge line
-// structure — a fake entry header, a fake system line — inside a note
-// the thread renders as system speech.
-function flattenNoteText(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f]+/g, " ");
-}
+// flattenNoteText lives in ./logic (pure, unit-tested): it flattens
+// caller-supplied text interpolated into a system-authored note
+// (PR #135 review F-85), and its sibling sanitizeStructuredText
+// additionally disarms the structured status-entry syntax in free text
+// interpolated into status entries (PR #135 follow-up F-110).
 
 // One-line human summary of a bus event for a rule note: the type, the
 // owning task, and the payload's identifying fields where present.
@@ -1938,34 +1919,56 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
   const now = new Date();
   await ensureSeededConsumers(ctx);
 
-  const busRows = await db
+  // F-69: the bus and entry logs are aggregated in SQL — per-type and
+  // per-task COUNTs, first/last bus rows via ORDER BY + LIMIT, and a
+  // MAX over thread entries — instead of loading both logs whole and
+  // counting in JS on every poll.
+  const b = schema.busEvents;
+  const [busTotalRow] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(b);
+  const busTotal = busTotalRow?.n ?? 0;
+  const perTypeRows = await db
+    .select({ type: b.type, n: sql<number>`count(*)` })
+    .from(b)
+    .groupBy(b.type);
+  const counts = new Map<BusEventType, number>(
+    perTypeRows.map((r) => [r.type, r.n]),
+  );
+  const [firstBus] = await db
     .select()
-    .from(schema.busEvents)
-    .orderBy(asc(schema.busEvents.globalSeq));
-  const firstBus = busRows[0] ?? null;
-  const lastBus = busRows[busRows.length - 1] ?? null;
+    .from(b)
+    .orderBy(asc(b.globalSeq))
+    .limit(1);
+  const [lastBus] = await db
+    .select()
+    .from(b)
+    .orderBy(desc(b.globalSeq))
+    .limit(1);
   const latestGlobalSeq = lastBus ? lastBus.globalSeq : 0;
-  const counts = new Map<BusEventType, number>();
-  for (const row of busRows) counts.set(row.type, (counts.get(row.type) ?? 0) + 1);
 
-  const dlqRows = await db.select({ id: schema.deadLetters.id }).from(schema.deadLetters);
+  const [dlqCountRow] = await db
+    .select({ n: sql<number>`count(*)` })
+    .from(schema.deadLetters);
+  const dlqCount = dlqCountRow?.n ?? 0;
   const consumerRows = await db
     .select()
     .from(schema.consumers)
     .orderBy(asc(schema.consumers.id));
-  const entryRows = await db.select().from(schema.threadEntries);
   const taskRows = await db.select().from(schema.tasks).orderBy(asc(schema.tasks.id));
-  const pendingApprovalRows = await db
-    .select({ id: schema.approvals.id })
+  const [pendingApprovalRow] = await db
+    .select({ n: sql<number>`count(*)` })
     .from(schema.approvals)
     .where(eq(schema.approvals.status, "pending"));
+  const pendingApprovals = pendingApprovalRow?.n ?? 0;
 
-  let latestEntry: Date | null = null;
-  for (const e of entryRows) {
-    if (latestEntry === null || e.createdAt.getTime() > latestEntry.getTime()) {
-      latestEntry = e.createdAt;
-    }
-  }
+  const [latestEntryRow] = await db
+    .select({
+      m: sql<number | null>`max(${schema.threadEntries.createdAt})`,
+    })
+    .from(schema.threadEntries);
+  const latestEntry =
+    latestEntryRow?.m != null ? new Date(latestEntryRow.m) : null;
 
   // Latest tracker-sync record across tasks (the reconcile-visible signal
   // stored in-Space): the max checkedAt over tasks carrying a record.
@@ -1980,65 +1983,114 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
     }
   }
 
-  // Error rates from the entry log, reusing the telemetry computation.
+  // Error rates from the entry log, aggregated in SQL (F-69): counts of
+  // tool calls by outcome, overall and for the last 24 hours.
   const dayAgo = new Date(now.getTime() - 24 * 3600 * 1000);
-  const rateOf = (rows: EntryRow[]) => {
-    const stats = computeToolCallStats(rows);
-    const completed = stats.ok + stats.error;
+  const callRate = async (since: Date | null) => {
+    const te = schema.threadEntries;
+    const conditions = [eq(te.kind, "tool_call")];
+    if (since) conditions.push(gte(te.createdAt, since));
+    const [row] = await db
+      .select({
+        total: sql<number>`count(*)`,
+        ok: sql<number>`coalesce(sum(case when ${te.toolStatus} = 'ok' then 1 else 0 end), 0)`,
+        error: sql<number>`coalesce(sum(case when ${te.toolStatus} = 'error' then 1 else 0 end), 0)`,
+      })
+      .from(te)
+      .where(and(...conditions));
+    const total = row?.total ?? 0;
+    const ok = row?.ok ?? 0;
+    const error = row?.error ?? 0;
+    const completed = ok + error;
     return {
-      calls: stats.total,
+      calls: total,
       completed,
-      errors: stats.error,
-      errorRate: completed > 0 ? stats.error / completed : null,
+      errors: error,
+      errorRate: completed > 0 ? error / completed : null,
     };
   };
+  const rateOverall = await callRate(null);
+  const rateLast24h = await callRate(dayAgo);
 
   // Chain linkage (read-time only): per task, bus events at or after the
   // task's chain genesis entry time, and at or after its chain head entry
   // time. Tasks without a chain report nulls — no genesis exists to count
-  // from, and nothing is inferred.
-  const entryById = new Map(entryRows.map((e) => [e.id, e]));
-  const busByTask = new Map<number, BusEventRow[]>();
-  for (const ev of busRows) {
-    if (ev.taskId === null) continue;
-    const list = busByTask.get(ev.taskId) ?? [];
-    list.push(ev);
-    busByTask.set(ev.taskId, list);
-  }
-  const linkageTasks = taskRows.map((t) => {
-    const taskEvents = busByTask.get(t.id) ?? [];
-    const genesis =
-      t.chainGenesisEntryId !== null ? entryById.get(t.chainGenesisEntryId) : undefined;
-    const head =
-      t.chainHeadEntryId !== null ? entryById.get(t.chainHeadEntryId) : undefined;
-    return {
-      taskId: t.id,
-      title: t.title,
-      chainStarted: genesis !== undefined,
-      busEventsTotal: taskEvents.length,
-      busEventsSinceGenesis: genesis
-        ? taskEvents.filter((ev) => ev.createdAt.getTime() >= genesis.createdAt.getTime())
-            .length
-        : null,
-      busEventsSinceHead: head
-        ? taskEvents.filter((ev) => ev.createdAt.getTime() >= head.createdAt.getTime())
-            .length
-        : null,
-    };
-  });
+  // from, and nothing is inferred. Counts are SQL COUNTs (F-69): per-task
+  // totals via GROUP BY, the since-genesis / since-head counts via a
+  // COUNT per chained task against its entry's createdAt — only the
+  // genesis/head entry rows themselves are loaded, by id.
+  const busCountByTaskRows = await db
+    .select({ taskId: b.taskId, n: sql<number>`count(*)` })
+    .from(b)
+    .where(sql`${b.taskId} is not null`)
+    .groupBy(b.taskId);
+  const busCountByTask = new Map(
+    busCountByTaskRows
+      .filter((r) => r.taskId !== null)
+      .map((r) => [r.taskId as number, r.n]),
+  );
+  const chainEntryIds = [
+    ...new Set(
+      taskRows.flatMap((t) =>
+        [t.chainGenesisEntryId, t.chainHeadEntryId].filter(
+          (id): id is number => id !== null,
+        ),
+      ),
+    ),
+  ];
+  const chainEntryRows =
+    chainEntryIds.length > 0
+      ? await db
+          .select({
+            id: schema.threadEntries.id,
+            createdAt: schema.threadEntries.createdAt,
+          })
+          .from(schema.threadEntries)
+          .where(inArray(schema.threadEntries.id, chainEntryIds))
+      : [];
+  const entryTimeById = new Map(chainEntryRows.map((r) => [r.id, r.createdAt]));
+  const countBusSince = async (taskId: number, since: Date): Promise<number> => {
+    const [row] = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(b)
+      .where(and(eq(b.taskId, taskId), gte(b.createdAt, since)));
+    return row?.n ?? 0;
+  };
+  const linkageTasks = await Promise.all(
+    taskRows.map(async (t) => {
+      const genesis =
+        t.chainGenesisEntryId !== null
+          ? entryTimeById.get(t.chainGenesisEntryId)
+          : undefined;
+      const head =
+        t.chainHeadEntryId !== null
+          ? entryTimeById.get(t.chainHeadEntryId)
+          : undefined;
+      return {
+        taskId: t.id,
+        title: t.title,
+        chainStarted: genesis !== undefined,
+        busEventsTotal: busCountByTask.get(t.id) ?? 0,
+        busEventsSinceGenesis: genesis
+          ? await countBusSince(t.id, genesis)
+          : null,
+        busEventsSinceHead: head ? await countBusSince(t.id, head) : null,
+      };
+    }),
+  );
 
   const replayFeeder = consumerRows.find((c) => c.name === "replay-feeder") ?? null;
 
   return {
     generatedAt: now.toISOString(),
     bus: {
-      totalEvents: busRows.length,
+      totalEvents: busTotal,
       perType: schema.BUS_EVENT_TYPES.map((type) => ({
         type,
         count: counts.get(type) ?? 0,
       })).filter((p) => p.count > 0),
       latestGlobalSeq,
-      dlqCount: dlqRows.length,
+      dlqCount,
       busStartSeq: firstBus ? firstBus.globalSeq : null,
       busStartedAt: firstBus ? firstBus.createdAt.toISOString() : null,
       ownerRepliesCount: counts.get("owner.reply_received") ?? 0,
@@ -2058,12 +2110,12 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
       latestTrackerSyncAgeSeconds: ageSeconds(latestTrackerSync, now),
     },
     queues: {
-      dlqCount: dlqRows.length,
-      pendingApprovals: pendingApprovalRows.length,
+      dlqCount,
+      pendingApprovals,
     },
     errorRates: {
-      last24h: rateOf(entryRows.filter((e) => e.createdAt.getTime() >= dayAgo.getTime())),
-      overall: rateOf(entryRows),
+      last24h: rateLast24h,
+      overall: rateOverall,
     },
     chainLinkage: {
       note: "Read-time linkage only: the Wave 4 hash chain stays entry-based and is never rewritten or re-sealed by the bus. Counts are bus events whose time is at or after the task's chain genesis (or current head) entry time, so the W9 replay and the chain can be read together.",
@@ -2072,7 +2124,7 @@ async function computeBusHealth(ctx: Ctx): Promise<BusHealthOut> {
     replay: {
       feederCursor: replayFeeder ? replayFeeder.cursor : null,
       feederLag: replayFeeder ? Math.max(0, latestGlobalSeq - replayFeeder.cursor) : null,
-      eventsAvailable: busRows.length,
+      eventsAvailable: busTotal,
       busStartSeq: firstBus ? firstBus.globalSeq : null,
       note: "Replay readiness: a W9-style reconstruction can replay every event on the bus from its start point; the replay-feeder's cursor shows how far that replay has been consumed, and its lag is what remains.",
     },
@@ -2721,8 +2773,26 @@ function computeFleetHealthRow(
   const d = deriveStatus(task, waveRows);
   const lastActivity = computeLastActivity(task, entryRows);
   const current = computeCurrentActivity(entryRows);
-  const live = computeLiveness(task, d.status, lastActivity, current, now);
   const stats = computeToolCallStats(entryRows);
+  return buildFleetHealthRow(task, d, lastActivity, current, stats, entryRows, now);
+}
+
+// The health-row computation shared by the row-based path above and
+// the SQL-aggregate fleet path (PR #135 follow-up F-69): everything the
+// computation needs arrives as arguments — derived status, last
+// activity, current activity, tool-call stats, and the task's status
+// entries (the only entries block-age derivation reads) — so the fleet
+// poll never has to load whole threads to produce the same row.
+function buildFleetHealthRow(
+  task: TaskRow,
+  d: ReturnType<typeof deriveStatus>,
+  lastActivity: Date,
+  current: z.infer<typeof currentActivity>,
+  stats: ToolCallStats,
+  entryRows: EntryRow[],
+  now: Date = new Date(),
+): FleetHealthRow {
+  const live = computeLiveness(task, d.status, lastActivity, current, now);
   const completed = stats.ok + stats.error;
   const errorRate = completed > 0 ? stats.error / completed : null;
   const tracker = normalizeTrackerSync(task.trackerSync);
@@ -2842,6 +2912,190 @@ function computeFleetHealthRow(
     etaDays,
     lastActivityAt: lastActivity.toISOString(),
     createdAt: task.createdAt.toISOString(),
+  };
+}
+
+// — SQL-aggregate fleet reads (PR #135 follow-up F-69) ————————————————————
+// The 3-second poll paths (listTasks, getTelemetry fleet, getFleetHealth,
+// getSparklines, computeBusHealth) used to load every task, wave and
+// thread entry into memory and filter/count in JS. The tallies those
+// paths actually need are aggregated here in SQL — GROUP BY task_id
+// with conditional sums and min/max over the timestamp columns — and
+// the pure builders in ./logic turn the tallies into the same response
+// shapes the row-based computations produce. The only entry rows still
+// loaded whole are the genuinely small subsets: currently-running tool
+// calls (for currentActivity) and status entries of currently-blocked
+// tasks (for block-age derivation, which parses entry bodies).
+
+async function fetchEntryAggregates(ctx: Ctx): Promise<Map<number, EntryAggregate>> {
+  const db = ctx.db<typeof schema>();
+  const e = schema.threadEntries;
+  const rows = await db
+    .select({
+      taskId: e.taskId,
+      entriesTotal: sql<number>`count(*)`,
+      updatesCount: sql<number>`coalesce(sum(case when ${e.kind} = 'update' then 1 else 0 end), 0)`,
+      repliesCount: sql<number>`coalesce(sum(case when ${e.kind} = 'reply' then 1 else 0 end), 0)`,
+      statusChangesCount: sql<number>`coalesce(sum(case when ${e.kind} = 'status' then 1 else 0 end), 0)`,
+      firstCreatedAt: sql<number | null>`min(${e.createdAt})`,
+      lastCreatedAt: sql<number | null>`max(${e.createdAt})`,
+      lastCompletedAt: sql<number | null>`max(${e.completedAt})`,
+      lastHeartbeatAt: sql<number | null>`max(${e.heartbeatAt})`,
+      callTotal: sql<number>`coalesce(sum(case when ${e.kind} = 'tool_call' then 1 else 0 end), 0)`,
+      callOk: sql<number>`coalesce(sum(case when ${e.kind} = 'tool_call' and ${e.toolStatus} = 'ok' then 1 else 0 end), 0)`,
+      callError: sql<number>`coalesce(sum(case when ${e.kind} = 'tool_call' and ${e.toolStatus} = 'error' then 1 else 0 end), 0)`,
+      callRunning: sql<number>`coalesce(sum(case when ${e.kind} = 'tool_call' and ${e.toolStatus} = 'running' then 1 else 0 end), 0)`,
+      durationSumMs: sql<number>`coalesce(sum(case when ${e.kind} = 'tool_call' and ${e.durationMs} is not null and ${e.durationMs} > 0 then ${e.durationMs} else 0 end), 0)`,
+      durationCount: sql<number>`coalesce(sum(case when ${e.kind} = 'tool_call' and ${e.durationMs} is not null and ${e.durationMs} > 0 then 1 else 0 end), 0)`,
+      durationMaxMs: sql<number | null>`max(case when ${e.kind} = 'tool_call' and ${e.durationMs} is not null and ${e.durationMs} > 0 then ${e.durationMs} end)`,
+    })
+    .from(e)
+    .groupBy(e.taskId);
+  const toDate = (n: number | null): Date | null =>
+    n === null || n === undefined ? null : new Date(n);
+  return new Map(
+    rows.map((r) => [
+      r.taskId,
+      {
+        taskId: r.taskId,
+        entriesTotal: r.entriesTotal,
+        updatesCount: r.updatesCount,
+        repliesCount: r.repliesCount,
+        statusChangesCount: r.statusChangesCount,
+        firstCreatedAt: toDate(r.firstCreatedAt),
+        lastCreatedAt: toDate(r.lastCreatedAt),
+        lastCompletedAt: toDate(r.lastCompletedAt),
+        lastHeartbeatAt: toDate(r.lastHeartbeatAt),
+        callTotal: r.callTotal,
+        callOk: r.callOk,
+        callError: r.callError,
+        callRunning: r.callRunning,
+        durationSumMs: r.durationSumMs,
+        durationCount: r.durationCount,
+        durationMaxMs: r.durationMaxMs,
+      } satisfies EntryAggregate,
+    ]),
+  );
+}
+
+async function fetchWaveAggregates(ctx: Ctx): Promise<Map<number, WaveAggregate>> {
+  const db = ctx.db<typeof schema>();
+  const w = schema.waves;
+  const rows = await db
+    .select({
+      taskId: w.taskId,
+      total: sql<number>`count(*)`,
+      done: sql<number>`coalesce(sum(case when ${w.status} = 'done' then 1 else 0 end), 0)`,
+      running: sql<number>`coalesce(sum(case when ${w.status} = 'running' then 1 else 0 end), 0)`,
+      blocked: sql<number>`coalesce(sum(case when ${w.status} = 'blocked' then 1 else 0 end), 0)`,
+      firstBlockedPosition: sql<number | null>`min(case when ${w.status} = 'blocked' then ${w.position} end)`,
+      currentPosition: sql<number | null>`min(case when ${w.status} <> 'done' then ${w.position} end)`,
+    })
+    .from(w)
+    .groupBy(w.taskId);
+  return new Map(rows.map((r) => [r.taskId, { ...r } satisfies WaveAggregate]));
+}
+
+// The latest currently-running tool call per task — a filtered subset
+// (kind + toolStatus in the WHERE clause), not the whole entry log.
+async function fetchRunningCallsByTask(ctx: Ctx): Promise<Map<number, EntryRow>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.threadEntries)
+    .where(
+      and(
+        eq(schema.threadEntries.kind, "tool_call"),
+        eq(schema.threadEntries.toolStatus, "running"),
+      ),
+    )
+    .orderBy(desc(schema.threadEntries.id));
+  const byTask = new Map<number, EntryRow>();
+  for (const row of rows) {
+    if (!byTask.has(row.taskId)) byTask.set(row.taskId, row);
+  }
+  return byTask;
+}
+
+function computeTaskTelemetryFromAggregate(
+  task: TaskRow,
+  waveAgg: WaveAggregate,
+  agg: EntryAggregate,
+): TaskTelemetry {
+  const toolCalls = toolCallStatsFromAggregate(agg);
+  const completed = toolCalls.ok + toolCalls.error;
+  const errorRate = completed > 0 ? toolCalls.error / completed : null;
+  let firstActivityAt: string | null = null;
+  let lastActivityAt: string | null = null;
+  let activeSpanHours = 0;
+  if (agg.entriesTotal > 0 && agg.firstCreatedAt) {
+    const firstMs = agg.firstCreatedAt.getTime();
+    let lastMs = agg.lastCreatedAt?.getTime() ?? firstMs;
+    if (agg.lastCompletedAt) lastMs = Math.max(lastMs, agg.lastCompletedAt.getTime());
+    if (agg.lastHeartbeatAt) lastMs = Math.max(lastMs, agg.lastHeartbeatAt.getTime());
+    firstActivityAt = new Date(firstMs).toISOString();
+    lastActivityAt = new Date(lastMs).toISOString();
+    activeSpanHours = Math.round(((lastMs - firstMs) / 3600000) * 10) / 10;
+  }
+  return {
+    taskId: task.id,
+    title: task.title,
+    entriesTotal: agg.entriesTotal,
+    updatesCount: agg.updatesCount,
+    repliesCount: agg.repliesCount,
+    statusChangesCount: agg.statusChangesCount,
+    toolCalls,
+    errorRate,
+    waves: { done: waveAgg.done, total: waveAgg.total },
+    firstActivityAt,
+    lastActivityAt,
+    activeSpanHours,
+    gateScore: null,
+    tokenSpend: null,
+  };
+}
+
+function computeFleetTotalsFromAggregates(
+  taskCount: number,
+  waveAggs: Map<number, WaveAggregate>,
+  entryAggs: Map<number, EntryAggregate>,
+): FleetTotals {
+  const fleet: EntryAggregate = { ...emptyEntryAggregate(0), taskId: 0 };
+  let wavesDone = 0;
+  let wavesTotal = 0;
+  for (const agg of entryAggs.values()) {
+    fleet.entriesTotal += agg.entriesTotal;
+    fleet.updatesCount += agg.updatesCount;
+    fleet.repliesCount += agg.repliesCount;
+    fleet.statusChangesCount += agg.statusChangesCount;
+    fleet.callTotal += agg.callTotal;
+    fleet.callOk += agg.callOk;
+    fleet.callError += agg.callError;
+    fleet.callRunning += agg.callRunning;
+    fleet.durationSumMs += agg.durationSumMs;
+    fleet.durationCount += agg.durationCount;
+    if (agg.durationMaxMs !== null) {
+      fleet.durationMaxMs =
+        fleet.durationMaxMs === null
+          ? agg.durationMaxMs
+          : Math.max(fleet.durationMaxMs, agg.durationMaxMs);
+    }
+  }
+  for (const agg of waveAggs.values()) {
+    wavesDone += agg.done;
+    wavesTotal += agg.total;
+  }
+  const toolCalls = toolCallStatsFromAggregate(fleet);
+  const completed = toolCalls.ok + toolCalls.error;
+  return {
+    taskCount,
+    entriesTotal: fleet.entriesTotal,
+    updatesCount: fleet.updatesCount,
+    repliesCount: fleet.repliesCount,
+    statusChangesCount: fleet.statusChangesCount,
+    toolCalls,
+    errorRate: completed > 0 ? toolCalls.error / completed : null,
+    waves: { done: wavesDone, total: wavesTotal },
   };
 }
 
@@ -3574,33 +3828,13 @@ const taskAtTimeResponse = z.object({
 });
 type TaskAtTimeResponse = z.infer<typeof taskAtTimeResponse>;
 
-function parseWaveTransition(body: string): { position: number; title: string; waveId: number | null; from: string; to: string } | null {
-  const m = body.match(/Wave\s+(\d+)\s+—\s+(.+?)(?:\s+\[#(\d+)\])?:\s+(\w+)\s+→\s+(\w+)/);
-  if (!m) return null;
-  const pos = Number(m[1]);
-  if (!Number.isFinite(pos)) return null;
-  const waveId = m[3] !== undefined ? Number(m[3]) : null;
-  return {
-    position: pos,
-    title: m[2] ?? "",
-    waveId: waveId !== null && Number.isFinite(waveId) ? waveId : null,
-    from: m[4] ?? "",
-    to: m[5] ?? "",
-  };
-}
-
-// A transition belongs to a wave by its stable id when the entry
-// carries one (PR #135 review F-12): positions are display order, not
-// identity — planner splits and resequences rewrite positions (and the
-// wave rows' updatedAt), so position-only matching attributes
-// historical transitions to the wrong wave. Entries written before the
-// id was recorded fall back to position, the best evidence they carry.
-function waveTransitionMatches(
-  parsed: { position: number; waveId: number | null },
-  wave: WaveRow,
-): boolean {
-  return parsed.waveId !== null ? parsed.waveId === wave.id : parsed.position === wave.position;
-}
+// parseWaveTransition and waveTransitionMatches live in ./logic (pure,
+// unit-tested): the parse anchors on the trailing "[#id]: from → to"
+// segment so wave titles containing ": word → word" cannot be mistaken
+// for the transition (PR #135 follow-up F-107), and a transition belongs
+// to a wave by its stable id when the entry carries one (PR #135 review
+// F-12), falling back to position for entries written before the id was
+// recorded.
 
 function parseTaskStatusOverride(body: string): { isOverrideEntry: boolean; override: TaskStatus | null } {
   const lower = body.toLowerCase();
@@ -4980,6 +5214,54 @@ const fleetDigest = z.object({
 });
 type FleetDigest = z.infer<typeof fleetDigest>;
 
+// Entered-blocked / entered-done inside a window, derived from the
+// transition entries themselves (PR #135 follow-up F-105): for each
+// status entry in the window, replay the task's status immediately
+// before and immediately after that entry (entry-id-truncated replays
+// of computeTaskAtTime, so same-millisecond neighbours cannot leak
+// across the boundary) and record the entries where the status flips
+// INTO blocked / done. Endpoint-only comparison misses a task that
+// entered blocked or completed and cleared again inside the window.
+function enteredStatusesInWindow(
+  task: TaskRow,
+  waveRows: WaveRow[],
+  entryRows: EntryRow[],
+  from: Date,
+  to: Date,
+): { blocked: EntryRow[]; done: EntryRow[] } {
+  const inWindow = (d: Date) =>
+    d.getTime() > from.getTime() && d.getTime() <= to.getTime();
+  const taskEntries = entryRows
+    .filter((e) => e.taskId === task.id)
+    .sort((a, b) => a.id - b.id);
+  const statusEntries = taskEntries.filter(
+    (e) => e.kind === "status" && inWindow(e.createdAt),
+  );
+  if (statusEntries.length === 0) return { blocked: [], done: [] };
+  const steps = statusEntries.map((e) => ({
+    entryId: e.id,
+    before: computeTaskAtTime(
+      task,
+      waveRows,
+      taskEntries.filter((x) => x.id < e.id),
+      e.createdAt,
+    ).taskStatus,
+    after: computeTaskAtTime(
+      task,
+      waveRows,
+      taskEntries.filter((x) => x.id <= e.id),
+      e.createdAt,
+    ).taskStatus,
+  }));
+  const entered = findEnteredStatuses(steps);
+  const byId = new Map(taskEntries.map((e) => [e.id, e]));
+  const pick = (ids: number[]) =>
+    ids
+      .map((id) => byId.get(id))
+      .filter((e): e is EntryRow => e !== undefined);
+  return { blocked: pick(entered.blockedEntryIds), done: pick(entered.doneEntryIds) };
+}
+
 function computeFleetDigest(
   taskRows: TaskRow[],
   waveRows: WaveRow[],
@@ -5044,6 +5326,44 @@ function computeFleetDigest(
     });
   }
 
+  // F-105 merge: tasks that entered blocked / done inside the window
+  // and cleared again before the endpoint leave no endpoint change, so
+  // the diff-derived lists above miss them. The transition entries in
+  // the window are the evidence — add any task they convict that the
+  // endpoint lists do not already carry.
+  const enteredByTask = new Map(
+    taskRows.map((task) => [
+      task.id,
+      enteredStatusesInWindow(
+        task,
+        waveRows.filter((w) => w.taskId === task.id),
+        entryRows,
+        from,
+        to,
+      ),
+    ]),
+  );
+  const blockedTaskIds = new Set(blocked.map((b) => b.taskId));
+  for (const task of taskRows) {
+    const entered = enteredByTask.get(task.id);
+    if (!entered || entered.blocked.length === 0 || blockedTaskIds.has(task.id)) {
+      continue;
+    }
+    const blockEntry = entered.blocked[entered.blocked.length - 1];
+    if (!blockEntry) continue;
+    blocked.push({
+      taskId: task.id,
+      taskTitle: task.title,
+      excerpt: excerptOf(blockEntry.body, 240),
+      evidenceEntryIds: entered.blocked.map((e) => e.id),
+      enteredAt: blockEntry.createdAt.toISOString(),
+      blockAgeMinutes: Math.max(
+        0,
+        Math.floor((now.getTime() - blockEntry.createdAt.getTime()) / 60000),
+      ),
+    });
+  }
+
   const completed: DigestCompletedItem[] = diff.statusChanges
     .filter((c) => c.toStatus === "done")
     .map((c) => ({
@@ -5051,6 +5371,18 @@ function computeFleetDigest(
       taskTitle: c.taskTitle,
       evidenceEntryIds: c.evidenceEntryIds,
     }));
+  const completedTaskIds = new Set(completed.map((c) => c.taskId));
+  for (const task of taskRows) {
+    const entered = enteredByTask.get(task.id);
+    if (!entered || entered.done.length === 0 || completedTaskIds.has(task.id)) {
+      continue;
+    }
+    completed.push({
+      taskId: task.id,
+      taskTitle: task.title,
+      evidenceEntryIds: entered.done.map((e) => e.id),
+    });
+  }
 
   const needsYouItems: DigestNeedsYouItem[] = [];
   for (const row of approvalRows) {
@@ -5307,13 +5639,12 @@ function verifyClaim(
   const wave = claim.wave;
   let windowStart = 0;
   if (claim.claimType === "wave" && wave) {
-    for (const e of taskEntries) {
-      if (e.kind !== "status" || e.id >= cutoff) continue;
-      const parsed = parseWaveTransition(e.body);
-      if (parsed && waveTransitionMatches(parsed, wave) && parsed.to !== "done") {
-        windowStart = Math.max(windowStart, e.id);
-      }
-    }
+    // claimWindowStart (./logic) opens the window at the wave's latest
+    // non-done transition entry — or, for waves created in the running
+    // state, which have no such entry, at the wave's creation entry
+    // (PR #135 follow-up F-104). Before that fix the window stayed at 0
+    // for created-running waves and earlier waves' work supported them.
+    windowStart = claimWindowStart(taskEntries, wave, cutoff);
   } else {
     for (const e of taskEntries) {
       if (e.kind !== "status" || e.id >= cutoff) continue;
@@ -7384,16 +7715,44 @@ export const Actions = {
         .select()
         .from(schema.tasks)
         .orderBy(desc(schema.tasks.updatedAt));
-      const waveRows = await db.select().from(schema.waves);
-      const entryRows = await db.select().from(schema.threadEntries);
+      // F-69: wave and entry tallies are SQL aggregates (GROUP BY
+      // task_id), and the only entry rows loaded are the currently
+      // running tool calls — the whole entry log no longer lands in
+      // memory on every poll to be counted in JS.
+      const waveAggs = await fetchWaveAggregates(ctx);
+      const entryAggs = await fetchEntryAggregates(ctx);
+      const runningByTask = await fetchRunningCallsByTask(ctx);
       return {
-        tasks: taskRows.map((task) =>
-          summarize(
-            task,
-            waveRows.filter((w) => w.taskId === task.id),
-            entryRows.filter((e) => e.taskId === task.id),
-          ),
-        ),
+        tasks: taskRows.map((task) => {
+          const waveAgg = waveAggs.get(task.id) ?? emptyWaveAggregate(task.id);
+          const entryAgg = entryAggs.get(task.id) ?? emptyEntryAggregate(task.id);
+          const d = deriveStatusFromWaveAggregate(task.statusOverride, waveAgg);
+          const lastActivity = lastActivityFromAggregate(task.updatedAt, entryAgg);
+          const running = runningByTask.get(task.id);
+          const current = running ? computeCurrentActivity([running]) : null;
+          return {
+            id: task.id,
+            title: task.title,
+            promptPreview:
+              task.prompt.length > 140 ? `${task.prompt.slice(0, 140)}…` : task.prompt,
+            status: d.status,
+            statusManual: d.manual,
+            statusLine: d.statusLine,
+            waveTotal: d.total,
+            wavesDone: d.done,
+            wavesRunning: d.running,
+            wavesBlocked: d.blocked,
+            entryCount: entryAgg.entriesTotal,
+            replyCount: entryAgg.repliesCount,
+            createdAt: task.createdAt.toISOString(),
+            updatedAt: task.updatedAt.toISOString(),
+            lastActivityAt: lastActivity.toISOString(),
+            currentActivity: current,
+            slaLimitMinutes: task.slaLimitMinutes ?? null,
+            liveness: computeLiveness(task, d.status, lastActivity, current),
+            trackerSync: normalizeTrackerSync(task.trackerSync),
+          };
+        }),
       };
     },
   }),
@@ -7557,57 +7916,81 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const BUCKETS = 12;
+      const e = schema.threadEntries;
       const taskRows = await db.select({ id: schema.tasks.id }).from(schema.tasks);
-      const callRows = await db
-        .select()
-        .from(schema.threadEntries)
-        .where(eq(schema.threadEntries.kind, "tool_call"));
+      // F-69: the bucketing happens in SQL. A spans subquery computes
+      // each task's active span (min/max call instant, call count) with
+      // GROUP BY; the bucket query joins it back and computes each
+      // call's bucket index from that span in the query itself,
+      // returning one aggregated row per (task, bucket) instead of
+      // every tool-call entry row.
+      const spans = db
+        .select({
+          taskId: e.taskId,
+          minTs: sql<number>`min(coalesce(${e.startedAt}, ${e.createdAt}))`.as("min_ts"),
+          maxTs: sql<number>`max(coalesce(${e.startedAt}, ${e.createdAt}))`.as("max_ts"),
+          callCount: sql<number>`count(*)`.as("call_count"),
+        })
+        .from(e)
+        .where(eq(e.kind, "tool_call"))
+        .groupBy(e.taskId)
+        .as("call_spans");
+      const spanRows = await db.select().from(spans);
+      const bucketExpr = sql<number>`min(${BUCKETS - 1}, cast((coalesce(${e.startedAt}, ${e.createdAt}) - ${spans.minTs}) * ${BUCKETS} / (${spans.maxTs} - ${spans.minTs}) as integer))`;
+      const bucketRows = await db
+        .select({
+          taskId: e.taskId,
+          bucket: bucketExpr,
+          calls: sql<number>`count(*)`,
+          errors: sql<number>`coalesce(sum(case when ${e.toolStatus} = 'error' then 1 else 0 end), 0)`,
+        })
+        .from(e)
+        .innerJoin(spans, eq(e.taskId, spans.taskId))
+        .where(
+          and(
+            eq(e.kind, "tool_call"),
+            sql`${spans.maxTs} > ${spans.minTs}`,
+            sql`${spans.callCount} >= 2`,
+          ),
+        )
+        .groupBy(e.taskId, bucketExpr);
+      const spanByTask = new Map(spanRows.map((s) => [s.taskId, s]));
+      const bucketsByTask = new Map<number, { calls: number[]; errors: number[] }>();
+      for (const row of bucketRows) {
+        const entry = bucketsByTask.get(row.taskId) ?? {
+          calls: Array.from({ length: BUCKETS }, () => 0),
+          errors: Array.from({ length: BUCKETS }, () => 0),
+        };
+        if (row.bucket >= 0 && row.bucket < BUCKETS) {
+          entry.calls[row.bucket] = row.calls;
+          entry.errors[row.bucket] = row.errors;
+        }
+        bucketsByTask.set(row.taskId, entry);
+      }
       const zeros = () => Array.from({ length: BUCKETS }, () => 0);
       return {
         bucketCount: BUCKETS,
         basis: "active-span",
         tasks: taskRows.map((task) => {
-          const calls = callRows.filter((e) => e.taskId === task.id);
-          if (calls.length < 2) {
-            const only = calls[0];
+          const span = spanByTask.get(task.id);
+          if (!span || span.callCount < 2 || span.maxTs <= span.minTs) {
             return {
               taskId: task.id,
               callCounts: zeros(),
               errorCounts: zeros(),
               hasData: false,
-              windowStart: only ? (only.startedAt ?? only.createdAt).toISOString() : null,
-              windowEnd: only ? (only.startedAt ?? only.createdAt).toISOString() : null,
+              windowStart: span ? new Date(span.minTs).toISOString() : null,
+              windowEnd: span ? new Date(span.maxTs).toISOString() : null,
             };
           }
-          const times = calls.map((e) => (e.startedAt ?? e.createdAt).getTime());
-          const start = Math.min(...times);
-          const end = Math.max(...times);
-          if (end <= start) {
-            return {
-              taskId: task.id,
-              callCounts: zeros(),
-              errorCounts: zeros(),
-              hasData: false,
-              windowStart: new Date(start).toISOString(),
-              windowEnd: new Date(end).toISOString(),
-            };
-          }
-          const span = end - start;
-          const callCounts = zeros();
-          const errorCounts = zeros();
-          calls.forEach((e, i) => {
-            const t = times[i] ?? start;
-            const idx = Math.min(BUCKETS - 1, Math.floor(((t - start) / span) * BUCKETS));
-            callCounts[idx] = (callCounts[idx] ?? 0) + 1;
-            if (e.toolStatus === "error") errorCounts[idx] = (errorCounts[idx] ?? 0) + 1;
-          });
+          const buckets = bucketsByTask.get(task.id);
           return {
             taskId: task.id,
-            callCounts,
-            errorCounts,
+            callCounts: buckets?.calls ?? zeros(),
+            errorCounts: buckets?.errors ?? zeros(),
             hasData: true,
-            windowStart: new Date(start).toISOString(),
-            windowEnd: new Date(end).toISOString(),
+            windowStart: new Date(span.minTs).toISOString(),
+            windowEnd: new Date(span.maxTs).toISOString(),
           };
         }),
       };
@@ -7644,20 +8027,22 @@ export const Actions = {
         .select()
         .from(schema.tasks)
         .orderBy(desc(schema.tasks.updatedAt));
-      const allWaves = await db.select().from(schema.waves);
-      const allEntries = await db.select().from(schema.threadEntries);
+      // F-69: fleet telemetry is built from the SQL aggregates, not
+      // from loading every wave and entry row into memory.
+      const waveAggs = await fetchWaveAggregates(ctx);
+      const entryAggs = await fetchEntryAggregates(ctx);
       const tasks = taskRows.map((task) =>
-        computeTaskTelemetry(
+        computeTaskTelemetryFromAggregate(
           task,
-          allWaves.filter((w) => w.taskId === task.id),
-          allEntries.filter((e) => e.taskId === task.id),
+          waveAggs.get(task.id) ?? emptyWaveAggregate(task.id),
+          entryAggs.get(task.id) ?? emptyEntryAggregate(task.id),
         ),
       );
       return {
         task: null,
         fleet: {
           tasks,
-          totals: computeFleetTotals(taskRows, allWaves, allEntries),
+          totals: computeFleetTotalsFromAggregates(taskRows.length, waveAggs, entryAggs),
         },
       };
     },
@@ -7674,18 +8059,55 @@ export const Actions = {
         .select()
         .from(schema.tasks)
         .orderBy(desc(schema.tasks.updatedAt));
-      const allWaves = await db.select().from(schema.waves);
-      const allEntries = await db.select().from(schema.threadEntries);
+      // F-69: fleet health is built from the SQL aggregates plus two
+      // filtered subsets — running tool calls, and status entries of
+      // currently-blocked tasks only (block-age derivation parses
+      // status bodies; nothing else needs entry rows).
+      const waveAggs = await fetchWaveAggregates(ctx);
+      const entryAggs = await fetchEntryAggregates(ctx);
+      const runningByTask = await fetchRunningCallsByTask(ctx);
       const now = new Date();
-      return {
-        rows: taskRows.map((task) =>
-          computeFleetHealthRow(
-            task,
-            allWaves.filter((w) => w.taskId === task.id),
-            allEntries.filter((e) => e.taskId === task.id),
-            now,
-          ),
+      const derived = taskRows.map((task) => ({
+        task,
+        d: deriveStatusFromWaveAggregate(
+          task.statusOverride,
+          waveAggs.get(task.id) ?? emptyWaveAggregate(task.id),
         ),
+      }));
+      const blockedIds = derived
+        .filter((r) => r.d.status === "blocked")
+        .map((r) => r.task.id);
+      const statusEntriesByTask = new Map<number, EntryRow[]>();
+      if (blockedIds.length > 0) {
+        const statusRows = await db
+          .select()
+          .from(schema.threadEntries)
+          .where(
+            and(
+              eq(schema.threadEntries.kind, "status"),
+              inArray(schema.threadEntries.taskId, blockedIds),
+            ),
+          );
+        for (const row of statusRows) {
+          const list = statusEntriesByTask.get(row.taskId) ?? [];
+          list.push(row);
+          statusEntriesByTask.set(row.taskId, list);
+        }
+      }
+      return {
+        rows: derived.map(({ task, d }) => {
+          const entryAgg = entryAggs.get(task.id) ?? emptyEntryAggregate(task.id);
+          const running = runningByTask.get(task.id);
+          return buildFleetHealthRow(
+            task,
+            d,
+            lastActivityFromAggregate(task.updatedAt, entryAgg),
+            running ? computeCurrentActivity([running]) : null,
+            toolCallStatsFromAggregate(entryAgg),
+            statusEntriesByTask.get(task.id) ?? [],
+            now,
+          );
+        }),
       };
     },
   }),
@@ -8613,16 +9035,29 @@ export const Actions = {
         .from(schema.waves)
         .where(eq(schema.waves.id, args.waveId));
       if (!before) throw new Error("That wave no longer exists.");
+      const statusChanged = before.status !== args.status;
       await db
         .update(schema.waves)
-        .set({ status: args.status, updatedAt: new Date(), statusChangedAt: new Date() })
+        .set({
+          status: args.status,
+          updatedAt: new Date(),
+          // statusChangedAt is the last-change clock replay reads
+          // (F-53/F-55): a no-op call must not advance it when no
+          // transition entry is written either (PR #135 follow-up
+          // F-106).
+          ...(statusChanged ? { statusChangedAt: new Date() } : {}),
+        })
         .where(eq(schema.waves.id, args.waveId));
-      if (before.status !== args.status) {
+      if (statusChanged) {
         await appendEntry(ctx, {
           taskId: before.taskId,
           kind: "status",
           author: "agent",
-          body: `Wave ${before.position} — ${before.title} [#${before.id}]: ${before.status} → ${args.status}`,
+          // The wave title is caller free text interpolated into the
+          // canonical transition record: sanitise it so a title can
+          // never forge a second transition inside this entry
+          // (PR #135 follow-up F-110).
+          body: `Wave ${before.position} — ${sanitizeStructuredText(before.title)} [#${before.id}]: ${before.status} → ${args.status}`,
         });
         await emitEvent(ctx, before.taskId, "wave.status_changed", {
           taskId: before.taskId,
@@ -8684,10 +9119,13 @@ export const Actions = {
         // review F-15): the override parsers and subscription
         // classifiers recognise the generated form, so a caller-supplied
         // note must extend it, never replace it — otherwise the recorded
-        // status change is invisible to replay and block alerts.
+        // status change is invisible to replay and block alerts. The
+        // note is sanitised (PR #135 follow-up F-110) so its free text
+        // can never forge a wave transition or a second override token
+        // inside this structured entry.
         body: args.status
-          ? `Task status set to ${args.status.toUpperCase()}${args.note ? ` — ${args.note}` : ""}`
-          : `Task status back to wave-derived${args.note ? ` — ${args.note}` : ""}`,
+          ? `Task status set to ${args.status.toUpperCase()}${args.note ? ` — ${sanitizeStructuredText(args.note)}` : ""}`
+          : `Task status back to wave-derived${args.note ? ` — ${sanitizeStructuredText(args.note)}` : ""}`,
       });
       if (task.statusOverride !== args.status) {
         await emitEvent(ctx, args.taskId, "task.status_changed", {
