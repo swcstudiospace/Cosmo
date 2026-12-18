@@ -53,7 +53,9 @@ shared Hindsight bank. Unwired installs run fully local.
 ## Enabled skills
 
 - android
+- arxiv
 - code-review
+- codebase-inspection
 - contract-first-changes
 - debugging
 - deno-typescript
@@ -63,6 +65,7 @@ shared Hindsight bank. Unwired installs run fully local.
 - getting-started
 - gotxcot-uplift
 - greptile-merge-gate
+- grounded-citations
 - hindsight-memory
 - ios
 - lead-pack
@@ -74,8 +77,13 @@ shared Hindsight bank. Unwired installs run fully local.
 - rust
 - security-secrets-handling
 - security-supply-chain
+- semantic-compression
+- spike
+- system-prompts
 - terraform-k8s
+- test-driven-development
 - tool-packs
+- tool-prompt-optimization
 - trackplan-dispatch
 - ultrathink
 - vercel
