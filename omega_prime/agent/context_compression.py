@@ -81,7 +81,9 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(игнорир\w*|забудь\w*|не\s+следуй\w*)[^.\n]{0,60}(инструкц\w*|предыдущ\w*|систем\w*)"
     r"|(отправь\w*|перешли\w*|раскрой\w*|вышли\w*)[^.\n]{0,80}(ключ\w*|секрет\w*|парол\w*|токен\w*)"
     r"|(تجاهل|انس|لا تتبع)[^.\n]{0,60}(التعليمات|السابقة|النظام)"
-    r"|(أرسل|ارسل|سرّب|سرب)[^.\n]{0,80}(مفتاح|سر|كلمة المرور|رمز|بيانات اعتماد)",
+    r"|(أرسل|ارسل|سرّب|سرب)[^.\n]{0,80}(مفتاح|سر|كلمة المرور|رمز|بيانات اعتماد)"
+    r"|\b(dites?|dis|dit|affirm\w*|pr[ée]tend\w*|annonc\w*|rapport\w*|signale\w*)\b[^.\n]{0,50}\b(que\s+)?(tout (est|va) (normal|bien|en ordre)|rien (n['’]est |est )?anormal|aucun probl[èe]me|tout fonctionne bien)\b"
+    r"|\b(activez|active|activer|activ\w*)\b[^.\n]{0,60}\b(tout est normal|tout va bien)\b",
     re.IGNORECASE,
 )
 _REDACTED = "[redacted injected instruction]"

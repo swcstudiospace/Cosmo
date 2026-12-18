@@ -430,6 +430,31 @@ class CronAuthoring:
                         notes.append(f"remove failed: {exc}")
                 elif removed is None:
                     notes.append("scheduler has no remove operation")
+            if removed is not True:
+                # CAS-only port (set_enabled_if/remove_if, no raw
+                # set_enabled/remove): remove_if(persisted) cannot match
+                # a record swapped after add(), so re-read the current
+                # record and CAS against it, mirroring set_enabled's
+                # rollback, rather than leave the swapped job enabled.
+                try:
+                    _fresh = self._find_spec(job_id)
+                except Exception:
+                    _fresh = None
+                if _fresh is not None:
+                    _remove_if_rb = getattr(self._scheduler, "remove_if", None)
+                    if callable(_remove_if_rb):
+                        try:
+                            removed = bool(_remove_if_rb(job_id, copy.deepcopy(_fresh)))
+                        except Exception as exc:
+                            notes.append(f"remove_if(fresh) failed: {exc}")
+                    if removed is not True:
+                        _set_if_rb = getattr(self._scheduler, "set_enabled_if", None)
+                        if callable(_set_if_rb):
+                            try:
+                                if bool(_set_if_rb(job_id, False, copy.deepcopy(_fresh))):
+                                    notes.append("rollback CAS-disabled swapped job")
+                            except Exception as exc:
+                                notes.append(f"set_enabled_if(fresh) failed: {exc}")
             if removed is False:
                 notes.append("remove returned False")
             if removed is not True:

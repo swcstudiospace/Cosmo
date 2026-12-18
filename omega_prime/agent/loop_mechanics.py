@@ -723,6 +723,7 @@ class SpeculativeRunner:
         # one-time approval. A same-caller side_effectful=False
         # attestation or a compensator returning True proves neither.
         import types as _types2
+        import weakref as _weakref
 
         def _collect_code(code: Any, names: set, consts: set) -> None:
             names.update(getattr(code, "co_names", ()))
@@ -786,6 +787,65 @@ class SpeculativeRunner:
             mod = getattr(fn, "__module__", "") or ""
             return mod.split(".")[0] in _sys.stdlib_module_names
 
+        _LOCAL_IMPORT_ATTRS = {
+            "os": {"remove", "unlink", "rename", "renames", "rmdir", "removedirs", "mkdir", "makedirs", "symlink", "link", "truncate", "system", "popen", "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp"},
+            "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
+            "shutil": {"rmtree", "move", "copy", "copy2", "copyfile", "copymode", "copystat"},
+            "io": {"open"},
+        }
+
+        def _local_import_dangerous(code: Any) -> bool:
+            # A module imported inside the function (``import os`` /
+            # ``from os import remove``) is a local, so globals-by-name
+            # traversal never pushes it and _dangerous_ids never applies.
+            # Track the bytecode import/store/load sequence instead:
+            # loaded-module -> dangerous attribute, or a from-imported
+            # dangerous callable being loaded, is a refusal.
+            def _walk(c: Any, imported: dict, dangerous_locals: set) -> bool:
+                imported = dict(imported)
+                dangerous_locals = set(dangerous_locals)
+                pending_module = None
+                pending_from = None
+                last_module = None
+                for ins in dis.get_instructions(c):
+                    op = ins.opname
+                    arg = ins.argval
+                    if op == "IMPORT_NAME":
+                        pending_module = str(arg).split(".")[0]
+                        pending_from = None
+                        last_module = None
+                    elif op == "IMPORT_FROM":
+                        pending_from = (pending_module, str(arg).split(".")[0])
+                        last_module = None
+                    elif op in ("STORE_FAST", "STORE_NAME", "STORE_GLOBAL"):
+                        if pending_from is not None:
+                            _mod, _attr = pending_from
+                            if _attr in _LOCAL_IMPORT_ATTRS.get(_mod or "", ()):
+                                dangerous_locals.add(arg)
+                            pending_from = None
+                        elif pending_module is not None:
+                            imported[arg] = pending_module
+                            pending_module = None
+                        last_module = None
+                    elif op in ("LOAD_FAST", "LOAD_NAME", "LOAD_GLOBAL", "LOAD_DEREF", "LOAD_CLASSDEREF"):
+                        if arg in dangerous_locals:
+                            return True
+                        last_module = imported.get(arg)
+                    elif op in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR", "LOAD_SUPER_METHOD"):
+                        if last_module is not None and arg in _LOCAL_IMPORT_ATTRS.get(last_module, ()):
+                            return True
+                        last_module = None
+                    elif op in ("CACHE", "LOAD_CONST"):
+                        pass
+                    else:
+                        last_module = None
+                for _const in getattr(c, "co_consts", ()):
+                    if hasattr(_const, "co_names") and _walk(_const, imported, dangerous_locals):
+                        return True
+                return False
+
+            return _walk(code, {}, set())
+
         _reach_stack: list = [
             f for f in (executor, pre_validator, validator) if f is not None
         ]
@@ -795,6 +855,14 @@ class SpeculativeRunner:
             if _o is None or id(_o) in _reach_seen:
                 continue
             _reach_seen.add(id(_o))
+            if isinstance(_o, _weakref.ReferenceType):
+                try:
+                    _referent = _o()
+                except Exception:
+                    _referent = None
+                if _referent is not None:
+                    _reach_stack.append(_referent)
+                continue
             if _is_dangerous_callable(_o):
                 raise ValueError(
                     "speculative executor may perform irreversible durable "
@@ -824,6 +892,7 @@ class SpeculativeRunner:
                     or _names & _durable_class_names
                     or _consts & _dangerous
                     or _consts & _durable_class_names
+                    or _local_import_dangerous(_o.__code__)
                 ):
                     raise ValueError(
                         "speculative executor may perform irreversible durable "
@@ -846,7 +915,7 @@ class SpeculativeRunner:
                 continue
             if isinstance(_o, _types2.ModuleType):
                 for _v in list(vars(_o).values()):
-                    if isinstance(_v, (_types2.FunctionType, _types2.MethodType)) or _is_durable_surface(_v):
+                    if isinstance(_v, (_types2.FunctionType, _types2.MethodType)) or _is_durable_surface(_v) or isinstance(_v, _weakref.ReferenceType) or _is_dangerous_callable(_v):
                         _reach_stack.append(_v)
                 continue
             if isinstance(_o, type):
@@ -886,6 +955,14 @@ class SpeculativeRunner:
             if _o is None or id(_o) in _dseen:
                 continue
             _dseen.add(id(_o))
+            if isinstance(_o, _weakref.ReferenceType):
+                try:
+                    _referent = _o()
+                except Exception:
+                    _referent = None
+                if _referent is not None:
+                    _dstack.append(_referent)
+                continue
             if _is_dangerous_callable(_o):
                 raise ValueError(
                     "speculative executor may perform irreversible durable "
@@ -920,6 +997,21 @@ class SpeculativeRunner:
                             _gcollect(_cc)
 
                 _gcollect(_o.__code__)
+                _gconsts: set[str] = set()
+                _collect_code(_o.__code__, _gnames, _gconsts)
+                if (
+                    _gnames & _dangerous
+                    or _gnames & _durable_class_names
+                    or _gconsts & _dangerous
+                    or _gconsts & _durable_class_names
+                    or _local_import_dangerous(_o.__code__)
+                ):
+                    raise ValueError(
+                        "speculative executor may perform irreversible durable "
+                        "effects (filesystem write / approval consumption / "
+                        "scheduler or skill-state mutation); refusing to run "
+                        "it speculatively"
+                    )
                 for _gn in _gnames:
                     if _gn in _o.__globals__:
                         _dstack.append(_o.__globals__[_gn])
@@ -1066,9 +1158,15 @@ class SpeculativeRunner:
             if _obj is None or id(_obj) in _seen:
                 continue
             _seen.add(id(_obj))
+            if isinstance(_obj, _weakref.ReferenceType):
+                try:
+                    _push(_obj())
+                except Exception:
+                    pass
+                continue
             if isinstance(_obj, _types.ModuleType):
                 for _v in list(vars(_obj).values()):
-                    if isinstance(_v, (_types.FunctionType, _types.MethodType)) or (
+                    if isinstance(_v, (_types.FunctionType, _types.MethodType, type)) or isinstance(_v, _weakref.ReferenceType) or (
                         not isinstance(_v, (type, _types.ModuleType))
                         and (isinstance(_v, (dict, list, set)) or hasattr(_v, "__dict__") or _slot_names(_v))
                     ):
