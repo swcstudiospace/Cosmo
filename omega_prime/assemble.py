@@ -38,17 +38,13 @@ def _prime_family_tools() -> dict[str, tuple[str, ...]]:
     from omega_prime.tools.goals import GOAL_TOOL_NAMES
     from omega_prime.tools.harness import HARNESS_TOOL_NAMES
     from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
-    from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
-    from omega_prime.tools.rlm import RLM_TOOL_NAMES
 
     return {
-        "rlm": tuple(RLM_TOOL_NAMES),
         "harness": tuple(HARNESS_TOOL_NAMES),
         "goals": tuple(GOAL_TOOL_NAMES),
         "heartbeat": tuple(HEARTBEAT_TOOL_NAMES),
         "autonomous": tuple(AUTONOMOUS_TOOL_NAMES),
         "messaging": tuple(MESSAGING_TOOL_NAMES),
-        "kernel": tuple(KERNEL_TOOL_NAMES),
     }
 
 
