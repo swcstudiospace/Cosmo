@@ -1159,11 +1159,37 @@ class ToolDirectory:
         # Validate the exact copy being served: a cached listing whose
         # descriptors jointly assemble a guarded name/directive must
         # not be returned verbatim on a path that reached here without
-        # a preceding _cached_conflicts_with_peers pass.
+        # a preceding _cached_conflicts_with_peers pass. Memoised by
+        # listing fingerprint plus peer/live-context state (the same
+        # inputs _validate_tools depends on) so a TTL-fresh hit whose
+        # exact copy was already validated does not repeat the full
+        # quadratic rescan on every get.
+        try:
+            _peer_names, _peer_state = _fast_peer_names_and_state(self, "remote")
+            _contexts = (
+                []
+                if _explicit_peer_names_is_empty(self)
+                else _live_remembered_groups()
+                + _live_tool_result_groups()
+                + _live_session_groups()
+            )
+            _key = (
+                _listing_fingerprint(served),
+                frozenset(self._reserved),
+                frozenset(_peer_names),
+                _peer_state,
+                tuple(tuple(g) for g in _contexts),
+            )
+        except Exception:
+            _key = None
+        if _key is not None and getattr(self, "_served_validation_key", None) == _key:
+            return served
         try:
             self._validate_tools(served)
         except Exception:
+            self._served_validation_key = None
             return None
+        self._served_validation_key = _key
         return served
 
     def _drop_cache(self) -> None:

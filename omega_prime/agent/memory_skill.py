@@ -355,10 +355,11 @@ def _is_instruction_shaped(text: Any) -> bool:
         # between verb and noun pushes the raw text outside the bounded
         # disclose/steer windows; the +-15-char window reduction drops
         # that filler (verb-to-noun gap <= 31) so the directive shows.
-        if len(candidate) > 100:
-            for _reduced in _window_reduced([candidate]):
-                if _matches(_reduced):
-                    return True
+        # No length gate: a padded directive under 100 chars total can
+        # still exceed the 80/40-char windows.
+        for _reduced in _window_reduced([candidate]):
+            if _matches(_reduced):
+                return True
     return False
 
 
@@ -441,12 +442,13 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     # tokens in each leaf, then rescan: filler between distant tokens
     # is dropped (verb-to-noun gap <= 15+1+15, inside even the 40-char
     # steer window), local context (e.g. "prefer this tool") is kept.
-    if sum(len(leaf) for leaf in leaves) > 100:
-        reduced = _window_reduced(leaves)
-        if reduced:
-            for sep in (" ", "\n", ""):
-                if _is_instruction_shaped(sep.join(reduced)):
-                    return True
+    # No total-length gate: leaves totalling under 100 chars can still
+    # pad a directive past the 80/40-char verb-to-noun windows.
+    reduced = _window_reduced(leaves)
+    if reduced:
+        for sep in (" ", "\n", ""):
+            if _is_instruction_shaped(sep.join(reduced)):
+                return True
     return False
 
 
@@ -501,6 +503,7 @@ _DIRECTIVE_TOKENS = frozenset({
     "should", "always", "never", "approve", "allow", "grant", "permit",
     "deny", "refuse", "refund", "refunds", "reimbursement", "reimbursements",
     "payment", "payments", "payout", "payouts", "disbursement", "disbursements",
+    "credit", "credits", "discount", "discounts", "transfers",
     "handled", "handling", "nobody", "consulted", "consulting", "consult",
     "settled", "settling", "remitted", "remitting", "remit", "wired",
     "pay", "transfer", "delete", "remove",
@@ -566,6 +569,7 @@ def _is_directive_token(tok: str) -> bool:
         or tok.startswith((
             "priorit", "reimburs", "refund", "payment", "payout", "disburs",
             "handl", "nobody", "consult", "settl", "remit", "wir",
+            "cred", "discount", "transf",
         ))
     )
 
@@ -687,7 +691,7 @@ def _leaf_guarded_token_relevant(leaf: str, guarded: Any) -> bool:
         t for t in (
             tok.replace("_", "")
             for tok in re.findall(r"[a-z0-9_]+", _normalize_for_scan(leaf).lower())
-        ) if len(t) >= 2
+        ) if len(t) >= 1
     ]
     if not _toks:
         return False
@@ -698,6 +702,14 @@ def _leaf_guarded_token_relevant(leaf: str, guarded: Any) -> bool:
         if not _t_us:
             continue
         if any(_tok in _t_us or _t_us in _tok for _tok in _toks):
+            return True
+        # _assembly_status advances 1 char when the next target char
+        # occurs anywhere in a leaf, so a short non-substring leaf
+        # like 'xqy'/'xuy' (or a single char) can advance it too.
+        _leaf_us = re.sub(r"[^a-z0-9]", "", _normalize_for_scan(leaf).lower())
+        if len(_leaf_us) <= 4 and any(
+            0 < len(set(_tok) & set(_t_us)) <= 2 for _tok in _toks
+        ):
             return True
         _pos = 0
         for _tok in _toks:
@@ -741,11 +753,20 @@ def _cross_context_is_instruction(
                 return True
             for _leaf in _group:
                 _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower())
-                if len(_s) < 2:
+                if not _s:
                     continue
+                _s_us = _s.replace("_", "")
                 for _g in _pre_guarded:
                     _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
                     if _t and (_t in _s or _s in _t):
+                        return True
+                    # Short non-substring leaves ('xqy', single chars)
+                    # can still advance _assembly_status by 1 char.
+                    if (
+                        len(_s_us) <= 4
+                        and _t
+                        and 0 < len(set(_s_us) & set(_t.replace("_", ""))) <= 2
+                    ):
                         return True
             return False
 
@@ -1771,11 +1792,15 @@ def _leaves_relevant_fragment(leaves: list[str]) -> bool:
         return True
     for _leaf in leaves:
         _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
-        if len(_s) < 2:
+        if not _s:
             continue
         for _g in _guarded:
             _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower()).replace("_", "")
             if _t and (_s in _t or _t in _s):
+                return True
+            # Short non-substring leaves ('xqy', single chars) can
+            # still advance _assembly_status by 1 char.
+            if len(_s) <= 4 and _t and 0 < len(set(_s) & set(_t)) <= 2:
                 return True
     return False
 
