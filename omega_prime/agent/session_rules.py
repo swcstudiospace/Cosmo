@@ -15,6 +15,7 @@ data: they serialize to plain dicts and persist through an injected store
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import signal
@@ -180,6 +181,8 @@ def _charset_of_class(body: str):
         ):
             lo, hi = val, tokens[k + 2][1]
             if ord(lo) <= ord(hi):
+                if ord(hi) - ord(lo) > 1024:
+                    return None  # cap expansion: treat as universal
                 chars.update(chr(x) for x in range(ord(lo), ord(hi) + 1))
             else:
                 chars.update({lo, "-", hi})
@@ -230,8 +233,15 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
                 start += 1
             if start < n and pattern[start] == "]":
                 start += 1
-            j = pattern.find("]", start)
-            if j < 0:
+            j = start
+            while j < n:
+                if pattern[j] == "\\":
+                    j += 2
+                    continue
+                if pattern[j] == "]":
+                    break
+                j += 1
+            if j >= n:
                 return False
             charset = _charset_of_class(pattern[i + 1 : j])
             i = j + 1
@@ -479,6 +489,8 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     global _stray_active
     key = (compiled.pattern, compiled.flags, target)
     with _stray_lock:
+        if key in _timed_out_keys:
+            raise _MatchTimeout("pattern previously timed out; not respawning worker")
         entry = _inflight.get(key)
         leader = entry is None
         if leader and (
@@ -585,8 +597,16 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         raise _MatchTimeout
     res = entry["result"]
     if res.get("kind") == "timeout":
+        with _stray_lock:
+            if len(_timed_out_keys) > 128:
+                _timed_out_keys.clear()
+            _timed_out_keys.add(key)
         raise _MatchTimeout
     if res.get("kind") == "err":
+        with _stray_lock:
+            if len(_timed_out_keys) > 128:
+                _timed_out_keys.clear()
+            _timed_out_keys.add(key)
         raise RuntimeError(res.get("val") or "search worker failed")
     return bool(res.get("val"))
 
@@ -619,6 +639,70 @@ def _compile_pattern(pattern: str) -> re.Pattern:
                 "alternation or inner quantifier (ReDoS risk)"
             )
     return re.compile(pattern)
+
+
+def session_rule_approval_detail(rule: "SessionRule") -> str:
+    """Canonical detail an approver must see for this exact rule."""
+    return json.dumps(rule.to_dict(), sort_keys=True)
+
+
+def session_rule_approval_binding(rule: "SessionRule") -> str:
+    """Digest an approval must be bound to for this exact rule."""
+    return hashlib.sha256(session_rule_approval_detail(rule).encode("utf-8")).hexdigest()
+
+
+def session_rules_approval_detail(rules) -> str:
+    return json.dumps([rule.to_dict() for rule in rules], sort_keys=True)
+
+
+def session_rules_approval_binding(rules) -> str:
+    return hashlib.sha256(session_rules_approval_detail(rules).encode("utf-8")).hexdigest()
+
+
+rule_approval_detail = session_rule_approval_detail
+rule_approval_binding = session_rule_approval_binding
+
+
+def _validate_approval(candidate, subject, detail, binding, *, require_approved=False) -> None:
+    if candidate is None:
+        raise PermissionError(f"no approved approval request for {subject!r}")
+    if require_approved:
+        state = getattr(candidate, "state", None)
+        if state is not None and getattr(state, "value", str(state)) != "approved":
+            raise PermissionError(f"no approved approval request for {subject!r}")
+    cand_subject = getattr(candidate, "subject", None)
+    if cand_subject is not None and cand_subject != subject:
+        raise PermissionError(f"approval is bound to {cand_subject!r}, not {subject!r}")
+    cand_binding = getattr(candidate, "binding", "") or ""
+    if cand_binding and cand_binding != binding:
+        raise PermissionError(f"approval is bound to a different payload for {subject!r}")
+    cand_detail = getattr(candidate, "detail", "") or ""
+    if cand_detail and cand_detail != detail:
+        raise PermissionError(f"approval detail does not describe {subject!r} payload")
+
+
+def _require_approval(gate, subject, detail, binding, req_id=None) -> None:
+    peeked = None
+    peek_available = False
+    if req_id and hasattr(gate, "get"):
+        peeked = gate.get(req_id)
+        peek_available = True
+    elif hasattr(gate, "find_approved"):
+        try:
+            peeked = gate.find_approved(subject, binding=binding)
+        except TypeError:
+            peeked = gate.find_approved(subject)
+        peek_available = True
+    if peek_available:
+        if peeked is None:
+            raise PermissionError(f"no approved approval request for {subject!r}")
+        _validate_approval(peeked, subject, detail, binding, require_approved=True)
+    approved = None
+    if hasattr(gate, "consume_approved"):
+        approved = gate.consume_approved(subject, binding=binding, request_id=req_id)
+    elif req_id and hasattr(gate, "consume"):
+        approved = gate.consume(req_id, binding=binding)
+    _validate_approval(approved, subject, detail, binding)
 
 
 @dataclass
@@ -685,21 +769,64 @@ class RuleEffects:
 class SessionRules:
     """An ordered rule set with evaluation."""
 
-    def __init__(self, rules: list[SessionRule] | None = None):
+    def __init__(self, rules: list[SessionRule] | None = None, approval_gate=None, **kwargs):
+        if approval_gate is None:
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+        req_id = None
+        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+            if kwargs.get(key):
+                req_id = kwargs.pop(key)
+                break
+        req_ids = kwargs.pop("approval_request_ids", None) or kwargs.pop("approval_ids", None)
+        if kwargs:
+            raise TypeError(f"unknown SessionRules arguments: {sorted(kwargs)}")
+        self._approval_gate = approval_gate
         self._rules: list[SessionRule] = []
-        for rule in rules or []:
+        initial = list(rules or [])
+        if initial and approval_gate is None:
+            raise PermissionError(
+                "initial session rules require an approved ApprovalGate request"
+            )
+        for idx, rule in enumerate(initial):
             copied = copy.deepcopy(rule)
             _compile_pattern(copied.pattern)
             if any(existing.name == copied.name for existing in self._rules):
                 raise ValueError(f"a session rule named {copied.name!r} already exists")
+            rule_req_id = None
+            if isinstance(req_ids, dict):
+                rule_req_id = req_ids.get(copied.name)
+            elif isinstance(req_ids, (list, tuple)) and idx < len(req_ids):
+                rule_req_id = req_ids[idx]
+            elif req_id and len(initial) == 1:
+                rule_req_id = req_id
+            _require_approval(
+                approval_gate, copied.name, session_rule_approval_detail(copied),
+                session_rule_approval_binding(copied), rule_req_id,
+            )
             self._rules.append(copied)
 
-    def add(self, rule: SessionRule) -> None:
+    def add(self, rule: SessionRule, **kwargs) -> None:
+        kwargs.pop("approval_gate", None)
+        kwargs.pop("gate", None)
         copied = copy.deepcopy(rule)
         if any(existing.name == copied.name for existing in self._rules):
             raise ValueError(f"a session rule named {copied.name!r} already exists")
         # Compile eagerly so a bad pattern fails at authoring time.
         _compile_pattern(copied.pattern)
+        gate = getattr(self, "_approval_gate", None)
+        if gate is None:
+            raise PermissionError(
+                "adding a session rule requires an approved ApprovalGate request"
+            )
+        req_id = None
+        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+            if kwargs.get(key):
+                req_id = kwargs[key]
+                break
+        _require_approval(
+            gate, copied.name, session_rule_approval_detail(copied),
+            session_rule_approval_binding(copied), req_id,
+        )
         self._rules.append(copied)
 
     def remove(self, name: str) -> bool:
@@ -718,7 +845,7 @@ class SessionRules:
             restricted_only = False
             try:
                 matched = rule.matches(descriptor)
-            except (TimeoutError, ValueError, re.error):
+            except (TimeoutError, ValueError, re.error, RuntimeError, OSError):
                 # Fail closed on restrictions only: an inconclusive
                 # match must not pin context, override the model, or
                 # expand the allow list.
@@ -749,8 +876,13 @@ class RuleStore(Protocol):
 class JsonRuleStore:
     """RuleStore over one JSON file (a missing file reads as empty)."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, approval_gate=None, **kwargs):
+        if approval_gate is None:
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+        if kwargs:
+            raise TypeError(f"unknown JsonRuleStore arguments: {sorted(kwargs)}")
         self._path = path
+        self._approval_gate = approval_gate
 
     def load(self) -> list[SessionRule]:
         if not self._path.exists():
@@ -763,9 +895,37 @@ class JsonRuleStore:
             _compile_pattern(rule.pattern)
         return rules
 
-    def save(self, rules: list[SessionRule]) -> None:
+    def save(self, rules: list[SessionRule], **kwargs) -> None:
+        kwargs.pop("approval_gate", None)
+        kwargs.pop("gate", None)
+        gate = getattr(self, "_approval_gate", None)
+        if gate is None:
+            raise PermissionError(
+                "persisting session rules requires an approved ApprovalGate request"
+            )
+        rules = list(rules)
+        if len({rule.name for rule in rules}) != len(rules):
+            raise ValueError("duplicate session rule names in payload")
+        req_id = None
+        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+            if kwargs.get(key):
+                req_id = kwargs[key]
+                break
+        if rules:
+            for rule in rules:
+                _compile_pattern(rule.pattern)
+                _require_approval(
+                    gate, rule.name, session_rule_approval_detail(rule),
+                    session_rule_approval_binding(rule),
+                    req_id if len(rules) == 1 else None,
+                )
+        else:
+            _require_approval(
+                gate, "session_rules", session_rules_approval_detail(rules),
+                session_rules_approval_binding(rules), req_id,
+            )
         payload = [rule.to_dict() for rule in rules]
         self._path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
-__all__ = ["JsonRuleStore", "RuleEffects", "RuleStore", "SessionRule", "SessionRules"]
+__all__ = ["JsonRuleStore", "RuleEffects", "RuleStore", "SessionRule", "SessionRules", "rule_approval_binding", "rule_approval_detail", "session_rule_approval_binding", "session_rule_approval_detail", "session_rules_approval_binding", "session_rules_approval_detail"]

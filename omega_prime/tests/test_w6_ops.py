@@ -39,6 +39,8 @@ from omega_prime.agent.session_rules import (
     JsonRuleStore,
     SessionRule,
     SessionRules,
+    session_rule_approval_binding,
+    session_rule_approval_detail,
 )
 from omega_prime.agent.skills_manager import SkillsManager, skill_disable_binding, skill_disable_detail, validate_skill
 
@@ -180,18 +182,25 @@ def test_cron_authoring_over_in_memory_port():
 # --- session rules (C36) ------------------------------------------------------
 
 
+def _approve_rule(gate, rule):
+    req = gate.create(rule.name, session_rule_approval_detail(rule), binding=session_rule_approval_binding(rule))
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    return req.request_id
+
+
 def test_session_rules_compose_effects_deny_wins():
-    rules = SessionRules()
-    rules.add(
-        SessionRule(
-            name="careful",
-            pattern="prod",
-            pin_context=("runbook",),
-            deny_tools=("shell",),
-            allow_tools=("read", "shell"),
-        )
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    rules = SessionRules(approval_gate=gate)
+    careful = SessionRule(
+        name="careful",
+        pattern="prod",
+        pin_context=("runbook",),
+        deny_tools=("shell",),
+        allow_tools=("read", "shell"),
     )
-    rules.add(SessionRule(name="fast-model", pattern="prod", model_override="m-fast"))
+    rules.add(careful, approval_request_id=_approve_rule(gate, careful))
+    fast = SessionRule(name="fast-model", pattern="prod", model_override="m-fast")
+    rules.add(fast, approval_request_id=_approve_rule(gate, fast))
     effects = rules.evaluate({"match": "session prod deploy"})
     assert effects.matched == ["careful", "fast-model"]
     assert effects.pins == ["runbook"]
@@ -205,9 +214,11 @@ def test_session_rules_compose_effects_deny_wins():
 
 
 def test_session_rules_json_store_round_trip(tmp_path):
-    store = JsonRuleStore(tmp_path / "rules.json")
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    store = JsonRuleStore(tmp_path / "rules.json", approval_gate=gate)
     assert store.load() == []
     rules = [SessionRule(name="r1", pattern="a", pin_context=("p",))]
+    _approve_rule(gate, rules[0])
     store.save(rules)
     loaded = store.load()
     assert loaded == rules
@@ -244,7 +255,7 @@ def test_skills_manager_discover_search_state(tmp_path):
     records = manager.discover()
     assert [r.name for r in records] == ["alpha-skill", "beta-skill"]
     assert not any(r.enabled for r in records)  # F-7: not auto-enabled
-    assert [r.name for r in manager.search("demo")] == ["alpha-skill", "beta-skill"]
+    assert manager.search("demo") == []  # disabled/never-enabled skills excluded
     req = gate.create("alpha-skill", skill_disable_detail("alpha-skill"), binding=skill_disable_binding("alpha-skill"))
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     assert manager.set_enabled("alpha-skill", False, approval_request_id=req.request_id) is True
@@ -387,8 +398,10 @@ def test_session_rules_timeout_applies_deny_only():
         def matches(self, descriptor):
             raise TimeoutError("slow")
 
-    rules = SessionRules()
-    rules.add(_TimeoutRule(name="t", pattern="prod", pin_context=("pin",), model_override="m", allow_tools=("read",), deny_tools=("shell",)))
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    rules = SessionRules(approval_gate=gate)
+    timeout_rule = _TimeoutRule(name="t", pattern="prod", pin_context=("pin",), model_override="m", allow_tools=("read",), deny_tools=("shell",))
+    rules.add(timeout_rule, approval_request_id=_approve_rule(gate, timeout_rule))
     effects = rules.evaluate({"match": "dev"})
     assert effects.deny_tools == {"shell"}
     assert effects.pins == [] and effects.model_override == "" and effects.allow_tools == set()

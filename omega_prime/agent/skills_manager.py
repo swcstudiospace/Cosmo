@@ -215,6 +215,8 @@ class SkillsManager:
             return []
         scored: list[tuple[int, str, SkillRecord]] = []
         for record in self.discover():
+            if not record.enabled:
+                continue
             haystack = f"{record.name} {record.description}".lower()
             score = sum(1 for term in terms if term in haystack)
             if score:

@@ -132,7 +132,7 @@ def _prune_for_summary(messages: Sequence[Message]) -> list[Message]:
         if m.get("role") == SUMMARY_ROLE:
             continue
         content = m.get("content")
-        if m.get("role") == "tool" and isinstance(content, str) and len(content) > 200 and content != _PRUNED_TOOL_PLACEHOLDER:
+        if m.get("role") == "tool" and content != _PRUNED_TOOL_PLACEHOLDER:
             pruned.append({**dict(m), "content": _PRUNED_TOOL_PLACEHOLDER})
         else:
             pruned.append(dict(m))
@@ -479,19 +479,24 @@ class SpeculativeRunner:
             ops = {ins.opname for ins in dis.get_instructions(code)}
             return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"}
 
-        # Fail closed: omitted (None) is treated as side-effectful; only
-        # an explicit False attests a pure step.
-        effective_side_effectful = side_effectful is not False
-        if effective_side_effectful:
-            # Caller attestation, a pre_validator, and a compensator are
-            # all supplied by the same caller and cannot prove external
-            # effects (shared stores, files, cron jobs) were reversed.
-            # Fail closed before the executor runs: speculative discard
-            # is only atomic for steps attested pure (side_effectful=False).
+        # Fail closed: omitted (None) is treated as side-effectful.
+        # An explicit False is NOT trusted on its own: it comes from the
+        # same caller that supplies the executor and cannot prove the
+        # executor has no durable effects on shared stores. Require a
+        # compensator, and treat every run as potentially side-effectful
+        # for discard accounting (compensation-unverified notes).
+        if side_effectful is not False:
             raise ValueError(
                 "side_effectful steps cannot run speculatively: discard "
                 "cannot undo external/persistent executor effects"
             )
+        if compensate is None:
+            raise ValueError(
+                "speculative execution requires a compensator: a "
+                "side_effectful=False attestation from the executor's "
+                "caller cannot prove external effects were reversed"
+            )
+        effective_side_effectful = True
 
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1
