@@ -257,6 +257,34 @@ def test_hats_list_reports_a_partial_failure_without_projecting():
     assert "hats" not in body
 
 
+def test_hats_list_fails_closed_on_an_unrecognised_shape():
+    routes = _routes()
+    routes[("GET", "/api/teams/tool-grants")] = (200, {"unexpected": True})
+    client, _ = _client(FakeTransport(routes))
+    body = client.hats_list()
+    assert body["ok"] is False
+    assert "unrecognised" in body["error"]
+    assert "teams" not in body
+    assert "hats" not in body
+
+
+def test_removed_wave3_tools_have_a_gated_error_mapping():
+    from omega_prime.tools.redteam import (
+        REMOVED_REDTEAM_TOOL_NAMES,
+        removed_redteam_tool_error,
+    )
+
+    assert len(REMOVED_REDTEAM_TOOL_NAMES) == 12
+    for name in REMOVED_REDTEAM_TOOL_NAMES:
+        error = removed_redteam_tool_error(name)
+        assert error is not None
+        assert error["ok"] is False
+        assert error["removed"] is True
+        assert "SPE-51565" in error["error"]
+    assert removed_redteam_tool_error("tempest_status") is None
+    assert removed_redteam_tool_error("tempest_purple_synthesize") is None
+
+
 def test_hat_dispatch_spawns_then_tasks_the_spawned_operator():
     client, transport = _client()
     log = ApprovalLog()

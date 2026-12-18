@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "publisher": "t3mp3st",
   "displayName": "Purple Team \u2014 4-Hat Vulnerability AI Pack",
-  "description": "Grok Bot pack for the Purple Team loopback backend: five seat templates plus the seven tempest skills and seven hat skills.",
+  "description": "Grok Bot pack for the Purple Team loopback backend: five seat templates plus seven skills — the six tempest workflow skills and the dark-purple hat skill. The black/blue/white hat skills and their MCP tools were removed by the three-agent port Wave 3 slice (SPE-51565); colour work runs through tempest_hat_dispatch and the backend colour routes.",
   "connectors": [
     {
       "name": "tempest-commander",

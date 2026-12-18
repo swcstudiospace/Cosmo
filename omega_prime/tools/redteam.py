@@ -38,6 +38,42 @@ REDTEAM_TOOL_NAMES = (
     "tempest_hat_dispatch",
 )
 
+# MCP tools removed by the three-agent port Wave 3 slice (SPE-51565): the
+# black/blue/white hat tools left the surface with their skills. They are
+# NOT registered; the mapping exists so a caller still holding a removed
+# name gets a gated explanation instead of a bare unknown-tool failure.
+REMOVED_REDTEAM_TOOL_NAMES = (
+    "tempest_black_workflow",
+    "tempest_black_cover",
+    "tempest_black_noise",
+    "tempest_blue_gaps",
+    "tempest_blue_rules",
+    "tempest_blue_hardening",
+    "tempest_blue_coverage",
+    "tempest_white_stage",
+    "tempest_white_evidence",
+    "tempest_white_report",
+    "tempest_white_roe",
+    "tempest_purple_cycle",
+)
+
+
+def removed_redteam_tool_error(name: str) -> dict[str, Any] | None:
+    """Gated error for a removed Wave 3 tool name; None for any other name."""
+    if name not in REMOVED_REDTEAM_TOOL_NAMES:
+        return None
+    return {
+        "ok": False,
+        "error": (
+            f"{name} was removed by the three-agent port Wave 3 slice "
+            "(SPE-51565): the black/blue/white hat tools left the MCP "
+            "surface with their skills. Colour work runs through "
+            "tempest_hat_dispatch and the backend colour routes."
+        ),
+        "removed": True,
+    }
+
+
 DEFAULT_GATEWAY_URL = "http://127.0.0.1:3333"
 
 KILL_ENV_VAR = "OMEGA_PRIME_REDTEAM_KILL"
@@ -643,13 +679,22 @@ class RedteamClient:
                 "prompts": prompts,
             }
         grants_data = grants.get("data")
-        grants_data = grants_data if isinstance(grants_data, dict) else {}
-        record = grants_data.get("grants")
-        record = record if isinstance(record, dict) else {}
+        record = grants_data.get("grants") if isinstance(grants_data, dict) else None
         prompts_data = prompts.get("data")
-        prompts_data = prompts_data if isinstance(prompts_data, dict) else {}
-        operators = prompts_data.get("operators")
-        operators = operators if isinstance(operators, list) else []
+        operators = (
+            prompts_data.get("operators") if isinstance(prompts_data, dict) else None
+        )
+        if not isinstance(record, dict) or not isinstance(operators, list):
+            # Fail closed on an unrecognised shape, like operators_list and
+            # operator_task: an empty ok projection would mask a backend
+            # shape change as "no hats".
+            return {
+                "tool": "tempest_hats_list",
+                "ok": False,
+                "error": "unrecognised tool-grants/prompts response shape",
+                "grants": grants,
+                "prompts": prompts,
+            }
         prompted = {
             row.get("archetype")
             for row in operators
@@ -760,7 +805,7 @@ def register_redteam_tools(
     """Register the red team tools. Start/stop/task/dispatch need approval.
 
     ``allowed`` is the signed grant's tool allowlist (``None`` means the
-    full twenty-three): a grant limited to a subset registers only that
+    full eleven): a grant limited to a subset registers only that
     subset, so a limited grant never enables tools outside the signed scope.
     """
 
@@ -921,10 +966,12 @@ __all__ = [
     "DEFAULT_GATEWAY_URL",
     "KILL_ENV_VAR",
     "REDTEAM_TOOL_NAMES",
+    "REMOVED_REDTEAM_TOOL_NAMES",
     "RedteamClient",
     "RedteamContext",
     "current_sidecar_state",
     "register_redteam_tools",
+    "removed_redteam_tool_error",
     "resolve_bearer_token",
     "sidecar_tracking_start",
     "sidecar_tracking_stop",

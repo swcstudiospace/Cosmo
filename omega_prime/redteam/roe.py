@@ -459,12 +459,13 @@ def grant_scope_filter(
     """Restrict a merged grant's tool allowlist to one engagement scope.
 
     Unions from :func:`authorize_all` span every artifact; an operator who
-    wants to run a narrower engagement type (``"coverage"``, ``"gaps"``)
+    wants to run a narrower engagement type (``"synthesize"``, ``"hats"``)
     filters the union down first. Matching is case-insensitive: a tool is
     kept when the scope appears in its name, or when a ``_``-separated
     name token (length 4+, so ``"roe"`` never fuzzy-matches) appears in
-    the scope — so scope ``"coverage"`` keeps ``tempest_black_cover``
-    via its ``cover`` token, and ``"gaps"`` keeps ``tempest_blue_gaps``.
+    the scope — so scope ``"synthesize"`` keeps
+    ``tempest_purple_synthesize``, and ``"hats"`` keeps
+    ``tempest_hats_list`` via its ``hats`` token.
 
     ``None`` (the unrestricted ``tools: []`` convention) passes through
     as ``None`` — there is nothing to restrict. Anything else that
