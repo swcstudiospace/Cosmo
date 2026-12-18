@@ -1,0 +1,144 @@
+"""Codex Responses wire: the ChatGPT-backend variant of the Responses API.
+
+MIT port from Hermes Agent (``agent/codex_responses_adapter.py`` and
+``agent/codex_headers.py``), (c) 2025 Nous Research, ported under the MIT
+licence. The generic Responses wire (input items, tools, response parsing)
+already lives in :mod:`omega_prime.providers.openai` and is reused as-is;
+what this adapter adds is the Codex-backend delta Hermes carries:
+
+- the official endpoint ``https://chatgpt.com/backend-api/codex`` (matched
+  exactly -- host and path, never by substring);
+- the system prompt travels as the top-level ``instructions`` field rather
+  than an input item, and requests are ``store: False`` (stateless: the
+  loop owns history);
+- identity headers: the harness names itself (``originator`` /
+  ``User-Agent``) -- OP uses its own identity, never Hermes';
+- workspace headers derived from the OAuth JWT (``ChatGPT-Account-ID``,
+  ``x-openai-internal-codex-residency``); a malformed token drops the
+  headers rather than raising, so the failure surfaces as the backend's
+  401 instead of a crash at request build.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlparse
+
+from omega_prime.providers.openai import (
+    OpenAIProvider,
+    to_responses_input,
+    to_responses_tools,
+)
+
+CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
+
+
+def is_official_codex_base_url(base_url: str) -> bool:
+    """Identify OpenAI's Codex endpoint without matching custom proxies."""
+    try:
+        parsed = urlparse(base_url)
+        path = parsed.path.rstrip("/")
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname == "chatgpt.com"
+            and parsed.port in (None, 443)
+            and (path == "/backend-api/codex" or path.startswith("/backend-api/codex/"))
+        )
+    except (TypeError, ValueError):
+        return False
+
+
+def codex_account_headers(access_token: str) -> dict[str, str]:
+    """Workspace headers the Codex backend derives from the OAuth JWT."""
+    headers: dict[str, str] = {}
+    if not isinstance(access_token, str) or not access_token.strip():
+        return headers
+    try:
+        parts = access_token.split(".")
+        if len(parts) < 2:
+            return headers
+        payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+        auth = json.loads(base64.urlsafe_b64decode(payload_b64)).get(
+            "https://api.openai.com/auth", {}
+        )
+    except (ValueError, TypeError):
+        return headers
+    if not isinstance(auth, dict):
+        return headers
+    account_id = auth.get("chatgpt_account_id")
+    if isinstance(account_id, str) and account_id:
+        headers["ChatGPT-Account-ID"] = account_id
+    residency = auth.get("chatgpt_data_residency") or auth.get(
+        "chatgpt_compute_residency"
+    )
+    if isinstance(residency, str) and residency:
+        headers["x-openai-internal-codex-residency"] = residency
+    return headers
+
+
+def codex_identity_headers(base_url: str, access_token: str) -> dict[str, str]:
+    """Identity + account headers for one Codex-backend request."""
+    if is_official_codex_base_url(base_url):
+        headers = {
+            "User-Agent": "OmegaPrime (codex-responses port)",
+            "originator": "omega-prime",
+        }
+    else:
+        headers = {
+            "User-Agent": "codex_cli_rs/0.0.0 (Omega Prime)",
+            "originator": "codex_cli_rs",
+        }
+    headers.update(codex_account_headers(access_token))
+    return headers
+
+
+@dataclass
+class CodexResponsesProvider(OpenAIProvider):
+    """POST ``{base_url}/responses`` against the Codex backend."""
+
+    name: str = "openai-codex"
+    base_url: str = CODEX_BASE_URL
+    env_vars: tuple = ("CODEX_ACCESS_TOKEN", "OPENAI_API_KEY")
+    api_mode: str = "responses"
+
+    def _responses_request(
+        self, model: str, messages: list, tools: Any, api_key: str
+    ) -> tuple[str, dict, dict]:
+        url = self.base_url.rstrip("/") + "/responses"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        headers.update(codex_identity_headers(self.base_url, api_key))
+        instructions: list[str] = []
+        rest: list = []
+        for message in messages:
+            if isinstance(message, dict) and message.get("role") == "system":
+                content = message.get("content")
+                if isinstance(content, str) and content.strip():
+                    instructions.append(content)
+                continue
+            rest.append(message)
+        body: dict[str, Any] = {
+            "model": model,
+            "input": to_responses_input(rest),
+            "store": False,
+        }
+        if instructions:
+            body["instructions"] = "\n\n".join(instructions)
+        wire_tools = to_responses_tools(tools)
+        if wire_tools is not None:
+            body["tools"] = wire_tools
+        return url, headers, body
+
+
+__all__ = [
+    "CODEX_BASE_URL",
+    "CodexResponsesProvider",
+    "codex_account_headers",
+    "codex_identity_headers",
+    "is_official_codex_base_url",
+]
