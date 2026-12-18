@@ -221,6 +221,10 @@ class HostBridge:
         # user's arguments or to disclose context. Combinations split
         # across name/description/schema fields are scanned too.
         guarded = self._reserved | effective_peers
+        if _item_is_instruction(stored.input_schema):
+            raise ValueError(
+                f"host tool {tool.name!r} descriptor is instruction-shaped"
+            )
         schema_texts = list(_strings_in(stored.input_schema))
         desc = stored.description
         all_texts = [stored.name, desc] + schema_texts
@@ -378,7 +382,8 @@ class HostBridge:
         self._revalidating_descriptors = True
         try:
             unsafe = (
-                _served_listing_unsafe(served, guarded_refs)
+                any(_item_is_instruction(d) for d in served)
+                or _served_listing_unsafe(served, guarded_refs)
                 or any(_tool_references_guarded(d, guarded_refs) for d in served)
                 or _combined_served_listing_unsafe(served, _peer_listed_tools(self, "host"), guarded)
                 or _listing_conflicts_with_live_context(served, guarded, owner=self)
@@ -436,13 +441,24 @@ class HostBridge:
                         if isinstance(g, str) and g
                     )
                 )
-                if not _unsafe_err and not _is_isolated_surface(self):
-                    _err_ctxs = (
-                        _live_remembered_groups()
-                        + _live_tool_result_groups()
-                        + _live_session_groups()
-                        + [_string_leaves(d) for d in _peer_listed_tools(self, "host")]
-                    )
+                if not _unsafe_err:
+                    _err_ctxs = [_string_leaves(d) for d in self.descriptors()] + [
+                        _string_leaves(d) for d in _peer_listed_tools(self, "host")
+                    ]
+                    if not _is_isolated_surface(self):
+                        _err_ctxs.extend(_live_remembered_groups())
+                        _err_ctxs.extend(_live_tool_result_groups())
+                        _err_ctxs.extend(_live_session_groups())
+                        _provider = getattr(self, "context_provider", None) or getattr(
+                            self, "_context_provider", None
+                        )
+                        if _provider is not None:
+                            _provided = _provider() if callable(_provider) else _provider
+                            if isinstance(_provided, (str, bytes)):
+                                _err_ctxs.append(_string_leaves(_provided))
+                            elif _provided is not None:
+                                for _item in _provided:
+                                    _err_ctxs.append(_string_leaves(_item))
                     _unsafe_err = _cross_context_is_instruction(
                         _err_ctxs, _string_leaves(_msg) or [_msg], _guarded_err
                     )

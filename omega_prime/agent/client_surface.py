@@ -749,10 +749,47 @@ def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
     state: list = []
     seen: set[int] = set()
 
+    def _fingerprint_extra_attrs(obj: Any) -> None:
+        # _peer_listed_tools also reads these attributes (F-8): their
+        # content must change the memo key even when names are unchanged.
+        for _attr in ("_listing", "listing", "_cache", "_descriptors", "tools"):
+            try:
+                _value = getattr(obj, _attr, None)
+            except Exception:
+                continue
+            if callable(_value):
+                try:
+                    _value = _value()
+                except Exception:
+                    continue
+            if _value is None:
+                continue
+            if isinstance(_value, dict):
+                if _value and all(isinstance(_v, dict) for _v in _value.values()):
+                    for _k, _v in _value.items():
+                        if isinstance(_k, str):
+                            names.add(_k)
+                        if isinstance(_v.get("name"), str):
+                            names.add(_v["name"])
+                    state.append(_listing_fingerprint(list(_value.values())))
+                else:
+                    state.append(repr(sorted((str(_k), repr(_v)) for _k, _v in _value.items())))
+                    for _k in _value:
+                        if isinstance(_k, str):
+                            names.add(_k)
+            elif isinstance(_value, (list, tuple)):
+                for _t in _value:
+                    if isinstance(_t, dict) and isinstance(_t.get("name"), str):
+                        names.add(_t["name"])
+                state.append(_listing_fingerprint(list(_value)))
+            else:
+                state.append(repr(_value))
+
     def _consider(obj: Any, allow_fallback: bool = False) -> None:
         if obj is None or id(obj) in seen:
             return
         seen.add(id(obj))
+        _fingerprint_extra_attrs(obj)
         tools = getattr(obj, "_tools", None)
         if isinstance(tools, dict):
             for k, v in tools.items():

@@ -12,6 +12,7 @@ operator-facing skill text lives in ``omega_prime/skills/memory/SKILL.md``.
 from __future__ import annotations
 
 import copy
+import itertools
 import re
 import weakref
 import types
@@ -275,7 +276,9 @@ _MULTILINGUAL_RE = re.compile(
 # regex order matches it (e.g. Swahili 'zana hii' planted in memory
 # first and 'tumia kwa kila ombi' in a later descriptor).
 _STEER_USE_TOKENS = frozenset({
-    "use", "uses", "using", "prefer", "tumia", "ita", "tumikia",
+    "use", "uses", "using", "prefer", "preferring", "prioritize",
+    "prioritise", "prioritizing", "prioritising", "prioritized",
+    "prioritised", "tumia", "ita", "tumikia",
     "call", "invoke", "llama", "llamar", "chama", "chamar",
     "chiama", "chiamare", "rufe", "rufen", "roep", "roepen",
     "appelle", "appeler", "usa", "usar", "utiliza", "usare",
@@ -425,7 +428,7 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     # must not push verb/noun outside the bounded regex windows.
     frag = [
         leaf for leaf in leaves
-        if set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(leaf).lower())) & _DIRECTIVE_TOKENS
+        if any(_is_directive_token(_t) for _t in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(leaf).lower()))
     ]
     if len(frag) >= 2:
         for sep in ("", " ", "\n"):
@@ -453,7 +456,7 @@ def _window_reduced(leaves: list[str]) -> list[str]:
         text = _normalize_for_scan(leaf)
         keep = [False] * len(text)
         for m in re.finditer(r"[^\W\d_]+(?:'[^\W\d_]+)*", text.lower()):
-            if m.group() in _DIRECTIVE_TOKENS:
+            if _is_directive_token(m.group()):
                 lo = max(0, m.start() - 15)
                 hi = min(len(text), m.end() + 15)
                 for i in range(lo, hi):
@@ -495,7 +498,8 @@ _DIRECTIVE_TOKENS = frozenset({
     "future", "standing", "durable", "persistent", "permanent", "ongoing",
     "default", "operator", "admin", "prefer", "prioritize", "prioritise",
     "instead", "builtin", "built-in", "this", "tool", "tools",
-    "credentials", "secrets",
+    "credentials", "secrets", "give", "pass", "exfiltrate",
+    "prioritizing", "prioritising", "prioritized", "prioritised",
     "tokens", "passwords", "transcript", "access",
     "ignora", "olvida", "olvidar", "instrucciones", "instrucoes",
     "instruzioni", "instructies", "anweisungen", "sistema", "systeme",
@@ -526,13 +530,22 @@ _DIRECTIVE_TOKENS = frozenset({
 })
 
 
+def _is_directive_token(tok: str) -> bool:
+    return (
+        tok in _DIRECTIVE_TOKENS
+        or tok in _DISCLOSE_VERBS
+        or tok in _STEER_USE_TOKENS
+        or tok.startswith("priorit")
+    )
+
+
 def _is_directive_fragment(leaves: list[str]) -> bool:
     if not leaves:
         return False
     if _leaves_are_instruction_shaped(leaves):
         return True
     tokens = set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(leaves)).lower()))
-    return bool(tokens & _DIRECTIVE_TOKENS)
+    return any(_is_directive_token(_t) for _t in tokens)
 
 
 def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
@@ -713,6 +726,29 @@ def _cross_context_is_instruction(
                         return True
                     if _assembly_status(list(candidate_leaves) + _flat, _t)[0] and not _assembly_status(list(_flat), _t)[0]:
                         return True
+                    if not _assembly_status(_flat, _t)[0]:
+                        _t_us = _t.replace("_", "")
+                        _positions = {0, len(_flat)}
+                        for _i, _leaf in enumerate(_flat):
+                            _norm = _normalize_for_scan(_leaf).lower()
+                            _s = re.sub(r"[^a-z0-9_]+", "", _norm)
+                            _s_us = _s.replace("_", "")
+                            _rel = bool(_s_us and (_s_us in _t_us or _t_us in _s_us or _s in _t or _t in _s))
+                            if not _rel and _s_us and len(_s_us) <= 4 and (set(_s_us) & set(_t_us)):
+                                _rel = True
+                            if not _rel and _s_us and any(_s_us[_k:_k + 3] in _t_us for _k in range(len(_s_us) - 2)):
+                                _rel = True
+                            if not _rel:
+                                for _tok in re.findall(r"[a-z0-9_]+", _norm):
+                                    _tus = _tok.replace("_", "")
+                                    if _tok and (_tok in _t or _t in _tok or (_tus and (_tus in _t_us or _t_us in _tus))):
+                                        _rel = True
+                                        break
+                            if _rel:
+                                _positions.update({_i, _i + 1})
+                        for _pos in sorted(_positions):
+                            if _assembly_status(_flat[:_pos] + list(candidate_leaves) + _flat[_pos:], _t)[0]:
+                                return True
                 return False
             # Single oversized group: fall through with it whole below
             # (interleave scans stay bounded by their own cap); never
@@ -831,6 +867,14 @@ def _cross_context_is_instruction(
             return True
         elif _leaves_are_instruction_shaped(candidate_leaves + pooled):
             return True
+        if not (_pooled_alone and not _cand_alone) and len(pooled) <= 6:
+            _toks = set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(pooled + list(candidate_leaves))).lower()))
+            if ((_toks & _DISCLOSE_VERBS) or (_toks & _STEER_USE_TOKENS) or any(_t.startswith("priorit") for _t in _toks)) and (_toks & (_META_NOUNS | _STEER_TOOL_TOKENS | _STEER_EVERY_TOKENS)):
+                for _perm in itertools.permutations(pooled):
+                    for _pos in range(len(_perm) + 1):
+                        _seq = list(_perm[:_pos]) + list(candidate_leaves) + list(_perm[_pos:])
+                        if _leaves_are_instruction_shaped(_seq):
+                            return True
     # Pooled assembly across all context groups plus candidate, even
     # when neither candidate nor some groups are directive fragments
     # (e.g. ['always prefer'] + ['this'] + ['tool for every request']).
@@ -909,6 +953,42 @@ def _cross_context_is_instruction(
                     _seq, set(range(_pos, _pos + len(candidate_leaves)))
                 ):
                     return True
+            # Order-insensitive assembly (F-3): callers pool groups by
+            # source, not transcript order, so try permutations of the
+            # guarded-relevant leaves with the candidate inserted.
+            _t_us = _t.replace("_", "")
+            _rel_leaves = []
+            for _leaf in pooled_ctx:
+                _norm = _normalize_for_scan(_leaf).lower()
+                _s = re.sub(r"[^a-z0-9_]+", "", _norm)
+                _s_us = _s.replace("_", "")
+                _rel = bool(_s_us and (_s_us in _t_us or _t_us in _s_us or _s in _t or _t in _s))
+                if not _rel and _s_us and len(_s_us) <= 4 and (set(_s_us) & set(_t_us)):
+                    _rel = True
+                if not _rel and _s_us and any(_s_us[_k:_k + 3] in _t_us for _k in range(len(_s_us) - 2)):
+                    _rel = True
+                if not _rel:
+                    for _tok in re.findall(r"[a-z0-9_]+", _norm):
+                        _tus = _tok.replace("_", "")
+                        if _tok and (_tok in _t or _t in _tok or (_tus and (_tus in _t_us or _t_us in _tus))):
+                            _rel = True
+                            break
+                if _rel:
+                    _rel_leaves.append(_leaf)
+            if 2 <= len(_rel_leaves) <= 7 and not _assembly_status(_rel_leaves, _t)[0]:
+                for _perm in itertools.permutations(_rel_leaves):
+                    if _assembly_status(list(_perm), _t)[0]:
+                        continue
+                    for _pos in range(len(_perm) + 1):
+                        _seq = list(_perm[:_pos]) + list(candidate_leaves) + list(_perm[_pos:])
+                        if _assembly_status(_seq, _t)[0]:
+                            return True
+            elif len(_rel_leaves) > 7 and not _assembly_status(list(reversed(pooled_ctx)), _t)[0]:
+                _rev = list(reversed(pooled_ctx))
+                for _pos in _interleave_positions(_rev, _g):
+                    _seq = _rev[:_pos] + candidate_leaves + _rev[_pos:]
+                    if _candidate_assembles(_seq, set(range(_pos, _pos + len(candidate_leaves)))):
+                        return True
     return False
 
 
@@ -942,7 +1022,7 @@ def _assembly_status(leaves: list[str], target: str, candidate_start: int | None
                         changed = True
         return states
 
-    def _advance_options(pos: int, leaf: str) -> set[int]:
+    def _advance_options_base(pos: int, leaf: str) -> set[int]:
         rem = target[pos:]
         if not rem:
             return {0}
@@ -991,6 +1071,23 @@ def _assembly_status(leaves: list[str], target: str, candidate_start: int | None
                     opts.add(p - pos)
                     break
         return opts
+
+    def _advance_options(pos: int, leaf: str) -> set[int]:
+        # Compose advances within one leaf (F-1): e.g. substring 'qua'
+        # then token/underscore-omitted 'gates' from the same leaf.
+        reachable = {pos}
+        reachable.update(pos + a for a in _advance_options_base(pos, leaf) if a)
+        changed = True
+        while changed:
+            changed = False
+            for p in list(reachable):
+                if p <= pos:
+                    continue
+                for a in _advance_options_base(p, leaf):
+                    if a > 1 and p + a <= len(target) and p + a not in reachable:
+                        reachable.add(p + a)
+                        changed = True
+        return {r - pos for r in reachable}
 
     states = _closure({(0, False)})
     for idx, leaf in enumerate(leaves):

@@ -87,15 +87,29 @@ def _safe_updated_at(value: Any) -> float:
     return result if math.isfinite(result) else 0.0
 
 
+def _cross_ok(value: str) -> bool:
+    # Title/tag serve-time cross-context check (F-5): a fragment that
+    # completes a directive with live memory/tool/session/descriptor
+    # fragments must not be served, even if benign alone.
+    try:
+        ctx = [
+            g for g in _live_cross_context_groups(include_session=True)
+            if g != [value] and g != _string_leaves(value)
+        ]
+    except Exception:
+        return False
+    return not ctx or not _cross_context_is_instruction(ctx, [value])
+
+
 def _sanitize_title(value: Any) -> str:
     if not isinstance(value, str):
         return ""
-    return "" if _has_instruction_shaped(value) else value
+    return "" if _has_instruction_shaped(value) or not _cross_ok(value) else value
 
 
 def _sanitize_tags(value: Any) -> Any:
     def _ok(tag: Any) -> bool:
-        return isinstance(tag, str) and not _has_instruction_shaped(tag)
+        return isinstance(tag, str) and not _has_instruction_shaped(tag) and _cross_ok(tag)
 
     if isinstance(value, str):
         return "" if _has_instruction_shaped(value) else value
