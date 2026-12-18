@@ -305,7 +305,8 @@ def plan_compaction(
     # range, so they are listed in summarize_ranges for the mechanics
     # layer, and keep_from moves past the last of them so no
     # instruction row sits in the verbatim tail.
-    ranges = tuple(sorted({*instruction_spans, chosen}))
+    _primary_span = next((s for s in spans if span_tokens(s) > summary_cap), None)
+    ranges = tuple(sorted({*instruction_spans, chosen, *([_primary_span] if _primary_span and overflow > 0 else [])}))
     # Primary range for legacy callers: when every range fits in one
     # hull containing no protected row, the hull itself is the primary
     # (a primary-only replay then removes every instruction span).

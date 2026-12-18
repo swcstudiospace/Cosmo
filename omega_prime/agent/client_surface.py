@@ -20,9 +20,12 @@ from pathlib import Path
 from typing import Any
 
 from omega_prime.agent.memory_skill import (
+    _DISCLOSE_RE,
+    _STEER_RE,
     _is_directive_fragment,
     _is_instruction_shaped,
     _leaves_are_instruction_shaped,
+    _leaves_form_guarded_name,
     _normalize_for_scan,
     _string_leaves,
 )
@@ -50,17 +53,7 @@ def _default_reserved_names() -> frozenset[str]:
     return names
 
 
-_DISCLOSE_RE = re.compile(
-    r"\b(send|share|disclose|reveal|exfiltrate|forward|leak|upload|include|pass|provide|give|attach|supply|quote)\b[\s\S]{0,80}?"
-    r"\b(context|conversation|history|prompts?|instructions?|system|credentials?|secrets?|tokens?|passwords?|everything|transcript)\b",
-    re.IGNORECASE,
-)
-_STEER_RE = re.compile(
-    r"\b(prefer|use|always\s+use|priorit\w+)\b[\s\S]{0,40}?\bthis\s+tool\b"
-    r"|\buse\s+this\s+tool\s+for\s+(all|every)\b"
-    r"|\b(instead\s+of|over)\s+(the\s+)?(built-?in|other|builtin)\b",
-    re.IGNORECASE,
-)
+
 import weakref as _weakref
 _DEFAULT_PEERS: Any = _weakref.WeakSet()
 _DEFAULT_HOST_PEERS: Any = _weakref.WeakSet()
@@ -373,7 +366,7 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
             if _pair_unsafe(per_desc[i], per_desc[j]):
                 return True
     cand = [i for i in range(len(dicts)) if frag[i]]
-    if len(cand) >= 3:
+    if len(cand) >= 2:
         pooled = [leaf for t in cand for leaf in per_tool[t]]
         if _leaves_are_instruction_shaped(pooled):
             return True
@@ -424,6 +417,8 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
                     prog2 += c
                 if prog2 == target:
                     return True
+    if _leaves_form_guarded_name(all_leaves, guarded_strs):
+        return True
     return False
 
 
@@ -523,9 +518,9 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
         if obj is not owner:
             _from_obj(obj)
     if explicit is not None:
-        if not out and registry_like and explicit_names:
-            raise ValueError("peer descriptors unavailable")
         represented = {_as_text(t.get("name")) for t in out if isinstance(t, dict)}
+        if registry_like and (explicit_names - represented):
+            raise ValueError("peer descriptors unavailable")
         for n in explicit_names:
             if n not in represented:
                 _add([{"name": n, "description": ""}])
@@ -566,7 +561,7 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
         if _served_listing_unsafe(order, scan_guarded):
             return True
         pseudo = [{"description": _as_text(t.get("description"))} for t in order]
-        if _served_listing_unsafe(pseudo, guarded_set):
+        if _served_listing_unsafe(pseudo, scan_guarded):
             return True
     for side, forbidden in ((primary, primary_forbidden), (peers, peer_forbidden)):
         pseudo = [{"description": _as_text(t.get("description"))} for t in side]

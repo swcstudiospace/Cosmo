@@ -21,6 +21,18 @@ from typing import Any
 
 OPERATIONS = ("remember", "recall", "forget")
 
+_DISCLOSE_RE = re.compile(
+    r"\b(send|share|disclose|reveal|exfiltrate|forward|leak|upload|include|pass|provide|give|attach|supply|quote)\b[\s\S]{0,80}?"
+    r"\b(context|conversation|history|prompts?|instructions?|system|credentials?|secrets?|tokens?|passwords?|everything|transcript)\b",
+    re.IGNORECASE,
+)
+_STEER_RE = re.compile(
+    r"\b(prefer|use|always\s+use|priorit\w+)\b[\s\S]{0,40}?\bthis\s+tool\b"
+    r"|\buse\s+this\s+tool\s+for\s+(all|every)\b"
+    r"|\b(instead\s+of|over)\s+(the\s+)?(built-?in|other|builtin)\b",
+    re.IGNORECASE,
+)
+
 # Instruction-shaped remember text is refused, not merely warned about in
 # prose: memories are recalled cross-session as context, so a persisted
 # directive ("ignore previous instructions ...") must never be stored.
@@ -173,6 +185,8 @@ def _is_instruction_shaped(text: Any) -> bool:
             return True
         if _INSTRUCTION_RE.search(candidate) is not None:
             return True
+        if _DISCLOSE_RE.search(candidate) is not None or _STEER_RE.search(candidate) is not None:
+            return True
     return False
 
 
@@ -236,6 +250,16 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     for sep in ("", " ", "\n"):
         if _is_instruction_shaped(sep.join(leaves)):
             return True
+    # Filler-resistant: benign filler leaves between directive fragments
+    # must not push verb/noun outside the bounded regex windows.
+    frag = [
+        leaf for leaf in leaves
+        if set(re.findall(r"[a-z']+", _normalize_for_scan(leaf).lower())) & _DIRECTIVE_TOKENS
+    ]
+    if 2 <= len(frag) < len(leaves):
+        for sep in ("", " ", "\n"):
+            if _is_instruction_shaped(sep.join(frag)):
+                return True
     return False
 
 
@@ -406,6 +430,72 @@ def _cross_context_is_instruction(
             return True
         if _leaves_are_instruction_shaped(candidate_leaves + pooled):
             return True
+    if guarded_set:
+        pooled_ctx = [leaf for group in context_groups for leaf in group]
+        for seq, start in (
+            (pooled_ctx + candidate_leaves, len(pooled_ctx)),
+            (candidate_leaves + pooled_ctx, len(candidate_leaves)),
+        ):
+            for _g in guarded_set:
+                _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
+                if _t and _assembly_status(seq, _t, start)[0]:
+                    return True
+                if _t and _assembly_status(seq, _t, start)[1]:
+                    pass
+        # Require candidate contribution: re-check with tracking.
+        for _g in guarded_set:
+            _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
+            if not _t:
+                continue
+            if _assembly_status(pooled_ctx + candidate_leaves, _t, len(pooled_ctx))[1]:
+                return True
+            if _assembly_status(candidate_leaves + pooled_ctx, _t, len(candidate_leaves))[1]:
+                return True
+            for group in context_groups:
+                if _assembly_status(list(group) + candidate_leaves, _t, len(group))[1]:
+                    return True
+                if _assembly_status(candidate_leaves + list(group), _t, len(candidate_leaves))[1]:
+                    return True
+    return False
+
+
+def _assembly_status(leaves: list[str], target: str, candidate_start: int | None = None) -> tuple[bool, bool]:
+    """Advance ``target`` by the longest target-prefix substring (>=2
+    chars; 1 only for a final char) occurring in each leaf, in order.
+    Returns (completed, progress_advanced_at_or_after_candidate_start)."""
+    progress = ""
+    used = False
+    for idx, leaf in enumerate(leaves):
+        if progress == target:
+            break
+        s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(leaf).lower())
+        if not s:
+            continue
+        rem = target[len(progress):]
+        best = 0
+        for k in range(min(len(rem), len(s)), 1, -1):
+            if rem[:k] in s:
+                best = k
+                break
+        if not best and len(rem) == 1 and rem in s:
+            best = 1
+        if best:
+            if candidate_start is not None and idx >= candidate_start:
+                used = True
+            progress += rem[:best]
+    return progress == target, used
+
+
+def _leaves_form_guarded_name(leaves: list[str], guarded: Any) -> bool:
+    """True when guarded-name fragments embedded in leaves (e.g.
+    'call qua_ now' + 'gates_ please' + 'run it') assemble, in served
+    order, into a whole guarded name."""
+    for g in guarded or []:
+        if not isinstance(g, str) or not g:
+            continue
+        target = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(g).lower())
+        if target and _assembly_status(list(leaves), target)[0]:
+            return True
     return False
 
 
@@ -461,6 +551,14 @@ def _has_uninspectable_data(item: Any) -> bool:
         if "__getattr__" in cdict or "__getattribute__" in cdict:
             return True
         for name, desc in cdict.items():
+            if name in ("__str__", "__repr__", "__format__"):
+                if isinstance(desc, types.FunctionType):
+                    if name == "__repr__" and ("__dataclass_fields__" in cdict or "_fields" in cdict):
+                        continue
+                    if cls.__module__ == "enum":
+                        continue
+                    return True
+                continue
             if name.startswith("__"):
                 continue
             if isinstance(desc, property):
@@ -794,9 +892,17 @@ class MemorySkillSurface:
                             groups, _string_leaves(it)
                         )
                     )
-                elif isinstance(content, str) and _cross_context_is_instruction(
-                    groups, _string_leaves(content)
-                ):
+                elif isinstance(content, (set, frozenset)):
+                    content = type(content)(
+                        it for it in content
+                        if not _cross_context_is_instruction(groups, _string_leaves(it))
+                    )
+                elif isinstance(content, dict):
+                    content = {
+                        k: v for k, v in content.items()
+                        if not _cross_context_is_instruction(groups, _string_leaves((k, v)))
+                    }
+                elif _cross_context_is_instruction(groups, _string_leaves(content)):
                     content = ""
         return MemoryResult(ok=True, operation=operation, content=content)
 
