@@ -95,6 +95,49 @@ def test_tool_directory_rejects_non_dict_entries_and_backwards_clock():
     assert directory.last_error is not None and "entries" in directory.last_error
 
 
+def test_tool_directory_drops_after_invalidate_beyond_max_staleness():
+    def fail():
+        raise RuntimeError("down")
+
+    directory = ToolDirectory(ttl_seconds=10, max_stale_seconds=30)
+    assert directory.get(lambda: [{"name": "ok"}], now=0.0) == [{"name": "ok"}]
+    directory.invalidate()
+    assert directory.get(fail, now=20.0) == [{"name": "ok"}]
+    directory.invalidate()
+    assert directory.get(fail, now=100.0) == []
+    assert directory.get(fail, now=101.0) == []
+
+
+def test_tool_directory_negative_caches_failed_refresh():
+    calls = []
+
+    def fail():
+        calls.append(1)
+        raise RuntimeError("down")
+
+    directory = ToolDirectory(ttl_seconds=10, max_stale_seconds=300)
+    assert directory.get(lambda: [{"name": "ok"}], now=0.0)
+    for now in (20.0, 21.0, 22.0, 29.0):
+        assert directory.get(fail, now=now) == [{"name": "ok"}]
+    assert len(calls) == 1
+    assert directory.get(fail, now=31.0) == [{"name": "ok"}]
+    assert len(calls) == 2
+
+
+def test_request_correlator_ids_are_not_predictable():
+    correlator = RequestCorrelator()
+    first = correlator.open("tools/list", now=0.0)
+    second = correlator.open("tools/list", now=0.0)
+    assert first != second
+    assert first not in {"req-1", "req-2"}
+    assert second not in {"req-1", "req-2"}
+    with pytest.raises(KeyError):
+        correlator.resolve("req-1")
+    with pytest.raises(KeyError):
+        correlator.resolve("req-2")
+    assert correlator.resolve(first) == "tools/list"
+
+
 def test_tool_directory_deep_copies_nested_descriptors_on_store_and_return():
     source = [{"name": "t", "input_schema": {"properties": {"q": {"type": "string"}}}}]
     directory = ToolDirectory(ttl_seconds=10)

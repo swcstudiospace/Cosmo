@@ -276,6 +276,34 @@ def test_resume_between_manual_run_next_calls_drains_remaining():
     assert seen == ["one", "two", "three"]
 
 
+def test_mutated_steer_reports_and_requeues_as_steer():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    seen = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    fired = []
+
+    def listener(event):
+        if event.kind == "prompt_started" and not fired:
+            fired.append(True)
+            handle.submit_steer("later steer")
+            handle.pause()
+
+    handle.subscribe(listener)
+    steer = handle.submit(PromptItem(text="correct course", kind="steer"))
+    steer.kind = "prompt"  # caller mutation must not change queued kind
+    handle.submit_text("work")
+    assert handle.drain() == []
+    starts = [
+        e for e in handle.events
+        if e.kind == "prompt_started" and e.detail.get("item_id") == steer.item_id
+    ]
+    assert [e.detail.get("prompt_kind") for e in starts] == ["steer"]
+    assert [d.text for d in handle.resume()] == [
+        "correct course", "later steer", "work",
+    ]
+
+
 def test_subscribers_receive_events_and_bad_listeners_do_not_break_the_run():
     handle = RunHandle(runner=lambda item: 1)
 

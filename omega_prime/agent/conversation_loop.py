@@ -1148,14 +1148,20 @@ class PromptQueue:
             self._items.appendleft(entry)
             self._items.rotate(pos)
 
-    def next(self) -> PromptItem | None:
-        """Pop the next queued item and mark it active, or return None."""
+    def _pop_next(self) -> tuple[PromptItem, str] | None:
+        """Pop the next item with its queued-kind snapshot."""
         while self._items:
-            item, _kind = self._items.popleft()
+            item, kind = self._items.popleft()
             if item.status is PromptStatus.QUEUED:
                 item.status = PromptStatus.ACTIVE
-                return item
+                item.kind = kind
+                return item, kind
         return None
+
+    def next(self) -> PromptItem | None:
+        """Pop the next queued item and mark it active, or return None."""
+        popped = self._pop_next()
+        return popped[0] if popped is not None else None
 
     def cancel_all(self, reason: str = "cancelled") -> int:
         count = 0
@@ -1304,23 +1310,23 @@ class RunHandle:
             return None
         if self.state in (RunState.FINISHED, RunState.FAILED, RunState.PAUSED):
             return None
-        item = self.queue.next()
-        if item is None:
+        popped = self.queue._pop_next()
+        if popped is None:
             if self.state is RunState.RUNNING:
                 self.state = RunState.IDLE
             return None
+        item, popped_kind = popped
         self.state = RunState.RUNNING
         # Set the re-entrancy guard before prompt_started and keep it set
         # through prompt_done/prompt_failed: a subscriber calling
         # run_next()/drain() during those emits must not pop later items
         # ahead of this item's runner.
-        popped_kind = item.kind
         self._executing = True
         try:
             if id(item) not in self._started_ids:
                 self._started_ids.add(id(item))
                 self._emit(
-                    "prompt_started", item_id=item.item_id, prompt_kind=item.kind
+                    "prompt_started", item_id=item.item_id, prompt_kind=popped_kind
                 )
             # A subscriber may pause()/finish() during prompt_started;
             # honour that before the runner runs. Paused work is requeued

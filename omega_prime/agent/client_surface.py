@@ -12,6 +12,7 @@ seam only. No wire transport is implemented here and none is claimed.
 from __future__ import annotations
 
 import copy
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -60,7 +61,12 @@ class ToolDirectory:
     records the error — a flaky server must not empty the client's world —
     but only up to ``max_stale_seconds`` past the last successful fetch
     (``None`` means unbounded). Beyond that bound the listing is dropped
-    rather than trusted indefinitely.
+    rather than trusted indefinitely. ``invalidate()`` forces the next
+    refresh but does not move that last-successful-fetch anchor, so the
+    staleness bound still applies after invalidation. A failed refresh is
+    negatively cached for ``ttl_seconds`` (30 seconds when the TTL is not
+    positive): polls inside that window serve the cached outcome instead
+    of hammering a failing server.
     """
 
     def __init__(
@@ -73,7 +79,16 @@ class ToolDirectory:
         self.max_stale_seconds = max_stale_seconds
         self._tools: list[dict[str, Any]] = []
         self._fetched_at: float | None = None
+        self._last_success_at: float | None = None
+        self._retry_after: float | None = None
         self.last_error: str | None = None
+
+    def _stale_beyond_bound(self, moment: float) -> bool:
+        return (
+            self.max_stale_seconds is not None
+            and self._last_success_at is not None
+            and moment - self._last_success_at >= self.max_stale_seconds
+        )
 
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now
@@ -82,6 +97,12 @@ class ToolDirectory:
             and 0 <= (moment - self._fetched_at) < self.ttl_seconds
         )
         if fresh:
+            return copy.deepcopy(self._tools)
+        if self._retry_after is not None and moment < self._retry_after:
+            if self._stale_beyond_bound(moment):
+                self._tools = []
+                self._fetched_at = None
+                return []
             return copy.deepcopy(self._tools)
         try:
             fetched = refresh()
@@ -93,22 +114,26 @@ class ToolDirectory:
             tools = copy.deepcopy(tools)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
-            if (
-                self.max_stale_seconds is not None
-                and self._fetched_at is not None
-                and moment - self._fetched_at >= self.max_stale_seconds
-            ):
+            delay = self.ttl_seconds if self.ttl_seconds > 0 else 30.0
+            self._retry_after = moment + delay
+            if self._stale_beyond_bound(moment):
                 self._tools = []
                 self._fetched_at = None
                 return []
             return copy.deepcopy(self._tools)
         self._tools = tools
         self._fetched_at = moment
+        self._last_success_at = moment
+        self._retry_after = None
         self.last_error = None
         return copy.deepcopy(self._tools)
 
     def invalidate(self) -> None:
+        # Force the next refresh (and clear any failure backoff) while
+        # retaining _last_success_at, so max_stale_seconds stays anchored
+        # to the last successful fetch.
         self._fetched_at = None
+        self._retry_after = None
 
 
 @dataclass
@@ -122,11 +147,13 @@ class RequestCorrelator:
 
     def __init__(self) -> None:
         self._pending: dict[str, _Pending] = {}
-        self._counter = 0
 
     def open(self, method: str, *, now: float | None = None) -> str:
-        self._counter += 1
-        request_id = f"req-{self._counter}"
+        # Unpredictable ids: a response bearing a guessed/next id must not
+        # be accepted for a pending request on a multiplexed channel.
+        request_id = f"req-{secrets.token_hex(16)}"
+        while request_id in self._pending:
+            request_id = f"req-{secrets.token_hex(16)}"
         self._pending[request_id] = _Pending(
             method=method, sent_at=time.time() if now is None else now
         )

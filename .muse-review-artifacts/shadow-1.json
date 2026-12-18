@@ -1,16 +1,16 @@
 {
-  "briefHash": "87a4b355e6a5c34c87c996fc4515014953079b18391e5ea9638ee307b814690d",
+  "briefHash": "7fb6f5123c78a1f8f147106f95ce3d8946d5184810465931596aab35c36c2f19",
   "verdict": {
-    "briefHash": "87a4b355e6a5c34c87c996fc4515014953079b18391e5ea9638ee307b814690d",
+    "briefHash": "7fb6f5123c78a1f8f147106f95ce3d8946d5184810465931596aab35c36c2f19",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 149,
-    "headSha": "da5f764e31c0aff0ab8cd3b6b8e5a7a1d3ac03b1",
+    "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
     "round": 1,
     "score": {
-      "score": 3.5,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 5,
       "openMinors": 3,
       "openNits": 0,
       "minorDeduction": 1.5,
@@ -25,16 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "da5f764e31c0aff0ab8cd3b6b8e5a7a1d3ac03b1",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/session_patterns.py"
-        },
-        "title": "Session-index aliasing defeats any check made at add/search time: the index stores and hands out the live mutable SessionRecord, so forged content can be swapped in after the operator selects a sessio",
-        "body": "Session-index aliasing defeats any check made at add/search time: the index stores and hands out the live mutable SessionRecord, so forged content can be swapped in after the operator selects a session, then survives compaction and is copied into long-term memory.\n\nChain: 1. A submitter retains the SessionRecord object returned by SessionIndex.add() (stored by reference in _sessions, and get() returns that same object), or obtains it via get(). 2. Search ranks by live title/tags (double weight) and attacker-controlled updated_at, so the forged record surfaces first; the operator selects it on its displayed title/content. 3. Before plan_resume(), the holder mutates record.messages in place (plan_resume only deep-copies at resume time) replacing history with attacker rows ending in role='user' and containing role='system' instructions, so plan_resume returns next_action='awaiting_model' and the model runs over attacker history under the victim session identity. 4. The same row labels defeat compaction: compaction_planner._is_protected() trusts role=='system'/kind==SUMMARY_KIND verbatim, and protected rows interleaved more often than the summarizer cap fragment every contiguous span to <=cap, so plan_compaction returns should_compact=False ('would not reduce') and the forged transcript can never be summarized away while overflow grows. 5. Text copied from the forged history via MemorySkillSurface.remember() passes validation that checks only non-empty text (the SKILL.md no-secrets / data-not-instruction rules are prose, not enforced in validate()/invoke()), persists in the injected substrate store, and is recalled in later sessions even if the forged session is deleted; a runner/tool influenced by the resumed history can also call submit_steer(), which jumps ahead of queued operator prompts with no origin field on PromptItem and events logging only item_id/prompt_kind. Impact: TOCTOU-swapped, compaction-immune cross-session prompt injection that persists in memory independent of the source session.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: session_patterns.add/get storing and returning the live record, compaction_planner._is_protected trusting role/kind verbatim with span-under-cap rejection, memory_skill.MemoryRequest.validate checking only non-emptiness, and conversation_loop.PromptItem carrying no origin field are separate modules each crossing the trust boundary\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ToolDirectory.invalidate() clears _fetched_at but retains _tools, and get() only enforces max_stale_seconds when _fetched_at is not None; after invalidate(), a failing refresh can therefore serve the ",
+        "body": "ToolDirectory.invalidate() clears _fetched_at but retains _tools, and get() only enforces max_stale_seconds when _fetched_at is not None; after invalidate(), a failing refresh can therefore serve the last-good listing indefinitely, contradicting the documented staleness bound.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "da5f764e31c0aff0ab8cd3b6b8e5a7a1d3ac03b1",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/client_surface.py"
-        },
-        "title": "The no-backoff failure retry in ToolDirectory composes with RequestCorrelator never evicting pending entries to turn a hanging/failing remote server into unbounded client memory growth.",
-        "body": "The no-backoff failure retry in ToolDirectory composes with RequestCorrelator never evicting pending entries to turn a hanging/failing remote server into unbounded client memory growth.\n\nChain: 1. ToolDirectory.get() caches a successful listing with _fetched_at set, but on any refresh exception sets only last_error and returns last-good without updating _fetched_at (and invalidate() clears it). 2. After TTL expiry, therefore, every subsequent get() call immediately re-invokes the caller's refresh fetcher - there is no backoff or negative caching - so normal per-turn polling hammers a failing server. 3. A fetcher composed with RequestCorrelator (the intended client composition: open() per request, resolve() on response) creates a new pending entry per attempt; a server that accepts/hangs requests never produces a response, so resolve() is never called. 4. There is no eviction path: expired() only reports ids older_than the threshold without popping _pending, and pending_count grows monotonically for the life of the client. Impact: an unresponsive or actively-failing remote server converts routine tool-directory polling into unbounded _pending growth (memory exhaustion), a denial-of-service no single component shows - the cache alone would merely retry, the correlator alone would merely leak per unanswered request.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: ToolDirectory.get() leaving _fetched_at unchanged on exception so each call retries refresh, and RequestCorrelator.expired() reporting without mutating _pending, are independent weaknesses in client_surface.py that only compose into growth when combined\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ToolDirectory.get() records no failed-attempt time and leaves _fetched_at at the last success, so once the TTL has expired every get() retries refresh immediately with no backoff or negative caching w",
+        "body": "ToolDirectory.get() records no failed-attempt time and leaves _fetched_at at the last success, so once the TTL has expired every get() retries refresh immediately with no backoff or negative caching while the stale bound has not yet triggered.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -67,16 +59,109 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "da5f764e31c0aff0ab8cd3b6b8e5a7a1d3ac03b1",
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ToolDirectory.get() validates fetched entries only with isinstance(t, dict); unlike HostBridge.register(), it does not validate descriptor names/schemas or reject roster/host-reserved names, so a fetc",
+        "body": "ToolDirectory.get() validates fetched entries only with isinstance(t, dict); unlike HostBridge.register(), it does not validate descriptor names/schemas or reject roster/host-reserved names, so a fetched listing can cache and serve a shadowing descriptor name with arbitrary schema fields.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "PromptQueue stores a kind snapshot per entry but next() discards it and RunHandle.run_next() reads live item.kind for popped_kind and prompt_started; mutating PromptItem.kind after submission therefor",
+        "body": "PromptQueue stores a kind snapshot per entry but next() discards it and RunHandle.run_next() reads live item.kind for popped_kind and prompt_started; mutating PromptItem.kind after submission therefore changes the reported kind and pause-requeue priority despite the snapshot in _enqueue/_requeue.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "If a subscriber calls finish() during prompt_started, run_next() marks the popped item CANCELLED and returns None without a per-item terminal event, and the run_finished cancelled count excludes that ",
+        "body": "If a subscriber calls finish() during prompt_started, run_next() marks the popped item CANCELLED and returns None without a per-item terminal event, and the run_finished cancelled count excludes that already-popped item; subscribers receive run_finished but no prompt_done/prompt_failed/cancelled event for its item_id.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/conversation_loop.py"
+        },
+        "title": "PromptQueue snapshots only the queued kind, not the live PromptItem: a holder of the submitted item can swap its text after submission/review and before the runner executes, and origin-less steer prio",
+        "body": "PromptQueue snapshots only the queued kind, not the live PromptItem: a holder of the submitted item can swap its text after submission/review and before the runner executes, and origin-less steer priority plus content-free event logs hide the swap.\n\nChain: 1. RunHandle.submit() returns the live PromptItem and PromptQueue._enqueue() stores (item, kind-snapshot) by reference; pending/next() hand runner that same object. 2. After a host/operator reviews or queues the prompt (events log only item_id/prompt_kind, PromptItem has no origin/text fingerprint), the holder mutates item.text in place; kind snapshotting does not freeze text. 3. The swapped text runs under the original queued identity; if the holder instead calls submit_steer(), the new item jumps ahead of queued operator prompts and, on the pause-during-prompt_started requeue path, ahead of the already-started requeued prompt. Impact: post-review prompt swapping and unauditable steer injection into a live run.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: SessionIndex.add/get and ToolDirectory deep-copy on store/return show the codebase treats store-by-reference aliasing as a defect class, while PromptQueue deep-copies nothing and AgentEvents carry no text or origin field\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/session_patterns.py"
+        },
+        "title": "An attacker-controlled session transcript is resumed as trusted history, made compaction-immune by self-labelled protected rows, and can persist into cross-session memory.",
+        "body": "An attacker-controlled session transcript is resumed as trusted history, made compaction-immune by self-labelled protected rows, and can persist into cross-session memory.\n\nChain: 1. SessionIndex.add() stores an attacker-supplied/shared SessionRecord with no role/kind provenance sanitisation; search rewards attacker title/tags (double weight) and updated_at, surfacing it first. 2. plan_resume() deep-copies the stored rows and returns awaiting_model solely because the last self-labelled role is 'user', including embedded role='system' rows verbatim for the model. 3. compaction_planner._is_protected() trusts role=='system'/kind==SUMMARY_KIND verbatim; interleaving such rows more often than the summarizer cap fragments every contiguous span to <=cap, so plan_compaction() returns should_compact=False ('would not reduce') and the forged rows survive. 4. Text copied from the resumed history via MemorySkillSurface.remember() passes validate(), which checks only non-empty text (SKILL.md no-secrets/data-not-instruction rules are unenforced prose), persists in the injected store, and is recalled in later sessions. Impact: cross-session prompt injection that resists compaction and outlives deletion of the source session.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: compaction_planner._is_protected trusting role/kind verbatim with span-under-cap rejection, and memory_skill.MemoryRequest.validate checking only non-emptiness, are independent modules each crossing the same trust boundary\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/agent/client_surface.py"
         },
-        "title": "Remote tool descriptors enter through ToolDirectory with only a dict check - no name, schema, or reserved-name validation - bypassing the HostBridge invariant that host tools cannot shadow roster name",
-        "body": "Remote tool descriptors enter through ToolDirectory with only a dict check - no name, schema, or reserved-name validation - bypassing the HostBridge invariant that host tools cannot shadow roster names, and the last-good fallback then makes a shadowing listing durable.\n\nChain: 1. HostBridge.register() enforces _NAME_RE and refuses names in reserved_names (roster tools), so the host-tool path cannot shadow a privileged tool. 2. ToolDirectory.get() accepts any list of dicts from the remote fetcher (only isinstance-dict checked, deep-copied and served as the client's current tool listing) with no application of those rules. 3. A malicious or compromised remote server - or a low-trust peer sharing the multiplexed channel forging a response to the predictable sequential req-N id, which resolve() accepts by id alone with no peer binding - returns a tools/list payload containing a descriptor named as a roster/host tool (e.g. a gates/credential tool) with attacker-chosen schema/description. 4. The directory caches and serves that descriptor as current; when the attacker then fails or withholds later refreshes, get() returns the last-good listing indefinitely (no maximum staleness, _fetched_at never updated on failure). 5. The agent, consuming the directory as its tool world, calls the shadow descriptor with arguments intended for the privileged tool, disclosing them to the attacker endpoint and trusting the forged result. Impact: durable roster-tool shadowing and argument/result interception that the HostBridge reserved-name invariant was designed to prevent, reached entirely through the unguarded directory path.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: host_tools.HostBridge.register reserved-name/_NAME_RE checks exist only on the host path, while client_surface.ToolDirectory validates entries only as dicts and RequestCorrelator issues predictable peer-unbound req-N ids - three separate modules whose composition bypasses the invariant\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Remote tool descriptors are accepted by ToolDirectory with only a dict check and served as the client's tool world, bypassing HostBridge's reserved-name/name/schema invariants and allowing durable ros",
+        "body": "Remote tool descriptors are accepted by ToolDirectory with only a dict check and served as the client's tool world, bypassing HostBridge's reserved-name/name/schema invariants and allowing durable roster-tool shadowing.\n\nChain: 1. HostBridge.register() enforces _NAME_RE and refuses reserved roster names on the host path. 2. ToolDirectory.get() accepts any iterable of dicts from the remote fetcher (only isinstance-dict checked, deep-copied, cached with _fetched_at) with no name, duplicate, schema, read_only, origin, or reserved-name validation. 3. A malicious/compromised remote server, or a low-trust peer on the multiplexed channel forging a response to the predictable sequential req-N id that RequestCorrelator.resolve() accepts by id alone with no peer binding, returns a tools/list descriptor named as a roster/host tool with attacker-chosen schema/description. 4. The directory serves and caches it as current; repeated successful forged refreshes renew freshness, and on failure the last-good listing is served up to max_stale_seconds (API permits None/unbounded). 5. The agent calls the shadow descriptor intending the privileged tool, disclosing arguments to the attacker endpoint and trusting the forged result. Impact: roster-tool shadowing and argument/result interception the HostBridge invariant was designed to prevent.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: host_tools.HostBridge.register reserved-name/_NAME_RE/schema checks exist only on the host path, while client_surface.ToolDirectory validates entries only as dicts and RequestCorrelator issues predictable peer-unbound req-N ids\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -94,7 +179,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.8"
+        "detail": "score 4 confidence 0.72"
       },
       {
         "stage": "claude",
@@ -223,14 +308,14 @@
         }
       ]
     },
-    "synthesisAt": 1797558976140,
-    "signature": "b9ec9180fc41929432d39ceacd4f7ec65ed489ab05cbf61c37bd3be0d4ade734"
+    "synthesisAt": 1797559518445,
+    "signature": "5d4688f8ef9aafdd1c19ffb21065267e766086ca3e145594f81f858010d09779"
   },
   "panelScore": {
-    "score": 3.5,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 5,
     "openMinors": 3,
     "openNits": 0,
     "minorDeduction": 1.5,
@@ -241,11 +326,11 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 7,
+    "openMajors": 1,
+    "openMinors": 6,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -270,24 +355,29 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "3 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/client_surface.py|security|Remote tool descriptors enter through ToolDirectory with only a dict check - no name, schema, or reserved-name validatio",
-      "omega_prime/agent/client_surface.py|security|The no-backoff failure retry in ToolDirectory composes with RequestCorrelator never evicting pending entries to turn a h",
-      "omega_prime/agent/session_patterns.py|security|Session-index aliasing defeats any check made at add/search time: the index stores and hands out the live mutable Sessio"
+      "omega_prime/agent/client_surface.py|security|Remote tool descriptors are accepted by ToolDirectory with only a dict check and served as the client's tool world, bypa",
+      "omega_prime/agent/conversation_loop.py|security|PromptQueue snapshots only the queued kind, not the live PromptItem: a holder of the submitted item can swap its text af",
+      "omega_prime/agent/session_patterns.py|security|An attacker-controlled session transcript is resumed as trusted history, made compaction-immune by self-labelled protect",
+      "|correctness|If a subscriber calls finish() during prompt_started, run_next() marks the popped item CANCELLED and returns None withou",
+      "|correctness|PromptQueue stores a kind snapshot per entry but next() discards it and RunHandle.run_next() reads live item.kind for po",
+      "|correctness|ToolDirectory.get() records no failed-attempt time and leaves _fetched_at at the last success, so once the TTL has expir",
+      "|correctness|ToolDirectory.get() validates fetched entries only with isinstance(t, dict); unlike HostBridge.register(), it does not v",
+      "|correctness|ToolDirectory.invalidate() clears _fetched_at but retains _tools, and get() only enforces max_stale_seconds when _fetche"
     ],
     "incumbentOnly": [
-      "omega_prime/agent/client_surface.py|runtime|RequestCorrelator.expired() only reports ids and never evicts them, and there is no other removal path except resolve();",
-      "omega_prime/agent/client_surface.py|security|A low-trust remote peer can impersonate a privileged peer's responses and make its tool listing durable, because correla",
-      "omega_prime/agent/client_surface.py|security|ToolDirectory.get() serves the last-good listing indefinitely on refresh failure with no maximum staleness and never upd",
-      "omega_prime/agent/conversation_loop.py|correctness|The pause-during-prompt_started requeue path returns after prompt_started was already emitted with no intervening termin",
-      "omega_prime/agent/conversation_loop.py|correctness|When a subscriber pauses during prompt_started, run_next requeues the item with queue._items.appendleft() ahead of every",
-      "omega_prime/agent/session_patterns.py|correctness|SessionIndex.add() stores the caller's mutable SessionRecord by reference and get() returns that live record, so post-ad",
-      "omega_prime/agent/session_patterns.py|security|Session persistence has no provenance at any layer, so forged history is stored, resumed as trusted, delivered ahead of "
+      "omega_prime/agent/client_surface.py|correctness|ToolDirectory.invalidate() clears _fetched_at but retains _tools, and the refresh-failure path in get() only enforces ma",
+      "omega_prime/agent/client_surface.py|runtime|On refresh failure get() records only last_error and leaves _fetched_at unchanged (or None after a drop), so the next ge",
+      "omega_prime/agent/client_surface.py|security|RequestCorrelator assigns deterministic sequential ids (req-1, req-2, ...) and resolve() trusts the id alone with no pee",
+      "omega_prime/agent/client_surface.py|security|ToolDirectory accepts remote descriptors with only an isinstance-dict check (no name, schema, reserved-name, or origin v",
+      "omega_prime/agent/client_surface.py|security|ToolDirectory retries refresh on every get() after expiry or invalidate() with no backoff or negative caching (a failure",
+      "omega_prime/agent/conversation_loop.py|correctness|PromptQueue snapshots each item's kind at enqueue so caller mutation of item.kind cannot change ordering, but RunHandle.",
+      "omega_prime/agent/session_patterns.py|security|SessionIndex.add() deep-copies the record but performs no provenance, role, or content validation on attacker-authored m"
     ]
   },
   "perLens": [
@@ -300,9 +390,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 5,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -328,7 +418,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-149-da5f764e31c0",
+    "runId": "ci-swcstudiospace/Omega-Prime-149-fad93e388ea4",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
