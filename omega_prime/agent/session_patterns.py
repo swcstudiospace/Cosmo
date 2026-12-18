@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import copy
 import math
+import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -107,6 +108,13 @@ def _sanitize_messages(messages: Any) -> list[Any]:
     return out
 
 
+def _public_copy(record: SessionRecord) -> SessionRecord:
+    """Copy safe to hand out: the owner credential is never disclosed."""
+    out = copy.deepcopy(record)
+    out.owner = ""
+    return out
+
+
 def _safe_messages(record: SessionRecord) -> tuple[Any, ...]:
     messages = record.messages
     return tuple(messages) if isinstance(messages, (list, tuple)) else ()
@@ -143,25 +151,35 @@ class SessionIndex:
         existing = self._sessions.get(stored.session_id)
         if existing is not None:
             explicit_owner = owner if isinstance(owner, str) else ""
-            if not explicit_owner or explicit_owner != self._owners.get(
-                stored.session_id, ""
+            stored_owner = self._owners.get(stored.session_id, "")
+            if (
+                not explicit_owner
+                or not stored_owner
+                or not secrets.compare_digest(explicit_owner, stored_owner)
             ):
-                return copy.deepcopy(existing)
+                return _public_copy(existing)
             effective_owner = explicit_owner
         stored.owner = effective_owner
         self._sessions[stored.session_id] = stored
         self._owners[stored.session_id] = effective_owner
-        return copy.deepcopy(stored)
+        return _public_copy(stored)
 
     def _can_read(self, session_id: str, owner: Any) -> bool:
+        # Fail closed: an unowned (never-claimed) session is readable by
+        # nobody, and an owned one only by a caller presenting the owner.
         stored_owner = self._owners.get(session_id, "")
-        return not stored_owner or (isinstance(owner, str) and owner == stored_owner)
+        return (
+            bool(stored_owner)
+            and isinstance(owner, str)
+            and bool(owner)
+            and secrets.compare_digest(owner, stored_owner)
+        )
 
     def get(self, session_id: str, *, owner: str | None = None) -> SessionRecord | None:
         stored = self._sessions.get(session_id)
         if stored is None or not self._can_read(session_id, owner):
             return None
-        return copy.deepcopy(stored)
+        return _public_copy(stored)
 
     def search(
         self, query: str, *, limit: int = 10, owner: str | None = None

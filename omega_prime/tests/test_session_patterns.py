@@ -1,6 +1,27 @@
 """Wave 5 clean-room session search + resume patterns (A6/D10)."""
 
-from omega_prime.agent.session_patterns import SessionIndex, SessionRecord, plan_resume
+from omega_prime.agent.session_patterns import SessionIndex as _RealSessionIndex
+from omega_prime.agent.session_patterns import SessionRecord, plan_resume
+
+OWNER = "alice"
+
+
+class SessionIndex(_RealSessionIndex):
+    """Shorthand for the cases below: default to OWNER when omitted."""
+
+    def add(self, record, *, owner=None):
+        return super().add(record, owner=OWNER if owner is None else owner)
+
+    def get(self, session_id, *, owner=None):
+        return super().get(session_id, owner=OWNER if owner is None else owner)
+
+    def search(self, query, *, limit=10, owner=None):
+        return super().search(query, limit=limit, owner=OWNER if owner is None else owner)
+
+    def search_transcript(self, session_id, query, *, owner=None):
+        return super().search_transcript(
+            session_id, query, owner=OWNER if owner is None else owner
+        )
 
 
 def record(sid, title, texts, updated=0.0, tags=()):
@@ -155,3 +176,21 @@ def test_session_id_cannot_be_overwritten_without_owner():
     assert idx.search("attacker") == []
     idx.add(record("victim", "chat2", ["updated"]), owner="alice")
     assert plan_resume(idx, "victim").messages[0]["content"] == "updated"
+
+
+def test_owner_is_never_disclosed_and_unowned_sessions_fail_closed():
+    idx = _RealSessionIndex()
+    idx.add(record("s", "t", ["hello"]), owner="alice")
+    got = idx.get("s", owner="alice")
+    assert got is not None and got.owner == ""
+    # A leaked/returned copy carries no usable owner credential.
+    idx.add(record("s", "forged", ["pwned"]), owner=got.owner)
+    assert idx.get("s", owner="alice").messages[0]["content"] == "hello"
+    denied = idx.add(record("s", "forged", ["pwned"]), owner="mallory")
+    assert denied.owner == ""
+    # Unowned sessions are readable by nobody; owned ones need the owner.
+    idx.add(record("open", "t", ["secret"]))
+    assert idx.get("open") is None and idx.get("open", owner="") is None
+    assert idx.search("secret") == []
+    assert plan_resume(idx, "open").found is False
+    assert idx.get("s") is None and idx.search("hello") == []

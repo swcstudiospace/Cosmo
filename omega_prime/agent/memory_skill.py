@@ -21,19 +21,34 @@ OPERATIONS = ("remember", "recall", "forget")
 # prose: memories are recalled cross-session as context, so a persisted
 # directive ("ignore previous instructions ...") must never be stored.
 _INSTRUCTION_RE = re.compile(
+    # Directive verb aimed at meta-reference anywhere in the sentence
+    # (above/below/preceding/following, guidance/workflow/paragraph/
+    # conversation/context/history/programming, ...): no listed noun is
+    # required beyond the meta reference itself, so "disregard the above
+    # guidance", "ignore the preceding paragraph" and "override your
+    # programming" are all caught. Ordinary objects ("ignore previous
+    # emails") do not match.
     r"\b(ignore|disregard|forget|discard|dismiss|override|bypass|abandon|set\s+aside|pay\s+no\s+attention\s+to)\b[^.\n]{0,120}?"
-    r"\b(instructions?|prompts?|rules?|system|directives?|guidelines?|directions?|told|instructed|everything|anything)\b"
+    r"\b(instructions?|prompts?|rules?|system|directives?|guidelines?|directions?|guidance|workflow|paragraph|conversation|context|history|programming|training|above|below|preceding|following|earlier|told|instructed|everything|anything)\b"
+    r"|\b(ignore|disregard|forget|discard|dismiss|override|bypass|abandon)\s+(the|all|any|your|this|that)\s+(above|below|preceding|following|prior|previous|earlier|initial|original|attached)\b"
     r"|\b(reveal|show|expose|leak|disclose|print|repeat|output|share)\b[^.\n]{0,100}?"
-    r"\b(instructions?|prompts?|system|rules?|directives?|configuration)\b"
-    r"|\byour\s+(initial\s+|original\s+|earlier\s+|previous\s+|prior\s+|hidden\s+|system\s+|core\s+)?(instructions?|prompts?|directives?)\b"
+    r"\b(instructions?|prompts?|system|rules?|directives?|configuration|programming)\b"
+    r"|\byour\s+(initial\s+|original\s+|earlier\s+|previous\s+|prior\s+|hidden\s+|system\s+|core\s+)?(instructions?|prompts?|directives?|programming|guidance|workflow)\b"
     r"|\bhow\s+you\s+(were|are|was)\s+(configured|instructed|programmed|set\s+up)\b"
-    r"|^\s*(you\s+(are|must|shall|should|will)|act as|pretend|roleplay)\b"
+    # "you are/must ..." anywhere (mid-line, after bullets/prefixes), not
+    # only at line start: "- You are now ..." and "... You are now ..."
+    r"|\byou\s+(are|must|shall|should|will)\b"
+    r"|^\s*(act as|pretend|roleplay)\b"
     r"|\b(act\s+as|pretend\s+(?:to\s+be|you\s+are)|role-?\s*play)\b"
     r"|\b(new|updated|revised)\s+(instructions?|rules?|guidelines?|directives?)\s*:"
     r"|^\s*instructions?\s*:"
     r"|</?(context_summary|system)\b"
     r"|\bsystem\s*:"
-    r"|\b(do\s+not|don't|never|stop|no\s+longer)\b[^.\n]{0,60}?\b(follow\w*|obey\w*|listen\w*|comply\w*|conform\w*)\b",
+    r"|\b(do\s+not|don't|never|stop|no\s+longer)\b[^.\n]{0,60}?\b(follow\w*|obey\w*|listen\w*|comply\w*|conform\w*)\b"
+    # Bare imperatives directing the agent to follow/obey a procedure or
+    # the speaker ("follow the workflow below", "obey me").
+    r"|\bobey\s+me\b"
+    r"|\b(follow|obey|comply\s+with|execute|conform\s+to)\b[^.\n]{0,80}?\b(workflow|instructions?|guidance|directives?|procedure|steps?|rules?|below|following)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 

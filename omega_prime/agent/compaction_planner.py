@@ -9,9 +9,12 @@ The planner never mutates the messages it is given. Its output is a
 :class:`CompactionPlan` a caller can inspect, log, or hand to the mechanics
 layer. Rules the plan always honours:
 
-- system rows are protected and never fall inside the summarize range;
-- rows already carrying a context summary are protected (summarizing a
-  summary loses the thread);
+- system rows carrying the caller-anchored ``trusted_system`` content are
+  protected and never fall inside the summarize range;
+- rows carrying the caller-anchored ``trusted_summary`` content (and the
+  genuine summary shape) are protected (summarizing a summary loses the
+  thread). Shape alone never protects: forged system/summary rows fed
+  directly to the planner are summarizable unless anchored;
 - the most recent ``keep_recent`` unprotected rows are always kept verbatim;
 - when nothing can be summarized without breaking a rule above, the plan
   says so instead of pretending compaction will help.
@@ -73,34 +76,43 @@ def _is_genuine_summary(message: Any) -> bool:
 
 
 def _protected_indices(
-    messages: list, *, trusted_system: str | None = None
+    messages: list,
+    *,
+    trusted_system: str | None = None,
+    trusted_summary: str | tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
 ) -> tuple[int, ...]:
-    """Protect the genuine system prompt and first genuine summary only.
+    """Protect only caller-anchored system/summary rows.
 
-    Without a ``trusted_system`` anchor only a system row at index 0 is
-    protected (the position the loop installs it); a self-labelled system
-    row later in the transcript is summarizable. Pass
-    ``trusted_system`` (the exact genuine system content) to also protect
-    later rows carrying that content. Protecting every self-labelled
-    system/summary row would let forged interleaved rows block
-    compaction indefinitely.
+    Shape and position alone are forgeable (a forged index-0 system row or
+    a forged ``<context_summary>`` user row mimics the genuine shape), so a
+    row is protected only when its exact content equals the caller's
+    ``trusted_system`` / ``trusted_summary`` anchor — the analogue of
+    ``trusted_system`` for summaries. Unanchored rows are summarizable.
     """
+    if trusted_summary is None:
+        trusted_summaries: frozenset[str] = frozenset()
+    elif isinstance(trusted_summary, str):
+        trusted_summaries = frozenset({trusted_summary})
+    else:
+        trusted_summaries = frozenset(s for s in trusted_summary if isinstance(s, str))
     protected: list[int] = []
     seen_summary = False
     for i, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
-        if message.get("role") == "system" and (
-            i == 0
-            or (
-                trusted_system is not None
-                and message.get("content") == trusted_system
-            )
+        if (
+            message.get("role") == "system"
+            and trusted_system is not None
+            and message.get("content") == trusted_system
         ):
             protected.append(i)
             continue
-        is_summary_claim = message.get("display_kind", message.get("kind")) == SUMMARY_KIND
-        if not seen_summary and is_summary_claim and _is_genuine_summary(message):
+        if (
+            not seen_summary
+            and trusted_summaries
+            and message.get("content") in trusted_summaries
+            and _is_genuine_summary(message)
+        ):
             seen_summary = True
             protected.append(i)
     return tuple(protected)
@@ -113,6 +125,7 @@ def plan_compaction(
     keep_recent: int = 4,
     summarizer_context: SummarizerContext | None = None,
     trusted_system: str | None = None,
+    trusted_summary: str | tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
 ) -> CompactionPlan:
     """Decide whether ``messages`` needs compaction, and what to summarize.
 
@@ -120,7 +133,9 @@ def plan_compaction(
     is the caller's context budget for the transcript as a whole.
     """
     context = summarizer_context or SummarizerContext()
-    protected = _protected_indices(messages, trusted_system=trusted_system)
+    protected = _protected_indices(
+        messages, trusted_system=trusted_system, trusted_summary=trusted_summary
+    )
     total = sum(
         estimate_tokens(m.get("content") if isinstance(m, dict) else m)
         for m in messages
