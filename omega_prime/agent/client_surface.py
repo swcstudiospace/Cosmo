@@ -185,6 +185,10 @@ class ToolDirectory:
             and 0 <= (moment - self._fetched_at) < self.ttl_seconds
         )
         if fresh:
+            if self._stale_beyond_bound(moment):
+                self._tools = []
+                self._fetched_at = None
+                return []
             return copy.deepcopy(self._tools)
         if self._retry_after is not None and moment < self._retry_after:
             if self._stale_beyond_bound(moment):

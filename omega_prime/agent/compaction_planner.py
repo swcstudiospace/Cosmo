@@ -100,9 +100,7 @@ def _protected_indices(
             protected.append(i)
             continue
         is_summary_claim = message.get("display_kind", message.get("kind")) == SUMMARY_KIND
-        if not seen_summary and is_summary_claim and (
-            _is_genuine_summary(message) or i <= 1
-        ):
+        if not seen_summary and is_summary_claim and _is_genuine_summary(message):
             seen_summary = True
             protected.append(i)
     return tuple(protected)

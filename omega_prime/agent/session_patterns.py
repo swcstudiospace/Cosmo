@@ -95,20 +95,14 @@ def _sanitize_messages(messages: Any) -> list[Any]:
     out: list[Any] = []
     for idx, message in enumerate(rows):
         if isinstance(message, dict):
-            if message.get("role") == "system" and idx > 0:
+            if message.get("role") == "system":
                 continue
             content = message.get("content")
-            genuine = (
-                message.get("role") == "user"
-                and isinstance(content, str)
-                and content.lstrip().startswith(_SUMMARY_HEADING)
-                and content.rstrip().endswith("</context_summary>")
-                and message.get("display_kind", message.get("kind")) == SUMMARY_KIND
-            )
-            if not genuine:
-                for key in ("kind", "display_kind"):
-                    if message.get(key) == "summary":
-                        del message[key]
+            if isinstance(content, str) and content.lstrip().startswith("<context_summary"):
+                continue
+            for key in ("kind", "display_kind"):
+                if message.get(key) == SUMMARY_KIND:
+                    del message[key]
         out.append(message)
     return out
 
@@ -148,27 +142,41 @@ class SessionIndex:
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""
         existing = self._sessions.get(stored.session_id)
         if existing is not None:
-            if not effective_owner or effective_owner != self._owners.get(
+            explicit_owner = owner if isinstance(owner, str) else ""
+            if not explicit_owner or explicit_owner != self._owners.get(
                 stored.session_id, ""
             ):
                 return copy.deepcopy(existing)
+            effective_owner = explicit_owner
         stored.owner = effective_owner
         self._sessions[stored.session_id] = stored
         self._owners[stored.session_id] = effective_owner
         return copy.deepcopy(stored)
 
-    def get(self, session_id: str) -> SessionRecord | None:
-        stored = self._sessions.get(session_id)
-        return copy.deepcopy(stored) if stored is not None else None
+    def _can_read(self, session_id: str, owner: Any) -> bool:
+        stored_owner = self._owners.get(session_id, "")
+        return not stored_owner or (isinstance(owner, str) and owner == stored_owner)
 
-    def search(self, query: str, *, limit: int = 10) -> list[SessionHit]:
+    def get(self, session_id: str, *, owner: str | None = None) -> SessionRecord | None:
+        stored = self._sessions.get(session_id)
+        if stored is None or not self._can_read(session_id, owner):
+            return None
+        return copy.deepcopy(stored)
+
+    def search(
+        self, query: str, *, limit: int = 10, owner: str | None = None
+    ) -> list[SessionHit]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            return []
         if not isinstance(query, str):
             return []
-        terms = [t for t in query.lower().split() if t]
+        terms = list(dict.fromkeys(t for t in query.lower().split() if t))
         if not terms:
             return []
         hits: list[tuple[int, float, SessionHit]] = []
         for record in self._sessions.values():
+            if not self._can_read(record.session_id, owner):
+                continue
             score = 0
             title_text = record.title.lower() if isinstance(record.title, str) else ""
             if isinstance(record.tags, str):
@@ -202,10 +210,12 @@ class SessionIndex:
         hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
         return [h[2] for h in hits[:limit]]
 
-    def search_transcript(self, session_id: str, query: str) -> tuple[int, ...]:
+    def search_transcript(
+        self, session_id: str, query: str, *, owner: str | None = None
+    ) -> tuple[int, ...]:
         """Indices of one session's messages containing the query text."""
         record = self._sessions.get(session_id)
-        if record is None:
+        if record is None or not self._can_read(session_id, owner):
             return ()
         if not isinstance(query, str) or not query.strip():
             return ()
@@ -215,7 +225,9 @@ class SessionIndex:
         )
 
 
-def plan_resume(index: SessionIndex, session_id: str) -> ResumePlan:
+def plan_resume(
+    index: SessionIndex, session_id: str, *, owner: str | None = None
+) -> ResumePlan:
     """Decide how a session resumes, without loading anything anywhere.
 
     A session whose last row is a user message resumes by running the model
@@ -223,7 +235,7 @@ def plan_resume(index: SessionIndex, session_id: str) -> ResumePlan:
     resumes by waiting for the user (``awaiting_user``). The returned
     messages are copies — resuming never aliases the stored transcript.
     """
-    record = index.get(session_id)
+    record = index.get(session_id, owner=owner)
     if record is None:
         return ResumePlan(
             found=False,

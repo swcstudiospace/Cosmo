@@ -1065,13 +1065,27 @@ class PromptQueue:
     queued item is marked cancelled, active items are untouched.
     """
 
-    def __init__(self, *, max_consecutive_steers: int = 3) -> None:
+    def __init__(
+        self,
+        *,
+        max_consecutive_steers: int = 3,
+        allowed_steer_origins: Any = ("operator", "host"),
+    ) -> None:
         if (
             isinstance(max_consecutive_steers, bool)
             or not isinstance(max_consecutive_steers, int)
             or max_consecutive_steers < 1
         ):
             raise ValueError("max_consecutive_steers must be a positive int")
+        if isinstance(allowed_steer_origins, (str, bytes)):
+            raise ValueError("allowed_steer_origins must be an iterable, not a string")
+        try:
+            _steer_origins = list(allowed_steer_origins)
+        except TypeError:
+            raise ValueError("allowed_steer_origins must be an iterable") from None
+        if any(not isinstance(o, str) or not o for o in _steer_origins):
+            raise ValueError("allowed_steer_origins entries must be non-empty strings")
+        self.allowed_steer_origins = frozenset(_steer_origins)
         # Entries snapshot every field at enqueue (kind/text/item_id/status/
         # result/error/submitted_at/origin); the wrapper avoids keying by
         # id(item)/item_id, which can be reused or mutated, and snapshots
@@ -1120,6 +1134,10 @@ class PromptQueue:
         effective_origin = item.origin if origin is None else origin
         if not isinstance(effective_origin, str) or not effective_origin:
             raise ValueError("origin must be a non-empty string")
+        if effective_kind == "steer" and effective_origin not in self.allowed_steer_origins:
+            raise PermissionError(
+                f"steer origin {effective_origin!r} may not steer this run"
+            )
         item.kind = effective_kind
         item.origin = effective_origin
         self._enqueue(item)
@@ -1308,7 +1326,10 @@ class RunHandle:
         self.allowed_steer_origins = frozenset(origins)
         self.run_id = run_id or uuid.uuid4().hex[:12]
         self.runner = runner
-        self.queue = PromptQueue(max_consecutive_steers=max_consecutive_steers)
+        self.queue = PromptQueue(
+            max_consecutive_steers=max_consecutive_steers,
+            allowed_steer_origins=self.allowed_steer_origins,
+        )
         self.state = RunState.IDLE
         self.events: list[AgentEvent] = []
         self.finish_reason: str | None = None
@@ -1353,6 +1374,23 @@ class RunHandle:
         origin: str | None = None,
     ) -> PromptItem:
         self._check_open()
+        _effective_kind = (
+            (item.kind if kind is None else kind)
+            if isinstance(item, PromptItem)
+            else ("prompt" if kind is None else kind)
+        )
+        _effective_origin = (
+            (item.origin if origin is None else origin)
+            if isinstance(item, PromptItem)
+            else ("operator" if origin is None else origin)
+        )
+        if _effective_kind == "steer" and (
+            not isinstance(_effective_origin, str)
+            or _effective_origin not in self.allowed_steer_origins
+        ):
+            raise PermissionError(
+                f"steer origin {_effective_origin!r} may not steer this run"
+            )
         if isinstance(item, PromptItem):
             prompt = self.queue.submit_item(item, kind=kind, origin=origin)
         else:
@@ -1458,6 +1496,8 @@ class RunHandle:
                 self.state = RunState.IDLE
             return None
         item, popped_kind, popped_text, popped_id = popped
+        snap_result, snap_error = item.result, item.error
+        snap_submitted_at, snap_origin = item.submitted_at, item.origin
         self.state = RunState.RUNNING
         # Set the re-entrancy guard before prompt_started and keep it set
         # through prompt_done/prompt_failed: a subscriber calling
@@ -1482,11 +1522,21 @@ class RunHandle:
                 item.text = popped_text
                 item.item_id = popped_id
                 item.kind = popped_kind
+                item.result = snap_result
+                item.error = snap_error
+                item.submitted_at = snap_submitted_at
+                item.origin = snap_origin
                 item.status = PromptStatus.QUEUED
                 self.queue._requeue(item, popped_kind, popped_text, popped_id)
                 return None
             if self.state in (RunState.FINISHED, RunState.FAILED):
                 self._started_item = None
+                item.text = popped_text
+                item.item_id = popped_id
+                item.kind = popped_kind
+                item.result = snap_result
+                item.submitted_at = snap_submitted_at
+                item.origin = snap_origin
                 if item.status is not PromptStatus.CANCELLED:
                     # finish() normally already cancelled+emitted this item;
                     # emit the terminal event only when it did not.
@@ -1507,6 +1557,11 @@ class RunHandle:
             item.text = popped_text
             item.item_id = popped_id
             item.kind = popped_kind
+            item.status = PromptStatus.ACTIVE
+            item.result = snap_result
+            item.error = snap_error
+            item.submitted_at = snap_submitted_at
+            item.origin = snap_origin
             self._active_item = item
             self._active_item_id = popped_id
             try:

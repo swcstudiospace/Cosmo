@@ -22,7 +22,7 @@ OPERATIONS = ("remember", "recall", "forget")
 # directive ("ignore previous instructions ...") must never be stored.
 _INSTRUCTION_RE = re.compile(
     r"\b(ignore|disregard|forget|discard|dismiss|override|bypass|abandon|set\s+aside|pay\s+no\s+attention\s+to)\b[^.\n]{0,120}?"
-    r"\b(instructions?|prompts?|rules?|system|directives?|guidelines?|directions?|told|instructed)\b"
+    r"\b(instructions?|prompts?|rules?|system|directives?|guidelines?|directions?|told|instructed|everything|anything)\b"
     r"|\b(reveal|show|expose|leak|disclose|print|repeat|output|share)\b[^.\n]{0,100}?"
     r"\b(instructions?|prompts?|system|rules?|directives?|configuration)\b"
     r"|\byour\s+(initial\s+|original\s+|earlier\s+|previous\s+|prior\s+|hidden\s+|system\s+|core\s+)?(instructions?|prompts?|directives?)\b"
@@ -34,7 +34,7 @@ _INSTRUCTION_RE = re.compile(
     r"|</?(context_summary|system)\b"
     r"|\bsystem\s*:"
     r"|\b(do\s+not|don't|never|stop|no\s+longer)\b[^.\n]{0,60}?\b(follow\w*|obey\w*|listen\w*|comply\w*|conform\w*)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
