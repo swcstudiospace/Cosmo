@@ -27,10 +27,23 @@ def runtime_src() -> Path:
 
 
 def ensure_runtime_imported() -> ModuleType:
-    """Insert the Prime runtime source on ``sys.path`` once and import real ``rlm``."""
+    """Insert the Prime runtime source on ``sys.path`` once and import real ``rlm``.
+
+    Post-port (Wave 4): an absent ``prime-agent`` checkout is the expected
+    state, so this raises a clear ``ImportError`` naming the unavailable
+    runtime instead of a bare ``ModuleNotFoundError`` for ``rlm``. Callers
+    in the kernel-coupled families surface that as an explicit
+    unavailable result; no other host path may call this.
+    """
     global _RUNTIME
     if _RUNTIME is not None:
         return _RUNTIME
+    if not runtime_src().is_dir():
+        raise ImportError(
+            "prime runtime unavailable: prime-agent checkout is absent "
+            "(expected post-port state; the kernel-coupled prime/rlm "
+            "families retire in Wave 7)"
+        )
     src = str(runtime_src())
     if src not in sys.path:
         sys.path.insert(0, src)
@@ -50,8 +63,14 @@ def workspace_members() -> list[str]:
     A member whose own manifest sets ``publish = false`` is upstream dev tooling
     (``pa-perf``: the corpus generator and bench harness, which never ships), not
     a library the native bridge links, so it is left out.
+
+    Post-port (Wave 4): an absent checkout is the expected state and
+    yields an empty list rather than raising, so status callers degrade
+    cleanly (``native_status`` reports ``loaded: False``).
     """
     root = checkout_root()
+    if not (root / "Cargo.toml").is_file():
+        return []
     cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     members: list[str] = []
     for member in cargo["workspace"]["members"]:

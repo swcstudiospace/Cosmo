@@ -15,9 +15,23 @@ import json
 import time
 from typing import Any
 
-from omega_prime.prime_kernel.native import load_extension
 from omega_prime.providers.base import Provider, ProviderError
 from omega_prime.providers.openai import normalize_tool_call, to_openai_tools
+
+
+def load_extension() -> Any:
+    """Load the Prime native bridge lazily (three-agent port Wave 4).
+
+    The bridge (``omega_prime.prime_kernel.native``) is retired with the
+    prime-agent submodule (deleted in Wave 7), so this module must import
+    and run without it: the bridge is only touched by an actual Prime
+    completion, through this wrapper, and its absence surfaces as the
+    caller's explicit ``ProviderError`` unavailable result.
+    """
+    from omega_prime.prime_kernel.native import load_extension as _load
+
+    return _load()
+
 
 # Matches the pinned pa-ai env_api_keys.rs. The broker owns environment reads.
 _ENV_VARS = {
