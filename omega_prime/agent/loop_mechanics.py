@@ -115,9 +115,9 @@ def _scrub_message_content(message: Message) -> Message:
     if isinstance(content, str):
         copied["content"] = _scrub_text(content)
     elif isinstance(content, list):
-        copied["content"] = [
-            _scrub_value(item) if isinstance(item, dict) else item for item in content
-        ]
+        copied["content"] = [_scrub_value(item) for item in content]
+    elif isinstance(content, dict):
+        copied["content"] = _scrub_value(content)
     for key in ("tool_calls", "tool_call", "function_call"):
         if key in copied:
             copied[key] = _scrub_value(copied[key])
@@ -321,17 +321,17 @@ def extend_snapshot(
     """
     original = [dict(m) for m in messages]
     keep_from = max(0, min(keep_from_index, len(original)))
+    if keep_from < snapshot.covered_count:
+        # Boundary would move backwards: return snapshot+messages unchanged
+        # rather than dropping the covered prefix behind a scrubbed summary.
+        return SnapshotExtension(snapshot, original, 0)
     if keep_from <= snapshot.covered_count:
-        scrubbed_summary = _scrub_text(snapshot.summary)
-        scrubbed_snapshot = (
-            snapshot
-            if scrubbed_summary == snapshot.summary
-            else CompactionSnapshot(
-                summary=scrubbed_summary, covered_count=snapshot.covered_count
-            )
-        )
-        compacted = [scrubbed_snapshot.as_message(), *original[snapshot.covered_count :]]
-        return SnapshotExtension(scrubbed_snapshot, compacted, 0)
+        if _scrub_text(snapshot.summary) != snapshot.summary:
+            # Poisoned summary: don't drop the covered prefix on a
+            # regex-scrubbed summary the summarizer never scrutinised.
+            return SnapshotExtension(snapshot, original, 0)
+        compacted = [snapshot.as_message(), *original[snapshot.covered_count :]]
+        return SnapshotExtension(snapshot, compacted, 0)
     fresh = original[snapshot.covered_count : keep_from]
     # Seed with the previous summary: _prune_for_summary drops
     # SUMMARY_ROLE messages, so prepend it explicitly instead of
@@ -511,6 +511,20 @@ class SpeculativeOutcome:
     reason: str = ""
 
 
+def _slot_names(obj: Any) -> tuple[str, ...]:
+    names: list[str] = []
+    for klass in type(obj).__mro__:
+        slots = klass.__dict__.get("__slots__")
+        if slots is None:
+            continue
+        if isinstance(slots, str):
+            slots = (slots,)
+        for name in slots:
+            if name not in ("__weakref__", "__dict__") and name not in names:
+                names.append(name)
+    return tuple(names)
+
+
 def _restore_in_place(cur: Any, snap: Any) -> Any:
     """Restore ``cur`` to ``snap`` in place, preserving object identity."""
     if type(cur) is not type(snap):
@@ -535,8 +549,22 @@ def _restore_in_place(cur: Any, snap: Any) -> Any:
         except Exception:
             return copy.deepcopy(snap)
         return cur
+    slots = _slot_names(cur)
+    handled = False
+    if slots and _slot_names(snap) == slots:
+        for name in slots:
+            if not hasattr(snap, name):
+                continue
+            snap_val = getattr(snap, name)
+            if hasattr(cur, name):
+                setattr(cur, name, _restore_in_place(getattr(cur, name), snap_val))
+            else:
+                setattr(cur, name, copy.deepcopy(snap_val))
+        handled = True
     if hasattr(cur, "__dict__") and hasattr(snap, "__dict__"):
         _restore_in_place(cur.__dict__, snap.__dict__)
+        handled = True
+    if handled:
         return cur
     return copy.deepcopy(snap)
 
@@ -661,14 +689,7 @@ class SpeculativeRunner:
                         pass
             if snapshot is not None:
                 try:
-                    if isinstance(step, dict) and isinstance(snapshot, dict):
-                        step.clear()
-                        step.update(copy.deepcopy(snapshot))
-                    elif isinstance(step, list) and isinstance(snapshot, list):
-                        step[:] = copy.deepcopy(snapshot)
-                    elif hasattr(step, "__dict__") and hasattr(snapshot, "__dict__"):
-                        step.__dict__.clear()
-                        step.__dict__.update(copy.deepcopy(snapshot.__dict__))
+                    _restore_in_place(step, snapshot)
                 except Exception as exc:
                     notes.append(f"step restore failed: {exc}")
             for _root, _snap in closure_snap:
@@ -711,7 +732,7 @@ class SpeculativeRunner:
                 for _v in list(vars(_obj).values()):
                     if isinstance(_v, (_types.FunctionType, _types.MethodType)) or (
                         not isinstance(_v, (type, _types.ModuleType))
-                        and (isinstance(_v, (dict, list, set)) or hasattr(_v, "__dict__"))
+                        and (isinstance(_v, (dict, list, set)) or hasattr(_v, "__dict__") or _slot_names(_v))
                     ):
                         _push(_v)
                 continue
@@ -752,7 +773,7 @@ class SpeculativeRunner:
                         continue
                     if isinstance(
                         _v, (_types.FunctionType, _types.MethodType, dict, list, set)
-                    ) or hasattr(_v, "__dict__"):
+                    ) or hasattr(_v, "__dict__") or _slot_names(_v):
                         _push(_v)
                 continue
             if isinstance(_obj, _types.MethodType):
@@ -770,9 +791,13 @@ class SpeculativeRunner:
                 for _v in list(_obj):
                     _push(_v)
                 continue
-            if hasattr(_obj, "__dict__"):
+            if hasattr(_obj, "__dict__") or _slot_names(_obj):
                 _roots.append(_obj)
-                _push(_obj.__dict__)
+                if hasattr(_obj, "__dict__"):
+                    _push(_obj.__dict__)
+                for _slot in _slot_names(_obj):
+                    if hasattr(_obj, _slot):
+                        _push(getattr(_obj, _slot))
                 _push(getattr(type(_obj), "__call__", None))
                 continue
             _c2 = getattr(_obj, "__call__", None)
@@ -791,11 +816,17 @@ class SpeculativeRunner:
         working = copy.deepcopy(step)
 
         def _restore_roots() -> None:
+            errors: list[str] = []
             for _r, _s in closure_snap:
                 try:
                     _restore_in_place(_r, _s)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    errors.append(str(_exc))
+            if errors:
+                raise RuntimeError(
+                    f"restore failed: {'; '.join(errors)}: "
+                    "pre-validator discard could not restore shared state"
+                )
 
         # Pre-validate the isolated copy only, after the
         # side_effectful/compensator gates above; a mutating or
@@ -824,14 +855,7 @@ class SpeculativeRunner:
         if not accepted:
             return _discard("validator rejected the result", result)
         try:
-            if isinstance(step, dict) and isinstance(working, dict):
-                step.clear()
-                step.update(copy.deepcopy(working))
-            elif isinstance(step, list) and isinstance(working, list):
-                step[:] = copy.deepcopy(working)
-            elif hasattr(step, "__dict__") and hasattr(working, "__dict__"):
-                step.__dict__.clear()
-                step.__dict__.update(copy.deepcopy(working.__dict__))
+            _restore_in_place(step, working)
         except Exception:
             pass
         self.committed_count += 1

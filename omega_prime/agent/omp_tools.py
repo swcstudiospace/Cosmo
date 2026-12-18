@@ -491,6 +491,10 @@ _ENFORCEMENT_MODULES = frozenset(
         "skills_manager.py",
         "cron_authoring.py",
         "omp_tools.py",
+        "loop_mechanics.py",
+        "working_memory.py",
+        "context_compression.py",
+        "context_engine.py",
     }
 )
 _ENFORCEMENT_MARKERS = (
@@ -499,6 +503,13 @@ _ENFORCEMENT_MARKERS = (
     "class SkillsManager",
     "class SessionRules",
     "class CronAuthoring",
+    "class SpeculativeRunner",
+    "class WorkingMemory",
+    "class ContextEngine",
+    "def _scrub_text",
+    "def _scrub_content",
+    "def _scrub_message_content",
+    "_INSTRUCTION_OVERRIDE_RE",
 )
 
 

@@ -103,7 +103,7 @@ def _scrub_content(content: Any) -> Any:
     if isinstance(content, str):
         return _scrub_text(content)
     if isinstance(content, list):
-        return [_scrub_value(i) if isinstance(i, dict) else i for i in content]
+        return [_scrub_value(i) for i in content]
     if isinstance(content, dict):
         return _scrub_value(content)
     return content

@@ -63,56 +63,62 @@ class ProcessRegistry:
         self._clock = clock
         self._records: dict[str, ProcessRecord] = {}
         self._counter = 0
+        self._lock = threading.RLock()
 
     def register(self, label: str, command: str) -> ProcessRecord:
-        self._counter += 1
-        record = ProcessRecord(
-            process_id=f"proc-{self._counter}",
-            label=label,
-            command=command,
-            started_at=self._clock(),
-        )
-        self._records[record.process_id] = record
-        return copy.deepcopy(record)
+        with self._lock:
+            self._counter += 1
+            record = ProcessRecord(
+                process_id=f"proc-{self._counter}",
+                label=label,
+                command=command,
+                started_at=self._clock(),
+            )
+            self._records[record.process_id] = record
+            return copy.deepcopy(record)
 
     def get(self, process_id: str) -> ProcessRecord | None:
-        record = self._records.get(process_id)
-        return copy.deepcopy(record) if record is not None else None
+        with self._lock:
+            record = self._records.get(process_id)
+            return copy.deepcopy(record) if record is not None else None
 
     def list(self, *, state: ProcessState | None = None) -> list[ProcessRecord]:
-        records = list(self._records.values())
-        if state is not None:
-            records = [r for r in records if r.state == state]
-        return [copy.deepcopy(r) for r in records]
+        with self._lock:
+            records = list(self._records.values())
+            if state is not None:
+                records = [r for r in records if r.state == state]
+            return [copy.deepcopy(r) for r in records]
 
     def append_output(self, process_id: str, line: str) -> bool:
-        record = self._records.get(process_id)
-        if record is None:
-            return False
-        if record.state != ProcessState.RUNNING:
-            return False
-        record.output_tail.append(line)
-        overflow = len(record.output_tail) - self._tail_lines
-        if overflow > 0:
-            del record.output_tail[:overflow]
-        return True
+        with self._lock:
+            record = self._records.get(process_id)
+            if record is None:
+                return False
+            if record.state != ProcessState.RUNNING:
+                return False
+            record.output_tail.append(line)
+            overflow = len(record.output_tail) - self._tail_lines
+            if overflow > 0:
+                del record.output_tail[:overflow]
+            return True
 
     def finish(
         self, process_id: str, *, exit_code: int, killed: bool = False
     ) -> ProcessRecord | None:
         """Close a record exactly once; a second finish is a no-op."""
-        record = self._records.get(process_id)
-        if record is None or record.state != ProcessState.RUNNING:
-            return copy.deepcopy(record) if record is not None else None
-        record.exit_code = exit_code
-        record.ended_at = self._clock()
-        if killed:
-            record.state = ProcessState.KILLED
-        elif exit_code == 0:
-            record.state = ProcessState.EXITED
-        else:
-            record.state = ProcessState.FAILED
-        return copy.deepcopy(record)
+        with self._lock:
+            record = self._records.get(process_id)
+            if record is None or record.state != ProcessState.RUNNING:
+                return copy.deepcopy(record) if record is not None else None
+            record.exit_code = exit_code
+            record.ended_at = self._clock()
+            if killed:
+                record.state = ProcessState.KILLED
+            elif exit_code == 0:
+                record.state = ProcessState.EXITED
+            else:
+                record.state = ProcessState.FAILED
+            return copy.deepcopy(record)
 
 
 class ApprovalState(StrEnum):

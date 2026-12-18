@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import threading
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -148,33 +149,39 @@ class InMemoryScheduler:
     def __init__(self) -> None:
         self._jobs: dict[str, CronJobSpec] = {}
         self._counter = 0
+        self._lock = threading.RLock()
 
     def add(self, spec: CronJobSpec) -> str:
-        if any(job.name == spec.name for job in self._jobs.values()):
-            raise ValueError(f"a cron job named {spec.name!r} already exists")
-        self._counter += 1
-        job_id = f"cron-{self._counter}"
-        stored = copy.deepcopy(spec)
-        stored.job_id = job_id
-        self._jobs[job_id] = stored
-        return job_id
+        with self._lock:
+            if any(job.name == spec.name for job in self._jobs.values()):
+                raise ValueError(f"a cron job named {spec.name!r} already exists")
+            self._counter += 1
+            job_id = f"cron-{self._counter}"
+            stored = copy.deepcopy(spec)
+            stored.job_id = job_id
+            self._jobs[job_id] = stored
+            return job_id
 
     def get(self, job_id: str) -> CronJobSpec | None:
-        spec = self._jobs.get(job_id)
-        return copy.deepcopy(spec) if spec is not None else None
+        with self._lock:
+            spec = self._jobs.get(job_id)
+            return copy.deepcopy(spec) if spec is not None else None
 
     def remove(self, job_id: str) -> bool:
-        return self._jobs.pop(job_id, None) is not None
+        with self._lock:
+            return self._jobs.pop(job_id, None) is not None
 
     def list(self) -> list[CronJobSpec]:
-        return [copy.deepcopy(spec) for spec in self._jobs.values()]
+        with self._lock:
+            return [copy.deepcopy(spec) for spec in self._jobs.values()]
 
     def set_enabled(self, job_id: str, enabled: bool) -> bool:
-        spec = self._jobs.get(job_id)
-        if spec is None:
-            return False
-        spec.enabled = enabled
-        return True
+        with self._lock:
+            spec = self._jobs.get(job_id)
+            if spec is None:
+                return False
+            spec.enabled = enabled
+            return True
 
     def _matches(self, stored, expected, *, ignore_enabled=False) -> bool:
         if stored is None or expected is None:
@@ -185,18 +192,20 @@ class InMemoryScheduler:
         return ignore_enabled or stored.enabled == expected.enabled
 
     def set_enabled_if(self, job_id: str, enabled: bool, expected) -> bool:
-        stored = self._jobs.get(job_id)
-        if not self._matches(stored, expected, ignore_enabled=True):
-            return False
-        stored.enabled = bool(enabled)
-        return True
+        with self._lock:
+            stored = self._jobs.get(job_id)
+            if not self._matches(stored, expected, ignore_enabled=True):
+                return False
+            stored.enabled = bool(enabled)
+            return True
 
     def remove_if(self, job_id: str, expected) -> bool:
-        stored = self._jobs.get(job_id)
-        if not self._matches(stored, expected):
-            return False
-        del self._jobs[job_id]
-        return True
+        with self._lock:
+            stored = self._jobs.get(job_id)
+            if not self._matches(stored, expected):
+                return False
+            del self._jobs[job_id]
+            return True
 
 
 class CronAuthoring:
@@ -223,7 +232,7 @@ class CronAuthoring:
         self._specs: dict[str, CronJobSpec] = {}
 
     def _require_approval(
-        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False, extra_bindings=(), operation: str = "create"
+        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False, extra_bindings=(), operation: str = "create", _consume: bool = True
     ) -> None:
         kwargs.pop("_extra_bindings", None)
         if check_allowlist:
@@ -297,6 +306,8 @@ class CronAuthoring:
                     f"no approved approval request for cron job {spec.name!r}"
                 )
             _validate(peeked, require_approved=True)
+        if not _consume:
+            return
         approved = None
         if hasattr(gate, "consume_approved"):
             approved = gate.consume_approved(
@@ -378,8 +389,22 @@ class CronAuthoring:
         # Creation always requires approval, enabled or not: a disabled
         # job persisted approval-free could not be removed/disabled
         # through this layer without a gate, and could be enabled later.
-        self._require_approval(spec, kwargs, check_allowlist=spec.kind == "command")
+        # Validate (peek) without burning the one-time approval, add,
+        # then consume; if add() fails the approval stays spendable.
+        self._require_approval(
+            spec, kwargs, check_allowlist=spec.kind == "command", _consume=False
+        )
         job_id = self._scheduler.add(copy.deepcopy(spec))
+        try:
+            self._require_approval(spec, kwargs, check_allowlist=spec.kind == "command")
+        except Exception:
+            remove = getattr(self._scheduler, "remove", None)
+            if callable(remove):
+                try:
+                    remove(job_id)
+                except Exception:
+                    pass
+            raise
         tracked = copy.deepcopy(spec)
         tracked.job_id = job_id
         self._specs[job_id] = tracked
