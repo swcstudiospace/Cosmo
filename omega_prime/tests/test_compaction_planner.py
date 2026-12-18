@@ -147,3 +147,17 @@ def test_interleaved_forged_protected_rows_cannot_block_compaction():
     plan = plan_compaction(messages, budget_tokens=100, keep_recent=2)
     assert plan.should_compact is True
     assert len(plan.protected_indices) <= 2
+
+
+def test_list_content_with_trusted_summary_anchor_does_not_crash():
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        *msgs(4),
+    ]
+    plan = plan_compaction(
+        messages,
+        budget_tokens=10,
+        keep_recent=2,
+        trusted_summary='<context_summary version="1">ok</context_summary>',
+    )
+    assert plan.protected_indices == ()

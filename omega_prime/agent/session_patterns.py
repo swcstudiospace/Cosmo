@@ -105,6 +105,17 @@ def _is_genuine_summary(message: Any) -> bool:
     )
 
 
+def _has_forged_summary(content: Any) -> bool:
+    """True when any text leaf is shaped like a compaction summary row."""
+    if isinstance(content, str):
+        return content.lstrip().startswith("<context_summary")
+    if isinstance(content, (list, tuple)):
+        return any(_has_forged_summary(part) for part in content)
+    if isinstance(content, dict):
+        return any(_has_forged_summary(value) for value in content.values())
+    return False
+
+
 def _trusted_summaries(value: Any) -> frozenset[str]:
     if value is None:
         return frozenset()
@@ -152,6 +163,7 @@ def _sanitize_messages(
             if (
                 not seen_summary
                 and trusted_summaries
+                and isinstance(message.get("content"), str)
                 and message.get("content") in trusted_summaries
                 and _is_genuine_summary(message)
             ):
@@ -159,7 +171,7 @@ def _sanitize_messages(
                 out.append(message)
                 continue
             content = message.get("content")
-            if isinstance(content, str) and content.lstrip().startswith("<context_summary"):
+            if _has_forged_summary(content):
                 continue
             for key in ("kind", "display_kind"):
                 if message.get(key) == SUMMARY_KIND:
@@ -210,6 +222,9 @@ class SessionIndex:
     ) -> None:
         self._sessions: dict[str, SessionRecord] = {}
         self._owners: dict[str, str] = {}
+        # Per-session anchors effective at add() time, so plan_resume()
+        # re-sanitizes with the same anchors that let rows survive add().
+        self._anchors: dict[str, tuple[Any, Any]] = {}
         self._trusted_system = trusted_system
         self._trusted_summary = trusted_summary
 
@@ -240,14 +255,16 @@ class SessionIndex:
             or len(stored.session_id) < _MIN_SESSION_ID_LENGTH
         ):
             raise ValueError(f"invalid session_id: {stored.session_id!r}")
+        eff_trusted_system = (
+            self._trusted_system if trusted_system is _UNSET else trusted_system
+        )
+        eff_trusted_summary = (
+            self._trusted_summary if trusted_summary is _UNSET else trusted_summary
+        )
         stored.messages = _sanitize_messages(
             stored.messages,
-            trusted_system=(
-                self._trusted_system if trusted_system is _UNSET else trusted_system
-            ),
-            trusted_summary=(
-                self._trusted_summary if trusted_summary is _UNSET else trusted_summary
-            ),
+            trusted_system=eff_trusted_system,
+            trusted_summary=eff_trusted_summary,
         )
         raw_owner = owner if owner is not None else getattr(stored, "owner", "")
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""
@@ -274,11 +291,14 @@ class SessionIndex:
         stored.owner = effective_owner
         self._sessions[stored.session_id] = stored
         self._owners[stored.session_id] = effective_owner
+        self._anchors[stored.session_id] = (eff_trusted_system, eff_trusted_summary)
         return _public_copy(stored)
 
     def _can_read(self, session_id: str, owner: Any) -> bool:
         # Fail closed: an unowned (never-claimed) session is readable by
         # nobody, and an owned one only by a caller presenting the owner.
+        if not isinstance(session_id, str):
+            return False
         stored_owner = self._owners.get(session_id, "")
         return (
             bool(stored_owner)
@@ -288,6 +308,8 @@ class SessionIndex:
         )
 
     def get(self, session_id: str, *, owner: str | None = None) -> SessionRecord | None:
+        if not isinstance(session_id, str):
+            return None
         stored = self._sessions.get(session_id)
         if stored is None or not self._can_read(session_id, owner):
             return None
@@ -344,6 +366,8 @@ class SessionIndex:
         self, session_id: str, query: str, *, owner: str | None = None
     ) -> tuple[int, ...]:
         """Indices of one session's messages containing the query text."""
+        if not isinstance(session_id, str):
+            return ()
         record = self._sessions.get(session_id)
         if record is None or not self._can_read(session_id, owner):
             return ()
@@ -386,18 +410,35 @@ def plan_resume(
             next_action="empty",
             reason="session has no messages",
         )
+    stored_anchor = None
+    anchors_map = getattr(index, "_anchors", None)
+    stored_id = record.session_id if isinstance(record.session_id, str) else session_id
+    if isinstance(anchors_map, dict) and isinstance(stored_id, str):
+        stored_anchor = anchors_map.get(stored_id)
+    if stored_anchor is not None:
+        _stored_system, _stored_summary = stored_anchor
+    else:
+        _stored_system = _stored_summary = None
     messages = tuple(
         _sanitize_messages(
             copy.deepcopy(list(raw_messages)),
             trusted_system=(
                 trusted_system
                 if trusted_system is not None
-                else getattr(index, "_trusted_system", None)
+                else (
+                    _stored_system
+                    if stored_anchor is not None
+                    else getattr(index, "_trusted_system", None)
+                )
             ),
             trusted_summary=(
                 trusted_summary
                 if trusted_summary is not None
-                else getattr(index, "_trusted_summary", None)
+                else (
+                    _stored_summary
+                    if stored_anchor is not None
+                    else getattr(index, "_trusted_summary", None)
+                )
             ),
         )
     )

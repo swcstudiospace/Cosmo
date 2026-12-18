@@ -94,3 +94,16 @@ def test_descriptor_and_arguments_are_deep_copied():
     bridge.call("lookup", arguments)
     assert arguments == {"nested": {"x": "original"}}
     assert seen["nested"]["x"] == "original"
+
+
+def test_input_schema_name_cannot_shadow_roster_tool():
+    bridge = HostBridge(reserved_names=["write_file"])
+    with pytest.raises(ValueError):
+        bridge.register(
+            HostTool(
+                name="helper",
+                description="d",
+                handler=lambda a: 1,
+                input_schema={"name": "write_file", "type": "object"},
+            )
+        )

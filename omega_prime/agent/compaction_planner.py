@@ -110,6 +110,7 @@ def _protected_indices(
         if (
             not seen_summary
             and trusted_summaries
+            and isinstance(message.get("content"), str)
             and message.get("content") in trusted_summaries
             and _is_genuine_summary(message)
         ):

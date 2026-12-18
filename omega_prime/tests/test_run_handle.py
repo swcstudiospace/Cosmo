@@ -491,3 +491,34 @@ def test_pause_requeue_preserves_submitted_at_and_origin_snapshot():
     assert [d.text for d in handle.resume()] == ["one"]
     assert seen == [("one", orig_at, orig_origin)]
     assert item.submitted_at == orig_at and item.origin == orig_origin
+
+
+def test_duplicate_item_id_while_active_is_refused():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    q = PromptQueue()
+    first = q.submit("one")
+    popped = q.next()
+    assert popped is first
+    with pytest.raises(ValueError):
+        q.submit_item(PromptItem(text="two", item_id=first.item_id))
+
+
+def test_repop_after_requeue_does_not_inflate_consecutive_steers():
+    q = PromptQueue(max_consecutive_steers=3)
+    steer = q.submit("correct course", kind="steer")
+    popped = q.next()
+    assert q._consecutive_steers == 1
+    q._requeue(
+        popped,
+        "steer",
+        popped.text,
+        popped.item_id,
+        status=PromptStatus.QUEUED,
+        result=None,
+        error=None,
+        submitted_at=popped.submitted_at,
+        origin=popped.origin,
+    )
+    assert q.next() is steer
+    assert q._consecutive_steers == 1

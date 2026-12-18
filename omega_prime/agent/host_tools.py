@@ -97,6 +97,11 @@ class HostBridge:
             raise ValueError(f"host tool {tool.name!r} description must be a string")
         if not isinstance(tool.input_schema, dict):
             raise ValueError(f"host tool {tool.name!r} input_schema must be an object")
+        schema_name = tool.input_schema.get("name")
+        if isinstance(schema_name, str) and schema_name in self._reserved:
+            raise ValueError(
+                f"host tool {tool.name!r} input_schema would shadow a roster tool"
+            )
         if not isinstance(tool.read_only, bool):
             raise ValueError(f"host tool {tool.name!r} read_only must be a bool")
         self._tools[tool.name] = tool

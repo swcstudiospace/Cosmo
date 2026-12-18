@@ -1095,6 +1095,9 @@ class PromptQueue:
         self._items: deque[tuple[PromptItem, str, str, str, PromptStatus, Any, Any, float, str]] = deque()
         self.max_consecutive_steers = max_consecutive_steers
         self._consecutive_steers = 0
+        # item_ids popped (active) but not yet terminal/requeued: a second
+        # submission with the same id would be indistinguishable by event.
+        self._active_ids: dict[str, PromptItem] = {}
 
     def submit(
         self, text: str, *, kind: str = "prompt", origin: str = "operator"
@@ -1129,6 +1132,13 @@ class PromptQueue:
         if any(
             snap_id == item.item_id
             for _e, _k, _t, snap_id, *_rest in self._items
+        ):
+            raise ValueError(f"duplicate item_id: {item.item_id!r}")
+        active_existing = self._active_ids.get(item.item_id)
+        if active_existing is not None and active_existing.status not in (
+            PromptStatus.DONE,
+            PromptStatus.FAILED,
+            PromptStatus.CANCELLED,
         ):
             raise ValueError(f"duplicate item_id: {item.item_id!r}")
         effective_origin = item.origin if origin is None else origin
@@ -1202,6 +1212,11 @@ class PromptQueue:
         item.error = error
         item.submitted_at = submitted_at
         item.origin = origin
+        # Undo the pop's consecutive-steer count: a re-pop after a
+        # pause-during-prompt_started requeue is the same delivery.
+        if kind == "steer":
+            self._consecutive_steers = max(0, self._consecutive_steers - 1)
+        self._active_ids.pop(item_id, None)
         entry = (item, kind, text, item_id, status, result, error, submitted_at, origin)
         if kind == "steer":
             self._items.appendleft(entry)
@@ -1257,6 +1272,7 @@ class PromptQueue:
         item.submitted_at = submitted_at
         item.origin = origin
         item.status = PromptStatus.ACTIVE
+        self._active_ids[item_id] = item
         if kind == "steer":
             self._consecutive_steers += 1
         else:

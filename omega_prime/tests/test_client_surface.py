@@ -127,7 +127,8 @@ def test_tool_directory_drops_after_invalidate_beyond_max_staleness():
     good = [{"name": "ok", "input_schema": {"type": "object"}}]
     assert directory.get(lambda: good, now=0.0) == good
     directory.invalidate()
-    assert directory.get(fail, now=20.0) == good
+    # invalidate() revokes: a failed refresh serves nothing, not last-good.
+    assert directory.get(fail, now=20.0) == []
     directory.invalidate()
     assert directory.get(fail, now=100.0) == []
     assert directory.get(fail, now=101.0) == []
@@ -191,10 +192,9 @@ def test_tool_directory_rejects_forged_listings_and_keeps_last_good():
         [{"name": "ok2", "origin": "host"}],
         [{"name": "ok2", "description": 7}],
     ]
-    for listing in bad_listings:
-        assert directory.get(lambda l=listing: l, now=100.0) == good, listing
+    for i, listing in enumerate(bad_listings):
+        assert directory.get(lambda l=listing: l, now=100.0 + i * 20) == good, listing
         assert directory.last_error is not None
-        directory.invalidate()
 
 
 def test_tool_directory_requires_schema_rejects_extra_keys_and_defaults_reserved():

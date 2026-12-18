@@ -85,9 +85,9 @@ class ToolDirectory:
     records the error — a flaky server must not empty the client's world —
     but only up to ``max_stale_seconds`` past the last successful fetch
     (``None`` means unbounded). Beyond that bound the listing is dropped
-    rather than trusted indefinitely. ``invalidate()`` forces the next
-    refresh but does not move that last-successful-fetch anchor, so the
-    staleness bound still applies after invalidation. A failed refresh is
+    rather than trusted indefinitely. ``invalidate()`` revokes the cached
+    listing outright, so no descriptors are served until the next
+    successful refresh. A failed refresh is
     negatively cached for ``ttl_seconds`` (30 seconds when the TTL is not
     positive): polls inside that window serve the cached outcome instead
     of hammering a failing server.
@@ -223,10 +223,12 @@ class ToolDirectory:
         return copy.deepcopy(self._tools)
 
     def invalidate(self) -> None:
-        # Force the next refresh (and clear any failure backoff) while
-        # retaining _last_success_at, so max_stale_seconds stays anchored
-        # to the last successful fetch.
+        # Revoke the cached listing: the next refresh must succeed before
+        # any descriptors are served again, so a failed/forged refresh
+        # after invalidation cannot keep serving the revoked listing.
+        self._tools = []
         self._fetched_at = None
+        self._last_success_at = None
         self._retry_after = None
 
 
