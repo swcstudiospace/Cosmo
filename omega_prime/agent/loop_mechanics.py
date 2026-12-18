@@ -340,7 +340,7 @@ def canonical_json(value: Any) -> str:
                 raise ValueError("Circular values are not JSON values")
             seen.add(id(v))
             try:
-                if any(not isinstance(key, str) for key in v.keys()):
+                if any(not isinstance(key, str) for key in v):
                     raise ValueError("Non-JSON value")
                 parts = []
                 for key in sorted(v.keys()):
