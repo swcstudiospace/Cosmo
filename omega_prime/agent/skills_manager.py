@@ -70,12 +70,9 @@ def skill_enable_binding(name: str, content: bytes | str) -> str:
     return hashlib.sha256(b"enable\0" + name.encode("utf-8") + b"\0" + data).hexdigest()
 
 
-def validate_skill(path: Path) -> list[str]:
-    """Problems with one SKILL.md (empty list = valid OP-format skill)."""
+def _validate_skill_text(text: str, path: Path) -> list[str]:
+    """Problems with one SKILL.md's already-read text (no re-read)."""
     problems: list[str] = []
-    if not path.exists():
-        return [f"{path} does not exist"]
-    text = path.read_text(encoding="utf-8")
     frontmatter = parse_frontmatter(text)
     if not frontmatter:
         problems.append("missing frontmatter block")
@@ -93,6 +90,13 @@ def validate_skill(path: Path) -> list[str]:
     elif name and tag.group(1) != name:
         problems.append(f"<skill> name {tag.group(1)!r} != frontmatter name {name!r}")
     return problems
+
+
+def validate_skill(path: Path) -> list[str]:
+    """Problems with one SKILL.md (empty list = valid OP-format skill)."""
+    if not path.exists():
+        return [f"{path} does not exist"]
+    return _validate_skill_text(path.read_text(encoding="utf-8"), path)
 
 
 class SkillsManager:
@@ -135,7 +139,13 @@ class SkillsManager:
             if not root.exists():
                 continue
             for skill_md in sorted(root.glob("*/SKILL.md")):
-                frontmatter = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+                try:
+                    data = skill_md.read_bytes()
+                    text = data.decode("utf-8")
+                    problems = _validate_skill_text(text, skill_md)
+                except (OSError, UnicodeDecodeError):
+                    data, text, problems = b"", "", ["unreadable skill document"]
+                frontmatter = parse_frontmatter(text)
                 name = str(frontmatter.get("name") or skill_md.parent.name)
                 bots = frontmatter.get("bots", [])
                 records.append(
@@ -146,9 +156,9 @@ class SkillsManager:
                         path=skill_md,
                         root=root,
                         enabled=(
-                            not validate_skill(skill_md)
+                            not problems
                             and bindings.get(str(skill_md.resolve()))
-                            == skill_enable_binding(name, skill_md.read_bytes())
+                            == skill_enable_binding(name, data)
                             and name not in disabled
                         ),
                         uses=int(uses.get(name, 0)),

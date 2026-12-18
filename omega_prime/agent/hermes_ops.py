@@ -336,28 +336,24 @@ class ApprovalGate:
         self, subject: str, *, binding: str = "", request_id: str | None = None
     ) -> ApprovalRequest | None:
         """Spend one approved request for ``subject`` (and ``binding``)."""
-        if request_id:
-            with self._lock:
-                req = self._requests.get(request_id)
-            if req is not None and req.subject == subject:
-                return self.consume(request_id, binding=binding)
-            return None
-        saw_subject = False
         with self._lock:
-            candidates = list(self._requests.values())
-            for candidate in candidates:
+            if request_id:
+                req = self._requests.get(request_id)
+                if req is not None and req.subject == subject:
+                    return self.consume(request_id, binding=binding)
+                return None
+            saw_subject = False
+            for candidate in list(self._requests.values()):
                 self._expire_stale(candidate)
-        for candidate in candidates:
-            self._expire_stale(candidate)
-            if candidate.state == ApprovalState.APPROVED and candidate.subject == subject:
-                saw_subject = True
-                try:
-                    return self.consume(candidate.request_id, binding=binding)
-                except PermissionError:
-                    continue
-        if saw_subject:
-            raise PermissionError("approval binding does not match this payload")
-        return None
+                if candidate.state == ApprovalState.APPROVED and candidate.subject == subject:
+                    saw_subject = True
+                    try:
+                        return self.consume(candidate.request_id, binding=binding)
+                    except PermissionError:
+                        continue
+            if saw_subject:
+                raise PermissionError("approval binding does not match this payload")
+            return None
 
 
 class MemoryTool:

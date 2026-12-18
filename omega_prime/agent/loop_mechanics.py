@@ -30,6 +30,7 @@ here wires into ``conversation_loop.py``.
 from __future__ import annotations
 
 import copy
+import dis
 import json
 import math
 import time
@@ -444,14 +445,43 @@ class SpeculativeRunner:
                 "the side_effectful attestation alone cannot undo executor "
                 "side effects on rejection"
             )
+        def _is_noop(fn: Any) -> bool:
+            code = getattr(fn, "__code__", None) or getattr(
+                getattr(fn, "__call__", None), "__code__", None
+            )
+            if code is None:
+                return False
+            ops = {ins.opname for ins in dis.get_instructions(code)}
+            return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"} and all(
+                c is None or isinstance(c, str) for c in code.co_consts
+            )
+
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1
             notes: list[str] = []
             if compensate is not None:
+                pre_compensate = copy.deepcopy(step)
+                comp_result: Any = None
                 try:
-                    compensate(step, result)
+                    comp_result = compensate(step, result)
                 except Exception as exc:  # rollback failure is reported, not hidden
                     notes.append(f"compensation failed: {exc}")
+                if _is_noop(compensate):
+                    notes.append(
+                        "compensation unverified: compensator is a no-op and "
+                        "cannot undo external/persistent side effects"
+                    )
+                elif comp_result is False:
+                    notes.append("compensation unverified: compensator did not confirm reversal")
+                else:
+                    try:
+                        if pre_compensate != snapshot and step == pre_compensate:
+                            notes.append(
+                                "compensation unverified: compensator did not "
+                                "restore the step mutated by the executor"
+                            )
+                    except Exception:  # noqa: BLE001 - equality is best-effort
+                        pass
             if snapshot is not None:
                 try:
                     if isinstance(step, dict) and isinstance(snapshot, dict):

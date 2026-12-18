@@ -197,17 +197,30 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
                     remaining = 1e-6
                 signal.setitimer(signal.ITIMER_REAL, remaining, prev_interval)
     result: dict = {}
+    global _stray_active
+    with _stray_lock:
+        if compiled.pattern in _timed_out_keys or _stray_active:
+            raise _MatchTimeout
+        _stray_active = True
 
     def _run() -> None:
+        global _stray_active
         try:
             result["matched"] = compiled.search(target) is not None
         except BaseException as exc:  # noqa: BLE001 - re-raised on caller thread
             result["error"] = exc
+        finally:
+            with _stray_lock:
+                _stray_active = False
 
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
     worker.join(_MATCH_TIMEOUT_SECONDS)
     if worker.is_alive():
+        # The (a+)+-style search cannot be killed; never spawn another
+        # one for this pattern or while this stray is still running.
+        with _stray_lock:
+            _timed_out_keys.add(compiled.pattern)
         raise _MatchTimeout
     if "error" in result:
         raise result["error"]

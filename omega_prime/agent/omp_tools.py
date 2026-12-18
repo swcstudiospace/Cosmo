@@ -452,25 +452,32 @@ class AstGrep:
         ]
 
 
+_SKILL_TAG_RE = re.compile(r"<skill[\s>]")
+
+
+def _reject_skill_edit(source: str, path=None) -> None:
+    """Refuse generic edits of skill documents, by path or by content."""
+    if path is not None:
+        resolved = Path(path).resolve()
+        default_skills = Path(__file__).resolve().parent.parent / "skills"
+        if resolved.name == "SKILL.md" or resolved == default_skills or default_skills in resolved.parents:
+            raise PermissionError(
+                "refusing generic AST edit of a skill document; "
+                "use the approval-gated ManageSkill surface"
+            )
+    if _SKILL_TAG_RE.search(source):
+        raise PermissionError(
+            "refusing generic AST edit of a skill document; "
+            "use the approval-gated ManageSkill surface"
+        )
+
+
 class AstEdit:
     """Structural rewrite for Python sources; line-mode fallback otherwise."""
 
     def replace(
         self, source: str, pattern: str, replacement: str, *, path=None
     ) -> tuple[str, int]:
-        if path is not None:
-            resolved = Path(path).resolve()
-            default_skills = Path(__file__).resolve().parent.parent / "skills"
-            if resolved.name == "SKILL.md" or resolved == default_skills or default_skills in resolved.parents:
-                raise PermissionError(
-                    "refusing generic AST edit of a skill document; "
-                    "use the approval-gated ManageSkill surface"
-                )
-        elif source.startswith("---\n") and "<skill" in source:
-            raise PermissionError(
-                "refusing generic AST edit of a skill document; "
-                "use the approval-gated ManageSkill surface"
-            )
         """Rewrite every topmost match of ``pattern``; return (new source, count).
 
         The replacement is the pattern language again: captured
@@ -478,6 +485,7 @@ class AstEdit:
         Unmatched parts of the file keep their original bytes — only each
         matched node's source segment is substituted.
         """
+        _reject_skill_edit(source, path)
         grep = AstGrep()
         matches = grep.search(source, pattern)
         if not matches:
@@ -567,19 +575,7 @@ class AstEdit:
     @staticmethod
     def replace_lines(text: str, pattern: str, replacement: str, *, path=None) -> tuple[str, int]:
         """Line-mode fallback: literal per-line replacement for non-Python text."""
-        if path is not None:
-            resolved = Path(path).resolve()
-            default_skills = Path(__file__).resolve().parent.parent / "skills"
-            if resolved.name == "SKILL.md" or resolved == default_skills or default_skills in resolved.parents:
-                raise PermissionError(
-                    "refusing generic AST edit of a skill document; "
-                    "use the approval-gated ManageSkill surface"
-                )
-        elif text.startswith("---\n") and "<skill" in text:
-            raise PermissionError(
-                "refusing generic AST edit of a skill document; "
-                "use the approval-gated ManageSkill surface"
-            )
+        _reject_skill_edit(text, path)
         count = 0
         out_lines: list[str] = []
         for line in text.split("\n"):
@@ -603,6 +599,40 @@ class Checkpoint:
     label: str
     goal: str
     files: dict[str, bytes | None]
+
+
+_STATE_STORE_NAMES = frozenset(
+    {
+        "state.json",
+        "jobs.json",
+        "rules.json",
+        "cron.json",
+        "session_rules.json",
+        "session-rules.json",
+        "skills_state.json",
+        "skills-state.json",
+    }
+)
+
+
+def _is_state_store(resolved: Path, content: bytes | None) -> bool:
+    """True for approval-gated state files a rewind must never resurrect."""
+    if resolved.name in _STATE_STORE_NAMES or "cron" in resolved.parts:
+        return True
+    if not content:
+        return False
+    try:
+        import json
+
+        data = json.loads(content.decode("utf-8"))
+    except Exception:  # noqa: BLE001 - non-JSON content is not a state store
+        return False
+    if isinstance(data, dict):
+        return "enabled_bindings" in data or {"disabled", "enabled"} <= set(data)
+    if isinstance(data, list) and data and all(isinstance(item, dict) for item in data):
+        first = data[0]
+        return "pattern" in first or "schedule" in first or "cron" in first
+    return False
 
 
 class CheckpointManager:
@@ -675,6 +705,11 @@ class CheckpointManager:
                 raise PermissionError(
                     f"refusing checkpoint rewind of protected skill path {resolved}; "
                     "use the approval-gated ManageSkill surface"
+                )
+            if _is_state_store(resolved, entry.files[raw_path]):
+                raise PermissionError(
+                    f"refusing checkpoint rewind of protected state store {resolved}; "
+                    "state changes require the approval-gated surface"
                 )
         for raw_path, content in entry.files.items():
             path = Path(raw_path)
