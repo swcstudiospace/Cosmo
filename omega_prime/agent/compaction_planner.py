@@ -27,6 +27,7 @@ from typing import Any
 
 from omega_prime.agent.compression import SUMMARY_KIND
 from omega_prime.agent.memory_skill import (
+    _has_uninspectable_data,
     _item_is_instruction,
     _leaves_are_instruction_shaped,
     _split_instruction_indices,
@@ -43,13 +44,25 @@ def estimate_tokens(content: Any) -> int:
     if isinstance(content, str):
         text = content
     else:
+        # Never render a custom object here: str() on a stateful
+        # __str__/__repr__ advances its render counter unscanned.
+        # Count inspectable leaves only; leaf-empty custom objects
+        # count as one token and are marked fail-closed by
+        # _instruction_indices via _item_is_instruction.
         try:
-            text = str(content)
+            leaves = _string_leaves(content)
         except Exception:
-            try:
-                text = "".join(_string_leaves(content))
-            except Exception:
-                return 0
+            leaves = []
+        if leaves:
+            text = "".join(leaves)
+        elif isinstance(content, (bool, int, float, complex)):
+            text = str(content)
+        elif isinstance(content, (bytes, bytearray)):
+            text = bytes(content).decode("utf-8", "replace")
+        elif isinstance(content, (dict, list, tuple, set, frozenset)):
+            text = ""
+        else:
+            return 1
     return max(1, len(text) // _CHARS_PER_TOKEN) if text else 0
 
 
@@ -129,7 +142,7 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
         _leaves = _string_leaves(_content)
         if not _leaves and _content is not None and not isinstance(
             _content, (bool, int, float, complex, dict, list, tuple, set, frozenset)
-        ):
+        ) and not _has_uninspectable_data(_content):
             # Leaf-empty custom content (incl. uninspectable objects):
             # fall back to rendered text for the cross-row scan; the
             # _item_is_instruction fallback below still marks

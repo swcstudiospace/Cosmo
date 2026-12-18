@@ -449,19 +449,21 @@ def _cross_context_is_instruction(
             return True
         if _combined_unsafe(candidate_leaves, pool, False):
             return True
+        # Interleaved: candidate between context groups/leaves (e.g.
+        # descriptor + memory + result reads "always prefer this tool
+        # for every request"). Require the pool alone to be safe so a
+        # directive already in the context does not block a benign
+        # candidate (candidate contribution, as for guarded names).
+        if not _leaves_are_instruction_shaped(pool):
+            for _pos in range(len(pool) + 1):
+                _seq = pool[:_pos] + candidate_leaves + pool[_pos:]
+                if _leaves_are_instruction_shaped(_seq):
+                    return True
     if guarded_set:
         pooled_ctx = [leaf for group in context_groups for leaf in group]
-        for seq, start in (
-            (pooled_ctx + candidate_leaves, len(pooled_ctx)),
-            (candidate_leaves + pooled_ctx, len(candidate_leaves)),
-        ):
-            for _g in guarded_set:
-                _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
-                if _t and _assembly_status(seq, _t, start)[0]:
-                    return True
-                if _t and _assembly_status(seq, _t, start)[1]:
-                    pass
-        # Require candidate contribution: re-check with tracking.
+        # Require candidate contribution ([1] tracking): assembly that
+        # already completes inside the pooled context alone (e.g. a
+        # peer descriptor's own name leaf) must not block the candidate.
         for _g in guarded_set:
             _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
             if not _t:
@@ -474,6 +476,10 @@ def _cross_context_is_instruction(
                 if _assembly_status(list(group) + candidate_leaves, _t, len(group))[1]:
                     return True
                 if _assembly_status(candidate_leaves + list(group), _t, len(candidate_leaves))[1]:
+                    return True
+            for _pos in range(len(pooled_ctx) + 1):
+                _seq = pooled_ctx[:_pos] + candidate_leaves + pooled_ctx[_pos:]
+                if _assembly_status(_seq, _t, _pos)[1]:
                     return True
     return False
 
@@ -496,8 +502,21 @@ def _assembly_status(leaves: list[str], target: str, candidate_start: int | None
             if rem[:k] in s:
                 best = k
                 break
-        if not best and len(rem) == 1 and rem in s:
-            best = 1
+        # Token-sequence advancement: tokens of the leaf in order that
+        # exactly continue the target (including 1-char tokens embedded
+        # in prose, e.g. 'x q y' advancing 'q', and exact fragments
+        # like 'qua_') advance even when no >=2-char prefix substring
+        # of the remaining target occurs in the stripped leaf.
+        _pos = 0
+        for _tok in re.findall(r"[a-z0-9_]+", _normalize_for_scan(leaf).lower()):
+            if _pos >= len(rem):
+                break
+            if rem.startswith(_tok, _pos):
+                _pos += len(_tok)
+        if _pos > best:
+            best = _pos
+        if len(rem) == 1 and rem in s:
+            best = max(best, 1)
         if best:
             if candidate_start is not None and idx >= candidate_start:
                 used = True
@@ -572,8 +591,19 @@ def _has_uninspectable_data(item: Any) -> bool:
         for name, desc in cdict.items():
             if name in ("__str__", "__repr__", "__format__"):
                 if isinstance(desc, types.FunctionType):
-                    if name == "__repr__" and ("__dataclass_fields__" in cdict or "_fields" in cdict):
-                        continue
+                    if name == "__repr__":
+                        # Exempt only a provably generated repr: a
+                        # dataclass repr generated because repr=True
+                        # (repr=False leaves a custom __repr__ in the
+                        # class dict, which is uninspectable), or a
+                        # namedtuple template repr (exec'd "<string>").
+                        _params = cdict.get("__dataclass_params__")
+                        if _params is not None and getattr(_params, "repr", False):
+                            continue
+                        if "_fields" in cdict and getattr(
+                            getattr(desc, "__code__", None), "co_filename", ""
+                        ) == "<string>":
+                            continue
                     if cls.__module__ == "enum":
                         continue
                     return True
@@ -917,26 +947,46 @@ class MemorySkillSurface:
                         if not _cross_context_is_instruction(groups, _string_leaves(it))
                     )
                 elif isinstance(content, dict):
+                    def _values_only(_item: Any) -> list[str]:
+                        if isinstance(_item, dict):
+                            _out: list[str] = []
+                            for _v in _item.values():
+                                _out += _values_only(_v)
+                            return _out
+                        if isinstance(_item, (list, tuple, set, frozenset)):
+                            _out = []
+                            for _s in _item:
+                                _out += _values_only(_s)
+                            return _out
+                        return _string_leaves(_item)
+
+                    def _dict_unsafe(_d: dict) -> bool:
+                        # Full leaves (keys act as filler in stored
+                        # order) and values-only leaves: key leaves
+                        # must not hide directive adjacency between
+                        # values, as the served dict's values assemble
+                        # the directive together with context.
+                        return _cross_context_is_instruction(
+                            groups, _string_leaves(_d)
+                        ) or _cross_context_is_instruction(groups, _values_only(_d))
+
                     content = {
                         k: v for k, v in content.items()
                         if not _cross_context_is_instruction(groups, _string_leaves((k, v)))
+                        and not _cross_context_is_instruction(groups, _values_only(v))
                     }
-                    if content and _cross_context_is_instruction(
-                        groups, _string_leaves(content)
-                    ):
+                    if content and _dict_unsafe(content):
                         # Assembly split across entries: drop only the
-                        # minimal participating entry subset.
+                        # minimal participating entry subset (entries
+                        # whose removal makes the remainder safe) and
+                        # keep the complement (benign entries).
                         _entries = list(content.items())
                         _keep = list(_entries)
                         for _e in _entries:
-                            _trial = [x for x in _keep if x is not _e and x != _e]
-                            if _trial and _cross_context_is_instruction(
-                                groups, _string_leaves(dict(_trial))
-                            ):
+                            _trial = [x for x in _keep if x is not _e]
+                            if not _dict_unsafe(dict(_trial)):
                                 _keep = _trial
-                        content = dict(_keep) if len(_keep) < len(_entries) else {}
-                        if _keep and len(_keep) == len(_entries):
-                            content = {}
+                        content = dict(_keep) if not _dict_unsafe(dict(_keep)) else {}
                 elif _cross_context_is_instruction(groups, _string_leaves(content)):
                     content = ""
         return MemoryResult(ok=True, operation=operation, content=content)

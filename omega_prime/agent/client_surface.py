@@ -404,7 +404,12 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
             for leaf in leaves:
                 norm_leaf = _normalize_for_scan(leaf)
                 stripped = norm_leaf.strip()
-                if stripped and ((len(stripped) >= 3 and stripped in target) or target in norm_leaf):
+                _toks = re.findall(r"[a-z0-9_]+", norm_leaf.lower())
+                if stripped and (
+                    stripped in target
+                    or target in norm_leaf
+                    or any(_t in target for _t in _toks if _t)
+                ):
                     pooled_g.append(leaf)
         if len(pooled_g) >= 2:
             joined = _normalize_for_scan("".join(pooled_g))
@@ -420,6 +425,8 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
                     prog2 += c
                 if prog2 == target:
                     return True
+            if _leaves_form_guarded_name(pooled_g, {guarded_name}):
+                return True
     if _leaves_form_guarded_name(all_leaves, guarded_strs):
         return True
     return False
@@ -569,6 +576,23 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     for side, forbidden in ((primary, primary_forbidden), (peers, peer_forbidden)):
         pseudo = [{"description": _as_text(t.get("description"))} for t in side]
         if _served_listing_unsafe(pseudo, forbidden):
+            return True
+    # Full-guarded descriptions-only cross-side assembly: a guarded
+    # (natural) name split across sides in descriptions only passes
+    # per-side scans and the scan_guarded merged scan. Flag it only
+    # when neither side alone assembles it, so a tool's own-side
+    # mention/assembly of a sibling name remains allowed.
+    _prim_descs = [_as_text(t.get("description")) for t in primary]
+    _peer_descs = [_as_text(t.get("description")) for t in peers]
+    _merged_descs = [_as_text(t.get("description")) for t in merged]
+    for _g in guarded_set:
+        if (
+            _leaves_form_guarded_name(_prim_descs + _peer_descs, {_g})
+            or _leaves_form_guarded_name(_peer_descs + _prim_descs, {_g})
+            or _leaves_form_guarded_name(_merged_descs, {_g})
+        ) and not _leaves_form_guarded_name(_prim_descs, {_g}) and not _leaves_form_guarded_name(
+            _peer_descs, {_g}
+        ):
             return True
     return False
 

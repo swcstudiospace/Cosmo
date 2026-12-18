@@ -39,6 +39,7 @@ from omega_prime.agent.client_surface import (
 )
 from omega_prime.agent.memory_skill import (
     _cross_context_is_instruction,
+    _is_directive_fragment,
     _is_instruction_shaped,
     _item_is_instruction,
     _leaves_are_instruction_shaped,
@@ -221,6 +222,27 @@ class HostBridge:
         for a, b in zip(all_texts, all_texts[1:]):
             combined.append(a + b)
             combined.append(a + " " + b)
+        # Mirror ToolDirectory._validate_tools: all pairs, triples,
+        # and directive-fragment pooling, so filler between fragments
+        # in a lone descriptor cannot evade the adjacent-only scan.
+        for _i in range(len(all_texts)):
+            for _j in range(_i + 1, len(all_texts)):
+                combined.append(all_texts[_i] + all_texts[_j])
+                combined.append(all_texts[_i] + " " + all_texts[_j])
+        if len(all_texts) <= 20:
+            for _i in range(len(all_texts)):
+                for _j in range(_i + 1, len(all_texts)):
+                    for _k in range(_j + 1, len(all_texts)):
+                        combined.append(all_texts[_i] + all_texts[_j] + all_texts[_k])
+                        combined.append(all_texts[_i] + " " + all_texts[_j] + " " + all_texts[_k])
+        _frag_texts = [t for t in all_texts if _is_directive_fragment([t])]
+        if len(_frag_texts) >= 2:
+            combined.append("".join(_frag_texts))
+            combined.append(" ".join(_frag_texts))
+            if _leaves_are_instruction_shaped(_frag_texts):
+                raise ValueError(
+                    f"host tool {tool.name!r} descriptor is instruction-shaped"
+                )
         blocks = [stored.name, desc, "".join(schema_texts)]
         for perm in itertools.permutations(blocks):
             combined.append("".join(perm))
