@@ -133,5 +133,3 @@ def test_prime_trailing_secret_preserves_prior_and_withholds(
     assert token[-12:] not in detail
     assert token not in json.dumps(probe.checks)
     assert_no_secrets(json.dumps(probe.checks), "readiness-report")
-
-

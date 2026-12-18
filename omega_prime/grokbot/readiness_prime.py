@@ -46,6 +46,7 @@ def _prime_tool_names() -> tuple[str, ...]:
     from omega_prime.tools.goals import GOAL_TOOL_NAMES
     from omega_prime.tools.harness import HARNESS_TOOL_NAMES
     from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
+
     return (
         *HARNESS_TOOL_NAMES,
         *GOAL_TOOL_NAMES,

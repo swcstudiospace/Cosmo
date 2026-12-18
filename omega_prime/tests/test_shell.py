@@ -244,7 +244,14 @@ def test_enabled_family_check_compares_the_output_path(tmp_path: Path):
     canonical = assembled_path(root)
     before = canonical.read_bytes()
     output = tmp_path / "enabled.xml"
-    enabled = ["--root", str(root), "--enable-family", "harness", "--output", str(output)]
+    enabled = [
+        "--root",
+        str(root),
+        "--enable-family",
+        "harness",
+        "--output",
+        str(output),
+    ]
 
     with pytest.raises(SystemExit) as raised:
         main([*enabled, "--check"])

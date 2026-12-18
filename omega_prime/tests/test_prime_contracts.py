@@ -55,7 +55,6 @@ from omega_prime.prime.messaging import (
     SendRequest,
 )
 
-
 # --- schema version guard ----------------------------------------------------
 
 

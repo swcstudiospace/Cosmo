@@ -14,7 +14,6 @@ gates, never fixed sleeps or wall-clock polls.
 from __future__ import annotations
 
 import json
-import threading
 
 from omega_prime.agent.messaging import SessionRegistry
 from omega_prime.agent.model import ScriptedModel
@@ -31,17 +30,6 @@ from omega_prime.tools.autonomous import (
 from omega_prime.tools.goals import GOAL_TOOL_NAMES, register_goal_tools
 from omega_prime.tools.harness import HARNESS_TOOL_NAMES, register_harness_tools
 from omega_prime.tools.registry import ToolRegistry
-
-
-class _Parent:
-    """The host-side parent contract (session/depth/limit wiring)."""
-
-    def __init__(self, tmp_path):
-        self.delegate_depth = 0
-        self.max_depth = 2
-        self.max_children = 4
-        self.session_dir = str(tmp_path)
-        self.session_name = None
 
 
 def _granted(*families):
@@ -250,7 +238,6 @@ def test_registered_harness_goals_autonomous_malformed_then_recover(tmp_path):
 
 def test_denied_tools_create_nothing_then_approved_recovers(tmp_path):
     denied = ToolRegistry()  # no approval log: write tools stay unapproved
-    parent = _Parent(tmp_path)
     shared = SessionRegistry()
     register_harness_tools(denied, tmp_path)
     register_goal_tools(denied, tmp_path)

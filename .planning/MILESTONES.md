@@ -8,6 +8,8 @@
 
 **Revision (three-agent port, Wave 4):** the empty-`prime-agent` setup failure recorded above was retired by the port programme (port matrix A16, conflict C2 — milestone revised per the programme's working default). An absent or empty `prime-agent` (or `redteam`) checkout is now the expected post-port state and passes setup; the gitlinks are deleted in Wave 7.
 
+**Revision (three-agent port, Wave 7):** the deletion Wave 4 pointed at has landed on its branch — both gitlinks and `.gitmodules` are gone, the `prime_kernel` package, the `prime/kernel` + `prime/rlm` bindings, the native bridge and the pin file are deleted, and the roster contract no longer offers the `prime_*`/`rlm_*` families (the OP-native harness/goals/heartbeat/autonomous/messaging families remain). The repository now has zero git submodules. Full `.planning` write-back remains Wave 9.
+
 **Known gaps:** Phase 77.1 live Grok Bot import UAT stays user-owned. No public Notion gallery listing exists; the template is `docs/notion-task-dashboard.md`.
 
 ---

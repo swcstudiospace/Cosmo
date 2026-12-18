@@ -12,7 +12,6 @@ import pytest
 from omega_prime.agent.conversation_loop import Agent, run_conversation
 from omega_prime.agent.curator import review_turn
 from omega_prime.agent.model import ScriptedModel
-from omega_prime.agent.runtime import OmegaPrimeAgent
 from omega_prime.memory.backends import (
     LocalRecord,
     decode_local_record,
