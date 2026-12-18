@@ -9,6 +9,7 @@ source tree on ``sys.path``. It does not copy the Prime runtime into Omega.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tomllib
@@ -16,6 +17,22 @@ from pathlib import Path
 from types import ModuleType
 
 _RUNTIME: ModuleType | None = None
+
+# Env vars that can redirect git away from the checkout being verified
+# (or inject config); never inherited by verification invocations.
+_GIT_ENV_REDIRECT = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_NAMESPACE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+    }
+)
 
 
 def checkout_root() -> Path:
@@ -29,10 +46,122 @@ def runtime_src() -> Path:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(root), *args],
-        capture_output=True, text=True, timeout=10, check=False,
+    """Run git against ``root`` without honoring the checkout's own config.
+
+    A planted ``.git/config`` must not be able to execute code (hooks,
+    fsmonitor, pager, filters) or redirect the repository while we are
+    merely verifying it, so system/global config is disabled, redirect
+    env vars are dropped, dangerous local settings are overridden on
+    the command line (which outranks local config, includes included),
+    and optional locks are not taken.
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in _GIT_ENV_REDIRECT
+        and not key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_CONFIG_SYSTEM="/dev/null",
+        GIT_TERMINAL_PROMPT="0",
     )
+    return subprocess.run(
+        [
+            "git",
+            "--no-optional-locks",
+            "-C",
+            str(root),
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "protocol.allow=never",
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+        env=env,
+    )
+
+
+def _unverified(detail: str) -> ImportError:
+    return ImportError(
+        f"prime runtime unavailable: prime-agent checkout is unverified ({detail})"
+    )
+
+
+def _refuse_symlink_components(root: Path) -> None:
+    """Refuse any symlink from ``root`` through the imported ``rlm`` package."""
+    src = root / "prime-agent-runtime" / "src"
+    candidates = [root, root / "prime-agent-runtime", src, src / "rlm"]
+    global_src = runtime_src()
+    candidates += [global_src, global_src / "rlm"]
+    seen: set[Path] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        if candidate.is_symlink():
+            raise _unverified(
+                f"{candidate} is a symlink; refusing to import through it"
+            )
+
+
+def _allowed_gitdir_roots(root: Path) -> tuple[Path, Path]:
+    resolved_root = root.resolve()
+    # A standalone clone keeps its gitdir inside the checkout; a
+    # submodule keeps it under the parent repo's ``.git/modules/``.
+    # Anything else is an attacker-controlled repository whose index
+    # could report a clean status for a dirty tree.
+    return resolved_root, resolved_root.parent / ".git"
+
+
+def _resolve_gitdir(root: Path, git_entry: Path) -> Path:
+    """Resolve ``.git`` and refuse a gitdir outside the checkout/parent repo."""
+    allowed = _allowed_gitdir_roots(root)
+    if git_entry.is_dir():
+        resolved = git_entry.resolve()
+    elif git_entry.is_file():
+        try:
+            first = git_entry.read_text(encoding="utf-8", errors="strict").splitlines()[0]
+        except (OSError, ValueError, IndexError) as exc:
+            raise _unverified("unreadable .git file") from exc
+        if not first.startswith("gitdir:"):
+            raise _unverified(".git file does not name a gitdir")
+        target = Path(first[len("gitdir:") :].strip())
+        if not target.is_absolute():
+            target = root / target
+        resolved = target.resolve()
+    else:
+        raise _unverified("missing .git metadata")
+    if not any(resolved == base or resolved.is_relative_to(base) for base in allowed):
+        raise _unverified(f"gitdir {resolved} is outside the checkout")
+    common = resolved / "commondir"
+    if common.is_file() and not common.is_symlink():
+        try:
+            common_target = Path(
+                common.read_text(encoding="utf-8", errors="strict").strip()
+            )
+        except (OSError, ValueError) as exc:
+            raise _unverified("unreadable commondir") from exc
+        if not common_target.is_absolute():
+            common_target = resolved / common_target
+        common_resolved = common_target.resolve()
+        if not any(
+            common_resolved == base or common_resolved.is_relative_to(base)
+            for base in allowed
+        ):
+            raise _unverified(f"commondir {common_resolved} is outside the checkout")
+    return resolved
 
 
 def _verify_checkout(root: Path) -> None:
@@ -62,11 +191,8 @@ def _verify_checkout(root: Path) -> None:
             "(missing .git metadata; refusing to import runtime_src "
             "from a tree whose pinned commit cannot be verified)"
         )
-    if runtime_src().is_symlink():
-        raise ImportError(
-            "prime runtime unavailable: prime-agent checkout is unverified "
-            "(runtime_src is a symlink; refusing to import through it)"
-        )
+    _refuse_symlink_components(root)
+    _resolve_gitdir(root, git_entry)
     pin_path = Path(__file__).resolve().parents[1] / "contracts" / "prime-agent.pin.json"
     try:
         pin = json.loads(pin_path.read_text(encoding="utf-8"))

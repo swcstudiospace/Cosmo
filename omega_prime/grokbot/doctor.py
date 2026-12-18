@@ -464,15 +464,56 @@ class GrokBotDoctor:
                 )
             except OSError:
                 registered = False
-        if (submodule_path / "Cargo.toml").is_file():
+        cargo_marker = submodule_path / "Cargo.toml"
+        if (
+            cargo_marker.is_file()
+            and not cargo_marker.is_symlink()
+            and not submodule_path.is_symlink()
+        ):
+            from omega_prime.integrations.submodules import _prime_verified
+
+            if _prime_verified(submodule_path):
+                return DiagnosticCheck(
+                    id="submodule_prime_agent",
+                    category="Repository",
+                    title="prime-agent Submodule",
+                    status="PASS",
+                    message=(
+                        "prime-agent submodule is populated and verified "
+                        "(pinned clean checkout; legacy checkout; "
+                        "removal scheduled in Wave 7)"
+                    ),
+                )
             return DiagnosticCheck(
                 id="submodule_prime_agent",
                 category="Repository",
                 title="prime-agent Submodule",
-                status="PASS",
+                status="WARN",
                 message=(
-                    "prime-agent submodule is populated "
-                    "(legacy checkout; removal scheduled in Wave 7)"
+                    "prime-agent submodule is populated but unverified "
+                    "(does not match the pinned commit or is not clean; "
+                    "the runtime will refuse to import it)"
+                ),
+                remediation=(
+                    "Restore a clean checkout at the pinned commit "
+                    "(git submodule update --init prime-agent) "
+                    "or remove the unverified prime-agent checkout."
+                ),
+            )
+        if cargo_marker.is_symlink() or submodule_path.is_symlink():
+            return DiagnosticCheck(
+                id="submodule_prime_agent",
+                category="Repository",
+                title="prime-agent Submodule",
+                status="WARN",
+                message=(
+                    "prime-agent submodule is populated but unverified "
+                    "(symlinked checkout or marker; the runtime will "
+                    "refuse to import it)"
+                ),
+                remediation=(
+                    "Replace the symlinked prime-agent checkout with a "
+                    "clean checkout at the pinned commit or remove it."
                 ),
             )
         try:

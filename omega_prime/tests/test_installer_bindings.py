@@ -392,15 +392,26 @@ def test_legacy_submodule_constants_remain_importable() -> None:
     assert INIT_COMMAND in EMPTY_PRIME
 
 
-def test_populated_submodules_pass_as_legacy_checkouts(tmp_path: Path) -> None:
+def test_populated_submodules_pass_as_legacy_checkouts(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "prime-agent").mkdir()
     (tmp_path / "prime-agent" / "Cargo.toml").write_text("", encoding="utf-8")
     (tmp_path / "redteam").mkdir()
     (tmp_path / "redteam" / "package.json").write_text("{}", encoding="utf-8")
+    from omega_prime.prime_kernel import checkout as checkout_module
+
+    monkeypatch.setattr(checkout_module, "_verify_checkout", lambda _root: None)
     ok, detail = check_submodules(tmp_path)
     assert ok is True
     assert "prime-agent submodule populated" in detail
     assert "redteam submodule populated" in detail
+
+
+def test_stub_prime_checkout_fails_setup_unverified(tmp_path: Path) -> None:
+    (tmp_path / "prime-agent").mkdir()
+    (tmp_path / "prime-agent" / "Cargo.toml").write_text("", encoding="utf-8")
+    ok, detail = check_submodules(tmp_path)
+    assert ok is False
+    assert detail == EMPTY_PRIME
 
 
 def test_contract_names_are_in_the_template_doc() -> None:

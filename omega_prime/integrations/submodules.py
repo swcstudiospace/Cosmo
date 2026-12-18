@@ -20,12 +20,38 @@ EMPTY_PRIME = (
 )
 
 
+def _prime_verified(checkout: Path) -> bool:
+    """Share checkout.py pin/cleanliness verification for setup/doctor."""
+    try:
+        from omega_prime.prime_kernel.checkout import _verify_checkout
+
+        _verify_checkout(checkout)
+    except (ImportError, OSError):
+        return False
+    return True
+
+
 def _state(root: Path, name: str, marker: str) -> tuple[str, bool]:
     """Return (detail, populated) for one submodule checkout."""
     checkout = root / name
-    if (checkout / marker).is_file():
+    marker_path = checkout / marker
+    if (
+        marker_path.is_file()
+        and not marker_path.is_symlink()
+        and not checkout.is_symlink()
+    ):
+        if name == "prime-agent" and not _prime_verified(checkout):
+            return (
+                f"{name} submodule populated but unverified "
+                "(checkout does not match the pinned commit or is not clean; "
+                "the runtime will refuse to import it)",
+                False,
+            )
         return (
-            f"{name} submodule populated (legacy checkout; removal scheduled in Wave 7)",
+            f"{name} submodule populated (verified pinned checkout; "
+            "legacy checkout; removal scheduled in Wave 7)"
+            if name == "prime-agent"
+            else f"{name} submodule populated (legacy checkout; removal scheduled in Wave 7)",
             True,
         )
     try:

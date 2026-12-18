@@ -226,13 +226,30 @@ class KernelConnector:
 
     @staticmethod
     def _bridge_entry(call: Callable[[], Any]) -> Any:
-        """Translate bridge-loader failures to typed unavailable.
+        """Translate bridge import failures to typed unavailable.
 
-        Used only for importing pinned runtime modules and for loader
-        steps that may surface a missing/broken native extension as
-        ``OSError`` (``native_status``). Never wrap filesystem/state
-        work (``enable_factory``) or execution in this: genuine
-        ``OSError``s there propagate unmasked.
+        Used only for ``importlib.import_module`` of pinned runtime
+        modules: genuine ``OSError``s (unreadable module, disk errors)
+        propagate unmasked so callers can distinguish a broken install
+        from a missing bridge. Extension ``.so`` loads use
+        ``_extension_entry`` instead.
+        """
+        try:
+            return call()
+        except (ImportError, subprocess.TimeoutExpired) as exc:
+            raise PrimeError(
+                "unavailable",
+                f"prime kernel/native bridge unavailable: {exc}",
+            ) from exc
+
+    @staticmethod
+    def _extension_entry(call: Callable[[], Any]) -> Any:
+        """Translate a native-extension (``.so``) load failure to unavailable.
+
+        Only for the extension-loader step itself (``load_extension``):
+        the file loader surfaces a missing/broken ``.so`` as
+        ``OSError`` as well as ``ImportError``. Runtime work after a
+        successful load (e.g. ``native_status`` probing) is not wrapped.
         """
         try:
             return call()
@@ -284,6 +301,10 @@ class KernelConnector:
         bash_api = self._import_entry("omega_prime.prime_kernel.bash_api")
         checkout = self._import_entry("omega_prime.prime_kernel.checkout")
         self._guarded(checkout.ensure_runtime_imported)
+        # Restore the pre-existing contract: constructing the kernel
+        # creates the session dir and installs the host/run_child
+        # binding that bash execution relied on.
+        self._guarded(lambda: self._kernel())
         return _run(bash_api.run_bash(request.command))
 
     def skill_list(self, request: SkillListRequest) -> dict:
@@ -292,13 +313,15 @@ class KernelConnector:
 
     def crates(self, request: CratesRequest) -> dict:
         native = self._import_entry("omega_prime.prime_kernel.native")
-        # native_status lazily loads the extension; its loader may raise
-        # OSError (not just ImportError) for a missing/broken .so.
-        return self._bridge_entry(lambda: native.native_status())
+        # Only the .so load may surface OSError as bridge absence;
+        # native_status itself runs unguarded so its genuine OSErrors
+        # (probe/filesystem failures) propagate.
+        self._extension_entry(native.load_extension)
+        return native.native_status()
 
     def _preload_extension(self) -> None:
         native = self._import_entry("omega_prime.prime_kernel.native")
-        self._guarded(native.load_extension)
+        self._extension_entry(native.load_extension)
 
     def goal(self, request: GoalCommandRequest) -> dict:
         bound = self._import_entry("omega_prime.prime_kernel.bound")
