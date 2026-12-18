@@ -279,11 +279,28 @@ def _sanitize_messages(
     # sequence but do NOT break it (the model reads across them), and
     # filler between fragments does not evade the scan either.
     untrusted_idx = [i for i, t in enumerate(trusted_flags) if not t]
-    scan_leaves = [
-        _string_leaves(out[i].get("content") if isinstance(out[i], dict) else out[i])
-        for i in untrusted_idx
-    ]
-    drop = {untrusted_idx[i] for i in _split_instruction_indices(scan_leaves)}
+    scan_leaves: list[list[str]] = []
+    drop: set[int] = set()
+    for pos, i in enumerate(untrusted_idx):
+        content = out[i].get("content") if isinstance(out[i], dict) else out[i]
+        # Fail closed like recall/HostBridge.call for uninspectable
+        # rows even in the cross-row phase, and fall back to rendered
+        # text when a row exposes no inspectable string leaves.
+        if _item_is_instruction(content):
+            drop.add(i)
+            scan_leaves.append([])
+            continue
+        leaves = _string_leaves(content)
+        if not leaves and content is not None and not isinstance(content, (bool, int, float, complex, dict, list, tuple, set, frozenset)):
+            try:
+                rendered = str(content)
+            except Exception:
+                drop.add(i)
+                scan_leaves.append([])
+                continue
+            leaves = [rendered] if rendered else []
+        scan_leaves.append(leaves)
+    drop.update(untrusted_idx[i] for i in _split_instruction_indices(scan_leaves))
     if drop:
         out = [m for i, m in enumerate(out) if i not in drop]
     return out

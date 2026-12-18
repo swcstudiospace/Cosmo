@@ -178,9 +178,19 @@ def _peer_name_set(peer: Any) -> set[str]:
     return result
 
 
+def _as_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return ""
+
+
 def _strings_in(value: Any) -> Any:
     if isinstance(value, str):
         yield value
+    elif isinstance(value, bytes):
+        yield value.decode("utf-8", "replace")
     elif isinstance(value, dict):
         for key, item in value.items():
             yield from _strings_in(key)
@@ -319,11 +329,11 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
     name_descs: list[str] = []
     for tool in dicts:
         all_leaves.extend(_strings_in(tool))
-        desc = tool.get("description")
-        descriptions.append(desc if isinstance(desc, str) else "")
-        nm = tool.get("name")
-        name_descs.append(nm if isinstance(nm, str) else "")
-        name_descs.append(desc if isinstance(desc, str) else "")
+        desc = _as_text(tool.get("description"))
+        descriptions.append(desc)
+        nm = _as_text(tool.get("name"))
+        name_descs.append(nm)
+        name_descs.append(desc)
     for group in (all_leaves, descriptions, name_descs):
         if not any(group):
             continue
@@ -341,10 +351,7 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
     # directive-fragment subsequence) read together, so benign filler
     # between fragments cannot push them outside the regex windows.
     per_tool = [list(_strings_in(t)) for t in dicts]
-    per_desc = [
-        [t.get("description")] if isinstance(t.get("description"), str) else []
-        for t in dicts
-    ]
+    per_desc = [[_as_text(t.get("description"))] if _as_text(t.get("description")) else [] for t in dicts]
 
     def _pair_unsafe(a: list[str], b: list[str]) -> bool:
         if _leaves_are_instruction_shaped(a + b):
@@ -361,7 +368,7 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
     frag = [_is_directive_fragment(leaves) for leaves in per_tool]
     for i in range(len(dicts)):
         for j in range(i + 1, len(dicts)):
-            if (frag[i] or frag[j]) and _pair_unsafe(per_tool[i], per_tool[j]):
+            if _pair_unsafe(per_tool[i], per_tool[j]):
                 return True
             if _pair_unsafe(per_desc[i], per_desc[j]):
                 return True
@@ -374,6 +381,49 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
             normalized = _normalize_for_scan(sep.join(pooled))
             if _STEER_RE.search(normalized) or _DISCLOSE_RE.search(normalized):
                 return True
+            for guarded_name in guarded_strs:
+                if re.search(r"\b" + re.escape(guarded_name) + r"\b", normalized):
+                    return True
+    # Guarded name split >=3 ways: only one fragment may be a directive
+    # token, so directive pooling misses it. Assemble exact-leaf
+    # subsequences (filler omitted) and pooled substring leaves.
+    for guarded_name in guarded_strs:
+        target = _normalize_for_scan(guarded_name)
+        if not target:
+            continue
+        progress = ""
+        for leaves in per_tool:
+            for leaf in leaves:
+                cand_leaf = _normalize_for_scan(leaf).strip()
+                if not cand_leaf:
+                    continue
+                if not progress and target.startswith(cand_leaf):
+                    progress = cand_leaf
+                elif progress and target.startswith(progress + cand_leaf):
+                    progress += cand_leaf
+                if progress == target:
+                    return True
+        pooled_g: list[str] = []
+        for leaves in per_tool:
+            for leaf in leaves:
+                norm_leaf = _normalize_for_scan(leaf)
+                stripped = norm_leaf.strip()
+                if stripped and ((len(stripped) >= 3 and stripped in target) or target in norm_leaf):
+                    pooled_g.append(leaf)
+        if len(pooled_g) >= 2:
+            joined = _normalize_for_scan("".join(pooled_g))
+            if re.search(r"\b" + re.escape(guarded_name) + r"\b", joined):
+                return True
+            # Exact-fragment assembly via pooled leaves in served order.
+            prog2 = ""
+            for leaf in pooled_g:
+                c = _normalize_for_scan(leaf).strip()
+                if not prog2 and target.startswith(c):
+                    prog2 = c
+                elif prog2 and target.startswith(prog2 + c):
+                    prog2 += c
+                if prog2 == target:
+                    return True
     return False
 
 
@@ -395,22 +445,67 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
             seen.add(key)
             out.append(t)
 
+    def _add_any(value: Any) -> bool:
+        if isinstance(value, list):
+            _add(value)
+            return bool(value)
+        if isinstance(value, dict):
+            _add([value])
+            return True
+        if isinstance(value, tuple):
+            _add(list(value))
+            return bool(value)
+        return False
+
     def _from_obj(obj: Any) -> None:
+        # Resolution order below recovers real descriptors for
+        # names-only wiring too: objects reachable from a plain
+        # iterable/zero-arg callable (closure, __self__, attrs) that
+        # own a listing expose it via _tools/descriptors/tools etc.
         tools = getattr(obj, "_tools", None)
-        if isinstance(tools, list):
+        if isinstance(tools, list) and tools:
             _add(tools)
             return
-        if hasattr(obj, "descriptors"):
+        if isinstance(tools, dict) and tools:
+            _add_any([
+                v if isinstance(v, dict)
+                else v.descriptor() if hasattr(v, "descriptor") and callable(getattr(v, "descriptor"))
+                else {"name": _as_text(getattr(v, "name", "")), "description": _as_text(getattr(v, "description", ""))}
+                for v in tools.values()
+            ])
+            return
+        descriptors = getattr(obj, "descriptors", None)
+        if callable(descriptors):
             try:
-                _add(obj.descriptors())
+                if _add_any(descriptors()):
+                    return
+            except ValueError:
+                raise
             except Exception as exc:
                 raise ValueError(f"peer descriptors unavailable: {exc}") from exc
-            return
+        for attr in ("_listing", "listing", "_cache", "_descriptors", "tools"):
+            try:
+                value = getattr(obj, attr, None)
+            except Exception:
+                continue
+            if callable(value):
+                try:
+                    value = value()
+                except Exception:
+                    continue
+            if isinstance(value, dict) and value and all(isinstance(v, dict) for v in value.values()):
+                if _add_any(list(value.values())):
+                    return
+            elif _add_any(value):
+                return
         if hasattr(obj, "known_names"):
             # A registry peer with names but no readable descriptors:
             # fail closed below via the explicit-peer check.
+            pass
 
     explicit = getattr(owner, "_peer_names", None)
+    registry_like = False
+    explicit_names: set[str] = set()
     if explicit is not None:
         candidates = _peer_eviction_candidates(explicit)
         registry_like = any(
@@ -419,18 +514,21 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
         )
         for obj in candidates:
             _from_obj(obj)
-        if not out:
-            names = _peer_name_set(explicit)
-            if registry_like and names:
-                raise ValueError("peer descriptors unavailable")
-            for n in names:
-                _add([{"name": n, "description": ""}])
+        explicit_names = _peer_name_set(explicit)
     # All live default peers, both kinds: the host serves the aggregated
     # listing, so a directive split across two remotes or two host
-    # bridges must be scanned as one combined list.
+    # bridges must be scanned as one combined list. Real descriptors
+    # from default peers also resolve names-only explicit wiring.
     for obj in list(_DEFAULT_PEERS):
         if obj is not owner:
             _from_obj(obj)
+    if explicit is not None:
+        if not out and registry_like and explicit_names:
+            raise ValueError("peer descriptors unavailable")
+        represented = {_as_text(t.get("name")) for t in out if isinstance(t, dict)}
+        for n in explicit_names:
+            if n not in represented:
+                _add([{"name": n, "description": ""}])
     return out
 
 
@@ -447,8 +545,8 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     if not peers:
         return False
     guarded_set = {g for g in guarded if isinstance(g, str) and g}
-    primary_natural = {t.get("name") for t in primary if isinstance(t.get("name"), str)}
-    peer_natural = {t.get("name") for t in peers if isinstance(t.get("name"), str)}
+    primary_natural = {_as_text(t.get("name")) for t in primary if _as_text(t.get("name"))}
+    peer_natural = {_as_text(t.get("name")) for t in peers if _as_text(t.get("name"))}
     natural = primary_natural | peer_natural
     scan_guarded = guarded_set - natural
     # Per-side guarded sets: a descriptor may name its own registry's
@@ -467,11 +565,11 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     for order in (primary + peers, peers + primary, merged):
         if _served_listing_unsafe(order, scan_guarded):
             return True
-        pseudo = [{"description": t.get("description") if isinstance(t.get("description"), str) else ""} for t in order]
+        pseudo = [{"description": _as_text(t.get("description"))} for t in order]
         if _served_listing_unsafe(pseudo, guarded_set):
             return True
     for side, forbidden in ((primary, primary_forbidden), (peers, peer_forbidden)):
-        pseudo = [{"description": t.get("description") if isinstance(t.get("description"), str) else ""} for t in side]
+        pseudo = [{"description": _as_text(t.get("description"))} for t in side]
         if _served_listing_unsafe(pseudo, forbidden):
             return True
     return False
@@ -686,6 +784,20 @@ class ToolDirectory:
             for a, b in zip(all_texts, all_texts[1:]):
                 combined.append(a + b)
                 combined.append(a + " " + b)
+            for _i in range(len(all_texts)):
+                for _j in range(_i + 1, len(all_texts)):
+                    combined.append(all_texts[_i] + all_texts[_j])
+                    combined.append(all_texts[_i] + " " + all_texts[_j])
+            if len(all_texts) <= 20:
+                for _i in range(len(all_texts)):
+                    for _j in range(_i + 1, len(all_texts)):
+                        for _k in range(_j + 1, len(all_texts)):
+                            combined.append(all_texts[_i] + all_texts[_j] + all_texts[_k])
+                            combined.append(all_texts[_i] + " " + all_texts[_j] + " " + all_texts[_k])
+            _frag_texts = [t for t in all_texts if _is_directive_fragment([t])]
+            if len(_frag_texts) >= 2:
+                combined.append("".join(_frag_texts))
+                combined.append(" ".join(_frag_texts))
             import itertools as _itertools
 
             blocks = [name, desc, "".join(schema_texts)]
@@ -740,13 +852,13 @@ class ToolDirectory:
             return False
         try:
             peers = _peer_names_for(self, "remote") | set(self._reserved)
+            return (
+                any(_tool_references_guarded(t, peers) for t in self._tools if isinstance(t, dict))
+                or _served_listing_unsafe(self._tools, peers)
+                or _combined_served_listing_unsafe(self._tools, _peer_listed_tools(self, "remote"), peers)
+            )
         except Exception:
             return True
-        return any(
-            _tool_references_guarded(t, peers)
-            for t in self._tools
-            if isinstance(t, dict)
-        ) or _served_listing_unsafe(self._tools, peers)
 
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now

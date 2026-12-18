@@ -157,7 +157,16 @@ class HostBridge:
         # cannot destroy a legitimate remote cache. Explicit peers
         # were already refused above and are never reclaimed here.
         reclaim_from_default_remote = tool.name in peers
-        effective_peers = peers - {tool.name} if deferred_plain_reclaim else peers
+        _explicit_pinned = (
+            self._peer_names is not None
+            and not deferred_plain_reclaim
+            and tool.name in _peer_name_set(self._peer_names)
+        )
+        effective_peers = (
+            peers - {tool.name}
+            if deferred_plain_reclaim or (reclaim_from_default_remote and not _explicit_pinned)
+            else peers
+        )
         if reclaim_from_default_remote and self._peer_names is not None:
             if not deferred_plain_reclaim and tool.name in _peer_name_set(self._peer_names):
                 raise ValueError(
@@ -316,9 +325,16 @@ class HostBridge:
             self._revalidating_descriptors = False
         own = {d["name"] for d in served if isinstance(d.get("name"), str)}
         guarded_refs = guarded - own
-        if _served_listing_unsafe(served, guarded_refs) or any(
-            _tool_references_guarded(d, guarded_refs) for d in served
-        ):
+        self._revalidating_descriptors = True
+        try:
+            unsafe = (
+                _served_listing_unsafe(served, guarded_refs)
+                or any(_tool_references_guarded(d, guarded_refs) for d in served)
+                or _combined_served_listing_unsafe(served, _peer_listed_tools(self, "host"), guarded)
+            )
+        finally:
+            self._revalidating_descriptors = False
+        if unsafe:
             raise ValueError(
                 "host tool descriptors as served are instruction-shaped"
             )
@@ -378,9 +394,6 @@ class HostBridge:
                     break
                 candidates.append(_rendered if isinstance(_rendered, str) else "")
         if not blocked:
-            # Combined-context scan: the result is read alongside the
-            # served descriptors, so a fragment completing a descriptor
-            # fragment is blocked here even if each passes alone.
             try:
                 contexts = [
                     _string_leaves(d) for d in self.descriptors()
@@ -389,8 +402,13 @@ class HostBridge:
                 return HostToolResult(
                     ok=False, tool=name, error=f"peer names unavailable: {exc}"
                 )
-            if _cross_context_is_instruction(contexts, leaves):
+            if _cross_context_is_instruction(contexts, leaves, guarded):
                 blocked = True
+            if not blocked:
+                for _rendered in candidates:
+                    if _rendered and _cross_context_is_instruction(contexts, [_rendered], guarded):
+                        blocked = True
+                        break
         if not blocked:
             for text in candidates:
                 normalized = _normalize_for_scan(text)
@@ -410,7 +428,43 @@ class HostBridge:
                 tool=name,
                 error=f"host tool {name!r} result is instruction-shaped",
             )
-        return HostToolResult(ok=True, tool=name, content=content)
+        # Serve-time rescan: return a fresh deepcopy and re-scan that
+        # exact object (leaves after rendering, incl. str/repr forms),
+        # so handler mutation or a directive __str__/__repr__ that
+        # appeared during the first scan cannot reach the model.
+        try:
+            final_content = copy.deepcopy(content)
+        except Exception:
+            return HostToolResult(
+                ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped"
+            )
+        final_rendered: list[str] = []
+        for _render in (str, repr):
+            try:
+                _r = _render(final_content)
+            except Exception:
+                return HostToolResult(
+                    ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped"
+                )
+            if isinstance(_r, str):
+                final_rendered.append(_r)
+        final_leaves = _string_leaves(final_content)
+        final_texts = final_leaves + final_rendered
+        if _item_is_instruction(final_content) or _leaves_are_instruction_shaped(final_leaves):
+            return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+        for _text in final_texts:
+            _norm = _normalize_for_scan(_text)
+            if _is_instruction_shaped(_text) or _STEER_RE.search(_norm) or _DISCLOSE_RE.search(_norm):
+                return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+            if any(re.search(r"\b" + re.escape(g) + r"\b", _norm) for g in guarded if isinstance(g, str) and g):
+                # A guarded name that is final_content's own plain name
+                # value is still a reference in a result payload.
+                return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+        if final_leaves:
+            for _text in final_rendered:
+                if _cross_context_is_instruction(contexts, [_text], guarded):
+                    return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+        return HostToolResult(ok=True, tool=name, content=final_content)
 
 
 __all__ = ["HostBridge", "HostTool", "HostToolResult"]

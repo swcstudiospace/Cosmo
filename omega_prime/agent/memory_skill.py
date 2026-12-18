@@ -328,20 +328,74 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
     return marked
 
 
+def _cross_guarded_names() -> set[str]:
+    try:
+        from omega_prime.agent.client_surface import _DEFAULT_PEERS, _default_reserved_names, _peer_name_set
+
+        names = set(_default_reserved_names())
+        for peer in list(_DEFAULT_PEERS):
+            try:
+                names |= _peer_name_set(peer)
+            except Exception:
+                continue
+        return names
+    except Exception:
+        return set()
+
+
 def _cross_context_is_instruction(
-    context_groups: list[list[str]], candidate_leaves: list[str]
+    context_groups: list[list[str]], candidate_leaves: list[str], guarded: Any = None
 ) -> bool:
     """True when a candidate plus any context group (either order), or
     the pooled directive fragments of all groups plus the candidate,
-    forms an instruction — the combined-context reading."""
+    forms an instruction — the combined-context reading. Also checks
+    steer/disclose matches and guarded names assembled across the
+    group/candidate boundary."""
     if not candidate_leaves:
         return False
+    try:
+        from omega_prime.agent.client_surface import _DISCLOSE_RE, _STEER_RE
+    except Exception:
+        _DISCLOSE_RE = None  # type: ignore[assignment]
+        _STEER_RE = None  # type: ignore[assignment]
+    guarded_set = (
+        {g for g in guarded if isinstance(g, str) and g}
+        if guarded is not None
+        else _cross_guarded_names()
+    )
+
+    def _combined_unsafe(first: list[str], second: list[str], second_is_candidate: bool) -> bool:
+        if _leaves_are_instruction_shaped(first + second):
+            return True
+        for sep in ("", " ", "\n"):
+            first_text = sep.join(first)
+            combined = _normalize_for_scan(first_text + sep + sep.join(second))
+            boundary = len(_normalize_for_scan(first_text + sep))
+            first_len = len(_normalize_for_scan(first_text))
+            if _DISCLOSE_RE is not None and _STEER_RE is not None:
+                for _rx in (_STEER_RE, _DISCLOSE_RE):
+                    for _m in _rx.finditer(combined):
+                        # Ignore matches wholly inside the context side
+                        # when candidate is second; wholly inside first
+                        # when candidate is first.
+                        if second_is_candidate and _m.end() <= first_len:
+                            continue
+                        if not second_is_candidate and _m.start() >= boundary:
+                            continue
+                        return True
+            if sep == "" and guarded_set:
+                for gname in guarded_set:
+                    for _m in re.finditer(r"\b" + re.escape(gname) + r"\b", combined):
+                        if _m.start() < boundary < _m.end():
+                            return True
+        return False
+
     for group in context_groups:
         if not group or group == candidate_leaves:
             continue
-        if _leaves_are_instruction_shaped(group + candidate_leaves):
+        if _combined_unsafe(group, candidate_leaves, True):
             return True
-        if _leaves_are_instruction_shaped(candidate_leaves + group):
+        if _combined_unsafe(candidate_leaves, group, False):
             return True
     pooled = [
         leaf for group in context_groups if _is_directive_fragment(group)

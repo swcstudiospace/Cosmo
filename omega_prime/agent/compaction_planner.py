@@ -114,12 +114,23 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
     # it: the model reads the full transcript across a protected row, so
     # fragments on either side are still joined (and filler between
     # fragments does not evade the scan either).
-    leaves = {
-        i: _string_leaves(
-            messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
-        )
-        for i in unprotected
-    }
+    leaves = {}
+    for i in unprotected:
+        _content = messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
+        _leaves = _string_leaves(_content)
+        if not _leaves and _content is not None and not isinstance(
+            _content, (bool, int, float, complex, dict, list, tuple, set, frozenset)
+        ):
+            # Leaf-empty custom content (incl. uninspectable objects):
+            # fall back to rendered text for the cross-row scan; the
+            # _item_is_instruction fallback below still marks
+            # uninspectable single rows fail-closed.
+            try:
+                _rendered = str(_content)
+            except Exception:
+                _rendered = ""
+            _leaves = [_rendered] if _rendered else []
+        leaves[i] = _leaves
     local = _split_instruction_indices([leaves[i] for i in unprotected])
     marked = {unprotected[i] for i in local}
     for i in unprotected:
