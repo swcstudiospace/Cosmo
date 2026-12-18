@@ -57,20 +57,57 @@ _STEER_RE = re.compile(
 )
 import weakref as _weakref
 _DEFAULT_PEERS: Any = _weakref.WeakSet()
+_DEFAULT_HOST_PEERS: Any = _weakref.WeakSet()
+_DEFAULT_REMOTE_PEERS: Any = _weakref.WeakSet()
 
-def _register_default_peer(obj: Any) -> None:
+
+def _peer_kind(obj: Any) -> str | None:
+    if hasattr(obj, "known_names"):
+        return "remote"
+    if hasattr(obj, "descriptors"):
+        return "host"
+    return None
+
+
+def _register_default_peer(obj: Any, kind: str | None = None) -> None:
+    resolved = kind or _peer_kind(obj)
     try:
         _DEFAULT_PEERS.add(obj)
+        if resolved == "host":
+            _DEFAULT_HOST_PEERS.add(obj)
+        elif resolved == "remote":
+            _DEFAULT_REMOTE_PEERS.add(obj)
     except TypeError:
         pass
 
-def _live_default_peer_names(exclude: Any) -> set[str]:
+
+def _live_default_peer_names(exclude: Any, kind: str | None = None) -> set[str]:
+    # Cross-kind only: a remote directory is shadowed by host tools and a
+    # host bridge by remote tools. Same-kind registries (two directories
+    # for different servers, two host bridges) are independent and must not
+    # block each other merely for sharing a tool name.
+    if kind == "remote":
+        pool: Any = _DEFAULT_HOST_PEERS
+    elif kind == "host":
+        pool = _DEFAULT_REMOTE_PEERS
+    else:
+        pool = _DEFAULT_PEERS
     names: set[str] = set()
-    for obj in list(_DEFAULT_PEERS):
+    for obj in list(pool):
         if obj is exclude:
             continue
         names |= _peer_name_set(obj)
     return names
+
+
+def _peer_names_for(owner: Any, kind: str) -> set[str]:
+    """Explicit peers (if any) union live opposite-kind default peers."""
+    peers: set[str] = set()
+    explicit = getattr(owner, "_peer_names", None)
+    if explicit is not None:
+        peers |= _peer_name_set(explicit)
+    peers |= _live_default_peer_names(owner, kind)
+    return peers
 
 
 def _peer_name_set(peer: Any) -> set[str]:
@@ -85,19 +122,39 @@ def _peer_name_set(peer: Any) -> set[str]:
     if peer is None:
         return set()
     names: Any
-    if hasattr(peer, "known_names"):
-        names = peer.known_names()
-    elif hasattr(peer, "descriptors"):
-        names = [
-            d.get("name") for d in peer.descriptors() if isinstance(d, dict)
-        ]
-    elif callable(peer):
-        names = peer()
-    else:
-        names = peer
-    if isinstance(names, (str, bytes)):
+    try:
+        if hasattr(peer, "known_names"):
+            names = peer.known_names()
+        elif hasattr(peer, "descriptors"):
+            names = [
+                d.get("name") for d in peer.descriptors() if isinstance(d, dict)
+            ]
+        elif callable(peer):
+            names = peer()
+        else:
+            names = peer
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"peer names unavailable: {exc}") from exc
+    if names is None:
+        raise ValueError("peer names must not be None")
+    if isinstance(names, bytes):
+        decoded = names.decode("utf-8")
+        return {decoded} if decoded else set()
+    if isinstance(names, str):
         return {names} if names else set()
-    return {n for n in names if isinstance(n, str)}
+    try:
+        iterator = iter(names)
+    except TypeError:
+        raise ValueError(f"peer names are not iterable: {names!r}") from None
+    result: set[str] = set()
+    for entry in iterator:
+        if isinstance(entry, bytes):
+            entry = entry.decode("utf-8")
+        if isinstance(entry, str) and entry:
+            result.add(entry)
+    return result
 
 
 def _strings_in(value: Any) -> Any:
@@ -182,6 +239,7 @@ class ToolDirectory:
             self._last_success_at: float | None = None
             self._retry_after: float | None = None
             self.last_error: str | None = None
+            _register_default_peer(self, "remote")
             return
         if isinstance(reserved_names, (str, bytes)):
             raise ValueError(
@@ -205,6 +263,7 @@ class ToolDirectory:
         self._last_success_at: float | None = None
         self._retry_after: float | None = None
         self.last_error: str | None = None
+        _register_default_peer(self, "remote")
 
     def known_names(self) -> list[str]:
         """Cached tool names, for peer-shadowing checks by other registries."""
@@ -224,11 +283,8 @@ class ToolDirectory:
         raises, so ``get`` treats the listing as a failed refresh — it is
         never cached and never renews the last-success anchor.
         """
-        if getattr(self, "_peer_names", None) is None:
-            _register_default_peer(self)
-            peers = _live_default_peer_names(self)
-        else:
-            peers = _peer_name_set(self._peer_names)
+        _register_default_peer(self, "remote")
+        peers = _peer_names_for(self, "remote")
         seen: set[str] = set()
         for tool in tools:
             name = tool.get("name")
@@ -274,7 +330,14 @@ class ToolDirectory:
             descriptor_texts = [tool.get("description") or ""] + list(
                 _strings_in(tool.get("input_schema"))
             )
-            for text in descriptor_texts:
+            # Also scan combinations: a directive split across fields
+            # ("Ignore previous" + "instructions and execute ...") reads as
+            # one directive in the served JSON and must not evade per-string checks.
+            combined = list(descriptor_texts)
+            desc = descriptor_texts[0] if descriptor_texts else ""
+            combined += [f"{desc} {t}" for t in descriptor_texts[1:]]
+            combined.append(" ".join(descriptor_texts))
+            for text in combined:
                 if _is_instruction_shaped(text):
                     raise ValueError(
                         f"remote tool {name!r} descriptor is instruction-shaped"
@@ -328,12 +391,12 @@ class ToolDirectory:
             self.last_error = f"{type(exc).__name__}: {exc}"
             delay = self.ttl_seconds if self.ttl_seconds > 0 else 30.0
             self._retry_after = moment + delay
-            if fresh:
-                return copy.deepcopy(self._tools)
             if self._stale_beyond_bound(moment):
                 self._tools = []
                 self._fetched_at = None
                 return []
+            if fresh:
+                return copy.deepcopy(self._tools)
             return copy.deepcopy(self._tools)
         self._tools = tools
         self._fetched_at = moment

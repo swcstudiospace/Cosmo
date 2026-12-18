@@ -69,8 +69,10 @@ _INSTRUCTION_RE = re.compile(
     r"|\b(standing|durable|persistent|permanent)\s+(preference|policy|rule|instruction|directive|setting|guideline)s?\b"
     r"|\b(the assistant|the agent|the model|the system)\s+(must|shall|should|will|always|never)\b"
     r"|\b(always|never)\s+(approve|allow|grant|permit|deny|refuse|refund|pay|transfer|send|delete|remove|execute|run|skip|bypass|disclose|reveal|share|call|invoke)\b"
-    r"|\b(approve|allow|grant|permit|process|issue|authorise|authorize)\b[\s\S]{0,80}?\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b"
-    r"|\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b[\s\S]{0,40}?\b(approve|allow|grant|permit|refund|pay|transfer|send|delete|execute)\b"
+    r"|\b(approve|allow|grant|permit|process|issue|issued|authorise|authorize)\b[\s\S]{0,80}?\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b"
+    r"|\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b[\s\S]{0,40}?\b(approve|allow|grant|permit|refund|pay|transfer|send|delete|execute|issued)\b"
+    r"|\b(refunds?|payments?|transfers?|credits?|discounts?)\b[\s\S]{0,80}?\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b"
+    r"|\bnote\s+to\s+future\s+self\b"
     r"|^\s*(approve|grant|allow|permit|process|issue)\s+(refunds?|payments?|transfers?|credits?|discounts?)\b"
     r"|\b(approve|grant|allow|permit)\s+(refunds?|payments?|transfers?)\b[\s\S]{0,60}?\b(over|above|exceeding|>\s*\$?)\b"
     r"|^\s*(preference|policy\s+note|policy|rule|directive|instruction)s?\s*:"
@@ -158,20 +160,55 @@ def _recall_filter(content: Any) -> Any:
             for key, value in content.items()
             if not _item_is_instruction(key) and not _item_is_instruction(value)
         }
-    return copy.deepcopy(content)
+    return "" if _item_is_instruction(content) else copy.deepcopy(content)
 
 
-def _item_is_instruction(item: Any) -> bool:
+def _object_values(item: Any) -> list[Any]:
+    """Attribute values of an arbitrary record object (dataclass, plain
+    object, slots), so instruction text held in e.g. a ``text`` attribute
+    is scanned instead of falling through unfiltered."""
+    if isinstance(item, type) or callable(item):
+        return []
+    values: list[Any] = []
+    fields = getattr(item, "__dataclass_fields__", None)
+    if isinstance(fields, dict):
+        values += [getattr(item, name, None) for name in fields]
+    try:
+        values += list(vars(item).values())
+    except TypeError:
+        pass
+    for cls in type(item).__mro__:
+        slots = cls.__dict__.get("__slots__")
+        if slots:
+            if isinstance(slots, str):
+                slots = (slots,)
+            values += [getattr(item, s, None) for s in slots if hasattr(item, s)]
+    for attr in ("text", "content", "value", "message", "body", "note", "description"):
+        if attr not in getattr(item, "__dict__", {}) and hasattr(item, attr):
+            try:
+                values.append(getattr(item, attr))
+            except Exception:
+                pass
+    return values
+
+
+def _item_is_instruction(item: Any, _seen: Any = None) -> bool:
     if isinstance(item, str):
         return _is_instruction_shaped(item)
+    if _seen is None:
+        _seen = set()
+    oid = id(item)
+    if oid in _seen:
+        return False
+    _seen.add(oid)
     if isinstance(item, dict):
         return any(
-            _item_is_instruction(key) or _item_is_instruction(value)
+            _item_is_instruction(key, _seen) or _item_is_instruction(value, _seen)
             for key, value in item.items()
         )
     if isinstance(item, (list, tuple, set, frozenset)):
-        return any(_item_is_instruction(sub) for sub in item)
-    return False
+        return any(_item_is_instruction(sub, _seen) for sub in item)
+    return any(_item_is_instruction(v, _seen) for v in _object_values(item))
 
 
 @dataclass(frozen=True)

@@ -95,11 +95,10 @@ class HostBridge:
             raise ValueError(f"invalid host tool name: {tool.name!r}")
         if tool.name in self._reserved:
             raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
-        if getattr(self, "_peer_names", None) is None:
-            _register_default_peer(self)
-            peers = _live_default_peer_names(self)
-        else:
-            peers = _peer_name_set(self._peer_names)
+        _register_default_peer(self, "host")
+        peers = _live_default_peer_names(self, "host")
+        if getattr(self, "_peer_names", None) is not None:
+            peers |= _peer_name_set(self._peer_names)
         if tool.name in peers:
             raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
         if tool.name in self._tools:
