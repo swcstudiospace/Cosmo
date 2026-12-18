@@ -34,8 +34,10 @@ from omega_prime.agent.client_surface import (
     _register_default_peer,
     _served_listing_unsafe,
     _strings_in,
+    _tool_references_guarded,
 )
 from omega_prime.agent.memory_skill import (
+    _cross_context_is_instruction,
     _is_instruction_shaped,
     _item_is_instruction,
     _leaves_are_instruction_shaped,
@@ -277,7 +279,28 @@ class HostBridge:
         return self._tools.pop(name, None) is not None
 
     def descriptors(self) -> list[dict[str, Any]]:
-        return [self._tools[name].descriptor() for name in sorted(self._tools)]
+        served = [self._tools[name].descriptor() for name in sorted(self._tools)]
+        # Revalidate against peers registered after these tools (the
+        # remote ToolDirectory.get() analogue): a descriptor that now
+        # references/instructs via a live peer must not be served.
+        if not served or getattr(self, "_revalidating_descriptors", False):
+            return served
+        self._revalidating_descriptors = True
+        try:
+            guarded = set(self._reserved) | _peer_names_for(self, "host")
+        except Exception as exc:
+            raise ValueError(f"peer names unavailable: {exc}") from exc
+        finally:
+            self._revalidating_descriptors = False
+        own = {d["name"] for d in served if isinstance(d.get("name"), str)}
+        guarded_refs = guarded - own
+        if _served_listing_unsafe(served, guarded_refs) or any(
+            _tool_references_guarded(d, guarded_refs) for d in served
+        ):
+            raise ValueError(
+                "host tool descriptors as served are instruction-shaped"
+            )
+        return served
 
     def __contains__(self, name: str) -> bool:
         return isinstance(name, str) and name in self._tools
@@ -320,6 +343,20 @@ class HostBridge:
             if leaves:
                 candidates.append(sep.join(leaves))
         blocked = _item_is_instruction(content) or _leaves_are_instruction_shaped(leaves)
+        if not blocked:
+            # Combined-context scan: the result is read alongside the
+            # served descriptors, so a fragment completing a descriptor
+            # fragment is blocked here even if each passes alone.
+            try:
+                contexts = [
+                    _string_leaves(d) for d in self.descriptors()
+                ] + [_string_leaves(d) for d in _peer_listed_tools(self, "host")]
+            except Exception as exc:
+                return HostToolResult(
+                    ok=False, tool=name, error=f"peer names unavailable: {exc}"
+                )
+            if _cross_context_is_instruction(contexts, leaves):
+                blocked = True
         if not blocked:
             for text in candidates:
                 normalized = _normalize_for_scan(text)

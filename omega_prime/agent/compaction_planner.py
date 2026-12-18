@@ -26,7 +26,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from omega_prime.agent.compression import SUMMARY_KIND
-from omega_prime.agent.memory_skill import _leaves_are_instruction_shaped, _string_leaves
+from omega_prime.agent.memory_skill import (
+    _leaves_are_instruction_shaped,
+    _split_instruction_indices,
+    _string_leaves,
+)
 
 _CHARS_PER_TOKEN = 4  # documented heuristic; the planner compares like with like
 
@@ -105,45 +109,18 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
     breaks a run); only the minimal suffix forming the directive is
     marked, so a benign row before the fragment is not swept in.
     """
-    marked: set[int] = set()
+    # Protected rows are absent from the scan sequence but do NOT break
+    # it: the model reads the full transcript across a protected row, so
+    # fragments on either side are still joined (and filler between
+    # fragments does not evade the scan either).
     leaves = {
         i: _string_leaves(
             messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
         )
         for i in unprotected
     }
-    # Segments of consecutive unprotected indices.
-    segments: list[list[int]] = []
-    for i in unprotected:
-        if segments and i == segments[-1][-1] + 1:
-            segments[-1].append(i)
-        else:
-            segments.append([i])
-    for seg in segments:
-        pos = 0
-        while pos < len(seg):
-            acc: list[str] = []
-            hit = None
-            for j in range(pos, len(seg)):
-                acc.extend(leaves[seg[j]])
-                if _leaves_are_instruction_shaped(acc):
-                    hit = j
-                    break
-            if hit is None:
-                break
-            # Minimal suffix ending at hit that is instruction-shaped:
-            # expand leftwards from hit (last row alone may be benign
-            # in a cross-row split) to the first shaped suffix; the
-            # full pos..hit run is known shaped, so this terminates.
-            start = pos
-            for k in range(hit, pos - 1, -1):
-                suffix = [leaf for t in range(k, hit + 1) for leaf in leaves[seg[t]]]
-                if _leaves_are_instruction_shaped(suffix):
-                    start = k
-                    break
-            marked.update(seg[start : hit + 1])
-            pos = hit + 1
-    return marked
+    local = _split_instruction_indices([leaves[i] for i in unprotected])
+    return {unprotected[i] for i in local}
 
 
 def _protected_indices(

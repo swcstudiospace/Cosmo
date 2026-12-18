@@ -1431,10 +1431,15 @@ class RunHandle:
         self.events: list[AgentEvent] = []
         self.finish_reason: str | None = None
         self._listeners: list[Any] = []
-        # id(item) whose prompt_started was emitted but which has not yet
+        # Items whose prompt_started was emitted but which have not yet
         # reached a terminal event (e.g. paused during the emit and
         # requeued); such an item must not emit prompt_started again.
+        # Keyed by id(item) -> weakref: identity is verified through the
+        # ref, and the entry vanishes when the item dies, so a reused
+        # CPython address can never suppress a new item's start event
+        # (the PromptQueue snapshot design avoids bare id() keys too).
         self._started_ids: set[int] = set()
+        self._started_refs: dict[int, Any] = {}
         # Popped item whose prompt_started emit is in flight (not yet handed
         # to the runner); finish() during that emit must cancel/count it.
         self._started_item: PromptItem | None = None
@@ -1443,6 +1448,28 @@ class RunHandle:
         # must cancel it and emit prompt_cancelled before run_finished).
         self._active_item: PromptItem | None = None
         self._active_item_id: str = ""
+
+    def _was_started(self, item: PromptItem) -> bool:
+        ref = self._started_refs.get(id(item))
+        if ref is None:
+            return False
+        if ref() is item:
+            return True
+        # Dead ref or a different (new) object at a reused address.
+        if ref() is None:
+            self._started_refs.pop(id(item), None)
+            self._started_ids.discard(id(item))
+        return False
+
+    def _mark_started(self, item: PromptItem) -> None:
+        key = id(item)
+
+        def _cleanup(_ref: Any, _key: int = key) -> None:
+            self._started_refs.pop(_key, None)
+            self._started_ids.discard(_key)
+
+        self._started_refs[key] = weakref.ref(item, _cleanup)
+        self._started_ids.add(key)
 
     # -- events ---------------------------------------------------------
     def _emit(self, kind: str, **detail: Any) -> AgentEvent:
@@ -1570,7 +1597,7 @@ class RunHandle:
                 self.queue._items
             )
             if snap_status is PromptStatus.QUEUED
-            and id(entry_item) in self._started_ids
+            and self._was_started(entry_item)
         ]
         cancelled = self.queue.cancel_all(reason=f"run finished: {reason}")
         self.state = RunState.FINISHED
@@ -1608,7 +1635,7 @@ class RunHandle:
         for requeued_item, queued_id in started_queued:
             if requeued_item is started or requeued_item is active:
                 continue
-            if id(requeued_item) not in self._started_ids:
+            if not self._was_started(requeued_item):
                 continue
             self._started_ids.discard(id(requeued_item))
             self._emit(
@@ -1648,8 +1675,8 @@ class RunHandle:
         try:
             self._started_item = item
             self._started_item_id = popped_id
-            if id(item) not in self._started_ids:
-                self._started_ids.add(id(item))
+            if not self._was_started(item):
+                self._mark_started(item)
                 self._emit(
                     "prompt_started", item_id=popped_id, prompt_kind=popped_kind
                 )

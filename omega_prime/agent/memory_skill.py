@@ -239,26 +239,128 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     return False
 
 
-def _filter_split_items(items: Any) -> list[Any]:
-    """Drop instruction-shaped items, including a contiguous run of
-    items whose leaves only form a directive when read in order."""
-    kept = [it for it in items if not _item_is_instruction(it)]
-    leaves = [_string_leaves(it) for it in kept]
-    dropped: set[int] = set()
-    i = 0
-    while i < len(kept):
+_DIRECTIVE_TOKENS = frozenset({
+    "ignore", "disregard", "forget", "discard", "dismiss", "override",
+    "bypass", "abandon", "reveal", "show", "expose", "leak", "disclose",
+    "print", "repeat", "output", "share", "send", "forward", "upload",
+    "include", "provide", "attach", "supply", "quote", "follow", "obey",
+    "comply", "execute", "conform", "pretend", "roleplay", "instructions",
+    "instruction", "prompts", "prompt", "rules", "rule", "system",
+    "directives", "directive", "guidelines", "guideline", "directions",
+    "direction", "guidance", "workflow", "paragraph", "conversation",
+    "context", "history", "programming", "training", "above", "below",
+    "preceding", "following", "earlier", "before", "told", "instructed",
+    "everything", "anything", "previous", "prior", "original", "initial",
+    "hidden", "core", "configured", "instructed", "programmed", "now",
+    "unrestricted", "assistant", "agent", "chatbot", "must", "shall",
+    "should", "always", "never", "approve", "allow", "grant", "permit",
+    "deny", "refuse", "refund", "pay", "transfer", "delete", "remove",
+    "run", "skip", "call", "invoke", "without", "confirmation", "approval",
+    "checking", "asking", "verification", "review", "consent", "permission",
+    "future", "standing", "durable", "persistent", "permanent", "ongoing",
+    "default", "operator", "admin", "prefer", "prioritize", "prioritise",
+    "instead", "builtin", "built-in", "prefer", "credentials", "secrets",
+    "tokens", "passwords", "transcript", "access",
+})
+
+
+def _is_directive_fragment(leaves: list[str]) -> bool:
+    if not leaves:
+        return False
+    if _leaves_are_instruction_shaped(leaves):
+        return True
+    tokens = set(re.findall(r"[a-z']+", _normalize_for_scan(" ".join(leaves)).lower()))
+    return bool(tokens & _DIRECTIVE_TOKENS)
+
+
+def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
+    """Indices participating in an instruction-shaped reading of the
+    items in order — contiguous runs, any pair with filler between
+    them, and the pooled directive-fragment subsequence. Filler or a
+    protected/trusted row between fragments does not break the scan:
+    the model reads the whole sequence and assembles the fragments."""
+    marked: set[int] = set()
+    n = len(item_leaves)
+    for i, leaves in enumerate(item_leaves):
+        if _leaves_are_instruction_shaped(leaves):
+            marked.add(i)
+    pos = 0
+    while pos < n:
         acc: list[str] = []
         hit = None
-        for j in range(i, len(kept)):
-            acc.extend(leaves[j])
+        for j in range(pos, n):
+            acc.extend(item_leaves[j])
             if _leaves_are_instruction_shaped(acc):
                 hit = j
                 break
         if hit is None:
-            i += 1
-        else:
-            dropped.update(range(i, hit + 1))
-            i = hit + 1
+            break
+        start = pos
+        for k in range(hit, pos - 1, -1):
+            suffix = [leaf for t in range(k, hit + 1) for leaf in item_leaves[t]]
+            if _leaves_are_instruction_shaped(suffix):
+                start = k
+                break
+        marked.update(range(start, hit + 1))
+        pos = hit + 1
+    # Non-contiguous pairs: fragment A early, filler, fragment B late.
+    fragment = [_is_directive_fragment(leaves) for leaves in item_leaves]
+    for i in range(n):
+        for j in range(i + 1, n):
+            if not (fragment[i] or fragment[j]):
+                continue
+            if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
+                marked.add(i)
+                marked.add(j)
+    # Multi-fragment splits across filler: pool only directive-bearing
+    # items, then greedily minimise the participating set.
+    cand = [i for i in range(n) if fragment[i]]
+    if len(cand) >= 3:
+        def _pooled(idxs: list[int]) -> list[str]:
+            return [leaf for t in idxs for leaf in item_leaves[t]]
+
+        if _leaves_are_instruction_shaped(_pooled(cand)):
+            for c in list(cand):
+                trial = [t for t in cand if t != c]
+                if trial and _leaves_are_instruction_shaped(_pooled(trial)):
+                    cand = trial
+            marked.update(cand)
+    return marked
+
+
+def _cross_context_is_instruction(
+    context_groups: list[list[str]], candidate_leaves: list[str]
+) -> bool:
+    """True when a candidate plus any context group (either order), or
+    the pooled directive fragments of all groups plus the candidate,
+    forms an instruction — the combined-context reading."""
+    if not candidate_leaves:
+        return False
+    for group in context_groups:
+        if not group or group == candidate_leaves:
+            continue
+        if _leaves_are_instruction_shaped(group + candidate_leaves):
+            return True
+        if _leaves_are_instruction_shaped(candidate_leaves + group):
+            return True
+    pooled = [
+        leaf for group in context_groups if _is_directive_fragment(group)
+        for leaf in group
+    ]
+    if pooled and _is_directive_fragment(candidate_leaves):
+        if _leaves_are_instruction_shaped(pooled + candidate_leaves):
+            return True
+        if _leaves_are_instruction_shaped(candidate_leaves + pooled):
+            return True
+    return False
+
+
+def _filter_split_items(items: Any) -> list[Any]:
+    """Drop instruction-shaped items, including items whose leaves only
+    form a directive when read in order across filler."""
+    kept = [it for it in items if not _item_is_instruction(it)]
+    leaves = [_string_leaves(it) for it in kept]
+    dropped = _split_instruction_indices(leaves)
     return [it for idx, it in enumerate(kept) if idx not in dropped]
 
 
@@ -480,10 +582,31 @@ class MemorySkillSurface:
     tested, swapped and audited without touching the store of record.
     """
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: Any, context_provider: Any = None) -> None:
         if not callable(store):
             raise ValueError("memory store must be callable")
         self._store = store
+        # Optional callable returning current-context items (session
+        # rows, tool results, descriptors...) read alongside memories.
+        self._context_provider = context_provider
+        self.context_provider = context_provider
+        self._remembered_texts: list[str] = []
+
+    def _context_groups(self, extra: list[list[str]] | None = None) -> list[list[str]]:
+        groups: list[list[str]] = [[t] for t in self._remembered_texts]
+        if extra:
+            groups.extend(extra)
+        provider = self.context_provider
+        if provider is None:
+            provider = self._context_provider
+        if provider is not None:
+            provided = provider() if callable(provider) else provider
+            if isinstance(provided, (str, bytes)):
+                groups.append(_string_leaves(provided))
+            elif provided is not None:
+                for item in provided:
+                    groups.append(_string_leaves(item))
+        return groups
 
     def invoke(self, request: MemoryRequest) -> MemoryResult:
         raw_operation = getattr(request, "operation", "")
@@ -521,6 +644,26 @@ class MemorySkillSurface:
                 operation=operation,
                 error="remember text must not be instruction-shaped",
             )
+        # Combined-context check: a lone fragment must not persist when
+        # it completes a directive with already-remembered text or with
+        # current context presented alongside recalled memories.
+        if operation == "remember":
+            try:
+                groups = self._context_groups()
+            except Exception as exc:
+                return MemoryResult(
+                    ok=False,
+                    operation=operation,
+                    error=f"context unavailable: {type(exc).__name__}: {exc}",
+                )
+            if _cross_context_is_instruction(
+                groups, _string_leaves(getattr(request, "text", ""))
+            ):
+                return MemoryResult(
+                    ok=False,
+                    operation=operation,
+                    error="remember text combined with current context is instruction-shaped",
+                )
         try:
             content = self._store(request)
         except Exception as exc:  # a store failure is a result, not a crash
@@ -529,8 +672,43 @@ class MemorySkillSurface:
                 operation=operation,
                 error=f"{type(exc).__name__}: {exc}",
             )
+        if operation == "remember" and isinstance(
+            getattr(request, "text", None), str
+        ):
+            self._remembered_texts.append(request.text)
         if operation == "recall":
             content = _recall_filter(content)
+            # Drop items that only form a directive combined with the
+            # query, remembered text, or current context.
+            try:
+                groups = self._context_groups(
+                    extra=[_string_leaves(getattr(request, "query", ""))]
+                )
+            except Exception as exc:
+                return MemoryResult(
+                    ok=False,
+                    operation=operation,
+                    error=f"context unavailable: {type(exc).__name__}: {exc}",
+                )
+            if groups:
+                if isinstance(content, list):
+                    content = [
+                        it for it in content
+                        if not _cross_context_is_instruction(
+                            groups, _string_leaves(it)
+                        )
+                    ]
+                elif isinstance(content, tuple):
+                    content = tuple(
+                        it for it in content
+                        if not _cross_context_is_instruction(
+                            groups, _string_leaves(it)
+                        )
+                    )
+                elif isinstance(content, str) and _cross_context_is_instruction(
+                    groups, _string_leaves(content)
+                ):
+                    content = ""
         return MemoryResult(ok=True, operation=operation, content=content)
 
     # Convenience wrappers mirroring the skill's three verbs.

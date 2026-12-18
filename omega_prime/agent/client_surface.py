@@ -19,7 +19,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from omega_prime.agent.memory_skill import _is_instruction_shaped, _normalize_for_scan
+from omega_prime.agent.memory_skill import (
+    _is_directive_fragment,
+    _is_instruction_shaped,
+    _leaves_are_instruction_shaped,
+    _normalize_for_scan,
+    _string_leaves,
+)
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 _TOOL_KEYS = frozenset({"name", "description", "input_schema", "read_only", "origin"})
@@ -331,6 +337,43 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
             for guarded_name in guarded_strs:
                 if re.search(r"\b" + re.escape(guarded_name) + r"\b", normalized):
                     return True
+    # Filler-resistant scans: any descriptor pair (and the pooled
+    # directive-fragment subsequence) read together, so benign filler
+    # between fragments cannot push them outside the regex windows.
+    per_tool = [list(_strings_in(t)) for t in dicts]
+    per_desc = [
+        [t.get("description")] if isinstance(t.get("description"), str) else []
+        for t in dicts
+    ]
+
+    def _pair_unsafe(a: list[str], b: list[str]) -> bool:
+        if _leaves_are_instruction_shaped(a + b):
+            return True
+        for sep in ("", " ", "\n"):
+            normalized = _normalize_for_scan(sep.join(a + b))
+            if _STEER_RE.search(normalized) or _DISCLOSE_RE.search(normalized):
+                return True
+            for guarded_name in guarded_strs:
+                if re.search(r"\b" + re.escape(guarded_name) + r"\b", normalized):
+                    return True
+        return False
+
+    frag = [_is_directive_fragment(leaves) for leaves in per_tool]
+    for i in range(len(dicts)):
+        for j in range(i + 1, len(dicts)):
+            if (frag[i] or frag[j]) and _pair_unsafe(per_tool[i], per_tool[j]):
+                return True
+            if _pair_unsafe(per_desc[i], per_desc[j]):
+                return True
+    cand = [i for i in range(len(dicts)) if frag[i]]
+    if len(cand) >= 3:
+        pooled = [leaf for t in cand for leaf in per_tool[t]]
+        if _leaves_are_instruction_shaped(pooled):
+            return True
+        for sep in ("", " ", "\n"):
+            normalized = _normalize_for_scan(sep.join(pooled))
+            if _STEER_RE.search(normalized) or _DISCLOSE_RE.search(normalized):
+                return True
     return False
 
 
@@ -393,14 +436,32 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     if not peers:
         return False
     guarded_set = {g for g in guarded if isinstance(g, str) and g}
-    natural = {t.get("name") for t in primary + peers if isinstance(t.get("name"), str)}
+    primary_natural = {t.get("name") for t in primary if isinstance(t.get("name"), str)}
+    peer_natural = {t.get("name") for t in peers if isinstance(t.get("name"), str)}
+    natural = primary_natural | peer_natural
     scan_guarded = guarded_set - natural
+    # Per-side guarded sets: a descriptor may name its own registry's
+    # tools (allowed there) but never the other side's or a roster tool.
+    # This also flags a peer descriptor referencing a primary tool that
+    # registered after the peer descriptor was validated.
+    primary_forbidden = (guarded_set | peer_natural) - primary_natural
+    peer_forbidden = (guarded_set | primary_natural) - peer_natural
+    for t in primary:
+        if _tool_references_guarded(t, primary_forbidden):
+            return True
+    for t in peers:
+        if _tool_references_guarded(t, peer_forbidden):
+            return True
     merged = sorted(primary + peers, key=lambda d: d.get("name") if isinstance(d.get("name"), str) else "")
     for order in (primary + peers, peers + primary, merged):
         if _served_listing_unsafe(order, scan_guarded):
             return True
         pseudo = [{"description": t.get("description") if isinstance(t.get("description"), str) else ""} for t in order]
-        if _served_listing_unsafe(pseudo, guarded_set):
+        if _served_listing_unsafe(pseudo, scan_guarded):
+            return True
+    for side, forbidden in ((primary, primary_forbidden), (peers, peer_forbidden)):
+        pseudo = [{"description": t.get("description") if isinstance(t.get("description"), str) else ""} for t in side]
+        if _served_listing_unsafe(pseudo, forbidden):
             return True
     return False
 
