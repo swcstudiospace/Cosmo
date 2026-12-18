@@ -300,26 +300,23 @@ class ApprovalGate:
             request.decided_by = decider
             request.note = note
             snapshot = copy.deepcopy(request)
-            # The sink runs under _lock (an RLock, so a sink re-entering
-            # this gate on the same thread still works): consume() from
-            # another thread cannot spend the request mid-sink. On
-            # failure roll back to PENDING — even if a re-entrant
-            # consume spent it — so a failed decision never leaves a
-            # spent-but-unrecorded approval behind.
-            if self._sink is not None:
-                try:
-                    self._sink(copy.deepcopy(snapshot))
-                except BaseException:
+        # The sink runs outside _lock: it may be slow or call back on
+        # other threads without deadlocking/expiry-blocking the gate.
+        # On sink failure roll back only while still in the decided
+        # state; a request already CONSUMED stays consumed (never
+        # resurrected to PENDING, which would allow replay).
+        if self._sink is not None:
+            try:
+                self._sink(copy.deepcopy(snapshot))
+            except BaseException:
+                with self._lock:
                     current = self._requests.get(request_id)
-                    if current is not None and current.state in (
-                        decided_state,
-                        ApprovalState.CONSUMED,
-                    ):
+                    if current is not None and current.state == decided_state:
                         current.state = ApprovalState.PENDING
                         current.decided_at = None
                         current.decided_by = ""
                         current.note = ""
-                    raise
+                raise
         return snapshot
 
     def consume(
@@ -359,20 +356,27 @@ class ApprovalGate:
         with self._lock:
             if request_id:
                 req = self._requests.get(request_id)
-                if req is not None and req.subject == subject:
-                    return self.consume(request_id, binding=binding)
-                return None
-            saw_subject = False
+                if req is None:
+                    raise PermissionError(f"unknown approval request {request_id}")
+                if req.subject != subject:
+                    raise PermissionError(
+                        f"approval request {request_id} is bound to "
+                        f"{req.subject!r}, not {subject!r}"
+                    )
+                return self.consume(request_id, binding=binding)
+            binding_error: PermissionError | None = None
             for candidate in list(self._requests.values()):
                 self._expire_stale(candidate)
                 if candidate.state == ApprovalState.APPROVED and candidate.subject == subject:
-                    saw_subject = True
                     try:
-                        return self.consume(candidate.request_id, binding=binding)
-                    except PermissionError:
+                        consumed = self.consume(candidate.request_id, binding=binding)
+                    except PermissionError as exc:
+                        binding_error = exc
                         continue
-            if saw_subject:
-                raise PermissionError("approval binding does not match this payload")
+                    if consumed is not None:
+                        return consumed
+            if binding_error is not None:
+                raise binding_error
             return None
 
 

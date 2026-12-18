@@ -202,10 +202,13 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
                 i += m.end()
         if pattern[i : i + 1] == "?":
             i += 1
+        # An atom overlaps a prior quantified atom ambiguously whether
+        # this atom is quantified too (`[a]*[a]*`) or mandatory
+        # (`[a]?a`, `a*a`): the same input can be partitioned either way.
+        for prev in seen:
+            if prev is None or charset is None or prev & charset:
+                return True
         if quant:
-            for prev in seen:
-                if prev is None or charset is None or prev & charset:
-                    return True
             seen.append(charset)
     return False
 
@@ -493,15 +496,21 @@ class SessionRules:
         for rule in self._rules:
             if not rule.enabled:
                 continue
+            restricted_only = False
             try:
                 matched = rule.matches(descriptor)
-            except TimeoutError:
-                matched = True  # fail closed: apply deny/allow restrictions
-            except (ValueError, re.error):
-                matched = True  # fail closed: apply the full effect set
+            except (TimeoutError, ValueError, re.error):
+                # Fail closed on restrictions only: an inconclusive
+                # match must not pin context, override the model, or
+                # expand the allow list.
+                matched = True
+                restricted_only = True
             if not matched:
                 continue
             effects.matched.append(rule.name)
+            if restricted_only:
+                effects.deny_tools.update(rule.deny_tools)
+                continue
             for pin in rule.pin_context:
                 if pin not in effects.pins:
                     effects.pins.append(pin)

@@ -93,7 +93,9 @@ class ProviderRegistry:
         else:
             self._scoped_generations[scope] = self._scoped_generations.get(scope, 0) + 1
 
-    def register(self, provider: Provider, *, scope: str | None = None) -> None:
+    def register(
+        self, provider: Provider, *, scope: str | None = None, _allow_builtin: bool = False
+    ) -> None:
         """Register a provider; same-name re-registration overwrites."""
         if not isinstance(provider, Provider):
             raise TypeError(
@@ -103,15 +105,22 @@ class ProviderRegistry:
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise ValueError(f"{self.label} provider .name must be a non-empty string")
         key = self.normalize(raw_name)
-        if key in self.builtin_names:
+        existing = None
+        with self._lock:
+            # Builtin check under the lock, with the deep-copy, so a
+            # concurrent registration cannot race the guard.
+            if key in self.builtin_names and not _allow_builtin:
+                collision = True
+            else:
+                collision = False
+                target = self._target(scope, create=True)
+                existing = target.get(key)
+                target[key] = copy.deepcopy(provider)
+                self._bump(scope)
+        if collision:
             if self._on_builtin_collision is not None:
                 self._on_builtin_collision(key)
             return
-        with self._lock:
-            target = self._target(scope, create=True)
-            existing = target.get(key)
-            target[key] = copy.deepcopy(provider)
-            self._bump(scope)
         if existing is not None:
             logger.debug(
                 "%s provider '%s' re-registered (was %r)",
@@ -270,16 +279,16 @@ def build_default_registry() -> ProviderRegistry:
         OpenAIProvider(),
         VertexProvider(),
     ]
+    # Arm the guard before any registration (no shadow window);
+    # the in-tree load itself bypasses it explicitly.
     registry = ProviderRegistry(
+        builtin_names=frozenset(lower_key(p.name) for p in builtins),
         on_builtin_collision=lambda key: logger.debug(
             "Registration under built-in provider name '%s' skipped", key
         ),
     )
     for provider in builtins:
-        registry.register(provider)
-    # Arm the guard only after the in-tree load, so the built-ins
-    # themselves register normally and later collisions are skipped.
-    registry.builtin_names = frozenset(lower_key(p.name) for p in builtins)
+        registry.register(provider, _allow_builtin=True)
     return registry
 
 

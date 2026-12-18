@@ -482,8 +482,9 @@ def _reject_state_store_edit(source: str, path=None) -> None:
     if path is None:
         return
     resolved = Path(path).resolve()
-    candidate = Path(path)
-    content = candidate.read_bytes() if candidate.exists() else source.encode("utf-8")
+    # Judge the bytes the caller asked to edit, not whatever is on
+    # disk at that path right now.
+    content = source.encode("utf-8")
     if _is_state_store(resolved, content):
         raise PermissionError(
             "refusing generic AST edit of a protected state store; "

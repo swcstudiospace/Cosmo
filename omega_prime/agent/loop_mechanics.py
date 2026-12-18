@@ -163,8 +163,15 @@ def execute_compaction(
             middle.append(summary_message)
             summary_placed = True
     # Messages between ``end`` and ``keep_from_index`` (allowed by the
-    # plan validation) are carried verbatim, never dropped.
-    result = original[:start] + middle + original[end:]
+    # plan validation) are neither summarized nor part of the verbatim
+    # tail, so unprotected gap messages are dropped; protected ones survive.
+    keep_from = max(end, min(plan.keep_from_index, len(original)))
+    gap_protected = [
+        original[i]
+        for i in range(end, keep_from)
+        if i in plan.protected_indices
+    ]
+    result = original[:start] + middle + gap_protected + original[keep_from:]
     return CompactionOutcome(result, True, len(to_summarize), summary_text)
 
 
@@ -440,12 +447,6 @@ class SpeculativeRunner:
                 return SpeculativeOutcome(
                     False, None, "pre-validator rejected the step before execution"
                 )
-        if compensate is None:
-            raise ValueError(
-                "speculative execution requires compensate/rollback; "
-                "the side_effectful attestation alone cannot undo executor "
-                "side effects on rejection"
-            )
         def _is_noop(fn: Any) -> bool:
             code = getattr(fn, "__code__", None) or getattr(
                 getattr(fn, "__call__", None), "__code__", None
@@ -455,12 +456,19 @@ class SpeculativeRunner:
             ops = {ins.opname for ins in dis.get_instructions(code)}
             return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"}
 
-        # Unknown (None) fails closed: treated as side-effectful.
-        effective_side_effectful = side_effectful is not False
+        # Only an explicit True attestation is side-effectful; omitted
+        # (None) keeps the plain commit/discard contract.
+        effective_side_effectful = side_effectful is True
         if effective_side_effectful:
             # Honour the attestation before any effect can happen:
             # a side-effectful step needs pre-validation and a real
             # compensator; neither can be checked after execution.
+            if compensate is None:
+                raise ValueError(
+                    "speculative execution requires compensate/rollback; "
+                    "the side_effectful attestation alone cannot undo executor "
+                    "side effects on rejection"
+                )
             if pre_validator is None:
                 raise ValueError(
                     "side_effectful speculative execution requires a "

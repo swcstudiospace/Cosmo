@@ -199,7 +199,7 @@ class CronAuthoring:
         gate = self._approval_gate
         if gate is None:
             raise PermissionError(
-                "command cron jobs require an ApprovalGate with an approved request"
+                "cron jobs require an ApprovalGate with an approved request"
             )
         from omega_prime.agent.hermes_ops import ApprovalState
 
@@ -227,16 +227,19 @@ class CronAuthoring:
                 )
         if approved is None:
             raise PermissionError(
-                f"no approved approval request for cron command job {spec.name!r}"
+                f"no approved approval request for cron job {spec.name!r}"
             )
         approved_subject = getattr(approved, "subject", None)
         if approved_subject is not None and approved_subject != spec.name:
             raise PermissionError(
                 f"approval request is bound to {approved_subject!r}, "
-                f"not cron command job {spec.name!r}"
+                f"not cron job {spec.name!r}"
             )
 
     def _find_spec(self, job_id: str) -> CronJobSpec | None:
+        # Resolve by real job_id only, through the SchedulerPort
+        # surface (get/list): never by name, never via scheduler
+        # private stores.
         tracked = self._specs.get(job_id)
         if tracked is not None:
             return copy.deepcopy(tracked)
@@ -254,32 +257,22 @@ class CronAuthoring:
             if isinstance(item, tuple) and len(item) == 2 and str(item[0]) == job_id:
                 return copy.deepcopy(spec)
             if isinstance(spec, dict):
-                if job_id in {str(spec.get(k)) for k in ("job_id", "id", "name") if spec.get(k) is not None}:
+                if job_id in {str(spec.get(k)) for k in ("job_id", "id") if spec.get(k) is not None}:
                     try:
                         return CronJobSpec(
                             name=str(spec["name"]), schedule=str(spec["schedule"]),
                             payload=str(spec["payload"]), kind=str(spec.get("kind", "prompt")),
                             delivery=str(spec.get("delivery", "")), enabled=bool(spec.get("enabled", True)),
                             metadata=dict(spec.get("metadata") or {}),
+                            job_id=job_id,
                         )
                     except Exception:
                         return None
                 continue
-            for attr in ("job_id", "id", "name"):
+            for attr in ("job_id", "id"):
                 value = getattr(spec, attr, None)
                 if value is not None and str(value) == job_id:
                     return copy.deepcopy(spec)
-            metadata = getattr(spec, "metadata", None)
-            if isinstance(metadata, dict) and job_id in {
-                str(metadata.get(k)) for k in ("job_id", "id") if metadata.get(k) is not None
-            }:
-                return copy.deepcopy(spec)
-        for attr in ("_jobs", "jobs", "_store", "store", "_data"):
-            store = getattr(self._scheduler, attr, None)
-            if isinstance(store, dict) and job_id in store:
-                value = store[job_id]
-                spec = value[1] if isinstance(value, tuple) and len(value) == 2 else value
-                return copy.deepcopy(spec)
         return None
 
     def create(self, spec: CronJobSpec, **kwargs: Any) -> str:
@@ -287,9 +280,7 @@ class CronAuthoring:
             raise ValueError(f"a cron job named {spec.name!r} already exists")
         if spec.kind == "command":
             self._require_approval(spec, kwargs, check_allowlist=True)
-        else:
-            kwargs.pop("_extra_bindings", None)
-            self._require_approval(spec, kwargs)
+        # Prompt jobs need no approval (and must not consume one).
         job_id = self._scheduler.add(copy.deepcopy(spec))
         tracked = copy.deepcopy(spec)
         tracked.job_id = job_id

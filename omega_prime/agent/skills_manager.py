@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -119,10 +121,33 @@ class SkillsManager:
                 self._state.update(loaded)
 
     def _save_state(self) -> None:
-        if self._state_path is not None:
-            self._state_path.write_text(
-                json.dumps(self._state, indent=2) + "\n", encoding="utf-8"
-            )
+        if self._state_path is None:
+            return
+        # Atomic, durable replace: a crash must never leave a torn
+        # state file losing an already-consumed enable approval.
+        payload = json.dumps(self._state, indent=2) + "\n"
+        directory = self._state_path.parent
+        fd, tmp_name = tempfile.mkstemp(dir=str(directory), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self._state_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        try:
+            dir_fd = os.open(str(directory), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
 
     def discover(self) -> list[SkillRecord]:
         """Every ``<root>/<skill>/SKILL.md``, in root then name order."""

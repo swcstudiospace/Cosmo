@@ -187,12 +187,10 @@ class WorkingMemory:
     def learn(self, content: str, *, context: str | None = None) -> str:
         """Retain a reusable lesson (learn.ts): kind 'learned', the learn
         source tag, and the learn tool's higher default importance."""
-        # learn() is a public, unauthenticated write like retain(), so
-        # the same cap applies: it must never exceed RETAIN_IMPORTANCE.
         return self._store(
             content,
             context=context,
-            importance=min(LEARN_IMPORTANCE, RETAIN_IMPORTANCE),
+            importance=LEARN_IMPORTANCE,
             kind="learned",
             source=LEARN_SOURCE,
         )

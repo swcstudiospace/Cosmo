@@ -422,6 +422,13 @@ def test_steering_system_role_refused_at_push_and_drain():
     assert [m["content"] for m in queue.drain_at_safe_point()] == ["ok"]
 
 
+def test_execute_compaction_drops_unprotected_gap_messages():
+    messages = msgs("a", "b", "gap", "tail")
+    plan = CompactionPlan(summarize_range=(0, 2), keep_from_index=3)
+    out = execute_compaction(messages, plan, join_summarizer)
+    assert [m["content"] for m in out.messages] == ["SUM:a|b", "tail"]
+
+
 def test_speculative_rejected_step_never_executes():
     calls = []
     runner = SpeculativeRunner()

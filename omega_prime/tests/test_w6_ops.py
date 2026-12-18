@@ -337,3 +337,50 @@ def test_cron_command_job_requires_approval():
         CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")
     )
     assert job_id.startswith("cron-")
+
+
+def test_cron_prompt_job_needs_no_approval_and_name_is_not_an_id():
+    authoring = CronAuthoring(InMemoryScheduler())
+    job_id = authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi"))
+    assert job_id.startswith("cron-")
+    with pytest.raises(PermissionError):
+        authoring.remove("p1")
+
+
+def test_session_rule_rejects_optional_atom_overlapping_mandatory_atom():
+    with pytest.raises(ValueError, match="overlapping quantified atoms"):
+        SessionRule(name="cat", pattern="^[a]?a[a]?a[a]?a[a]?a[a]?a[a]?ab$")
+
+
+def test_session_rules_timeout_applies_deny_only():
+    class _TimeoutRule(SessionRule):
+        def matches(self, descriptor):
+            raise TimeoutError("slow")
+
+    rules = SessionRules()
+    rules.add(_TimeoutRule(name="t", pattern="prod", pin_context=("pin",), model_override="m", allow_tools=("read",), deny_tools=("shell",)))
+    effects = rules.evaluate({"match": "dev"})
+    assert effects.deny_tools == {"shell"}
+    assert effects.pins == [] and effects.model_override == "" and effects.allow_tools == set()
+
+
+def test_approval_gate_sink_failure_does_not_resurrect_consumed():
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+
+    def sink(req):
+        gate.consume(req.request_id, binding="b")
+        raise RuntimeError("sink boom")
+
+    gate._sink = sink
+    req = gate.create("deploy", binding="b")
+    with pytest.raises(RuntimeError, match="sink boom"):
+        gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    assert gate.get(req.request_id).state == ApprovalState.CONSUMED
+
+
+def test_consume_approved_wrong_subject_raises():
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    req = gate.create("other", binding="b")
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    with pytest.raises(PermissionError, match="bound to"):
+        gate.consume_approved("deploy", binding="b", request_id=req.request_id)
