@@ -102,6 +102,9 @@ class CronJobSpec:
     delivery: str = ""
     enabled: bool = True
     metadata: dict = field(default_factory=dict)
+    # Scheduler-issued id, stamped by the scheduler on add(); excluded
+    # from equality so authored specs still compare by authored content.
+    job_id: str = field(default="", compare=False)
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -126,6 +129,8 @@ class SchedulerPort(Protocol):
 
     def set_enabled(self, job_id: str, enabled: bool) -> bool: ...
 
+    def get(self, job_id: str) -> CronJobSpec | None: ...
+
 
 class InMemoryScheduler:
     """Reference SchedulerPort: process-local, insertion-ordered."""
@@ -139,7 +144,9 @@ class InMemoryScheduler:
             raise ValueError(f"a cron job named {spec.name!r} already exists")
         self._counter += 1
         job_id = f"cron-{self._counter}"
-        self._jobs[job_id] = copy.deepcopy(spec)
+        stored = copy.deepcopy(spec)
+        stored.job_id = job_id
+        self._jobs[job_id] = stored
         return job_id
 
     def get(self, job_id: str) -> CronJobSpec | None:
@@ -284,7 +291,9 @@ class CronAuthoring:
             kwargs.pop("_extra_bindings", None)
             self._require_approval(spec, kwargs)
         job_id = self._scheduler.add(copy.deepcopy(spec))
-        self._specs[job_id] = copy.deepcopy(spec)
+        tracked = copy.deepcopy(spec)
+        tracked.job_id = job_id
+        self._specs[job_id] = tracked
         return job_id
 
     def list(self) -> list[CronJobSpec]:

@@ -28,9 +28,9 @@ from typing import Protocol
 _MAX_PATTERN_LENGTH = 1000
 _MAX_MATCH_LENGTH = 10000
 _NESTED_QUANTIFIER_RE = re.compile(
-    r"\([^()]*[*+][^()]*\)\s*[*+]|\([^()]*\{[^}]*\}[^()]*\)\s*[*+]"
+    r"\([^()]*[*+?][^()]*\)\s*[*+?]|\([^()]*\{[^}]*\}[^()]*\)\s*[*+?]"
 )
-_QUANTIFIED_GROUP_RE = re.compile(r"\(([^()]*)\)\s*(?:[*+]|\{\d+(?:,\d*)?\})")
+_QUANTIFIED_GROUP_RE = re.compile(r"\(([^()]*)\)\s*(?:[*+?]|\{\d+(?:,\d*)?\})")
 
 
 def _has_multiple_unbounded_dot_quantifiers(pattern: str) -> bool:
@@ -165,7 +165,7 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
                     depth -= 1
                 j += 1
             after = pattern[j] if j < n else ""
-            quantified_group = after in "*+" or (
+            quantified_group = after in "*+?" or (
                 after == "{" and j + 1 < n and pattern[j + 1].isdigit()
             )
             if not quantified_group:
@@ -191,14 +191,14 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
             i += 1
         # Quantifier?
         quant = False
-        if i < n and pattern[i] in "*+":
+        if i < n and pattern[i] in "*+?":
             quant = True
             i += 1
         elif i < n and pattern[i] == "{":
             m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[i:])
             if m:
                 hi = m.group(2)
-                quant = hi is None or hi == "" or int(hi) > 1
+                quant = hi is None or hi == "" or int(hi) > int(m.group(1))
                 i += m.end()
         if pattern[i : i + 1] == "?":
             i += 1
@@ -266,7 +266,7 @@ def _quantified_bodies(pattern: str):
             if depth == 0 and j - 1 > i:
                 after = pattern[j] if j < n else ""
                 nxt = pattern[j + 1] if j + 1 < n else ""
-                if after and (after in "*+" or (after == "{" and nxt.isdigit())):
+                if after and (after in "*+?" or (after == "{" and nxt.isdigit())):
                     yield pattern[i + 1 : j - 1]
         i += 1
 

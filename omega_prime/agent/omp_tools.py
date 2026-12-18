@@ -477,6 +477,20 @@ def _reject_skill_edit(source: str, path=None) -> None:
         )
 
 
+def _reject_state_store_edit(source: str, path=None) -> None:
+    """Refuse AST/line edits of protected state stores (see EditEngine)."""
+    if path is None:
+        return
+    resolved = Path(path).resolve()
+    candidate = Path(path)
+    content = candidate.read_bytes() if candidate.exists() else source.encode("utf-8")
+    if _is_state_store(resolved, content):
+        raise PermissionError(
+            "refusing generic AST edit of a protected state store; "
+            "state changes require the approval-gated surface"
+        )
+
+
 class AstEdit:
     """Structural rewrite for Python sources; line-mode fallback otherwise."""
 
@@ -491,6 +505,7 @@ class AstEdit:
         matched node's source segment is substituted.
         """
         _reject_skill_edit(source, path)
+        _reject_state_store_edit(source, path)
         grep = AstGrep()
         matches = grep.search(source, pattern)
         if not matches:
@@ -581,6 +596,7 @@ class AstEdit:
     def replace_lines(text: str, pattern: str, replacement: str, *, path=None) -> tuple[str, int]:
         """Line-mode fallback: literal per-line replacement for non-Python text."""
         _reject_skill_edit(text, path)
+        _reject_state_store_edit(text, path)
         count = 0
         out_lines: list[str] = []
         for line in text.split("\n"):

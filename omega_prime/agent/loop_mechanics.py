@@ -162,8 +162,9 @@ def execute_compaction(
         elif not summary_placed:
             middle.append(summary_message)
             summary_placed = True
-    tail_from = max(plan.keep_from_index, end)
-    result = original[:start] + middle + original[tail_from:]
+    # Messages between ``end`` and ``keep_from_index`` (allowed by the
+    # plan validation) are carried verbatim, never dropped.
+    result = original[:start] + middle + original[end:]
     return CompactionOutcome(result, True, len(to_summarize), summary_text)
 
 
@@ -454,7 +455,9 @@ class SpeculativeRunner:
             ops = {ins.opname for ins in dis.get_instructions(code)}
             return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"}
 
-        if side_effectful:
+        # Unknown (None) fails closed: treated as side-effectful.
+        effective_side_effectful = side_effectful is not False
+        if effective_side_effectful:
             # Honour the attestation before any effect can happen:
             # a side-effectful step needs pre-validation and a real
             # compensator; neither can be checked after execution.
@@ -484,7 +487,7 @@ class SpeculativeRunner:
                         "compensation unverified: compensator is a no-op and "
                         "cannot undo external/persistent side effects"
                     )
-                elif side_effectful and comp_result is not True:
+                elif effective_side_effectful and comp_result is not True:
                     notes.append(
                         "compensation unverified: side-effectful discard was "
                         "not explicitly confirmed reversed by the compensator"
@@ -492,6 +495,12 @@ class SpeculativeRunner:
                 elif comp_result is False:
                     notes.append("compensation unverified: compensator did not confirm reversal")
                 else:
+                    if effective_side_effectful and pre_compensate == snapshot:
+                        notes.append(
+                            "compensation unverified: executor did not "
+                            "mutate the step, so external effects cannot "
+                            "be verified reversed from the step"
+                        )
                     try:
                         if pre_compensate != snapshot and step == pre_compensate:
                             notes.append(

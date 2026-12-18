@@ -187,10 +187,12 @@ class WorkingMemory:
     def learn(self, content: str, *, context: str | None = None) -> str:
         """Retain a reusable lesson (learn.ts): kind 'learned', the learn
         source tag, and the learn tool's higher default importance."""
+        # learn() is a public, unauthenticated write like retain(), so
+        # the same cap applies: it must never exceed RETAIN_IMPORTANCE.
         return self._store(
             content,
             context=context,
-            importance=LEARN_IMPORTANCE,
+            importance=min(LEARN_IMPORTANCE, RETAIN_IMPORTANCE),
             kind="learned",
             source=LEARN_SOURCE,
         )
@@ -216,7 +218,11 @@ class WorkingMemory:
             if query_terms and not matched:
                 continue
             recency = entry.created_seq / max_seq if max_seq else 0.0
-            score = len(matched) + entry.importance + 0.1 * recency
+            score = (
+                len(matched)
+                + min(entry.importance, RETAIN_IMPORTANCE)
+                + 0.1 * recency
+            )
             hits.append(RecallHit(entry=entry, score=score, matched_terms=matched))
         hits.sort(key=lambda h: (-h.score, -h.entry.created_seq))
         return hits[:limit]

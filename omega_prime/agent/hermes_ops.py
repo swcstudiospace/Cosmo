@@ -300,20 +300,26 @@ class ApprovalGate:
             request.decided_by = decider
             request.note = note
             snapshot = copy.deepcopy(request)
-        # Sink runs outside _lock; on failure roll back to PENDING so a
-        # failed decision never leaves a consumable approval behind.
-        if self._sink is not None:
-            try:
-                self._sink(copy.deepcopy(snapshot))
-            except BaseException:
-                with self._lock:
+            # The sink runs under _lock (an RLock, so a sink re-entering
+            # this gate on the same thread still works): consume() from
+            # another thread cannot spend the request mid-sink. On
+            # failure roll back to PENDING — even if a re-entrant
+            # consume spent it — so a failed decision never leaves a
+            # spent-but-unrecorded approval behind.
+            if self._sink is not None:
+                try:
+                    self._sink(copy.deepcopy(snapshot))
+                except BaseException:
                     current = self._requests.get(request_id)
-                    if current is not None and current.state == decided_state:
+                    if current is not None and current.state in (
+                        decided_state,
+                        ApprovalState.CONSUMED,
+                    ):
                         current.state = ApprovalState.PENDING
                         current.decided_at = None
                         current.decided_by = ""
                         current.note = ""
-                raise
+                    raise
         return snapshot
 
     def consume(
@@ -341,7 +347,7 @@ class ApprovalGate:
             if binding:
                 if not stored or stored != binding:
                     raise PermissionError("approval binding does not match this payload")
-            elif bound:
+            elif stored:
                 raise PermissionError("approval requires a payload binding")
             request.state = ApprovalState.CONSUMED
             return copy.deepcopy(request)
