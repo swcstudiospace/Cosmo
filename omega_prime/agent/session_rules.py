@@ -137,19 +137,53 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
         elif c == ".":
             charset = None
             i += 1
+        elif c == ")":
+            i += 1
+            continue
+        elif c == "|":
+            seen.clear()
+            i += 1
+            continue
         elif c == "(":
-            # Quantified groups are judged by the group checks; skip a
-            # quantified group as one opaque atom that overlaps all.
-            depth, j = 1, i + 1
+            # A quantified group is one opaque atom that overlaps all;
+            # a non-quantified group is transparent, so atoms inside it
+            # (e.g. ([a]*)([a]*)) still count as sequential quantified
+            # atoms and overlapping neighbours are detected.
+            depth, j, in_class = 1, i + 1, False
             while j < n and depth:
                 if pattern[j] == "\\":
                     j += 2
                     continue
-                if pattern[j] == "(":
+                if in_class:
+                    if pattern[j] == "]":
+                        in_class = False
+                elif pattern[j] == "[":
+                    in_class = True
+                elif pattern[j] == "(":
                     depth += 1
                 elif pattern[j] == ")":
                     depth -= 1
                 j += 1
+            after = pattern[j] if j < n else ""
+            quantified_group = after in "*+" or (
+                after == "{" and j + 1 < n and pattern[j + 1].isdigit()
+            )
+            if not quantified_group:
+                if pattern[i + 1 : i + 4] in ("?=", "?!") or pattern[i + 1 : i + 5] in (
+                    "?<=",
+                    "?<!",
+                ):
+                    i = j
+                    continue
+                if pattern[i + 1 : i + 3] == "?:":
+                    i += 3
+                    continue
+                if pattern[i + 1 : i + 3] == "?P" and pattern[i + 3 : i + 4] == "<":
+                    end = pattern.find(">", i + 4)
+                    i = end + 1 if end >= 0 else i + 1
+                    continue
+                i += 1
+                continue
             charset = None
             i = j
         else:
@@ -193,6 +227,7 @@ _MATCH_TIMEOUT_SECONDS = 1.0
 _stray_lock = threading.Lock()
 _stray_active = False
 _timed_out_keys: set = set()
+_stray_patterns: set = set()
 
 
 def _quantified_bodies(pattern: str):
@@ -303,8 +338,9 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     result: dict = {}
     global _stray_active
     with _stray_lock:
-        if compiled.pattern in _timed_out_keys or _stray_active:
+        if compiled.pattern in _stray_patterns:
             raise _MatchTimeout
+        _stray_patterns.add(compiled.pattern)
         _stray_active = True
 
     def _run() -> None:
@@ -315,16 +351,18 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
             result["error"] = exc
         finally:
             with _stray_lock:
-                _stray_active = False
+                _stray_patterns.discard(compiled.pattern)
+                _timed_out_keys.discard(compiled.pattern)
+                _stray_active = bool(_stray_patterns)
 
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
     worker.join(_MATCH_TIMEOUT_SECONDS)
     if worker.is_alive():
-        # The (a+)+-style search cannot be killed; never spawn another
-        # one for this pattern or while this stray is still running.
-        with _stray_lock:
-            _timed_out_keys.add(compiled.pattern)
+        # The (a+)+-style search cannot be killed; it stays registered
+        # only while it runs (cleared by _run on completion), so other
+        # patterns are not blocked and this pattern is not blacklisted
+        # for the process lifetime.
         raise _MatchTimeout
     if "error" in result:
         raise result["error"]
@@ -458,7 +496,7 @@ class SessionRules:
             try:
                 matched = rule.matches(descriptor)
             except TimeoutError:
-                matched = False  # timeout grants nothing (no pins/override/allow)
+                matched = True  # fail closed: apply deny/allow restrictions
             except (ValueError, re.error):
                 matched = True  # fail closed: apply the full effect set
             if not matched:

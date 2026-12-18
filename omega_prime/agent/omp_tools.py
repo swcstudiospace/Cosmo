@@ -242,6 +242,11 @@ class EditEngine:
                     f"refusing generic edit under protected root {root}; "
                     "use the approval-gated surface"
                 )
+        if _is_state_store(resolved, path.read_bytes() if path.exists() else None):
+            raise PermissionError(
+                "refusing generic edit of a protected state store; "
+                "state changes require the approval-gated surface"
+            )
         original = path.read_text(encoding="utf-8")
         result = self.replace(original, old, new, replace_all=replace_all)
         path.write_text(result.text, encoding="utf-8")

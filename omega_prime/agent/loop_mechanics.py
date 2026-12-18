@@ -452,9 +452,7 @@ class SpeculativeRunner:
             if code is None:
                 return False
             ops = {ins.opname for ins in dis.get_instructions(code)}
-            return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"} and all(
-                c is None or isinstance(c, str) for c in code.co_consts
-            )
+            return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"}
 
         if side_effectful:
             # Honour the attestation before any effect can happen:
