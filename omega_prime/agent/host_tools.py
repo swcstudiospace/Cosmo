@@ -28,6 +28,7 @@ from omega_prime.agent.client_surface import (
     _evict_cached_name_from_default_remote_peers,
     _combined_served_listing_unsafe,
     _evict_cached_name_from_peer,
+    _peer_eviction_candidates,
     _peer_listed_tools,
     _peer_name_set,
     _peer_names_for,
@@ -250,15 +251,36 @@ class HostBridge:
             )
         # All validation passed: only now reclaim the name from any
         # default remote peer cache, immediately before storing.
+        def _snapshot(objs: Any) -> list[tuple[Any, Any, Any, Any, Any]]:
+            snaps = []
+            for _o in objs:
+                _t = getattr(_o, "_tools", None)
+                if isinstance(_t, list):
+                    snaps.append((_o, copy.deepcopy(_t), getattr(_o, "_fetched_at", None), getattr(_o, "_last_success_at", None), getattr(_o, "_retry_after", None)))
+            return snaps
+
+        def _restore(snaps: Any) -> None:
+            for _o, _t, _f, _l, _r in snaps:
+                _o._tools = _t
+                _o._fetched_at = _f
+                _o._last_success_at = _l
+                _o._retry_after = _r
+
         if deferred_plain_reclaim:
+            _snaps = _snapshot(_peer_eviction_candidates(self._peer_names))
             _evict_cached_name_from_peer(self._peer_names, tool.name)
             if tool.name in _peer_name_set(self._peer_names):
+                _restore(_snaps)
                 raise ValueError(
                     f"host tool {tool.name!r} would shadow a peer (remote) tool"
                 )
         if reclaim_from_default_remote:
+            from omega_prime.agent.client_surface import _DEFAULT_REMOTE_PEERS as _drp
+
+            _snaps = _snapshot(list(_drp))
             _evict_cached_name_from_default_remote_peers(tool.name)
             if tool.name in _peer_names_for(self, "host"):
+                _restore(_snaps)
                 raise ValueError(
                     f"host tool {tool.name!r} would shadow a peer (remote) tool"
                 )
@@ -322,7 +344,8 @@ class HostBridge:
                 ok=False, tool=name, error="arguments must be an object"
             )
         try:
-            content = tool.handler(copy.deepcopy(arguments))
+            raw = tool.handler(copy.deepcopy(arguments))
+            content = copy.deepcopy(raw)
         except Exception as exc:  # host code failing must not kill the run
             return HostToolResult(
                 ok=False, tool=name, error=f"{type(exc).__name__}: {exc}"
@@ -343,6 +366,17 @@ class HostBridge:
             if leaves:
                 candidates.append(sep.join(leaves))
         blocked = _item_is_instruction(content) or _leaves_are_instruction_shaped(leaves)
+        if not blocked:
+            for _render in (str, repr):
+                try:
+                    _rendered = _render(content)
+                except Exception:
+                    blocked = True
+                    break
+                if isinstance(_rendered, str) and _is_instruction_shaped(_rendered):
+                    blocked = True
+                    break
+                candidates.append(_rendered if isinstance(_rendered, str) else "")
         if not blocked:
             # Combined-context scan: the result is read alongside the
             # served descriptors, so a fragment completing a descriptor

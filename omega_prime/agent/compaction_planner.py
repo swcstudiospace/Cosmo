@@ -27,6 +27,7 @@ from typing import Any
 
 from omega_prime.agent.compression import SUMMARY_KIND
 from omega_prime.agent.memory_skill import (
+    _item_is_instruction,
     _leaves_are_instruction_shaped,
     _split_instruction_indices,
     _string_leaves,
@@ -94,9 +95,9 @@ def _is_genuine_summary(message: Any) -> bool:
 
 def _row_is_instruction_shaped(message: Any) -> bool:
     content = message.get("content") if isinstance(message, dict) else message
-    # Joined in stored order: split leaves forming a directive count
-    # even though no single leaf matches.
-    return _leaves_are_instruction_shaped(_string_leaves(content))
+    return _item_is_instruction(content) or _leaves_are_instruction_shaped(
+        _string_leaves(content)
+    )
 
 
 def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
@@ -120,7 +121,13 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
         for i in unprotected
     }
     local = _split_instruction_indices([leaves[i] for i in unprotected])
-    return {unprotected[i] for i in local}
+    marked = {unprotected[i] for i in local}
+    for i in unprotected:
+        if i not in marked and _item_is_instruction(
+            messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
+        ):
+            marked.add(i)
+    return marked
 
 
 def _protected_indices(

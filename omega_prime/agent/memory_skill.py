@@ -599,6 +599,27 @@ class MemorySkillSurface:
         provider = self.context_provider
         if provider is None:
             provider = self._context_provider
+        if provider is None:
+            # Default cross-source context: live default peer listings
+            # (host + remote descriptors) served alongside memories.
+            try:
+                from omega_prime.agent.client_surface import _DEFAULT_PEERS as _peers
+
+                for _peer in list(_peers):
+                    _tools = getattr(_peer, "_tools", None)
+                    if isinstance(_tools, list):
+                        for _t in _tools:
+                            groups.append(_string_leaves(_t))
+                    elif hasattr(_peer, "descriptors"):
+                        try:
+                            for _t in _peer.descriptors():
+                                groups.append(_string_leaves(_t))
+                        except Exception as exc:
+                            raise ValueError(f"peer descriptors unavailable: {exc}") from exc
+            except ValueError:
+                raise
+            except Exception:
+                pass
         if provider is not None:
             provided = provider() if callable(provider) else provider
             if isinstance(provided, (str, bytes)):
@@ -656,6 +677,20 @@ class MemorySkillSurface:
                     operation=operation,
                     error=f"context unavailable: {type(exc).__name__}: {exc}",
                 )
+            # External store may already hold a completing fragment
+            # (seeded via another surface/store path): probe it.
+            for _probe_q in (getattr(request, "text", ""), ""):
+                try:
+                    _probed = self._store(
+                        MemoryRequest(operation="recall", query=_probe_q or "x")
+                    )
+                except Exception:
+                    continue
+                if isinstance(_probed, (list, tuple, set, frozenset)):
+                    for _it in _probed:
+                        groups.append(_string_leaves(_it))
+                elif _probed is not None:
+                    groups.append(_string_leaves(_probed))
             if _cross_context_is_instruction(
                 groups, _string_leaves(getattr(request, "text", ""))
             ):

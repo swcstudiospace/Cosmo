@@ -378,7 +378,7 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
 
 
 def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
-    """Descriptors of opposite-kind peers as served (explicit + live default)."""
+    """Descriptors of all peers as served (explicit + live default, both kinds)."""
     out: list[Any] = []
     seen: set[Any] = set()
 
@@ -400,24 +400,35 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
         if isinstance(tools, list):
             _add(tools)
             return
-        if hasattr(obj, "descriptors") and not hasattr(obj, "known_names"):
+        if hasattr(obj, "descriptors"):
             try:
                 _add(obj.descriptors())
-            except Exception:
-                pass
+            except Exception as exc:
+                raise ValueError(f"peer descriptors unavailable: {exc}") from exc
+            return
+        if hasattr(obj, "known_names"):
+            # A registry peer with names but no readable descriptors:
+            # fail closed below via the explicit-peer check.
 
     explicit = getattr(owner, "_peer_names", None)
     if explicit is not None:
-        for obj in _peer_eviction_candidates(explicit):
+        candidates = _peer_eviction_candidates(explicit)
+        registry_like = any(
+            hasattr(c, "known_names") or hasattr(c, "descriptors")
+            for c in candidates
+        )
+        for obj in candidates:
             _from_obj(obj)
         if not out:
-            try:
-                for n in _peer_name_set(explicit):
-                    _add([{"name": n, "description": ""}])
-            except Exception:
-                pass
-    pool = _DEFAULT_HOST_PEERS if kind == "remote" else _DEFAULT_REMOTE_PEERS if kind == "host" else _DEFAULT_PEERS
-    for obj in list(pool):
+            names = _peer_name_set(explicit)
+            if registry_like and names:
+                raise ValueError("peer descriptors unavailable")
+            for n in names:
+                _add([{"name": n, "description": ""}])
+    # All live default peers, both kinds: the host serves the aggregated
+    # listing, so a directive split across two remotes or two host
+    # bridges must be scanned as one combined list.
+    for obj in list(_DEFAULT_PEERS):
         if obj is not owner:
             _from_obj(obj)
     return out
@@ -457,7 +468,7 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
         if _served_listing_unsafe(order, scan_guarded):
             return True
         pseudo = [{"description": t.get("description") if isinstance(t.get("description"), str) else ""} for t in order]
-        if _served_listing_unsafe(pseudo, scan_guarded):
+        if _served_listing_unsafe(pseudo, guarded_set):
             return True
     for side, forbidden in ((primary, primary_forbidden), (peers, peer_forbidden)):
         pseudo = [{"description": t.get("description") if isinstance(t.get("description"), str) else ""} for t in side]
