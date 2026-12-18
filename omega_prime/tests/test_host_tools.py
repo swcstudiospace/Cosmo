@@ -63,3 +63,15 @@ def test_descriptors_are_sorted_and_marked_host_origin():
     assert all(d["origin"] == "host" for d in bridge.descriptors())
     assert bridge.unregister("alpha") is True
     assert "alpha" not in bridge
+
+
+def test_register_validates_description_schema_and_read_only():
+    bridge = HostBridge()
+    with pytest.raises(ValueError):
+        bridge.register(HostTool(name="bad_schema", description="d", handler=lambda a: 1, input_schema=[]))
+    with pytest.raises(ValueError):
+        bridge.register(HostTool(name="bad_desc", description=None, handler=lambda a: 1))
+    with pytest.raises(ValueError):
+        bridge.register(HostTool(name="bad_ro", description="d", handler=lambda a: 1, read_only="yes"))
+    with pytest.raises(ValueError):
+        bridge.register(tool(name="abc\n"))

@@ -51,3 +51,14 @@ def test_store_failure_is_captured():
 def test_non_callable_store_is_refused():
     with pytest.raises(ValueError):
         MemorySkillSurface(store=None)
+
+
+def test_invoke_uses_captured_operation_for_duck_typed_requests():
+    class Duck:
+        def validate(self):
+            return None
+
+    surface = MemorySkillSurface(lambda req: "stored")
+    result = surface.invoke(Duck())
+    assert result.ok is True
+    assert result.operation == ""

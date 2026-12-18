@@ -69,22 +69,25 @@ class ToolDirectory:
         moment = time.time() if now is None else now
         fresh = (
             self._fetched_at is not None
-            and (moment - self._fetched_at) < self.ttl_seconds
+            and 0 <= (moment - self._fetched_at) < self.ttl_seconds
         )
         if fresh:
-            return list(self._tools)
+            return [dict(t) for t in self._tools]
         try:
             fetched = refresh()
             if isinstance(fetched, (dict, str, bytes)) or fetched is None:
                 raise TypeError(f"invalid tool listing: {type(fetched).__name__}")
             tools = list(fetched)
+            if any(not isinstance(t, dict) for t in tools):
+                raise TypeError("tool listing entries must be objects")
+            tools = [dict(t) for t in tools]
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
-            return list(self._tools)
+            return [dict(t) for t in self._tools]
         self._tools = tools
         self._fetched_at = moment
         self.last_error = None
-        return list(self._tools)
+        return [dict(t) for t in self._tools]
 
     def invalidate(self) -> None:
         self._fetched_at = None

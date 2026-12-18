@@ -68,7 +68,8 @@ class MemorySkillSurface:
         self._store = store
 
     def invoke(self, request: MemoryRequest) -> MemoryResult:
-        operation = getattr(request, "operation", "")
+        raw_operation = getattr(request, "operation", "")
+        operation = raw_operation if isinstance(raw_operation, str) else ""
         try:
             error = request.validate()
         except Exception as exc:  # validation must return values, not crash
@@ -84,10 +85,10 @@ class MemorySkillSurface:
         except Exception as exc:  # a store failure is a result, not a crash
             return MemoryResult(
                 ok=False,
-                operation=request.operation,
+                operation=operation,
                 error=f"{type(exc).__name__}: {exc}",
             )
-        return MemoryResult(ok=True, operation=request.operation, content=content)
+        return MemoryResult(ok=True, operation=operation, content=content)
 
     # Convenience wrappers mirroring the skill's three verbs.
     def remember(self, text: str) -> MemoryResult:

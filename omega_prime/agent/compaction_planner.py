@@ -126,6 +126,20 @@ def plan_compaction(
         end += 1
     if end == start:
         return plan(False, None, keep_from, "no contiguous summarizable span")
+    range_tokens = sum(
+        estimate_tokens(
+            messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
+        )
+        for i in range(start, end)
+    )
+    summary_cap = max(0, context.max_summary_tokens)
+    if range_tokens <= summary_cap:
+        return plan(
+            False,
+            None,
+            keep_from,
+            "summarizing the oldest span would not reduce tokens under the summary cap",
+        )
     return plan(
         True,
         (start, end),

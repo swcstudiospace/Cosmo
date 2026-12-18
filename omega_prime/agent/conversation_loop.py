@@ -1066,6 +1066,7 @@ class PromptQueue:
 
     def __init__(self) -> None:
         self._items: deque[PromptItem] = deque()
+        self._kind_by_id: dict[str, str] = {}
 
     def submit(self, text: str, *, kind: str = "prompt") -> PromptItem:
         if not isinstance(text, str) or not text.strip():
@@ -1089,17 +1090,22 @@ class PromptQueue:
             raise ValueError(
                 f"cannot queue item with status {item.status!r}"
             )
+        if any(existing is item for existing in self._items):
+            raise ValueError("item is already queued")
         item.kind = effective_kind
         self._enqueue(item)
         return item
 
     def _enqueue(self, item: PromptItem) -> None:
+        # Snapshot the kind: callers can mutate item.kind after submitting,
+        # and the steer ordering must keep the kind it was queued with.
+        self._kind_by_id[id(item)] = item.kind
         if item.kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
             # deque has no insert(); rotate so appendleft lands at pos.
             pos = 0
             for existing in self._items:
-                if existing.kind == "steer":
+                if self._kind_by_id.get(id(existing), existing.kind) == "steer":
                     pos += 1
                 else:
                     break
@@ -1118,6 +1124,7 @@ class PromptQueue:
         """Pop the next queued item and mark it active, or return None."""
         while self._items:
             item = self._items.popleft()
+            self._kind_by_id.pop(id(item), None)
             if item.status is PromptStatus.QUEUED:
                 item.status = PromptStatus.ACTIVE
                 return item
@@ -1131,6 +1138,7 @@ class PromptQueue:
                 item.error = reason
                 count += 1
         self._items.clear()
+        self._kind_by_id.clear()
         return count
 
     @property
@@ -1233,9 +1241,16 @@ class RunHandle:
             raise RuntimeError(
                 f"run {self.run_id} is {self.state.value}; cannot resume"
             )
-        if self.state in (RunState.PAUSED, RunState.RUNNING):
+        # Re-entrant resume from inside the runner (state RUNNING) is a
+        # no-op: the outer run_next/drain frame owns execution and will
+        # continue with the next queued item itself.
+        if self.state is RunState.RUNNING or getattr(self, "_executing", False):
+            return []
+        if self.state is RunState.PAUSED:
             self.state = RunState.IDLE
             self._emit("run_resumed")
+        if self.runner is None:
+            return []
         return self.drain()
 
     def finish(self, reason: str = "completed") -> bool:
@@ -1252,6 +1267,8 @@ class RunHandle:
     def run_next(self) -> PromptItem | None:
         if self.runner is None:
             raise RuntimeError("no runner attached to this RunHandle")
+        if getattr(self, "_executing", False):
+            return None
         if self.state in (RunState.FINISHED, RunState.FAILED, RunState.PAUSED):
             return None
         item = self.queue.next()
@@ -1261,6 +1278,7 @@ class RunHandle:
             return None
         self.state = RunState.RUNNING
         self._emit("prompt_started", item_id=item.item_id, prompt_kind=item.kind)
+        self._executing = True
         try:
             item.result = self.runner(item)
         except Exception as exc:  # runner failure fails the item and the run
@@ -1272,18 +1290,22 @@ class RunHandle:
             if self.state is RunState.RUNNING:
                 self.queue.cancel_all(reason=f"run failed: {item.error}")
                 self.state = RunState.FAILED
-                self._emit("prompt_failed", item_id=item.item_id, error=item.error)
+            self._emit("prompt_failed", item_id=item.item_id, error=item.error)
             return item
+        finally:
+            self._executing = False
         item.status = PromptStatus.DONE
-        # Re-check state: a runner-side pause()/finish() already emitted its
-        # event; do not emit prompt_done after it or overwrite that state.
-        if self.state is RunState.RUNNING:
-            self._emit("prompt_done", item_id=item.item_id)
-            if len(self.queue) == 0:
-                self.state = RunState.IDLE
+        # A completed item always reports prompt_done, even when the runner
+        # paused/finished mid-call; only the IDLE transition is re-checked
+        # (after _emit, so a subscriber pause()/finish() is not overwritten).
+        self._emit("prompt_done", item_id=item.item_id)
+        if self.state is RunState.RUNNING and len(self.queue) == 0:
+            self.state = RunState.IDLE
         return item
 
     def drain(self) -> list[PromptItem]:
+        if getattr(self, "_executing", False):
+            return []
         done: list[PromptItem] = []
         while True:
             item = self.run_next()

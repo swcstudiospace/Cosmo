@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
 
 @dataclass(frozen=True)
@@ -79,7 +79,7 @@ class HostBridge:
         self._reserved = set(names)
 
     def register(self, tool: HostTool) -> HostTool:
-        if not _NAME_RE.match(tool.name):
+        if not isinstance(tool.name, str) or not _NAME_RE.match(tool.name):
             raise ValueError(f"invalid host tool name: {tool.name!r}")
         if tool.name in self._reserved:
             raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
@@ -87,6 +87,12 @@ class HostBridge:
             raise ValueError(f"host tool {tool.name!r} already registered")
         if not callable(tool.handler):
             raise ValueError(f"host tool {tool.name!r} handler is not callable")
+        if not isinstance(tool.description, str):
+            raise ValueError(f"host tool {tool.name!r} description must be a string")
+        if not isinstance(tool.input_schema, dict):
+            raise ValueError(f"host tool {tool.name!r} input_schema must be an object")
+        if not isinstance(tool.read_only, bool):
+            raise ValueError(f"host tool {tool.name!r} read_only must be a bool")
         self._tools[tool.name] = tool
         return tool
 

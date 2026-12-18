@@ -58,3 +58,17 @@ def test_request_correlator_reports_expired_pending():
     rid = correlator.open("ping", now=0.0)
     assert correlator.expired(older_than=30, now=10.0) == ()
     assert correlator.expired(older_than=30, now=100.0) == (rid,)
+
+
+def test_tool_directory_rejects_non_dict_entries_and_backwards_clock():
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return [{"name": "ok"}] if len(calls) == 1 else ["not-a-dict"]
+
+    directory = ToolDirectory(ttl_seconds=10)
+    assert directory.get(fetch, now=100.0) == [{"name": "ok"}]
+    # Clock moving backwards must not count as fresh.
+    assert directory.get(fetch, now=50.0) == [{"name": "ok"}]
+    assert directory.last_error is not None and "entries" in directory.last_error

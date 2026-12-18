@@ -66,3 +66,10 @@ def test_estimate_tokens_is_monotonic_and_handles_non_strings():
     assert estimate_tokens(None) == 0
     assert estimate_tokens("abcd") == 1
     assert estimate_tokens(BIG) > estimate_tokens("abcd")
+
+
+def test_plan_is_honest_when_summary_cap_would_not_reduce_tokens():
+    ctx = SummarizerContext(max_summary_tokens=10_000)
+    plan = plan_compaction(msgs(10), budget_tokens=100, keep_recent=8, summarizer_context=ctx)
+    assert plan.should_compact is False
+    assert "would not reduce" in plan.reasons[-1]

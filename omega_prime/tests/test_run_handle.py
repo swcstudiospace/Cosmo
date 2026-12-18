@@ -86,11 +86,70 @@ def test_runner_failure_fails_item_and_run_with_error_recorded():
 def test_pause_blocks_delivery_until_resume():
     parked = RunHandle(runner=lambda item: item.text)
     parked.submit_text("held")
-    parked.state = RunState.RUNNING
     parked.pause()
     assert parked.run_next() is None
     done = parked.resume()
     assert [d.text for d in done] == ["held"]
+
+
+def test_double_submit_of_same_item_is_refused():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    q = PromptQueue()
+    item = PromptItem(text="once")
+    q.submit_item(item)
+    with pytest.raises(ValueError):
+        q.submit_item(item)
+    assert q.next() is item
+
+
+def test_resume_from_inside_runner_is_a_noop_not_reentrant():
+    seen = []
+    handle = None
+
+    def runner(item):
+        seen.append(item.text)
+        if handle is not None:
+            assert handle.resume() == []
+        return item.text
+
+    handle = RunHandle(runner=runner)
+    handle.submit_text("one")
+    handle.submit_text("two")
+    done = handle.drain()
+    assert seen == ["one", "two"]
+    assert [d.text for d in done] == ["one", "two"]
+
+
+def test_runner_pause_mid_run_still_emits_prompt_done_and_stops_drain():
+    handle = None
+
+    def runner(item):
+        handle.pause()
+        return item.text.upper()
+
+    handle = RunHandle(runner=runner)
+    handle.submit_text("first")
+    handle.submit_text("second")
+    done = handle.drain()
+    assert [d.text for d in done] == ["first"]
+    assert handle.state is RunState.PAUSED
+    assert [e.kind for e in handle.events].count("prompt_done") == 1
+
+
+def test_steer_submitted_by_runner_jumps_queued_prompts():
+    handle = None
+
+    def runner(item):
+        if item.text == "work":
+            handle.submit_steer("correct course")
+        return item.text
+
+    handle = RunHandle(runner=runner)
+    handle.submit_text("work")
+    handle.submit_text("later prompt")
+    done = handle.drain()
+    assert [d.text for d in done] == ["work", "correct course", "later prompt"]
 
 
 def test_subscribers_receive_events_and_bad_listeners_do_not_break_the_run():

@@ -75,3 +75,19 @@ def test_resume_missing_and_empty_sessions():
     idx.add(SessionRecord(session_id="e"))
     empty = plan_resume(idx, "e")
     assert empty.found is True and empty.next_action == "empty"
+
+
+def test_search_tolerates_non_string_query_title_tags_and_list_content():
+    idx = SessionIndex()
+    assert idx.search(None) == []
+    idx.add(
+        SessionRecord(
+            session_id="s",
+            title=None,
+            tags=("deploy", 3),
+            messages=[{"role": "user", "content": [{"type": "text", "text": "deploy talk"}]}],
+        )
+    )
+    hits = idx.search("deploy")
+    assert [h.session_id for h in hits] == ["s"]
+    assert idx.search_transcript("s", "deploy") == (0,)

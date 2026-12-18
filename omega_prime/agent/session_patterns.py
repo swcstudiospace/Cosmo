@@ -45,9 +45,23 @@ class ResumePlan:
     reason: str = ""
 
 
-def _text(message: dict[str, Any]) -> str:
-    content = message.get("content")
-    return content if isinstance(content, str) else ""
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        for key in ("text", "content"):
+            if isinstance(content.get(key), str):
+                return content[key]
+        return ""
+    if isinstance(content, (list, tuple)):
+        return " ".join(p for p in (_content_text(c) for c in content) if p)
+    return ""
+
+
+def _text(message: Any) -> str:
+    if not isinstance(message, dict):
+        return ""
+    return _content_text(message.get("content"))
 
 
 class SessionIndex:
@@ -69,14 +83,21 @@ class SessionIndex:
         return self._sessions.get(session_id)
 
     def search(self, query: str, *, limit: int = 10) -> list[SessionHit]:
+        if not isinstance(query, str):
+            return []
         terms = [t for t in query.lower().split() if t]
         if not terms:
             return []
         hits: list[tuple[int, float, SessionHit]] = []
         for record in self._sessions.values():
             score = 0
-            title_text = record.title.lower()
-            tag_text = " ".join(record.tags).lower()
+            title_text = record.title.lower() if isinstance(record.title, str) else ""
+            if isinstance(record.tags, str):
+                tag_text = record.tags.lower()
+            elif isinstance(record.tags, (list, tuple, set)):
+                tag_text = " ".join(t for t in record.tags if isinstance(t, str)).lower()
+            else:
+                tag_text = ""
             for term in terms:
                 if term in title_text or term in tag_text:
                     score += 2
