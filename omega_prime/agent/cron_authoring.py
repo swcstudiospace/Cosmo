@@ -578,14 +578,33 @@ class CronAuthoring:
             raise PermissionError(f"cron job {job_id!r} changed between approval and set_enabled; refusing")
         if ok:
             fresh = self._find_spec(job_id)
-            if fresh is not None and cron_approval_detail(fresh, operation="set_enabled") != cron_approval_detail(target, operation="set_enabled"):
+            if fresh is None or cron_approval_detail(fresh, operation="set_enabled") != cron_approval_detail(target, operation="set_enabled"):
+                # Missing or swapped record: never report success.
                 rollback_note = ""
+                rolled = False
                 try:
-                    rolled = set_if(job_id, bool(spec.enabled), copy.deepcopy(target))
-                    if not rolled:
-                        rollback_note = "rollback unverified: record changed again before rollback"
+                    rolled = bool(set_if(job_id, bool(spec.enabled), copy.deepcopy(target)))
                 except Exception as exc:
                     rollback_note = f"rollback failed: {exc}"
+                if not rolled:
+                    # set_enabled_if still compares payload, so it cannot
+                    # match a swapped record: disable raw so the
+                    # unapproved payload cannot fire, else remove it.
+                    raw_set = getattr(self._scheduler, "set_enabled", None)
+                    if callable(raw_set):
+                        try:
+                            rolled = raw_set(job_id, False) is True
+                        except Exception as exc:
+                            rollback_note = f"rollback failed: {exc}"
+                    if not rolled:
+                        raw_remove = getattr(self._scheduler, "remove", None)
+                        if callable(raw_remove):
+                            try:
+                                rolled = bool(raw_remove(job_id))
+                            except Exception as exc:
+                                rollback_note = f"rollback failed: {exc}"
+                    if not rolled:
+                        rollback_note = rollback_note or "rollback unverified: record changed again before rollback"
                 suffix = f"; {rollback_note}" if rollback_note else "; rolled back enablement"
                 raise PermissionError(f"cron job {job_id!r} changed during set_enabled{suffix}")
             if job_id in self._specs:

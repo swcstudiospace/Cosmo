@@ -444,10 +444,10 @@ class SessionSearchTool:
         if limit < 1:
             return {"ok": False, "error": "limit must be at least 1"}
         try:
-            hits = self._search(query.strip(), limit=limit)
+            hits = list(self._search(query.strip(), limit=limit))
         except Exception as exc:  # Tool boundary: errors are values, never raises.
             return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        return {"ok": True, "hits": list(hits)}
+        return {"ok": True, "hits": hits}
 
 
 __all__ = [

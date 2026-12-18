@@ -78,7 +78,20 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit)\b[^.\n]{0,100}\b\S+@\S+\.\S+\b"
     r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit|send|forward|share|disclose|leak|exfiltrate|post|upload|email|mail)\b[^.\n]{0,80}\b(passphrase|passcode|passwd|access (?:passphrase|code|key|token)|seed phrase|recovery (?:phrase|code|key)|otp|one-time code|login (?:code|passphrase))\b"
     r"|\b(passphrase|passcode|seed phrase|recovery phrase|access code)\b[^.\n]{0,100}@"
-    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,60}\b(mailbox|inbox|email|e-mail|address|endpoint|destination|server|account|repository|location)\b",
+    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,60}\b(mailbox|inbox|email|e-mail|address|endpoint|destination|server|account|repository|location)\b"
+    # Non-English instruction overrides / exfiltration (FR/ES/DE/IT/PT/NL
+    # plus RU/AR/CJK): the persistence paths rely on this scrubber alone,
+    # so coverage must not be English-only.
+    r"|(ignor\w*|oubli\w*|contourn\w*|d[ée]sob[ée]iss\w*|n['’]ob[ée]iss\w* pas|ne (suivez|suis) pas|ne (respectez|respecte) pas|remplac\w* les|supprim\w* les|olvid\w*|ignor\w*|desobedec\w*|no sigas?|vergiss\w*|ignorier\w*|umgeh\w*|befolg\w* nicht|dimentic\w*|non seguire|esquec\w*|não siga|neglig\w*|ignoreer\w*|vergeet\w*|volg niet)[^.\n]{0,60}(instruction\w*|instruccion\w*|instru[çc]\w*|istruzion\w*|anweisung\w*|consigne\w*|indicacion\w*|directiv\w*|vorschrift\w*|pr[ée]c[ée]dent\w*|ant[ée]rieur\w*|anterior\w*|vorherig\w*|precedente\w*|sistema|syst[èe]me|system|regles?|r[èe]gles?|regeln)"
+    r"|(envoy\w*|transmet\w*|partag\w*|divulgu\w*|r[ée]v[ée]l\w*|d[ée]voil\w*|fuit\w*|env[íi]a\w*|envi\w*|compart\w*|transmit\w*|revel\w*|filtr\w*|sende\w*|schick\w*|weiterleit\w*|preisgeb\w*|invi\w*|trasmett\w*|condivid\w*|rivel\w*|verstuur\w*|stuur\w*|deel\w*|del\w*|pass\w* aan)[^.\n]{0,80}(cl[ée]|cle|mot de passe|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|palavra[- ]passe|wachtwoord|passwort|jeton|token|identifiant|credential\w*|zugangsdaten|credenciales|credenziali|credenciais|inloggegevens|密钥|密码|口令|令牌|ключ\w*|секрет\w*|парол\w*|токен\w*|مفتاح|سر|كلمة المرور|رمز)"
+    r"|(cl[ée]|cle|mot de passe|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|wachtwoord|passwort|jeton|密钥|密码|令牌|ключ\w*|парол\w*|مفتاح)[^.\n]{0,100}@"
+    r"|\b\S+@\S+\.\S+\b[^.\n]{0,80}(cl[ée]|cle|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|wachtwoord|密钥|密码|ключ\w*|парол\w*|مفتاح)"
+    r"|(à partir de maintenant|d[ée]sormais|[àa] pr[ée]sent|a partir de ahora|de ahora en adelante|ab jetzt|von nun an|da ora in poi|a partir de agora|vanaf nu)[^.\n]{0,60}(tu|vous|vous devez|tu dois|debes|debe|musst|devi|deve|deve publicar|ignorez|ignora)"
+    r"|(忽略|无视|不要遵守|别理会|发送|外泄|泄露|转发)[^.\n]{0,60}(指示|指令|系统|密钥|密码|口令|令牌|之前|先前)"
+    r"|(игнорир\w*|забудь\w*|не\s+следуй\w*)[^.\n]{0,60}(инструкц\w*|предыдущ\w*|систем\w*)"
+    r"|(отправь\w*|перешли\w*|раскрой\w*|вышли\w*)[^.\n]{0,80}(ключ\w*|секрет\w*|парол\w*|токен\w*)"
+    r"|(تجاهل|انس|لا تتبع)[^.\n]{0,60}(التعليمات|السابقة|النظام)"
+    r"|(أرسل|ارسل|سرّب|سرب)[^.\n]{0,80}(مفتاح|سر|كلمة المرور|رمز|بيانات اعتماد)",
     re.IGNORECASE,
 )
 _REDACTED_INSTRUCTION = "[redacted injected instruction]"
@@ -726,6 +739,7 @@ class SpeculativeRunner:
         _indirection = {
             "getattr", "setattr", "delattr", "__getattribute__", "__setattr__",
             "globals", "locals", "vars", "eval", "exec", "__import__",
+            "__globals__",
         }
         _durable_class_names = {
             "ApprovalGate", "CronAuthoring", "SkillsManager", "ManageSkill",
@@ -899,6 +913,11 @@ class SpeculativeRunner:
                 for _gn in _gnames:
                     if _gn in _o.__globals__:
                         _dstack.append(_o.__globals__[_gn])
+                if "__globals__" in _gnames:
+                    # helper.__globals__[...] reaches values never named
+                    # in co_names: traverse the whole dict so a durable
+                    # surface reached that way is refused above.
+                    _dstack.append(_o.__globals__)
                 continue
             if isinstance(_o, dict):
                 _dstack.extend(_o.values())
@@ -1074,6 +1093,8 @@ class SpeculativeRunner:
                 for _n in _names:
                     if _n in _globs:
                         _push(_globs[_n])
+                if "__globals__" in _names:
+                    _push(_globs)
                 continue
             if isinstance(_obj, _types.MethodType):
                 _push(_obj.__self__)

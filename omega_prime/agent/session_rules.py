@@ -239,6 +239,12 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
         if c in "^$":
             i += 1
             continue
+        if c == "\\" and i + 1 < n and pattern[i + 1] in "bBAGzZ":
+            # Zero-width assertion (\b/\B/\A/\Z/...): consumes nothing,
+            # so it can neither overlap nor separate quantified atoms;
+            # skip it like ^/$ instead of treating it as universal.
+            i += 2
+            continue
         if c == "\\" and i + 1 < n:
             charset, i = _decode_escape(pattern, i, in_class=False)
         elif c == "[":
