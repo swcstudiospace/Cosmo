@@ -1210,67 +1210,6 @@ def _cross_context_is_instruction(
                     _cand_idx_g = {i for i, c in enumerate(_seq_gc) if c}
                     if _candidate_assembles(_seq_g, _cand_idx_g):
                         return True
-                if False:
-                    _items = [(leaf, False) for leaf in _rel_leaves] + [
-                        (leaf, True) for leaf in candidate_leaves
-                    ]
-                    _dead: set[tuple[int, int, bool]] = set()
-                    _budget = [20000]
-
-                    def _dfs(_pos: int, _used: int, _cand_used: bool, _seq: list[str]) -> bool:
-                        while _pos < len(_t) and _t[_pos] == "_":
-                            _pos += 1
-                        if _pos >= len(_t):
-                            if not _cand_used:
-                                return False
-                            _stripped = [
-                                leaf for leaf, is_c in _seq_items if not is_c
-                            ] if False else None
-                            return _assembly_status(
-                                [leaf for _i, leaf in enumerate(_seq) if _i not in _cand_idx_set[0]], _t
-                            )[0] is False and _assembly_status(list(_seq), _t)[0]
-                        _key = (_pos, _used, _cand_used)
-                        if _key in _dead or _budget[0] <= 0:
-                            return False
-                        _budget[0] -= 1
-                        _opts = []
-                        for _i, (_leaf, _is_c) in enumerate(_items):
-                            if _used >> _i & 1:
-                                continue
-                            _best = _assembly_status(_seq + [_leaf], _t)[0]
-                            # Progress proxy: try leaves that keep
-                            # assembly reachable with larger jumps via
-                            # token-prefix matches first.
-                            _norm = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
-                            _score = 0
-                            if _norm and _norm in _t_us[_pos:]:
-                                _score = len(_norm)
-                            elif _norm and _t_us[_pos:_pos + 1] in _norm:
-                                _score = 1
-                            _opts.append((_score, _i))
-                        _opts.sort(reverse=True)
-                        for _score, _i in _opts:
-                            if _score == 0 and _t_us[_pos:_pos + 1] not in re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_items[_i][0]).lower()).replace("_", ""):
-                                continue
-                            _leaf, _is_c = _items[_i]
-                            _seq_items.append((_leaf, _is_c))
-                            _cand_idx_set[0] = set()
-                            _acc = 0
-                            for _j, (_l2, _c2) in enumerate(_seq_items):
-                                if _c2:
-                                    _cand_idx_set[0].add(_j)
-                            if _dfs(_pos, _used | (1 << _i), _cand_used or _is_c, [l for l, _ in _seq_items]):
-                                return True
-                            _seq_items.pop()
-                        _dead.add(_key)
-                        return False
-
-                    _seq_items: list[tuple[str, bool]] = []
-                    _cand_idx_set: list[set[int]] = [set()]
-                    # _dfs completion check uses _cand_idx_set/_seq_items
-                    # maintained above alongside recursion.
-                    if _dfs(0, 0, False, []):
-                        return True
     return False
 
 
@@ -2111,13 +2050,10 @@ class MemorySkillSurface:
             _mid = getattr(request, "memory_id", "")
             _forgotten = self._remembered_by_id.pop(_mid, None) if isinstance(_mid, str) else None
             if _forgotten is not None:
-                self._remembered_texts = [
-                    t for t in self._remembered_texts if t != _forgotten
-                ]
+                if _forgotten in self._remembered_texts:
+                    self._remembered_texts.remove(_forgotten)
             elif isinstance(content, str) and content in self._remembered_texts:
-                self._remembered_texts = [
-                    t for t in self._remembered_texts if t != content
-                ]
+                self._remembered_texts.remove(content)
         if operation == "remember" and isinstance(
             getattr(request, "text", None), str
         ):

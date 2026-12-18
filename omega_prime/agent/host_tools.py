@@ -445,10 +445,12 @@ class HostBridge:
                     _err_ctxs = [_string_leaves(d) for d in self.descriptors()] + [
                         _string_leaves(d) for d in _peer_listed_tools(self, "host")
                     ]
-                    if not _is_isolated_surface(self):
-                        _err_ctxs.extend(_live_remembered_groups())
-                        _err_ctxs.extend(_live_tool_result_groups())
-                        _err_ctxs.extend(_live_session_groups())
+                    _err_ctxs.extend(_live_remembered_groups())
+                    _err_ctxs.extend(_live_tool_result_groups())
+                    _err_ctxs.extend(_live_session_groups())
+                    _err_ctxs.extend(
+                        [list(_l) for _l in getattr(self, "_served_result_leaves", []) or []]
+                    )
                     # Provider-supplied context joins the scan even for
                     # an isolated bridge (peer_names=[]), matching the
                     # success path: it is caller-supplied context, not
@@ -506,10 +508,12 @@ class HostBridge:
                     _ctxs = [_string_leaves(d) for d in self.descriptors()] + [
                         _string_leaves(d) for d in _peer_listed_tools(self, "host")
                     ]
-                    if not _is_isolated_surface(self):
-                        _ctxs.extend(_live_remembered_groups())
-                        _ctxs.extend(_live_tool_result_groups())
-                        _ctxs.extend(_live_session_groups())
+                    _ctxs.extend(_live_remembered_groups())
+                    _ctxs.extend(_live_tool_result_groups())
+                    _ctxs.extend(_live_session_groups())
+                    _ctxs.extend(
+                        [list(_l) for _l in getattr(self, "_served_result_leaves", []) or []]
+                    )
                     _provider = getattr(self, "context_provider", None) or getattr(
                         self, "_context_provider", None
                     )

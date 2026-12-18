@@ -395,7 +395,7 @@ def plan_compaction(
     )
     return plan(
         True,
-        (start, end),
+        (start, end) if primary_only_safe else None,
         keep_from,
         first_reason,
         f"summarize {end - start} oldest unprotected rows, keep from index {keep_from}",

@@ -227,7 +227,11 @@ def _is_unguessable(value: Any) -> bool:
     if any(n % p == 0 and value == value[:p] * (n // p) for p in range(1, n // 2 + 1)):
         return False
     if n >= 32:
-        return len(set(value)) >= 8 and entropy_per_char >= 3.0
+        return (
+            len(set(value)) >= 8
+            and entropy_per_char >= 3.0
+            and all(ch.isalnum() or ch in "-_" for ch in value)
+        )
     # The documented floor is _MIN_SESSION_ID_LENGTH (16): a random
     # 16-31 char token (hex/base64url) meets it. Sample entropy and
     # distinct-count thresholds above the floor reject legitimate

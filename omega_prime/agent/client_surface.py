@@ -1199,6 +1199,7 @@ class ToolDirectory:
         self._retry_after = None
         self._conflict_cache_key = None
         self._conflict_cache_value = False
+        self._served_validation_key = None
 
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now
@@ -1236,8 +1237,6 @@ class ToolDirectory:
             self._validate_tools(tools)
             stored = copy.deepcopy(tools)
             self._validate_tools(stored)
-            served_tools = copy.deepcopy(stored)
-            self._validate_tools(served_tools)
             tools = stored
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
@@ -1279,6 +1278,7 @@ class ToolDirectory:
         self._retry_after = None
         self._conflict_cache_key = None
         self._conflict_cache_value = False
+        self._served_validation_key = None
 
 
 @dataclass

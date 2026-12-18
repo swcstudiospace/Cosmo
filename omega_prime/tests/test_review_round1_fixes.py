@@ -570,9 +570,9 @@ def test_round6_primary_only_replay_incomplete_when_hull_rejected():
     plan = plan_compaction(messages, budget_tokens=100000, keep_recent=2)
     assert plan.primary_only_safe is False
     assert any("summarize_ranges" in r for r in plan.reasons)
-    s, e = plan.summarize_range
-    replayed = messages[:s] + messages[e:]
-    assert any(m.get("content") == instr for m in replayed)
+    assert plan.summarize_range is None
+    covered = {i for s, e in plan.summarize_ranges for i in range(s, e)}
+    assert {0, 2} <= covered and 1 not in covered
 
 
 def test_round6_template_ids_rejected():
