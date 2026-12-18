@@ -428,3 +428,66 @@ def test_steer_origin_rejected_and_consecutive_steers_bounded():
     done = handle2.drain()
     assert done[2].text == "operator work"  # prompt not starved by steer loop
     assert seen[:3] == ["correct", "again", "operator work"]
+
+
+def test_requeue_snapshots_explicit_fields_not_live_item():
+    q = PromptQueue()
+    item = q.submit("work")
+    text, item_id = item.text, item.item_id
+    orig_at, orig_origin = item.submitted_at, item.origin
+    popped = q.next()
+    popped.submitted_at = 0.0
+    popped.origin = "remote"
+    popped.result = "forged"
+    popped.error = "forged"
+    popped.status = PromptStatus.ACTIVE
+    q._requeue(
+        popped,
+        "prompt",
+        text,
+        item_id,
+        status=PromptStatus.QUEUED,
+        result=None,
+        error=None,
+        submitted_at=orig_at,
+        origin=orig_origin,
+    )
+    assert popped.submitted_at == orig_at and popped.origin == orig_origin
+    assert popped.result is None and popped.error is None
+    assert popped.status is PromptStatus.QUEUED
+    assert q.next() is item
+    assert item.submitted_at == orig_at and item.origin == orig_origin
+
+
+def test_pause_requeue_preserves_submitted_at_and_origin_snapshot():
+    seen = []
+    handle = RunHandle(
+        runner=lambda item: seen.append(
+            (item.text, item.submitted_at, item.origin)
+        ) or item.text
+    )
+    fired = []
+    holder = {}
+
+    def listener(event):
+        if event.kind == "prompt_started" and not fired:
+            fired.append(True)
+            item = holder["item"]
+            item.submitted_at = 0.0
+            item.origin = "remote"
+            item.result = "forged"
+            item.error = "forged"
+            item.status = PromptStatus.DONE
+            handle.pause()
+
+    handle.subscribe(listener)
+    item = handle.submit_text("one")
+    holder["item"] = item
+    orig_at, orig_origin = item.submitted_at, item.origin
+    assert handle.drain() == []
+    assert item.submitted_at == orig_at and item.origin == orig_origin
+    assert item.result is None and item.error is None
+    assert item.status is PromptStatus.QUEUED
+    assert [d.text for d in handle.resume()] == ["one"]
+    assert seen == [("one", orig_at, orig_origin)]
+    assert item.submitted_at == orig_at and item.origin == orig_origin

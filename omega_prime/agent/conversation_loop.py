@@ -1169,7 +1169,17 @@ class PromptQueue:
             self._items.append(entry)
 
     def _requeue(
-        self, item: PromptItem, kind: str, text: str | None = None, item_id: str | None = None
+        self,
+        item: PromptItem,
+        kind: str,
+        text: str,
+        item_id: str,
+        *,
+        status: PromptStatus,
+        result: Any,
+        error: str | None,
+        submitted_at: float,
+        origin: str,
     ) -> None:
         """Put a popped item back, honouring steer priority for new steers.
 
@@ -1177,8 +1187,22 @@ class PromptQueue:
         out (e.g. submitted during its ``prompt_started`` emit) but ahead
         of queued prompts; a requeued steer returns to the front, ahead of
         later-submitted steers.
+
+        The entry is built only from the explicit snapshot fields passed
+        by the caller (the values _pop_next restored), never from the
+        live item, which a ``prompt_started`` subscriber may have mutated
+        after the pop; the live item is restored from the same fields so
+        the two cannot diverge.
         """
-        entry = (item, kind, item.text if text is None else text, item.item_id if item_id is None else item_id, item.status, item.result, item.error, item.submitted_at, item.origin)
+        item.kind = kind
+        item.text = text
+        item.item_id = item_id
+        item.status = status
+        item.result = result
+        item.error = error
+        item.submitted_at = submitted_at
+        item.origin = origin
+        entry = (item, kind, text, item_id, status, result, error, submitted_at, origin)
         if kind == "steer":
             self._items.appendleft(entry)
             return
@@ -1551,7 +1575,17 @@ class RunHandle:
                 item.submitted_at = snap_submitted_at
                 item.origin = snap_origin
                 item.status = PromptStatus.QUEUED
-                self.queue._requeue(item, popped_kind, popped_text, popped_id)
+                self.queue._requeue(
+                    item,
+                    popped_kind,
+                    popped_text,
+                    popped_id,
+                    status=PromptStatus.QUEUED,
+                    result=snap_result,
+                    error=snap_error,
+                    submitted_at=snap_submitted_at,
+                    origin=snap_origin,
+                )
                 return None
             if self.state in (RunState.FINISHED, RunState.FAILED):
                 self._started_item = None
