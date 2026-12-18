@@ -88,6 +88,10 @@ _SUMMARY_CLOSE = "</context_summary>"
 # ("s1", "victim") can be pre-claimed/squatted by whoever guesses them
 # first, locking the legitimate owner out permanently.
 _MIN_SESSION_ID_LENGTH = 16
+# Owner is the bearer credential once a session_id leaks, so it needs the
+# same unguessability floor: a predictable owner ("alice", "a") must never
+# be claimable as the sole secret guarding a session.
+_MIN_OWNER_LENGTH = 16
 _UNSET = object()
 
 
@@ -109,10 +113,13 @@ def _has_forged_summary(content: Any) -> bool:
     """True when any text leaf is shaped like a compaction summary row."""
     if isinstance(content, str):
         return content.lstrip().startswith("<context_summary")
-    if isinstance(content, (list, tuple)):
+    if isinstance(content, (list, tuple, set, frozenset)):
         return any(_has_forged_summary(part) for part in content)
     if isinstance(content, dict):
-        return any(_has_forged_summary(value) for value in content.values())
+        return any(
+            _has_forged_summary(key) or _has_forged_summary(value)
+            for key, value in content.items()
+        )
     return False
 
 
@@ -270,8 +277,11 @@ class SessionIndex:
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""
         existing = self._sessions.get(stored.session_id)
         if existing is None:
-            if not effective_owner:
-                raise ValueError("session owner required to claim a session_id")
+            if len(effective_owner) < _MIN_OWNER_LENGTH:
+                raise ValueError(
+                    "session owner required to claim a session_id "
+                    f"(at least {_MIN_OWNER_LENGTH} characters)"
+                )
         else:
             explicit_owner = owner if isinstance(owner, str) else ""
             # Fall back to record.owner when no owner argument was given.
@@ -279,11 +289,11 @@ class SessionIndex:
                 explicit_owner = effective_owner
             stored_owner = self._owners.get(stored.session_id, "")
             if not stored_owner:
-                # Legacy unowned record: first owner to present one claims it.
-                if not explicit_owner:
+                # Legacy unowned record: first usable owner claims it.
+                if len(explicit_owner) < _MIN_OWNER_LENGTH:
                     return _denied_copy(existing)
             elif (
-                not explicit_owner
+                len(explicit_owner) < _MIN_OWNER_LENGTH
                 or not _owners_equal(explicit_owner, stored_owner)
             ):
                 return _denied_copy(existing)
@@ -301,9 +311,9 @@ class SessionIndex:
             return False
         stored_owner = self._owners.get(session_id, "")
         return (
-            bool(stored_owner)
+            len(stored_owner) >= _MIN_OWNER_LENGTH
             and isinstance(owner, str)
-            and bool(owner)
+            and len(owner) >= _MIN_OWNER_LENGTH
             and _owners_equal(owner, stored_owner)
         )
 

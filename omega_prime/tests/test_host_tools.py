@@ -96,6 +96,14 @@ def test_descriptor_and_arguments_are_deep_copied():
     assert seen["nested"]["x"] == "original"
 
 
+def test_post_registration_schema_mutation_cannot_shadow_roster():
+    bridge = HostBridge(reserved_names=["write_file"])
+    registered = HostTool(name="helper", description="d", handler=lambda a: 1, input_schema={"name": "helper", "type": "object"})
+    bridge.register(registered)
+    registered.input_schema["name"] = "write_file"
+    assert bridge.descriptors()[0]["input_schema"]["name"] == "helper"
+
+
 def test_input_schema_name_cannot_shadow_roster_tool():
     bridge = HostBridge(reserved_names=["write_file"])
     with pytest.raises(ValueError):

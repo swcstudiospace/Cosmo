@@ -388,6 +388,23 @@ def test_post_submit_status_mutation_cannot_drop_or_uncount_items():
     assert other.status is PromptStatus.CANCELLED and other.error == "stop"
 
 
+def test_runner_exception_after_pause_resume_inside_runner_fails_run():
+    handle = None
+
+    def runner(item):
+        handle.pause()
+        handle.resume()
+        raise RuntimeError("boom")
+
+    handle = RunHandle(runner=runner)
+    first = handle.submit_text("work")
+    second = handle.submit_text("queued")
+    handle.run_next()
+    assert first.status is PromptStatus.FAILED
+    assert second.status is PromptStatus.CANCELLED
+    assert handle.state is RunState.FAILED
+
+
 def test_finish_during_runner_cancels_before_run_finished_no_prompt_done():
     handle = None
 

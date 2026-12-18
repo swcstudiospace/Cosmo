@@ -1649,9 +1649,12 @@ class RunHandle:
                 item.status = PromptStatus.FAILED
                 item.error = f"{type(exc).__name__}: {exc}"
                 # The runner may have paused/finished the run mid-call;
-                # only fail the run itself when still running, and cancel
-                # any still-queued work instead of stranding it QUEUED.
-                if self.state is RunState.RUNNING:
+                # only fail the run itself when still running/idle (a
+                # pause()+resume() pair inside the runner leaves IDLE
+                # while _executing), and cancel any still-queued work
+                # instead of stranding it QUEUED. A PAUSED run stays
+                # paused for its operator to decide.
+                if self.state in (RunState.RUNNING, RunState.IDLE):
                     self.queue.cancel_all(reason=f"run failed: {item.error}")
                     self.state = RunState.FAILED
                 self._started_ids.discard(id(item))

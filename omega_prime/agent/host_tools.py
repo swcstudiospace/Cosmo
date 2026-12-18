@@ -104,7 +104,17 @@ class HostBridge:
             )
         if not isinstance(tool.read_only, bool):
             raise ValueError(f"host tool {tool.name!r} read_only must be a bool")
-        self._tools[tool.name] = tool
+        # Snapshot: HostTool is only shallowly frozen, so storing the
+        # caller's object would let post-registration mutation of
+        # input_schema smuggle a reserved name past this check.
+        stored = HostTool(
+            name=tool.name,
+            description=tool.description,
+            handler=tool.handler,
+            input_schema=copy.deepcopy(tool.input_schema),
+            read_only=tool.read_only,
+        )
+        self._tools[tool.name] = stored
         return tool
 
     def unregister(self, name: str) -> bool:
