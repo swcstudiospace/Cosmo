@@ -203,6 +203,30 @@ def test_subscriber_pause_during_prompt_started_prevents_runner_until_resume():
     assert seen == ["one", "two"]
 
 
+def test_pause_during_prompt_started_steer_first_and_single_start():
+    seen = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    fired = []
+
+    def listener(event):
+        if event.kind == "prompt_started" and not fired:
+            fired.append(True)
+            handle.submit_steer("correct course")
+            handle.pause()
+
+    handle.subscribe(listener)
+    first = handle.submit_text("one")
+    handle.submit_text("two")
+    assert handle.drain() == []
+    assert seen == []
+    assert [d.text for d in handle.resume()] == ["correct course", "one", "two"]
+    starts = [
+        e for e in handle.events
+        if e.kind == "prompt_started" and e.detail.get("item_id") == first.item_id
+    ]
+    assert len(starts) == 1
+
+
 def test_subscriber_finish_during_prompt_started_prevents_runner():
     seen = []
     handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)

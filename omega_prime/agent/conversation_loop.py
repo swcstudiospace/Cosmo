@@ -1121,6 +1121,33 @@ class PromptQueue:
         else:
             self._items.append(entry)
 
+    def _requeue(self, item: PromptItem, kind: str) -> None:
+        """Put a popped item back, honouring steer priority for new steers.
+
+        A requeued prompt goes behind any steer items queued while it was
+        out (e.g. submitted during its ``prompt_started`` emit) but ahead
+        of queued prompts; a requeued steer returns to the front, ahead of
+        later-submitted steers.
+        """
+        entry = (item, kind)
+        if kind == "steer":
+            self._items.appendleft(entry)
+            return
+        pos = 0
+        for _existing, existing_kind in self._items:
+            if existing_kind == "steer":
+                pos += 1
+            else:
+                break
+        if pos == 0:
+            self._items.appendleft(entry)
+        elif pos >= len(self._items):
+            self._items.append(entry)
+        else:
+            self._items.rotate(-pos)
+            self._items.appendleft(entry)
+            self._items.rotate(pos)
+
     def next(self) -> PromptItem | None:
         """Pop the next queued item and mark it active, or return None."""
         while self._items:
@@ -1189,6 +1216,10 @@ class RunHandle:
         self.events: list[AgentEvent] = []
         self.finish_reason: str | None = None
         self._listeners: list[Any] = []
+        # id(item) whose prompt_started was emitted but which has not yet
+        # reached a terminal event (e.g. paused during the emit and
+        # requeued); such an item must not emit prompt_started again.
+        self._started_ids: set[int] = set()
 
     # -- events ---------------------------------------------------------
     def _emit(self, kind: str, **detail: Any) -> AgentEvent:
@@ -1283,16 +1314,22 @@ class RunHandle:
         # through prompt_done/prompt_failed: a subscriber calling
         # run_next()/drain() during those emits must not pop later items
         # ahead of this item's runner.
+        popped_kind = item.kind
         self._executing = True
         try:
-            self._emit("prompt_started", item_id=item.item_id, prompt_kind=item.kind)
+            if id(item) not in self._started_ids:
+                self._started_ids.add(id(item))
+                self._emit(
+                    "prompt_started", item_id=item.item_id, prompt_kind=item.kind
+                )
             # A subscriber may pause()/finish() during prompt_started;
-            # honour that before the runner runs. Paused work goes back
-            # to the front of the queue so resume() delivers it in order;
-            # work on a terminal run is cancelled, never run.
+            # honour that before the runner runs. Paused work is requeued
+            # behind any steer submitted during the emit (steer-ahead
+            # semantics) and ahead of queued prompts; work on a terminal
+            # run is cancelled, never run.
             if self.state is RunState.PAUSED:
                 item.status = PromptStatus.QUEUED
-                self.queue._items.appendleft((item, item.kind))
+                self.queue._requeue(item, popped_kind)
                 return None
             if self.state in (RunState.FINISHED, RunState.FAILED):
                 item.status = PromptStatus.CANCELLED
@@ -1301,6 +1338,7 @@ class RunHandle:
                     if self.finish_reason
                     else "run finished before item ran"
                 )
+                self._started_ids.discard(id(item))
                 return None
             try:
                 item.result = self.runner(item)
@@ -1313,6 +1351,7 @@ class RunHandle:
                 if self.state is RunState.RUNNING:
                     self.queue.cancel_all(reason=f"run failed: {item.error}")
                     self.state = RunState.FAILED
+                self._started_ids.discard(id(item))
                 self._emit(
                     "prompt_failed", item_id=item.item_id, error=item.error
                 )
@@ -1322,6 +1361,7 @@ class RunHandle:
             # runner paused/finished mid-call; only the IDLE transition
             # is re-checked (after _emit, so a subscriber pause()/finish()
             # is not overwritten).
+            self._started_ids.discard(id(item))
             self._emit("prompt_done", item_id=item.item_id)
             if self.state is RunState.RUNNING and len(self.queue) == 0:
                 self.state = RunState.IDLE

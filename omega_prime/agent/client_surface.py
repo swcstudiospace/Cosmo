@@ -57,11 +57,20 @@ class ToolDirectory:
 
     ``refresh`` is the caller's fetcher; the directory only decides *when* a
     fetch is needed. A failed refresh keeps serving the last good listing and
-    records the error — a flaky server must not empty the client's world.
+    records the error — a flaky server must not empty the client's world —
+    but only up to ``max_stale_seconds`` past the last successful fetch
+    (``None`` means unbounded). Beyond that bound the listing is dropped
+    rather than trusted indefinitely.
     """
 
-    def __init__(self, *, ttl_seconds: float = 60.0) -> None:
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = 60.0,
+        max_stale_seconds: float | None = 300.0,
+    ) -> None:
         self.ttl_seconds = ttl_seconds
+        self.max_stale_seconds = max_stale_seconds
         self._tools: list[dict[str, Any]] = []
         self._fetched_at: float | None = None
         self.last_error: str | None = None
@@ -84,6 +93,14 @@ class ToolDirectory:
             tools = copy.deepcopy(tools)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
+            if (
+                self.max_stale_seconds is not None
+                and self._fetched_at is not None
+                and moment - self._fetched_at >= self.max_stale_seconds
+            ):
+                self._tools = []
+                self._fetched_at = None
+                return []
             return copy.deepcopy(self._tools)
         self._tools = tools
         self._fetched_at = moment
@@ -125,10 +142,14 @@ class RequestCorrelator:
     def expired(
         self, *, older_than: float, now: float | None = None
     ) -> tuple[str, ...]:
+        """Evict pending requests older than ``older_than``; return their ids."""
         moment = time.time() if now is None else now
-        return tuple(
+        expired_ids = tuple(
             rid for rid, p in self._pending.items() if moment - p.sent_at > older_than
         )
+        for rid in expired_ids:
+            del self._pending[rid]
+        return expired_ids
 
     @property
     def pending_count(self) -> int:

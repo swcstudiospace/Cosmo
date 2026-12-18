@@ -60,6 +60,27 @@ def test_request_correlator_reports_expired_pending():
     assert correlator.expired(older_than=30, now=100.0) == (rid,)
 
 
+def test_tool_directory_drops_listing_beyond_max_staleness():
+    def fail():
+        raise RuntimeError("down")
+
+    directory = ToolDirectory(ttl_seconds=10, max_stale_seconds=30)
+    assert directory.get(lambda: [{"name": "ok"}], now=0.0) == [{"name": "ok"}]
+    assert directory.get(fail, now=20.0) == [{"name": "ok"}]
+    assert directory.get(fail, now=100.0) == []
+    assert directory.get(fail, now=101.0) == []
+
+
+def test_request_correlator_expired_evicts_pending():
+    correlator = RequestCorrelator()
+    rid = correlator.open("ping", now=0.0)
+    assert correlator.expired(older_than=30, now=100.0) == (rid,)
+    assert correlator.pending_count == 0
+    assert correlator.expired(older_than=30, now=100.0) == ()
+    with pytest.raises(KeyError):
+        correlator.resolve(rid)
+
+
 def test_tool_directory_rejects_non_dict_entries_and_backwards_clock():
     calls = []
 

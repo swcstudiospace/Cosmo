@@ -94,6 +94,26 @@ def test_search_tolerates_non_string_query_title_tags_and_list_content():
     assert idx.search_transcript("s", "deploy") == (0,)
 
 
+def test_post_add_and_get_mutation_do_not_rewrite_indexed_state():
+    idx = SessionIndex()
+    rec = record("s1", "deploy", ["hello world"], updated=1.0, tags=("ops",))
+    idx.add(rec)
+    rec.title = "changed"
+    rec.tags = ("other",)
+    rec.messages[0]["content"] = "nothing"
+    rec.updated_at = 99.0
+    rec.session_id = "hijacked"
+    assert [h.session_id for h in idx.search("deploy")] == ["s1"]
+    assert [h.session_id for h in idx.search("world")] == ["s1"]
+    assert idx.search("changed") == [] and idx.search("nothing") == []
+    got = idx.get("s1")
+    assert got is not None and got.title == "deploy" and got.session_id == "s1"
+    got.title = "mutated"
+    got.messages[0]["content"] = "mutated"
+    assert idx.get("s1").title == "deploy"
+    assert plan_resume(idx, "s1").messages[0]["content"] == "hello world"
+
+
 def test_search_tolerates_non_numeric_updated_at_ties_and_non_dict_last_message():
     idx = SessionIndex()
     idx.add(SessionRecord(session_id="a", title=None, messages=[{"role": "user", "content": "deploy"}], updated_at=None))

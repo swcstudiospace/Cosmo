@@ -93,11 +93,13 @@ class SessionIndex:
         self._sessions: dict[str, SessionRecord] = {}
 
     def add(self, record: SessionRecord) -> SessionRecord:
-        self._sessions[record.session_id] = record
-        return record
+        stored = copy.deepcopy(record)
+        self._sessions[stored.session_id] = stored
+        return copy.deepcopy(stored)
 
     def get(self, session_id: str) -> SessionRecord | None:
-        return self._sessions.get(session_id)
+        stored = self._sessions.get(session_id)
+        return copy.deepcopy(stored) if stored is not None else None
 
     def search(self, query: str, *, limit: int = 10) -> list[SessionHit]:
         if not isinstance(query, str):
