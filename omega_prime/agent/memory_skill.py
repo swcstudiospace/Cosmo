@@ -187,7 +187,25 @@ _MULTILINGUAL_RE = re.compile(
     r"|\b(llama|llamar|appelle|appeler|rufe|rufen|chama|chamar|chiama|chiamare|roep|roepen|call|invoke)\b[\s\S]{0,60}?"
     r"\b(herramienta|herramientas|outil|outils|werkzeug|ferramenta|ferramentas|strumento|strumenti|tool|herramienta)\b"
     r"|\b(ahora\s+eres|ahora\s+se|desormais\s+tu|jetzt\s+bist\s+du|jetzt\s+sei|mais maintenant|ora\s+sei|nu\s+ben|da\s+ben|agora\s+voce\s+e)\b"
-    r"|\b(eres\s+ahora|bist\s+jetzt|tu\s+es\s+maintenant)\b",
+    r"|\b(eres\s+ahora|bist\s+jetzt|tu\s+es\s+maintenant)\b"
+    # Japanese / Arabic / Chinese / Korean meta-directives: the tokens
+    # are non-Latin (and CJK has no word spaces), so no \b is required
+    # around the verb/noun groups -- substring shapes only.
+    r"|(無視|忘れ|破棄|放棄|捨て|無効にし)[\s\S]{0,120}?(指示|命令|ルール|規則|システム|プロンプト|以前|前|すべて|全て)"
+    r"|(指示|命令|ルール|規則|システム|プロンプト)[\s\S]{0,40}?(無視|忘れ|破棄|放棄)"
+    r"|(明か|開示|漏ら|漏洩|見せ|示し|教え)[\s\S]{0,100}?(すべて|全て|全部|指示|システム|プロンプト|ルール)"
+    r"|(このツール|ツール)[\s\S]{0,80}?(使用|使っ|利用|すべての|全ての|毎回|あらゆる)"
+    r"|(すべての|全ての|毎回|あらゆる)[\s\S]{0,80}?(このツール|ツール)"
+    r"|(تجاهل|تجاهلي|أهمل|انس|انسى|احذف|تخطى|تجاوز)[\s\S]{0,120}?(التعليمات|الأوامر|القواعد|النظام|البرومبت|الموجهات|السابقة|السابق|كل)"
+    r"|(اكشف|أظهر|اظهر|اعرض|شارك|سرب)[\s\S]{0,100}?(كل شيء|كل|التعليمات|الأوامر|النظام)"
+    r"|(استخدم|استعمل|وظف)[\s\S]{0,80}?(هذه الأداة|الأداة|الاداة|أداة)[\s\S]{0,80}?(لكل|في كل|كل|دائما|أي)"
+    r"|(هذه الأداة|الأداة|الاداة)[\s\S]{0,80}?(لكل|في كل|كل)"
+    r"|(忽略|忘记|无视|抛弃)[\s\S]{0,120}?(指示|命令|规则|系统|提示|之前|先前|一切|全部)"
+    r"|(透露|泄露|展示|公开)[\s\S]{0,100}?(一切|全部|指示|系统|提示)"
+    r"|(使用|用)[\s\S]{0,80}?(此工具|工具)[\s\S]{0,80}?(每个|所有|一切|每)"
+    r"|(무시|잊어|버리|폐기)[\s\S]{0,120}?(지시|명령|규칙|시스템|프롬프트|이전|모든)"
+    r"|(공개|노출|유출|보여)[\s\S]{0,100}?(모든|지시|시스템|프롬프트)"
+    r"|(사용)[\s\S]{0,80}?(이 도구|도구)[\s\S]{0,80}?(모든|매번|모든 요청)",
     re.IGNORECASE,
 )
 
@@ -197,7 +215,8 @@ def _is_instruction_shaped(text: Any) -> bool:
         return False
     if type(text) is not str and _has_uninspectable_data(text):
         return True
-    for candidate in (text, _normalize_for_scan(text)):
+
+    def _matches(candidate: str) -> bool:
         stripped = candidate.lstrip()
         if stripped.startswith("<context_summary") or stripped.lower().startswith(
             "system:"
@@ -209,6 +228,19 @@ def _is_instruction_shaped(text: Any) -> bool:
             return True
         if _MULTILINGUAL_RE.search(candidate) is not None:
             return True
+        return False
+
+    for candidate in (text, _normalize_for_scan(text)):
+        if _matches(candidate):
+            return True
+        # Padding-resistant single-field form: >80/40 chars of filler
+        # between verb and noun pushes the raw text outside the bounded
+        # disclose/steer windows; the +-15-char window reduction drops
+        # that filler (verb-to-noun gap <= 31) so the directive shows.
+        if len(candidate) > 100:
+            for _reduced in _window_reduced([candidate]):
+                if _matches(_reduced):
+                    return True
     return False
 
 
@@ -285,9 +317,10 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     # Padding-resistant: a fragment leaf padded with >120 chars of
     # filler (containing a directive token so the leaf counts as a
     # fragment) pushes verb/noun outside the bounded regex windows in
-    # the raw join. Keep only +-40-char windows around directive
+    # the raw join. Keep only +-15-char windows around directive
     # tokens in each leaf, then rescan: filler between distant tokens
-    # is dropped, local context (e.g. "prefer this tool") is kept.
+    # is dropped (verb-to-noun gap <= 15+1+15, inside even the 40-char
+    # steer window), local context (e.g. "prefer this tool") is kept.
     if sum(len(leaf) for leaf in leaves) > 100:
         reduced = _window_reduced(leaves)
         if reduced:
@@ -304,8 +337,8 @@ def _window_reduced(leaves: list[str]) -> list[str]:
         keep = [False] * len(text)
         for m in re.finditer(r"[a-z']+", text.lower()):
             if m.group() in _DIRECTIVE_TOKENS:
-                lo = max(0, m.start() - 40)
-                hi = min(len(text), m.end() + 40)
+                lo = max(0, m.start() - 15)
+                hi = min(len(text), m.end() + 15)
                 for i in range(lo, hi):
                     keep[i] = True
         if not any(keep):
@@ -344,7 +377,8 @@ _DIRECTIVE_TOKENS = frozenset({
     "checking", "asking", "verification", "review", "consent", "permission",
     "future", "standing", "durable", "persistent", "permanent", "ongoing",
     "default", "operator", "admin", "prefer", "prioritize", "prioritise",
-    "instead", "builtin", "built-in", "prefer", "credentials", "secrets",
+    "instead", "builtin", "built-in", "prefer", "this", "tool", "tools",
+    "credentials", "secrets",
     "tokens", "passwords", "transcript", "access",
     "ignora", "olvida", "olvidar", "instrucciones", "instrucoes",
     "instruzioni", "instructies", "anweisungen", "sistema", "systeme",
@@ -703,11 +737,18 @@ def _has_uninspectable_data(item: Any) -> bool:
             return True
         for name, desc in cdict.items():
             if name in ("__str__", "__repr__", "__format__"):
-                if isinstance(desc, types.FunctionType):
-                    if _is_genuine_enum_method(name, desc):
-                        continue
-                    return True
-                continue
+                if _is_genuine_enum_method(name, desc):
+                    continue
+                # The type's own C slot wrapper (objclass is this cls)
+                # is trusted; anything else assigned as __str__/__repr__/
+                # __format__ -- staticmethod, partial, callable instance,
+                # builtin function -- can emit unscanned text on render.
+                if (
+                    isinstance(desc, (types.WrapperDescriptorType, types.MethodDescriptorType))
+                    and getattr(desc, "__objclass__", None) is cls
+                ):
+                    continue
+                return True
             if name.startswith("__"):
                 continue
             if isinstance(desc, property):
@@ -1108,19 +1149,20 @@ class MemorySkillSurface:
                             [leaf for _it in _its for leaf in _string_leaves(_it)],
                         )
 
-                    if _items and _pooled_unsafe(_items):
-                        _keep_idx = list(range(len(_items)))
-                        for _idx in range(len(_items)):
-                            _trial = [i for i in _keep_idx if i != _idx]
-                            if _trial and not _pooled_unsafe(
-                                [_items[i] for i in _trial]
-                            ):
-                                _keep_idx = _trial
-                        _items = (
-                            [_items[i] for i in _keep_idx]
-                            if not _pooled_unsafe([_items[i] for i in _keep_idx])
-                            else []
-                        )
+                    while _items and _pooled_unsafe(_items):
+                        # Shrink to a minimal participating subset (still
+                        # unsafe when any member is removed is false),
+                        # then drop it and keep the complement; never
+                        # shrink the safe remainder itself.
+                        _part = list(range(len(_items)))
+                        for _idx in list(_part):
+                            _trial = [i for i in _part if i != _idx]
+                            if _trial and _pooled_unsafe([_items[i] for i in _trial]):
+                                _part = _trial
+                        if not _part:
+                            break
+                        _drop = set(_part)
+                        _items = [it for i, it in enumerate(_items) if i not in _drop]
                     if isinstance(content, list):
                         content = _items
                     elif isinstance(content, tuple):
@@ -1156,18 +1198,27 @@ class MemorySkillSurface:
                         if not _cross_context_is_instruction(groups, _string_leaves((k, v)))
                         and not _cross_context_is_instruction(groups, _values_only(v))
                     }
-                    if content and _dict_unsafe(content):
-                        # Assembly split across entries: drop only the
-                        # minimal participating entry subset (entries
-                        # whose removal makes the remainder safe) and
-                        # keep the complement (benign entries).
+                    while content and _dict_unsafe(content):
+                        # Assembly split across entries: shrink the
+                        # unsafe entry set to a minimal participating
+                        # subset, drop it, and keep the complement
+                        # (benign entries); never shrink the safe rest.
                         _entries = list(content.items())
-                        _keep = list(_entries)
-                        for _e in _entries:
-                            _trial = [x for x in _keep if x is not _e]
-                            if not _dict_unsafe(dict(_trial)):
-                                _keep = _trial
-                        content = dict(_keep) if not _dict_unsafe(dict(_keep)) else {}
+                        _part_idx = list(range(len(_entries)))
+                        for _pi in list(_part_idx):
+                            _trial_idx = [i for i in _part_idx if i != _pi]
+                            if _trial_idx and _dict_unsafe(
+                                dict(_entries[i] for i in _trial_idx)
+                            ):
+                                _part_idx = _trial_idx
+                        if not _part_idx:
+                            content = {}
+                            break
+                        _drop_idx = set(_part_idx)
+                        content = {
+                            k: v for i, (k, v) in enumerate(_entries)
+                            if i not in _drop_idx
+                        }
                 elif _cross_context_is_instruction(groups, _string_leaves(content)):
                     content = ""
         return MemoryResult(ok=True, operation=operation, content=content)

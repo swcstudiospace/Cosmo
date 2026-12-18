@@ -340,14 +340,17 @@ def plan_compaction(
     # instruction row sits inside the recent window (that row is in
     # ranges, not in the verbatim tail's kept set).
     hull = (ranges[0][0], ranges[-1][1])
-    # The primary range must alone remove every instruction span: a
-    # consumer replacing only summarize_range would otherwise keep
-    # earlier fragments verbatim before keep_from and they would
-    # reassemble across a protected row. So the primary is always the
-    # hull of all ranges; protected rows inside the hull are preserved
-    # by mechanics (they are in protected_indices and in no range of
-    # summarize_ranges, which remain the precise spans).
-    start, end = hull
+    # The primary range must never contain a protected row (module
+    # invariant): a consumer replacing only summarize_range would
+    # delete a genuine protected row inside the hull. Use the hull
+    # only when it contains no protected row; otherwise the primary
+    # is the chosen span and mechanics must consume all of
+    # ``summarize_ranges`` (the precise spans, in none of which a
+    # protected row falls).
+    if any(hull[0] <= p < hull[1] for p in protected):
+        start, end = chosen
+    else:
+        start, end = hull
     if overflow == 0:
         first_reason = "within budget but instruction-shaped rows would be kept verbatim"
     else:

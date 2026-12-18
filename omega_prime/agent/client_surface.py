@@ -594,6 +594,21 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
             _peer_descs, {_g}
         ):
             return True
+    # Same cross-side assembly over ALL leaves (not descriptions only):
+    # a guarded name split across the sides' input_schema (or other
+    # non-description) leaves assembles in the combined listing.
+    _prim_all = [leaf for t in primary for leaf in _strings_in(t)]
+    _peer_all = [leaf for t in peers for leaf in _strings_in(t)]
+    _merged_all = [leaf for t in merged for leaf in _strings_in(t)]
+    for _g in guarded_set:
+        if (
+            _leaves_form_guarded_name(_prim_all + _peer_all, {_g})
+            or _leaves_form_guarded_name(_peer_all + _prim_all, {_g})
+            or _leaves_form_guarded_name(_merged_all, {_g})
+        ) and not _leaves_form_guarded_name(_prim_all, {_g}) and not _leaves_form_guarded_name(
+            _peer_all, {_g}
+        ):
+            return True
     return False
 
 
