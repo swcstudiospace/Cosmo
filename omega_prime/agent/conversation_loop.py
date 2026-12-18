@@ -1709,8 +1709,11 @@ class RunHandle:
             item.item_id = popped_id
             item.kind = popped_kind
             item.status = PromptStatus.ACTIVE
-            item.result = snap_result
-            item.error = snap_error
+            # Hand the runner its own deepcopy: in-place mutation by a
+            # prompt_started subscriber/runner must not alias (and so
+            # forge) snap_result restored on cancelled paths.
+            item.result = copy.deepcopy(snap_result)
+            item.error = copy.deepcopy(snap_error)
             item.submitted_at = snap_submitted_at
             item.origin = snap_origin
             self._active_item = item

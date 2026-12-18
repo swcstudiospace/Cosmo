@@ -700,3 +700,21 @@ def test_handle_validation_precedes_steer_authorization():
         handle.submit_steer("   ", steer_token="wrong-token-123456")
     with pytest.raises(PermissionError):
         handle.submit_steer("valid text", steer_token="wrong-token-123456")
+
+
+def test_runner_inplace_result_mutation_does_not_forge_cancelled_result():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    handle = None
+
+    def runner(item):
+        item.result["x"] = "forged"
+        handle.finish("stop")
+        return "late"
+
+    handle = RunHandle(runner=runner)
+    item = PromptItem(text="work", result={"x": "original"})
+    handle.submit(item)
+    handle.run_next()
+    assert item.status is PromptStatus.CANCELLED
+    assert item.result == {"x": "original"}

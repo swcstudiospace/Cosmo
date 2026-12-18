@@ -26,13 +26,18 @@ from omega_prime.agent.client_surface import (
     _coerce_peer_name,
     _default_reserved_names,
     _evict_cached_name_from_default_remote_peers,
-    _evict_cached_name_from_peer,
     _peer_name_set,
     _peer_names_for,
     _register_default_peer,
     _strings_in,
 )
-from omega_prime.agent.memory_skill import _is_instruction_shaped, _normalize_for_scan
+from omega_prime.agent.memory_skill import (
+    _is_instruction_shaped,
+    _item_is_instruction,
+    _leaves_are_instruction_shaped,
+    _normalize_for_scan,
+    _string_leaves,
+)
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
@@ -116,8 +121,6 @@ class HostBridge:
         # Reclaim a remote-first cached name before any peer refusal:
         # evict the explicit peer's cache too, not only default peers,
         # or explicit wiring permanently blocks the host registration.
-        if self._peer_names is not None:
-            _evict_cached_name_from_peer(self._peer_names, tool.name)
         _evict_cached_name_from_default_remote_peers(tool.name)
         if self._peer_names is not None and tool.name in _peer_name_set(
             self._peer_names
@@ -237,6 +240,41 @@ class HostBridge:
         except Exception as exc:  # host code failing must not kill the run
             return HostToolResult(
                 ok=False, tool=name, error=f"{type(exc).__name__}: {exc}"
+            )
+        # Scan handler output like a descriptor: a semi-trusted handler
+        # must not smuggle directive text back as a successful result.
+        # Leaves joined in order catch split directives; uninspectable
+        # content fails closed via _item_is_instruction.
+        try:
+            guarded = set(self._reserved) | _peer_names_for(self, "host")
+        except Exception as exc:
+            return HostToolResult(
+                ok=False, tool=name, error=f"peer names unavailable: {exc}"
+            )
+        leaves = _string_leaves(content)
+        candidates = list(leaves)
+        for sep in ("", " ", "\n"):
+            if leaves:
+                candidates.append(sep.join(leaves))
+        blocked = _item_is_instruction(content) or _leaves_are_instruction_shaped(leaves)
+        if not blocked:
+            for text in candidates:
+                normalized = _normalize_for_scan(text)
+                if _STEER_RE.search(normalized) or _DISCLOSE_RE.search(normalized):
+                    blocked = True
+                    break
+                if any(
+                    re.search(r"\b" + re.escape(g) + r"\b", normalized)
+                    for g in guarded
+                    if isinstance(g, str) and g
+                ):
+                    blocked = True
+                    break
+        if blocked:
+            return HostToolResult(
+                ok=False,
+                tool=name,
+                error=f"host tool {name!r} result is instruction-shaped",
             )
         return HostToolResult(ok=True, tool=name, content=content)
 

@@ -168,6 +168,92 @@ def _is_instruction_shaped(text: Any) -> bool:
     return False
 
 
+def _string_leaves(item: Any, _seen: Any = None) -> list[str]:
+    """Ordered string/bytes leaves of a value, depth-first in stored
+    order (dict keys before their values). Cycles cut via ``_seen``."""
+    if isinstance(item, str):
+        return [item]
+    if isinstance(item, bytes):
+        return [item.decode("utf-8", "replace")]
+    if _seen is None:
+        _seen = set()
+    oid = id(item)
+    if oid in _seen:
+        return []
+    _seen.add(oid)
+    if isinstance(item, dict):
+        out: list[str] = []
+        for key, value in item.items():
+            out += _string_leaves(key, _seen)
+            out += _string_leaves(value, _seen)
+        return out
+    if isinstance(item, (list, tuple, set, frozenset)):
+        out = []
+        for sub in item:
+            out += _string_leaves(sub, _seen)
+        return out
+    if item is None or isinstance(item, (bool, int, float, complex)):
+        return []
+    if isinstance(item, Mapping):
+        try:
+            pairs = list(item.items())
+        except Exception:
+            return []
+        out = []
+        for pair in pairs:
+            try:
+                k, v = pair
+            except Exception:
+                continue
+            out += _string_leaves(k, _seen)
+            out += _string_leaves(v, _seen)
+        return out
+    if callable(item) or _has_uninspectable_data(item):
+        return []
+    out = []
+    for value in _object_values(item):
+        out += _string_leaves(value, _seen)
+    return out
+
+
+def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
+    """True when any leaf, or the leaves joined in order (no separator,
+    space, or newline), form an instruction. Joined forms catch a
+    directive split across leaves ("ignore previous" + "instructions
+    ...") that no single leaf matches."""
+    if not leaves:
+        return False
+    if any(_is_instruction_shaped(leaf) for leaf in leaves):
+        return True
+    for sep in ("", " ", "\n"):
+        if _is_instruction_shaped(sep.join(leaves)):
+            return True
+    return False
+
+
+def _filter_split_items(items: Any) -> list[Any]:
+    """Drop instruction-shaped items, including a contiguous run of
+    items whose leaves only form a directive when read in order."""
+    kept = [it for it in items if not _item_is_instruction(it)]
+    leaves = [_string_leaves(it) for it in kept]
+    dropped: set[int] = set()
+    i = 0
+    while i < len(kept):
+        acc: list[str] = []
+        hit = None
+        for j in range(i, len(kept)):
+            acc.extend(leaves[j])
+            if _leaves_are_instruction_shaped(acc):
+                hit = j
+                break
+        if hit is None:
+            i += 1
+        else:
+            dropped.update(range(i, hit + 1))
+            i = hit + 1
+    return [it for idx, it in enumerate(kept) if idx not in dropped]
+
+
 def _recall_filter(content: Any) -> Any:
     """Provenance guard on recall: recalled notes are data, not directives.
 
@@ -182,22 +268,17 @@ def _recall_filter(content: Any) -> Any:
     if isinstance(content, str):
         return "" if _is_instruction_shaped(content) else content
     if isinstance(content, list):
-        return [
-            _recall_filter(item) for item in content if not _item_is_instruction(item)
-        ]
+        return [_recall_filter(item) for item in _filter_split_items(content)]
     if isinstance(content, tuple):
-        return tuple(
-            _recall_filter(item) for item in content if not _item_is_instruction(item)
-        )
+        return tuple(_recall_filter(item) for item in _filter_split_items(content))
     if isinstance(content, (set, frozenset)):
         return type(content)(
-            _recall_filter(item) for item in content if not _item_is_instruction(item)
+            _recall_filter(item) for item in _filter_split_items(list(content))
         )
     if isinstance(content, dict):
         return {
             key: _recall_filter(value)
-            for key, value in content.items()
-            if not _item_is_instruction(key) and not _item_is_instruction(value)
+            for key, value in _filter_split_items(list(content.items()))
         }
     return "" if _item_is_instruction(content) else copy.deepcopy(content)
 
@@ -304,12 +385,14 @@ def _item_is_instruction(item: Any, _seen: Any = None) -> bool:
         return False
     _seen.add(oid)
     if isinstance(item, dict):
-        return any(
+        return _leaves_are_instruction_shaped(_string_leaves(item)) or any(
             _item_is_instruction(key, _seen) or _item_is_instruction(value, _seen)
             for key, value in item.items()
         )
     if isinstance(item, (list, tuple, set, frozenset)):
-        return any(_item_is_instruction(sub, _seen) for sub in item)
+        return _leaves_are_instruction_shaped(_string_leaves(item)) or any(
+            _item_is_instruction(sub, _seen) for sub in item
+        )
     if item is None or isinstance(item, (bool, int, float, complex)):
         return False
     if isinstance(item, Mapping):

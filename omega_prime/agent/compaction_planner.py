@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from omega_prime.agent.compression import SUMMARY_KIND
-from omega_prime.agent.memory_skill import _is_instruction_shaped
+from omega_prime.agent.memory_skill import _leaves_are_instruction_shaped, _string_leaves
 
 _CHARS_PER_TOKEN = 4  # documented heuristic; the planner compares like with like
 
@@ -78,18 +78,9 @@ def _is_genuine_summary(message: Any) -> bool:
 
 def _row_is_instruction_shaped(message: Any) -> bool:
     content = message.get("content") if isinstance(message, dict) else message
-    if isinstance(content, str):
-        return _is_instruction_shaped(content)
-    if isinstance(content, bytes):
-        return _is_instruction_shaped(content.decode("utf-8", "replace"))
-    if isinstance(content, (list, tuple, set, frozenset)):
-        return any(_row_is_instruction_shaped(part) for part in content)
-    if isinstance(content, dict):
-        return any(
-            _row_is_instruction_shaped(k) or _row_is_instruction_shaped(v)
-            for k, v in content.items()
-        )
-    return False
+    # Joined in stored order: split leaves forming a directive count
+    # even though no single leaf matches.
+    return _leaves_are_instruction_shaped(_string_leaves(content))
 
 
 def _protected_indices(
@@ -221,16 +212,20 @@ def plan_compaction(
             for i in range(span[0], span[1])
         )
 
-    # An instruction-shaped span must never survive verbatim, so it
-    # outranks an earlier non-instruction span that merely exceeds the
-    # cap: a later isolated instruction span (separated by a protected
-    # row) is chosen even when an earlier span is token-large.
+    # An instruction-shaped span must never survive verbatim, so the
+    # LAST instruction span is chosen: pushing keep_from to its end
+    # leaves every earlier instruction row before keep_from (never
+    # kept verbatim) instead of keeping a later isolated instruction
+    # span (separated by a protected row) in the verbatim tail.
     instruction_spans = [
         s for s in spans if any(i in instruction_idx for i in range(s[0], s[1]))
     ]
     chosen = (
-        next((s for s in instruction_spans if span_tokens(s) > summary_cap), None)
-        or (instruction_spans[0] if instruction_spans else None)
+        next(
+            (s for s in reversed(instruction_spans) if span_tokens(s) > summary_cap),
+            None,
+        )
+        or (instruction_spans[-1] if instruction_spans else None)
         or next((s for s in spans if span_tokens(s) > summary_cap), None)
     )
     if chosen is None:
