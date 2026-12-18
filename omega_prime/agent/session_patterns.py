@@ -304,6 +304,9 @@ def _sanitize_messages(
             leaves = [rendered] if rendered else []
         scan_leaves.append(leaves)
     drop.update(untrusted_idx[i] for i in _split_instruction_indices(scan_leaves))
+    from omega_prime.agent.memory_skill import _guarded_name_row_indices
+
+    drop.update(untrusted_idx[i] for i in _guarded_name_row_indices(scan_leaves))
     if drop:
         out = [m for i, m in enumerate(out) if i not in drop]
     return out

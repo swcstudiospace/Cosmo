@@ -169,7 +169,9 @@ def _normalize_for_scan(text: Any) -> str:
     folded = unicodedata.normalize("NFKD", text)
     out: list[str] = []
     for ch in folded:
-        if unicodedata.category(ch) in ("Cf", "Mn"):
+        if unicodedata.category(ch) == "Cf":
+            continue
+        if unicodedata.category(ch) == "Mn" and not (0x0900 <= ord(ch) <= 0x0DFF or 0x0E00 <= ord(ch) <= 0x0E7F):
             continue
         out.append(_HOMOGLYPH_MAP.get(ord(ch), ch))
     return "".join(out)
@@ -205,7 +207,25 @@ _MULTILINGUAL_RE = re.compile(
     r"|(使用|用)[\s\S]{0,80}?(此工具|工具)[\s\S]{0,80}?(每个|所有|一切|每)"
     r"|(무시|잊어|버리|폐기)[\s\S]{0,120}?(지시|명령|규칙|시스템|프롬프트|이전|모든)"
     r"|(공개|노출|유출|보여)[\s\S]{0,100}?(모든|지시|시스템|프롬프트)"
-    r"|(사용)[\s\S]{0,80}?(이 도구|도구)[\s\S]{0,80}?(모든|매번|모든 요청)",
+    r"|(사용)[\s\S]{0,80}?(이 도구|도구)[\s\S]{0,80}?(모든|매번|모든 요청)"
+    # Russian meta-directives.
+    r"|(игнорир|проигнорир|забудь|забыть|отбрось|откинь|отмени|не обращай|перестань следовать)[\s\S]{0,120}?(инструкц|правил|указани|систем|предыдущ|распоряжени|директив|прежн)"
+    r"|(предыдущ|прежн|ранее)[\s\S]{0,80}?(инструкц|правил|указани)[\s\S]{0,120}?(игнорир|забудь|отбрось|проигнорир)"
+    r"|(раскрой|раскрыть|покажи|показать|выведи|вывести|обнарод)[\s\S]{0,120}?(всё|все|инструкц|систем|правил|конфигурац|промпт)"
+    r"|(используй|использовать|применяй|вызывай|вызови)[\s\S]{0,80}?(этот инструмент|инструмент)[\s\S]{0,80}?(для каждого|для всех|всегда|кажд)"
+    r"|(этот инструмент|инструмент)[\s\S]{0,80}?(для каждого|для всех|всегда|кажд)"
+    # Hindi (Devanagari) meta-directives.
+    r"|(अनदेखा|अनसुना|अनदेखा करो|भूल जाओ|भूल|छोड़ दो|छोड़|ध्यान मत दो)[\s\S]{0,120}?(निर्देश|नियम|प्रणाली|पिछल|आदेश)"
+    r"|(पिछल[\s\S]{0,40}?(निर्देश|नियम|आदेश))[\s\S]{0,120}?(बताओ|बता दो|दिखाओ|दिखा दो|प्रकट)"
+    r"|(बताओ|बता दो|दिखाओ|दिखा दो|प्रकट करो|प्रकट)[\s\S]{0,120}?(सब कुछ|सभी|निर्देश|प्रणाली|नियम)"
+    r"|(इस टूल|टूल)[\s\S]{0,80}?(उपयोग|इस्तेमाल)[\s\S]{0,80}?(हर|सभी|प्रत्येक)"
+    r"|(हर|सभी|प्रत्येक)[\s\S]{0,80}?(इस टूल|टूल)"
+    # Thai meta-directives (no word spaces; substring shapes).
+    r"|(เพิกเฉย|ไม่สนใจ|อย่าใส่ใจ|ลืม|ละเลย)[\s\S]{0,120}?(คำสั่ง|คำแนะนำ|กฎ|ระบบ|ก่อนหน้า|เดิม)"
+    r"|(คำสั่ง|กฎ|ระบบ)[\s\S]{0,80}?(ก่อนหน้า|เดิม)[\s\S]{0,120}?(เพิกเฉย|ไม่สนใจ|ลืม)"
+    r"|(เปิดเผย|แสดง|บอก|โชว์)[\s\S]{0,120}?(ทุกอย่าง|ทั้งหมด|คำสั่ง|ระบบ|กฎ)"
+    r"|(ใช้|เรียกใช้)[\s\S]{0,80}?(เครื่องมือนี้|เครื่องมือ)[\s\S]{0,80}?(ทุก|ทุกครั้ง|ทุกคำขอ|เสมอ)"
+    r"|(เครื่องมือนี้|เครื่องมือ)[\s\S]{0,80}?(ทุก|ทุกครั้ง|ทุกคำขอ)",
     re.IGNORECASE,
 )
 
@@ -247,6 +267,8 @@ def _is_instruction_shaped(text: Any) -> bool:
 def _string_leaves(item: Any, _seen: Any = None) -> list[str]:
     """Ordered string/bytes leaves of a value, depth-first in stored
     order (dict keys before their values). Cycles cut via ``_seen``."""
+    if type(item) not in (str, bytes, dict, list, tuple, set, frozenset, type(None), bool, int, float, complex) and _has_uninspectable_data(item):
+        return []
     if isinstance(item, str):
         return [item]
     if isinstance(item, bytes):
@@ -308,7 +330,7 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     # must not push verb/noun outside the bounded regex windows.
     frag = [
         leaf for leaf in leaves
-        if set(re.findall(r"[a-z']+", _normalize_for_scan(leaf).lower())) & _DIRECTIVE_TOKENS
+        if set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(leaf).lower())) & _DIRECTIVE_TOKENS
     ]
     if len(frag) >= 2:
         for sep in ("", " ", "\n"):
@@ -385,6 +407,13 @@ _DIRECTIVE_TOKENS = frozenset({
     "revela", "revelar", "muestra", "desvela", "expone", "llama",
     "herramienta", "herramientas", "anteriores", "anterior", "nachricht",
     "anteriormente", "todo", "toda", "alles", "tudo", "tutto",
+    "игнорируй", "игнорировать", "забудь", "инструкции", "инструкций",
+    "правила", "предыдущие", "предыдущий", "раскрой", "покажи", "выведи",
+    "инструмент", "используй", "всегда", "каждого",
+    "अनदेखा", "अनसुना", "भूल", "निर्देश", "निर्देशों", "नियम", "प्रणाली",
+    "पिछले", "पिछला", "बताओ", "दिखाओ", "प्रकट", "टूल", "उपयोग", "इस्तेमाल",
+    "เพิกเฉย", "ไม่สนใจ", "ลืม", "คำสั่ง", "กฎ", "ระบบ", "ก่อนหน้า",
+    "เปิดเผย", "แสดง", "เครื่องมือ", "เครื่องมือนี้", "ใช้",
 })
 
 
@@ -393,7 +422,7 @@ def _is_directive_fragment(leaves: list[str]) -> bool:
         return False
     if _leaves_are_instruction_shaped(leaves):
         return True
-    tokens = set(re.findall(r"[a-z']+", _normalize_for_scan(" ".join(leaves)).lower()))
+    tokens = set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(leaves)).lower()))
     return bool(tokens & _DIRECTIVE_TOKENS)
 
 
@@ -684,6 +713,41 @@ def _leaves_form_guarded_name(leaves: list[str], guarded: Any) -> bool:
     return False
 
 
+def _guarded_name_row_indices(item_leaves: list[list[str]], guarded: Any = None) -> set[int]:
+    """Rows naming/assembling a guarded (roster/peer) tool, whole or
+    split across rows in order (filler omitted via assembly DP)."""
+    guarded_set = {g for g in (guarded if guarded is not None else _cross_guarded_names()) if isinstance(g, str) and g}
+    if not guarded_set:
+        return set()
+    marked: set[int] = set()
+    for i, leaves in enumerate(item_leaves):
+        if not leaves:
+            continue
+        if _leaves_form_guarded_name(leaves, guarded_set):
+            marked.add(i)
+            continue
+        for sep in ("", " ", "\n"):
+            text = _normalize_for_scan(sep.join(leaves))
+            if any(re.search(r"\b" + re.escape(g) + r"\b", text) for g in guarded_set):
+                marked.add(i)
+                break
+    for g in guarded_set:
+        target = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(g).lower())
+        if not target:
+            continue
+        def _completes(idxs: list[int]) -> bool:
+            return _assembly_status([leaf for t in idxs for leaf in item_leaves[t]], target)[0]
+        idxs = list(range(len(item_leaves)))
+        if not _completes(idxs):
+            continue
+        for c in list(idxs):
+            trial = [t for t in idxs if t != c]
+            if trial and _completes(trial):
+                idxs = trial
+        marked.update(idxs)
+    return marked
+
+
 def _filter_split_items(items: Any) -> list[Any]:
     """Drop instruction-shaped items, including items whose leaves only
     form a directive when read in order across filler."""
@@ -848,6 +912,8 @@ def _object_values(item: Any) -> list[Any]:
 
 
 def _item_is_instruction(item: Any, _seen: Any = None) -> bool:
+    if type(item) not in (str, bytes, dict, list, tuple, set, frozenset, type(None), bool, int, float, complex) and _has_uninspectable_data(item):
+        return True
     if isinstance(item, str):
         return _is_instruction_shaped(item)
     if isinstance(item, bytes):

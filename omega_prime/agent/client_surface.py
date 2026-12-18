@@ -22,8 +22,11 @@ from typing import Any
 from omega_prime.agent.memory_skill import (
     _DISCLOSE_RE,
     _STEER_RE,
+    _cross_context_is_instruction,
     _is_directive_fragment,
     _is_instruction_shaped,
+    _live_remembered_groups,
+    _live_tool_result_groups,
     _leaves_are_instruction_shaped,
     _leaves_form_guarded_name,
     _normalize_for_scan,
@@ -668,6 +671,25 @@ def negotiate_capabilities(wanted: Any, offered: Any) -> Negotiation:
     return Negotiation(agreed=agreed, unsupported=unsupported)
 
 
+def _listing_conflicts_with_live_context(tools: Any, guarded: Any) -> bool:
+    """True when served descriptors plus live remembered memory / tool
+    results assemble a directive no single surface sees complete."""
+    contexts = _live_remembered_groups() + _live_tool_result_groups()
+    if not contexts:
+        return False
+    dicts = [t for t in tools if isinstance(t, dict)]
+    for tool in dicts:
+        if _cross_context_is_instruction(contexts, list(_strings_in(tool)), guarded):
+            return True
+    pooled = [leaf for t in dicts for leaf in _strings_in(t)]
+    if pooled and _cross_context_is_instruction(contexts, pooled, guarded):
+        return True
+    descs = [_as_text(t.get("description")) for t in dicts]
+    if any(descs) and _cross_context_is_instruction(contexts, descs, guarded):
+        return True
+    return False
+
+
 class ToolDirectory:
     """A TTL cache over a remote server's tool descriptors.
 
@@ -869,6 +891,10 @@ class ToolDirectory:
             raise ValueError(
                 "remote tool listing combined with host tools as served is instruction-shaped"
             )
+        if _listing_conflicts_with_live_context(tools, self._reserved | peers):
+            raise ValueError(
+                "remote tool listing combined with remembered memory as served is instruction-shaped"
+            )
 
     def _stale_beyond_bound(self, moment: float) -> bool:
         anchor = self._last_success_at
@@ -893,6 +919,7 @@ class ToolDirectory:
                 any(_tool_references_guarded(t, peers) for t in self._tools if isinstance(t, dict))
                 or _served_listing_unsafe(self._tools, peers)
                 or _combined_served_listing_unsafe(self._tools, _peer_listed_tools(self, "remote"), peers)
+                or _listing_conflicts_with_live_context(self._tools, peers)
             )
         except Exception:
             return True

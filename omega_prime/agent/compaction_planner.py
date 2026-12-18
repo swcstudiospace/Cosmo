@@ -160,6 +160,9 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
             messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
         ):
             marked.add(i)
+    from omega_prime.agent.memory_skill import _guarded_name_row_indices
+
+    marked.update(unprotected[i] for i in _guarded_name_row_indices([leaves[i] for i in unprotected]))
     return marked
 
 
@@ -347,7 +350,9 @@ def plan_compaction(
     # is the chosen span and mechanics must consume all of
     # ``summarize_ranges`` (the precise spans, in none of which a
     # protected row falls).
-    if any(hull[0] <= p < hull[1] for p in protected):
+    if any(hull[0] <= p < hull[1] for p in protected) or any(
+        hull[0] <= p < hull[1] for p in keep
+    ):
         start, end = chosen
     else:
         start, end = hull
