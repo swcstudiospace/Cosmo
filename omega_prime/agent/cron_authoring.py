@@ -34,8 +34,8 @@ def _field_ok(token: str, low: int, high: int) -> bool:
     if token == "*":
         return True
     for part in token.split(","):
-        base, _, step = part.partition("/")
-        if step and (not step.isdigit() or int(step) < 1):
+        base, sep, step = part.partition("/")
+        if sep and (not step.isdigit() or int(step) < 1):
             return False
         if base == "*":
             continue

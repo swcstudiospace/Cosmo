@@ -105,6 +105,8 @@ class TestKdlParser:
         assert caught.value.line == 2  # reported at end of input
         with pytest.raises(KdlParseError):
             parse_kdl("a {\n")
+        with pytest.raises(KdlParseError):
+            parse_kdl('a "\\u{110000}"\n')
 
 
 class TestPolicyEngine:

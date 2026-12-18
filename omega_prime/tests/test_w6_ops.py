@@ -75,6 +75,18 @@ def test_clarify_dispatch_cleans_answers():
     assert result["questions"][0]["choices_offered"] == ["Fast", "Slow"]
 
 
+def test_clarify_explicit_none_answers_clean_to_empty():
+    result = clarify(
+        [
+            {"question": "Speed?", "choices": ["Fast", "Slow"]},
+            {"question": "Pick", "choices": ["a", "b"], "multi_select": True},
+        ],
+        lambda _normalized: {"q0": None, "q1": None},
+    )
+    assert result["ok"] is True
+    assert result["answers"] == {"q0": "", "q1": []}
+
+
 def test_clarify_unavailable_without_callback():
     result = clarify([{"question": "q"}], None)
     assert result["ok"] is False
@@ -130,7 +142,7 @@ def test_approval_gate_decide_once_and_expire():
 def test_cron_schedule_validation():
     assert validate_schedule("@daily") == "0 0 * * *"
     assert validate_schedule("*/15 9-17 * * 1-5") == "*/15 9-17 * * 1-5"
-    for bad in ("", "0 0 * *", "61 * * * *", "* * * * 8", "a b c d e", "@monthly"):
+    for bad in ("", "0 0 * *", "61 * * * *", "* * * * 8", "a b c d e", "@monthly", "*/ * * * *", "5/ * * * *"):
         with pytest.raises(ValueError):
             validate_schedule(bad)
 

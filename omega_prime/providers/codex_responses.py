@@ -61,9 +61,10 @@ def codex_account_headers(access_token: str) -> dict[str, str]:
         if len(parts) < 2:
             return headers
         payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
-        auth = json.loads(base64.urlsafe_b64decode(payload_b64)).get(
-            "https://api.openai.com/auth", {}
-        )
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64))
+        if not isinstance(payload, dict):
+            return headers
+        auth = payload.get("https://api.openai.com/auth", {})
     except (ValueError, TypeError):
         return headers
     if not isinstance(auth, dict):
@@ -120,6 +121,17 @@ class CodexResponsesProvider(OpenAIProvider):
                 content = message.get("content")
                 if isinstance(content, str) and content.strip():
                     instructions.append(content)
+                elif isinstance(content, list):
+                    texts = []
+                    for part in content:
+                        if isinstance(part, str) and part.strip():
+                            texts.append(part)
+                        elif isinstance(part, dict):
+                            text = part.get("text") or part.get("content")
+                            if isinstance(text, str) and text.strip():
+                                texts.append(text)
+                    if texts:
+                        instructions.append("".join(texts))
                 continue
             rest.append(message)
         body: dict[str, Any] = {

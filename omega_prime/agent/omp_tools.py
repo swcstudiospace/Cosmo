@@ -446,7 +446,9 @@ class AstEdit:
         matched_spans: list[tuple[int, int]] = []
 
         def offset(lineno: int, col: int) -> int:
-            return line_starts[lineno - 1] + col
+            line = lines[lineno - 1]
+            char_col = len(line.encode("utf-8")[:col].decode("utf-8"))
+            return line_starts[lineno - 1] + char_col
 
         def visit(node: ast.AST) -> None:
             captures: dict[str, ast.AST] = {}

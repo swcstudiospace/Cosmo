@@ -214,7 +214,10 @@ class _Parser:
                     )
                     if match is None:
                         raise self._fail("invalid unicode escape")
-                    out.append(chr(int(match.group(1), 16)))
+                    try:
+                        out.append(chr(int(match.group(1), 16)))
+                    except ValueError:
+                        raise self._fail("invalid unicode escape") from None
                     self._pos += len(match.group(0))
                 elif nxt in escapes:
                     out.append(escapes[nxt])

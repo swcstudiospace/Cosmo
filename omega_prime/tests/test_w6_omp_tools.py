@@ -115,6 +115,13 @@ class TestAst:
         assert count == 1
         assert "assertEqual(second, first)" in out
 
+    def test_edit_after_non_ascii_same_line(self) -> None:
+        out, count = AstEdit().replace(
+            "x = 'café'; print(1)\n", "print($X)", "run($X)"
+        )
+        assert count == 1
+        assert out == "x = 'café'; run(1)\n"
+
     def test_edit_no_match(self) -> None:
         out, count = AstEdit().replace(self.SOURCE, "missing($X)", "other($X)")
         assert count == 0

@@ -1,0 +1,421 @@
+{
+  "briefHash": "b8a282c36998ae324ed8da3405e407106901a219a692a585a25f36b1451fe02c",
+  "verdict": {
+    "briefHash": "b8a282c36998ae324ed8da3405e407106901a219a692a585a25f36b1451fe02c",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 150,
+    "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+    "round": 1,
+    "score": {
+      "score": 0,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 8,
+      "openMinors": 0,
+      "openNits": 0,
+      "minorDeduction": 0,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/agent/omp_tools.py AstEdit.replace mixes character-based line offsets with ast UTF-8 byte col_offsets, so replacements on lines with non-ASCII before the match splice at wrong character of",
+        "body": "omega_prime/agent/omp_tools.py AstEdit.replace mixes character-based line offsets with ast UTF-8 byte col_offsets, so replacements on lines with non-ASCII before the match splice at wrong character offsets and corrupt source.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/providers/codex_responses.py codex_account_headers calls .get on the decoded JWT payload without checking it is an object; a non-object JSON payload raises AttributeError (only ValueError/",
+        "body": "omega_prime/providers/codex_responses.py codex_account_headers calls .get on the decoded JWT payload without checking it is an object; a non-object JSON payload raises AttributeError (only ValueError/TypeError are caught), contradicting the fail-soft contract.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/providers/codex_responses.py CodexResponsesProvider._responses_request silently drops non-string system messages (continue without appending to rest or instructions), losing list-part syst",
+        "body": "omega_prime/providers/codex_responses.py CodexResponsesProvider._responses_request silently drops non-string system messages (continue without appending to rest or instructions), losing list-part system content.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/agent/loop_mechanics.py canonical_json sorts dict keys before the isinstance check, so mixed-type keys raise TypeError instead of the documented ValueError, and matches_final_args (catchin",
+        "body": "omega_prime/agent/loop_mechanics.py canonical_json sorts dict keys before the isinstance check, so mixed-type keys raise TypeError instead of the documented ValueError, and matches_final_args (catching only ValueError) propagates it.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/agent/loop_mechanics.py ThinkingControl validates default_level against INHERIT but not max_level; max_level=INHERIT makes clamp_level raise ValueError from THINKING_LADDER.index.",
+        "body": "omega_prime/agent/loop_mechanics.py ThinkingControl validates default_level against INHERIT but not max_level; max_level=INHERIT makes clamp_level raise ValueError from THINKING_LADDER.index.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/agent/cron_authoring.py _field_ok accepts trailing-slash steps such as 5/ and */ because an empty step is skipped, so invalid schedules pass authoring-time validation.",
+        "body": "omega_prime/agent/cron_authoring.py _field_ok accepts trailing-slash steps such as 5/ and */ because an empty step is skipped, so invalid schedules pass authoring-time validation.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/agent/session_rules.py SessionRules.__init__ and JsonRuleStore.load bypass the eager re.compile in add(), so an invalid pattern from direct construction or a store file raises re.error mid",
+        "body": "omega_prime/agent/session_rules.py SessionRules.__init__ and JsonRuleStore.load bypass the eager re.compile in add(), so an invalid pattern from direct construction or a store file raises re.error mid-evaluate instead of at authoring/load time.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "ab17072b10028d74e181981cce752f90000c553b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_prime/providers/vertex.py VertexProvider._url interpolates model, project, and location into the URL without quoting (unlike BedrockProvider.build_request, which quotes the model), so URL metach",
+        "body": "omega_prime/providers/vertex.py VertexProvider._url interpolates model, project, and location into the URL without quoting (unlike BedrockProvider.build_request, which quotes the model), so URL metacharacters in those values break or alter the endpoint path.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "6 parts across 47 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 4 confidence 0.8"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "0 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "0 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797567124652,
+    "signature": "8b0e2c59500c7b648fbfc438374bfa334cad30208068ff3291686a88a437ce98"
+  },
+  "panelScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 8,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 14,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "7 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "|correctness|omega_prime/agent/cron_authoring.py _field_ok accepts trailing-slash steps such as 5/ and */ because an empty step is sk",
+      "|correctness|omega_prime/agent/loop_mechanics.py ThinkingControl validates default_level against INHERIT but not max_level; max_level",
+      "|correctness|omega_prime/agent/loop_mechanics.py canonical_json sorts dict keys before the isinstance check, so mixed-type keys raise",
+      "|correctness|omega_prime/agent/omp_tools.py AstEdit.replace mixes character-based line offsets with ast UTF-8 byte col_offsets, so re",
+      "|correctness|omega_prime/agent/session_rules.py SessionRules.__init__ and JsonRuleStore.load bypass the eager re.compile in add(), so",
+      "|correctness|omega_prime/providers/codex_responses.py CodexResponsesProvider._responses_request silently drops non-string system mess",
+      "|correctness|omega_prime/providers/codex_responses.py codex_account_headers calls .get on the decoded JWT payload without checking it",
+      "|correctness|omega_prime/providers/vertex.py VertexProvider._url interpolates model, project, and location into the URL without quoti"
+    ],
+    "incumbentOnly": [
+      "omega_prime/agent/clarify.py|correctness|_clean_answer does not normalize an explicit None answer: for a single-select question strip_recommended(None) returns t",
+      "omega_prime/agent/cron_authoring.py|correctness|_field_ok validates the step only when step is non-empty, so a field such as '*/' or '5/' (empty step after '/') is acce",
+      "omega_prime/agent/cron_authoring.py|security|CronAuthoring can persist arbitrary command payloads for unattended execution without consulting the ApprovalGate shippe",
+      "omega_prime/agent/hermes_ops.py|security|ApprovalGate permits unauthenticated self-approval with predictable sequential IDs and unverified approver identity. Cha",
+      "omega_prime/agent/loop_mechanics.py|correctness|RunCollector.records returns the internal RunRecord objects themselves; because RunRecord.payload is a mutable dict, a c",
+      "omega_prime/agent/loop_mechanics.py|correctness|canonical_json sorts dict keys before checking they are strings, so a mapping with mixed key types such as {1: 'a', 'b':",
+      "omega_prime/agent/loop_mechanics.py|security|LiveSteering accepts arbitrary message roles, allowing mid-run system-role prompt injection from a lower-trust steering ",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner executes the step before validation, so discarded speculative work can still produce irreversible exte",
+      "omega_prime/agent/model_policy.py|runtime|_parse_string accepts any 1-6 hex-digit unicode escape and passes it to chr(); an out-of-range escape such as U+110000 r",
+      "omega_prime/agent/omp_tools.py|correctness|AstEdit.replace computes splice offsets by adding AST col_offset/end_col_offset to character-based line starts. CPython ",
+      "omega_prime/agent/omp_tools.py|security|ManageSkill writes agent-authored skill bodies that are auto-discovered and command-generated, turning transient prompt ",
+      "omega_prime/agent/session_rules.py|security|Session-rule regexes loaded from the JSON store bypass authoring-time compilation and are evaluated unbounded against se",
+      "omega_prime/agent/working_memory.py|security|Working-memory poisoning plus reflect() supersession lets attacker-planted entries displace legitimate memories from all",
+      "omega_prime/providers/codex_responses.py|correctness|_responses_request only appends system content to instructions when it is a string, but unconditionally continues for sy",
+      "omega_prime/providers/codex_responses.py|runtime|codex_account_headers calls .get() on the decoded JWT payload before verifying it is a dict. A token whose middle segmen"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 8,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-150-ab17072b1002",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

@@ -55,6 +55,8 @@ def _clean_answer(raw: Any, multi: bool) -> Any:
     A multi-select answer is a list, a JSON array string, or one typed
     ("Other") answer.
     """
+    if raw is None:
+        raw = ""
     if not multi:
         return strip_recommended(raw)
     if isinstance(raw, str):

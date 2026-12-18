@@ -339,6 +339,26 @@ def test_codex_account_headers_tolerate_malformed_tokens():
     assert codex_account_headers("not-a-jwt") == {}
     assert codex_account_headers("") == {}
     assert codex_account_headers(_jwt({"unrelated": True})) == {}
+    assert codex_account_headers(_jwt([1, 2])) == {}  # type: ignore[arg-type]
+    assert codex_account_headers(_jwt("x")) == {}  # type: ignore[arg-type]
+
+
+def test_codex_system_list_content_becomes_instructions():
+    provider = CodexResponsesProvider()
+    _url, _headers, body = provider._responses_request(
+        "m",
+        [
+            {
+                "role": "system",
+                "content": [{"type": "text", "text": "be "}, {"type": "text", "text": "terse"}],
+            },
+            {"role": "user", "content": "go"},
+        ],
+        None,
+        "tok",
+    )
+    assert body["instructions"] == "be terse"
+    assert body["input"] == [{"role": "user", "content": "go"}]
 
 
 # --- gemini-connect (dark, C6) ------------------------------------------------

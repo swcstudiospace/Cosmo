@@ -269,6 +269,9 @@ def test_canonical_json_sorts_keys_and_rejects_bad_values():
         canonical_json(circular)
     assert matches_final_args({"a": 1, "b": 2}, {"b": 2, "a": 1}) is True
     assert matches_final_args({"a": 1}, {"a": 2}) is False
+    assert matches_final_args({1: "a", "b": 2}, {"b": 2}) is False
+    with pytest.raises(ValueError):
+        canonical_json({1: "a", "b": 2})
 
 
 # --- replay policy ---------------------------------------------------------
@@ -349,6 +352,8 @@ def test_run_collector_payloads_are_copied_in_and_out():
     payload["nested"]["x"] = 99
     assert collector.export()[0]["payload"]["nested"]["x"] == 1
     collector.export()[0]["payload"]["nested"]["x"] = 42
+    assert collector.records[0].payload["nested"]["x"] == 1
+    collector.records[0].payload["nested"]["x"] = 7
     assert collector.records[0].payload["nested"]["x"] == 1
 
 

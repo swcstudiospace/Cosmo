@@ -340,10 +340,10 @@ def canonical_json(value: Any) -> str:
                 raise ValueError("Circular values are not JSON values")
             seen.add(id(v))
             try:
+                if any(not isinstance(key, str) for key in v.keys()):
+                    raise ValueError("Non-JSON value")
                 parts = []
                 for key in sorted(v.keys()):
-                    if not isinstance(key, str):
-                        raise ValueError("Non-JSON value")
                     parts.append(f"{json.dumps(key)}:{encode(v[key])}")
                 return "{" + ",".join(parts) + "}"
             finally:
@@ -557,7 +557,15 @@ class RunCollector:
 
     @property
     def records(self) -> tuple[RunRecord, ...]:
-        return tuple(self._records)
+        return tuple(
+            RunRecord(
+                seq=record.seq,
+                kind=record.kind,
+                payload=copy.deepcopy(record.payload),
+                timestamp=record.timestamp,
+            )
+            for record in self._records
+        )
 
     def export(self) -> list[dict[str, Any]]:
         return [record.to_dict() for record in self._records]
