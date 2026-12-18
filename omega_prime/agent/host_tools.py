@@ -28,6 +28,7 @@ from omega_prime.agent.client_surface import (
     _evict_cached_name_from_default_remote_peers,
     _combined_served_listing_unsafe,
     _evict_cached_name_from_peer,
+    _listing_conflicts_with_live_context,
     _peer_eviction_candidates,
     _peer_listed_tools,
     _peer_name_set,
@@ -44,6 +45,7 @@ from omega_prime.agent.memory_skill import (
     _is_directive_fragment,
     _is_instruction_shaped,
     _item_is_instruction,
+    _live_session_groups,
     _leaves_are_instruction_shaped,
     _normalize_for_scan,
     _string_leaves,
@@ -287,6 +289,10 @@ class HostBridge:
             raise ValueError(
                 f"host tool {tool.name!r} descriptor combined with remote listing as served is instruction-shaped"
             )
+        if _listing_conflicts_with_live_context([stored.descriptor()], guarded):
+            raise ValueError(
+                f"host tool {tool.name!r} descriptor combined with live context is instruction-shaped"
+            )
         # All validation passed: only now reclaim the name from any
         # default remote peer cache, immediately before storing.
         def _snapshot(objs: Any) -> list[tuple[Any, Any, Any, Any, Any]]:
@@ -432,6 +438,7 @@ class HostBridge:
             # a directive that no single surface sees complete.
             contexts.extend(_live_remembered_groups())
             contexts.extend(_live_tool_result_groups())
+            contexts.extend(_live_session_groups())
             _provider = getattr(self, "context_provider", None) or getattr(self, "_context_provider", None)
             if _provider is not None:
                 try:

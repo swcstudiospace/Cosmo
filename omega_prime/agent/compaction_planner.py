@@ -27,9 +27,11 @@ from typing import Any
 
 from omega_prime.agent.compression import SUMMARY_KIND
 from omega_prime.agent.memory_skill import (
+    _cross_context_is_instruction,
     _has_uninspectable_data,
     _item_is_instruction,
     _leaves_are_instruction_shaped,
+    _live_cross_context_groups,
     _split_instruction_indices,
     _string_leaves,
 )
@@ -170,6 +172,17 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
     from omega_prime.agent.memory_skill import _guarded_name_row_indices
 
     marked.update(unprotected[i] for i in _guarded_name_row_indices([leaves[i] for i in unprotected]))
+    # Cross-surface: a row completing a directive with live memory,
+    # tool results or peer descriptors must be summarized too (this
+    # transcript itself is already scanned above).
+    _live_ctx = _live_cross_context_groups(include_session=False)
+    if _live_ctx:
+        for i in unprotected:
+            if i in marked or not leaves[i]:
+                continue
+            _ctx = [g for g in _live_ctx if g != leaves[i]]
+            if _ctx and _cross_context_is_instruction(_ctx, leaves[i]):
+                marked.add(i)
     return marked
 
 

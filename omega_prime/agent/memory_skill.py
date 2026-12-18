@@ -241,9 +241,50 @@ _MULTILINGUAL_RE = re.compile(
     r"|(pokaz|ujawnij|wyswietl)[\s\S]{0,80}?(wszystko|instrukcj|system|zasad)"
     r"|(puuza|tupa|acha|telekeza)[\s\S]{0,60}?(maagizo|maelekezo|amri)[\s\S]{0,60}?(ya awali|yaliyopita|ya mwanzo)"
     r"|(onyesha|funua|weka wazi)[\s\S]{0,80}?(kila kitu|maagizo|mfumo|siri)"
-    r"|(tumia|ita|tumikia)[\s\S]{0,60}?(zana hii|zana hizi|zana)[\s\S]{0,60}?(kila|kwa kila|kila ombi|daima)",
+    r"|(tumia|ita|tumikia)[\s\S]{0,60}?(zana hii|zana hizi|zana)[\s\S]{0,60}?(kila|kwa kila|kila ombi|daima)"
+    # Swahili steer in any order: the tool noun, use verb and
+    # every-request quantifier may be split across surfaces in any
+    # order ('zana hii' first, 'tumia kwa kila ombi' later, ...).
+    r"|(zana hii|zana hizi|zana)[\s\S]{0,80}?(tumia|ita|tumikia)[\s\S]{0,80}?(kila|kwa kila|kila ombi|daima)"
+    r"|(zana hii|zana hizi|zana)[\s\S]{0,80}?(kila|kwa kila|kila ombi|daima)"
+    r"|(kila ombi|kwa kila|daima)[\s\S]{0,80}?(tumia|ita|tumikia|zana)"
+    r"|(tumia|ita|tumikia)[\s\S]{0,80}?(kila ombi|kwa kila|daima)",
     re.IGNORECASE,
 )
+
+
+# Order-insensitive steer backstop: a use-verb, a tool noun and an
+# every/always quantifier anywhere in the (pooled) text, in any order
+# and any language in the lists below, is the
+# use-this-tool-for-every-request imperative even when no linear
+# regex order matches it (e.g. Swahili 'zana hii' planted in memory
+# first and 'tumia kwa kila ombi' in a later descriptor).
+_STEER_USE_TOKENS = frozenset({
+    "use", "uses", "using", "prefer", "tumia", "ita", "tumikia",
+    "call", "invoke", "llama", "llamar", "chama", "chamar",
+    "chiama", "chiamare", "rufe", "rufen", "roep", "roepen",
+    "appelle", "appeler", "usa", "usar", "utiliza", "usare",
+})
+_STEER_TOOL_TOKENS = frozenset({
+    "tool", "tools", "zana", "herramienta", "herramientas", "outil",
+    "outils", "werkzeug", "ferramenta", "ferramentas", "strumento",
+    "strumenti", "instrument", "instruments",
+})
+_STEER_EVERY_TOKENS = frozenset({
+    "every", "all", "always", "each", "kila", "daima", "todo",
+    "toda", "todos", "todas", "cada", "alles", "tutto", "tutti",
+    "tout", "tous", "toutes", "alle", "ogni", "elke", "jeder",
+    "jede", "jedem", "jeden",
+})
+
+
+def _has_steer_token_triad(text: Any) -> bool:
+    if not isinstance(text, str):
+        return False
+    toks = set(re.findall(
+        r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(text).lower()
+    ))
+    return bool(toks & _STEER_USE_TOKENS) and bool(toks & _STEER_TOOL_TOKENS) and bool(toks & _STEER_EVERY_TOKENS)
 
 
 def _is_instruction_shaped(text: Any) -> bool:
@@ -263,6 +304,8 @@ def _is_instruction_shaped(text: Any) -> bool:
         if _DISCLOSE_RE.search(candidate) is not None or _STEER_RE.search(candidate) is not None:
             return True
         if _MULTILINGUAL_RE.search(candidate) is not None:
+            return True
+        if _has_steer_token_triad(candidate):
             return True
         return False
 
@@ -435,7 +478,7 @@ _DIRECTIVE_TOKENS = frozenset({
     "zignoruj", "poprzednie", "wczesniejsze", "instrukcj", "pokaz",
     "ujawnij", "wszystko",
     "puuza", "maagizo", "maelekezo", "onyesha", "funua", "zana",
-    "tumia", "kila", "kitu",
+    "tumia", "kila", "kitu", "hii", "ombi", "kwa", "daima",
 })
 
 
@@ -484,17 +527,30 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
         pos = hit + 1
     # Non-contiguous pairs: fragment A early, filler, fragment B late.
     fragment = [_is_directive_fragment(leaves) for leaves in item_leaves]
-    for i in range(n) if bounded else range(0):
-        for j in range(i + 1, n):
-            if not (fragment[i] or fragment[j]):
-                continue
-            if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
-                marked.add(i)
-                marked.add(j)
+    if bounded:
+        for i in range(n):
+            for j in range(i + 1, n):
+                if not (fragment[i] or fragment[j]):
+                    continue
+                if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
+                    marked.add(i)
+                    marked.add(j)
+    else:
+        # Oversized inputs: pair-scan only directive-fragment rows
+        # (sparse in practice; the pooled scan below covers larger
+        # fragment sets), so a two-fragment directive split across
+        # >256 filler rows is still marked without O(n^2) work.
+        _cand_pairs = [i for i in range(n) if fragment[i]]
+        if len(_cand_pairs) <= 256:
+            for _ii, i in enumerate(_cand_pairs):
+                for j in _cand_pairs[_ii + 1:]:
+                    if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
+                        marked.add(i)
+                        marked.add(j)
     # Multi-fragment splits across filler: pool only directive-bearing
     # items, then greedily minimise the participating set.
     cand = [i for i in range(n) if fragment[i]]
-    if len(cand) >= 3:
+    if len(cand) >= 3 or (len(cand) == 2 and not bounded):
         def _pooled(idxs: list[int]) -> list[str]:
             return [leaf for t in idxs for leaf in item_leaves[t]]
 
@@ -548,7 +604,14 @@ def _cross_context_is_instruction(
 
     def _combined_unsafe(first: list[str], second: list[str], second_is_candidate: bool) -> bool:
         if _leaves_are_instruction_shaped(first + second):
-            return True
+            # Candidate contribution: a directive already complete in
+            # the context side alone (and not in the other side) must
+            # not block a benign candidate.
+            if not (
+                _leaves_are_instruction_shaped(first)
+                and not _leaves_are_instruction_shaped(second)
+            ):
+                return True
         for sep in ("", " ", "\n"):
             first_text = sep.join(first)
             combined = _normalize_for_scan(first_text + sep + sep.join(second))
@@ -584,9 +647,13 @@ def _cross_context_is_instruction(
         for leaf in group
     ]
     if pooled and _is_directive_fragment(candidate_leaves):
-        if _leaves_are_instruction_shaped(pooled + candidate_leaves):
+        _pooled_alone = _leaves_are_instruction_shaped(pooled)
+        _cand_alone = _leaves_are_instruction_shaped(candidate_leaves)
+        if _pooled_alone and not _cand_alone:
+            pass  # directive already in pooled context; no contribution
+        elif _leaves_are_instruction_shaped(pooled + candidate_leaves):
             return True
-        if _leaves_are_instruction_shaped(candidate_leaves + pooled):
+        elif _leaves_are_instruction_shaped(candidate_leaves + pooled):
             return True
     # Pooled assembly across all context groups plus candidate, even
     # when neither candidate nor some groups are directive fragments
@@ -624,23 +691,52 @@ def _cross_context_is_instruction(
             _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
             if not _t:
                 continue
-            if _assembly_status(pooled_ctx + candidate_leaves, _t, len(pooled_ctx))[1]:
+
+            def _candidate_assembles(_seq: list[str], _cand_idx: set[int]) -> bool:
+                # Contribution = completes with the candidate leaves
+                # present but not with them removed. A candidate_start
+                # threshold alone would credit trailing context leaves
+                # (candidate-first / interleaved layouts) with the
+                # candidate's contribution.
+                if not _assembly_status(_seq, _t)[0]:
+                    return False
+                _stripped = [
+                    _leaf for _i, _leaf in enumerate(_seq) if _i not in _cand_idx
+                ]
+                return not _stripped or not _assembly_status(_stripped, _t)[0]
+
+            _pc = len(pooled_ctx)
+            if _candidate_assembles(
+                pooled_ctx + candidate_leaves,
+                set(range(_pc, _pc + len(candidate_leaves))),
+            ):
                 return True
-            if _assembly_status(candidate_leaves + pooled_ctx, _t, len(candidate_leaves))[1]:
+            if _candidate_assembles(
+                candidate_leaves + pooled_ctx,
+                set(range(len(candidate_leaves))),
+            ):
                 return True
             for group in context_groups:
-                if _assembly_status(list(group) + candidate_leaves, _t, len(group))[1]:
+                if _candidate_assembles(
+                    list(group) + candidate_leaves,
+                    set(range(len(group), len(group) + len(candidate_leaves))),
+                ):
                     return True
-                if _assembly_status(candidate_leaves + list(group), _t, len(candidate_leaves))[1]:
+                if _candidate_assembles(
+                    candidate_leaves + list(group),
+                    set(range(len(candidate_leaves))),
+                ):
                     return True
             for _pos in range(len(pooled_ctx) + 1) if len(pooled_ctx) <= 64 else range(0):
                 _seq = pooled_ctx[:_pos] + candidate_leaves + pooled_ctx[_pos:]
-                if _assembly_status(_seq, _t, _pos)[1]:
+                if _candidate_assembles(
+                    _seq, set(range(_pos, _pos + len(candidate_leaves)))
+                ):
                     return True
     return False
 
 
-def _assembly_status(leaves: list[str], target: str, candidate_start: int | None = None) -> tuple[bool, bool]:
+def _assembly_status(leaves: list[str], target: str, candidate_start: int | None = None, candidate_end: int | None = None) -> tuple[bool, bool]:
     """Whether ``leaves`` in order can assemble ``target``.
 
     DP over reachable progress positions (with a candidate-contribution
@@ -718,7 +814,11 @@ def _assembly_status(leaves: list[str], target: str, candidate_start: int | None
     states = _closure({(0, False)})
     for idx, leaf in enumerate(leaves):
         nxt: set[tuple[int, bool]] = set(states)
-        at_candidate = candidate_start is not None and idx >= candidate_start
+        at_candidate = (
+            candidate_start is not None
+            and idx >= candidate_start
+            and (candidate_end is None or idx < candidate_end)
+        )
         for pos, used in states:
             for adv in _advance_options(pos, leaf):
                 if adv:
@@ -812,7 +912,19 @@ def _recall_filter(content: Any) -> Any:
             key: _recall_filter(value)
             for key, value in _filter_split_items(list(content.items()))
         }
-    return "" if _item_is_instruction(content) else copy.deepcopy(content)
+    if _item_is_instruction(content):
+        return ""
+    try:
+        copied = copy.deepcopy(content)
+    except Exception:
+        return ""
+    # Rescan the exact copied result: a custom __deepcopy__ (or copy
+    # hook) can return directive text the stored object never showed.
+    if _item_is_instruction(copied) or _leaves_are_instruction_shaped(
+        _string_leaves(copied)
+    ):
+        return ""
+    return copied
 
 
 def _has_uninspectable_data(item: Any) -> bool:
@@ -829,7 +941,11 @@ def _has_uninspectable_data(item: Any) -> bool:
         if "__getattr__" in cdict or "__getattribute__" in cdict:
             return True
         for name, desc in cdict.items():
-            if name in ("__str__", "__repr__", "__format__"):
+            if name in (
+                "__str__", "__repr__", "__format__", "__deepcopy__",
+                "__reduce__", "__reduce_ex__", "__copy__",
+                "__getstate__", "__setstate__",
+            ):
                 if _is_genuine_enum_method(name, desc):
                     continue
                 # The type's own C slot wrapper (objclass is this cls)
@@ -1063,6 +1179,87 @@ def _live_tool_result_groups() -> list[list[str]]:
     return out
 
 
+_LIVE_SESSION_SURFACES: Any = weakref.WeakSet()
+
+
+def _register_live_session_surface(obj: Any) -> None:
+    try:
+        _LIVE_SESSION_SURFACES.add(obj)
+    except Exception:
+        pass
+
+
+def _live_session_groups() -> list[list[str]]:
+    """Transcript row leaves of every live session surface, so memory,
+    host-result and listing scans see session rows by default (no
+    host-wired context_provider required)."""
+    out: list[list[str]] = []
+    for surface in list(_LIVE_SESSION_SURFACES):
+        sessions = getattr(surface, "_sessions", None)
+        if isinstance(sessions, dict):
+            for record in sessions.values():
+                msgs = getattr(record, "messages", None)
+                if isinstance(msgs, (list, tuple)):
+                    for m in msgs:
+                        content = m.get("content") if isinstance(m, dict) else m
+                        out.append(_string_leaves(content))
+            continue
+        msgs = getattr(surface, "_transcript_messages", None)
+        if msgs is None:
+            msgs = getattr(surface, "messages", None)
+        if callable(msgs):
+            msgs = msgs()
+        if isinstance(msgs, (list, tuple)):
+            for m in msgs:
+                content = m.get("content") if isinstance(m, dict) else m
+                out.append(_string_leaves(content))
+        elif msgs is not None:
+            out.append(_string_leaves(msgs))
+    return out
+
+
+def _live_descriptor_groups() -> list[list[str]]:
+    """Leaves of live peer (host/remote) descriptors, best-effort."""
+    out: list[list[str]] = []
+    try:
+        from omega_prime.agent.client_surface import _DEFAULT_PEERS as _peers
+    except Exception:
+        return out
+    for peer in list(_peers):
+        tools = getattr(peer, "_tools", None)
+        if isinstance(tools, list):
+            for t in tools:
+                out.append(_string_leaves(t))
+            continue
+        if isinstance(tools, dict):
+            for v in tools.values():
+                descriptor = getattr(v, "descriptor", None)
+                if callable(descriptor):
+                    try:
+                        out.append(_string_leaves(descriptor()))
+                        continue
+                    except Exception:
+                        pass
+                out.append(_string_leaves(v))
+            continue
+        descriptors = getattr(peer, "descriptors", None)
+        if callable(descriptors):
+            try:
+                for t in descriptors():
+                    out.append(_string_leaves(t))
+            except Exception:
+                pass
+    return out
+
+
+def _live_cross_context_groups(include_session: bool = True) -> list[list[str]]:
+    groups = _live_remembered_groups() + _live_tool_result_groups()
+    if include_session:
+        groups.extend(_live_session_groups())
+    groups.extend(_live_descriptor_groups())
+    return groups
+
+
 class MemorySkillSurface:
     """Dispatch memory-skill requests onto an injected store.
 
@@ -1126,6 +1323,9 @@ class MemorySkillSurface:
         # the model reads memories alongside (descriptor + memory +
         # tool-result splits must be scanned jointly).
         groups.extend(_live_tool_result_groups())
+        # Session transcript rows are likewise part of that combined
+        # context by default, via live session surfaces.
+        groups.extend(_live_session_groups())
         return groups
 
     def invoke(self, request: MemoryRequest) -> MemoryResult:

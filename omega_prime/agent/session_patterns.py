@@ -22,8 +22,11 @@ from typing import Any
 
 from omega_prime.agent.compression import SUMMARY_KIND
 from omega_prime.agent.memory_skill import (
+    _cross_context_is_instruction,
     _item_is_instruction,
     _leaves_are_instruction_shaped,
+    _live_cross_context_groups,
+    _register_live_session_surface,
     _split_instruction_indices,
     _string_leaves,
 )
@@ -328,6 +331,17 @@ def _sanitize_messages(
     from omega_prime.agent.memory_skill import _guarded_name_row_indices
 
     drop.update(untrusted_idx[i] for i in _guarded_name_row_indices(scan_leaves))
+    # Cross-surface: a row completing a directive with live memory,
+    # tool results or peer descriptors (the transcript itself is
+    # already scanned above, so session groups are excluded here).
+    _live_ctx = _live_cross_context_groups(include_session=False)
+    if _live_ctx:
+        for _pos, _i in enumerate(untrusted_idx):
+            if _i in drop or not scan_leaves[_pos]:
+                continue
+            _ctx = [g for g in _live_ctx if g != scan_leaves[_pos]]
+            if _ctx and _cross_context_is_instruction(_ctx, scan_leaves[_pos]):
+                drop.add(_i)
     if drop:
         out = [m for i, m in enumerate(out) if i not in drop]
     return out
@@ -387,6 +401,7 @@ class SessionIndex:
         self._anchors: dict[str, tuple[Any, Any]] = {}
         self._trusted_system = trusted_system
         self._trusted_summary = trusted_summary
+        _register_live_session_surface(self)
 
     def add(
         self,

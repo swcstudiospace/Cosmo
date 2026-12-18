@@ -26,6 +26,7 @@ from omega_prime.agent.memory_skill import (
     _is_directive_fragment,
     _is_instruction_shaped,
     _live_remembered_groups,
+    _live_session_groups,
     _live_tool_result_groups,
     _leaves_are_instruction_shaped,
     _leaves_form_guarded_name,
@@ -683,7 +684,11 @@ def negotiate_capabilities(wanted: Any, offered: Any) -> Negotiation:
 def _listing_conflicts_with_live_context(tools: Any, guarded: Any) -> bool:
     """True when served descriptors plus live remembered memory / tool
     results assemble a directive no single surface sees complete."""
-    contexts = _live_remembered_groups() + _live_tool_result_groups()
+    contexts = (
+        _live_remembered_groups()
+        + _live_tool_result_groups()
+        + _live_session_groups()
+    )
     if not contexts:
         return False
     dicts = [t for t in tools if isinstance(t, dict)]
@@ -699,6 +704,90 @@ def _listing_conflicts_with_live_context(tools: Any, guarded: Any) -> bool:
     if any(descs) and _cross_context_is_instruction(contexts, descs, guarded):
         return True
     return False
+
+
+def _listing_fingerprint(tools: Any) -> tuple[str, ...]:
+    out: list[str] = []
+    for t in tools or []:
+        if isinstance(t, dict):
+            out.append(repr(sorted(t.items(), key=lambda kv: str(kv[0]))))
+        else:
+            out.append(repr(t))
+    return tuple(out)
+
+
+def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
+    """Peer names plus a cheap fingerprint of peer listings, without
+    invoking revalidating descriptors() scans (HostBridge) — used as
+    the memo key for _cached_conflicts_with_peers."""
+    names: set[str] = set()
+    state: list = []
+    seen: set[int] = set()
+
+    def _consider(obj: Any, allow_fallback: bool = False) -> None:
+        if obj is None or id(obj) in seen:
+            return
+        seen.add(id(obj))
+        tools = getattr(obj, "_tools", None)
+        if isinstance(tools, dict):
+            for k, v in tools.items():
+                if isinstance(k, str):
+                    names.add(k)
+                if isinstance(v, dict):
+                    state.append(repr(sorted(v.items(), key=lambda kv: str(kv[0]))))
+                else:
+                    state.append((
+                        getattr(v, "name", None),
+                        getattr(v, "description", None),
+                        repr(getattr(v, "input_schema", None)),
+                    ))
+            return
+        if isinstance(tools, list):
+            for t in tools:
+                if isinstance(t, dict):
+                    if isinstance(t.get("name"), str):
+                        names.add(t["name"])
+                    state.append(repr(sorted(t.items(), key=lambda kv: str(kv[0]))))
+            return
+        descriptors = getattr(obj, "descriptors", None)
+        if callable(descriptors):
+            for t in descriptors() or []:
+                if isinstance(t, dict):
+                    if isinstance(t.get("name"), str):
+                        names.add(t["name"])
+                    state.append(repr(sorted(t.items(), key=lambda kv: str(kv[0]))))
+            return
+        if hasattr(obj, "known_names"):
+            tup = []
+            for n in obj.known_names() or []:
+                if isinstance(n, str):
+                    names.add(n)
+                    tup.append(n)
+            state.append(tuple(tup))
+            return
+        if allow_fallback:
+            ns = _peer_name_set(obj)
+            names.update(ns)
+            state.append(tuple(sorted(ns)))
+
+    explicit = getattr(owner, "_peer_names", None)
+    if explicit is not None:
+        if hasattr(explicit, "known_names") or hasattr(explicit, "descriptors"):
+            _register_default_peer(explicit)
+        _consider(explicit, allow_fallback=True)
+        for obj in _peer_eviction_candidates(explicit):
+            _consider(obj)
+    pool = (
+        _DEFAULT_HOST_PEERS
+        if kind == "remote"
+        else _DEFAULT_REMOTE_PEERS
+        if kind == "host"
+        else _DEFAULT_PEERS
+    )
+    for obj in list(pool):
+        if obj is not owner:
+            _consider(obj)
+    return names, tuple(state)
 
 
 class ToolDirectory:
@@ -736,6 +825,8 @@ class ToolDirectory:
             self._last_success_at: float | None = None
             self._retry_after: float | None = None
             self.last_error: str | None = None
+            self._conflict_cache_key = None
+            self._conflict_cache_value = False
             _register_default_peer(self, "remote")
             return
         if isinstance(reserved_names, (str, bytes)):
@@ -760,6 +851,8 @@ class ToolDirectory:
         self._last_success_at: float | None = None
         self._retry_after: float | None = None
         self.last_error: str | None = None
+        self._conflict_cache_key = None
+        self._conflict_cache_value = False
         _register_default_peer(self, "remote")
 
     def known_names(self) -> list[str]:
@@ -927,19 +1020,41 @@ class ToolDirectory:
         """Cached names now shadow a reserved/live-peer name (peer
         registered after this listing was cached): the cache must not be
         served without revalidation. A peer that cannot be read fails
-        closed (conflict)."""
+        closed (conflict). Memoised by listing, guarded-set and
+        live-context fingerprints so TTL-fresh hits do not repeat the
+        quadratic rescans on every get()."""
         if not self._tools:
             return False
         try:
-            peers = _peer_names_for(self, "remote") | set(self._reserved)
-            return (
+            peer_names, peer_state = _fast_peer_names_and_state(self, "remote")
+            peers = peer_names | set(self._reserved)
+            contexts = (
+                _live_remembered_groups()
+                + _live_tool_result_groups()
+                + _live_session_groups()
+            )
+            key = (
+                _listing_fingerprint(self._tools),
+                frozenset(peers),
+                peer_state,
+                tuple(tuple(g) for g in contexts),
+            )
+        except Exception:
+            return True
+        if getattr(self, "_conflict_cache_key", None) == key:
+            return bool(getattr(self, "_conflict_cache_value", False))
+        try:
+            result = bool(
                 any(_tool_references_guarded(t, peers) for t in self._tools if isinstance(t, dict))
                 or _served_listing_unsafe(self._tools, peers)
                 or _combined_served_listing_unsafe(self._tools, _peer_listed_tools(self, "remote"), peers)
                 or _listing_conflicts_with_live_context(self._tools, peers)
             )
         except Exception:
-            return True
+            result = True
+        self._conflict_cache_key = key
+        self._conflict_cache_value = result
+        return result
 
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now
@@ -1004,6 +1119,8 @@ class ToolDirectory:
         self._fetched_at = None
         self._last_success_at = None
         self._retry_after = None
+        self._conflict_cache_key = None
+        self._conflict_cache_value = False
 
 
 @dataclass
