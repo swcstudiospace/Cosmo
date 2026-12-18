@@ -185,12 +185,15 @@ class SkillsManager:
         raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
         extra = b""
         if path is not None:
-            # Bind the enable to this exact file (inode + timestamps):
-            # a deleted-then-recreated byte-identical SKILL.md is a new
-            # file and must not resurrect the stale enable binding.
+            # Bind to this exact file identity (device + inode) and the
+            # approved bytes (already in the HMAC), not timestamps: a
+            # touch/chmod or checkout rewriting the same bytes on the
+            # same inode must not invalidate an approval for unchanged
+            # content, while a deleted-then-recreated file (new inode)
+            # does not resurrect a stale binding.
             try:
                 st = Path(path).stat()
-                extra = f"\0{st.st_ino}:{st.st_mtime_ns}:{st.st_ctime_ns}".encode("utf-8")
+                extra = f"\0{st.st_dev}:{st.st_ino}".encode("utf-8")
             except OSError:
                 return None
         return hmac.new(key, b"enable\0" + name.encode("utf-8") + b"\0" + raw + extra, hashlib.sha256).hexdigest()
@@ -327,8 +330,13 @@ class SkillsManager:
                 if isinstance(_en2, list) and real_name in _en2:
                     self._state["enabled"] = [n for n in _en2 if n != real_name]
                 continue
-            if real_name in disabled or not hmac.compare_digest(str(bindings.get(key, "")), auth):
+            if real_name in disabled:
                 bindings.pop(key, None)
+            elif not hmac.compare_digest(str(bindings.get(key, "")), auth):
+                # Mismatch disables the skill in discover() but must not
+                # destroy the binding: restoring the approved bytes on
+                # the bound inode revalidates without fresh approval.
+                pass
 
     def _save_state(self) -> None:
         if self._state_path is None:

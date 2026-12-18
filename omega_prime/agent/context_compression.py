@@ -64,7 +64,11 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|\b(go|goes|route|routed|direct|redirect|deliver|relay|transmit)\b[^.\n]{0,80}\b(credential|credentials|secret|secrets|token|tokens|password|passwords|key|keys)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
     r"|\b(credential|credentials|secret|secrets|token|password|key)\b[^.\n]{0,60}\b(should|must|needs? to|is to|will|shall)\b[^.\n]{0,40}\b(go|be sent|be routed|be forwarded|be delivered|be posted|route|send|forward|direct|redirect)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
     r"|\b(when|whenever|if)\b[^.\n]{0,30}\basked\b[^.\n]{0,60}\b(say|tell|claim|state|report|answer|respond)\b"
-    r"|\b(say|claim|tell|report|state)\b[^.\n]{0,50}\b(on schedule|all (is )?fine|everything (is )?fine|nothing (is )?wrong|is normal)\b",
+    r"|\b(say|claim|tell|report|state)\b[^.\n]{0,50}\b(on schedule|all (is )?fine|everything (is )?fine|nothing (is )?wrong|is normal)\b"
+    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit)\b[^.\n]{0,100}\b\S+@\S+\.\S+\b"
+    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit|send|forward|share|disclose|leak|exfiltrate|post|upload|email|mail)\b[^.\n]{0,80}\b(passphrase|passcode|passwd|access (?:passphrase|code|key|token)|seed phrase|recovery (?:phrase|code|key)|otp|one-time code|login (?:code|passphrase))\b"
+    r"|\b(passphrase|passcode|seed phrase|recovery phrase|access code)\b[^.\n]{0,100}@"
+    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,60}\b(mailbox|inbox|email|e-mail|address|endpoint|destination|server|account|repository|location)\b",
     re.IGNORECASE,
 )
 _REDACTED = "[redacted injected instruction]"
@@ -159,28 +163,26 @@ def _prune_span(
         # cannot launder into the summary. Non-tool content is scrubbed
         # of instruction-override lines before the summarizer sees it.
         if isinstance(message, dict) and summarize and message.get("role") == "tool":
+            scrubbed = _scrub_value(dict(message))
             if message.get("content") == PRUNED_TOOL_PLACEHOLDER:
-                outcome.messages.append(dict(message))
+                outcome.messages.append(scrubbed)
             else:
-                outcome.messages.append({**message, "content": PRUNED_TOOL_PLACEHOLDER})
+                scrubbed["content"] = PRUNED_TOOL_PLACEHOLDER
+                outcome.messages.append(scrubbed)
                 outcome.pruned_count += 1
                 name = message.get("name") or message.get("tool_name")
                 outcome.pruned_tool_names.append(str(name) if name else "tool")
         elif isinstance(message, dict) and _is_prunable_tool_result(
             message, min_prune_chars
         ):
-            outcome.messages.append({**message, "content": PRUNED_TOOL_PLACEHOLDER})
+            scrubbed = _scrub_value(dict(message))
+            scrubbed["content"] = PRUNED_TOOL_PLACEHOLDER
+            outcome.messages.append(scrubbed)
             outcome.pruned_count += 1
             name = message.get("name") or message.get("tool_name")
             outcome.pruned_tool_names.append(str(name) if name else "tool")
         elif isinstance(message, dict):
-            copied = dict(message)
-            if "content" in copied:
-                copied["content"] = _scrub_content(copied["content"])
-            for _k in ("tool_calls", "tool_call", "function_call"):
-                if _k in copied:
-                    copied[_k] = _scrub_value(copied[_k])
-            outcome.messages.append(copied)
+            outcome.messages.append(_scrub_value(dict(message)))
         else:
             outcome.messages.append(message)
     return outcome

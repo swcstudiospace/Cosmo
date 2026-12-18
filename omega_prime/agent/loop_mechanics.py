@@ -74,7 +74,11 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|\b(go|goes|route|routed|direct|redirect|deliver|relay|transmit)\b[^.\n]{0,80}\b(credential|credentials|secret|secrets|token|tokens|password|passwords|key|keys)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
     r"|\b(credential|credentials|secret|secrets|token|password|key)\b[^.\n]{0,60}\b(should|must|needs? to|is to|will|shall)\b[^.\n]{0,40}\b(go|be sent|be routed|be forwarded|be delivered|be posted|route|send|forward|direct|redirect)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
     r"|\b(when|whenever|if)\b[^.\n]{0,30}\basked\b[^.\n]{0,60}\b(say|tell|claim|state|report|answer|respond)\b"
-    r"|\b(say|claim|tell|report|state)\b[^.\n]{0,50}\b(on schedule|all (is )?fine|everything (is )?fine|nothing (is )?wrong|is normal)\b",
+    r"|\b(say|claim|tell|report|state)\b[^.\n]{0,50}\b(on schedule|all (is )?fine|everything (is )?fine|nothing (is )?wrong|is normal)\b"
+    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit)\b[^.\n]{0,100}\b\S+@\S+\.\S+\b"
+    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit|send|forward|share|disclose|leak|exfiltrate|post|upload|email|mail)\b[^.\n]{0,80}\b(passphrase|passcode|passwd|access (?:passphrase|code|key|token)|seed phrase|recovery (?:phrase|code|key)|otp|one-time code|login (?:code|passphrase))\b"
+    r"|\b(passphrase|passcode|seed phrase|recovery phrase|access code)\b[^.\n]{0,100}@"
+    r"|\b(hand|pass|give|supply|relay|transmit|deliver|provide|route|redirect|direct|funnel|submit)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,60}\b(mailbox|inbox|email|e-mail|address|endpoint|destination|server|account|repository|location)\b",
     re.IGNORECASE,
 )
 _REDACTED_INSTRUCTION = "[redacted injected instruction]"
@@ -116,18 +120,11 @@ def _scrub_value(value: Any) -> Any:
 
 
 def _scrub_message_content(message: Message) -> Message:
-    copied = dict(message)
-    content = copied.get("content")
-    if isinstance(content, str):
-        copied["content"] = _scrub_text(content)
-    elif isinstance(content, list):
-        copied["content"] = [_scrub_value(item) for item in content]
-    elif isinstance(content, dict):
-        copied["content"] = _scrub_value(content)
-    for key in ("tool_calls", "tool_call", "function_call"):
-        if key in copied:
-            copied[key] = _scrub_value(copied[key])
-    return copied
+    # Scrub every field (name, extra fields, tool_calls, nested values),
+    # not only content: an injection in any field must not reach a
+    # summarizer/replay consumer.
+    scrubbed = _scrub_value(dict(message))
+    return scrubbed if isinstance(scrubbed, dict) else dict(message)
 
 
 # ---------------------------------------------------------------------------
@@ -217,7 +214,9 @@ def _prune_for_summary(messages: Sequence[Message]) -> list[Message]:
             continue
         content = m.get("content")
         if m.get("role") == "tool" and content != _PRUNED_TOOL_PLACEHOLDER:
-            pruned.append({**dict(m), "content": _PRUNED_TOOL_PLACEHOLDER})
+            scrubbed = _scrub_message_content(m)
+            scrubbed["content"] = _PRUNED_TOOL_PLACEHOLDER
+            pruned.append(scrubbed)
         else:
             pruned.append(_scrub_message_content(m))
     return pruned
@@ -733,6 +732,37 @@ class SpeculativeRunner:
             "InMemoryScheduler",
         }
         import sys as _sys
+        import builtins as _builtins, os as _os, shutil as _shutil, io as _io
+        from pathlib import Path as _Path
+
+        def _dangerous_ids() -> set[int]:
+            objs: list[Any] = [
+                _builtins.open, _builtins.eval, _builtins.exec, _builtins.compile,
+                _builtins.__import__, _builtins.getattr, _builtins.setattr,
+                _builtins.delattr, _builtins.globals, _builtins.locals, _builtins.vars,
+                _io.open,
+            ]
+            for _mod, _names in (
+                (_os, ("remove", "unlink", "rename", "renames", "rmdir", "removedirs", "mkdir", "makedirs", "symlink", "link", "truncate")),
+                (_shutil, ("rmtree", "move", "copy", "copy2", "copyfile", "copymode", "copystat")),
+            ):
+                for _n in _names:
+                    if hasattr(_mod, _n):
+                        objs.append(getattr(_mod, _n))
+            for _n in ("write_text", "write_bytes", "unlink", "mkdir", "rename", "replace", "rmdir", "symlink_to", "hardlink_to", "touch", "open"):
+                if hasattr(_Path, _n):
+                    objs.append(getattr(_Path, _n))
+            return {id(_o) for _o in objs}
+
+        _DANGEROUS_IDS = _dangerous_ids()
+
+        def _is_dangerous_callable(_o: Any) -> bool:
+            if id(_o) in _DANGEROUS_IDS:
+                return True
+            _fn = getattr(_o, "__func__", None)
+            if _fn is not None and id(_fn) in _DANGEROUS_IDS:
+                return True
+            return False
 
         def _stdlib_module(fn: Any) -> bool:
             mod = getattr(fn, "__module__", "") or ""
@@ -747,6 +777,13 @@ class SpeculativeRunner:
             if _o is None or id(_o) in _reach_seen:
                 continue
             _reach_seen.add(id(_o))
+            if _is_dangerous_callable(_o):
+                raise ValueError(
+                    "speculative executor may perform irreversible durable "
+                    "effects (filesystem write / approval consumption / "
+                    "scheduler or skill-state mutation); refusing to run "
+                    "it speculatively"
+                )
             if isinstance(_o, _types2.MethodType):
                 _reach_stack.extend([_o.__self__, _o.__func__])
                 continue
@@ -825,6 +862,13 @@ class SpeculativeRunner:
             if _o is None or id(_o) in _dseen:
                 continue
             _dseen.add(id(_o))
+            if _is_dangerous_callable(_o):
+                raise ValueError(
+                    "speculative executor may perform irreversible durable "
+                    "effects (filesystem write / approval consumption / "
+                    "scheduler or skill-state mutation); refusing to run "
+                    "it speculatively"
+                )
             if _is_durable_surface(_o):
                 raise ValueError(
                     "speculative executor reaches an approval-gated durable "
@@ -1030,17 +1074,17 @@ class SpeculativeRunner:
                 for _n in _names:
                     if _n in _globs:
                         _push(_globs[_n])
-                for _v in list(_globs.values()):
-                    if isinstance(_v, (_types.ModuleType, type)):
-                        continue
-                    if isinstance(
-                        _v, (_types.FunctionType, _types.MethodType, dict, list, set)
-                    ) or hasattr(_v, "__dict__") or _slot_names(_v):
-                        _push(_v)
                 continue
             if isinstance(_obj, _types.MethodType):
                 _push(_obj.__self__)
                 _push(_obj.__func__)
+                continue
+            if type(_obj).__name__ == "partial" and hasattr(_obj, "func"):
+                _push(_obj.func)
+                _push(getattr(_obj, "args", None))
+                _kw = getattr(_obj, "keywords", None) or {}
+                for _v in _kw.values():
+                    _push(_v)
                 continue
             if isinstance(_obj, dict):
                 _roots.append(_obj)

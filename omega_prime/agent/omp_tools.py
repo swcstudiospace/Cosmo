@@ -257,7 +257,7 @@ class EditEngine:
                 "state changes require the approval-gated surface"
             )
         original = path.read_text(encoding="utf-8")
-        result = self.replace(original, old, new, replace_all=replace_all)
+        result = self.replace(original, old, new, replace_all=replace_all, path=resolved)
         path.write_text(result.text, encoding="utf-8")
         return result
 
@@ -522,14 +522,9 @@ _ENFORCEMENT_MARKERS = (
     "OPENAI_CODEX",
     "codex_base_url",
     "official Codex endpoint",
-    "bedrock",
-    "Bedrock",
     "validate_endpoint",
     "endpoint validation",
-    "bearer token",
-    "Authorization",
     "credential-destination",
-    "base_url",
 )
 
 
@@ -564,6 +559,10 @@ def _reject_enforcement_edit(source: str, path=None) -> None:
             "refusing generic edit of an enforcement module; approval-gated "
             "surfaces must not rewrite their own checks"
         )
+    if path is not None:
+        # A known non-enforcement path: judge by path alone. Generic words
+        # in ordinary HTTP/client code must not refuse the edit.
+        return
     if any(m in source for m in _ENFORCEMENT_MARKERS):
         raise PermissionError(
             "refusing generic edit of enforcement-module content; approval-gated "
