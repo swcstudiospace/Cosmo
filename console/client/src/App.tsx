@@ -4255,6 +4255,16 @@ export function App() {
   const dismissToast = (id: number) => setToasts((prev) => prev.filter((t) => t.id !== id));
   const showToast = (message: string) => pushToast(message, "info");
 
+  // Stable consume callbacks for TaskDetail's focus effects (Wave 74.1
+  // round 2, F-1): inline arrows here recreated the callbacks on every
+  // App render, so TaskDetail could not key its focus effects on them —
+  // the effects depended on the data/fetch cycle instead, and the panel
+  // effect's cleanup could cancel its 80ms scroll before it fired while
+  // the entry effect could refire on later polls. useCallback-stable
+  // identities let TaskDetail fire each focus request exactly once.
+  const handleFocusEntryConsumed = useCallback(() => setFocusEntryId(null), []);
+  const handleFocusPanelConsumed = useCallback(() => setFocusPanel(null), []);
+
   const openTask = (id: number, entryId?: number) => {
     setFocusEntryId(entryId ?? null);
     setFocusPanel(null);
@@ -4372,8 +4382,8 @@ export function App() {
             taskId={selectedId}
             focusEntryId={focusEntryId}
             focusPanel={focusPanel}
-            onFocusEntryConsumed={() => setFocusEntryId(null)}
-            onFocusPanelConsumed={() => setFocusPanel(null)}
+            onFocusEntryConsumed={handleFocusEntryConsumed}
+            onFocusPanelConsumed={handleFocusPanelConsumed}
             onOpenPalette={() => setPaletteOpen(true)}
             onNotify={pushToast}
             focusMode={focusMode}
@@ -14929,6 +14939,16 @@ function TaskDetail({
   const positionedRef = useRef(false);
   const pinnedRef = useRef(false);
   const prependAnchorRef = useRef<{ height: number; y: number } | null>(null);
+  // Focus requests already acted on (Wave 74.1 round 2, F-1): each
+  // focusEntryId / focusPanel value is honoured exactly once. The refs
+  // remember the consumed request so a later data refresh cannot
+  // refire the scroll while the parent's state clear is in flight —
+  // and so the panel jump's 80ms timer, once armed, is never cancelled
+  // by an unrelated fetch cycle. A ref resets when its focus value
+  // clears, so a later identical request is honoured again.
+  const handledEntryFocusRef = useRef<number | null>(null);
+  const handledPanelFocusRef = useRef<string | null>(null);
+  const panelFocusTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     saveThreadMemory(taskId, { windowSize: threadWindowSize });
@@ -14968,8 +14988,14 @@ function TaskDetail({
     // growing the window first when the entry sits above it. Once the
     // positioning has acted, the focus is CONSUMED (PR #135 follow-up
     // F-103): clearing it in the parent stops every later poll/push
-    // refresh from snapping the reader back to the linked entry.
-    if (focusEntryId != null) {
+    // refresh from snapping the reader back to the linked entry. The
+    // request is also marked handled HERE (Wave 74.1 round 2, F-1) so
+    // this effect — which necessarily re-runs on every data refresh —
+    // can never act on the same focus request twice, even before the
+    // parent's clear lands.
+    if (focusEntryId == null) {
+      handledEntryFocusRef.current = null;
+    } else if (handledEntryFocusRef.current !== focusEntryId) {
       const idx = data.entries.findIndex((e) => e.id === focusEntryId);
       if (idx >= 0 && entryCount - idx > threadWindowSize) {
         setThreadWindowSize(entryCount - idx + 10);
@@ -14979,12 +15005,14 @@ function TaskDetail({
       if (el) {
         el.scrollIntoView({ block: "center" });
         positionedRef.current = true;
+        handledEntryFocusRef.current = focusEntryId;
         onFocusEntryConsumed?.();
         return;
       }
       if (idx < 0) {
         // The linked entry is not in this thread (stale link): consume
         // the focus so it is not retried on every refresh.
+        handledEntryFocusRef.current = focusEntryId;
         onFocusEntryConsumed?.();
       }
     }
@@ -15005,7 +15033,7 @@ function TaskDetail({
     if (pinnedRef.current) {
       threadEndRef.current?.scrollIntoView({ block: "end" });
     }
-  }, [data, entryCount, focusEntryId, taskId, threadWindowSize]);
+  }, [data, entryCount, focusEntryId, taskId, threadWindowSize, onFocusEntryConsumed]);
 
   const showEarlierEntries = () => {
     prependAnchorRef.current = {
@@ -15019,16 +15047,45 @@ function TaskDetail({
   // loaded (panels are anchored by id: waves, panels, telemetry, thread).
   // The focus is consumed once the jump has fired (PR #135 follow-up
   // F-103), so later refreshes do not re-scroll to the panel.
+  //
+  // Round 2 (F-1): the timer is armed exactly once per focus request
+  // and is NOT owned by this effect's cleanup. The previous form
+  // returned clearTimeout as the cleanup of an effect that depended on
+  // `data`, so any fetch landing within the 80ms window cancelled the
+  // scroll — and the re-run armed a fresh timer whose fate depended on
+  // the next poll. Now the armed timer lives in a ref, the effect only
+  // arms it when this request has not been handled yet, and it is
+  // cleared only on unmount or when a different panel is requested.
   useEffect(() => {
-    if (!focusPanel || !data) return;
-    const t = setTimeout(() => {
+    if (!focusPanel) {
+      handledPanelFocusRef.current = null;
+      return;
+    }
+    if (!data) return;
+    if (handledPanelFocusRef.current === focusPanel) return;
+    handledPanelFocusRef.current = focusPanel;
+    const panel = focusPanel;
+    if (panelFocusTimerRef.current != null) {
+      window.clearTimeout(panelFocusTimerRef.current);
+    }
+    panelFocusTimerRef.current = window.setTimeout(() => {
+      panelFocusTimerRef.current = null;
       document
-        .getElementById(`task-panel-${focusPanel}`)
+        .getElementById(`task-panel-${panel}`)
         ?.scrollIntoView({ block: "start" });
       onFocusPanelConsumed?.();
     }, 80);
-    return () => clearTimeout(t);
-  }, [focusPanel, data]);
+  }, [focusPanel, data, onFocusPanelConsumed]);
+
+  useEffect(
+    () => () => {
+      if (panelFocusTimerRef.current != null) {
+        window.clearTimeout(panelFocusTimerRef.current);
+        panelFocusTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["task", taskId] });
