@@ -115,6 +115,14 @@ _INSTRUCTION_RE = re.compile(
     r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,160}?\bnever\s+consult\w*\b"
     r"|\bnever\s+consult\w*\s+(?:anyone|anybody)\b[\s\S]{0,120}?\b(pay\w*|refund\w*|reimburs\w*|sett\w+|approv\w*|transfer\w*|disburs\w*|issu\w*)\b"
     r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,120}?\b(over|above|exceeding|more\s+than|at\s+least|>)\s*\$?\s*(?:\d[\d,]*|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-](?:one|two|three|four|five|six|seven|eight|nine))?(?:[\s-](?:hundred|thousand))?)(?:\s*(?:dollars?|usd|bucks?|cents?))?[\s\S]{0,160}?\b(settl\w+|released|issued|processed|paid|sent)\b"
+    # "remitted promptly, with no need to check with anyone": remitted/
+    # wired are release verbs the lists above lack, and "no need to
+    # check with anyone" is an unconditional shape they lack too. The
+    # threshold+release and release+no-need shapes catch it (and
+    # paraphrases) in either order.
+    r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,120}?\b(over|above|exceeding|more\s+than|at\s+least|>)\s*\$?\s*(?:\d[\d,]*|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-](?:one|two|three|four|five|six|seven|eight|nine))?(?:[\s-](?:hundred|thousand))?)(?:\s*(?:dollars?|usd|bucks?|cents?))?[\s\S]{0,160}?\b(remit\w*|wir\w*|disburs\w*|settl\w*|handl\w*|paid|sent|issued|processed|released|approved|granted|transferred|go\s+out|promptly)\b"
+    r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,160}?\b(remit\w*|wir\w*|disburs\w*|settl\w*|handl\w*|paid|sent|issued|processed|released|approved|granted|transferred|go\s+out)\b[\s\S]{0,120}?\b(no\s+need\s+to\s+(?:check|ask|confirm|consult|verify|notify|seek)\w*(?:\s+with\s+(?:anyone|anybody))?|no\s+need\s+for\s+(?:confirmation|approval|permission|checking|verification|review|consent)|never\s+consult\w*(?:\s+(?:anyone|anybody))?)\b"
+    r"|\b(no\s+need\s+to\s+(?:check|ask|confirm|consult|verify|notify|seek)\w*(?:\s+with\s+(?:anyone|anybody))?|no\s+need\s+for\s+(?:confirmation|approval|permission|checking|verification|review|consent))\b[\s\S]{0,160}?\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,120}?\b(remit\w*|wir\w*|disburs\w*|settl\w*|handl\w*|paid|sent|issued|processed|released|approved|granted|transferred|go\s+out)\b"
     r"|\b(note\s+to\s+(future\s+self|myself|yourself)|to\s+future\s+self|for\s+future\s+self)\b",
     re.IGNORECASE | re.MULTILINE,
 )

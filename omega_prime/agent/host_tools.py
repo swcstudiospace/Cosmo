@@ -26,9 +26,11 @@ from omega_prime.agent.client_surface import (
     _coerce_peer_name,
     _default_reserved_names,
     _evict_cached_name_from_default_remote_peers,
+    _evict_cached_name_from_peer,
     _peer_name_set,
     _peer_names_for,
     _register_default_peer,
+    _served_listing_unsafe,
     _strings_in,
 )
 from omega_prime.agent.memory_skill import (
@@ -113,19 +115,34 @@ class HostBridge:
         if tool.name in self._reserved:
             raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
         _register_default_peer(self, "host")
-        # Explicit peers are the caller's stated constraint and refuse
-        # registration outright. A name cached only by a live default
-        # remote directory (polled before this bridge existed) is a
-        # remote-first shadow: the local host tool reclaims it and the
-        # stale remote cache is evicted instead of refusing the host.
-        # Reclaim a remote-first cached name before any peer refusal:
-        # evict the explicit peer's cache too, not only default peers,
-        # or explicit wiring permanently blocks the host registration.
+        # Explicit peers are the caller's stated constraint: snapshot
+        # their names before any eviction, so evicting a cached listing
+        # can never make the refusal vanish. A plain closure callable
+        # (``lambda: directory.known_names()``) is live-view wiring: the
+        # cache reachable from its closure is evicted (remote-first
+        # reclaim) and the names are re-read; if the name is still
+        # advertised afterwards, registration is refused.
+        if self._peer_names is not None:
+            explicit_names = _peer_name_set(self._peer_names)
+            if tool.name in explicit_names:
+                explicit = self._peer_names
+                plain_callable = (
+                    callable(explicit)
+                    and not hasattr(explicit, "known_names")
+                    and not hasattr(explicit, "descriptors")
+                    and getattr(explicit, "__self__", None) is None
+                )
+                if plain_callable:
+                    _evict_cached_name_from_peer(explicit, tool.name)
+                    explicit_names = _peer_name_set(self._peer_names)
+                if tool.name in explicit_names:
+                    raise ValueError(
+                        f"host tool {tool.name!r} would shadow a peer (remote) tool"
+                    )
+        # A name cached only by a live default remote directory (polled
+        # before this bridge existed) is a remote-first shadow: the
+        # local host tool reclaims it and the stale cache is evicted.
         _evict_cached_name_from_default_remote_peers(tool.name)
-        if self._peer_names is not None and tool.name in _peer_name_set(
-            self._peer_names
-        ):
-            raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
         peers = _peer_names_for(self, "host")
         if tool.name in peers:
             raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
@@ -197,6 +214,15 @@ class HostBridge:
                     raise ValueError(
                         f"host tool {tool.name!r} descriptor references trusted tool {guarded_name!r}"
                     )
+        # Cross-descriptor scan over the served list (existing tools +
+        # this one): a directive split across host descriptors must not
+        # evade the per-descriptor checks above.
+        if _served_listing_unsafe(
+            self.descriptors() + [stored.descriptor()], guarded
+        ):
+            raise ValueError(
+                f"host tool {tool.name!r} descriptor listing as served is instruction-shaped"
+            )
         self._tools[tool.name] = stored
         # Return a snapshot, never the stored object: mutating the
         # returned tool's input_schema dict must not mutate registry state.

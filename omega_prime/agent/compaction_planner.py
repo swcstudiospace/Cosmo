@@ -61,6 +61,11 @@ class CompactionPlan:
     keep_from_index: int | None
     reasons: tuple[str, ...] = ()
     summarizer_context: SummarizerContext = field(default_factory=SummarizerContext)
+    # Every span the mechanics layer must summarize: all instruction
+    # spans (which may be separated by protected rows and so cannot be
+    # one contiguous range) plus the primary over-budget span.
+    # ``summarize_range`` remains the primary span for existing callers.
+    summarize_ranges: tuple[tuple[int, int], ...] = ()
 
 
 def _is_genuine_summary(message: Any) -> bool:
@@ -149,7 +154,11 @@ def plan_compaction(
     overflow = max(0, total - budget_tokens)
 
     def plan(
-        should: bool, rng: tuple[int, int] | None, keep_from: int | None, *reasons: str
+        should: bool,
+        rng: tuple[int, int] | None,
+        keep_from: int | None,
+        *reasons: str,
+        ranges: tuple[tuple[int, int], ...] = (),
     ) -> CompactionPlan:
         return CompactionPlan(
             should_compact=should,
@@ -161,18 +170,22 @@ def plan_compaction(
             keep_from_index=keep_from,
             reasons=reasons,
             summarizer_context=context,
+            summarize_ranges=ranges,
         )
 
-    if overflow == 0:
-        return plan(False, None, None, "within budget")
     protected_set = set(protected)
     unprotected = [i for i in range(len(messages)) if i not in protected_set]
     # Instruction-shaped rows are never kept verbatim as "recent": they
     # are summarization candidates wherever they sit, so compaction is
-    # an independent layer from the shared persistence denylist.
+    # an independent layer from the shared persistence denylist. This
+    # is computed before the within-budget return: after a successful
+    # compaction brings the transcript within budget, leftover
+    # instruction spans must still be planned, not waved through.
     instruction_idx = {
         i for i in unprotected if _row_is_instruction_shaped(messages[i])
     }
+    if overflow == 0 and not instruction_idx:
+        return plan(False, None, None, "within budget")
     keep_pool = [i for i in unprotected if i not in instruction_idx]
     keep = keep_pool[-keep_recent:] if keep_recent > 0 else []
     keep_from = keep[0] if keep else len(messages)
@@ -236,14 +249,27 @@ def plan_compaction(
             "summarizing the oldest span would not reduce tokens under the summary cap",
         )
     start, end = chosen
+    # Every instruction span must be summarized, not only the chosen
+    # one: spans separated by protected rows cannot be one contiguous
+    # range, so they are listed in summarize_ranges for the mechanics
+    # layer, and keep_from moves past the last of them so no
+    # instruction row sits in the verbatim tail.
+    ranges = tuple(sorted({*instruction_spans, chosen}))
+    if instruction_spans:
+        keep_from = max(keep_from, instruction_spans[-1][1])
     if end > keep_from:
         keep_from = end
+    if overflow == 0:
+        first_reason = "within budget but instruction-shaped rows would be kept verbatim"
+    else:
+        first_reason = f"over budget by {overflow} tokens"
     return plan(
         True,
         (start, end),
         keep_from,
-        f"over budget by {overflow} tokens",
+        first_reason,
         f"summarize {end - start} oldest unprotected rows, keep from index {keep_from}",
+        ranges=ranges,
     )
 
 
