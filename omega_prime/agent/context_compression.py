@@ -1,0 +1,207 @@
+"""Compression mechanics: prune stale tool results, then summarise the middle.
+
+MIT port from Hermes Agent, source files ``agent/context_compressor_prune.py``
+(the deterministic, no-LLM prune of old tool results),
+``agent/context_compressor.py`` (``_PRUNE_MIN_CHARS``, the
+``[Old tool output cleared to save context space]`` placeholder, the summary
+prefix and the head/tail protection shape) and
+``agent/conversation_compression.py`` (the compress pipeline: prune first,
+then summarise the middle span between a protected head and a protected tail).
+© 2025 Nous Research, ported under the MIT licence.
+
+Adapted rather than copied where OP differs: Hermes archives pruned originals
+to its session store and commits rows through its persistence layer; OP has no
+such store on this path, so pruning here replaces a body with Hermes'
+placeholder text in the returned list only. The summary LLM is an injected
+callable (Hermes resolves an auxiliary model); the mechanics — order of
+passes, protection, report — are the port. Inputs are never mutated.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from omega_prime.agent.context_engine import estimate_messages_tokens
+
+# Hermes ``_PRUNE_MIN_CHARS``: a tool result at or below this is never pruned.
+PRUNE_MIN_CHARS = 200
+# Hermes ``_PRUNED_TOOL_PLACEHOLDER``.
+PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
+# Hermes ``SUMMARY_PREFIX`` (opening line) / legacy ``[CONTEXT SUMMARY]:``.
+SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
+
+Summarizer = Callable[[list[dict[str, Any]]], str]
+
+
+@dataclass(frozen=True)
+class CompressionReport:
+    """What one compression pass did."""
+
+    pruned_count: int = 0
+    pruned_tool_names: tuple[str, ...] = ()
+    summarized_count: int = 0
+    tokens_before: int = 0
+    tokens_after: int = 0
+    head_count: int = 0
+    tail_count: int = 0
+
+    @property
+    def tokens_saved(self) -> int:
+        return max(0, self.tokens_before - self.tokens_after)
+
+
+@dataclass
+class _PruneOutcome:
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    pruned_count: int = 0
+    pruned_tool_names: list[str] = field(default_factory=list)
+
+
+def _is_prunable_tool_result(message: dict[str, Any], min_prune_chars: int) -> bool:
+    content = message.get("content")
+    return (
+        message.get("role") == "tool"
+        and isinstance(content, str)
+        and len(content) > min_prune_chars
+        and content != PRUNED_TOOL_PLACEHOLDER
+    )
+
+
+def _prune_span(span: list[dict[str, Any]], min_prune_chars: int) -> _PruneOutcome:
+    outcome = _PruneOutcome()
+    for message in span:
+        if isinstance(message, dict) and _is_prunable_tool_result(
+            message, min_prune_chars
+        ):
+            outcome.messages.append({**message, "content": PRUNED_TOOL_PLACEHOLDER})
+            outcome.pruned_count += 1
+            name = message.get("name") or message.get("tool_name")
+            outcome.pruned_tool_names.append(str(name) if name else "tool")
+        elif isinstance(message, dict):
+            outcome.messages.append(dict(message))
+        else:
+            outcome.messages.append(message)
+    return outcome
+
+
+def prune_tool_results_only(
+    messages: list[dict[str, Any]],
+    *,
+    protect_last_n: int = 6,
+    min_prune_chars: int = PRUNE_MIN_CHARS,
+) -> tuple[list[dict[str, Any]], int]:
+    """Deterministically prune old tool-result bodies; no summariser call.
+
+    Ports Hermes ``prune_tool_results_only`` pass (2): tool results outside
+    the protected recent tail (the last *protect_last_n* messages) whose body
+    exceeds *min_prune_chars* are replaced by the placeholder. Returns
+    ``(new_messages, n_pruned)``; the input list and its dicts are untouched.
+    """
+    if protect_last_n > 0:
+        head, tail = messages[:-protect_last_n], messages[-protect_last_n:]
+    else:
+        head, tail = messages, []
+    outcome = _prune_span(list(head), min_prune_chars)
+    return outcome.messages + [
+        dict(m) if isinstance(m, dict) else m for m in tail
+    ], outcome.pruned_count
+
+
+def _head_size(messages: list[dict[str, Any]], protect_first_n: int) -> int:
+    """Leading system rows plus *protect_first_n* further head messages.
+
+    Hermes protects the system prompt always, and ``protect_first_n``
+    non-system head messages in addition (``ContextEngine.protect_first_n``).
+    """
+    idx = 0
+    while (
+        idx < len(messages)
+        and isinstance(messages[idx], dict)
+        and messages[idx].get("role") == "system"
+    ):
+        idx += 1
+    return min(len(messages), idx + max(0, protect_first_n))
+
+
+def _summary_role(head: list[dict[str, Any]], tail: list[dict[str, Any]]) -> str:
+    """Pick the summary row's role so role alternation holds (Hermes rule).
+
+    ``"user"`` when the last head role is assistant/tool (or there is no
+    head); flipped when it would collide with the first tail row's role.
+    """
+    last_head_role = (
+        head[-1].get("role") if head and isinstance(head[-1], dict) else None
+    )
+    role = "user" if last_head_role in (None, "assistant", "tool") else "assistant"
+    first_tail_role = (
+        tail[0].get("role") if tail and isinstance(tail[0], dict) else None
+    )
+    if first_tail_role is not None and role == first_tail_role:
+        role = "assistant" if role == "user" else "user"
+    return role
+
+
+def compress_messages(
+    messages: list[dict[str, Any]],
+    summarizer: Summarizer,
+    *,
+    protect_first_n: int = 3,
+    protect_last_n: int = 6,
+    min_prune_chars: int = PRUNE_MIN_CHARS,
+) -> tuple[list[dict[str, Any]], CompressionReport]:
+    """Prune, then summarise the middle span of *messages*.
+
+    Order is Hermes' algorithm: (1) prune stale tool-result bodies in the
+    unprotected middle, (2) hand the pruned middle to *summarizer* and insert
+    its text as one summary row. The head (system rows + the first
+    *protect_first_n* exchanges) and the recent tail (the last
+    *protect_last_n* messages) are carried over verbatim. When there is no
+    middle span, the summariser is not called and the messages are returned
+    as copies with a zero-change report. Non-mutating to the inputs.
+    """
+    tokens_before = estimate_messages_tokens(messages)
+    head_end = _head_size(messages, protect_first_n)
+    tail_start = max(head_end, len(messages) - max(0, protect_last_n))
+    head = [dict(m) if isinstance(m, dict) else m for m in messages[:head_end]]
+    tail = [dict(m) if isinstance(m, dict) else m for m in messages[tail_start:]]
+    middle = list(messages[head_end:tail_start])
+
+    if not middle:
+        report = CompressionReport(
+            tokens_before=tokens_before,
+            tokens_after=tokens_before,
+            head_count=len(head),
+            tail_count=len(tail),
+        )
+        return head + tail, report
+
+    pruned = _prune_span(middle, min_prune_chars)
+    summary_text = summarizer(pruned.messages)
+    summary_row = {
+        "role": _summary_role(head, tail),
+        "content": f"{SUMMARY_PREFIX}\n{summary_text}",
+    }
+    compressed = [*head, summary_row, *tail]
+    report = CompressionReport(
+        pruned_count=pruned.pruned_count,
+        pruned_tool_names=tuple(pruned.pruned_tool_names),
+        summarized_count=len(middle),
+        tokens_before=tokens_before,
+        tokens_after=estimate_messages_tokens(compressed),
+        head_count=len(head),
+        tail_count=len(tail),
+    )
+    return compressed, report
+
+
+__all__ = [
+    "PRUNED_TOOL_PLACEHOLDER",
+    "PRUNE_MIN_CHARS",
+    "SUMMARY_PREFIX",
+    "CompressionReport",
+    "Summarizer",
+    "compress_messages",
+    "prune_tool_results_only",
+]
