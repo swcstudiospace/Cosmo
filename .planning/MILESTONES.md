@@ -6,6 +6,8 @@
 
 **Core value delivered:** `/omega-connectors` walks a fresh install through a Notion Tasks template, that installer's Notion, that installer's Linear team, then an optional substrate, red-team, or desk-bus gateway. Tokens stay on the host. An empty `prime-agent` checkout fails setup with the submodule init command.
 
+**Revision (three-agent port, Wave 4):** the empty-`prime-agent` setup failure recorded above was retired by the port programme (port matrix A16, conflict C2 — milestone revised per the programme's working default). An absent or empty `prime-agent` (or `redteam`) checkout is now the expected post-port state and passes setup; the gitlinks are deleted in Wave 7.
+
 **Known gaps:** Phase 77.1 live Grok Bot import UAT stays user-owned. No public Notion gallery listing exists; the template is `docs/notion-task-dashboard.md`.
 
 ---

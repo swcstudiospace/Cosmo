@@ -444,40 +444,28 @@ class GrokBotDoctor:
     # -- repository -------------------------------------------------------
 
     def _check_submodule(self) -> DiagnosticCheck:
+        # Post-port (three-agent port Wave 4, matrix A16/A17): the
+        # prime-agent submodule is retired — consumers are decoupled and
+        # the gitlink is deleted in Wave 7. An absent or empty checkout
+        # is the expected state and passes; a populated checkout is a
+        # legacy state that also passes. This check never fails or
+        # warns on submodule state (supersedes the v19 FAIL behaviour,
+        # conflict C2).
         submodule_path = self.root / "prime-agent"
-        gitmodules_file = self.root / ".gitmodules"
-        has_submodule_def = (
-            gitmodules_file.is_file()
-            and "prime-agent" in gitmodules_file.read_text(encoding="utf-8")
-        )
         has_checkout = submodule_path.is_dir() and any(submodule_path.iterdir())
-        if has_submodule_def and has_checkout:
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="PASS",
-                message="prime-agent submodule is registered and populated",
+        if has_checkout:
+            message = (
+                "prime-agent submodule is populated "
+                "(legacy checkout; removal scheduled in Wave 7)"
             )
-        if has_submodule_def:
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="FAIL",
-                message="prime-agent directory is empty or uninitialized",
-                remediation="Run: git submodule update --init --recursive",
-            )
+        else:
+            message = "prime-agent submodule absent (expected post-port state)"
         return DiagnosticCheck(
             id="submodule_prime_agent",
             category="Repository",
             title="prime-agent Submodule",
-            status="WARN",
-            message="prime-agent is not tracked in .gitmodules",
-            remediation=(
-                "Run: git submodule add "
-                "https://github.com/PrimeIntellect-ai/prime-agent.git prime-agent"
-            ),
+            status="PASS",
+            message=message,
         )
 
     def _check_prompt(self) -> DiagnosticCheck:
