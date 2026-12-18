@@ -34,6 +34,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Protocol, runtime_checkable
 
+from omega_prime.agent.loop_mechanics import _scrub_text
+
 RETAIN_IMPORTANCE = 0.75  # memory-retain.ts fact importance
 LEARN_IMPORTANCE = 0.8  # learn.ts importance
 LEARN_SOURCE = "coding-agent-learn"  # learn.ts source tag
@@ -114,6 +116,15 @@ def _terms(text: str) -> set[str]:
     return set(_WORD_RE.findall(text.lower()))
 
 
+def _scrub_entry(entry: MemoryEntry) -> MemoryEntry:
+    """Copy of ``entry`` with injected instructions scrubbed from its text."""
+    return replace(
+        entry,
+        content=_scrub_text(entry.content),
+        context=_scrub_text(entry.context) if entry.context else entry.context,
+    )
+
+
 @dataclass(frozen=True)
 class RecallHit:
     entry: MemoryEntry
@@ -145,9 +156,9 @@ class WorkingMemory:
         self._seq += 1
         entry = MemoryEntry(
             id="",
-            content=content,
+            content=_scrub_text(content),
             kind=kind,
-            context=context,
+            context=_scrub_text(context) if context else context,
             source=source,
             importance=max(0.0, min(1.0, importance)),
             created_seq=self._seq,
@@ -207,7 +218,7 @@ class WorkingMemory:
         """
         if limit < 1:
             raise ValueError("limit must be >= 1")
-        live = [replace(e) for e in self.store.all() if not e.superseded]
+        live = [_scrub_entry(e) for e in self.store.all() if not e.superseded]
         query_terms = _terms(query)
         hits: list[RecallHit] = []
         max_seq = max((e.created_seq for e in live), default=0)
@@ -254,7 +265,7 @@ class WorkingMemory:
         # Snapshot pristine copies and fix the cap before the summarizer
         # runs; it receives its own copies, so its mutations can neither
         # lower the cap nor be persisted by the supersession writes below.
-        pristine = [replace(e) for e in originals]
+        pristine = [_scrub_entry(e) for e in originals]
         cap = min(e.importance for e in pristine)
         summary_text = summarizer([replace(e) for e in pristine])
         effective = cap if importance is None else max(0.0, min(cap, importance))
@@ -308,8 +319,8 @@ class WorkingMemory:
         if importance is not None and importance != entry.importance:
             raise ValueError("memory_edit may not change an entry's importance")
         updated = replace(
-            entry,
-            content=entry.content if content is None else content,
+            _scrub_entry(entry),
+            content=_scrub_entry(entry).content if content is None else _scrub_text(content),
             importance=(
                 entry.importance
                 if importance is None
@@ -323,4 +334,4 @@ class WorkingMemory:
         entry = self.store.get(entry_id)
         if entry is None:
             raise MemoryNotFoundError(entry_id)
-        return replace(entry)
+        return _scrub_entry(entry)

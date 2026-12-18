@@ -799,6 +799,8 @@ def _is_state_store(resolved: Path, content: bytes | None) -> bool:
     """
     if resolved.name in _STATE_STORE_NAMES or "cron" in resolved.parts:
         return True
+    if resolved.name.endswith(".authkey"):
+        return True
     if resolved.suffix == ".json":
         return True
     if not content:

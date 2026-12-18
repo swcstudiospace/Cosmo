@@ -904,12 +904,17 @@ class SpeculativeRunner:
             except Exception as _exc:
                 _restore_roots()
                 self.discarded_count += 1
-                return SpeculativeOutcome(False, None, f"pre-validator raised: {_exc}")
+                return SpeculativeOutcome(
+                    False, None, f"pre-validator raised: {_exc}", compensation_unverified=True
+                )
             if not _pre_ok:
                 _restore_roots()
                 self.discarded_count += 1
                 return SpeculativeOutcome(
-                    False, None, "pre-validator rejected the step before execution"
+                    False,
+                    None,
+                    "pre-validator rejected the step before execution",
+                    compensation_unverified=True,
                 )
         try:
             result = executor(working)

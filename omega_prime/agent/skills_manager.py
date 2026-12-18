@@ -156,41 +156,26 @@ class SkillsManager:
                 self._loaded_digest = hashlib.sha256(raw).hexdigest()
 
     def _auth_key(self, *, create: bool = False) -> bytes | None:
-        cached = getattr(self, "_auth_key_cache", None)
-        if cached is not None:
-            return cached
-        key_path = None
-        if self._state_path is not None:
-            key_path = self._state_path.parent / (self._state_path.name + ".authkey")
-            if key_path.exists():
-                try:
-                    raw = key_path.read_bytes().strip()
-                    try:
-                        key = bytes.fromhex(raw.decode("ascii"))
-                    except Exception:
-                        key = raw
-                    if key:
-                        self._auth_key_cache = key
-                        return key
-                except OSError:
-                    return None
-        if not create:
+        # Derive the HMAC key from the ApprovalGate's secrets held in
+        # memory (the JsonRuleStore pattern), never from a sibling
+        # ".authkey" file: a pre-existing file is unauthenticated, so
+        # trusting it lets a planted known key + forged state enable a
+        # skill with no approval. No secret configured -> None (fail
+        # closed); no file is created, so a crash cannot strand an
+        # empty/ephemeral key that silently invalidates bindings.
+        gate = getattr(self, "_approval_gate", None)
+        if gate is None:
             return None
-        key = secrets.token_bytes(32)
-        if key_path is not None:
-            try:
-                key_path.parent.mkdir(parents=True, exist_ok=True)
-                fd = os.open(str(key_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                try:
-                    os.write(fd, key.hex().encode("ascii"))
-                finally:
-                    os.close(fd)
-            except FileExistsError:
-                return self._auth_key(create=False) or key
-            except OSError:
-                return None
-        self._auth_key_cache = key
-        return key
+        parts: list[str] = []
+        tokens = getattr(gate, "_approver_tokens", None)
+        if isinstance(tokens, dict):
+            parts.extend(str(tokens[k]) for k in sorted(tokens, key=str) if tokens[k])
+        decider = getattr(gate, "_decider_token", None)
+        if decider:
+            parts.append(str(decider))
+        if not parts:
+            return None
+        return hashlib.sha256("\0".join(parts).encode("utf-8")).digest()
 
     def _enable_auth(self, name: str, data: bytes | str, *, create: bool = False) -> str | None:
         key = self._auth_key(create=create)
@@ -291,7 +276,12 @@ class SkillsManager:
                 continue
             real_name = str(parse_frontmatter(text).get("name") or name)
             auth = self._enable_auth(real_name, data)
-            if real_name in disabled or auth is None or not hmac.compare_digest(str(bindings.get(key, "")), auth):
+            if auth is None:
+                # No gate secret to validate against: leave the binding
+                # intact (discover() still fails closed) rather than
+                # destroying a legitimate enable on a gate-less save.
+                continue
+            if real_name in disabled or not hmac.compare_digest(str(bindings.get(key, "")), auth):
                 bindings.pop(key, None)
 
     def _save_state(self) -> None:
@@ -516,6 +506,13 @@ class SkillsManager:
             if peeked is None:
                 raise PermissionError(f"no approved approval request for skill {name!r}")
             _check(peeked, require_approved=True)
+        if enabled and self._enable_auth(name, raw, create=True) is None:
+            # Refuse before consuming the one-time approval: without a
+            # gate secret no durable binding can be recorded, so
+            # enabling would burn the approval and never take effect.
+            raise PermissionError(
+                "enabling a skill requires an ApprovalGate with a configured decider secret"
+            )
         try:
             approved = gate.consume_approved(name, binding=binding, request_id=req_id)
         except PermissionError:
@@ -548,7 +545,12 @@ class SkillsManager:
                 )
             disabled.discard(name)
             enabled_set.add(name)
-            bindings[key] = self._enable_auth(name, raw, create=True) or enable_binding
+            auth = self._enable_auth(name, raw, create=True)
+            if auth is None:
+                raise PermissionError(
+                    "enabling a skill requires an ApprovalGate with a configured decider secret"
+                )
+            bindings[key] = auth
         else:
             disabled.add(name)
             enabled_set.discard(name)

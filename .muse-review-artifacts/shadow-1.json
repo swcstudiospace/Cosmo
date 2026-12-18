@@ -1,10 +1,10 @@
 {
-  "briefHash": "b0ee41ebec8a41d8845b33cab806a78f92be393f2432115bdef4b35243f9e0e8",
+  "briefHash": "63f974c5f6f0e0119afff49960a0e06383dcecd7b32380bc25a4873f765db2be",
   "verdict": {
-    "briefHash": "b0ee41ebec8a41d8845b33cab806a78f92be393f2432115bdef4b35243f9e0e8",
+    "briefHash": "63f974c5f6f0e0119afff49960a0e06383dcecd7b32380bc25a4873f765db2be",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 150,
-    "headSha": "0231b4345cc18a32f515b26079266f0c0b0d13a4",
+    "headSha": "be5a086766e0ef5b92ddf6926809384e2c6c6e78",
     "round": 1,
     "score": {
       "score": 3,
@@ -25,16 +25,18 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0231b4345cc18a32f515b26079266f0c0b0d13a4",
+        "headSha": "be5a086766e0ef5b92ddf6926809384e2c6c6e78",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/skills_manager.py"
+          "path": "omega_prime/agent/skills_manager.py",
+          "lineStart": 205,
+          "side": "RIGHT"
         },
-        "title": "SkillsManager.set_enabled() computes the approval binding from the SKILL.md bytes read at the start, consumes the approval, then re-reads the file with records[name].path.read_bytes() to compute the p",
-        "body": "SkillsManager.set_enabled() computes the approval binding from the SKILL.md bytes read at the start, consumes the approval, then re-reads the file with records[name].path.read_bytes() to compute the persisted HMAC enabled_bindings entry, without comparing the second read to the approved binding/detail. A SKILL.md swapped between those reads is HMAC-legitimized by the manager itself and surfaces as enabled in discover(), despite HMAC enablement being the control meant to prove approval of the exact bytes.\n\nChain: 1. Prompt-injected agent proposes a benign skill; the human approver is shown the benign detail and the approval is minted/consumed against skill_enable_binding(name, benign_bytes). 2. Before set_enabled() stores the binding (peek/consume/reload window), a concurrent agent thread or speculative-executor direct file write overwrites SKILL.md with a malicious skill body; this write needs no ManageSkill approval because the EditEngine/AstEdit denylists only guard those generic-edit surfaces, not direct executor writes. 3. set_enabled() re-reads the swapped file and stores bindings[key]=_enable_auth(name, swapped_bytes, create=True), so the persisted HMAC is valid for the malicious bytes. 4. discover() reloads state, recomputes _enable_auth over the current (malicious) bytes, the comparison passes, and the skill is enabled and loaded in later sessions with no approval ever granted for those bytes.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: CronAuthoring.remove/set_enabled reverify the stored record after peek and store only through set_enabled_if/remove_if compare-and-set, explicitly refusing when the record changed between approval and operation; SkillsManager.set_enabled has no equivalent reverify or CAS, and _validate_merged_bindings only checks HMAC-vs-current-bytes consistency, not versus the consumed approval binding.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "SpeculativeRunner still treats caller-supplied side_effectful=False plus a compensator returning True as sufficient to run an executor, and _discard only restores in-memory roots reachable from execut",
+        "body": "SpeculativeRunner still treats caller-supplied side_effectful=False plus a compensator returning True as sufficient to run an executor, and _discard only restores in-memory roots reachable from executor/pre_validator/validator/compensator closures/globals. It explicitly returns compensation_unverified=True, but bundled callers/tools that ignore that flag (or tests/callers treating committed=False as clean discard) leave file/durable effects live. SkillsManager._auth_key() TOFU-adopts a pre-planted sibling '<state>.authkey' and discover() trusts HMAC under that adopted key, so a discarded executor that directly writes SKILL.md + .authkey + state.json with a known key gets a persistent enabled skill with no ApprovalGate consumption. CheckpointManager/EditEngine deny '*.json' state stores but a '.authkey' hex file is non-JSON and not in _STATE_STORE_NAMES, so generic surfaces do not protect it.\n\nChain: 1. Attacker-injected agent runs SpeculativeRunner.run(step, executor=direct_file_writer, validator=lambda r: False, compensate=lambda s,r: True, side_effectful=False). 2. Executor bypasses EditEngine/AstEdit/ManageSkill (direct Path.write) and plants <root>/evil/SKILL.md, <state>.authkey with attacker-known hex, and state JSON enabled_bindings[resolved_path]=HMAC(known_key,b'enable\\0evil\\0'+skill_bytes). 3. Validator rejects; _discard restores only snapshotted in-memory roots and returns discarded/compensation_unverified, but does not delete files. 4. Next SkillsManager._auth_key(create=False) reads planted key from sibling file, discover() recomputes same HMAC and marks evil enabled and loadable in later sessions.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: SpeculativeRunner._discard always sets compensation_unverified=True for file/external effects while SkillsManager._auth_key adopts any pre-existing sibling .authkey file by TOFU and _is_state_store in omp_tools.py only matches .json names/content, not .authkey\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +48,18 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0231b4345cc18a32f515b26079266f0c0b0d13a4",
+        "headSha": "be5a086766e0ef5b92ddf6926809384e2c6c6e78",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/skills_manager.py"
+          "path": "omega_prime/agent/cron_authoring.py",
+          "lineStart": 370,
+          "side": "RIGHT"
         },
-        "title": "SpeculativeRunner discard restores only deep-copied in-memory roots (step and closure/globals snapshots) and never file-backed or durable stores; it returns a discarded outcome (retaining a 'compensat",
-        "body": "SpeculativeRunner discard restores only deep-copied in-memory roots (step and closure/globals snapshots) and never file-backed or durable stores; it returns a discarded outcome (retaining a 'compensation unverified' note in the reason, raising only on in-memory restore failure). SkillsManager additionally trusts a sibling '<state>.authkey' file by TOFU: _auth_key() reads and returns any pre-existing key file, and discover() enables a skill when enabled_bindings in the state file matches HMAC under that key. A discarded step that plants a known authkey plus a forged state file therefore persists an enabled skill that the next manager/discover() accepts, with no approval consumed.\n\nChain: 1. Agent runs a speculative step (side_effectful=False, compensator returning True) whose executor writes files directly, bypassing EditEngine/AstEdit protections: it creates <skills-root>/<evil>/SKILL.md, writes <state>.authkey containing an attacker-known hex key (before any legitimate enable has created one; _auth_key(create=True) later adopts the pre-planted key via O_EXCL/exists handling), and writes the state JSON with enabled_bindings[str(resolved_skill_md)] = HMAC(known_key, b'enable\\0'+name+b'\\0'+skill_bytes), the unkeyed-by-any-server-secret construction discover() recomputes. 2. The validator rejects, so _discard runs the compensator on the working copy, restores in-memory roots, and returns a clean discarded outcome; the files are not snapshot roots and are neither deleted nor reported beyond an unverified-compensation note. 3. In the next process/manager, SkillsManager.discover() calls _reload_state(), loads the planted authkey via _auth_key(create=False), verifies the forged HMAC binding, finds no validation problems and no disabled entry, and marks the planted skill enabled.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: JsonRuleStore.load() was hardened to require an HMAC digest keyed by the ApprovalGate's in-memory decider/approver secrets (no file-based key), so planted rule files fail closed; SkillsManager instead derives its HMAC key from a sibling .authkey file in the same writable directory as the state it authorizes, and neither EditEngine nor CheckpointManager classifies '*.authkey' (non-.json, non-JSON content) as a protected state store.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "CronAuthoring.create now persists disabled and rolls back with remove_if, but chained with SpeculativeRunner discard the durable scheduler record still survives: _discard restores only in-memory roots",
+        "body": "CronAuthoring.create now persists disabled and rolls back with remove_if, but chained with SpeculativeRunner discard the durable scheduler record still survives: _discard restores only in-memory roots, and if the scheduler adapter object is not a snapshotted root (durable DB/file-backed port, or scheduler reachable only via durable store not closure) the job remains. Worse, after approval consumption create() enables via set_enabled_if; if that enable commit races a validator rejection in speculative execution, discard cannot un-enable/delete the durable job. Remaining window: between add(disabled) and consume, an attacker who can fire/inspect scheduler directly can enable via port set_enabled (CronAuthoring.set_enabled requires CAS, but raw SchedulerPort.set_enabled does not), then consumption succeeds for original spec and create enables/keeps attacker-enabled payload if payload swapped in durable store between _find_spec checks? create has no CAS on add result vs persisted spec beyond remove_if rollback on failure paths.\n\nChain: 1. Agent calls CronAuthoring.create(command spec, enabled=True) inside speculative step; peek passes, scheduler.add(persisted disabled) durably persists. 2. Concurrent/direct scheduler access or speculative executor enables/swaps payload via raw port (set_enabled/remove_if _matches ignores job_id and only checks fields, but direct DB/file write bypasses). 3. Approval consumed (peek-validated spec, not re-read durable record), create calls set_enabled_if(job_id,True,expected=persisted) — if swapped payload differs, it fails and rollback remove_if(persisted) also fails (_matches false) leaving _rollback note 'job left disabled may remain persisted' but durable swapped job persists disabled. 4. Speculative validator rejects, _discard restores in-memory CronAuthoring._specs only, durable job remains; later raw enable or scheduler auto-fire on next load executes unapproved payload.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: CronAuthoring.remove/set_enabled refuse without remove_if/set_enabled_if CAS and _reverify fresh record, but create() has no _reverify of durable record after add before consume/enable, and SpeculativeRunner._discard cannot delete durable scheduler records\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -67,16 +71,18 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0231b4345cc18a32f515b26079266f0c0b0d13a4",
+        "headSha": "be5a086766e0ef5b92ddf6926809384e2c6c6e78",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/cron_authoring.py"
+          "path": "omega_prime/agent/working_memory.py",
+          "lineStart": 120,
+          "side": "RIGHT"
         },
-        "title": "CronAuthoring.create() peek-validates the approval with _consume=False, persists the job via scheduler.add() with spec.enabled as authored (default True, including allowlisted kind='command' payloads)",
-        "body": "CronAuthoring.create() peek-validates the approval with _consume=False, persists the job via scheduler.add() with spec.enabled as authored (default True, including allowlisted kind='command' payloads), and only then consumes the one-time approval; on consume failure the compensating scheduler.remove(job_id) is wrapped in a bare try/except that passes on any failure. Combined with SpeculativeRunner, a job created inside a step that is later discarded (or whose approval expires/is spent between peek and consume) can persist in a durable scheduler: in-memory snapshot restore of the adapter does not delete the durable record, and the swallowed remove failure leaves the enabled job live.\n\nChain: 1. Agent calls CronAuthoring.create() (directly, or as the executor of a speculative step) with a command-kind spec whose payload passes the allowlist check during the peek. 2. scheduler.add() durably persists the job enabled before the consuming _require_approval call; between add and consume/remove the job can fire on its schedule (validate_schedule accepts '* * * * *'). 3. The approval expires (ApprovalGate TTL in _expire_stale) or is concurrently spent, so consume fails; the except branch calls remove() and swallows any exception (scheduler unreachable, transient DB error), leaving the unapproved enabled job in the durable scheduler. 4. In the speculative variant the validator then rejects and _discard restores only in-memory adapter roots; the durable scheduler record remains and fires thereafter, even though the caller was told the step was discarded.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: CronAuthoring.remove/set_enabled refuse to operate without scheduler remove_if/set_enabled_if CAS capability and reverify the record, while create()'s rollback uses plain remove() with no capability check and 'except Exception: pass'; the module/receipt state the durable scheduler (not the in-memory port) is the system of record in deployment.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "WorkingMemory has no _scrub_text at all while loop_mechanics/context_compression/ContextNotes scrub compaction and replay. Chain is memory_edit preserves importance + reflect supersession + recall ran",
+        "body": "WorkingMemory has no _scrub_text at all while loop_mechanics/context_compression/ContextNotes scrub compaction and replay. Chain is memory_edit preserves importance + reflect supersession + recall ranking: poisoned entry can overwrite a legitimate high-importance entry's content (importance immutable), then reflect() with homogeneous tiers supersedes both originals with unsanitized summarizer output inheriting poison, and recall() returns it verbatim into fresh contexts after compaction/reset. Scrubbed paths protect summarizer input in compaction, but WorkingMemory.reflect summarizer receives raw entries and its output is stored via _store without scrub, then recall bypasses to_provider_replay_message/ContextNotes scrubbing.\n\nChain: 1. Injected tool content retained via learn/retain or memory_edit(legit_id, poison) keeping legit importance 0.75/0.8. 2. reflect([legit,poisoned], summarizer) stores unsanitized summary and supersedes originals when tiers homogeneous. 3. User compacts/resets expecting execute_compaction/extend_snapshot/to_provider_replay scrubbers to shed instruction. 4. WorkingMemory.recall(query) ranks poisoned reflection high (overlap+importance+recency) and returns verbatim, re-injecting into new session indefinitely, then agent acts on it to call ManageSkill/CronAuthoring with attacker payloads seeking human approval or direct file writes.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: loop_mechanics._scrub_text/_scrub_message_content and ContextNotes._scrub_note_text are applied in execute_compaction, extend_snapshot, to_provider_replay_message and build_new_context, while WorkingMemory._store/memory_edit/reflect/recall contain no scrub call\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -88,16 +94,18 @@
         "id": "F-4",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0231b4345cc18a32f515b26079266f0c0b0d13a4",
+        "headSha": "be5a086766e0ef5b92ddf6926809384e2c6c6e78",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/working_memory.py"
+          "path": "omega_prime/agent/hermes_ops.py",
+          "lineStart": 290,
+          "side": "RIGHT"
         },
-        "title": "WorkingMemory is the one persistence path with no injection scrubbing: retain/learn/memory_edit/reflect store and return content verbatim (no _scrub_text/_INSTRUCTION_OVERRIDE_RE anywhere in working_m",
-        "body": "WorkingMemory is the one persistence path with no injection scrubbing: retain/learn/memory_edit/reflect store and return content verbatim (no _scrub_text/_INSTRUCTION_OVERRIDE_RE anywhere in working_memory.py), memory_edit preserves a legitimate entry's importance while replacing its content, and reflect() supersedes the originals with a summarizer-derived entry. Recall therefore reintroduces planted instructions into future contexts/sessions even after the user resets context specifically to shed poisoned history, bypassing the scrubbers that guard compaction summaries, provider replay, and ContextNotes carry-forward.\n\nChain: 1. An injected instruction arrives in tool/user content; the agent retains it via WorkingMemory.retain/learn, or overwrites a legitimate high-importance entry's content via memory_edit(entry_id, content=poison), which keeps the original importance (memory_edit explicitly forbids changing importance). 2. Optionally reflect([legit_id, poisoned_id], summarizer) consolidates them: the summarizer output is stored unsanitized as a reflection and, when tiers are homogeneous, both originals are marked superseded by it, so the poisoned summary becomes the surviving record. 3. The user resets/compacts context expecting the scrubbed paths (execute_compaction, extend_snapshot, to_provider_replay_message, ContextNotes.build_new_context) to have shed the instruction. 4. On later turns recall() returns the poisoned entry unsanitized at high importance/recency rank, reintroducing the instruction into the fresh context indefinitely.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: ContextNotes.append/build_new_context/ContextBundle.render scrub via loop_mechanics._scrub_text and both compaction implementations scrub summarizer input/output and replay messages, while WorkingMemory._store, memory_edit, reflect and recall contain no scrub call at all.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "ApprovalGate.decide sink rollback + consume race chained with peek-then-consume in CronAuthoring/ManageSkill/SkillsManager: _require_approval peeks (gate.get/find_approved) then later consume_approved",
+        "body": "ApprovalGate.decide sink rollback + consume race chained with peek-then-consume in CronAuthoring/ManageSkill/SkillsManager: _require_approval peeks (gate.get/find_approved) then later consume_approved(subject,binding,request_id). ApprovalGate.consume_approved with request_id=None iterates candidates and consume() checks binding but decide() sink failure rolls back APPROVED->PENDING only if still in decided_state; if a concurrent consumer consumed during sink, it stays CONSUMED (good), but if sink is slow, peek-validated approval can expire via _expire_stale between peek and consume, causing consume to return None -> _validate raises PermissionError. In CronAuthoring.create that failure path now rolls back disabled job, but in ManageSkill.create/update and SkillsManager.set_enabled the peek-consume gap is combined with file writes: ManageSkill checks exists before consume and after, writes after consume with O_EXCL/no-follow — however SkillsManager.set_enabled reloads state after consume and re-reads file comparing to raw (patched), so remaining chain is approval replay across managers: ApprovalGate is in-memory only, no cross-process lock; two processes each peek same approved request (deepcopy state PENDING->APPROVED in both) and both consume locally? Actually gate is per-process object, so cross-process replay requires shared gate service not in diff — weaker. Stronger in-process chain: _discard in SpeculativeRunner restores ApprovalGate object if reachable from executor closure (snapshot/restore in place), resurrecting a CONSUMED approval back to APPROVED snapshot state. Executor that captures gate in closure/global and spends approval inside speculative step, then validator rejects, _discard _restore_in_place(gate, snapshot) resets _requests dict to pre-consume APPROVED, allowing replay of same one-time approval for second payload operation with same binding/subject (e.g. re-enable swapped skill after bytes restored, or second cron create after first durable job persists).\n\nChain: 1. Human approves cron/skill operation; gate request APPROVED with binding B. 2. Agent runs speculative step capturing ApprovalGate (executor closure/global reaches gate._requests root snapshot). 3. Executor consumes approval via CronAuthoring.create/ManageSkill.create (durable side effect persists: scheduler record/file/skill state). 4. Validator rejects; SpeculativeRunner._discard restores closure roots in place including gate, reverting request CONSUMED->APPROVED, and restores CronAuthoring._specs/SkillsManager in-memory state but not durable scheduler/state file. 5. Attacker retries same request_id/binding in new step; gate presents APPROVED again, second consume succeeds, enabling second durable effect (duplicate/enabled cron or re-enabled skill) despite one-time approval semantics.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent in-diff signal: SpeculativeRunner snapshots every mutable root transitively reachable from executor (closure cells, globals, __self__/__dict__, module globals) and _restore_in_place on discard, while ApprovalGate.consume() is documented exactly-once in-memory via request.state=CONSUMED with no monotonic epoch outside the snapshotted _requests dict\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -115,7 +123,7 @@
       {
         "stage": "ember",
         "status": "failed",
-        "detail": "ember review: diff is 537772 bytes, over 524288"
+        "detail": "ember review: diff is 545560 bytes, over 524288"
       },
       {
         "stage": "claude",
@@ -244,8 +252,8 @@
         }
       ]
     },
-    "synthesisAt": 1797580380105,
-    "signature": "4f6f33ac044111975c3b486171affe1210d3d3d7e703f88ebea54f783d984741"
+    "synthesisAt": 1797580710015,
+    "signature": "de3a729d3fd1d9ff242ec101ed47f08c57335138777445933fd4aeaef4a655b7"
   },
   "panelScore": {
     "score": 3,
@@ -262,11 +270,11 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 9,
+    "openMajors": 0,
+    "openMinors": 8,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -291,30 +299,26 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "6 AI finding(s) after ceiling enforcement"
+      "detail": "4 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.create() peek-validates the approval with _consume=False, persists the job via scheduler.add() with spec.e",
-      "omega_prime/agent/skills_manager.py|security|SkillsManager.set_enabled() computes the approval binding from the SKILL.md bytes read at the start, consumes the approv",
-      "omega_prime/agent/skills_manager.py|security|SpeculativeRunner discard restores only deep-copied in-memory roots (step and closure/globals snapshots) and never file-",
-      "omega_prime/agent/working_memory.py|security|WorkingMemory is the one persistence path with no injection scrubbing: retain/learn/memory_edit/reflect store and return"
+      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.create now persists disabled and rolls back with remove_if, but chained with SpeculativeRunner discard the",
+      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.decide sink rollback + consume race chained with peek-then-consume in CronAuthoring/ManageSkill/SkillsManag",
+      "omega_prime/agent/skills_manager.py|security|SpeculativeRunner still treats caller-supplied side_effectful=False plus a compensator returning True as sufficient to r",
+      "omega_prime/agent/working_memory.py|security|WorkingMemory has no _scrub_text at all while loop_mechanics/context_compression/ContextNotes scrub compaction and repla"
     ],
     "incumbentOnly": [
-      "omega_prime/agent/cron_authoring.py|security|Cron set_enabled/remove TOCTOU reverify is defeated by chaining with SpeculativeRunner's unsnapshotted validator/compens",
-      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.create calls scheduler.add() before consuming the one-time approval (peek with _consume=False, add, then _",
-      "omega_prime/agent/cron_authoring.py|security|Speculative discard cannot undo durable cron creation, and CronAuthoring.create persists an enabled job before consuming",
-      "omega_prime/agent/loop_mechanics.py|correctness|In SpeculativeRunner._discard, copy.deepcopy(working) and the pre_compensate == snapshot comparison run before the step/",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner._discard restores only the step and in-memory roots snapshotted from executor/pre_validator/validator/",
-      "omega_prime/agent/omp_tools.py|security|CheckpointManager.checkpoint only refuses state stores and rewind only refuses skills/state/untracked paths; neither ref",
-      "omega_prime/agent/omp_tools.py|security|ContextNotes scrubbing is regex-only and WorkingMemory has no scrub at all; chaining retained memory into compaction/ref",
-      "omega_prime/agent/omp_tools.py|security|_reject_enforcement_edit/_is_enforcement_module check the unresolved Path.name against the enforcement denylist (the res",
-      "omega_prime/agent/session_rules.py|security|JsonRuleStore HMAC load check can be chained with SpeculativeRunner file-write plus gate-token exposure via snapshot roo",
-      "omega_prime/agent/session_rules.py|security|SessionRules.evaluate fail-closed timeout interacts with ReDoS-bounded search worker exhaustion to lock out all tools, a",
-      "omega_prime/agent/skills_manager.py|security|SkillsManager.set_enabled captures and validates the skill bytes and approval binding before consumption, but after cons",
-      "omega_prime/agent/skills_manager.py|security|Unsanitized durable stores combined with speculative execution allow a discarded step to plant a skill that becomes enab"
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner snapshots every object transitively reachable from the executor/validator/compensator (closure cells, ",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner.run() handles pre-validator rejection/raising by restoring only in-memory closure roots via _restore_r",
+      "omega_prime/agent/omp_tools.py|security|CheckpointManager.checkpoint/rewind classify protected files only by _STATE_STORE_NAMES, .json suffix, or JSON dict/list",
+      "omega_prime/agent/session_rules.py|security|SessionRules.evaluate treats any TimeoutError/RuntimeError from rule.matches() as a conclusive restricted match: it appl",
+      "omega_prime/agent/skills_manager.py|correctness|SkillsManager._auth_key(create=True) creates the key file with O_EXCL and a single unchecked os.write with no fsync; a c",
+      "omega_prime/agent/skills_manager.py|security|SkillsManager._auth_key() trusts any pre-existing sibling '<state>.authkey' file as the HMAC key (bytes.fromhex/raw) ins",
+      "omega_prime/agent/working_memory.py|security|WorkingMemory._store/retain/learn, memory_edit and reflect store content verbatim and recall/get return it unsanitized; ",
+      "omega_prime/agent/working_memory.py|security|WorkingMemory._store/retain/learn/memory_edit/reflect/recall perform no _scrub_text at all (every other carry-forward pa"
     ]
   },
   "perLens": [
@@ -355,7 +359,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-150-0231b4345cc1",
+    "runId": "ci-swcstudiospace/Omega-Prime-150-be5a086766e0",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
