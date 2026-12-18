@@ -146,7 +146,8 @@ class SkillsManager:
                         path=skill_md,
                         root=root,
                         enabled=(
-                            bindings.get(str(skill_md.resolve()))
+                            not validate_skill(skill_md)
+                            and bindings.get(str(skill_md.resolve()))
                             == skill_enable_binding(name, skill_md.read_bytes())
                             and name not in disabled
                         ),
@@ -178,6 +179,11 @@ class SkillsManager:
         if name not in records:
             return False
         if enabled:
+            problems = validate_skill(records[name].path)
+            if problems:
+                raise PermissionError(
+                    f"cannot enable invalid skill {name!r}: {'; '.join(problems)}"
+                )
             gate = getattr(self, "_approval_gate", None)
             if gate is None:
                 raise PermissionError(

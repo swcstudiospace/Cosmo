@@ -193,47 +193,49 @@ class ApprovalGate:
     def create(
         self, subject: str, detail: str = "", *, binding: str = "", **_kw: Any
     ) -> ApprovalRequest:
-        self._counter += 1
-        request = ApprovalRequest(
-            request_id=f"appr-{secrets.token_hex(12)}",
-            subject=subject,
-            detail=detail,
-            binding=binding or _kw.get("payload_digest", "") or "",
-            created_at=self._clock(),
-        )
-        self._requests[request.request_id] = request
-        return copy.deepcopy(request)
+        with self._lock:
+            self._counter += 1
+            request = ApprovalRequest(
+                request_id=f"appr-{secrets.token_hex(12)}",
+                subject=subject,
+                detail=detail,
+                binding=binding or _kw.get("payload_digest", "") or "",
+                created_at=self._clock(),
+            )
+            self._requests[request.request_id] = request
+            return copy.deepcopy(request)
 
     def get(self, request_id: str) -> ApprovalRequest | None:
-        request = self._requests.get(request_id)
-        if request is not None:
-            self._expire_stale(request)
-        return copy.deepcopy(request) if request is not None else None
+        with self._lock:
+            request = self._requests.get(request_id)
+            if request is not None:
+                self._expire_stale(request)
+            return copy.deepcopy(request) if request is not None else None
 
     def list_pending(self) -> list[ApprovalRequest]:
-        pending = []
-        for request in self._requests.values():
-            self._expire_stale(request)
-            if request.state == ApprovalState.PENDING:
-                pending.append(copy.deepcopy(request))
-        return pending
+        with self._lock:
+            pending = []
+            for request in list(self._requests.values()):
+                self._expire_stale(request)
+                if request.state == ApprovalState.PENDING:
+                    pending.append(copy.deepcopy(request))
+            return pending
 
     def find_approved(
         self, subject: str, *, binding: str = ""
     ) -> ApprovalRequest | None:
         """Return an approved request for ``subject`` (and ``binding``)."""
-        for request in self._requests.values():
-            self._expire_stale(request)
-            if request.state != ApprovalState.APPROVED or request.subject != subject:
-                continue
-            if binding:
-                # Mirror consume(): the stored binding is the explicit
-                # binding, falling back to the detail digest.
-                stored = (request.binding or "") or (request.detail or "").strip()
-                if stored != binding:
+        with self._lock:
+            for request in list(self._requests.values()):
+                self._expire_stale(request)
+                if request.state != ApprovalState.APPROVED or request.subject != subject:
                     continue
-            return copy.deepcopy(request)
-        return None
+                if binding:
+                    stored = (request.binding or "") or (request.detail or "").strip()
+                    if stored != binding:
+                        continue
+                return copy.deepcopy(request)
+            return None
 
     def decide(
         self,
@@ -283,21 +285,22 @@ class ApprovalGate:
                 "ApprovalGate has no decider token configured; refusing "
                 "unauthenticated decision (approver names alone do not authenticate)"
             )
-        request = self._requests.get(request_id)
-        if request is None:
-            raise KeyError(f"unknown approval request {request_id}")
-        self._expire_stale(request)
-        if request.state != ApprovalState.PENDING:
-            raise ValueError(
-                f"approval request {request_id} is {request.state}, not pending"
-            )
-        request.state = ApprovalState.APPROVED if approve else ApprovalState.DENIED
-        request.decided_at = self._clock()
-        request.decided_by = decider
-        request.note = note
-        if self._sink is not None:
-            self._sink(copy.deepcopy(request))
-        return copy.deepcopy(request)
+        with self._lock:
+            request = self._requests.get(request_id)
+            if request is None:
+                raise KeyError(f"unknown approval request {request_id}")
+            self._expire_stale(request)
+            if request.state != ApprovalState.PENDING:
+                raise ValueError(
+                    f"approval request {request_id} is {request.state}, not pending"
+                )
+            request.state = ApprovalState.APPROVED if approve else ApprovalState.DENIED
+            request.decided_at = self._clock()
+            request.decided_by = decider
+            request.note = note
+            if self._sink is not None:
+                self._sink(copy.deepcopy(request))
+            return copy.deepcopy(request)
 
     def consume(
         self, request_id: str, *, binding: str = ""
@@ -334,12 +337,17 @@ class ApprovalGate:
     ) -> ApprovalRequest | None:
         """Spend one approved request for ``subject`` (and ``binding``)."""
         if request_id:
-            req = self._requests.get(request_id)
+            with self._lock:
+                req = self._requests.get(request_id)
             if req is not None and req.subject == subject:
                 return self.consume(request_id, binding=binding)
             return None
         saw_subject = False
-        for candidate in list(self._requests.values()):
+        with self._lock:
+            candidates = list(self._requests.values())
+            for candidate in candidates:
+                self._expire_stale(candidate)
+        for candidate in candidates:
             self._expire_stale(candidate)
             if candidate.state == ApprovalState.APPROVED and candidate.subject == subject:
                 saw_subject = True

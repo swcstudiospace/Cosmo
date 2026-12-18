@@ -131,16 +131,15 @@ class WorkingMemory:
 
     # -- retain / learn ----------------------------------------------------
 
-    def retain(
+    def _store(
         self,
         content: str,
         *,
         context: str | None = None,
-        importance: float = RETAIN_IMPORTANCE,
+        importance: float,
         kind: str = "fact",
         source: str | None = None,
     ) -> str:
-        """Store one fact and return its id (memory-retain.ts)."""
         if not content.strip():
             raise ValueError("cannot retain empty content")
         self._seq += 1
@@ -150,14 +149,35 @@ class WorkingMemory:
             kind=kind,
             context=context,
             source=source,
-            importance=max(
-                0.0,
-                min(1.0 if source in (LEARN_SOURCE, "reflect") else RETAIN_IMPORTANCE, importance),
-            ),
+            importance=max(0.0, min(1.0, importance)),
             created_seq=self._seq,
             created_at=self.clock(),
         )
         return self.store.add(entry)
+
+    def retain(
+        self,
+        content: str,
+        *,
+        context: str | None = None,
+        importance: float = RETAIN_IMPORTANCE,
+        kind: str = "fact",
+        source: str | None = None,
+    ) -> str:
+        """Store one fact and return its id (memory-retain.ts).
+
+        ``source`` is caller-supplied and unauthenticated, so it never
+        raises the importance cap: public retain is capped at
+        RETAIN_IMPORTANCE regardless of the claimed source. Only the
+        internal learn/reflect paths (via ``_store``) may exceed it.
+        """
+        return self._store(
+            content,
+            context=context,
+            importance=min(RETAIN_IMPORTANCE, importance),
+            kind=kind,
+            source=source,
+        )
 
     def retain_many(
         self, contents: Sequence[str], *, context: str | None = None
@@ -167,7 +187,7 @@ class WorkingMemory:
     def learn(self, content: str, *, context: str | None = None) -> str:
         """Retain a reusable lesson (learn.ts): kind 'learned', the learn
         source tag, and the learn tool's higher default importance."""
-        return self.retain(
+        return self._store(
             content,
             context=context,
             importance=LEARN_IMPORTANCE,
@@ -234,7 +254,7 @@ class WorkingMemory:
         cap = min(e.importance for e in pristine)
         summary_text = summarizer([replace(e) for e in pristine])
         effective = cap if importance is None else max(0.0, min(cap, importance))
-        new_id = self.retain(
+        new_id = self._store(
             summary_text,
             context=context,
             kind="reflection",

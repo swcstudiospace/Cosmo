@@ -14,10 +14,12 @@ data: they serialize to plain dicts and persist through an injected store
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import signal
 import threading
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -46,7 +48,7 @@ def _has_multiple_unbounded_dot_quantifiers(pattern: str) -> bool:
             continue
         if c == "[":
             in_class = True
-        elif c == "." and i + 1 < len(pattern) and pattern[i + 1] in "*+":
+        elif c == "." and i + 1 < len(pattern) and pattern[i + 1] in "*+?":
             count += 1
             i += 1
         elif c == "." and pattern[i + 1 : i + 2] == "{" and i + 2 < len(pattern) and pattern[i + 2].isdigit():
@@ -72,7 +74,7 @@ def _has_dangerous_alternation(pattern: str) -> bool:
 
 def _has_adjacent_quantified_atoms(pattern: str) -> bool:
     """True for group-free catastrophic shapes like ``.*.*`` / ``a*a*``."""
-    token_re = re.compile(r"(\\.|\\.|\[[^\]]*\]|[^\s\\.\[\]()*+?{}|^$])(\*|\+|\{\d+(?:,\d*)?\})")
+    token_re = re.compile(r"(\\.|\\.|\[[^\]]*\]|[^\s\\.\[\]()*+?{}|^$])(\*|\+|\?|\{\d+(?:,\d*)?\})\??")
     prev_atom = None
     prev_end = -1
     for m in token_re.finditer(pattern):
@@ -167,11 +169,20 @@ class _MatchTimeout(TimeoutError):
 
 def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     """Search with a wall-clock bound (signal on main thread, else thread)."""
-    if threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer"):
+    if (
+        threading.current_thread() is threading.main_thread()
+        and hasattr(signal, "setitimer")
+        and hasattr(signal, "getitimer")
+    ):
         def _handler(signum, frame):  # noqa: ANN001
             raise _MatchTimeout
 
         previous = signal.signal(signal.SIGALRM, _handler)
+        try:
+            prev_delay, prev_interval = signal.getitimer(signal.ITIMER_REAL)
+        except Exception:
+            prev_delay, prev_interval = 0.0, 0.0
+        started = time.monotonic()
         signal.setitimer(signal.ITIMER_REAL, _MATCH_TIMEOUT_SECONDS)
         try:
             return compiled.search(target) is not None
@@ -180,10 +191,27 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
-    # No worker thread on non-main threads: vetted patterns only, and
-    # evaluate() fails closed on timeout. Avoids unkillable strays and
-    # unbounded _timed_out_keys growth (kept empty for compatibility).
-    return compiled.search(target) is not None
+            if prev_delay > 0 or prev_interval > 0:
+                remaining = prev_delay - (time.monotonic() - started)
+                if remaining <= 0:
+                    remaining = 1e-6
+                signal.setitimer(signal.ITIMER_REAL, remaining, prev_interval)
+    result: dict = {}
+
+    def _run() -> None:
+        try:
+            result["matched"] = compiled.search(target) is not None
+        except BaseException as exc:  # noqa: BLE001 - re-raised on caller thread
+            result["error"] = exc
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(_MATCH_TIMEOUT_SECONDS)
+    if worker.is_alive():
+        raise _MatchTimeout
+    if "error" in result:
+        raise result["error"]
+    return bool(result.get("matched"))
 
 
 @lru_cache(maxsize=128)
@@ -281,17 +309,19 @@ class SessionRules:
     def __init__(self, rules: list[SessionRule] | None = None):
         self._rules: list[SessionRule] = []
         for rule in rules or []:
-            _compile_pattern(rule.pattern)
-            if any(existing.name == rule.name for existing in self._rules):
-                raise ValueError(f"a session rule named {rule.name!r} already exists")
-            self._rules.append(rule)
+            copied = copy.deepcopy(rule)
+            _compile_pattern(copied.pattern)
+            if any(existing.name == copied.name for existing in self._rules):
+                raise ValueError(f"a session rule named {copied.name!r} already exists")
+            self._rules.append(copied)
 
     def add(self, rule: SessionRule) -> None:
-        if any(existing.name == rule.name for existing in self._rules):
-            raise ValueError(f"a session rule named {rule.name!r} already exists")
+        copied = copy.deepcopy(rule)
+        if any(existing.name == copied.name for existing in self._rules):
+            raise ValueError(f"a session rule named {copied.name!r} already exists")
         # Compile eagerly so a bad pattern fails at authoring time.
-        _compile_pattern(rule.pattern)
-        self._rules.append(rule)
+        _compile_pattern(copied.pattern)
+        self._rules.append(copied)
 
     def remove(self, name: str) -> bool:
         before = len(self._rules)
@@ -299,7 +329,7 @@ class SessionRules:
         return len(self._rules) != before
 
     def list(self) -> list[SessionRule]:
-        return list(self._rules)
+        return [copy.deepcopy(rule) for rule in self._rules]
 
     def evaluate(self, descriptor: dict) -> RuleEffects:
         effects = RuleEffects()
@@ -308,9 +338,8 @@ class SessionRules:
                 continue
             try:
                 matched = rule.matches(descriptor)
-            except TimeoutError:
-                effects.deny_tools.update(rule.deny_tools)  # fail closed
-                continue
+            except (TimeoutError, ValueError, re.error):
+                matched = True  # fail closed: apply the full effect set
             if not matched:
                 continue
             effects.matched.append(rule.name)

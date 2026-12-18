@@ -164,7 +164,8 @@ def test_cron_authoring_over_in_memory_port():
     dup = CronJobSpec(name="nightly", schedule="@daily", payload="x")
     with pytest.raises(ValueError, match="already exists"):
         authoring.create(dup, approval_request_id=_approve_cron(gate, dup))
-    assert authoring.set_enabled(job_id, False) is True
+    disabled_spec = CronJobSpec(name="nightly", schedule="@daily", payload="run the thing", enabled=False)
+    assert authoring.set_enabled(job_id, False, approval_request_id=_approve_cron(gate, disabled_spec, operation="set_enabled")) is True
     assert authoring.list()[0].enabled is False
     req_id = _approve_cron(gate, authoring.list()[0], operation="remove")
     assert authoring.remove(job_id, approval_request_id=req_id) is True

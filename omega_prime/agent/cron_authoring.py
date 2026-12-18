@@ -272,19 +272,21 @@ class CronAuthoring:
         spec = self._find_spec(job_id)
         if spec is None:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
-        if not enabled:
-            ok = self._scheduler.set_enabled(job_id, enabled)
-            if ok and job_id in self._specs:
-                self._specs[job_id].enabled = False
-            return ok
-        if spec is None:
-            raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
         target = copy.deepcopy(spec)
-        target.enabled = True
-        self._require_approval(target, kwargs, operation="set_enabled")
+        target.enabled = bool(enabled)
+        alternate = copy.deepcopy(spec)
+        alternate.enabled = not bool(enabled)
+        extra = [cron_approval_binding(alternate, operation="set_enabled")]
+        self._require_approval(
+            target,
+            kwargs,
+            check_allowlist=bool(enabled) and target.kind == "command",
+            extra_bindings=extra,
+            operation="set_enabled",
+        )
         ok = self._scheduler.set_enabled(job_id, enabled)
         if ok and job_id in self._specs:
-            self._specs[job_id].enabled = True
+            self._specs[job_id].enabled = bool(enabled)
         return ok
 
 
