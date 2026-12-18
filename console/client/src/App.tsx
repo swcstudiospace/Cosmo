@@ -4243,11 +4243,15 @@ export function App() {
     }
   };
 
-  const pushToast = (message: string, kind: ToastKind = "info") => {
+  // Stable across renders (PR #135 follow-up F-102): pushToast is the
+  // onNotify prop for TaskDetail/TaskList, whose notify effects list it
+  // as a dependency — recreating it every render re-ran those effects
+  // and cleared the completion banner's dismiss timer before it fired.
+  const pushToast = useCallback((message: string, kind: ToastKind = "info") => {
     toastIdRef.current += 1;
     const id = toastIdRef.current;
     setToasts((prev) => [...prev.slice(-3), { id, message, kind }]);
-  };
+  }, []);
   const dismissToast = (id: number) => setToasts((prev) => prev.filter((t) => t.id !== id));
   const showToast = (message: string) => pushToast(message, "info");
 
@@ -4363,11 +4367,13 @@ export function App() {
     >
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       {selectedId !== null ? (
-        <div key={`detail-${selectedId}-${focusPanel ?? "top"}`} className="ath-view-enter">
+        <div key={`detail-${selectedId}`} className="ath-view-enter">
           <TaskDetail
             taskId={selectedId}
             focusEntryId={focusEntryId}
             focusPanel={focusPanel}
+            onFocusEntryConsumed={() => setFocusEntryId(null)}
+            onFocusPanelConsumed={() => setFocusPanel(null)}
             onOpenPalette={() => setPaletteOpen(true)}
             onNotify={pushToast}
             focusMode={focusMode}
@@ -9699,6 +9705,7 @@ const PALETTE_VIEWS: { view: ListView; label: string }[] = [
   { view: "verify", label: "Verify" },
   { view: "decisions", label: "Decisions" },
   { view: "health", label: "Health" },
+  { view: "bushealth", label: "Bus & Health" },
   { view: "bridges", label: "Bridges" },
   { view: "subscriptions", label: "Subscriptions" },
   { view: "patterns", label: "Patterns" },
@@ -9706,6 +9713,7 @@ const PALETTE_VIEWS: { view: ListView; label: string }[] = [
   { view: "templates", label: "Templates" },
   { view: "commands", label: "Commands" },
   { view: "uplift", label: "Uplift" },
+  { view: "ide", label: "IDE" },
   { view: "api", label: "API surface" },
 ];
 
@@ -14823,6 +14831,8 @@ function TaskDetail({
   onBack,
   focusEntryId,
   focusPanel,
+  onFocusEntryConsumed,
+  onFocusPanelConsumed,
   onOpenPalette,
   onNotify,
   focusMode,
@@ -14836,6 +14846,8 @@ function TaskDetail({
   onBack: () => void;
   focusEntryId?: number | null;
   focusPanel?: string | null;
+  onFocusEntryConsumed?: () => void;
+  onFocusPanelConsumed?: () => void;
   onOpenPalette: () => void;
   onNotify: (message: string, kind: ToastKind) => void;
   focusMode: boolean;
@@ -14876,6 +14888,15 @@ function TaskDetail({
   // seeds the snapshot — a task that was already done stays quiet.
   const prevDetailRef = useRef<{ wavesDone: number; status: TaskStatus } | null>(null);
   const [celebrate, setCelebrate] = useState(false);
+  // The banner's dismiss timer lives in its own effect keyed only on
+  // `celebrate` (PR #135 follow-up F-102): arming it inside the notify
+  // effect above meant every data refresh cleaned the timer up before
+  // it could fire, so the banner never auto-dismissed.
+  useEffect(() => {
+    if (!celebrate) return;
+    const t = setTimeout(() => setCelebrate(false), 7000);
+    return () => clearTimeout(t);
+  }, [celebrate]);
   useEffect(() => {
     if (!data) return;
     const wavesDone = data.waves.filter((w) => w.status === "done").length;
@@ -14885,8 +14906,6 @@ function TaskDetail({
     if (data.task.status === "done" && prev.status !== "done") {
       setCelebrate(true);
       onNotify(`Programme complete — "${data.task.title}" has ticked every wave.`, "success");
-      const t = setTimeout(() => setCelebrate(false), 7000);
-      return () => clearTimeout(t);
     }
     if (data.task.status === "blocked" && prev.status !== "blocked") {
       onNotify(`Blocked — "${data.task.title}": ${data.task.statusLine}`, "block");
@@ -14946,7 +14965,10 @@ function TaskDetail({
   useEffect(() => {
     if (!data || entryCount === 0) return;
     // A deep link (e.g. from the Verify report) lands on its entry,
-    // growing the window first when the entry sits above it.
+    // growing the window first when the entry sits above it. Once the
+    // positioning has acted, the focus is CONSUMED (PR #135 follow-up
+    // F-103): clearing it in the parent stops every later poll/push
+    // refresh from snapping the reader back to the linked entry.
     if (focusEntryId != null) {
       const idx = data.entries.findIndex((e) => e.id === focusEntryId);
       if (idx >= 0 && entryCount - idx > threadWindowSize) {
@@ -14957,7 +14979,13 @@ function TaskDetail({
       if (el) {
         el.scrollIntoView({ block: "center" });
         positionedRef.current = true;
+        onFocusEntryConsumed?.();
         return;
+      }
+      if (idx < 0) {
+        // The linked entry is not in this thread (stale link): consume
+        // the focus so it is not retried on every refresh.
+        onFocusEntryConsumed?.();
       }
     }
     // First positioning for this visit: restore the remembered offset for
@@ -14989,12 +15017,15 @@ function TaskDetail({
 
   // Command-palette panel jumps land on the named panel once the task has
   // loaded (panels are anchored by id: waves, panels, telemetry, thread).
+  // The focus is consumed once the jump has fired (PR #135 follow-up
+  // F-103), so later refreshes do not re-scroll to the panel.
   useEffect(() => {
     if (!focusPanel || !data) return;
     const t = setTimeout(() => {
       document
         .getElementById(`task-panel-${focusPanel}`)
         ?.scrollIntoView({ block: "start" });
+      onFocusPanelConsumed?.();
     }, 80);
     return () => clearTimeout(t);
   }, [focusPanel, data]);
