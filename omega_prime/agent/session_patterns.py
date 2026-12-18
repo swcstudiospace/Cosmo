@@ -383,8 +383,8 @@ def _sanitize_messages(
     drop.update(untrusted_idx[i] for i in _guarded_name_row_indices(scan_leaves))
     # Cross-surface: a row completing a directive with live memory,
     # tool results or peer descriptors (the transcript itself is
-    # already scanned above, so session groups are excluded here).
-    _live_ctx = _live_cross_context_groups(include_session=False)
+    # already scanned above; session titles/tags still enter here (F-4)).
+    _live_ctx = _live_cross_context_groups(include_session=True)
     if _live_ctx:
         for _pos, _i in enumerate(untrusted_idx):
             if _i in drop or not scan_leaves[_pos]:

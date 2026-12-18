@@ -410,6 +410,55 @@ class HostBridge:
             return HostToolResult(
                 ok=False, tool=name, error="arguments must be an object"
             )
+
+        def _recorded_error(prefix: str, exc: BaseException) -> HostToolResult:
+            # Failures are values (F-1): descriptors()/peer/context
+            # failures on the success path return an envelope and never
+            # propagate, and the served error text is scanned (alone and
+            # cross-context) and recorded like a handler exception, so
+            # a fragment carried by the error cannot complete a
+            # directive unscanned or unrecorded.
+            _msg = f"{prefix}: {exc}"
+            try:
+                _guarded_err = set(self._reserved)
+                try:
+                    _guarded_err |= _peer_names_for(self, "host")
+                except Exception:
+                    pass
+                _norm_err = _normalize_for_scan(_msg)
+                _unsafe_err = (
+                    _is_instruction_shaped(_msg)
+                    or _STEER_RE.search(_norm_err)
+                    or _DISCLOSE_RE.search(_norm_err)
+                    or any(
+                        re.search(r"\b" + re.escape(g) + r"\b", _norm_err)
+                        for g in _guarded_err
+                        if isinstance(g, str) and g
+                    )
+                )
+                if not _unsafe_err and not _is_isolated_surface(self):
+                    _err_ctxs = (
+                        _live_remembered_groups()
+                        + _live_tool_result_groups()
+                        + _live_session_groups()
+                        + [_string_leaves(d) for d in _peer_listed_tools(self, "host")]
+                    )
+                    _unsafe_err = _cross_context_is_instruction(
+                        _err_ctxs, _string_leaves(_msg) or [_msg], _guarded_err
+                    )
+            except Exception:
+                _unsafe_err = True
+            if _unsafe_err:
+                _msg = f"{prefix}: unavailable"
+            try:
+                self._served_result_leaves.append([_msg])
+                _prune_to_cap(
+                    self._served_result_leaves, 256, _leaves_relevant_fragment
+                )
+            except Exception:
+                pass
+            return HostToolResult(ok=False, tool=name, error=_msg)
+
         try:
             raw = tool.handler(copy.deepcopy(arguments))
             content = copy.deepcopy(raw)
@@ -477,9 +526,7 @@ class HostBridge:
         try:
             guarded = set(self._reserved) | _peer_names_for(self, "host")
         except Exception as exc:
-            return HostToolResult(
-                ok=False, tool=name, error=f"peer names unavailable: {exc}"
-            )
+            return _recorded_error("peer names unavailable", exc)
         leaves = _string_leaves(content)
         candidates = list(leaves)
         for sep in ("", " ", "\n"):
@@ -529,13 +576,9 @@ class HostBridge:
                         for _item in _provided:
                             contexts.append(_string_leaves(_item))
                 except Exception as exc:
-                    return HostToolResult(
-                        ok=False, tool=name, error=f"context unavailable: {exc}"
-                    )
+                    return _recorded_error("context unavailable", exc)
             except Exception as exc:
-                return HostToolResult(
-                    ok=False, tool=name, error=f"peer names unavailable: {exc}"
-                )
+                return _recorded_error("peer names unavailable", exc)
             if _cross_context_is_instruction(contexts, leaves, guarded):
                 blocked = True
             if not blocked:

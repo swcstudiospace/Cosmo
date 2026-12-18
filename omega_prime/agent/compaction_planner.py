@@ -175,7 +175,7 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
     # Cross-surface: a row completing a directive with live memory,
     # tool results or peer descriptors must be summarized too (this
     # transcript itself is already scanned above).
-    _live_ctx = _live_cross_context_groups(include_session=False)
+    _live_ctx = _live_cross_context_groups(include_session=True)
     if _live_ctx:
         for i in unprotected:
             if i in marked or not leaves[i]:

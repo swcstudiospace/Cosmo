@@ -812,6 +812,7 @@ def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
     if not _explicit_peer_names_is_empty(owner):
         for obj in list(pool):
             if obj is not owner:
+                state.append(("peer", id(obj)))
                 _consider(obj)
         # Fingerprint same-kind peers too (F-4): the recomputation
         # guards via _peer_listed_tools over both kinds, so a same-kind
@@ -827,6 +828,10 @@ def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
         _pre_names = set(names)
         for obj in list(_same_pool):
             if obj is not owner and not _explicit_peer_names_is_empty(obj):
+                # Identity marker (F-5): a same-kind peer with an empty
+                # listing contributes no content state, so registering
+                # it must still change the memo key.
+                state.append(("same-kind-peer", id(obj)))
                 _consider(obj)
         names.intersection_update(_pre_names)
     return names, tuple(state)

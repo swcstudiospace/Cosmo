@@ -674,12 +674,49 @@ def _cross_context_is_instruction(
 
         context_groups = [g for g in context_groups if _relevant(g)]
         if len(context_groups) > 256 or sum(len(g) for g in context_groups) > 1024:
-            _pool: list[str] = []
+            # Scan every relevant group in bounded chunks (F-3): never
+            # truncate the pool head, or flooding >1024 relevant leaves
+            # before the completing fragment would push a staged first
+            # fragment out of the scanned pool. A cross-chunk pooled
+            # assembly check covers fragments split across chunks.
+            _chunks: list[list[list[str]]] = []
+            _cur: list[list[str]] = []
+            _cur_len = 0
             for _g in context_groups:
-                _pool.extend(_g)
-                if len(_pool) > 1024:
-                    break
-            context_groups = [_pool[:1024]]
+                if _cur and (len(_cur) >= 256 or _cur_len + len(_g) > 1024):
+                    _chunks.append(_cur)
+                    _cur = []
+                    _cur_len = 0
+                _cur.append(_g)
+                _cur_len += len(_g)
+            if _cur:
+                _chunks.append(_cur)
+            if len(_chunks) > 1:
+                for _chunk in _chunks:
+                    if _cross_context_is_instruction(_chunk, candidate_leaves, _pre_guarded):
+                        return True
+                _flat = [_leaf for _g in context_groups for _leaf in _g]
+                _frag = [_leaf for _leaf in _flat if _is_directive_fragment([_leaf])]
+                if _frag and _is_directive_fragment(candidate_leaves) and not (
+                    _leaves_are_instruction_shaped(_frag)
+                    and not _leaves_are_instruction_shaped(candidate_leaves)
+                ) and (
+                    _leaves_are_instruction_shaped(_frag + list(candidate_leaves))
+                    or _leaves_are_instruction_shaped(list(candidate_leaves) + _frag)
+                ):
+                    return True
+                for _gname in _pre_guarded:
+                    _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_gname).lower())
+                    if not _t:
+                        continue
+                    if _assembly_status(_flat + list(candidate_leaves), _t)[0] and not _assembly_status(list(_flat), _t)[0]:
+                        return True
+                    if _assembly_status(list(candidate_leaves) + _flat, _t)[0] and not _assembly_status(list(_flat), _t)[0]:
+                        return True
+                return False
+            # Single oversized group: fall through with it whole below
+            # (interleave scans stay bounded by their own cap); never
+            # truncate its head.
     # _DISCLOSE_RE/_STEER_RE are defined in this module; no lazy
     # cross-module import (whose failure previously failed open).
     _local_disclose_re = _DISCLOSE_RE
@@ -921,6 +958,11 @@ def _assembly_status(leaves: list[str], target: str, candidate_start: int | None
                 break
         _pos = 0
         for _tok in re.findall(r"[a-z0-9_]+", _normalize_for_scan(leaf).lower()):
+            # Skip a target underscore between tokens, and skip filler
+            # tokens inside the leaf: 'qua blah gates' + 'run' assembles
+            # 'qua_gates_run' (F-2).
+            while _pos < len(rem) and rem[_pos] == "_":
+                _pos += 1
             if _pos >= len(rem):
                 break
             if rem.startswith(_tok, _pos):
@@ -1381,7 +1423,12 @@ def _prune_to_cap(items: list, cap: int, relevant: Any) -> None:
     flooding with benign entries must not evict a staged
     directive/guarded fragment still visible in context."""
     while len(items) > cap:
-        _idx = next((i for i, it in enumerate(items) if not relevant(it)), 0)
+        _idx = next((i for i, it in enumerate(items) if not relevant(it)), None)
+        if _idx is None:
+            # Every entry is a relevant fragment (F-6): evicting at
+            # index 0 would drop a staged fragment still visible in
+            # the transcript from scan state. Keep them (soft cap).
+            break
         items.pop(_idx)
 
 
