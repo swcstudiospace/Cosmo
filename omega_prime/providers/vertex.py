@@ -13,8 +13,10 @@ tool conversion is Gemini's, reused from
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 from omega_prime.providers.base import ProviderError
 from omega_prime.providers.gemini import (
@@ -42,10 +44,13 @@ class VertexProvider(GeminiProvider):
                 "provider's project field (credential resolution stays "
                 "with the broker; this adapter never reads key files)"
             )
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", self.location or ""):
+            raise ProviderError(f"{self.name} has an invalid location {self.location!r}")
         return (
             f"https://{self.location}-aiplatform.googleapis.com/v1"
-            f"/projects/{self.project}/locations/{self.location}"
-            f"/publishers/google/models/{model}:{verb}"
+            f"/projects/{quote(self.project, safe='')}"
+            f"/locations/{quote(self.location, safe='')}"
+            f"/publishers/google/models/{quote(model, safe='')}:{verb}"
         )
 
     def _body(self, messages: list, tools: Any) -> dict:

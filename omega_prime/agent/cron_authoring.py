@@ -19,8 +19,9 @@ rather than failing inside the scheduler later.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 _NAMED_SCHEDULES = {
     "@hourly": "0 * * * *",
@@ -136,10 +137,55 @@ class InMemoryScheduler:
 class CronAuthoring:
     """The authoring verbs (create / list / remove / toggle) over a port."""
 
-    def __init__(self, scheduler: SchedulerPort):
+    def __init__(
+        self,
+        scheduler: SchedulerPort,
+        approval_gate=None,
+        allowed_commands: Collection[str] | None = None,
+        **kwargs: Any,
+    ):
+        if approval_gate is None:
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+        if allowed_commands is None:
+            allowed_commands = kwargs.pop("command_allowlist", None)
+        if kwargs:
+            raise TypeError(f"unknown CronAuthoring arguments: {sorted(kwargs)}")
         self._scheduler = scheduler
+        self._approval_gate = approval_gate
+        self._allowed_commands = (
+            frozenset(allowed_commands) if allowed_commands is not None else None
+        )
 
-    def create(self, spec: CronJobSpec) -> str:
+    def _require_command_approval(self, spec: CronJobSpec, kwargs: dict) -> None:
+        if self._allowed_commands is not None and spec.payload.strip() not in self._allowed_commands:
+            raise PermissionError(f"command payload {spec.payload!r} is not allowlisted")
+        gate = self._approval_gate
+        if gate is None:
+            raise PermissionError(
+                "command cron jobs require an ApprovalGate with an approved request"
+            )
+        from omega_prime.agent.hermes_ops import ApprovalState
+
+        req_id = None
+        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+            if kwargs.get(key):
+                req_id = kwargs[key]
+                break
+        approved = None
+        if req_id:
+            req = gate.get(req_id)
+            if req is not None and req.state == ApprovalState.APPROVED:
+                approved = req
+        elif hasattr(gate, "find_approved"):
+            approved = gate.find_approved(spec.name)
+        if approved is None:
+            raise PermissionError(
+                f"no approved approval request for cron command job {spec.name!r}"
+            )
+
+    def create(self, spec: CronJobSpec, **kwargs: Any) -> str:
+        if spec.kind == "command":
+            self._require_command_approval(spec, kwargs)
         return self._scheduler.add(spec)
 
     def list(self) -> list[CronJobSpec]:

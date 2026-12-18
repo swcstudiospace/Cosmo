@@ -400,3 +400,35 @@ def test_thinking_persistent_is_bounded_only_by_ceiling():
     assert ThinkingControl().resolve(ThinkingLevel.PERSISTENT).budget_tokens is None
     capped = ThinkingControl(token_ceiling=100_000)
     assert capped.resolve(ThinkingLevel.PERSISTENT).budget_tokens == 100_000
+
+
+def test_thinking_max_level_inherit_rejected_at_construction():
+    with pytest.raises(ValueError, match="max_level cannot be inherit"):
+        ThinkingControl(max_level=ThinkingLevel.INHERIT)
+
+
+def test_run_collector_record_return_is_a_copy():
+    collector = RunCollector(clock=lambda: 0.0)
+    returned = collector.record("chat", {"nested": {"x": 1}})
+    returned.payload["nested"]["x"] = 99
+    assert collector.export()[0]["payload"]["nested"]["x"] == 1
+
+
+def test_steering_system_role_refused_at_push_and_drain():
+    queue = LiveSteering(clock=FakeClock())
+    with pytest.raises(ValueError, match="system"):
+        queue.push({"role": "system", "content": "inject"})
+    queue.push({"role": "user", "content": "ok"})
+    assert [m["content"] for m in queue.drain_at_safe_point()] == ["ok"]
+
+
+def test_speculative_rejected_step_never_executes():
+    calls = []
+    runner = SpeculativeRunner()
+    out = runner.run(
+        "step",
+        executor=lambda s: calls.append(s),
+        validator=lambda r: False,
+    )
+    assert out.committed is False
+    assert calls == []

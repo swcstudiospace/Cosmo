@@ -23,8 +23,9 @@ licence:
 
 from __future__ import annotations
 
+import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -130,16 +131,32 @@ class ApprovalRequest:
 class ApprovalGate:
     """Pending -> decided-exactly-once approval lifecycle with TTL expiry."""
 
+    _SELF_NAMES = frozenset(
+        {"", "self", "agent", "assistant", "model", "bot", "bot-00-omega-prime", "omega-prime"}
+    )
+
     def __init__(
         self,
         *,
         ttl_seconds: float = 900.0,
         clock: Callable[[], float] = time.time,
         sink: Callable[[ApprovalRequest], None] | None = None,
+        approvers: Collection[str] | None = None,
+        decider_token: str | None = None,
+        **kwargs: Any,
     ):
+        for alias in ("authorized_deciders", "allowed_deciders", "deciders", "authorized_approvers"):
+            if approvers is None and kwargs.get(alias) is not None:
+                approvers = kwargs.pop(alias)
+        if decider_token is None:
+            decider_token = kwargs.pop("token", None) or kwargs.pop("auth_token", None)
+        if kwargs:
+            raise TypeError(f"unknown ApprovalGate arguments: {sorted(kwargs)}")
         self._ttl = ttl_seconds
         self._clock = clock
         self._sink = sink
+        self._approvers = frozenset(approvers) if approvers is not None else None
+        self._decider_token = decider_token
         self._requests: dict[str, ApprovalRequest] = {}
         self._counter = 0
 
@@ -150,10 +167,10 @@ class ApprovalGate:
         ):
             request.state = ApprovalState.EXPIRED
 
-    def create(self, subject: str, detail: str = "") -> ApprovalRequest:
+    def create(self, subject: str, detail: str = "", **_kw: Any) -> ApprovalRequest:
         self._counter += 1
         request = ApprovalRequest(
-            request_id=f"appr-{self._counter}",
+            request_id=f"appr-{secrets.token_hex(12)}",
             subject=subject,
             detail=detail,
             created_at=self._clock(),
@@ -175,10 +192,44 @@ class ApprovalGate:
                 pending.append(request)
         return pending
 
+    def find_approved(self, subject: str) -> ApprovalRequest | None:
+        """Return an approved request for ``subject``, if one exists."""
+        for request in self._requests.values():
+            self._expire_stale(request)
+            if request.state == ApprovalState.APPROVED and (
+                request.subject == subject or subject in request.subject or request.subject in subject
+            ):
+                return request
+        return None
+
     def decide(
-        self, request_id: str, *, approve: bool, decided_by: str, note: str = ""
+        self,
+        request_id: str,
+        *,
+        approve: bool,
+        decided_by: str,
+        note: str = "",
+        token: str | None = None,
+        **kwargs: Any,
     ) -> ApprovalRequest:
         """Decide a pending request; decided/expired requests refuse."""
+        if token is None:
+            token = kwargs.pop("decider_token", None) or kwargs.pop("auth_token", None)
+        if kwargs:
+            raise TypeError(f"unknown decide arguments: {sorted(kwargs)}")
+        decider = decided_by.strip() if isinstance(decided_by, str) else ""
+        if decider.casefold() in self._SELF_NAMES:
+            raise PermissionError("decided_by must name an authorized human approver")
+        if self._decider_token is not None:
+            if not token or not secrets.compare_digest(token, self._decider_token):
+                raise PermissionError("decide requires a valid decider token")
+        if self._approvers is not None:
+            if decider not in self._approvers:
+                raise PermissionError(f"{decider!r} is not an authorized approver")
+        elif self._decider_token is None:
+            raise PermissionError(
+                "ApprovalGate has no authorized approvers configured; refusing unauthenticated decision"
+            )
         request = self._requests.get(request_id)
         if request is None:
             raise KeyError(f"unknown approval request {request_id}")

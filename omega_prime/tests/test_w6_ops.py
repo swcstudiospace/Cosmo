@@ -118,7 +118,7 @@ def test_process_registry_lifecycle_and_tail():
 def test_approval_gate_decide_once_and_expire():
     now = [1000.0]
     decided: list = []
-    gate = ApprovalGate(ttl_seconds=60.0, clock=lambda: now[0], sink=decided.append)
+    gate = ApprovalGate(ttl_seconds=60.0, clock=lambda: now[0], sink=decided.append, approvers={"ove"})
     request = gate.create("deploy", "ship it")
     assert gate.list_pending() == [request]
     done = gate.decide(request.request_id, approve=True, decided_by="ove", note="go")
@@ -281,3 +281,44 @@ def test_session_search_facade_validates():
     }
     assert tool.call("  ")["ok"] is False
     assert tool.call("x", limit=0)["ok"] is False
+
+
+def test_session_rules_invalid_pattern_rejected_when_constructed_and_loaded(tmp_path):
+    with pytest.raises(Exception):
+        SessionRules([SessionRule(name="bad", pattern="[unclosed")])
+    path = tmp_path / "rules.json"
+    path.write_text('[{"name": "bad", "pattern": "[unclosed"}]', encoding="utf-8")
+    with pytest.raises(Exception):
+        JsonRuleStore(path).load()
+    with pytest.raises(ValueError, match="nested quantifier"):
+        SessionRule(name="redos", pattern="(a+)+$")
+
+
+def test_approval_gate_requires_configured_approver_and_unpredictable_ids():
+    gate = ApprovalGate()
+    req = gate.create("deploy")
+    assert req.request_id not in ("appr-1", "appr-2")
+    with pytest.raises(PermissionError):
+        gate.decide(req.request_id, approve=True, decided_by="ove")
+    gate2 = ApprovalGate(approvers={"ove"})
+    req2 = gate2.create("deploy")
+    with pytest.raises(PermissionError):
+        gate2.decide(req2.request_id, approve=True, decided_by="mallory")
+    with pytest.raises(PermissionError):
+        gate2.decide(req2.request_id, approve=True, decided_by="self")
+
+
+def test_cron_command_job_requires_approval():
+    authoring = CronAuthoring(InMemoryScheduler())
+    with pytest.raises(PermissionError):
+        authoring.create(
+            CronJobSpec(name="cmd", schedule="@daily", payload="rm -rf /", kind="command")
+        )
+    gate = ApprovalGate(approvers={"ove"})
+    authoring2 = CronAuthoring(InMemoryScheduler(), approval_gate=gate)
+    req = gate.create("cmd")
+    gate.decide(req.request_id, approve=True, decided_by="ove")
+    job_id = authoring2.create(
+        CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")
+    )
+    assert job_id.startswith("cron-")

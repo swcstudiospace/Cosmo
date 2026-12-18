@@ -132,6 +132,21 @@ class CodexResponsesProvider(OpenAIProvider):
                                 texts.append(text)
                     if texts:
                         instructions.append("".join(texts))
+                elif isinstance(content, dict):
+                    text = content.get("text") or content.get("content")
+                    if isinstance(text, str) and text.strip():
+                        instructions.append(text)
+                    elif content:
+                        instructions.append(str(content))
+                    else:
+                        rest.append(message)
+                elif content is not None:
+                    if str(content).strip():
+                        instructions.append(str(content))
+                    else:
+                        rest.append(message)
+                else:
+                    rest.append(message)
                 continue
             rest.append(message)
         body: dict[str, Any] = {

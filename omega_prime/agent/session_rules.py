@@ -17,8 +17,24 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
+
+_MAX_PATTERN_LENGTH = 1000
+_MAX_MATCH_LENGTH = 10000
+_NESTED_QUANTIFIER_RE = re.compile(
+    r"\([^()]*[*+][^()]*\)\s*[*+]|\([^()]*\{[^}]*\}[^()]*\)\s*[*+]"
+)
+
+
+@lru_cache(maxsize=128)
+def _compile_pattern(pattern: str) -> re.Pattern:
+    if len(pattern) > _MAX_PATTERN_LENGTH:
+        raise ValueError("session rule pattern exceeds maximum length")
+    if _NESTED_QUANTIFIER_RE.search(pattern):
+        raise ValueError("session rule pattern contains a nested quantifier (ReDoS risk)")
+    return re.compile(pattern)
 
 
 @dataclass
@@ -33,10 +49,13 @@ class SessionRule:
     deny_tools: tuple[str, ...] = ()
     enabled: bool = True
 
+    def __post_init__(self) -> None:
+        _compile_pattern(self.pattern)
+
     def matches(self, descriptor: dict) -> bool:
         """Match the regex against the descriptor's match string."""
-        target = str(descriptor.get("match", ""))
-        return re.search(self.pattern, target) is not None
+        target = str(descriptor.get("match", ""))[:_MAX_MATCH_LENGTH]
+        return _compile_pattern(self.pattern).search(target) is not None
 
     def to_dict(self) -> dict:
         return {
@@ -83,13 +102,18 @@ class SessionRules:
     """An ordered rule set with evaluation."""
 
     def __init__(self, rules: list[SessionRule] | None = None):
-        self._rules: list[SessionRule] = list(rules or [])
+        self._rules: list[SessionRule] = []
+        for rule in rules or []:
+            _compile_pattern(rule.pattern)
+            if any(existing.name == rule.name for existing in self._rules):
+                raise ValueError(f"a session rule named {rule.name!r} already exists")
+            self._rules.append(rule)
 
     def add(self, rule: SessionRule) -> None:
         if any(existing.name == rule.name for existing in self._rules):
             raise ValueError(f"a session rule named {rule.name!r} already exists")
         # Compile eagerly so a bad pattern fails at authoring time.
-        re.compile(rule.pattern)
+        _compile_pattern(rule.pattern)
         self._rules.append(rule)
 
     def remove(self, name: str) -> bool:
@@ -134,7 +158,10 @@ class JsonRuleStore:
         data = json.loads(self._path.read_text(encoding="utf-8"))
         if not isinstance(data, list):
             raise ValueError(f"{self._path} does not hold a rule list")
-        return [SessionRule.from_dict(item) for item in data]
+        rules = [SessionRule.from_dict(item) for item in data]
+        for rule in rules:
+            _compile_pattern(rule.pattern)
+        return rules
 
     def save(self, rules: list[SessionRule]) -> None:
         payload = [rule.to_dict() for rule in rules]

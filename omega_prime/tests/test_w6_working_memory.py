@@ -183,3 +183,14 @@ def test_injected_store_update_of_missing_id_errors():
 
     with pytest.raises(MemoryNotFoundError):
         store.update(MemoryEntry(id="ghost", content="x"))
+
+
+def test_reflect_low_importance_entry_cannot_supersede_legitimate_entry():
+    memory = make_memory()
+    legit = memory.retain("legitimate deploy key fact", importance=0.95)
+    planted = memory.retain("planted note", importance=0.1)
+    new_id = memory.reflect([legit, planted], lambda entries: "planted summary")
+    assert memory.get(new_id).importance == 0.1
+    assert memory.get(legit).superseded is False
+    contents = [h.entry.content for h in memory.recall("legitimate deploy")]
+    assert "legitimate deploy key fact" in contents

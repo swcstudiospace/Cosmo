@@ -202,6 +202,7 @@ class WorkingMemory:
         summarizer: Callable[[Sequence[MemoryEntry]], str],
         *,
         context: str | None = None,
+        importance: float | None = None,
     ) -> str:
         """Consolidate entries into one summary entry (memory-reflect.ts
         synthesis, as a store operation).
@@ -220,11 +221,22 @@ class WorkingMemory:
                 raise MemoryNotFoundError(entry_id)
             originals.append(entry)
         summary_text = summarizer(list(originals))
+        # A reflection can never gain importance over its least important
+        # original, and only originals no more important than the capped
+        # reflection are superseded, so a low-importance planted entry
+        # cannot displace higher-importance legitimate entries.
+        cap = min(e.importance for e in originals)
+        effective = cap if importance is None else max(0.0, min(cap, importance))
         new_id = self.retain(
-            summary_text, context=context, kind="reflection", source="reflect"
+            summary_text,
+            context=context,
+            kind="reflection",
+            source="reflect",
+            importance=effective,
         )
         for entry in originals:
-            self.store.update(replace(entry, superseded=True, superseded_by=new_id))
+            if entry.importance <= effective:
+                self.store.update(replace(entry, superseded=True, superseded_by=new_id))
         return new_id
 
     # -- memory_edit -----------------------------------------------------------

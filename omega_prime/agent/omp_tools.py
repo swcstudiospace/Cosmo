@@ -875,8 +875,39 @@ def validate_skill_document(text: str) -> dict[str, str]:
 class ManageSkill:
     """Create/update/delete managed skills confined to one skills root."""
 
-    def __init__(self, skills_root: Path) -> None:
+    def __init__(self, skills_root: Path, approval_gate=None, **kwargs) -> None:
+        if approval_gate is None:
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+        if kwargs:
+            raise TypeError(f"unknown ManageSkill arguments: {sorted(kwargs)}")
         self._root = Path(skills_root)
+        self._approval_gate = approval_gate
+
+    def _require_approval(self, subject: str, kwargs: dict) -> None:
+        from omega_prime.agent.hermes_ops import ApprovalState
+
+        gate = self._approval_gate
+        if gate is None:
+            raise PermissionError(
+                "ManageSkill requires an ApprovalGate with an approved request "
+                "before writing agent-authored skills"
+            )
+        req_id = None
+        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+            if kwargs.get(key):
+                req_id = kwargs[key]
+                break
+        approved = None
+        if req_id:
+            req = gate.get(req_id)
+            if req is not None and req.state == ApprovalState.APPROVED:
+                approved = req
+        elif hasattr(gate, "find_approved"):
+            approved = gate.find_approved(subject)
+        if approved is None:
+            raise PermissionError(
+                f"no approved approval request for skill {subject!r}"
+            )
 
     @property
     def root(self) -> Path:
@@ -913,8 +944,9 @@ class ManageSkill:
         validate_skill_document(document)
         return document
 
-    def create(self, name: str, description: str, body: str) -> Path:
+    def create(self, name: str, description: str, body: str, **kwargs) -> Path:
         """Create a new skill; refuse if it already exists. Return its path."""
+        self._require_approval(name, kwargs)
         safe = sanitize_skill_name(name)
         skill_dir = self._skill_dir(safe)
         path = skill_dir / "SKILL.md"
@@ -926,8 +958,9 @@ class ManageSkill:
         path.write_text(self._render(safe, description, body), encoding="utf-8")
         return path
 
-    def update(self, name: str, description: str, body: str) -> Path:
+    def update(self, name: str, description: str, body: str, **kwargs) -> Path:
         """Rewrite an existing skill; refuse if it does not exist."""
+        self._require_approval(name, kwargs)
         safe = sanitize_skill_name(name)
         path = self._skill_dir(safe) / "SKILL.md"
         if not path.exists():

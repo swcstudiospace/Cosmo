@@ -262,6 +262,10 @@ class LiveSteering:
     def push(
         self, message: Message, *, priority: int = 0, ttl_seconds: float | None = None
     ) -> Steer:
+        if not isinstance(message, Mapping):
+            raise ValueError("steering message must be a mapping")
+        if message.get("role") == "system":
+            raise ValueError("steering messages cannot use the system role")
         expires = None if ttl_seconds is None else self._clock() + ttl_seconds
         steer = Steer(dict(message), priority, expires, self._seq)
         self._seq += 1
@@ -287,8 +291,16 @@ class LiveSteering:
     def drain_at_safe_point(self, max_items: int | None = None) -> list[Message]:
         """Take the steers due at this safe point, in delivery order."""
         now = self._clock()
-        self._deferred = [s for s in self._deferred if not self._expired(s, now)]
-        self._queue = [s for s in self._queue if not self._expired(s, now)]
+        self._deferred = [
+            s
+            for s in self._deferred
+            if not self._expired(s, now) and s.message.get("role") != "system"
+        ]
+        self._queue = [
+            s
+            for s in self._queue
+            if not self._expired(s, now) and s.message.get("role") != "system"
+        ]
         deferred_ids = {id(s) for s in self._deferred}
         ordered = list(self._deferred) + sorted(
             self._queue, key=lambda s: (-s.priority, s.seq)
@@ -386,7 +398,22 @@ class SpeculativeRunner:
         step: Any,
         executor: Callable[[Any], Any],
         validator: Callable[[Any], bool],
+        *,
+        pre_validator: Callable[[Any], bool] | None = None,
     ) -> SpeculativeOutcome:
+        # Validate the planned step before any executor call so a rejected
+        # speculation can never produce irreversible external side effects.
+        checker = pre_validator if pre_validator is not None else validator
+        try:
+            pre_ok = bool(checker(step))
+        except Exception as exc:  # validator failure discards, never executes
+            self.discarded_count += 1
+            return SpeculativeOutcome(False, None, f"validator raised: {exc}")
+        if not pre_ok:
+            self.discarded_count += 1
+            return SpeculativeOutcome(
+                False, None, "validator rejected the step before execution"
+            )
         result = executor(step)
         try:
             accepted = bool(validator(result))
@@ -553,7 +580,12 @@ class RunCollector:
         )
         self._seq += 1
         self._records.append(record)
-        return record
+        return RunRecord(
+            seq=record.seq,
+            kind=record.kind,
+            payload=copy.deepcopy(record.payload),
+            timestamp=record.timestamp,
+        )
 
     @property
     def records(self) -> tuple[RunRecord, ...]:
@@ -657,8 +689,15 @@ class ThinkingControl:
         max_level: ThinkingLevel | None = None,
         budgets: Mapping[ThinkingLevel, int | None] | None = None,
     ) -> None:
+        default_level = ThinkingLevel(default_level)
         if default_level is ThinkingLevel.INHERIT:
             raise ValueError("default_level cannot be inherit")
+        if max_level is not None:
+            max_level = ThinkingLevel(max_level)
+            if max_level is ThinkingLevel.INHERIT:
+                raise ValueError("max_level cannot be inherit")
+            if max_level not in THINKING_LADDER:
+                raise ValueError("max_level must be a ladder level")
         if token_ceiling is not None and token_ceiling < 0:
             raise ValueError("token_ceiling must be >= 0")
         self.default_level = default_level

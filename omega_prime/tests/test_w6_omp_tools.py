@@ -235,9 +235,23 @@ class TestTodoList:
             TodoList(["a"]).start("missing")
 
 
+def _approved_manager(tmp_path):  # type: ignore[no-untyped-def]
+    from omega_prime.agent.hermes_ops import ApprovalGate
+
+    gate = ApprovalGate(approvers={"ove"})
+    return ManageSkill(tmp_path, approval_gate=gate), gate
+
+
+def _approve(gate, subject: str) -> str:  # type: ignore[no-untyped-def]
+    req = gate.create(subject)
+    gate.decide(req.request_id, approve=True, decided_by="ove")
+    return req.request_id
+
+
 class TestManageSkill:
     def test_create_writes_op_format(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
-        manager = ManageSkill(tmp_path)
+        manager, gate = _approved_manager(tmp_path)
+        _approve(gate, "my-skill")
         path = manager.create(
             "my-skill", "Use when testing.", "# My Skill\n\nBody text."
         )
@@ -249,7 +263,8 @@ class TestManageSkill:
         assert manager.list_skills() == ["my-skill"]
 
     def test_update_and_delete(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
-        manager = ManageSkill(tmp_path)
+        manager, gate = _approved_manager(tmp_path)
+        _approve(gate, "skill-one")
         manager.create("skill-one", "desc", "body")
         manager.update("skill-one", "desc v2", "body v2")
         assert "body v2" in manager.read("skill-one")
@@ -257,7 +272,9 @@ class TestManageSkill:
         assert manager.list_skills() == []
 
     def test_create_existing_and_update_missing_refused(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
-        manager = ManageSkill(tmp_path)
+        manager, gate = _approved_manager(tmp_path)
+        _approve(gate, "dup")
+        _approve(gate, "ghost")
         manager.create("dup", "desc", "body")
         with pytest.raises(SkillValidationError):
             manager.create("dup", "desc", "body")
@@ -265,11 +282,19 @@ class TestManageSkill:
             manager.update("ghost", "desc", "body")
 
     def test_path_escapes_refused(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
-        manager = ManageSkill(tmp_path)
+        manager, gate = _approved_manager(tmp_path)
+        for bad in ("../escape", "a/b", "..", "", "UPPER case", "-leading"):
+            _approve(gate, bad)
         for bad in ("../escape", "a/b", "..", "", "UPPER case", "-leading"):
             with pytest.raises(SkillValidationError):
                 manager.create(bad, "desc", "body")
         assert sanitize_skill_name("  Good-Name ") == "good-name"
+
+    def test_create_without_approval_refused(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
+        manager = ManageSkill(tmp_path)
+        with pytest.raises(PermissionError):
+            manager.create("nope-skill", "desc", "body")
+        assert manager.list_skills() == []
 
     def test_invalid_document_rejected(self) -> None:
         with pytest.raises(SkillValidationError):
