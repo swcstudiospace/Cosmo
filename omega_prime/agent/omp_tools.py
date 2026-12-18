@@ -566,6 +566,11 @@ class AstEdit:
         if template is None:
             return ""
         rendered = self._substitute(copy.deepcopy(template), captures)
+        for node in ast.walk(rendered):
+            if isinstance(node, ast.Name) and _meta_name(node.id) is not None:
+                raise ValueError(
+                    f"replacement metavar ${node.id.removeprefix('__omp_meta_')} was not captured by the pattern"
+                )
         return ast.unparse(rendered)
 
     def _substitute(self, node: ast.AST, captures: dict[str, ast.AST]) -> ast.AST:
@@ -576,7 +581,9 @@ class AstEdit:
             captured = captures.get(meta[0])
             if captured is not None:
                 return copy.deepcopy(captured)
-            return node
+            raise ValueError(f"replacement metavar ${meta[0]} was not captured by the pattern")
+        if meta is not None and meta[1]:
+            raise ValueError(f"replacement metavar ${meta[0]} (many) used outside a list field")
         for field_name, value in ast.iter_fields(node):
             if isinstance(value, list):
                 new_items: list[object] = []
@@ -587,9 +594,13 @@ class AstEdit:
                         )
                         if item_meta is not None and item_meta[1]:
                             captured = captures.get(item_meta[0])
+                            if captured is None:
+                                raise ValueError(
+                                    f"replacement metavar ${item_meta[0]} was not captured by the pattern"
+                                )
                             if isinstance(captured, ast.Module):
                                 new_items.extend(copy.deepcopy(captured.body))
-                            elif captured is not None:
+                            else:
                                 new_items.append(copy.deepcopy(captured))
                             continue
                         new_items.append(self._substitute(item, captures))
@@ -1108,6 +1119,17 @@ class ManageSkill:
             )
         return target
 
+    def _checked_skill_path(self, name: str) -> Path:
+        skill_dir = self._skill_dir(name)
+        path = skill_dir / "SKILL.md"
+        if path.is_symlink():
+            raise SkillValidationError(f"Skill path for {name!r} is a symlink; refusing to follow it outside the skills root.")
+        if path.exists():
+            resolved = path.resolve()
+            if resolved.parent != skill_dir or resolved.name != "SKILL.md":
+                raise SkillValidationError(f"Skill path for {name!r} escapes the skills root.")
+        return path
+
     def _render(self, name: str, description: str, body: str) -> str:
         clean_body = body.strip()
         if not clean_body:
@@ -1133,7 +1155,7 @@ class ManageSkill:
         """Create a new skill; refuse if it already exists. Return its path."""
         safe = sanitize_skill_name(name)
         skill_dir = self._skill_dir(safe)
-        path = skill_dir / "SKILL.md"
+        path = self._checked_skill_path(safe)
         if path.exists():
             raise SkillValidationError(
                 f'Skill "{safe}" already exists; use update instead.'
@@ -1144,13 +1166,14 @@ class ManageSkill:
             expected_detail=skill_approval_detail(safe, description, body),
         )
         skill_dir.mkdir(parents=True, exist_ok=True)
+        path = self._checked_skill_path(safe)
         path.write_text(document, encoding="utf-8")
         return path
 
     def update(self, name: str, description: str, body: str, **kwargs) -> Path:
         """Rewrite an existing skill; refuse if it does not exist."""
         safe = sanitize_skill_name(name)
-        path = self._skill_dir(safe) / "SKILL.md"
+        path = self._checked_skill_path(safe)
         if not path.exists():
             raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
         document = self._render(safe, description, body)
@@ -1158,6 +1181,7 @@ class ManageSkill:
             safe, kwargs, binding=skill_approval_binding(safe, description, body),
             expected_detail=skill_approval_detail(safe, description, body),
         )
+        path = self._checked_skill_path(safe)
         path.write_text(document, encoding="utf-8")
         return path
 

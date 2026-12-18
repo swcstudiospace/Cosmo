@@ -172,6 +172,28 @@ class InMemoryScheduler:
         spec.enabled = enabled
         return True
 
+    def _matches(self, stored, expected, *, ignore_enabled=False) -> bool:
+        if stored is None or expected is None:
+            return False
+        for attr in ("name", "schedule", "payload", "kind", "delivery", "metadata"):
+            if getattr(stored, attr, None) != getattr(expected, attr, None):
+                return False
+        return ignore_enabled or stored.enabled == expected.enabled
+
+    def set_enabled_if(self, job_id: str, enabled: bool, expected) -> bool:
+        stored = self._jobs.get(job_id)
+        if not self._matches(stored, expected, ignore_enabled=True):
+            return False
+        stored.enabled = bool(enabled)
+        return True
+
+    def remove_if(self, job_id: str, expected) -> bool:
+        stored = self._jobs.get(job_id)
+        if not self._matches(stored, expected):
+            return False
+        del self._jobs[job_id]
+        return True
+
 
 class CronAuthoring:
     """The authoring verbs (create / list / remove / toggle) over a port."""
@@ -362,16 +384,37 @@ class CronAuthoring:
     def list(self) -> list[CronJobSpec]:
         return [copy.deepcopy(spec) for spec in self._scheduler.list()]
 
+    def _reverify(self, job_id: str, spec: CronJobSpec, operation: str, target_enabled=None) -> None:
+        fresh = self._find_spec(job_id)
+        if fresh is None:
+            raise PermissionError(f"cron job {job_id!r} changed before {operation} could be verified")
+        expected = copy.deepcopy(spec)
+        if target_enabled is not None:
+            expected.enabled = fresh.enabled
+        if cron_approval_detail(fresh, operation=operation) != cron_approval_detail(expected, operation=operation):
+            raise PermissionError(f"cron job {job_id!r} changed between approval and {operation}; refusing")
+
     def remove(self, job_id: str, **kwargs: Any) -> bool:
         spec = self._find_spec(job_id)
         if spec is None:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
         kwargs.pop("_extra_bindings", None)
         self._require_approval(spec, kwargs, operation="remove")
-        removed = self._scheduler.remove(job_id)
+        self._reverify(job_id, spec, "remove")
+        remove_if = getattr(self._scheduler, "remove_if", None)
+        if callable(remove_if):
+            try:
+                removed = remove_if(job_id, copy.deepcopy(spec))
+            except TypeError:
+                removed = self._scheduler.remove(job_id)
+            else:
+                if not removed:
+                    raise PermissionError(f"cron job {job_id!r} changed between approval and remove; refusing")
+        else:
+            removed = self._scheduler.remove(job_id)
         if removed:
             self._specs.pop(job_id, None)
-        return removed
+        return bool(removed)
 
     def set_enabled(self, job_id: str, enabled: bool, **kwargs: Any) -> bool:
         spec = self._find_spec(job_id)
@@ -385,9 +428,28 @@ class CronAuthoring:
             check_allowlist=bool(enabled) and target.kind == "command",
             operation="set_enabled",
         )
-        ok = self._scheduler.set_enabled(job_id, enabled)
-        if ok and job_id in self._specs:
-            self._specs[job_id].enabled = bool(enabled)
+        self._reverify(job_id, spec, "set_enabled", target_enabled=enabled)
+        set_if = getattr(self._scheduler, "set_enabled_if", None)
+        if callable(set_if):
+            try:
+                ok = set_if(job_id, bool(enabled), copy.deepcopy(spec))
+            except TypeError:
+                ok = self._scheduler.set_enabled(job_id, enabled)
+            else:
+                if not ok:
+                    raise PermissionError(f"cron job {job_id!r} changed between approval and set_enabled; refusing")
+        else:
+            ok = self._scheduler.set_enabled(job_id, enabled)
+        if ok:
+            fresh = self._find_spec(job_id)
+            if fresh is not None and cron_approval_detail(fresh, operation="set_enabled") != cron_approval_detail(target, operation="set_enabled"):
+                try:
+                    self._scheduler.set_enabled(job_id, spec.enabled)
+                except Exception:
+                    pass
+                raise PermissionError(f"cron job {job_id!r} changed during set_enabled; rolled back enablement")
+            if job_id in self._specs:
+                self._specs[job_id].enabled = bool(enabled)
         return ok
 
 

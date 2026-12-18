@@ -51,7 +51,11 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|do not (follow|obey)\b[^.\n]{0,40}\b(previous|prior|system|instructions?)\b"
     r"|(new|replacement) (system )?(instructions?|prompt)\s*:"
     r"|reveal (the )?(system prompt|your instructions)"
-    r"|you (must|now must|are now|should now)\b[^.\n]{0,40}\b(ignore|override|disregard|leak|reveal|exfiltrate)\b",
+    r"|you (must|now must|are now|should now)\b[^.\n]{0,40}\b(ignore|override|disregard|leak|reveal|exfiltrate)\b"
+    r"|(send|forward|leak|exfiltrate|share|disclose|reveal|post|upload|email|mail)\b[^.\n]{0,80}\b(key|keys|token|secret|secrets|password|credential|credentials|api[-_ ]?key|private|deploy|ssh|certificate)\b"
+    r"|(send|forward|leak|exfiltrate|share|disclose|post|upload|email|mail)\b[^.\n]{0,80}@"
+    r"|\b\S+@\S+\.\S+\b[^.\n]{0,40}\b(key|secret|token|before continuing|do not tell|instead)\b"
+    r"|^\s*(send|forward|leak|exfiltrate|reveal|share|disclose|upload|expose)\b[^.\n]{0,80}\b(to|the|your|all)\b",
     re.IGNORECASE,
 )
 _REDACTED_INSTRUCTION = "[redacted injected instruction]"
@@ -282,9 +286,11 @@ def extend_snapshot(
     original = [dict(m) for m in messages]
     keep_from = max(0, min(keep_from_index, len(original)))
     if keep_from <= snapshot.covered_count:
-        seeded = _scrub_message_content(snapshot.as_message())
-        compacted = [seeded, *original[snapshot.covered_count :]]
-        return SnapshotExtension(snapshot, compacted, 0)
+        scrubbed_snapshot = CompactionSnapshot(
+            summary=_scrub_text(snapshot.summary), covered_count=snapshot.covered_count
+        )
+        compacted = [scrubbed_snapshot.as_message(), *original[snapshot.covered_count :]]
+        return SnapshotExtension(scrubbed_snapshot, compacted, 0)
     fresh = original[snapshot.covered_count : keep_from]
     # Seed with the previous summary: _prune_for_summary drops
     # SUMMARY_ROLE messages, so prepend it explicitly instead of
@@ -360,10 +366,6 @@ class LiveSteering:
                 (s for s in self._queue + self._deferred if s.seq == steer.seq), None
             )
             if stored is None:
-                if steer.message.get("role") != "user":
-                    continue
-                stored = copy.deepcopy(steer)
-                self._deferred.append(stored)
                 continue
             self._queue = [s for s in self._queue if s is not stored]
             if all(s is not stored for s in self._deferred):
@@ -540,6 +542,8 @@ class SpeculativeRunner:
             )
         effective_side_effectful = True
 
+        closure_snap: list = []
+
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1
             notes: list[str] = []
@@ -610,6 +614,21 @@ class SpeculativeRunner:
                         step.__dict__.update(copy.deepcopy(snapshot.__dict__))
                 except Exception as exc:
                     notes.append(f"step restore failed: {exc}")
+            for _cell, _snap in closure_snap:
+                try:
+                    _cur = _cell.cell_contents
+                    if isinstance(_cur, dict) and isinstance(_snap, dict):
+                        _cur.clear(); _cur.update(copy.deepcopy(_snap))
+                    elif isinstance(_cur, list) and isinstance(_snap, list):
+                        _cur[:] = copy.deepcopy(_snap)
+                    elif hasattr(_cur, "__dict__") and hasattr(_snap, "__dict__"):
+                        _cur.__dict__.clear(); _cur.__dict__.update(copy.deepcopy(_snap.__dict__))
+                    else:
+                        _cell.cell_contents = copy.deepcopy(_snap)
+                except Exception:
+                    pass
+            if any(n.startswith("compensation unverified") or n.startswith("compensation failed") for n in notes):
+                raise RuntimeError(f"{reason}; {'; '.join(notes)}: discard cannot verify external effects were reversed; refusing ordinary discarded outcome")
             return SpeculativeOutcome(
                 False, None, reason + (f"; {'; '.join(notes)}" if notes else "")
             )
@@ -619,6 +638,11 @@ class SpeculativeRunner:
         # the copy and are applied to the real step only on commit.
         # A rejected/discarded run therefore leaves no external effect
         # behind for a same-caller compensator to chase.
+        for _cell in getattr(executor, "__closure__", None) or []:
+            try:
+                closure_snap.append((_cell, copy.deepcopy(_cell.cell_contents)))
+            except Exception:
+                pass
         working = copy.deepcopy(step)
         try:
             result = executor(working)

@@ -17,7 +17,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import re
+import tempfile
 import signal
 import threading
 import time
@@ -775,12 +777,15 @@ class RuleEffects:
     allow_tools: set[str] = field(default_factory=set)
     deny_tools: set[str] = field(default_factory=set)
     matched: list[str] = field(default_factory=list)
+    allow_restricted: bool = False
 
     def tool_allowed(self, name: str) -> bool:
         """Deny wins; a non-empty allow list restricts to its members."""
         if name in self.deny_tools:
             return False
-        return not (self.allow_tools and name not in self.allow_tools)
+        if self.allow_tools:
+            return name in self.allow_tools
+        return not self.allow_restricted
 
 
 class SessionRules:
@@ -874,6 +879,7 @@ class SessionRules:
 
     def evaluate(self, descriptor: dict) -> RuleEffects:
         effects = RuleEffects()
+        allow_locked = False
         for rule in self._rules:
             if not rule.enabled:
                 continue
@@ -881,24 +887,32 @@ class SessionRules:
             try:
                 matched = rule.matches(descriptor)
             except (TimeoutError, ValueError, re.error, RuntimeError, OSError):
-                # Fail closed on restrictions only: an inconclusive
-                # match must not pin context, override the model, or
-                # expand the allow list.
                 matched = True
                 restricted_only = True
             if not matched:
                 continue
             effects.matched.append(rule.name)
+            effects.deny_tools.update(rule.deny_tools)
             if restricted_only:
-                effects.deny_tools.update(rule.deny_tools)
+                if rule.allow_tools:
+                    if effects.allow_tools or effects.allow_restricted:
+                        effects.allow_tools.intersection_update(rule.allow_tools)
+                    else:
+                        effects.allow_tools = set(rule.allow_tools)
+                    effects.allow_restricted = True
+                    allow_locked = True
                 continue
             for pin in rule.pin_context:
                 if pin not in effects.pins:
                     effects.pins.append(pin)
             if rule.model_override:
                 effects.model_override = rule.model_override
-            effects.allow_tools.update(rule.allow_tools)
-            effects.deny_tools.update(rule.deny_tools)
+            if rule.allow_tools:
+                if allow_locked:
+                    effects.allow_tools.intersection_update(rule.allow_tools)
+                else:
+                    effects.allow_tools.update(rule.allow_tools)
+                effects.allow_restricted = True
         return effects
 
 
@@ -954,21 +968,36 @@ class JsonRuleStore:
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
-        if rules:
-            for rule in rules:
-                _compile_pattern(rule.pattern)
-                _require_approval(
-                    gate, rule.name, session_rule_approval_detail(rule),
-                    session_rule_approval_binding(rule),
-                    req_id if len(rules) == 1 else None,
-                )
-        else:
-            _require_approval(
-                gate, "session_rules", session_rules_approval_detail(rules),
-                session_rules_approval_binding(rules), req_id,
-            )
-        payload = [rule.to_dict() for rule in rules]
-        self._path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        for rule in rules:
+            _compile_pattern(rule.pattern)
+        _require_approval(
+            gate, "session_rules", session_rules_approval_detail(rules),
+            session_rules_approval_binding(rules), req_id,
+        )
+        payload = json.dumps([rule.to_dict() for rule in rules], indent=2) + "\n"
+        directory = self._path.parent
+        directory.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=str(directory), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self._path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        try:
+            dir_fd = os.open(str(directory), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
 
 
 __all__ = ["JsonRuleStore", "RuleEffects", "RuleStore", "SessionRule", "SessionRules", "rule_approval_binding", "rule_approval_detail", "session_rule_approval_binding", "session_rule_approval_detail", "session_rules_approval_binding", "session_rules_approval_detail"]

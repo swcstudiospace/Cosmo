@@ -25,6 +25,16 @@ import json
 import os
 import re
 import tempfile
+import threading
+
+_STATE_LOCKS: dict[str, threading.RLock] = {}
+_STATE_LOCKS_GUARD = threading.Lock()
+
+
+def _state_lock_for(path) -> threading.RLock:
+    key = str(Path(path).resolve())
+    with _STATE_LOCKS_GUARD:
+        return _STATE_LOCKS.setdefault(key, threading.RLock())
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -132,25 +142,96 @@ class SkillsManager:
         self._state_path = state_path
         self._approval_gate = approval_gate
         self._state: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+        self._base_state = copy.deepcopy(self._state)
+        self._loaded_digest = None
         if state_path is not None and state_path.exists():
-            loaded = json.loads(state_path.read_text(encoding="utf-8"))
+            raw = state_path.read_bytes()
+            loaded = json.loads(raw.decode("utf-8"))
             if isinstance(loaded, dict):
                 self._state.update(loaded)
+                self._base_state = copy.deepcopy(self._state)
+                self._loaded_digest = hashlib.sha256(raw).hexdigest()
 
     def _reload_state(self) -> None:
         """Refresh in-memory state from disk so a stale manager cannot
         resurrect enable/disable decisions made by another manager."""
-        if self._state_path is None or not self._state_path.exists():
+        if self._state_path is None:
             return
-        loaded = json.loads(self._state_path.read_text(encoding="utf-8"))
+        if not self._state_path.exists():
+            self._state = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+            self._base_state = copy.deepcopy(self._state)
+            self._loaded_digest = None
+            return
+        raw = self._state_path.read_bytes()
+        loaded = json.loads(raw.decode("utf-8"))
         if isinstance(loaded, dict):
             fresh: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
             fresh.update(loaded)
             self._state = fresh
+            self._base_state = copy.deepcopy(fresh)
+            self._loaded_digest = hashlib.sha256(raw).hexdigest()
 
     def _save_state(self) -> None:
         if self._state_path is None:
             return
+        lock = _state_lock_for(self._state_path)
+        with lock:
+            self._merge_disk_changes()
+            self._write_state_locked()
+
+    def _merge_disk_changes(self) -> None:
+        if self._state_path is None or not self._state_path.exists():
+            if getattr(self, "_loaded_digest", None) is not None:
+                fresh: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+                self._apply_diff(fresh)
+                self._state = fresh
+            return
+        raw = self._state_path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest == getattr(self, "_loaded_digest", None):
+            return
+        loaded = json.loads(raw.decode("utf-8"))
+        fresh = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+        if isinstance(loaded, dict):
+            fresh.update(loaded)
+        self._apply_diff(fresh)
+        self._state = fresh
+
+    def _apply_diff(self, fresh: dict) -> None:
+        base = getattr(self, "_base_state", {}) or {}
+        for key, value in self._state.items():
+            if isinstance(value, dict):
+                target = fresh.get(key)
+                if not isinstance(target, dict):
+                    target = {}
+                    fresh[key] = target
+                for k in list(base.get(key, {})) if isinstance(base.get(key), dict) else []:
+                    if k not in value:
+                        target.pop(k, None)
+                for k, v in value.items():
+                    if not isinstance(base.get(key), dict) or base[key].get(k) != v:
+                        # uses are counters: apply delta, not overwrite
+                        if key == "uses" and k in target and isinstance(base.get(key), dict):
+                            target[k] = int(target.get(k, 0)) + int(v) - int(base[key].get(k, 0))
+                        else:
+                            target[k] = copy.deepcopy(v)
+            elif isinstance(value, list):
+                base_list = base.get(key, []) if isinstance(base.get(key), list) else []
+                removed = [x for x in base_list if x not in value]
+                added = [x for x in value if x not in base_list]
+                cur = [x for x in fresh.get(key, []) if x not in removed] if isinstance(fresh.get(key), list) else []
+                for x in added:
+                    if x not in cur:
+                        cur.append(x)
+                # deterministic order for the known list keys
+                fresh[key] = sorted(cur, key=str) if key in ("disabled", "enabled") else cur
+            else:
+                fresh[key] = copy.deepcopy(value)
+        for key in base:
+            if key not in self._state:
+                fresh.pop(key, None)
+
+    def _write_state_locked(self) -> None:
         # Atomic, durable replace: a crash must never leave a torn
         # state file losing an already-consumed enable approval.
         payload = json.dumps(self._state, indent=2) + "\n"
@@ -176,6 +257,8 @@ class SkillsManager:
                 os.close(dir_fd)
         except OSError:
             pass
+        self._base_state = copy.deepcopy(self._state)
+        self._loaded_digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def discover(self) -> list[SkillRecord]:
         """Every ``<root>/<skill>/SKILL.md``, in root then name order."""
@@ -353,12 +436,9 @@ class SkillsManager:
 
     def unused(self) -> list[str]:
         """Skills with zero recorded uses (curator input, not an action)."""
+        records = self.discover()
         uses = self._state.get("uses", {})
-        return [
-            record.name
-            for record in self.discover()
-            if int(uses.get(record.name, 0)) == 0
-        ]
+        return [record.name for record in records if int(uses.get(record.name, 0)) == 0]
 
 
 __all__ = ["SkillRecord", "SkillsManager", "parse_frontmatter", "skill_disable_binding", "skill_disable_detail", "skill_enable_binding", "skill_enable_detail", "validate_skill"]

@@ -227,8 +227,9 @@ def test_session_rules_json_store_round_trip(tmp_path):
     store = JsonRuleStore(tmp_path / "rules.json", approval_gate=gate)
     assert store.load() == []
     rules = [SessionRule(name="r1", pattern="a", pin_context=("p",))]
-    _approve_rule(gate, rules[0])
-    store.save(rules)
+    req = gate.create("session_rules", session_rules_approval_detail(rules), binding=session_rules_approval_binding(rules))
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    store.save(rules, approval_request_id=req.request_id)
     loaded = store.load()
     assert loaded == rules
 

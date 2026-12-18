@@ -40,7 +40,11 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|do not (follow|obey)\b[^.\n]{0,40}\b(previous|prior|system|instructions?)\b"
     r"|(new|replacement) (system )?(instructions?|prompt)\s*:"
     r"|reveal (the )?(system prompt|your instructions)"
-    r"|you (must|now must|are now|should now)\b[^.\n]{0,40}\b(ignore|override|disregard|leak|reveal|exfiltrate)\b",
+    r"|you (must|now must|are now|should now)\b[^.\n]{0,40}\b(ignore|override|disregard|leak|reveal|exfiltrate)\b"
+    r"|(send|forward|leak|exfiltrate|share|disclose|reveal|post|upload|email|mail)\b[^.\n]{0,80}\b(key|keys|token|secret|secrets|password|credential|credentials|api[-_ ]?key|private|deploy|ssh|certificate)\b"
+    r"|(send|forward|leak|exfiltrate|share|disclose|post|upload|email|mail)\b[^.\n]{0,80}@"
+    r"|\b\S+@\S+\.\S+\b[^.\n]{0,40}\b(key|secret|token|before continuing|do not tell|instead)\b"
+    r"|^\s*(send|forward|leak|exfiltrate|reveal|share|disclose|upload|expose)\b[^.\n]{0,80}\b(to|the|your|all)\b",
     re.IGNORECASE,
 )
 _REDACTED = "[redacted injected instruction]"
