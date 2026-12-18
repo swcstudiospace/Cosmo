@@ -182,3 +182,7 @@ Live 77.1 UAT (tests 1–6) is the user's next action, on `main`, using the cano
 Phase 102 (Schedulers, dead modules, env docs) is integrated in wiring order (PR #52); see `.planning/phases/` for its summary.
 
 Phase 103 (Ultrathink integration and cleanup) is integrated in wiring order (PR #46); see `.planning/phases/` for its summary.
+
+## Agent Tasks Harness wave-phases (Phases 123–202) — recorded 2026-12-18
+
+Additive registration under the owner's ruling of 2026-12-18: the literal ~80 wave-phases of the Agent Tasks Harness programme (Agent Tasks Space task 14) now have phase directories under `.planning/phases/`: Waves 1–75 → Phases 123–197, Wave 222 → Phase 198, and the four owner-named gaps from the original SOTA commission → Phases 199–202. Each directory carries its wave's recorded prompt (PLAN) and its status at recording (SUMMARY). Status at recording: 74 of 76 legacy waves landed; Waves 74–75 at gate (console train PRs #135/#138/#141). This section is appended only — the v21 frontmatter and history above are unchanged.
