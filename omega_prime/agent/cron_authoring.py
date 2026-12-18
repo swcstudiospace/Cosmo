@@ -428,7 +428,9 @@ class CronAuthoring:
         if spec is None:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
         kwargs.pop("_extra_bindings", None)
-        self._require_approval(spec, kwargs, operation="remove")
+        # Peek-validate, reverify and capability-check BEFORE consuming,
+        # so a changed job / unsupported scheduler does not burn approval.
+        self._require_approval(spec, kwargs, operation="remove", _consume=False)
         self._reverify(job_id, spec, "remove")
         remove_if = getattr(self._scheduler, "remove_if", None)
         if not callable(remove_if):
@@ -436,6 +438,7 @@ class CronAuthoring:
                 "scheduler does not support compare-and-remove; refusing "
                 "by-id removal that cannot revalidate the approved payload"
             )
+        self._require_approval(spec, kwargs, operation="remove")
         try:
             removed = remove_if(job_id, copy.deepcopy(spec))
         except TypeError as exc:
@@ -459,6 +462,7 @@ class CronAuthoring:
             kwargs,
             check_allowlist=bool(enabled) and target.kind == "command",
             operation="set_enabled",
+            _consume=False,
         )
         self._reverify(job_id, spec, "set_enabled", target_enabled=enabled)
         set_if = getattr(self._scheduler, "set_enabled_if", None)
@@ -467,6 +471,12 @@ class CronAuthoring:
                 "scheduler does not support compare-and-set_enabled; refusing "
                 "by-id enablement that cannot revalidate the approved payload"
             )
+        self._require_approval(
+            target,
+            kwargs,
+            check_allowlist=bool(enabled) and target.kind == "command",
+            operation="set_enabled",
+        )
         try:
             ok = set_if(job_id, bool(enabled), copy.deepcopy(spec))
         except TypeError as exc:

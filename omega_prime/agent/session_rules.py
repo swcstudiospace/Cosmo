@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -921,6 +922,28 @@ class RuleStore(Protocol):
     def save(self, rules: list[SessionRule]) -> None: ...
 
 
+def _gate_auth_key(gate):
+    if gate is None:
+        return None
+    parts: list[str] = []
+    tokens = getattr(gate, "_approver_tokens", None)
+    if isinstance(tokens, dict):
+        parts.extend(str(tokens[k]) for k in sorted(tokens, key=str) if tokens[k])
+    decider = getattr(gate, "_decider_token", None)
+    if decider:
+        parts.append(str(decider))
+    if not parts:
+        return None
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).digest()
+
+
+def _rules_auth_digest(rules, gate) -> str | None:
+    key = _gate_auth_key(gate)
+    if key is None:
+        return None
+    return hmac.new(key, session_rules_approval_detail(rules).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 class JsonRuleStore:
     """RuleStore over one JSON file (a missing file reads as empty)."""
 
@@ -944,11 +967,22 @@ class JsonRuleStore:
         if not self._path.exists():
             return []
         data = json.loads(self._path.read_text(encoding="utf-8"))
-        if not isinstance(data, list):
-            raise ValueError(f"{self._path} does not hold a rule list")
-        rules = [SessionRule.from_dict(item) for item in data]
+        if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+            raise PermissionError(
+                "persisted session rules lack a recorded approval digest; refusing to load bare rules"
+            )
+        rules = [SessionRule.from_dict(item) for item in data["rules"]]
         for rule in rules:
             _compile_pattern(rule.pattern)
+        expected_digest = _rules_auth_digest(rules, getattr(self, "_approval_gate", None))
+        if (
+            expected_digest is None
+            or not hmac.compare_digest(str(data.get("binding", "")), session_rules_approval_binding(rules))
+            or not hmac.compare_digest(str(data.get("digest", "")), expected_digest)
+        ):
+            raise PermissionError(
+                "persisted session rules do not match a recorded approval digest for this gate; refusing to load"
+            )
         return rules
 
     def save(self, rules: list[SessionRule], **kwargs) -> None:
@@ -969,11 +1003,22 @@ class JsonRuleStore:
                 break
         for rule in rules:
             _compile_pattern(rule.pattern)
+        if _gate_auth_key(gate) is None:
+            raise PermissionError(
+                "persisting session rules requires an ApprovalGate with a configured decider secret"
+            )
         _require_approval(
             gate, "session_rules", session_rules_approval_detail(rules),
             session_rules_approval_binding(rules), req_id,
         )
-        payload = json.dumps([rule.to_dict() for rule in rules], indent=2) + "\n"
+        payload = json.dumps(
+            {
+                "rules": [rule.to_dict() for rule in rules],
+                "binding": session_rules_approval_binding(rules),
+                "digest": _rules_auth_digest(rules, gate),
+            },
+            indent=2,
+        ) + "\n"
         directory = self._path.parent
         directory.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(dir=str(directory), suffix=".tmp")

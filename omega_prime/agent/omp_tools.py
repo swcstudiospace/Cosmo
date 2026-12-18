@@ -186,6 +186,7 @@ class EditEngine:
         new: str,
         *,
         replace_all: bool = False,
+        path=None,
     ) -> EditResult:
         """Replace ``old`` with ``new`` in ``text``.
 
@@ -197,6 +198,7 @@ class EditEngine:
         flexible matches are errors too. Identical old/new and NUL bytes
         are rejected, as in the source.
         """
+        _reject_enforcement_edit(text, path)
         if "\0" in old or "\0" in new:
             raise OmpToolError("NUL bytes are not allowed in text edits.")
         if old == new:
@@ -495,6 +497,12 @@ _ENFORCEMENT_MODULES = frozenset(
         "working_memory.py",
         "context_compression.py",
         "context_engine.py",
+        "codex_responses.py",
+        "bedrock.py",
+        "registry.py",
+        "tool_execution.py",
+        "vertex.py",
+        "gemini_connect.py",
     }
 )
 _ENFORCEMENT_MARKERS = (
@@ -510,11 +518,34 @@ _ENFORCEMENT_MARKERS = (
     "def _scrub_content",
     "def _scrub_message_content",
     "_INSTRUCTION_OVERRIDE_RE",
+    "codex_responses",
+    "OPENAI_CODEX",
+    "codex_base_url",
+    "official Codex endpoint",
+    "bedrock",
+    "Bedrock",
+    "validate_endpoint",
+    "endpoint validation",
+    "bearer token",
+    "Authorization",
+    "credential-destination",
+    "base_url",
 )
 
 
 def _is_enforcement_module(path) -> bool:
-    return path is not None and Path(path).name in _ENFORCEMENT_MODULES
+    if path is None:
+        return False
+    p = Path(path)
+    if p.name in _ENFORCEMENT_MODULES:
+        return True
+    # Category, not only a basename list: every provider module guards a
+    # credential destination / endpoint, so generic edits there are refused.
+    try:
+        parts = p.resolve().parts
+    except Exception:
+        parts = p.parts
+    return "providers" in parts
 
 
 def _reject_enforcement_edit(source: str, path=None) -> None:
@@ -876,6 +907,14 @@ class CheckpointManager:
 # ---------------------------------------------------------------------------
 
 
+def _scrub_note_text(text: str) -> str:
+    try:
+        from omega_prime.agent.loop_mechanics import _scrub_text
+        return _scrub_text(text)
+    except Exception:
+        return text
+
+
 class ContextNotes:
     """Append/read/list notes keyed by a context id.
 
@@ -889,6 +928,7 @@ class ContextNotes:
 
     def append(self, context_id: str, text: str) -> None:
         """Append one note to ``context_id``; enforce the byte cap."""
+        text = _scrub_note_text(text)
         if not text.strip():
             raise OmpToolError("Context note text cannot be empty.")
         current = self.read(context_id)
@@ -931,9 +971,9 @@ class ContextBundle:
         """Render the bundle as the text a fresh window would open with."""
         parts = [self.system_note]
         if self.summary:
-            parts.append(f"Summary of previous context:\n{self.summary}")
+            parts.append(f"Summary of previous context:\n{_scrub_note_text(self.summary)}")
         if self.notes:
-            parts.append("Carried context notes:\n" + "\n".join(self.notes))
+            parts.append("Carried context notes:\n" + "\n".join(_scrub_note_text(n) for n in self.notes))
         return "\n\n".join(part for part in parts if part)
 
 
@@ -948,8 +988,8 @@ def build_new_context(
     return ContextBundle(
         context_id=uuid.uuid4().hex,
         system_note=system_note,
-        notes=tuple(notes.list_notes(previous_context_id)),
-        summary=summary,
+        notes=tuple(_scrub_note_text(n) for n in notes.list_notes(previous_context_id)),
+        summary=_scrub_note_text(summary) if summary else summary,
     )
 
 
@@ -1150,7 +1190,7 @@ class ManageSkill:
         self._approval_gate = approval_gate
 
     def _require_approval(
-        self, subject: str, kwargs: dict, binding: str = "", expected_detail: str = ""
+        self, subject: str, kwargs: dict, binding: str = "", expected_detail: str = "", _consume: bool = True
     ) -> None:
         gate = self._approval_gate
         if gate is None:
@@ -1196,6 +1236,8 @@ class ManageSkill:
             if peeked is None:
                 raise PermissionError(f"no approved approval request for skill {subject!r}")
             _check(peeked, require_approved=True)
+        if not _consume:
+            return
         approved = None
         if hasattr(gate, "consume_approved"):
             approved = gate.consume_approved(subject, binding=binding, request_id=req_id)
@@ -1217,12 +1259,16 @@ class ManageSkill:
             )
         return target
 
-    def _write_no_follow(self, path: Path, document: str) -> None:
+    def _write_no_follow(self, path: Path, document: str, *, exclusive: bool = False) -> None:
         import os
 
         path = self._checked_skill_path(Path(path).parent.name)
+        flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+        flags |= os.O_EXCL if exclusive else os.O_TRUNC
         try:
-            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+            fd = os.open(str(path), flags, 0o644)
+        except FileExistsError as exc:
+            raise SkillValidationError(f'Skill "{path.parent.name}" already exists; use update instead.') from exc
         except OSError as exc:
             raise SkillValidationError(f"Skill path for {path.parent.name!r} is a symlink; refusing to follow it.") from exc
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -1275,11 +1321,20 @@ class ManageSkill:
         document = self._render(safe, description, body)
         self._require_approval(
             safe, kwargs, binding=skill_approval_binding(safe, description, body),
+            expected_detail=skill_approval_detail(safe, description, body), _consume=False,
+        )
+        if self._checked_skill_path(safe).exists():
+            raise SkillValidationError(f'Skill "{safe}" already exists; use update instead.')
+        self._require_approval(
+            safe, kwargs, binding=skill_approval_binding(safe, description, body),
             expected_detail=skill_approval_detail(safe, description, body),
         )
+        # Recheck at write time: a skill created during approval must not be overwritten.
+        if self._checked_skill_path(safe).exists():
+            raise SkillValidationError(f'Skill "{safe}" already exists; use update instead.')
         skill_dir.mkdir(parents=True, exist_ok=True)
         path = self._checked_skill_path(safe)
-        self._write_no_follow(path, document)
+        self._write_no_follow(path, document, exclusive=True)
         return path
 
     def update(self, name: str, description: str, body: str, **kwargs) -> Path:
@@ -1291,8 +1346,17 @@ class ManageSkill:
         document = self._render(safe, description, body)
         self._require_approval(
             safe, kwargs, binding=skill_approval_binding(safe, description, body),
+            expected_detail=skill_approval_detail(safe, description, body), _consume=False,
+        )
+        if not self._checked_skill_path(safe).exists():
+            raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
+        self._require_approval(
+            safe, kwargs, binding=skill_approval_binding(safe, description, body),
             expected_detail=skill_approval_detail(safe, description, body),
         )
+        # Recheck at write time: a skill deleted during approval must not be recreated.
+        if not self._checked_skill_path(safe).exists():
+            raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
         path = self._checked_skill_path(safe)
         self._write_no_follow(path, document)
         return path

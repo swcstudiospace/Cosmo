@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import hmac
 import json
+import secrets
 import os
 import re
 import tempfile
@@ -153,6 +155,50 @@ class SkillsManager:
                 self._base_state = copy.deepcopy(self._state)
                 self._loaded_digest = hashlib.sha256(raw).hexdigest()
 
+    def _auth_key(self, *, create: bool = False) -> bytes | None:
+        cached = getattr(self, "_auth_key_cache", None)
+        if cached is not None:
+            return cached
+        key_path = None
+        if self._state_path is not None:
+            key_path = self._state_path.parent / (self._state_path.name + ".authkey")
+            if key_path.exists():
+                try:
+                    raw = key_path.read_bytes().strip()
+                    try:
+                        key = bytes.fromhex(raw.decode("ascii"))
+                    except Exception:
+                        key = raw
+                    if key:
+                        self._auth_key_cache = key
+                        return key
+                except OSError:
+                    return None
+        if not create:
+            return None
+        key = secrets.token_bytes(32)
+        if key_path is not None:
+            try:
+                key_path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(str(key_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                try:
+                    os.write(fd, key.hex().encode("ascii"))
+                finally:
+                    os.close(fd)
+            except FileExistsError:
+                return self._auth_key(create=False) or key
+            except OSError:
+                return None
+        self._auth_key_cache = key
+        return key
+
+    def _enable_auth(self, name: str, data: bytes | str, *, create: bool = False) -> str | None:
+        key = self._auth_key(create=create)
+        if not key:
+            return None
+        raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
+        return hmac.new(key, b"enable\0" + name.encode("utf-8") + b"\0" + raw, hashlib.sha256).hexdigest()
+
     def _reload_state(self) -> None:
         """Refresh in-memory state from disk so a stale manager cannot
         resurrect enable/disable decisions made by another manager."""
@@ -244,7 +290,8 @@ class SkillsManager:
                 bindings.pop(key, None)
                 continue
             real_name = str(parse_frontmatter(text).get("name") or name)
-            if real_name in disabled or bindings.get(key) != skill_enable_binding(real_name, data):
+            auth = self._enable_auth(real_name, data)
+            if real_name in disabled or auth is None or not hmac.compare_digest(str(bindings.get(key, "")), auth):
                 bindings.pop(key, None)
 
     def _save_state(self) -> None:
@@ -372,8 +419,11 @@ class SkillsManager:
                         root=root,
                         enabled=(
                             not problems
-                            and bindings.get(str(skill_md.resolve()))
-                            == skill_enable_binding(name, data)
+                            and self._enable_auth(name, data) is not None
+                            and hmac.compare_digest(
+                                str(bindings.get(str(skill_md.resolve()), "")),
+                                self._enable_auth(name, data) or "",
+                            )
                             and name not in disabled
                         ),
                         uses=int(uses.get(name, 0)),
@@ -488,7 +538,7 @@ class SkillsManager:
         if enabled:
             disabled.discard(name)
             enabled_set.add(name)
-            bindings[key] = enable_binding
+            bindings[key] = self._enable_auth(name, records[name].path.read_bytes(), create=True) or enable_binding
         else:
             disabled.add(name)
             enabled_set.discard(name)

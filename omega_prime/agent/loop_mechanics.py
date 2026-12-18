@@ -242,7 +242,17 @@ def execute_compaction(
     ]
     if not to_summarize:
         return CompactionOutcome(original, False, 0, None)
-    summary_text = _scrub_text(summarizer(_prune_for_summary(to_summarize)))
+    # Seed with prior summaries being replaced (scrubbed), mirroring
+    # extend_snapshot, so re-compaction summarizes context forward
+    # instead of dropping previously summarized context.
+    prior_summaries = [
+        _scrub_message_content(original[i])
+        for i in range(start, end)
+        if i not in plan.protected_indices and original[i].get("role") == SUMMARY_ROLE
+    ]
+    summary_text = _scrub_text(
+        summarizer([*prior_summaries, *_prune_for_summary(to_summarize)])
+    )
     summary_message: Message = {
         "role": SUMMARY_ROLE,
         "content": summary_text,
@@ -542,6 +552,20 @@ def _restore_in_place(cur: Any, snap: Any) -> Any:
         del cur[len(snap):]
         cur.extend(copy.deepcopy(snap[len(cur):]))
         return cur
+    if isinstance(cur, tuple) and isinstance(snap, tuple) and len(cur) == len(snap):
+        diverged = False
+        for i, (c_item, s_item) in enumerate(zip(cur, snap, strict=True)):
+            restored_item = _restore_in_place(c_item, s_item)
+            if restored_item is not c_item:
+                # Immutable element (scalar/replaced) cannot be updated in
+                # place inside a tuple; signal divergence to the caller.
+                if restored_item != c_item:
+                    diverged = True
+                else:
+                    pass
+            # Mutable elements were restored in place above, so the
+            # caller's tuple sees them via shared identity.
+        return copy.deepcopy(snap) if diverged else cur
     if isinstance(cur, (set, frozenset)):
         try:
             cur.clear()  # type: ignore[attr-defined]
@@ -638,10 +662,12 @@ class SpeculativeRunner:
                     "external/persistent executor effects"
                 )
             if compensate is not None:
-                pre_compensate = copy.deepcopy(step)
+                pre_compensate = copy.deepcopy(working)
                 comp_result: Any = None
                 try:
-                    comp_result = compensate(step, result)
+                    # Compensator sees the executor's working copy (the
+                    # state its effects actually produced), not pristine step.
+                    comp_result = compensate(working, result)
                 except Exception as exc:  # rollback failure is reported, not hidden
                     notes.append(f"compensation failed: {exc}")
                 if _is_noop(compensate):
@@ -664,7 +690,7 @@ class SpeculativeRunner:
                             "be verified reversed from the step"
                         )
                     try:
-                        if pre_compensate != snapshot and step == pre_compensate:
+                        if pre_compensate != snapshot and working == pre_compensate:
                             notes.append(
                                 "compensation unverified: compensator did not "
                                 "restore the step mutated by the executor"
@@ -672,14 +698,14 @@ class SpeculativeRunner:
                         elif (
                             effective_side_effectful
                             and pre_compensate != snapshot
-                            and step == snapshot
+                            and working == snapshot
                         ):
                             notes.append(
                                 "compensation unverified: restoring the "
                                 "in-memory step cannot verify executor "
                                 "external effects were reversed"
                             )
-                        elif pre_compensate != snapshot and step != snapshot:
+                        elif pre_compensate != snapshot and working != snapshot:
                             notes.append(
                                 "compensation unverified: compensator left "
                                 "the step at a third value, neither restored "
@@ -697,10 +723,9 @@ class SpeculativeRunner:
                     _restore_in_place(_root, _snap)
                 except Exception as exc:
                     notes.append(f"restore failed: {exc}")
-            # Isolation (step copy + in-place restore of every reachable
-            # root) verifies reversal; unverified-compensator notes no
-            # longer poison the outcome after state was restored.
-            notes = [n for n in notes if not n.startswith("compensation unverified")]
+            # Fail closed: retain 'compensation unverified' notes in the
+            # outcome. Restoring in-memory roots cannot prove external
+            # effects were reversed, so the indication must survive.
             if any(n.startswith("restore failed") or n.startswith("step restore failed") for n in notes):
                 raise RuntimeError(f"{reason}; {'; '.join(notes)}: discard could not restore shared state")
             return SpeculativeOutcome(
@@ -717,7 +742,7 @@ class SpeculativeRunner:
 
         _roots: list = []
         _seen: set[int] = set()
-        _stack: list = [executor] + ([pre_validator] if pre_validator is not None else [])
+        _stack: list = [executor] + [f for f in (pre_validator, validator, compensate) if f is not None]
 
         def _push(_o: Any) -> None:
             if _o is not None:
@@ -738,10 +763,10 @@ class SpeculativeRunner:
                 continue
             if isinstance(_obj, type):
                 for _v in list(vars(_obj).values()):
-                    if isinstance(_v, (_types.FunctionType, _types.MethodType)) or (
-                        callable(_v) and hasattr(_v, "__dict__")
-                    ):
-                        _push(_v)
+                    # Push every class attribute, not only callables: a
+                    # mutable registry (list/dict/set) on the class is a
+                    # reachable root the executor may append to.
+                    _push(_v)
                 continue
             if isinstance(_obj, _types.FunctionType):
                 for _c in _obj.__closure__ or []:
@@ -805,14 +830,20 @@ class SpeculativeRunner:
                 _push(_c2)
         closure_snap = []
         _seen_roots: set[int] = set()
+        _snap_failures: list[str] = []
         for _root in _roots:
             if id(_root) in _seen_roots:
                 continue
             _seen_roots.add(id(_root))
             try:
                 closure_snap.append((_root, copy.deepcopy(_root)))
-            except Exception:
-                pass
+            except Exception as _exc:
+                _snap_failures.append(f"{type(_root).__name__}: {_exc}")
+        if _snap_failures:
+            raise RuntimeError(
+                "speculative discard cannot be verified: reachable root(s) "
+                f"failed to snapshot ({'; '.join(_snap_failures)}); refusing to run executor"
+            )
         working = copy.deepcopy(step)
 
         def _restore_roots() -> None:
@@ -855,9 +886,21 @@ class SpeculativeRunner:
         if not accepted:
             return _discard("validator rejected the result", result)
         try:
-            _restore_in_place(step, working)
-        except Exception:
-            pass
+            restored = _restore_in_place(step, working)
+        except Exception as _exc:
+            raise RuntimeError(
+                f"commit restore failed: {_exc}: step and result diverged; refusing to report commit"
+            ) from _exc
+        if restored is not step:
+            try:
+                _diverged = step != working
+            except Exception:
+                _diverged = True
+            if _diverged:
+                raise RuntimeError(
+                    "commit restore failed: immutable root could not be updated "
+                    "in place; step and result diverged, refusing to report commit"
+                )
         self.committed_count += 1
         return SpeculativeOutcome(True, result, "validator accepted the result")
 
