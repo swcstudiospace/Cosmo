@@ -10,6 +10,7 @@ the only sanctioned rewrite, and this loop does not call it.
 from __future__ import annotations
 
 import contextlib
+import secrets
 import time
 import uuid
 from collections import deque
@@ -1053,7 +1054,9 @@ class PromptItem:
     result: Any = None
     error: str | None = None
     submitted_at: float = field(default_factory=time.time)
-    origin: str = "operator"
+    # Unprivileged by default: a bare PromptItem carries no authenticated
+    # channel identity, so it must never silently claim operator origin.
+    origin: str = "untrusted"
 
 
 class PromptQueue:
@@ -1070,6 +1073,7 @@ class PromptQueue:
         *,
         max_consecutive_steers: int = 3,
         allowed_steer_origins: Any = ("operator", "host"),
+        steer_token: str | None = None,
     ) -> None:
         if (
             isinstance(max_consecutive_steers, bool)
@@ -1086,6 +1090,16 @@ class PromptQueue:
         if any(not isinstance(o, str) or not o for o in _steer_origins):
             raise ValueError("allowed_steer_origins entries must be non-empty strings")
         self.allowed_steer_origins = frozenset(_steer_origins)
+        # Steer priority is credential-bound, not origin-string-bound: a
+        # caller-supplied origin label alone never suffices. The host
+        # configures (or adopts the generated) token for its trusted
+        # steer channel; submitters must present it. Auto-generated when
+        # omitted so protection is never silently off.
+        if steer_token is None:
+            steer_token = secrets.token_hex(24)
+        if not isinstance(steer_token, str) or len(steer_token) < 16:
+            raise ValueError("steer_token must be a string of at least 16 characters")
+        self._steer_token = steer_token
         # Entries snapshot every field at enqueue (kind/text/item_id/status/
         # result/error/submitted_at/origin); the wrapper avoids keying by
         # id(item)/item_id, which can be reused or mutated, and snapshots
@@ -1099,8 +1113,29 @@ class PromptQueue:
         # submission with the same id would be indistinguishable by event.
         self._active_ids: dict[str, PromptItem] = {}
 
+    @property
+    def steer_token(self) -> str:
+        """The credential trusted steer submitters must present."""
+        return self._steer_token
+
+    def _steer_authorized(self, origin: Any, token: Any) -> bool:
+        return (
+            isinstance(origin, str)
+            and origin in self.allowed_steer_origins
+            and isinstance(token, str)
+            and secrets.compare_digest(
+                token.encode("utf-8", "surrogatepass"),
+                self._steer_token.encode("utf-8", "surrogatepass"),
+            )
+        )
+
     def submit(
-        self, text: str, *, kind: str = "prompt", origin: str = "operator"
+        self,
+        text: str,
+        *,
+        kind: str = "prompt",
+        origin: str = "untrusted",
+        steer_token: str | None = None,
     ) -> PromptItem:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("prompt text must be a non-empty string")
@@ -1108,10 +1143,17 @@ class PromptQueue:
             raise ValueError(f"unknown prompt kind: {kind!r}")
         if not isinstance(origin, str) or not origin:
             raise ValueError("origin must be a non-empty string")
-        return self.submit_item(PromptItem(text=text, kind=kind, origin=origin))
+        return self.submit_item(
+            PromptItem(text=text, kind=kind, origin=origin), steer_token=steer_token
+        )
 
     def submit_item(
-        self, item: PromptItem, *, kind: str | None = None, origin: str | None = None
+        self,
+        item: PromptItem,
+        *,
+        kind: str | None = None,
+        origin: str | None = None,
+        steer_token: str | None = None,
     ) -> PromptItem:
         """Validate and enqueue an existing item; steer priority applies."""
         if not isinstance(item, PromptItem):
@@ -1144,7 +1186,9 @@ class PromptQueue:
         effective_origin = item.origin if origin is None else origin
         if not isinstance(effective_origin, str) or not effective_origin:
             raise ValueError("origin must be a non-empty string")
-        if effective_kind == "steer" and effective_origin not in self.allowed_steer_origins:
+        if effective_kind == "steer" and not self._steer_authorized(
+            effective_origin, steer_token
+        ):
             raise PermissionError(
                 f"steer origin {effective_origin!r} may not steer this run"
             )
@@ -1355,6 +1399,7 @@ class RunHandle:
         run_id: str | None = None,
         allowed_steer_origins: Any = ("operator", "host"),
         max_consecutive_steers: int = 3,
+        steer_token: str | None = None,
     ) -> None:
         if isinstance(allowed_steer_origins, (str, bytes)):
             raise ValueError("allowed_steer_origins must be an iterable, not a string")
@@ -1370,6 +1415,7 @@ class RunHandle:
         self.queue = PromptQueue(
             max_consecutive_steers=max_consecutive_steers,
             allowed_steer_origins=self.allowed_steer_origins,
+            steer_token=steer_token,
         )
         self.state = RunState.IDLE
         self.events: list[AgentEvent] = []
@@ -1407,12 +1453,18 @@ class RunHandle:
                 f"run {self.run_id} is {self.state.value}; cannot submit"
             )
 
+    @property
+    def steer_token(self) -> str:
+        """Credential trusted steer submitters must present (see PromptQueue)."""
+        return self.queue.steer_token
+
     def submit(
         self,
         item: PromptItem | str,
         *,
         kind: str | None = None,
         origin: str | None = None,
+        steer_token: str | None = None,
     ) -> PromptItem:
         self._check_open()
         _effective_kind = (
@@ -1423,22 +1475,24 @@ class RunHandle:
         _effective_origin = (
             (item.origin if origin is None else origin)
             if isinstance(item, PromptItem)
-            else ("operator" if origin is None else origin)
+            else ("untrusted" if origin is None else origin)
         )
-        if _effective_kind == "steer" and (
-            not isinstance(_effective_origin, str)
-            or _effective_origin not in self.allowed_steer_origins
+        if _effective_kind == "steer" and not self.queue._steer_authorized(
+            _effective_origin, steer_token
         ):
             raise PermissionError(
                 f"steer origin {_effective_origin!r} may not steer this run"
             )
         if isinstance(item, PromptItem):
-            prompt = self.queue.submit_item(item, kind=kind, origin=origin)
+            prompt = self.queue.submit_item(
+                item, kind=kind, origin=origin, steer_token=steer_token
+            )
         else:
             prompt = self.queue.submit(
                 item,
                 kind="prompt" if kind is None else kind,
-                origin="operator" if origin is None else origin,
+                origin="untrusted" if origin is None else origin,
+                steer_token=steer_token,
             )
         self._emit("prompt_queued", item_id=prompt.item_id, prompt_kind=prompt.kind)
         return prompt
@@ -1447,14 +1501,30 @@ class RunHandle:
         return self.submit(text, kind="prompt")
 
     def submit_steer(
-        self, text: str, *, origin: str = "operator", source: str | None = None
+        self,
+        text: str,
+        *,
+        origin: str | None = None,
+        source: str | None = None,
+        steer_token: str | None = None,
     ) -> PromptItem:
-        effective = origin if source is None else source
-        if not isinstance(effective, str) or effective not in self.allowed_steer_origins:
+        # The origin/source label alone never authorizes steer: a valid
+        # credential for this run's steer channel is always required.
+        # With no label supplied, the credential-bound channel label is
+        # used; claiming "operator" without the token is refused.
+        effective = source if source is not None else origin
+        if effective is None:
+            if "operator" in self.allowed_steer_origins:
+                effective = "operator"
+            elif self.allowed_steer_origins:
+                effective = sorted(self.allowed_steer_origins)[0]
+            else:
+                effective = "untrusted"
+        if not self.queue._steer_authorized(effective, steer_token):
             raise PermissionError(
                 f"steer origin {effective!r} may not steer this run"
             )
-        return self.submit(text, kind="steer", origin=effective)
+        return self.submit(text, kind="steer", origin=effective, steer_token=steer_token)
 
     # -- lifecycle ------------------------------------------------------
     def pause(self) -> None:

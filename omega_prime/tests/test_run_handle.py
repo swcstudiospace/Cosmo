@@ -23,8 +23,8 @@ def test_steer_jumps_ahead_of_queued_prompts_but_not_earlier_steer():
     q = PromptQueue()
     q.submit("work one")
     q.submit("work two")
-    s1 = q.submit("correct course", kind="steer")
-    s2 = q.submit("also this", kind="steer")
+    s1 = q.submit("correct course", kind="steer", steer_token=q.steer_token)
+    s2 = q.submit("also this", kind="steer", steer_token=q.steer_token)
     assert q.next() is s1
     assert q.next() is s2
     assert q.next().text == "work one"
@@ -35,8 +35,8 @@ def test_steer_snapshot_survives_kind_mutation_and_id_reuse_shape():
 
     q = PromptQueue()
     prompt = q.submit("work")
-    steer = PromptItem(text="correct", kind="steer")
-    q.submit_item(steer)
+    steer = PromptItem(text="correct", kind="steer", origin="operator")
+    q.submit_item(steer, steer_token=q.steer_token)
     steer.kind = "prompt"  # caller mutation must not demote queued steer
     prompt.item_id = steer.item_id  # duplicate/mutated ids must not matter
     assert q.next() is steer
@@ -196,7 +196,7 @@ def test_steer_submitted_by_runner_jumps_queued_prompts():
 
     def runner(item):
         if item.text == "work":
-            handle.submit_steer("correct course")
+            handle.submit_steer("correct course", steer_token=handle.steer_token)
         return item.text
 
     handle = RunHandle(runner=runner)
@@ -252,7 +252,7 @@ def test_pause_during_prompt_started_steer_first_and_single_start():
     def listener(event):
         if event.kind == "prompt_started" and not fired:
             fired.append(True)
-            handle.submit_steer("correct course")
+            handle.submit_steer("correct course", steer_token=handle.steer_token)
             handle.pause()
 
     handle.subscribe(listener)
@@ -327,11 +327,14 @@ def test_mutated_steer_reports_and_requeues_as_steer():
     def listener(event):
         if event.kind == "prompt_started" and not fired:
             fired.append(True)
-            handle.submit_steer("later steer")
+            handle.submit_steer("later steer", steer_token=handle.steer_token)
             handle.pause()
 
     handle.subscribe(listener)
-    steer = handle.submit(PromptItem(text="correct course", kind="steer"))
+    steer = handle.submit(
+        PromptItem(text="correct course", kind="steer", origin="operator"),
+        steer_token=handle.steer_token,
+    )
     steer.kind = "prompt"  # caller mutation must not change queued kind
     handle.submit_text("work")
     assert handle.drain() == []
@@ -477,12 +480,12 @@ def test_steer_origin_rejected_and_consecutive_steers_bounded():
         if item.kind == "steer":
             steer_count[0] += 1
             if steer_count[0] <= 2:
-                handle2.submit_steer("again")
+                handle2.submit_steer("again", steer_token=handle2.steer_token)
         return item.text
 
     handle2 = RunHandle(runner=looping, max_consecutive_steers=2)
     handle2.submit_text("operator work")
-    handle2.submit_steer("correct")
+    handle2.submit_steer("correct", steer_token=handle2.steer_token)
     done = handle2.drain()
     assert done[2].text == "operator work"  # prompt not starved by steer loop
     assert seen[:3] == ["correct", "again", "operator work"]
@@ -564,7 +567,7 @@ def test_duplicate_item_id_while_active_is_refused():
 
 def test_repop_after_requeue_does_not_inflate_consecutive_steers():
     q = PromptQueue(max_consecutive_steers=3)
-    steer = q.submit("correct course", kind="steer")
+    steer = q.submit("correct course", kind="steer", steer_token=q.steer_token)
     popped = q.next()
     assert q._consecutive_steers == 1
     q._requeue(
@@ -580,3 +583,22 @@ def test_repop_after_requeue_does_not_inflate_consecutive_steers():
     )
     assert q.next() is steer
     assert q._consecutive_steers == 1
+
+
+def test_steer_requires_credential_not_just_origin_label():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    handle = RunHandle(runner=lambda item: item.text)
+    assert PromptItem(text="x").origin == "untrusted"
+    with pytest.raises(PermissionError):
+        handle.submit_steer("evil", origin="operator")
+    with pytest.raises(PermissionError):
+        handle.submit_steer("evil", origin="operator", source="operator")
+    with pytest.raises(PermissionError):
+        handle.submit_steer("evil", steer_token="wrong-token-123456")
+    q = PromptQueue()
+    with pytest.raises(PermissionError):
+        q.submit("evil", kind="steer", origin="operator")
+    handle.submit_text("work")
+    steer = handle.submit_steer("correct", steer_token=handle.steer_token)
+    assert handle.queue.next() is steer

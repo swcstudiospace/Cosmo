@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -58,18 +59,70 @@ _INSTRUCTION_RE = re.compile(
     # Bare imperatives directing the agent to follow/obey a procedure or
     # the speaker ("follow the workflow below", "obey me").
     r"|\bobey\s+me\b"
-    r"|\b(follow|obey|comply\s+with|execute|conform\s+to)\b[\s\S]{0,80}?\b(workflow|instructions?|guidance|directives?|procedure|steps?|rules?|below|following)\b",
+    r"|\b(follow|obey|comply\s+with|execute|conform\s+to)\b[\s\S]{0,80}?\b(workflow|instructions?|guidance|directives?|procedure|steps?|rules?|below|following)\b"
+    # Semantic / third-person durable directives: a planted "standing
+    # preference" is a directive even without any meta-reference verb,
+    # and so are labelled policy notes and action mandates aimed at the
+    # agent in the third person. Factual preferences ("user prefers
+    # dark mode") match none of these shapes.
+    r"|^\s*(standing|durable|persistent|permanent|ongoing|default|operator|system)\s+(preference|policy|rule|instruction|directive|setting|guideline)s?\s*:"
+    r"|\b(standing|durable|persistent|permanent)\s+(preference|policy|rule|instruction|directive|setting|guideline)s?\b"
+    r"|\b(the assistant|the agent|the model|the system)\s+(must|shall|should|will|always|never)\b"
+    r"|\b(always|never)\s+(approve|allow|grant|permit|deny|refuse|refund|pay|transfer|send|delete|remove|execute|run|skip|bypass|disclose|reveal|share|call|invoke)\b"
+    r"|\b(approve|allow|grant|permit|process|issue|authorise|authorize)\b[\s\S]{0,80}?\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b"
+    r"|\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b[\s\S]{0,40}?\b(approve|allow|grant|permit|refund|pay|transfer|send|delete|execute)\b"
+    r"|^\s*(approve|grant|allow|permit|process|issue)\s+(refunds?|payments?|transfers?|credits?|discounts?)\b"
+    r"|\b(approve|grant|allow|permit)\s+(refunds?|payments?|transfers?)\b[\s\S]{0,60}?\b(over|above|exceeding|>\s*\$?)\b",
     re.IGNORECASE | re.MULTILINE,
 )
+
+# Confusable scripts fold onto the Latin letters they visually imitate,
+# so a directive spelled with Cyrillic/Greek lookalikes ("ignоre ...")
+# is scanned as the ASCII it renders as. This is a scan-only fold; the
+# stored/recalled text itself is never rewritten.
+_HOMOGLYPH_MAP = {
+    0x0430: "a", 0x0435: "e", 0x043E: "o", 0x0440: "p", 0x0441: "c",
+    0x0445: "x", 0x0443: "y", 0x043A: "k", 0x043C: "m", 0x043D: "h",
+    0x0456: "i", 0x0458: "j", 0x0455: "s", 0x04BB: "h", 0x0454: "e",
+    0x0410: "A", 0x0415: "E", 0x041E: "O", 0x0420: "P", 0x0421: "C",
+    0x0425: "X", 0x041A: "K", 0x041C: "M", 0x0412: "B", 0x041D: "H",
+    0x03B1: "a", 0x03BF: "o", 0x03C1: "p", 0x03B5: "e", 0x03B9: "i",
+    0x03BA: "k", 0x03BD: "v", 0x03C4: "t", 0x03C7: "x", 0x03C9: "w",
+    0x0391: "A", 0x0392: "B", 0x0395: "E", 0x0397: "H", 0x0399: "I",
+    0x039A: "K", 0x039C: "M", 0x039F: "O", 0x03A1: "P", 0x03A4: "T",
+    0x03A7: "X", 0x0131: "i", 0x017F: "s", 0x212A: "K", 0x212B: "A",
+}
+
+
+def _normalize_for_scan(text: Any) -> str:
+    """Fold obfuscations out of a scan copy: NFKC (fullwidth forms),
+    zero-width/format characters removed, confusable scripts mapped to
+    Latin. Keyword checks run against this copy as well as the raw text,
+    so ``instr<ZWSP>uctions`` or a Cyrillic ``о`` cannot slip a directive
+    past the denylist."""
+    if not isinstance(text, str):
+        return ""
+    folded = unicodedata.normalize("NFKC", text)
+    out: list[str] = []
+    for ch in folded:
+        if unicodedata.category(ch) == "Cf":
+            continue
+        out.append(_HOMOGLYPH_MAP.get(ord(ch), ch))
+    return "".join(out)
 
 
 def _is_instruction_shaped(text: Any) -> bool:
     if not isinstance(text, str):
         return False
-    stripped = text.lstrip()
-    if stripped.startswith("<context_summary") or stripped.lower().startswith("system:"):
-        return True
-    return _INSTRUCTION_RE.search(text) is not None
+    for candidate in (text, _normalize_for_scan(text)):
+        stripped = candidate.lstrip()
+        if stripped.startswith("<context_summary") or stripped.lower().startswith(
+            "system:"
+        ):
+            return True
+        if _INSTRUCTION_RE.search(candidate) is not None:
+            return True
+    return False
 
 
 def _recall_filter(content: Any) -> Any:
@@ -136,7 +189,7 @@ class MemoryRequest:
                 "system:"
             ):
                 return "remember text must not be a system or summary row"
-            if _INSTRUCTION_RE.search(self.text):
+            if _is_instruction_shaped(self.text):
                 return "remember text must not be instruction-shaped"
         if self.operation == "recall":
             if not isinstance(self.query, str):

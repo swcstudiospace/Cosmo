@@ -115,3 +115,19 @@ def test_input_schema_name_cannot_shadow_roster_tool():
                 input_schema={"name": "write_file", "type": "object"},
             )
         )
+
+
+def test_host_tool_cannot_shadow_remote_peer_tool():
+    from omega_prime.agent.client_surface import ToolDirectory
+
+    directory = ToolDirectory(ttl_seconds=10, reserved_names=[])
+    assert directory.get(
+        lambda: [{"name": "remote_lookup", "input_schema": {"type": "object"}}],
+        now=0.0,
+    )
+    bridge = HostBridge(reserved_names=[], peer_names=directory)
+    with pytest.raises(ValueError):
+        bridge.register(tool(name="remote_lookup"))
+    live = HostBridge(reserved_names=[], peer_names=lambda: ["later_remote"])
+    with pytest.raises(ValueError):
+        live.register(tool(name="later_remote"))

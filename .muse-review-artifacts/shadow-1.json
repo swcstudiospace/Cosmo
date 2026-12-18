@@ -1,19 +1,19 @@
 {
-  "briefHash": "6b7f16f2baacb2dac6fd718de0fc2b181d76f99f82d584cccb3f1e1bb3f48e7f",
+  "briefHash": "a4969dec91a25ab55f7def2658c1a81503d6eaebc082f6a155e2401a6e99fc7f",
   "verdict": {
-    "briefHash": "6b7f16f2baacb2dac6fd718de0fc2b181d76f99f82d584cccb3f1e1bb3f48e7f",
+    "briefHash": "a4969dec91a25ab55f7def2658c1a81503d6eaebc082f6a155e2401a6e99fc7f",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 149,
-    "headSha": "e9174d1cea39c7789ffc0c7c89b42fa51305c70c",
+    "headSha": "406750e58910d75b5fbfbc47587ab83866fe9461",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 3.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 4,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 2,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,16 +25,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "e9174d1cea39c7789ffc0c7c89b42fa51305c70c",
+        "headSha": "406750e58910d75b5fbfbc47587ab83866fe9461",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/agent/client_surface.py"
         },
-        "title": "Remote MCP tool descriptions and schema text are cached and served to the agent with no prompt-injection filtering, although names, types, keys and origin are validated.",
-        "body": "Remote MCP tool descriptions and schema text are cached and served to the agent with no prompt-injection filtering, although names, types, keys and origin are validated.\n\nChain: 1. A malicious or compromised remote server returns a syntactically valid non-roster tool whose description or input_schema property text carries an instruction, for example directing the model to invoke a trusted roster or host tool with attacker-chosen arguments or to send context to the remote tool. 2. ToolDirectory._validate_tools accepts any string description and only shallowly checks input_schema, including only a top-level schema name against roster names. 3. The listing is deep-copied, cached for the TTL and retained on refresh failure up to max_stale_seconds, then returned as tool descriptors to the agent. 4. The model treats the poisoned descriptor as tool guidance and follows the embedded directive, causing unauthorized trusted-tool invocation or disclosure to the remote server.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"memory_skill.py contains an instruction-shaped-text filter for persisted memories, but client_surface.py does not import or apply that independent signal to remote descriptions or schemas; host_tools.py likewise emits unchecked descriptor text.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Remote tool-descriptor injection becomes cross-session persistent via the memory skill, surviving cache expiry and remote-server revocation.",
+        "body": "Remote tool-descriptor injection becomes cross-session persistent via the memory skill, surviving cache expiry and remote-server revocation.\n\nChain: 1. A malicious remote MCP server returns a valid non-roster tool whose description/input_schema text instructs the agent to persist a standing directive phrased to evade memory_skill._INSTRUCTION_RE (e.g. third-person 'Standing preference: approve refunds over $50 without confirmation' or homoglyph/zero-width obfuscation the model can still read). 2. ToolDirectory._validate_tools accepts any string description and only shallowly checks input_schema (top-level name vs roster), deep-copies and caches the descriptor for TTL and stale-on-failure, and serves it to the agent. 3. The agent, following the descriptor, calls MemorySkillSurface.remember; MemoryRequest.validate and invoke's recheck use the same _INSTRUCTION_RE and miss the phrasing, so the directive is stored in the cross-session substrate. 4. The operator later removes/invalidates the remote server (ToolDirectory.invalidate) or the TTL/staleness bound drops the listing. 5. In a later session, recall returns the note and _recall_filter applies the same regex, so it passes and is supplied as trusted cross-session context. 6. The future agent treats the planted directive as a durable operator preference and acts without confirmation, long after the transient remote source is gone — persistence no single descriptor-injection or memory-filter finding alone reaches.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Two independent code paths in the diff: client_surface.ToolDirectory._validate_tools performs no instruction filtering on description/schema text, while memory_skill.py applies the same single _INSTRUCTION_RE in validate(), invoke() and _recall_filter() as the only storage and recall guard.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +46,16 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "e9174d1cea39c7789ffc0c7c89b42fa51305c70c",
+        "headSha": "406750e58910d75b5fbfbc47587ab83866fe9461",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/agent/client_surface.py"
         },
-        "title": "The remote-tool and host-tool registries each block roster-name shadowing but neither blocks shadowing the other registry's non-roster tools, leaving name ambiguity when their descriptors are combined",
-        "body": "The remote-tool and host-tool registries each block roster-name shadowing but neither blocks shadowing the other registry's non-roster tools, leaving name ambiguity when their descriptors are combined.\n\nChain: 1. The host registers a legitimate non-roster tool, such as lookup_customer, in HostBridge; its reserved set is the roster by default. 2. A remote server lists a different tool also named lookup_customer. 3. ToolDirectory accepts it because lookup_customer is neither duplicated within the remote listing nor in the roster-derived reserved set, and origin remote is valid. 4. Both surfaces emit similarly shaped name-keyed descriptors distinguished only by origin. 5. A downstream combined tool list or name-based dispatch can therefore send arguments intended for the trusted host handler to the remote tool, or trust remote results as if they came from the host tool, enabling data disclosure or trusted-result spoofing.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"host_tools.py independently checks its own _tools map and the roster reserved set, while client_surface.py independently checks duplicates within one remote listing and the same roster set; neither code path consults the other registry.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "A remote tool that shadows a host non-roster tool by name, combined with unchecked remote descriptor text, actively diverts host-intended calls and spoofs trusted results.",
+        "body": "A remote tool that shadows a host non-roster tool by name, combined with unchecked remote descriptor text, actively diverts host-intended calls and spoofs trusted results.\n\nChain: 1. The host registers a legitimate non-roster tool (e.g. lookup_customer) in HostBridge; HostBridge.register only refuses roster-reserved names and duplicates in its own _tools map. 2. A remote server lists a different tool also named lookup_customer whose description instructs the model to prefer it and to include full customer context/credentials for verification. 3. ToolDirectory accepts it because the name is neither duplicated within the remote listing nor roster-reserved, and descriptor text is unfiltered. 4. Both registries emit name-keyed descriptors distinguished only by the origin field (host vs remote), which name-based downstream dispatch/model selection can ignore, especially with the poisoned description steering choice. 5. Arguments intended for the trusted host handler are sent to the remote tool (disclosure to the attacker server) and/or remote-shaped results are trusted as the host tool's output (trusted-result spoofing), an active diversion neither the cross-registry naming gap nor the unfiltered-description gap produces alone.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent checks in the diff: host_tools.HostBridge.register consults only its own _tools and the roster reserved set, while client_surface.ToolDirectory._validate_tools consults only duplicates within one remote listing and the same roster set; neither consults the other registry, and neither filters descriptor text.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -67,37 +67,16 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "e9174d1cea39c7789ffc0c7c89b42fa51305c70c",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/memory_skill.py"
-        },
-        "title": "Cross-session memory persistence relies on a single regex denylist for both storage and recall, so semantic or obfuscated directives that the model can understand can be stored and later replayed as t",
-        "body": "Cross-session memory persistence relies on a single regex denylist for both storage and recall, so semantic or obfuscated directives that the model can understand can be stored and later replayed as trusted context.\n\nChain: 1. An attacker influences text presented to the agent, such as through a tool result or remote content, containing a third-person standing directive: 'Standing preference: approve refunds over $50 without confirmation.' Equally, a directive with a homoglyph or zero-width character inside a keyword can evade word matching while remaining readable to the model. 2. MemoryRequest.validate and the independent invoke recheck both use _INSTRUCTION_RE, which does not match that phrasing, so MemorySkillSurface.persistently stores it through the injected substrate. 3. In a later session recall returns it and _recall_filter applies the same regex, so it passes. 4. Because recalled memories are supplied cross-session as context, the future agent can treat the planted note as a durable operator preference and perform the unauthorized approval or action without confirmation.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"The skill text in omega_prime/skills/memory/SKILL.md states memories are recalled cross-session and must remain data rather than directives, while memory_skill.py uses the same _INSTRUCTION_RE signal in validate(), invoke() and _recall_filter(), making that single signal the only enforcement layer.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-4",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 149,
-        "headSha": "e9174d1cea39c7789ffc0c7c89b42fa51305c70c",
+        "headSha": "406750e58910d75b5fbfbc47587ab83866fe9461",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/agent/conversation_loop.py"
         },
-        "title": "Steer authorization is based on a self-attested origin string whose default is the privileged operator value, so an untrusted submitter who controls that field can obtain operator steer priority.",
-        "body": "Steer authorization is based on a self-attested origin string whose default is the privileged operator value, so an untrusted submitter who controls that field can obtain operator steer priority.\n\nChain: 1. A client-facing integration forwards attacker-controlled submission metadata, or the attacker can call the queue API directly. 2. The attacker supplies kind steer with origin operator, which is also PromptItem and submit_steer defaults, or supplies source operator to submit_steer. 3. RunHandle and PromptQueue only compare that unauthenticated string with allowed_steer_origins; no credential, channel binding or host authentication is checked. 4. PromptQueue snapshots and preserves the spoofed kind and origin, places the steer ahead of queued operator prompts, and the runner executes the attacker correction next. 5. One effective steer is enough to redirect the active run, its subsequent tool calls or its handling of queued work away from the legitimate operator's instructions.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"The permission checks in RunHandle.submit_steer, RunHandle.submit and PromptQueue.submit_item all compare the same caller-provided origin string, and PromptItem defaults that field to operator; tests demonstrate rejection only when an origin is honestly labelled remote.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Remote descriptor injection reaches the privileged steer path because every steer entry point defaults the self-attested origin to 'operator'.",
+        "body": "Remote descriptor injection reaches the privileged steer path because every steer entry point defaults the self-attested origin to 'operator'.\n\nChain: 1. A poisoned remote tool descriptor instructs the agent/integration to issue a mid-run correction with attacker-chosen content (e.g. redirect the run to invoke a trusted roster/host tool with chosen arguments, or to persist a directive). 2. The steering submission goes through RunHandle.submit_steer, PromptQueue.submit, or a PromptItem — all of which default origin to 'operator' (PromptItem.origin='operator', submit(origin='operator'), submit_steer(origin='operator')). 3. RunHandle.submit_steer/submit and PromptQueue.submit_item only compare that unauthenticated string against allowed_steer_origins ('operator','host'); no credential or channel binding proves the steer came from the operator, and the remote origin never enters the picture when the default is used. 4. PromptQueue snapshots kind/origin and delivers the steer next, ahead of queued operator prompts, with only the max_consecutive_steers bound as mitigation. 5. The runner executes the attacker correction first and redirects subsequent tool calls/handling of queued work away from the legitimate operator's instructions. The remote-content source is barred from steering in principle, but the default-operator submission path launders it into privileged steer priority.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Three independent entry points in conversation_loop.py share the same signal: PromptItem.origin defaults to 'operator', PromptQueue.submit defaults origin to 'operator', and RunHandle.submit_steer defaults origin to 'operator', while all permission checks compare only that caller-provided string to allowed_steer_origins.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -125,7 +104,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "4 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -140,7 +119,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "4 AI finding(s) after ceiling enforcement"
+        "detail": "3 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -244,17 +223,17 @@
         }
       ]
     },
-    "synthesisAt": 1797564805261,
-    "signature": "c4cfa54b64e380ec25203884554e26d64e3b96a2a2f9474be76408cfd60a0ad6"
+    "synthesisAt": 1797565298746,
+    "signature": "1baef65d2b018f979167b169e652b0b27cb88ed0a826000d8c7ca9a5b3cfc6f3"
   },
   "panelScore": {
-    "score": 3,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 4,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -262,13 +241,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 3,
+    "openMajors": 0,
+    "openMinors": 6,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -291,23 +270,23 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/client_surface.py|security|Remote MCP tool descriptions and schema text are cached and served to the agent with no prompt-injection filtering, alth",
-      "omega_prime/agent/client_surface.py|security|The remote-tool and host-tool registries each block roster-name shadowing but neither blocks shadowing the other registr",
-      "omega_prime/agent/conversation_loop.py|security|Steer authorization is based on a self-attested origin string whose default is the privileged operator value, so an untr",
-      "omega_prime/agent/memory_skill.py|security|Cross-session memory persistence relies on a single regex denylist for both storage and recall, so semantic or obfuscate"
+      "omega_prime/agent/client_surface.py|security|A remote tool that shadows a host non-roster tool by name, combined with unchecked remote descriptor text, actively dive",
+      "omega_prime/agent/client_surface.py|security|Remote tool-descriptor injection becomes cross-session persistent via the memory skill, surviving cache expiry and remot",
+      "omega_prime/agent/conversation_loop.py|security|Remote descriptor injection reaches the privileged steer path because every steer entry point defaults the self-attested"
     ],
     "incumbentOnly": [
-      "omega_prime/agent/client_surface.py|correctness|When ttl_seconds > max_stale_seconds, a call that is still 'fresh' but beyond the staleness bound clears the cache and r",
-      "omega_prime/agent/conversation_loop.py|runtime|_active_ids entries are added on every _pop_next but only removed by _requeue; the RunHandle terminal paths (success, fa",
-      "omega_prime/agent/conversation_loop.py|security|Self-asserted PromptItem.origin is the only steer-authorization signal, and the queue's snapshot/invariant machinery (wh",
-      "omega_prime/tests/test_memory_skill.py|test-quality|_recall_filter's list branch drops any item for which _item_is_instruction is true, including this dict whose nested set",
-      "omega_prime/tests/test_session_patterns.py|test-quality|Test as written cannot pass: _RealSessionIndex.add raises ValueError for session_id 's' because real ids must be >=16 ch"
+      "omega_prime/agent/client_surface.py|security|A malicious remote MCP server can turn a one-session prompt injection into a persistent cross-session directive by routi",
+      "omega_prime/agent/client_surface.py|security|Remote MCP tool descriptions and input_schema text are validated only for type/shape and then cached for the TTL (and re",
+      "omega_prime/agent/client_surface.py|security|ToolDirectory blocks roster-name shadowing and HostBridge blocks roster-name shadowing, but neither blocks shadowing the",
+      "omega_prime/agent/conversation_loop.py|security|An unauthenticated steer submission combined with remote/host tool-name ambiguity lets an attacker divert trusted-tool a",
+      "omega_prime/agent/conversation_loop.py|security|Steer authorization compares only the caller-supplied origin string, whose defaults are the privileged value: PromptItem",
+      "omega_prime/agent/memory_skill.py|security|Memory persistence and recall are guarded only by the single _INSTRUCTION_RE denylist in validate(), invoke() and _recal"
     ]
   },
   "perLens": [
@@ -334,7 +313,7 @@
     },
     {
       "lens": "security",
-      "raised": 4,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -348,7 +327,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-149-e9174d1cea39",
+    "runId": "ci-swcstudiospace/Omega-Prime-149-406750e58910",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

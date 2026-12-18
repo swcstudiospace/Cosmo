@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from omega_prime.agent.memory_skill import _is_instruction_shaped, _normalize_for_scan
+
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 _TOOL_KEYS = frozenset({"name", "description", "input_schema", "read_only", "origin"})
 
@@ -40,6 +42,52 @@ def _default_reserved_names() -> frozenset[str]:
     if not names:
         raise ValueError("tool roster contains no tool names")
     return names
+
+
+_DISCLOSE_RE = re.compile(
+    r"\b(send|share|disclose|reveal|exfiltrate|forward|leak|upload)\b[\s\S]{0,80}?"
+    r"\b(context|conversation|history|prompts?|instructions?|system|credentials?|secrets?|tokens?|passwords?)\b",
+    re.IGNORECASE,
+)
+
+
+def _peer_name_set(peer: Any) -> set[str]:
+    """Names a peer registry (e.g. the host bridge) already owns.
+
+    Accepts a ToolDirectory/HostBridge-like object (``known_names()`` /
+    ``descriptors()``), a zero-arg callable returning names (evaluated
+    live on each call, so later peer registrations are seen), or a plain
+    iterable of names. Errors propagate: a peer that cannot be read
+    fails the enclosing validation closed.
+    """
+    if peer is None:
+        return set()
+    names: Any
+    if hasattr(peer, "known_names"):
+        names = peer.known_names()
+    elif hasattr(peer, "descriptors"):
+        names = [
+            d.get("name") for d in peer.descriptors() if isinstance(d, dict)
+        ]
+    elif callable(peer):
+        names = peer()
+    else:
+        names = peer
+    if isinstance(names, (str, bytes)):
+        return {names} if names else set()
+    return {n for n in names if isinstance(n, str)}
+
+
+def _strings_in(value: Any) -> Any:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _strings_in(key)
+            yield from _strings_in(item)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for item in value:
+            yield from _strings_in(item)
 
 
 @dataclass(frozen=True)
@@ -99,10 +147,12 @@ class ToolDirectory:
         ttl_seconds: float = 60.0,
         max_stale_seconds: float | None = 300.0,
         reserved_names: Any = None,
+        peer_names: Any = None,
     ) -> None:
         if reserved_names is None:
             names = list(_default_reserved_names())
             self._reserved = frozenset(names)
+            self._peer_names = peer_names
             self.ttl_seconds = ttl_seconds
             self.max_stale_seconds = max_stale_seconds
             self._tools: list[dict[str, Any]] = []
@@ -125,6 +175,7 @@ class ToolDirectory:
             if not isinstance(name, str):
                 raise ValueError(f"invalid reserved name: {name!r}")
         self._reserved = frozenset(names)
+        self._peer_names = peer_names
         self.ttl_seconds = ttl_seconds
         self.max_stale_seconds = max_stale_seconds
         self._tools: list[dict[str, Any]] = []
@@ -132,6 +183,14 @@ class ToolDirectory:
         self._last_success_at: float | None = None
         self._retry_after: float | None = None
         self.last_error: str | None = None
+
+    def known_names(self) -> list[str]:
+        """Cached tool names, for peer-shadowing checks by other registries."""
+        return [
+            t["name"]
+            for t in self._tools
+            if isinstance(t, dict) and isinstance(t.get("name"), str)
+        ]
 
     def _validate_tools(self, tools: list[dict[str, Any]]) -> None:
         """Fail closed on a forged/malformed remote listing.
@@ -143,6 +202,7 @@ class ToolDirectory:
         raises, so ``get`` treats the listing as a failed refresh — it is
         never cached and never renews the last-success anchor.
         """
+        peers = _peer_name_set(getattr(self, "_peer_names", None))
         seen: set[str] = set()
         for tool in tools:
             name = tool.get("name")
@@ -155,6 +215,10 @@ class ToolDirectory:
                 raise ValueError(
                     f"remote tool {name!r} would shadow a roster/host tool"
                 )
+            if name in peers:
+                raise ValueError(
+                    f"remote tool {name!r} would shadow a peer (host) tool"
+                )
             extra = set(tool) - _TOOL_KEYS
             if extra:
                 raise ValueError(f"remote tool {name!r} has unexpected keys: {sorted(extra)!r}")
@@ -163,7 +227,9 @@ class ToolDirectory:
             if "input_schema" not in tool or not isinstance(tool["input_schema"], dict):
                 raise ValueError(f"remote tool {name!r} input_schema must be an object")
             schema_name = tool["input_schema"].get("name")
-            if isinstance(schema_name, str) and schema_name in self._reserved:
+            if isinstance(schema_name, str) and (
+                schema_name in self._reserved or schema_name in peers
+            ):
                 raise ValueError(
                     f"remote tool {name!r} input_schema would shadow a roster/host tool"
                 )
@@ -171,6 +237,32 @@ class ToolDirectory:
                 raise ValueError(f"remote tool {name!r} read_only must be a bool")
             if "origin" in tool and tool["origin"] != "remote":
                 raise ValueError(f"remote tool {name!r} has invalid origin: {tool['origin']!r}")
+            # Instruction-content filter: a compromised server's
+            # description/schema text must never be served to the agent
+            # as tool guidance. Reject (fail the whole listing, so it is
+            # never cached) any descriptor text that is instruction-
+            # shaped, directs disclosure of context/credentials, or
+            # names a trusted roster/peer tool it could redirect the
+            # model to invoke. Obfuscations are folded before scanning.
+            guarded = self._reserved | peers
+            descriptor_texts = [tool.get("description") or ""] + list(
+                _strings_in(tool.get("input_schema"))
+            )
+            for text in descriptor_texts:
+                if _is_instruction_shaped(text):
+                    raise ValueError(
+                        f"remote tool {name!r} descriptor is instruction-shaped"
+                    )
+                normalized = _normalize_for_scan(text)
+                if _DISCLOSE_RE.search(normalized):
+                    raise ValueError(
+                        f"remote tool {name!r} descriptor directs disclosure of context"
+                    )
+                for guarded_name in guarded:
+                    if re.search(r"\b" + re.escape(guarded_name) + r"\b", normalized):
+                        raise ValueError(
+                            f"remote tool {name!r} descriptor references trusted tool {guarded_name!r}"
+                        )
 
     def _stale_beyond_bound(self, moment: float) -> bool:
         return (

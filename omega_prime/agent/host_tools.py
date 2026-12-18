@@ -19,7 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from omega_prime.agent.client_surface import _default_reserved_names
+from omega_prime.agent.client_surface import _default_reserved_names, _peer_name_set
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
@@ -64,7 +64,7 @@ class HostBridge:
     silently replace a roster tool.
     """
 
-    def __init__(self, reserved_names: Any = None) -> None:
+    def __init__(self, reserved_names: Any = None, peer_names: Any = None) -> None:
         if reserved_names is None:
             names = list(_default_reserved_names())
         elif isinstance(reserved_names, (str, bytes)):
@@ -83,12 +83,16 @@ class HostBridge:
                 raise ValueError(f"invalid reserved name: {name!r}")
         self._tools: dict[str, HostTool] = {}
         self._reserved = set(names)
+        self._peer_names = peer_names
 
     def register(self, tool: HostTool) -> HostTool:
         if not isinstance(tool.name, str) or not _NAME_RE.match(tool.name):
             raise ValueError(f"invalid host tool name: {tool.name!r}")
         if tool.name in self._reserved:
             raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
+        peers = _peer_name_set(getattr(self, "_peer_names", None))
+        if tool.name in peers:
+            raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
         if tool.name in self._tools:
             raise ValueError(f"host tool {tool.name!r} already registered")
         if not callable(tool.handler):
@@ -98,7 +102,9 @@ class HostBridge:
         if not isinstance(tool.input_schema, dict):
             raise ValueError(f"host tool {tool.name!r} input_schema must be an object")
         schema_name = tool.input_schema.get("name")
-        if isinstance(schema_name, str) and schema_name in self._reserved:
+        if isinstance(schema_name, str) and (
+            schema_name in self._reserved or schema_name in peers
+        ):
             raise ValueError(
                 f"host tool {tool.name!r} input_schema would shadow a roster tool"
             )
