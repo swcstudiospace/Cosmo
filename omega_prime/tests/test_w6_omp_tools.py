@@ -129,6 +129,12 @@ class TestAst:
         assert count == 0
         assert out == self.SOURCE
 
+    def test_state_store_without_path_refused_by_content(self) -> None:
+        with pytest.raises(PermissionError):
+            AstEdit.replace_lines('{"rules": []}', "rules", "x")
+        with pytest.raises(PermissionError):
+            AstEdit().replace('{"a": 1}\n', "a", "b")
+
     def test_line_mode_fallback(self) -> None:
         text = "fn main() {}\nlet x = call();\n"
         hits = AstGrep.search_lines(text, "let $NAME = call();")

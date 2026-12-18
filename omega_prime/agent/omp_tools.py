@@ -479,9 +479,10 @@ def _reject_skill_edit(source: str, path=None) -> None:
 
 def _reject_state_store_edit(source: str, path=None) -> None:
     """Refuse AST/line edits of protected state stores (see EditEngine)."""
-    if path is None:
-        return
-    resolved = Path(path).resolve()
+    # Without a path, judge by content alone (as _reject_skill_edit
+    # does): a placeholder name that is never itself a state store,
+    # so only JSON list/dict content triggers the refusal.
+    resolved = Path(path).resolve() if path is not None else Path("no-path")
     # Judge the bytes the caller asked to edit, not whatever is on
     # disk at that path right now.
     content = source.encode("utf-8")

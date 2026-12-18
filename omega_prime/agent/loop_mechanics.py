@@ -515,6 +515,16 @@ class SpeculativeRunner:
                                 "compensation unverified: compensator did not "
                                 "restore the step mutated by the executor"
                             )
+                        elif (
+                            effective_side_effectful
+                            and pre_compensate != snapshot
+                            and step == snapshot
+                        ):
+                            notes.append(
+                                "compensation unverified: restoring the "
+                                "in-memory step cannot verify executor "
+                                "external effects were reversed"
+                            )
                     except Exception:  # noqa: BLE001 - equality is best-effort
                         pass
             if snapshot is not None:

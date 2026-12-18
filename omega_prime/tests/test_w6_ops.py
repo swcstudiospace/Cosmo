@@ -352,6 +352,24 @@ def test_session_rule_rejects_optional_atom_overlapping_mandatory_atom():
         SessionRule(name="cat", pattern="^[a]?a[a]?a[a]?a[a]?a[a]?a[a]?ab$")
 
 
+def test_session_rule_rejects_overlapping_atoms_inside_lookahead():
+    with pytest.raises(ValueError, match="overlapping quantified atoms"):
+        SessionRule(
+            name="cat-lookahead",
+            pattern=r"^(?=[a]?a[a]?a[a]?a[a]?a[a]?a[a]?ab)a+$",
+        )
+
+
+def test_session_rule_rejects_casefolded_overlapping_atoms():
+    with pytest.raises(ValueError, match="overlapping quantified atoms"):
+        SessionRule(
+            name="cat-casei",
+            pattern=r"^(?i)[a]?A[a]?A[a]?A[a]?A[a]?A[a]?Ab$",
+        )
+    # Without (?i) the same atoms are disjoint and not catastrophic.
+    SessionRule(name="ok-case-sensitive", pattern=r"^[a]?A[a]?A[a]?Aab$")
+
+
 def test_session_rules_timeout_applies_deny_only():
     class _TimeoutRule(SessionRule):
         def matches(self, descriptor):

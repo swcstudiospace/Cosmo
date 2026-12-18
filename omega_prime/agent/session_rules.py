@@ -106,8 +106,28 @@ def _charset_of_class(body: str):
     return chars
 
 
+def _pattern_enables_casei(pattern: str) -> bool:
+    """True if any inline flag group enables ``i`` (e.g. ``(?i)``/``(?i:...)``)."""
+    for match in re.finditer(r"\(\?([A-Za-z]*)(?:-[A-Za-z]*)?[:)]", pattern):
+        if "i" in match.group(1):
+            return True
+    return False
+
+
+def _fold_charset(charset):
+    if charset is None:
+        return None
+    folded = set(charset)
+    for ch in charset:
+        for variant in (ch.lower(), ch.upper(), ch.casefold()):
+            if len(variant) == 1:
+                folded.add(variant)
+    return folded
+
+
 def _has_overlapping_quantified_atoms(pattern: str) -> bool:
     """True for 2+ quantified atoms with overlapping charsets (e.g. ``^[a]*a[a]*b$``)."""
+    casei = _pattern_enables_casei(pattern)
     seen: list = []
     i, n = 0, len(pattern)
     while i < n:
@@ -169,11 +189,14 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
                 after == "{" and j + 1 < n and pattern[j + 1].isdigit()
             )
             if not quantified_group:
-                if pattern[i + 1 : i + 4] in ("?=", "?!") or pattern[i + 1 : i + 5] in (
-                    "?<=",
-                    "?<!",
-                ):
-                    i = j
+                # Lookahead/lookbehind contents are matched at search
+                # time, so vet them like transparent-group contents
+                # instead of skipping to the closing paren.
+                if pattern[i + 1 : i + 4] in ("?=", "?!"):
+                    i += 3
+                    continue
+                if pattern[i + 1 : i + 5] in ("?<=", "?<!"):
+                    i += 4
                     continue
                 if pattern[i + 1 : i + 3] == "?:":
                     i += 3
@@ -202,6 +225,8 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
                 i += m.end()
         if pattern[i : i + 1] == "?":
             i += 1
+        if casei:
+            charset = _fold_charset(charset)
         # An atom overlaps a prior quantified atom ambiguously whether
         # this atom is quantified too (`[a]*[a]*`) or mandatory
         # (`[a]?a`, `a*a`): the same input can be partitioned either way.

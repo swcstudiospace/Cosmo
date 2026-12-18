@@ -257,6 +257,30 @@ def test_speculative_validator_exception_discards():
     assert "boom" in out.reason
 
 
+def test_speculative_side_effectful_mutated_restored_still_unverified():
+    step = {"v": 1}
+
+    def executor(s):
+        s["v"] = 2
+        return "r"
+
+    def compensate(s, _result):
+        s["v"] = 1
+        return True
+
+    out = SpeculativeRunner().run(
+        step,
+        executor=executor,
+        validator=lambda r: False,
+        pre_validator=lambda s: True,
+        compensate=compensate,
+        side_effectful=True,
+    )
+    assert out.committed is False
+    assert step == {"v": 1}
+    assert "compensation unverified" in out.reason
+
+
 def test_canonical_json_sorts_keys_and_rejects_bad_values():
     assert canonical_json({"b": 1, "a": [2, {"d": 4, "c": 3}]}) == (
         '{"a":[2,{"c":3,"d":4}],"b":1}'
