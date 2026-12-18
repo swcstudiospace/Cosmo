@@ -1,0 +1,681 @@
+"""Agent-loop mechanics: compaction, steering, speculation, replay, evidence.
+
+MIT translation port. Source project: oh-my-pi. This module is re-expressed
+in Python under the MIT licence, porting behaviour from these source files:
+
+- ``packages/agent/src/compaction.ts`` and ``packages/agent/src/compaction/``
+  (compaction thresholds, plan preparation, previous-summary reuse)
+- ``packages/snapcompact/src/snapcompact.ts`` (snapshot-boundary compaction:
+  a stored compaction snapshot is extended instead of rebuilt from scratch)
+- ``packages/agent/src/live-steering.ts`` (steering taken from a queue only
+  at a boundary; accepted vs deferred ordering)
+- ``packages/agent/src/speculative-execution.ts`` (speculative sessions are
+  committed or discarded, and planned vs final arguments are compared with a
+  canonical JSON encoding)
+- ``packages/agent/src/replay-policy.ts`` (provider replay filtering:
+  refusals dropped, provider-error placeholders rewritten)
+- ``packages/agent/src/run-collector.ts`` (per-run chat/tool record buffer
+  folded into a plain summary value)
+- ``packages/agent/src/thinking.ts`` with ``packages/catalog/src/effort.ts``
+  (thinking levels: inherit/off plus the minimal..max/persistent ladder)
+
+Copyright lines for the source project:
+© 2025 Mario Zechner; © 2025-2026 Can Bölük; © 2026 Stencil Labs, Inc.
+
+The code here is an original Python re-expression of that behaviour under
+the MIT licence. These mechanics compose under an agent-loop core; nothing
+here wires into ``conversation_loop.py``.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import math
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import Enum, StrEnum
+from typing import Any
+
+Message = dict[str, Any]
+Summarizer = Callable[[Sequence[Message]], str]
+
+SUMMARY_ROLE = "compaction_summary"
+DEFAULT_RESERVE_TOKENS = 16384  # compaction.ts DEFAULT_RESERVE_TOKENS
+
+
+# ---------------------------------------------------------------------------
+# Compaction (B2)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CompactionPlan:
+    """An executable compaction plan over a message list.
+
+    ``summarize_range`` is a half-open ``[start, end)`` index range whose
+    non-protected messages are replaced by one summary message.
+    ``keep_from_index`` is where the verbatim tail begins; it must not start
+    before the summarized range ends. ``protected_indices`` are never
+    summarized away, even inside the range. When ``should_compact`` is
+    false, executing the plan is a no-op copy.
+    """
+
+    summarize_range: tuple[int, int]
+    keep_from_index: int
+    protected_indices: frozenset[int] = frozenset()
+    should_compact: bool = True
+
+    def __post_init__(self) -> None:
+        start, end = self.summarize_range
+        if start < 0 or end < start:
+            raise ValueError(f"invalid summarize_range {self.summarize_range!r}")
+        if self.keep_from_index < end:
+            raise ValueError("keep_from_index must be >= summarize_range end")
+
+
+@dataclass(frozen=True)
+class CompactionOutcome:
+    """Result of executing a plan: the new list plus what happened."""
+
+    messages: list[Message]
+    compacted: bool
+    summarized_count: int
+    summary: str | None
+
+
+def should_compact(
+    context_tokens: int,
+    context_window: int,
+    reserve_tokens: int = DEFAULT_RESERVE_TOKENS,
+) -> bool:
+    """compaction.ts ``shouldCompact``: usage past window minus reserve."""
+    if context_window <= 0:
+        return False
+    return context_tokens > context_window - reserve_tokens
+
+
+def build_compaction_plan(
+    messages: Sequence[Message],
+    *,
+    keep_recent: int,
+    context_tokens: int,
+    context_window: int,
+    reserve_tokens: int = DEFAULT_RESERVE_TOKENS,
+    protected_indices: frozenset[int] = frozenset(),
+) -> CompactionPlan:
+    """Plan keeping the last ``keep_recent`` messages verbatim.
+
+    Mirrors ``prepareCompaction``: the cut lands before the kept tail, and
+    index 0 (the opening/system message) is protected by default.
+    """
+    if keep_recent < 0:
+        raise ValueError("keep_recent must be >= 0")
+    keep_from = max(0, len(messages) - keep_recent)
+    protected = frozenset(protected_indices) | ({0} if messages else set())
+    return CompactionPlan(
+        summarize_range=(0, keep_from),
+        keep_from_index=keep_from,
+        protected_indices=protected,
+        should_compact=should_compact(context_tokens, context_window, reserve_tokens),
+    )
+
+
+def execute_compaction(
+    messages: Sequence[Message],
+    plan: CompactionPlan,
+    summarizer: Summarizer,
+) -> CompactionOutcome:
+    """Execute ``plan`` over ``messages`` without mutating the input.
+
+    The summarizer receives copies of exactly the messages being replaced.
+    Protected messages inside the range survive, in order, right after the
+    summary message. If nothing is actually summarized, no summary is
+    produced and the summarizer is never called.
+    """
+    original = [dict(m) for m in messages]
+    if not plan.should_compact:
+        return CompactionOutcome(original, False, 0, None)
+    start, end = plan.summarize_range
+    end = min(end, len(original))
+    start = min(start, end)
+    to_summarize = [
+        original[i] for i in range(start, end) if i not in plan.protected_indices
+    ]
+    if not to_summarize:
+        return CompactionOutcome(original, False, 0, None)
+    summary_text = summarizer([dict(m) for m in to_summarize])
+    summary_message: Message = {
+        "role": SUMMARY_ROLE,
+        "content": summary_text,
+        "summarized_count": len(to_summarize),
+    }
+    # Protected messages keep their positions; the summary takes the place
+    # of the first summarized message.
+    middle: list[Message] = []
+    summary_placed = False
+    for i in range(start, end):
+        if i in plan.protected_indices:
+            middle.append(original[i])
+        elif not summary_placed:
+            middle.append(summary_message)
+            summary_placed = True
+    tail_from = max(plan.keep_from_index, end)
+    result = original[:start] + middle + original[tail_from:]
+    return CompactionOutcome(result, True, len(to_summarize), summary_text)
+
+
+# ---------------------------------------------------------------------------
+# Snapcompact: snapshot-boundary compaction (B3)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CompactionSnapshot:
+    """A stored snapshot: a summary covering a message prefix.
+
+    ``covered_count`` is how many leading messages of the conversation the
+    summary already covers. Extending the snapshot summarizes only the
+    messages after that boundary, seeded with the previous summary —
+    the iterative-update path (``previousSummary`` in CompactionPreparation)
+    rather than a from-scratch re-summarization.
+    """
+
+    summary: str
+    covered_count: int
+
+    def as_message(self) -> Message:
+        return {
+            "role": SUMMARY_ROLE,
+            "content": self.summary,
+            "summarized_count": self.covered_count,
+        }
+
+
+@dataclass(frozen=True)
+class SnapshotExtension:
+    snapshot: CompactionSnapshot
+    messages: list[Message]
+    newly_summarized: int
+
+
+def extend_snapshot(
+    messages: Sequence[Message],
+    snapshot: CompactionSnapshot,
+    *,
+    keep_from_index: int,
+    summarizer: Summarizer,
+) -> SnapshotExtension:
+    """Extend ``snapshot`` so it covers ``messages[:keep_from_index]``.
+
+    The summarizer is fed the previous summary (as a summary message)
+    followed by only the not-yet-covered messages in the new range. When
+    the boundary does not move forward, the snapshot is returned unchanged
+    and the summarizer is not called.
+    """
+    original = [dict(m) for m in messages]
+    keep_from = max(0, min(keep_from_index, len(original)))
+    if keep_from <= snapshot.covered_count:
+        compacted = [snapshot.as_message(), *original[snapshot.covered_count :]]
+        return SnapshotExtension(snapshot, compacted, 0)
+    fresh = original[snapshot.covered_count : keep_from]
+    new_summary = summarizer([snapshot.as_message()] + [dict(m) for m in fresh])
+    new_snapshot = CompactionSnapshot(summary=new_summary, covered_count=keep_from)
+    compacted = [new_snapshot.as_message(), *original[keep_from:]]
+    return SnapshotExtension(new_snapshot, compacted, len(fresh))
+
+
+# ---------------------------------------------------------------------------
+# Live steering (B4)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Steer:
+    """One queued steering message."""
+
+    message: Message
+    priority: int = 0
+    expires_at: float | None = None
+    seq: int = 0
+
+
+class LiveSteering:
+    """Steering queue with safe-point delivery semantics.
+
+    ``push`` never delivers: steers leave the queue only through
+    :meth:`drain_at_safe_point`, which the loop calls after a tool round or
+    before a model call. Delivery order is priority (higher first), then
+    arrival order — except steers returned via :meth:`defer`, which are
+    delivered ahead of everything else, preserving the source rule that
+    deferred input must not be reordered behind later input. Expired
+    steers are dropped at drain time, never delivered.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._queue: list[Steer] = []
+        self._deferred: list[Steer] = []
+        self._seq = 0
+
+    def push(
+        self, message: Message, *, priority: int = 0, ttl_seconds: float | None = None
+    ) -> Steer:
+        expires = None if ttl_seconds is None else self._clock() + ttl_seconds
+        steer = Steer(dict(message), priority, expires, self._seq)
+        self._seq += 1
+        self._queue.append(steer)
+        return steer
+
+    def defer(self, steers: Sequence[Steer]) -> None:
+        """Return undelivered steers; they lead the next drain, in order.
+
+        A steer that is still queued is moved to the deferred lane, so a
+        steer is never in both lanes at once.
+        """
+        for steer in steers:
+            self._queue = [s for s in self._queue if s is not steer]
+            if all(s is not steer for s in self._deferred):
+                self._deferred.append(steer)
+
+    def pending(self) -> int:
+        now = self._clock()
+        live = [s for s in self._deferred + self._queue if not self._expired(s, now)]
+        return len(live)
+
+    def drain_at_safe_point(self, max_items: int | None = None) -> list[Message]:
+        """Take the steers due at this safe point, in delivery order."""
+        now = self._clock()
+        self._deferred = [s for s in self._deferred if not self._expired(s, now)]
+        self._queue = [s for s in self._queue if not self._expired(s, now)]
+        deferred_ids = {id(s) for s in self._deferred}
+        ordered = list(self._deferred) + sorted(
+            self._queue, key=lambda s: (-s.priority, s.seq)
+        )
+        if max_items is not None:
+            taken, rest = ordered[:max_items], ordered[max_items:]
+        else:
+            taken, rest = ordered, []
+        # Anything not taken stays in its original lane.
+        self._deferred = [s for s in rest if id(s) in deferred_ids]
+        self._queue = [s for s in rest if id(s) not in deferred_ids]
+        return [dict(s.message) for s in taken]
+
+    @staticmethod
+    def _expired(steer: Steer, now: float) -> bool:
+        return steer.expires_at is not None and now >= steer.expires_at
+
+
+# ---------------------------------------------------------------------------
+# Speculative execution (B5)
+# ---------------------------------------------------------------------------
+
+
+def canonical_json(value: Any) -> str:
+    """Deterministic JSON (sorted keys) from speculative-execution.ts.
+
+    Raises ValueError for non-JSON values: non-finite numbers, circular
+    structures, sparse/non-plain containers, and non-string dict keys.
+    """
+    seen: set[int] = set()
+
+    def encode(v: Any) -> str:
+        if v is None or isinstance(v, (str, bool)):
+            return json.dumps(v)
+        if isinstance(v, (int, float)):
+            if isinstance(v, float) and not math.isfinite(v):
+                raise ValueError("Non-finite numbers are not JSON values")
+            return json.dumps(v)
+        if isinstance(v, (list, tuple)):
+            if id(v) in seen:
+                raise ValueError("Circular values are not JSON values")
+            seen.add(id(v))
+            try:
+                return "[" + ",".join(encode(item) for item in v) + "]"
+            finally:
+                seen.discard(id(v))
+        if isinstance(v, Mapping):
+            if id(v) in seen:
+                raise ValueError("Circular values are not JSON values")
+            seen.add(id(v))
+            try:
+                parts = []
+                for key in sorted(v.keys()):
+                    if not isinstance(key, str):
+                        raise ValueError("Non-JSON value")
+                    parts.append(f"{json.dumps(key)}:{encode(v[key])}")
+                return "{" + ",".join(parts) + "}"
+            finally:
+                seen.discard(id(v))
+        raise ValueError("Non-JSON value")
+
+    return encode(value)
+
+
+def matches_final_args(predicted: Any, final: Any) -> bool:
+    """True when the final arguments equal the speculatively planned ones."""
+    try:
+        return canonical_json(predicted) == canonical_json(final)
+    except ValueError:
+        return False
+
+
+@dataclass(frozen=True)
+class SpeculativeOutcome:
+    committed: bool
+    result: Any = None
+    reason: str = ""
+
+
+class SpeculativeRunner:
+    """Run a predicted step speculatively; commit only if it validates.
+
+    The executor's result is held locally and returned solely on commit.
+    A validator returning false, or raising, discards the result — it is
+    never stored on the runner, so discarded work cannot leak into state.
+    Only commit/discard counters are kept.
+    """
+
+    def __init__(self) -> None:
+        self.committed_count = 0
+        self.discarded_count = 0
+
+    def run(
+        self,
+        step: Any,
+        executor: Callable[[Any], Any],
+        validator: Callable[[Any], bool],
+    ) -> SpeculativeOutcome:
+        result = executor(step)
+        try:
+            accepted = bool(validator(result))
+        except Exception as exc:  # validator failure discards, never commits
+            self.discarded_count += 1
+            return SpeculativeOutcome(False, None, f"validator raised: {exc}")
+        if not accepted:
+            self.discarded_count += 1
+            return SpeculativeOutcome(False, None, "validator rejected the result")
+        self.committed_count += 1
+        return SpeculativeOutcome(True, result, "validator accepted the result")
+
+
+# ---------------------------------------------------------------------------
+# Replay policy (B6)
+# ---------------------------------------------------------------------------
+
+PROVIDER_ERROR_NOT_EXECUTED_TEXT = (
+    "Tool call was not executed because the provider stream ended with an "
+    "error before the tool could run."
+)
+
+
+def to_provider_replay_message(message: Message) -> Message | None:
+    """replay-policy.ts: the provider replay form of one message, or None.
+
+    API-level refusals (assistant error with a refusal/sensitive stop type)
+    are dropped. A synthetic provider-error tool placeholder keeps its
+    not-executed fact but loses the provider's error text.
+    """
+    if message.get("role") == "assistant":
+        stop_details = message.get("stop_details") or {}
+        if message.get("stop_reason") == "error" and stop_details.get("type") in (
+            "refusal",
+            "sensitive",
+        ):
+            return None
+        return message
+    if message.get("role") == "tool":
+        details = message.get("details") or {}
+        if details.get("__synthetic") is True and details.get("source") == (
+            "assistant_stop_error"
+        ):
+            rewritten = dict(message)
+            rewritten["content"] = PROVIDER_ERROR_NOT_EXECUTED_TEXT
+            return rewritten
+    return message
+
+
+def filter_provider_replay_messages(
+    messages: Sequence[Message],
+) -> list[Message]:
+    """Apply :func:`to_provider_replay_message` to a whole transcript."""
+    replayed: list[Message] = []
+    for message in messages:
+        replay = to_provider_replay_message(message)
+        if replay is not None:
+            replayed.append(replay)
+    return replayed
+
+
+class SideEffectClass(Enum):
+    PURE_READ = "pure_read"
+    IDEMPOTENT_WRITE = "idempotent_write"
+    EXTERNAL_EFFECT = "external_effect"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class RecordedStep:
+    name: str
+    side_effect: SideEffectClass
+    idempotency_key: str | None = None
+
+
+@dataclass(frozen=True)
+class ReplayDecision:
+    step: RecordedStep
+    replayable: bool
+    action: str  # "replay" or "rerun"
+    reason: str
+
+
+class ReplayPolicy:
+    """Classify recorded steps as replayable vs must-rerun, fail-closed."""
+
+    def decide(self, step: RecordedStep) -> ReplayDecision:
+        if step.side_effect is SideEffectClass.PURE_READ:
+            return ReplayDecision(
+                step, True, "replay", "pure read: replaying cannot change state"
+            )
+        if step.side_effect is SideEffectClass.IDEMPOTENT_WRITE:
+            if step.idempotency_key:
+                return ReplayDecision(
+                    step,
+                    True,
+                    "replay",
+                    "idempotent write with an idempotency key: replay is deduplicated",
+                )
+            return ReplayDecision(
+                step,
+                False,
+                "rerun",
+                "idempotent write without an idempotency key: cannot prove a "
+                "replay would deduplicate, so rerun",
+            )
+        if step.side_effect is SideEffectClass.EXTERNAL_EFFECT:
+            return ReplayDecision(
+                step,
+                False,
+                "rerun",
+                "external effect: replaying would repeat an outside-world action",
+            )
+        return ReplayDecision(
+            step, False, "rerun", "unknown side-effect class: fail closed, rerun"
+        )
+
+    def decide_all(self, steps: Sequence[RecordedStep]) -> list[ReplayDecision]:
+        return [self.decide(step) for step in steps]
+
+
+# ---------------------------------------------------------------------------
+# Run collector (B7)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    seq: int
+    kind: str
+    payload: dict[str, Any]
+    timestamp: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seq": self.seq,
+            "kind": self.kind,
+            "payload": copy.deepcopy(self.payload),
+            "timestamp": self.timestamp,
+        }
+
+
+class RunCollector:
+    """Ordered run-evidence buffer, after run-collector.ts.
+
+    Records are appended with a monotonic sequence number and a timestamp
+    from the injected clock; payloads are deep-copied in and out so callers
+    cannot mutate stored evidence. ``summary`` folds the buffer into plain
+    counts, like the source's run summary/coverage rollup.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
+        self._records: list[RunRecord] = []
+        self._seq = 0
+        self._ended = False
+
+    def record(self, kind: str, payload: Mapping[str, Any] | None = None) -> RunRecord:
+        record = RunRecord(
+            seq=self._seq,
+            kind=kind,
+            payload=copy.deepcopy(dict(payload or {})),
+            timestamp=self._clock(),
+        )
+        self._seq += 1
+        self._records.append(record)
+        return record
+
+    @property
+    def records(self) -> tuple[RunRecord, ...]:
+        return tuple(self._records)
+
+    def export(self) -> list[dict[str, Any]]:
+        return [record.to_dict() for record in self._records]
+
+    def summary(self) -> dict[str, Any]:
+        by_kind: dict[str, int] = {}
+        for record in self._records:
+            by_kind[record.kind] = by_kind.get(record.kind, 0) + 1
+        return {
+            "total": len(self._records),
+            "by_kind": dict(sorted(by_kind.items())),
+            "step_count": by_kind.get("chat", 0),
+        }
+
+    def mark_run_ended(self) -> bool:
+        """Idempotent end marker; True only the first time (source parity)."""
+        if self._ended:
+            return False
+        self._ended = True
+        return True
+
+    @property
+    def run_ended(self) -> bool:
+        return self._ended
+
+
+# ---------------------------------------------------------------------------
+# Thinking control (B8)
+# ---------------------------------------------------------------------------
+
+
+class ThinkingLevel(StrEnum):
+    INHERIT = "inherit"
+    OFF = "off"
+    MINIMAL = "minimal"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    XHIGH = "xhigh"
+    MAX = "max"
+    PERSISTENT = "persistent"
+
+
+# Ladder order, least to most intensive (catalog effort.ts STANDARD_EFFORTS
+# plus the opt-in persistent mode).
+THINKING_LADDER: tuple[ThinkingLevel, ...] = (
+    ThinkingLevel.OFF,
+    ThinkingLevel.MINIMAL,
+    ThinkingLevel.LOW,
+    ThinkingLevel.MEDIUM,
+    ThinkingLevel.HIGH,
+    ThinkingLevel.XHIGH,
+    ThinkingLevel.MAX,
+    ThinkingLevel.PERSISTENT,
+)
+
+# Default reasoning-token budget per level; persistent is unbounded and so
+# resolves to the caller's ceiling.
+DEFAULT_THINKING_BUDGETS: dict[ThinkingLevel, int | None] = {
+    ThinkingLevel.OFF: 0,
+    ThinkingLevel.MINIMAL: 1024,
+    ThinkingLevel.LOW: 4096,
+    ThinkingLevel.MEDIUM: 8192,
+    ThinkingLevel.HIGH: 16384,
+    ThinkingLevel.XHIGH: 32768,
+    ThinkingLevel.MAX: 65536,
+    ThinkingLevel.PERSISTENT: None,
+}
+
+
+@dataclass(frozen=True)
+class ResolvedThinking:
+    level: ThinkingLevel
+    budget_tokens: int | None
+
+
+class ThinkingControl:
+    """Thinking-level selection clamped against a capability ceiling.
+
+    ``token_ceiling`` caps any level's budget; ``max_level`` caps the level
+    itself on the ladder. ``inherit`` resolves to ``default_level``.
+    """
+
+    def __init__(
+        self,
+        *,
+        default_level: ThinkingLevel = ThinkingLevel.MEDIUM,
+        token_ceiling: int | None = None,
+        max_level: ThinkingLevel | None = None,
+        budgets: Mapping[ThinkingLevel, int | None] | None = None,
+    ) -> None:
+        if default_level is ThinkingLevel.INHERIT:
+            raise ValueError("default_level cannot be inherit")
+        if token_ceiling is not None and token_ceiling < 0:
+            raise ValueError("token_ceiling must be >= 0")
+        self.default_level = default_level
+        self.token_ceiling = token_ceiling
+        self.max_level = max_level
+        self._budgets = dict(DEFAULT_THINKING_BUDGETS)
+        if budgets:
+            self._budgets.update(budgets)
+
+    def clamp_level(self, level: ThinkingLevel) -> ThinkingLevel:
+        if level is ThinkingLevel.INHERIT:
+            level = self.default_level
+        if self.max_level is not None and THINKING_LADDER.index(
+            level
+        ) > THINKING_LADDER.index(self.max_level):
+            return self.max_level
+        return level
+
+    def resolve(self, level: ThinkingLevel | str | None = None) -> ResolvedThinking:
+        chosen = self.clamp_level(
+            ThinkingLevel(level) if level is not None else self.default_level
+        )
+        budget = self._budgets[chosen]
+        if budget is None:  # persistent: bounded only by the ceiling
+            budget = self.token_ceiling
+        elif self.token_ceiling is not None:
+            budget = min(budget, self.token_ceiling)
+        return ResolvedThinking(level=chosen, budget_tokens=budget)
