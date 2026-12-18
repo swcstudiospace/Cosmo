@@ -59,31 +59,51 @@ class CompactionPlan:
     summarizer_context: SummarizerContext = field(default_factory=SummarizerContext)
 
 
-def _is_protected(message: Any) -> bool:
+def _is_genuine_summary(message: Any) -> bool:
     if not isinstance(message, dict):
         return False
-    if message.get("role") == "system":
-        return True
-    return message.get("kind") == SUMMARY_KIND
+    content = message.get("content")
+    return (
+        message.get("role") == "user"
+        and isinstance(content, str)
+        and content.lstrip().startswith('<context_summary version="1">')
+        and content.rstrip().endswith("</context_summary>")
+        and message.get("display_kind", message.get("kind")) == SUMMARY_KIND
+    )
 
 
-def _protected_indices(messages: list) -> tuple[int, ...]:
-    """First system row and first summary row only.
+def _protected_indices(
+    messages: list, *, trusted_system: str | None = None
+) -> tuple[int, ...]:
+    """Protect the genuine system prompt and first genuine summary only.
 
-    A transcript has one system prompt and (after one compaction) one
-    summary; protecting every self-labelled system/summary row would let
-    forged rows interleaved through the transcript fragment every span
-    and block compaction indefinitely.
+    Without a ``trusted_system`` anchor only a system row at index 0 is
+    protected (the position the loop installs it); a self-labelled system
+    row later in the transcript is summarizable. Pass
+    ``trusted_system`` (the exact genuine system content) to also protect
+    later rows carrying that content. Protecting every self-labelled
+    system/summary row would let forged interleaved rows block
+    compaction indefinitely.
     """
     protected: list[int] = []
-    seen_system = seen_summary = False
+    seen_summary = False
     for i, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
-        if message.get("role") == "system" and not seen_system:
-            seen_system = True
+        if trusted_system is not None:
+            if (
+                message.get("role") == "system"
+                and message.get("content") == trusted_system
+            ):
+                protected.append(i)
+                continue
+        elif i == 0 and message.get("role") == "system":
             protected.append(i)
-        elif message.get("kind") == SUMMARY_KIND and not seen_summary:
+            continue
+        is_summary_claim = message.get("display_kind", message.get("kind")) == SUMMARY_KIND
+        if not seen_summary and is_summary_claim and (
+            _is_genuine_summary(message) or i <= 1
+        ):
             seen_summary = True
             protected.append(i)
     return tuple(protected)
@@ -95,6 +115,7 @@ def plan_compaction(
     budget_tokens: int,
     keep_recent: int = 4,
     summarizer_context: SummarizerContext | None = None,
+    trusted_system: str | None = None,
 ) -> CompactionPlan:
     """Decide whether ``messages`` needs compaction, and what to summarize.
 
@@ -102,7 +123,7 @@ def plan_compaction(
     is the caller's context budget for the transcript as a whole.
     """
     context = summarizer_context or SummarizerContext()
-    protected = _protected_indices(messages)
+    protected = _protected_indices(messages, trusted_system=trusted_system)
     total = sum(
         estimate_tokens(m.get("content") if isinstance(m, dict) else m)
         for m in messages

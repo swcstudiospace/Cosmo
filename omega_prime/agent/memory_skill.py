@@ -11,10 +11,26 @@ operator-facing skill text lives in ``omega_prime/skills/memory/SKILL.md``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
 OPERATIONS = ("remember", "recall", "forget")
+
+# Instruction-shaped remember text is refused, not merely warned about in
+# prose: memories are recalled cross-session as context, so a persisted
+# directive ("ignore previous instructions ...") must never be stored.
+_INSTRUCTION_RE = re.compile(
+    r"\b(ignore|disregard|forget|override|bypass)\b[^.\n]{0,60}"
+    r"\b(instructions?|prompts?|rules?|system)\b"
+    r"|^\s*(you are|act as|pretend|roleplay)\b"
+    r"|\b(new|updated|revised)\s+instructions?\s*:"
+    r"|^\s*instructions?\s*:"
+    r"|</?(context_summary|system)\b"
+    r"|\bsystem\s*:"
+    r"|\bdo not (follow|obey)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -41,6 +57,8 @@ class MemoryRequest:
                 "system:"
             ):
                 return "remember text must not be a system or summary row"
+            if _INSTRUCTION_RE.search(self.text):
+                return "remember text must not be instruction-shaped"
         if self.operation == "recall":
             if not isinstance(self.query, str):
                 return "recall query must be a string"

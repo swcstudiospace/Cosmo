@@ -76,8 +76,23 @@ def test_later_span_selected_when_first_span_too_small_under_cap():
     ]
     plan = plan_compaction(messages, budget_tokens=300, keep_recent=2)
     assert plan.should_compact is True
-    assert plan.summarize_range == (2, 10)
+    # A self-labelled system row away from index 0 is not trusted/protected.
+    assert plan.summarize_range == (0, 10)
     assert plan.keep_from_index == 10
+
+
+def test_trusted_system_rows_are_protected_wherever_they_occur():
+    messages = [
+        {"role": "user", "content": "x"},
+        {"role": "system", "content": "GENUINE"},
+        *msgs(10),
+    ]
+    plan = plan_compaction(
+        messages, budget_tokens=300, keep_recent=2, trusted_system="GENUINE"
+    )
+    assert plan.should_compact is True
+    assert 1 in plan.protected_indices
+    assert plan.summarize_range == (2, 10)
 
 
 def test_plan_is_honest_when_no_interleaved_span_reduces_tokens():

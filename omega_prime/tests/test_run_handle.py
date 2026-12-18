@@ -348,3 +348,60 @@ def test_post_submit_text_and_id_mutation_do_not_change_executed_payload():
     assert seen == [(queued_id, "original")]
     assert [d.text for d in done] == ["original"]
     assert done[0].item_id == queued_id
+
+
+def test_post_submit_status_mutation_cannot_drop_or_uncount_items():
+    q = PromptQueue()
+    item = q.submit("work")
+    item.status = PromptStatus.DONE
+    item.result = "forged"
+    item.error = "forged"
+    assert q.pending == [item] and len(q) == 1
+    assert q.next() is item and item.status is PromptStatus.ACTIVE
+    q2 = PromptQueue()
+    other = q2.submit("never")
+    other.status = PromptStatus.ACTIVE
+    assert q2.cancel_all("stop") == 1
+    assert other.status is PromptStatus.CANCELLED and other.error == "stop"
+
+
+def test_finish_during_runner_cancels_before_run_finished_no_prompt_done():
+    handle = None
+
+    def runner(item):
+        handle.finish("stop now")
+        return "late"
+
+    handle = RunHandle(runner=runner)
+    item = handle.submit_text("work")
+    handle.submit_text("queued")
+    handle.run_next()
+    kinds = [e.kind for e in handle.events]
+    assert item.status is PromptStatus.CANCELLED
+    assert "prompt_done" not in kinds
+    assert kinds.index("prompt_cancelled") < kinds.index("run_finished")
+    assert handle.events[kinds.index("run_finished")].detail["cancelled"] == 2
+
+
+def test_steer_origin_rejected_and_consecutive_steers_bounded():
+    handle = RunHandle(runner=lambda item: item.text)
+    with pytest.raises(PermissionError):
+        handle.submit_steer("evil", origin="remote")
+    seen = []
+
+    steer_count = [0]
+
+    def looping(item):
+        seen.append(item.text)
+        if item.kind == "steer":
+            steer_count[0] += 1
+            if steer_count[0] <= 2:
+                handle2.submit_steer("again")
+        return item.text
+
+    handle2 = RunHandle(runner=looping, max_consecutive_steers=2)
+    handle2.submit_text("operator work")
+    handle2.submit_steer("correct")
+    done = handle2.drain()
+    assert done[2].text == "operator work"  # prompt not starved by steer loop
+    assert seen[:3] == ["correct", "again", "operator work"]

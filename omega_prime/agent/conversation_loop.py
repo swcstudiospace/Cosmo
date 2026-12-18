@@ -1053,6 +1053,7 @@ class PromptItem:
     result: Any = None
     error: str | None = None
     submitted_at: float = field(default_factory=time.time)
+    origin: str = "operator"
 
 
 class PromptQueue:
@@ -1064,21 +1065,36 @@ class PromptQueue:
     queued item is marked cancelled, active items are untouched.
     """
 
-    def __init__(self) -> None:
-        # Entries are (item, kind/text/item_id snapshots at enqueue); the
-        # wrapper avoids keying by id(item)/item_id, which can be reused or
-        # mutated, and snapshots stop a holder rewriting the payload.
-        self._items: deque[tuple[PromptItem, str, str, str]] = deque()
+    def __init__(self, *, max_consecutive_steers: int = 3) -> None:
+        if (
+            isinstance(max_consecutive_steers, bool)
+            or not isinstance(max_consecutive_steers, int)
+            or max_consecutive_steers < 1
+        ):
+            raise ValueError("max_consecutive_steers must be a positive int")
+        # Entries snapshot every field at enqueue (kind/text/item_id/status/
+        # result/error/submitted_at/origin); the wrapper avoids keying by
+        # id(item)/item_id, which can be reused or mutated, and snapshots
+        # stop a holder rewriting the queued payload or status. Queue
+        # decisions (pop/cancel/pending) read the snapshot, never the live
+        # item a caller may have mutated after submission.
+        self._items: deque[tuple[PromptItem, str, str, str, PromptStatus, Any, Any, float, str]] = deque()
+        self.max_consecutive_steers = max_consecutive_steers
+        self._consecutive_steers = 0
 
-    def submit(self, text: str, *, kind: str = "prompt") -> PromptItem:
+    def submit(
+        self, text: str, *, kind: str = "prompt", origin: str = "operator"
+    ) -> PromptItem:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("prompt text must be a non-empty string")
         if kind not in ("prompt", "steer"):
             raise ValueError(f"unknown prompt kind: {kind!r}")
-        return self.submit_item(PromptItem(text=text, kind=kind))
+        if not isinstance(origin, str) or not origin:
+            raise ValueError("origin must be a non-empty string")
+        return self.submit_item(PromptItem(text=text, kind=kind, origin=origin))
 
     def submit_item(
-        self, item: PromptItem, *, kind: str | None = None
+        self, item: PromptItem, *, kind: str | None = None, origin: str | None = None
     ) -> PromptItem:
         """Validate and enqueue an existing item; steer priority applies."""
         if not isinstance(item, PromptItem):
@@ -1094,15 +1110,26 @@ class PromptQueue:
             )
         if any(existing is item for existing, *_snap in self._items):
             raise ValueError("item is already queued")
+        if not isinstance(item.item_id, str) or not item.item_id:
+            raise ValueError("item_id must be a non-empty string")
+        if any(
+            snap_id == item.item_id
+            for _e, _k, _t, snap_id, *_rest in self._items
+        ):
+            raise ValueError(f"duplicate item_id: {item.item_id!r}")
+        effective_origin = item.origin if origin is None else origin
+        if not isinstance(effective_origin, str) or not effective_origin:
+            raise ValueError("origin must be a non-empty string")
         item.kind = effective_kind
+        item.origin = effective_origin
         self._enqueue(item)
         return item
 
     def _enqueue(self, item: PromptItem) -> None:
-        # Snapshot kind/text/item_id on the wrapper: callers can mutate the
-        # live item after submitting; ordering and execution keep the
-        # queued values.
-        entry = (item, item.kind, item.text, item.item_id)
+        # Snapshot every field on the wrapper: callers can mutate the live
+        # item after submitting; ordering, execution and cancellation keep
+        # the queued values, including status/result/error/submitted_at.
+        entry = (item, item.kind, item.text, item.item_id, item.status, item.result, item.error, item.submitted_at, item.origin)
         if item.kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
             # deque has no insert(); rotate so appendleft lands at pos.
@@ -1133,7 +1160,7 @@ class PromptQueue:
         of queued prompts; a requeued steer returns to the front, ahead of
         later-submitted steers.
         """
-        entry = (item, kind, item.text if text is None else text, item.item_id if item_id is None else item_id)
+        entry = (item, kind, item.text if text is None else text, item.item_id if item_id is None else item_id, item.status, item.result, item.error, item.submitted_at, item.origin)
         if kind == "steer":
             self._items.appendleft(entry)
             return
@@ -1153,16 +1180,46 @@ class PromptQueue:
             self._items.rotate(pos)
 
     def _pop_next(self) -> tuple[PromptItem, str, str, str] | None:
-        """Pop the next item, restoring its queued kind/text/item_id."""
-        while self._items:
-            item, kind, text, item_id = self._items.popleft()
-            if item.status is PromptStatus.QUEUED:
-                item.status = PromptStatus.ACTIVE
-                item.kind = kind
-                item.text = text
-                item.item_id = item_id
-                return item, kind, text, item_id
-        return None
+        """Pop the next item, restoring its full queued snapshot.
+
+        Decisions read the snapshot, never the live item: a caller who
+        mutated status/result/error/submitted_at after submission cannot
+        make the queue silently discard the item. Steer priority is
+        bounded: after ``max_consecutive_steers`` steers in a row a queued
+        prompt is delivered next, so a steer loop cannot starve prompts.
+        """
+        if not self._items:
+            return None
+        entry = self._items[0]
+        if (
+            entry[1] == "steer"
+            and self._consecutive_steers >= self.max_consecutive_steers
+        ):
+            prompt_idx = next(
+                (i for i, e in enumerate(self._items) if e[1] != "steer"), None
+            )
+            if prompt_idx is not None:
+                self._items.rotate(-prompt_idx)
+                entry = self._items.popleft()
+                self._items.rotate(prompt_idx)
+            else:
+                entry = self._items.popleft()
+        else:
+            entry = self._items.popleft()
+        item, kind, text, item_id, _status, result, error, submitted_at, origin = entry
+        item.kind = kind
+        item.text = text
+        item.item_id = item_id
+        item.result = result
+        item.error = error
+        item.submitted_at = submitted_at
+        item.origin = origin
+        item.status = PromptStatus.ACTIVE
+        if kind == "steer":
+            self._consecutive_steers += 1
+        else:
+            self._consecutive_steers = 0
+        return item, kind, text, item_id
 
     def next(self) -> PromptItem | None:
         """Pop the next queued item and mark it active, or return None."""
@@ -1170,18 +1227,30 @@ class PromptQueue:
         return popped[0] if popped is not None else None
 
     def cancel_all(self, reason: str = "cancelled") -> int:
+        # Every entry still in the deque was queued (snapshot status);
+        # count/mark each regardless of live mutations by holders.
         count = 0
-        for item, *_snap in self._items:
-            if item.status is PromptStatus.QUEUED:
+        for item, kind, text, item_id, snap_status, _res, _err, submitted_at, origin in list(self._items):
+            if snap_status is PromptStatus.QUEUED:
+                item.kind = kind
+                item.text = text
+                item.item_id = item_id
+                item.submitted_at = submitted_at
+                item.origin = origin
                 item.status = PromptStatus.CANCELLED
                 item.error = reason
                 count += 1
         self._items.clear()
+        self._consecutive_steers = 0
         return count
 
     @property
     def pending(self) -> list[PromptItem]:
-        return [i for i, *_snap in self._items if i.status is PromptStatus.QUEUED]
+        return [
+            i
+            for i, _k, _t, _id, snap_status, *_rest in self._items
+            if snap_status is PromptStatus.QUEUED
+        ]
 
     def __len__(self) -> int:
         return len(self.pending)
@@ -1220,10 +1289,26 @@ class RunHandle:
     idempotent — queued work is cancelled, never silently dropped.
     """
 
-    def __init__(self, runner: Any = None, *, run_id: str | None = None) -> None:
+    def __init__(
+        self,
+        runner: Any = None,
+        *,
+        run_id: str | None = None,
+        allowed_steer_origins: Any = ("operator", "host"),
+        max_consecutive_steers: int = 3,
+    ) -> None:
+        if isinstance(allowed_steer_origins, (str, bytes)):
+            raise ValueError("allowed_steer_origins must be an iterable, not a string")
+        try:
+            origins = list(allowed_steer_origins)
+        except TypeError:
+            raise ValueError("allowed_steer_origins must be an iterable") from None
+        if any(not isinstance(o, str) or not o for o in origins):
+            raise ValueError("allowed_steer_origins entries must be non-empty strings")
+        self.allowed_steer_origins = frozenset(origins)
         self.run_id = run_id or uuid.uuid4().hex[:12]
         self.runner = runner
-        self.queue = PromptQueue()
+        self.queue = PromptQueue(max_consecutive_steers=max_consecutive_steers)
         self.state = RunState.IDLE
         self.events: list[AgentEvent] = []
         self.finish_reason: str | None = None
@@ -1236,6 +1321,10 @@ class RunHandle:
         # to the runner); finish() during that emit must cancel/count it.
         self._started_item: PromptItem | None = None
         self._started_item_id: str = ""
+        # Item currently inside the runner (finish() during the runner
+        # must cancel it and emit prompt_cancelled before run_finished).
+        self._active_item: PromptItem | None = None
+        self._active_item_id: str = ""
 
     # -- events ---------------------------------------------------------
     def _emit(self, kind: str, **detail: Any) -> AgentEvent:
@@ -1257,14 +1346,20 @@ class RunHandle:
             )
 
     def submit(
-        self, item: PromptItem | str, *, kind: str | None = None
+        self,
+        item: PromptItem | str,
+        *,
+        kind: str | None = None,
+        origin: str | None = None,
     ) -> PromptItem:
         self._check_open()
         if isinstance(item, PromptItem):
-            prompt = self.queue.submit_item(item, kind=kind)
+            prompt = self.queue.submit_item(item, kind=kind, origin=origin)
         else:
             prompt = self.queue.submit(
-                item, kind="prompt" if kind is None else kind
+                item,
+                kind="prompt" if kind is None else kind,
+                origin="operator" if origin is None else origin,
             )
         self._emit("prompt_queued", item_id=prompt.item_id, prompt_kind=prompt.kind)
         return prompt
@@ -1272,8 +1367,15 @@ class RunHandle:
     def submit_text(self, text: str) -> PromptItem:
         return self.submit(text, kind="prompt")
 
-    def submit_steer(self, text: str) -> PromptItem:
-        return self.submit(text, kind="steer")
+    def submit_steer(
+        self, text: str, *, origin: str = "operator", source: str | None = None
+    ) -> PromptItem:
+        effective = origin if source is None else source
+        if effective not in self.allowed_steer_origins:
+            raise PermissionError(
+                f"steer origin {effective!r} may not steer this run"
+            )
+        return self.submit(text, kind="steer", origin=effective)
 
     # -- lifecycle ------------------------------------------------------
     def pause(self) -> None:
@@ -1324,6 +1426,20 @@ class RunHandle:
                 "prompt_cancelled",
                 item_id=self._started_item_id or started.item_id,
                 error=started.error,
+            )
+        active = self._active_item
+        if active is not None and active.status is PromptStatus.ACTIVE:
+            # finish() from inside the runner: cancel the active item and
+            # emit its terminal event before run_finished, so run_next
+            # cannot later emit prompt_done after run_finished.
+            active.status = PromptStatus.CANCELLED
+            active.error = f"run finished: {reason}"
+            cancelled += 1
+            self._started_ids.discard(id(active))
+            self._emit(
+                "prompt_cancelled",
+                item_id=self._active_item_id or active.item_id,
+                error=active.error,
             )
         self._emit("run_finished", reason=reason, cancelled=cancelled)
         return True
@@ -1391,9 +1507,15 @@ class RunHandle:
             item.text = popped_text
             item.item_id = popped_id
             item.kind = popped_kind
+            self._active_item = item
+            self._active_item_id = popped_id
             try:
                 item.result = self.runner(item)
             except Exception as exc:  # runner failure fails item and run
+                self._active_item = None
+                if item.status is PromptStatus.CANCELLED:
+                    self._started_ids.discard(id(item))
+                    return item
                 item.status = PromptStatus.FAILED
                 item.error = f"{type(exc).__name__}: {exc}"
                 # The runner may have paused/finished the run mid-call;
@@ -1406,6 +1528,12 @@ class RunHandle:
                 self._emit(
                     "prompt_failed", item_id=item.item_id, error=item.error
                 )
+                return item
+            self._active_item = None
+            if item.status is PromptStatus.CANCELLED:
+                # finish() during the runner already emitted
+                # prompt_cancelled before run_finished; no prompt_done.
+                self._started_ids.discard(id(item))
                 return item
             item.status = PromptStatus.DONE
             # A completed item always reports prompt_done, even when the

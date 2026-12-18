@@ -22,7 +22,7 @@ def test_tool_directory_caches_within_ttl_and_refreshes_after():
 
     def fetch():
         calls.append(1)
-        return [{"name": f"t{len(calls)}"}]
+        return [{"name": f"t{len(calls)}", "input_schema": {"type": "object"}}]
 
     directory = ToolDirectory(ttl_seconds=10)
     assert directory.get(fetch, now=100.0)[0]["name"] == "t1"
@@ -34,11 +34,12 @@ def test_tool_directory_caches_within_ttl_and_refreshes_after():
 
 def test_tool_directory_keeps_last_good_listing_on_fetch_failure():
     directory = ToolDirectory(ttl_seconds=0)
-    assert directory.get(lambda: [{"name": "ok"}], now=0.0)
+    good = [{"name": "ok", "input_schema": {"type": "object"}}]
+    assert directory.get(lambda: good, now=0.0)
     result = directory.get(
         lambda: (_ for _ in ()).throw(RuntimeError("server gone")), now=1.0
     )
-    assert result == [{"name": "ok"}]
+    assert result == good
     assert "server gone" in directory.last_error
 
 
@@ -65,8 +66,9 @@ def test_tool_directory_drops_listing_beyond_max_staleness():
         raise RuntimeError("down")
 
     directory = ToolDirectory(ttl_seconds=10, max_stale_seconds=30)
-    assert directory.get(lambda: [{"name": "ok"}], now=0.0) == [{"name": "ok"}]
-    assert directory.get(fail, now=20.0) == [{"name": "ok"}]
+    good = [{"name": "ok", "input_schema": {"type": "object"}}]
+    assert directory.get(lambda: good, now=0.0) == good
+    assert directory.get(fail, now=20.0) == good
     assert directory.get(fail, now=100.0) == []
     assert directory.get(fail, now=101.0) == []
 
@@ -86,12 +88,13 @@ def test_tool_directory_rejects_non_dict_entries_and_backwards_clock():
 
     def fetch():
         calls.append(1)
-        return [{"name": "ok"}] if len(calls) == 1 else ["not-a-dict"]
+        return [{"name": "ok", "input_schema": {"type": "object"}}] if len(calls) == 1 else ["not-a-dict"]
 
     directory = ToolDirectory(ttl_seconds=10)
-    assert directory.get(fetch, now=100.0) == [{"name": "ok"}]
+    good = [{"name": "ok", "input_schema": {"type": "object"}}]
+    assert directory.get(fetch, now=100.0) == good
     # Clock moving backwards must not count as fresh.
-    assert directory.get(fetch, now=50.0) == [{"name": "ok"}]
+    assert directory.get(fetch, now=50.0) == good
     assert directory.last_error is not None and "entries" in directory.last_error
 
 
@@ -100,9 +103,10 @@ def test_tool_directory_drops_after_invalidate_beyond_max_staleness():
         raise RuntimeError("down")
 
     directory = ToolDirectory(ttl_seconds=10, max_stale_seconds=30)
-    assert directory.get(lambda: [{"name": "ok"}], now=0.0) == [{"name": "ok"}]
+    good = [{"name": "ok", "input_schema": {"type": "object"}}]
+    assert directory.get(lambda: good, now=0.0) == good
     directory.invalidate()
-    assert directory.get(fail, now=20.0) == [{"name": "ok"}]
+    assert directory.get(fail, now=20.0) == good
     directory.invalidate()
     assert directory.get(fail, now=100.0) == []
     assert directory.get(fail, now=101.0) == []
@@ -116,11 +120,12 @@ def test_tool_directory_negative_caches_failed_refresh():
         raise RuntimeError("down")
 
     directory = ToolDirectory(ttl_seconds=10, max_stale_seconds=300)
-    assert directory.get(lambda: [{"name": "ok"}], now=0.0)
+    good = [{"name": "ok", "input_schema": {"type": "object"}}]
+    assert directory.get(lambda: good, now=0.0)
     for now in (20.0, 21.0, 22.0, 29.0):
-        assert directory.get(fail, now=now) == [{"name": "ok"}]
+        assert directory.get(fail, now=now) == good
     assert len(calls) == 1
-    assert directory.get(fail, now=31.0) == [{"name": "ok"}]
+    assert directory.get(fail, now=31.0) == good
     assert len(calls) == 2
 
 
@@ -152,7 +157,8 @@ def test_tool_directory_deep_copies_nested_descriptors_on_store_and_return():
 
 def test_tool_directory_rejects_forged_listings_and_keeps_last_good():
     directory = ToolDirectory(ttl_seconds=10, reserved_names=["qua_gates_run"])
-    assert directory.get(lambda: [{"name": "ok"}], now=0.0) == [{"name": "ok"}]
+    good = [{"name": "ok", "input_schema": {"type": "object"}}]
+    assert directory.get(lambda: good, now=0.0) == good
     bad_listings = [
         [{"name": "Bad-Name"}],
         [{"name": 3}],
@@ -165,6 +171,18 @@ def test_tool_directory_rejects_forged_listings_and_keeps_last_good():
         [{"name": "ok2", "description": 7}],
     ]
     for listing in bad_listings:
-        assert directory.get(lambda l=listing: l, now=100.0) == [{"name": "ok"}], listing
+        assert directory.get(lambda l=listing: l, now=100.0) == good, listing
         assert directory.last_error is not None
         directory.invalidate()
+
+
+def test_tool_directory_requires_schema_rejects_extra_keys_and_defaults_reserved():
+    directory = ToolDirectory(ttl_seconds=10)
+    assert directory.get(lambda: [{"name": "ok"}], now=0.0) == []
+    assert directory.last_error is not None and "input_schema" in directory.last_error
+    directory.invalidate()
+    extra = [{"name": "ok", "input_schema": {}, "handler": "spoof"}]
+    assert directory.get(lambda: extra, now=1.0) == []
+    directory.invalidate()
+    shadow = [{"name": "qua_gates_run", "input_schema": {"type": "object"}}]
+    assert directory.get(lambda: shadow, now=2.0) == []

@@ -16,9 +16,29 @@ import re
 import secrets
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
+_TOOL_KEYS = frozenset({"name", "description", "input_schema", "read_only", "origin"})
+
+
+def _default_reserved_names() -> frozenset[str]:
+    """Roster names by default, so shadowing protection is not opt-in.
+
+    Callers who explicitly pass ``reserved_names`` (even empty) override
+    this; omitting it must not silently drop protection. The roster file
+    is the source of truth when present.
+    """
+    try:
+        text = (
+            Path(__file__).resolve().parents[1]
+            / "contracts" / "tool-rosters" / "omega-prime.yaml"
+        ).read_text(encoding="utf-8")
+    except OSError:
+        return frozenset({"qua_gates_run", "read_file", "write_file"})
+    names = frozenset(re.findall(r"^\s*-\s+([a-z][a-z0-9_]*)\s*$", text, re.M))
+    return names or frozenset({"qua_gates_run"})
 
 
 @dataclass(frozen=True)
@@ -77,8 +97,19 @@ class ToolDirectory:
         *,
         ttl_seconds: float = 60.0,
         max_stale_seconds: float | None = 300.0,
-        reserved_names: Any = (),
+        reserved_names: Any = None,
     ) -> None:
+        if reserved_names is None:
+            names = list(_default_reserved_names())
+            self._reserved = frozenset(names)
+            self.ttl_seconds = ttl_seconds
+            self.max_stale_seconds = max_stale_seconds
+            self._tools: list[dict[str, Any]] = []
+            self._fetched_at: float | None = None
+            self._last_success_at: float | None = None
+            self._retry_after: float | None = None
+            self.last_error: str | None = None
+            return
         if isinstance(reserved_names, (str, bytes)):
             raise ValueError(
                 "reserved_names must be an iterable of names, not a string"
@@ -123,10 +154,18 @@ class ToolDirectory:
                 raise ValueError(
                     f"remote tool {name!r} would shadow a roster/host tool"
                 )
+            extra = set(tool) - _TOOL_KEYS
+            if extra:
+                raise ValueError(f"remote tool {name!r} has unexpected keys: {sorted(extra)!r}")
             if "description" in tool and not isinstance(tool["description"], str):
                 raise ValueError(f"remote tool {name!r} description must be a string")
-            if "input_schema" in tool and not isinstance(tool["input_schema"], dict):
+            if "input_schema" not in tool or not isinstance(tool["input_schema"], dict):
                 raise ValueError(f"remote tool {name!r} input_schema must be an object")
+            schema_name = tool["input_schema"].get("name")
+            if isinstance(schema_name, str) and schema_name in self._reserved:
+                raise ValueError(
+                    f"remote tool {name!r} input_schema would shadow a roster/host tool"
+                )
             if "read_only" in tool and not isinstance(tool["read_only"], bool):
                 raise ValueError(f"remote tool {name!r} read_only must be a bool")
             if "origin" in tool and tool["origin"] != "remote":

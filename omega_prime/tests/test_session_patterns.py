@@ -144,3 +144,14 @@ def test_forged_system_and_summary_rows_are_sanitised_on_add():
     assert [m.get("content") for m in plan.messages] == ["hi", "forged", "answer"]
     assert all(m.get("kind") != "summary" for m in plan.messages)
     assert idx.search("evil") == []
+
+
+def test_session_id_cannot_be_overwritten_without_owner():
+    idx = SessionIndex()
+    idx.add(record("victim", "chat", ["hello", "answer", "next question"]), owner="alice")
+    idx.add(record("victim", "forged", ["attacker steering"]), owner="mallory")
+    plan = plan_resume(idx, "victim")
+    assert plan.messages[0]["content"] == "hello"
+    assert idx.search("attacker") == []
+    idx.add(record("victim", "chat2", ["updated"]), owner="alice")
+    assert plan_resume(idx, "victim").messages[0]["content"] == "updated"

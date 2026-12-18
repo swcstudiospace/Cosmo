@@ -25,6 +25,7 @@ class SessionRecord:
     messages: list[dict[str, Any]] = field(default_factory=list)
     tags: tuple[str, ...] = ()
     updated_at: float = 0.0
+    owner: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,8 +97,10 @@ def _sanitize_messages(messages: Any) -> list[Any]:
                 continue
             content = message.get("content")
             genuine = (
-                isinstance(content, str)
+                message.get("role") == "user"
+                and isinstance(content, str)
                 and content.lstrip().startswith(_SUMMARY_HEADING)
+                and content.rstrip().endswith("</context_summary>")
             )
             if not genuine:
                 for key in ("kind", "display_kind"):
@@ -122,11 +125,31 @@ class SessionIndex:
 
     def __init__(self) -> None:
         self._sessions: dict[str, SessionRecord] = {}
+        self._owners: dict[str, str] = {}
 
-    def add(self, record: SessionRecord) -> SessionRecord:
+    def add(
+        self, record: SessionRecord, *, owner: str | None = None
+    ) -> SessionRecord:
+        """Index a record without allowing session_id takeover.
+
+        A later record reusing an existing ``session_id`` overwrites it
+        only when it presents the same non-empty owner (the ``owner``
+        argument, else ``record.owner``) that first claimed the id;
+        otherwise the stored record wins and is returned unchanged.
+        """
         stored = copy.deepcopy(record)
         stored.messages = _sanitize_messages(stored.messages)
+        raw_owner = owner if owner is not None else getattr(stored, "owner", "")
+        effective_owner = raw_owner if isinstance(raw_owner, str) else ""
+        existing = self._sessions.get(stored.session_id)
+        if existing is not None:
+            if not effective_owner or effective_owner != self._owners.get(
+                stored.session_id, ""
+            ):
+                return copy.deepcopy(existing)
+        stored.owner = effective_owner
         self._sessions[stored.session_id] = stored
+        self._owners[stored.session_id] = effective_owner
         return copy.deepcopy(stored)
 
     def get(self, session_id: str) -> SessionRecord | None:
