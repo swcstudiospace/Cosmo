@@ -45,7 +45,9 @@ def is_official_codex_base_url(base_url: str) -> bool:
             parsed.scheme == "https"
             and parsed.hostname == "chatgpt.com"
             and parsed.port in (None, 443)
-            and (path == "/backend-api/codex" or path.startswith("/backend-api/codex/"))
+            and not parsed.username
+            and not parsed.password
+            and path == "/backend-api/codex"
         )
     except (TypeError, ValueError):
         return False
@@ -69,13 +71,23 @@ def codex_account_headers(access_token: str) -> dict[str, str]:
         return headers
     if not isinstance(auth, dict):
         return headers
-    account_id = auth.get("chatgpt_account_id")
-    if isinstance(account_id, str) and account_id:
+    def _safe_header(value: object) -> str | None:
+        # JWT claims are unverified: only emit header-safe values (no
+        # controls/CRLF/quotes/separators) so a crafted token cannot
+        # inject headers through account/residency fields.
+        if not isinstance(value, str) or not (1 <= len(value) <= 200):
+            return None
+        if all(c.isalnum() or c in "-_." for c in value):
+            return value
+        return None
+
+    account_id = _safe_header(auth.get("chatgpt_account_id"))
+    if account_id:
         headers["ChatGPT-Account-ID"] = account_id
-    residency = auth.get("chatgpt_data_residency") or auth.get(
-        "chatgpt_compute_residency"
+    residency = _safe_header(
+        auth.get("chatgpt_data_residency") or auth.get("chatgpt_compute_residency")
     )
-    if isinstance(residency, str) and residency:
+    if residency:
         headers["x-openai-internal-codex-residency"] = residency
     return headers
 

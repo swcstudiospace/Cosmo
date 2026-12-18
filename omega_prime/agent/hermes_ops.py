@@ -23,6 +23,7 @@ licence:
 
 from __future__ import annotations
 
+import copy
 import secrets
 import time
 from collections.abc import Callable, Collection
@@ -70,16 +71,17 @@ class ProcessRegistry:
             started_at=self._clock(),
         )
         self._records[record.process_id] = record
-        return record
+        return copy.deepcopy(record)
 
     def get(self, process_id: str) -> ProcessRecord | None:
-        return self._records.get(process_id)
+        record = self._records.get(process_id)
+        return copy.deepcopy(record) if record is not None else None
 
     def list(self, *, state: ProcessState | None = None) -> list[ProcessRecord]:
         records = list(self._records.values())
         if state is not None:
             records = [r for r in records if r.state == state]
-        return records
+        return [copy.deepcopy(r) for r in records]
 
     def append_output(self, process_id: str, line: str) -> bool:
         record = self._records.get(process_id)
@@ -196,28 +198,35 @@ class ApprovalGate:
             created_at=self._clock(),
         )
         self._requests[request.request_id] = request
-        return request
+        return copy.deepcopy(request)
 
     def get(self, request_id: str) -> ApprovalRequest | None:
         request = self._requests.get(request_id)
         if request is not None:
             self._expire_stale(request)
-        return request
+        return copy.deepcopy(request) if request is not None else None
 
     def list_pending(self) -> list[ApprovalRequest]:
         pending = []
         for request in self._requests.values():
             self._expire_stale(request)
             if request.state == ApprovalState.PENDING:
-                pending.append(request)
+                pending.append(copy.deepcopy(request))
         return pending
 
-    def find_approved(self, subject: str) -> ApprovalRequest | None:
-        """Return an approved request for ``subject``, if one exists."""
+    def find_approved(
+        self, subject: str, *, binding: str = ""
+    ) -> ApprovalRequest | None:
+        """Return an approved request for ``subject`` (and ``binding``)."""
         for request in self._requests.values():
             self._expire_stale(request)
-            if request.state == ApprovalState.APPROVED and request.subject == subject:
-                return request
+            if request.state != ApprovalState.APPROVED or request.subject != subject:
+                continue
+            if binding and (request.binding or request.detail or "") != binding and (request.binding or "") != binding:
+                # Bound approvals must match; detail-digest legacy handled in consume.
+                if (request.binding or "") != binding:
+                    continue
+            return copy.deepcopy(request)
         return None
 
     def decide(
@@ -244,17 +253,24 @@ class ApprovalGate:
         authenticated = False
         if token:
             if self._approver_tokens:
-                expected = self._approver_tokens.get(decider)
+                # Per-approver tokens only: a shared decider_token must not
+                # authenticate any named approver when per-approver tokens
+                # are configured (stolen shared token would impersonate all).
+                expected = None
+                for name, secret in self._approver_tokens.items():
+                    if name.casefold() == decider.casefold():
+                        expected = secret
+                        break
                 if expected and secrets.compare_digest(token, expected):
                     authenticated = True
-            if self._decider_token is not None and secrets.compare_digest(
+            elif self._decider_token is not None and secrets.compare_digest(
                 token, self._decider_token
             ):
                 authenticated = True
         if (self._approver_tokens or self._decider_token is not None) and not authenticated:
             raise PermissionError("decide requires a valid approver or decider token")
         if self._approvers is not None:
-            if decider not in self._approvers:
+            if decider.casefold() not in {a.casefold() for a in self._approvers}:
                 raise PermissionError(f"{decider!r} is not an authorized approver")
         if not authenticated:
             raise PermissionError(
@@ -271,11 +287,11 @@ class ApprovalGate:
             )
         request.state = ApprovalState.APPROVED if approve else ApprovalState.DENIED
         request.decided_at = self._clock()
-        request.decided_by = decided_by
+        request.decided_by = decider
         request.note = note
         if self._sink is not None:
-            self._sink(request)
-        return request
+            self._sink(copy.deepcopy(request))
+        return copy.deepcopy(request)
 
     def consume(
         self, request_id: str, *, binding: str = ""
@@ -317,10 +333,17 @@ class ApprovalGate:
             if req is not None and req.subject == subject:
                 return self.consume(request_id, binding=binding)
             return None
+        saw_subject = False
         for candidate in list(self._requests.values()):
             self._expire_stale(candidate)
             if candidate.state == ApprovalState.APPROVED and candidate.subject == subject:
-                return self.consume(candidate.request_id, binding=binding)
+                saw_subject = True
+                try:
+                    return self.consume(candidate.request_id, binding=binding)
+                except PermissionError:
+                    continue
+        if saw_subject:
+            raise PermissionError("approval binding does not match this payload")
         return None
 
 

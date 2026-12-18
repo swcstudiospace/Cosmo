@@ -270,21 +270,32 @@ class LiveSteering:
                 "only the user role is allowed"
             )
         expires = None if ttl_seconds is None else self._clock() + ttl_seconds
-        steer = Steer(dict(message), priority, expires, self._seq)
+        steer = Steer(copy.deepcopy(dict(message)), priority, expires, self._seq)
         self._seq += 1
         self._queue.append(steer)
-        return steer
+        return copy.deepcopy(steer)
 
     def defer(self, steers: Sequence[Steer]) -> None:
         """Return undelivered steers; they lead the next drain, in order.
 
         A steer that is still queued is moved to the deferred lane, so a
-        steer is never in both lanes at once.
+        steer is never in both lanes at once. Matching is by ``seq`` and
+        the stored steer is moved; caller-held copies are never stored,
+        so mutating a returned Steer cannot alter queued state.
         """
         for steer in steers:
-            self._queue = [s for s in self._queue if s is not steer]
-            if all(s is not steer for s in self._deferred):
-                self._deferred.append(steer)
+            stored = next(
+                (s for s in self._queue + self._deferred if s.seq == steer.seq), None
+            )
+            if stored is None:
+                if steer.message.get("role") != "user":
+                    continue
+                stored = copy.deepcopy(steer)
+                self._deferred.append(stored)
+                continue
+            self._queue = [s for s in self._queue if s is not stored]
+            if all(s is not stored for s in self._deferred):
+                self._deferred.append(stored)
 
     def pending(self) -> int:
         now = self._clock()
@@ -411,17 +422,18 @@ class SpeculativeRunner:
         rollback: Callable[[Any, Any], Any] | None = None,
         side_effectful: bool | None = None,
     ) -> SpeculativeOutcome:
-        # Default to side-effectful: pure executors must opt out explicitly,
-        # so external effects never run before validation unguarded.
-        if side_effectful is None:
-            side_effectful = True
+        # Purity cannot be proven from a caller flag: side_effectful=False
+        # is not trusted. Every run needs a pre_validator or compensation
+        # before the executor may run, otherwise external effects would
+        # execute before validation with nothing to undo them.
+        del side_effectful
         compensate = compensate or rollback
-        if side_effectful and pre_validator is None and compensate is None:
+        if pre_validator is None and compensate is None:
             raise ValueError(
-                "side-effectful speculative steps require a pre_validator "
-                "or a compensate/rollback callable before execution"
+                "speculative steps require a pre_validator or a "
+                "compensate/rollback callable before execution"
             )
-        snapshot = copy.deepcopy(step) if side_effectful or compensate else None
+        snapshot = copy.deepcopy(step)
         # Only an explicit pre_validator judges the step; the result
         # validator must never be applied to it. When a pre_validator
         # rejects (or raises on) the step, the executor never runs.

@@ -274,8 +274,8 @@ class WorkingMemory:
                 else max(0.0, min(1.0, importance))
             ),
         )
-        self.store.update(updated)
-        return updated
+        self.store.update(copy.deepcopy(updated))
+        return copy.deepcopy(updated)
 
     def get(self, entry_id: str) -> MemoryEntry:
         entry = self.store.get(entry_id)

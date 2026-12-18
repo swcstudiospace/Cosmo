@@ -158,19 +158,34 @@ class BedrockProvider(Provider):
     region: str = "us-east-1"
     max_tokens: int = 8192
 
+    _KNOWN_REGIONS = frozenset({
+        "us-east-1", "us-east-2", "us-west-1", "us-west-2", "ca-central-1",
+        "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
+        "eu-south-1", "eu-south-2", "ap-south-1", "ap-south-2", "ap-northeast-1",
+        "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2",
+        "ap-southeast-3", "ap-southeast-4", "ap-southeast-5", "ap-east-1",
+        "sa-east-1", "me-central-1", "me-south-1", "af-south-1", "il-central-1",
+        "mx-central-1", "ca-west-1", "us-gov-east-1", "us-gov-west-1",
+    })
+
     def _endpoint(self) -> str:
         default = "https://bedrock-runtime.us-east-1.amazonaws.com"
         if self.base_url and self.base_url.rstrip("/") != default:
             parsed = urlsplit(self.base_url)
+            host = parsed.hostname or ""
             if (
-                parsed.scheme not in ("http", "https")
-                or not parsed.hostname
+                parsed.scheme != "https"
+                or not host
                 or parsed.username
                 or parsed.password
+                or parsed.port not in (None, 443)
+                or parsed.query
+                or parsed.fragment
+                or not re.fullmatch(r"bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com", host)
             ):
                 raise ProviderError(f"{self.name} has an invalid base_url {self.base_url!r}")
             return self.base_url.rstrip("/")
-        if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", self.region or ""):
+        if (self.region or "") not in self._KNOWN_REGIONS:
             raise ProviderError(f"{self.name} has an invalid region {self.region!r}")
         return f"https://bedrock-runtime.{self.region}.amazonaws.com"
 

@@ -47,6 +47,81 @@ def _has_dangerous_alternation(pattern: str) -> bool:
 
 
 _MATCH_TIMEOUT_SECONDS = 1.0
+_stray_lock = threading.Lock()
+_stray_active = False
+_timed_out_keys: set = set()
+
+
+def _quantified_bodies(pattern: str):
+    """Yield bodies of groups followed by a quantifier, nesting-aware."""
+    i, n = 0, len(pattern)
+    in_class = False
+    while i < n:
+        c = pattern[i]
+        if c == "\\":
+            i += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+            i += 1
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "(":
+            depth, j, inner_class = 1, i + 1, False
+            while j < n and depth:
+                d = pattern[j]
+                if d == "\\":
+                    j += 2
+                    continue
+                if inner_class:
+                    if d == "]":
+                        inner_class = False
+                elif d == "[":
+                    inner_class = True
+                elif d == "(":
+                    depth += 1
+                elif d == ")":
+                    depth -= 1
+                j += 1
+            if depth == 0 and j - 1 > i:
+                after = pattern[j] if j < n else ""
+                nxt = pattern[j + 1] if j + 1 < n else ""
+                if after in "*+" or (after == "{" and nxt.isdigit()):
+                    yield pattern[i + 1 : j - 1]
+        i += 1
+
+
+def _body_dangerous(body: str) -> bool:
+    """True if a quantified body holds alternation/inner quantifier at any depth."""
+    in_class = False
+    prev = "("
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\":
+            prev = body[i + 1] if i + 1 < len(body) else c
+            i += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+            prev = c
+            i += 1
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "|" or c in "*+":
+            return True
+        elif c == "?":
+            if prev != "(":
+                return True
+        elif c == "{" and i + 1 < len(body) and body[i + 1].isdigit():
+            return True
+        prev = c
+        i += 1
+    return False
 
 
 class _MatchTimeout(TimeoutError):
@@ -68,16 +143,29 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
+    key = (compiled.pattern, hash(target))
+    with _stray_lock:
+        if key in _timed_out_keys or _stray_active:
+            raise _MatchTimeout("session rule match timed out")
     result: list[bool] = []
 
     def _run() -> None:
         result.append(compiled.search(target) is not None)
 
+    with _stray_lock:
+        _stray_active = True
     worker = threading.Thread(target=_run, daemon=True)
     worker.start()
     worker.join(_MATCH_TIMEOUT_SECONDS)
     if worker.is_alive():
+        # The stray daemon cannot be killed; bound the leak to one such
+        # thread overall and fail this and repeat timed-out matches fast
+        # instead of spawning another thread per call.
+        with _stray_lock:
+            _timed_out_keys.add(key)
         raise _MatchTimeout("session rule match timed out")
+    with _stray_lock:
+        _stray_active = False
     return bool(result and result[0])
 
 
@@ -96,9 +184,8 @@ def _compile_pattern(pattern: str) -> re.Pattern:
     # shapes the first-char/branch checks miss (nullable branches,
     # overlapping classes). Reject them at authoring time; the bounded
     # search in matches() is the backstop for everything else.
-    for match in _QUANTIFIED_GROUP_RE.finditer(pattern):
-        body = match.group(1)
-        if "|" in body or re.search(r"[*+?{]", body):
+    for body in _quantified_bodies(pattern):
+        if _body_dangerous(body):
             raise ValueError(
                 "session rule pattern contains a quantified group with "
                 "alternation or inner quantifier (ReDoS risk)"

@@ -455,7 +455,22 @@ class AstGrep:
 class AstEdit:
     """Structural rewrite for Python sources; line-mode fallback otherwise."""
 
-    def replace(self, source: str, pattern: str, replacement: str) -> tuple[str, int]:
+    def replace(
+        self, source: str, pattern: str, replacement: str, *, path=None
+    ) -> tuple[str, int]:
+        if path is not None:
+            resolved = Path(path).resolve()
+            default_skills = Path(__file__).resolve().parent.parent / "skills"
+            if resolved.name == "SKILL.md" or resolved == default_skills or default_skills in resolved.parents:
+                raise PermissionError(
+                    "refusing generic AST edit of a skill document; "
+                    "use the approval-gated ManageSkill surface"
+                )
+        elif source.startswith("---\n") and "<skill" in source:
+            raise PermissionError(
+                "refusing generic AST edit of a skill document; "
+                "use the approval-gated ManageSkill surface"
+            )
         """Rewrite every topmost match of ``pattern``; return (new source, count).
 
         The replacement is the pattern language again: captured
@@ -630,6 +645,19 @@ class CheckpointManager:
         :class:`UnknownCheckpointError` for an unknown label or index.
         """
         entry = self._resolve(label_or_index)
+        default_skills = Path(__file__).resolve().parent.parent / "skills"
+        protected = [Path(p).resolve() for p in getattr(self, "_protected_roots", [])]
+        if default_skills not in protected:
+            protected.append(default_skills)
+        for raw_path in entry.files:
+            resolved = Path(raw_path).resolve()
+            if resolved.name == "SKILL.md" or any(
+                resolved == root or root in resolved.parents for root in protected
+            ):
+                raise PermissionError(
+                    f"refusing checkpoint rewind of protected skill path {resolved}; "
+                    "use the approval-gated ManageSkill surface"
+                )
         for raw_path, content in entry.files.items():
             path = Path(raw_path)
             if content is None:

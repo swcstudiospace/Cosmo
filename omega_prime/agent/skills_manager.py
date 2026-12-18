@@ -91,9 +91,16 @@ def validate_skill(path: Path) -> list[str]:
 class SkillsManager:
     """Catalogue + state over one or more OP skills roots."""
 
-    def __init__(self, roots: list[Path], state_path: Path | None = None):
+    def __init__(
+        self, roots: list[Path], state_path: Path | None = None, approval_gate=None, **kwargs
+    ):
+        if approval_gate is None:
+            approval_gate = kwargs.pop("gate", None)
+        if kwargs:
+            raise TypeError(f"unknown SkillsManager arguments: {sorted(kwargs)}")
         self._roots = [Path(root) for root in roots]
         self._state_path = state_path
+        self._approval_gate = approval_gate
         self._state: dict = {"disabled": [], "uses": {}, "enabled": []}
         if state_path is not None and state_path.exists():
             loaded = json.loads(state_path.read_text(encoding="utf-8"))
@@ -149,10 +156,46 @@ class SkillsManager:
         scored.sort(key=lambda item: (-item[0], item[1]))
         return [record for _score, _name, record in scored[:limit]]
 
-    def set_enabled(self, name: str, enabled: bool) -> bool:
+    def set_enabled(self, name: str, enabled: bool, **kwargs) -> bool:
         known = {record.name for record in self.discover()}
         if name not in known:
             return False
+        if enabled:
+            import hashlib
+
+            gate = (
+                kwargs.pop("approval_gate", None)
+                or kwargs.pop("gate", None)
+                or getattr(self, "_approval_gate", None)
+            )
+            if gate is None:
+                raise PermissionError(
+                    "enabling a skill requires an approved ApprovalGate request"
+                )
+            req_id = None
+            for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+                if kwargs.get(key):
+                    req_id = kwargs[key]
+                    break
+            binding = hashlib.sha256(f"enable\0{name}".encode()).hexdigest()
+            approved = None
+            last_error: Exception | None = None
+            for candidate_binding in (binding, ""):
+                try:
+                    approved = gate.consume_approved(
+                        name, binding=candidate_binding, request_id=req_id
+                    )
+                except PermissionError as exc:
+                    last_error = exc
+                    approved = None
+                if approved is not None:
+                    break
+            if approved is None:
+                raise PermissionError(
+                    f"no approved approval request to enable skill {name!r}"
+                ) from last_error
+            if getattr(approved, "subject", name) != name:
+                raise PermissionError(f"approval is bound to another skill, not {name!r}")
         disabled = set(self._state.get("disabled", []))
         enabled_set = set(self._state.get("enabled", []))
         if enabled:
