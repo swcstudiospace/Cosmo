@@ -5093,7 +5093,10 @@ type AcknowledgeBudgetTripResponse = z.infer<typeof acknowledgeBudgetTripRespons
 // stored. The window is either the current Australia/Sydney calendar day
 // ("today", the default) or the trailing 24 hours ("last24h"). Landed
 // waves and status transitions come from the same computeFleetDiff the
-// diff view uses, so the digest can never disagree with it. Needs-you
+// diff view uses, so the digest can never disagree with it — plus, for
+// blocked/completed, the in-window transition entries themselves
+// (enteredStatusesInWindow, F-105), which catch a task that entered a
+// status and cleared it again inside the window. Needs-you
 // items are the pending stored approvals plus the same derived
 // owner-decision items the approval inbox surfaces (via
 // ownerDecisionCandidate), each citing its evidence entry ids.
