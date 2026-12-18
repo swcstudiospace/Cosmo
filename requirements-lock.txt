@@ -132,7 +132,7 @@ tqdm==4.70.1
 transformers==5.20.2
 treelib==1.8.0
 trio-websocket==0.12.2
-trio==0.34.0
+trio==0.35.0
 truststore==0.10.5
 typer==0.27.2
 typing-inspection==0.4.4
