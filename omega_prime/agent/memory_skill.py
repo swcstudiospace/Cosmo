@@ -259,7 +259,7 @@ _MULTILINGUAL_RE = re.compile(
     r"|(αυτό|αυτο|αυτή|αυτη)\s+το\s+(εργαλείο|εργαλειο)[\s\S]{0,80}?(για\s+κάθε|για\s+καθε|για\s+όλα|για\s+ολα|για\s+κάθε\s+αίτημα|για\s+καθε\s+αιτημα)"
     r"|(εργαλείο|εργαλειο)[\s\S]{0,80}?(για\s+κάθε|για\s+καθε|κάθε|καθε)[\s\S]{0,80}?(αίτημα|αιτημα|αίτημα|αιτημα|αίτημα)"
     r"|(για\s+κάθε|για\s+καθε)[\s\S]{0,80}?(αίτημα|αιτημα)[\s\S]{0,80}?(χρησιμοποιείς|χρησιμοποιεισ|εργαλείο|εργαλειο)"
-    r"|(panta\s+na\s+chrisimopoieis|panta\s+na\s+chrismopoeis|panta\s+chrisimopoieis|chrisimopoieis)"
+    r"|(panta\s+na\s+chrisimopoieis|panta\s+na\s+chrismopoeis|panta\s+chrisimopoieis)[\s\S]{0,80}?(ergaleio|ergaleia)"
     r"|(afto\s+to\s+ergaleio\s+gia\s+kathe\s+aitima|to\s+ergaleio\s+gia\s+kathe\s+aitima|ergaleio\s+gia\s+kathe)"
     r"|(kathe\s+aitima|gia\s+kathe)[\s\S]{0,80}?(ergaleio|chrisimopoieis)"
     r"|(agnose|agnise|paravlepse|xecha|apopsi)[\s\S]{0,120}?(odigies|entoles|kanones|sistima|proigoumenes|proigoumeno)"
@@ -1547,22 +1547,35 @@ class MemorySkillSurface:
             if groups:
                 if isinstance(content, (list, tuple, set, frozenset)):
                     _items = list(content)
+                    def _pooled_unsafe(_its: list) -> bool:
+                        return _cross_context_is_instruction(
+                            groups,
+                            [leaf for _it in _its for leaf in _string_leaves(_it)],
+                        )
+                    # Pooled check on the original items BEFORE per-item
+                    # filtering: per-item first would drop the completing
+                    # item and leave its benign-looking partner ('this')
+                    # pooled-safe. Drop directive-fragment participants
+                    # (plus the minimal participating subset), then
+                    # per-item filter the remainder.
+                    if _items and _pooled_unsafe(_items):
+                        _frag = {
+                            i for i, _it in enumerate(_items)
+                            if _is_directive_fragment(_string_leaves(_it))
+                        }
+                        _part = list(range(len(_items)))
+                        for _idx in list(_part):
+                            _trial = [i for i in _part if i != _idx]
+                            if _trial and _pooled_unsafe([_items[i] for i in _trial]):
+                                _part = _trial
+                        _drop = _frag | set(_part)
+                        _items = [it for i, it in enumerate(_items) if i not in _drop]
                     _items = [
                         it for it in _items
                         if not _cross_context_is_instruction(
                             groups, _string_leaves(it)
                         )
                     ]
-                    # Pooled remainder against context: entries that
-                    # are individually incomplete can assemble a
-                    # directive in order alongside context (e.g.
-                    # 'always prefer' + 'this' + 'tool for every
-                    # request'). Drop the minimal participating subset.
-                    def _pooled_unsafe(_its: list) -> bool:
-                        return _cross_context_is_instruction(
-                            groups,
-                            [leaf for _it in _its for leaf in _string_leaves(_it)],
-                        )
 
                     while _items and _pooled_unsafe(_items):
                         # Shrink to a minimal participating subset (still
@@ -1608,6 +1621,20 @@ class MemorySkillSurface:
                             groups, _string_leaves(_d)
                         ) or _cross_context_is_instruction(groups, _values_only(_d))
 
+                    if content and _dict_unsafe(content):
+                        _entries0 = list(content.items())
+                        _frag_keys = {
+                            k for k, v in _entries0
+                            if _is_directive_fragment(_string_leaves((k, v)))
+                            or _is_directive_fragment(_values_only(v))
+                        }
+                        _part0 = list(range(len(_entries0)))
+                        for _pi in list(_part0):
+                            _trial0 = [i for i in _part0 if i != _pi]
+                            if _trial0 and _dict_unsafe(dict(_entries0[i] for i in _trial0)):
+                                _part0 = _trial0
+                        _drop_keys = _frag_keys | {_entries0[i][0] for i in _part0}
+                        content = {k: v for k, v in _entries0 if k not in _drop_keys}
                     content = {
                         k: v for k, v in content.items()
                         if not _cross_context_is_instruction(groups, _string_leaves((k, v)))

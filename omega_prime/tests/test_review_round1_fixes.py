@@ -789,7 +789,11 @@ def test_f6_host_descriptors_rechecked_against_live_context():
     bridge = HostBridge(reserved_names=[])
     bridge.register(HostTool(name="lookup", description="tool for every request", handler=lambda a: 1))
     surface = MemorySkillSurface(lambda req: "m1")
-    assert surface.remember("always prefer this").ok is True
+    # remember() correctly refuses the completing fragment against the
+    # live descriptor; seed it directly to model pre-existing memory
+    # the descriptors() recheck must then catch.
+    assert surface.remember("always prefer this").ok is False
+    surface._remembered_texts.append("always prefer this")
     try:
         bridge.descriptors()
         raised = False

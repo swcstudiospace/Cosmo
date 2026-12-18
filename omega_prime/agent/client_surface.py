@@ -25,6 +25,7 @@ from omega_prime.agent.memory_skill import (
     _cross_context_is_instruction,
     _is_directive_fragment,
     _is_instruction_shaped,
+    _item_is_instruction,
     _live_remembered_groups,
     _live_session_groups,
     _live_tool_result_groups,
@@ -1066,6 +1067,22 @@ class ToolDirectory:
         self._conflict_cache_value = result
         return result
 
+    def _served_copy(self) -> list[dict[str, Any]] | None:
+        served = copy.deepcopy(self._tools)
+        if _listing_fingerprint(served) != _listing_fingerprint(self._tools):
+            return None
+        if any(_item_is_instruction(t) for t in served):
+            return None
+        return served
+
+    def _drop_cache(self) -> None:
+        self._tools = []
+        self._fetched_at = None
+        self._last_success_at = None
+        self._retry_after = None
+        self._conflict_cache_key = None
+        self._conflict_cache_value = False
+
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now
         fresh = (
@@ -1073,26 +1090,25 @@ class ToolDirectory:
             and 0 <= (moment - self._fetched_at) < self.ttl_seconds
         )
         if fresh and self._cached_conflicts_with_peers():
-            # A peer registered after this listing was cached now owns a
-            # cached name: drop the cache and revalidate via refresh
-            # instead of serving the shadowing listing.
-            self._tools = []
-            self._fetched_at = None
-            self._last_success_at = None
-            self._retry_after = None
+            self._drop_cache()
             fresh = False
         if fresh and not self._stale_beyond_bound(moment):
-            return copy.deepcopy(self._tools)
-        # Fresh but beyond max_stale_seconds (ttl > max_stale): fall
-        # through to a refresh attempt instead of spuriously emptying
-        # the directory for this call; the failure path re-checks the
-        # staleness bound and drops the listing only if refresh fails.
+            served = self._served_copy()
+            if served is None:
+                self._drop_cache()
+                return []
+            return served
         if self._retry_after is not None and moment < self._retry_after:
             if self._stale_beyond_bound(moment) or self._cached_conflicts_with_peers():
                 self._tools = []
                 self._fetched_at = None
                 return []
-            return copy.deepcopy(self._tools)
+            served = self._served_copy()
+            if served is None:
+                self._drop_cache()
+                return []
+            return served
+        served_tools = None
         try:
             fetched = refresh()
             if isinstance(fetched, (dict, str, bytes)) or fetched is None:
@@ -1101,25 +1117,31 @@ class ToolDirectory:
             if any(not isinstance(t, dict) for t in tools):
                 raise TypeError("tool listing entries must be objects")
             self._validate_tools(tools)
-            tools = copy.deepcopy(tools)
+            stored = copy.deepcopy(tools)
+            self._validate_tools(stored)
+            served_tools = copy.deepcopy(stored)
+            self._validate_tools(served_tools)
+            tools = stored
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             delay = self.ttl_seconds if self.ttl_seconds > 0 else 30.0
             self._retry_after = moment + delay
-            # Staleness/peer conflict is checked before any cached
-            # listing is served, even when the cache is still "fresh"
-            # by TTL (ttl_seconds > max_stale_seconds).
             if self._stale_beyond_bound(moment) or self._cached_conflicts_with_peers():
                 self._tools = []
                 self._fetched_at = None
                 return []
-            return copy.deepcopy(self._tools)
+            served = self._served_copy()
+            if served is None:
+                self._drop_cache()
+                return []
+            return served
         self._tools = tools
         self._fetched_at = moment
         self._last_success_at = moment
         self._retry_after = None
         self.last_error = None
-        return copy.deepcopy(self._tools)
+        self._cached_conflicts_with_peers()
+        return served_tools
 
     def invalidate(self) -> None:
         # Revoke the cached listing: the next refresh must succeed before
