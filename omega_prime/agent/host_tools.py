@@ -19,6 +19,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from omega_prime.agent.client_surface import _default_reserved_names
+
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
 
@@ -62,17 +64,20 @@ class HostBridge:
     silently replace a roster tool.
     """
 
-    def __init__(self, reserved_names: Any = ()) -> None:
-        if isinstance(reserved_names, (str, bytes)):
+    def __init__(self, reserved_names: Any = None) -> None:
+        if reserved_names is None:
+            names = list(_default_reserved_names())
+        elif isinstance(reserved_names, (str, bytes)):
             raise ValueError(
                 "reserved_names must be an iterable of names, not a string"
             )
-        try:
-            names = list(reserved_names)
-        except TypeError:
-            raise ValueError(
-                "reserved_names must be an iterable of names"
-            ) from None
+        else:
+            try:
+                names = list(reserved_names)
+            except TypeError:
+                raise ValueError(
+                    "reserved_names must be an iterable of names"
+                ) from None
         for name in names:
             if not isinstance(name, str):
                 raise ValueError(f"invalid reserved name: {name!r}")

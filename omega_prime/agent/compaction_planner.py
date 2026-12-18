@@ -90,14 +90,13 @@ def _protected_indices(
     for i, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
-        if trusted_system is not None:
-            if (
-                message.get("role") == "system"
+        if message.get("role") == "system" and (
+            i == 0
+            or (
+                trusted_system is not None
                 and message.get("content") == trusted_system
-            ):
-                protected.append(i)
-                continue
-        elif i == 0 and message.get("role") == "system":
+            )
+        ):
             protected.append(i)
             continue
         is_summary_claim = message.get("display_kind", message.get("kind")) == SUMMARY_KIND

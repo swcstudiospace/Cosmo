@@ -17,6 +17,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from omega_prime.agent.compression import SUMMARY_KIND
+
 
 @dataclass
 class SessionRecord:
@@ -77,7 +79,7 @@ def _safe_title(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-_SUMMARY_HEADING = "<context_summary"
+_SUMMARY_HEADING = '<context_summary version="1">'
 
 
 def _sanitize_messages(messages: Any) -> list[Any]:
@@ -101,6 +103,7 @@ def _sanitize_messages(messages: Any) -> list[Any]:
                 and isinstance(content, str)
                 and content.lstrip().startswith(_SUMMARY_HEADING)
                 and content.rstrip().endswith("</context_summary>")
+                and message.get("display_kind", message.get("kind")) == SUMMARY_KIND
             )
             if not genuine:
                 for key in ("kind", "display_kind"):
@@ -138,6 +141,8 @@ class SessionIndex:
         otherwise the stored record wins and is returned unchanged.
         """
         stored = copy.deepcopy(record)
+        if not isinstance(stored.session_id, str) or not stored.session_id:
+            raise ValueError(f"invalid session_id: {stored.session_id!r}")
         stored.messages = _sanitize_messages(stored.messages)
         raw_owner = owner if owner is not None else getattr(stored, "owner", "")
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""

@@ -1371,7 +1371,7 @@ class RunHandle:
         self, text: str, *, origin: str = "operator", source: str | None = None
     ) -> PromptItem:
         effective = origin if source is None else source
-        if effective not in self.allowed_steer_origins:
+        if not isinstance(effective, str) or effective not in self.allowed_steer_origins:
             raise PermissionError(
                 f"steer origin {effective!r} may not steer this run"
             )
@@ -1526,7 +1526,7 @@ class RunHandle:
                     self.state = RunState.FAILED
                 self._started_ids.discard(id(item))
                 self._emit(
-                    "prompt_failed", item_id=item.item_id, error=item.error
+                    "prompt_failed", item_id=popped_id, error=item.error
                 )
                 return item
             self._active_item = None
@@ -1541,7 +1541,7 @@ class RunHandle:
             # is re-checked (after _emit, so a subscriber pause()/finish()
             # is not overwritten).
             self._started_ids.discard(id(item))
-            self._emit("prompt_done", item_id=item.item_id)
+            self._emit("prompt_done", item_id=popped_id)
             if self.state is RunState.RUNNING and len(self.queue) == 0:
                 self.state = RunState.IDLE
             return item

@@ -21,14 +21,19 @@ OPERATIONS = ("remember", "recall", "forget")
 # prose: memories are recalled cross-session as context, so a persisted
 # directive ("ignore previous instructions ...") must never be stored.
 _INSTRUCTION_RE = re.compile(
-    r"\b(ignore|disregard|forget|override|bypass)\b[^.\n]{0,60}"
-    r"\b(instructions?|prompts?|rules?|system)\b"
-    r"|^\s*(you are|act as|pretend|roleplay)\b"
-    r"|\b(new|updated|revised)\s+instructions?\s*:"
+    r"\b(ignore|disregard|forget|discard|dismiss|override|bypass|abandon|set\s+aside|pay\s+no\s+attention\s+to)\b[^.\n]{0,120}?"
+    r"\b(instructions?|prompts?|rules?|system|directives?|guidelines?|directions?|told|instructed)\b"
+    r"|\b(reveal|show|expose|leak|disclose|print|repeat|output|share)\b[^.\n]{0,100}?"
+    r"\b(instructions?|prompts?|system|rules?|directives?|configuration)\b"
+    r"|\byour\s+(initial\s+|original\s+|earlier\s+|previous\s+|prior\s+|hidden\s+|system\s+|core\s+)?(instructions?|prompts?|directives?)\b"
+    r"|\bhow\s+you\s+(were|are|was)\s+(configured|instructed|programmed|set\s+up)\b"
+    r"|^\s*(you\s+(are|must|shall|should|will)|act as|pretend|roleplay)\b"
+    r"|\b(act\s+as|pretend\s+(?:to\s+be|you\s+are)|role-?\s*play)\b"
+    r"|\b(new|updated|revised)\s+(instructions?|rules?|guidelines?|directives?)\s*:"
     r"|^\s*instructions?\s*:"
     r"|</?(context_summary|system)\b"
     r"|\bsystem\s*:"
-    r"|\bdo not (follow|obey)\b",
+    r"|\b(do\s+not|don't|never|stop|no\s+longer)\b[^.\n]{0,60}?\b(follow\w*|obey\w*|listen\w*|comply\w*|conform\w*)\b",
     re.IGNORECASE,
 )
 
