@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from omega_prime.agent.compression import SUMMARY_KIND
+from omega_prime.agent.memory_skill import _is_instruction_shaped
 
 _CHARS_PER_TOKEN = 4  # documented heuristic; the planner compares like with like
 
@@ -73,6 +74,22 @@ def _is_genuine_summary(message: Any) -> bool:
         and content.rstrip().endswith("</context_summary>")
         and message.get("display_kind", message.get("kind")) == SUMMARY_KIND
     )
+
+
+def _row_is_instruction_shaped(message: Any) -> bool:
+    content = message.get("content") if isinstance(message, dict) else message
+    if isinstance(content, str):
+        return _is_instruction_shaped(content)
+    if isinstance(content, bytes):
+        return _is_instruction_shaped(content.decode("utf-8", "replace"))
+    if isinstance(content, (list, tuple, set, frozenset)):
+        return any(_row_is_instruction_shaped(part) for part in content)
+    if isinstance(content, dict):
+        return any(
+            _row_is_instruction_shaped(k) or _row_is_instruction_shaped(v)
+            for k, v in content.items()
+        )
+    return False
 
 
 def _protected_indices(
@@ -159,9 +176,18 @@ def plan_compaction(
         return plan(False, None, None, "within budget")
     protected_set = set(protected)
     unprotected = [i for i in range(len(messages)) if i not in protected_set]
-    keep = unprotected[-keep_recent:] if keep_recent > 0 else []
+    # Instruction-shaped rows are never kept verbatim as "recent": they
+    # are summarization candidates wherever they sit, so compaction is
+    # an independent layer from the shared persistence denylist.
+    instruction_idx = {
+        i for i in unprotected if _row_is_instruction_shaped(messages[i])
+    }
+    keep_pool = [i for i in unprotected if i not in instruction_idx]
+    keep = keep_pool[-keep_recent:] if keep_recent > 0 else []
     keep_from = keep[0] if keep else len(messages)
-    candidates = [i for i in unprotected if i < keep_from]
+    candidates = [
+        i for i in unprotected if i < keep_from or i in instruction_idx
+    ]
     if not candidates:
         return plan(
             False,
@@ -196,6 +222,13 @@ def plan_compaction(
         )
 
     chosen = next((s for s in spans if span_tokens(s) > summary_cap), None)
+    if chosen is None and instruction_idx:
+        # An instruction-shaped span must not survive verbatim merely
+        # because summarizing it would not beat the token cap.
+        chosen = next(
+            (s for s in spans if any(i in instruction_idx for i in range(s[0], s[1]))),
+            None,
+        )
     if chosen is None:
         return plan(
             False,
@@ -204,6 +237,8 @@ def plan_compaction(
             "summarizing the oldest span would not reduce tokens under the summary cap",
         )
     start, end = chosen
+    if end > keep_from:
+        keep_from = end
     return plan(
         True,
         (start, end),

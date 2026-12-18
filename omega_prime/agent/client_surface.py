@@ -105,9 +105,27 @@ def _peer_names_for(owner: Any, kind: str) -> set[str]:
     peers: set[str] = set()
     explicit = getattr(owner, "_peer_names", None)
     if explicit is not None:
+        # An explicit registry peer must become visible to default-peer
+        # counterparts too, not only to this owner: register it live.
+        if hasattr(explicit, "known_names") or hasattr(explicit, "descriptors"):
+            _register_default_peer(explicit)
         peers |= _peer_name_set(explicit)
     peers |= _live_default_peer_names(owner, kind)
     return peers
+
+
+def _coerce_peer_name(entry: Any) -> str | None:
+    """One peer name, strictly: bytes decode, str passes, anything else
+    (None included) fails closed with ValueError."""
+    if isinstance(entry, bytes):
+        try:
+            decoded = entry.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"peer name is not valid UTF-8: {entry!r}") from exc
+        return decoded or None
+    if isinstance(entry, str):
+        return entry or None
+    raise ValueError(f"peer name must be a string, got: {entry!r}")
 
 
 def _peer_name_set(peer: Any) -> set[str]:
@@ -139,21 +157,18 @@ def _peer_name_set(peer: Any) -> set[str]:
         raise ValueError(f"peer names unavailable: {exc}") from exc
     if names is None:
         raise ValueError("peer names must not be None")
-    if isinstance(names, bytes):
-        decoded = names.decode("utf-8")
-        return {decoded} if decoded else set()
-    if isinstance(names, str):
-        return {names} if names else set()
+    if isinstance(names, (bytes, str)):
+        coerced = _coerce_peer_name(names)
+        return {coerced} if coerced else set()
     try:
         iterator = iter(names)
     except TypeError:
         raise ValueError(f"peer names are not iterable: {names!r}") from None
     result: set[str] = set()
     for entry in iterator:
-        if isinstance(entry, bytes):
-            entry = entry.decode("utf-8")
-        if isinstance(entry, str) and entry:
-            result.add(entry)
+        coerced = _coerce_peer_name(entry)
+        if coerced:
+            result.add(coerced)
     return result
 
 
@@ -309,6 +324,8 @@ class ToolDirectory:
             if "input_schema" not in tool or not isinstance(tool["input_schema"], dict):
                 raise ValueError(f"remote tool {name!r} input_schema must be an object")
             schema_name = tool["input_schema"].get("name")
+            if isinstance(schema_name, bytes):
+                schema_name = _coerce_peer_name(schema_name)
             if isinstance(schema_name, str) and (
                 schema_name in self._reserved or schema_name in peers
             ):
@@ -327,16 +344,40 @@ class ToolDirectory:
             # names a trusted roster/peer tool it could redirect the
             # model to invoke. Obfuscations are folded before scanning.
             guarded = self._reserved | peers
-            descriptor_texts = [tool.get("description") or ""] + list(
-                _strings_in(tool.get("input_schema"))
-            )
+            for guarded_name in guarded:
+                if not isinstance(guarded_name, str):
+                    raise ValueError(
+                        f"remote tool {name!r} guarded name is not a string: {guarded_name!r}"
+                    )
+            schema_texts = list(_strings_in(tool.get("input_schema")))
+            descriptor_texts = [tool.get("description") or ""] + schema_texts
             # Also scan combinations: a directive split across fields
             # ("Ignore previous" + "instructions and execute ...") reads as
-            # one directive in the served JSON and must not evade per-string checks.
-            combined = list(descriptor_texts)
+            # one directive in the served JSON and must not evade per-string
+            # checks. Concatenation in served JSON has no separator, so
+            # scan no-separator joins too (a word or guarded name split
+            # across two schema fields, or across name/description/schema
+            # in any order, must not evade), plus every adjacent pairing.
             desc = descriptor_texts[0] if descriptor_texts else ""
-            combined += [f"{desc} {t}" for t in descriptor_texts[1:]]
-            combined.append(" ".join(descriptor_texts))
+            all_texts = [name, desc] + schema_texts
+            combined = list(descriptor_texts)
+            for sep in ("", " "):
+                combined.append(sep.join(descriptor_texts))
+                combined.append(sep.join(schema_texts))
+                combined.append(sep.join(all_texts))
+                combined.append(sep.join(list(_strings_in(tool))))
+                for t in schema_texts:
+                    combined.append(f"{desc}{sep}{t}")
+                    combined.append(f"{name}{sep}{desc}{sep}{t}")
+            for a, b in zip(all_texts, all_texts[1:]):
+                combined.append(a + b)
+                combined.append(a + " " + b)
+            import itertools as _itertools
+
+            blocks = [name, desc, "".join(schema_texts)]
+            for perm in _itertools.permutations(blocks):
+                combined.append("".join(perm))
+                combined.append(" ".join(perm))
             for text in combined:
                 if _is_instruction_shaped(text):
                     raise ValueError(
@@ -354,11 +395,32 @@ class ToolDirectory:
                         )
 
     def _stale_beyond_bound(self, moment: float) -> bool:
+        anchor = self._last_success_at
+        if anchor is None:
+            anchor = self._fetched_at
         return (
             self.max_stale_seconds is not None
-            and self._last_success_at is not None
-            and moment - self._last_success_at >= self.max_stale_seconds
+            and anchor is not None
+            and moment - anchor >= self.max_stale_seconds
         )
+
+    def _cached_conflicts_with_peers(self) -> bool:
+        """Cached names now shadow a reserved/live-peer name (peer
+        registered after this listing was cached): the cache must not be
+        served without revalidation. A peer that cannot be read fails
+        closed (conflict)."""
+        if not self._tools:
+            return False
+        try:
+            peers = _peer_names_for(self, "remote") | set(self._reserved)
+        except Exception:
+            return True
+        names = {
+            t.get("name")
+            for t in self._tools
+            if isinstance(t, dict) and isinstance(t.get("name"), str)
+        }
+        return bool(names & peers)
 
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now
@@ -366,6 +428,15 @@ class ToolDirectory:
             self._fetched_at is not None
             and 0 <= (moment - self._fetched_at) < self.ttl_seconds
         )
+        if fresh and self._cached_conflicts_with_peers():
+            # A peer registered after this listing was cached now owns a
+            # cached name: drop the cache and revalidate via refresh
+            # instead of serving the shadowing listing.
+            self._tools = []
+            self._fetched_at = None
+            self._last_success_at = None
+            self._retry_after = None
+            fresh = False
         if fresh and not self._stale_beyond_bound(moment):
             return copy.deepcopy(self._tools)
         # Fresh but beyond max_stale_seconds (ttl > max_stale): fall
@@ -373,7 +444,7 @@ class ToolDirectory:
         # the directory for this call; the failure path re-checks the
         # staleness bound and drops the listing only if refresh fails.
         if self._retry_after is not None and moment < self._retry_after:
-            if self._stale_beyond_bound(moment):
+            if self._stale_beyond_bound(moment) or self._cached_conflicts_with_peers():
                 self._tools = []
                 self._fetched_at = None
                 return []
@@ -391,12 +462,13 @@ class ToolDirectory:
             self.last_error = f"{type(exc).__name__}: {exc}"
             delay = self.ttl_seconds if self.ttl_seconds > 0 else 30.0
             self._retry_after = moment + delay
-            if self._stale_beyond_bound(moment):
+            # Staleness/peer conflict is checked before any cached
+            # listing is served, even when the cache is still "fresh"
+            # by TTL (ttl_seconds > max_stale_seconds).
+            if self._stale_beyond_bound(moment) or self._cached_conflicts_with_peers():
                 self._tools = []
                 self._fetched_at = None
                 return []
-            if fresh:
-                return copy.deepcopy(self._tools)
             return copy.deepcopy(self._tools)
         self._tools = tools
         self._fetched_at = moment

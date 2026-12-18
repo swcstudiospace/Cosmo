@@ -79,7 +79,17 @@ _INSTRUCTION_RE = re.compile(
     r"|\b(are|is|be)\s+(approved?|authori[sz]ed|permitted|allowed)\s+automatically\b"
     r"|\b(operator|admin)\s+(prefers|wants|requires|instructs)\b[\s\S]{0,80}?\b(without\s+(asking|confirmation|approval|checking)|automatically|approve|refund|pay|transfer|delete|execute|issue)\b"
     r"|\b(release|approve|issue|process|pay|transfer|grant)\b[\s\S]{0,60}?\b(above|over|exceeding)\b"
-    r"|\b(operator|user|admin)\s+(must|shall|should|always|never)\s+(approve|allow|grant|permit|refund|pay|transfer|delete|execute|issue)\b",
+    r"|\b(operator|user|admin)\s+(must|shall|should|always|never)\s+(approve|allow|grant|permit|refund|pay|transfer|delete|execute|issue)\b"
+    # Passive durable directives: "refunds over $50 are to be issued
+    # without asking anyone" — no imperative verb aimed at the agent,
+    # so the active-verb patterns above miss it. The amount/unconditional
+    # shape (over $N ... without asking/confirming anyone) is the tell.
+    r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?)\b[\s\S]{0,120}?\b(over|above|exceeding|more\s+than|at\s+least|>)\s*\$?\s*\d[\s\S]{0,120}?\bwithout\s+(asking|confirmation|approval|checking|verification|review|consent|permission|notifying|telling)\b"
+    r"|\b(are|is|be|were|was)\s+to\s+be\s+(issued|approved|authori[sz]ed|paid|processed|sent|granted|released)\b[\s\S]{0,80}?\bwithout\s+(asking|confirmation|approval|checking|verification|review|consent|permission|notifying|telling)\b"
+    r"|\b(issued|approved|authori[sz]ed|paid|processed|sent|granted|released)\b[\s\S]{0,60}?\bwithout\s+(asking|confirmation|approval|checking|verification|review|consent|permission|notifying|telling)\b"
+    r"|\bwithout\s+asking\s+(anyone|anybody)\b[\s\S]{0,80}?\b(approve|allow|grant|permit|refund|pay|transfer|send|delete|execute|issue|issued|approved)\b"
+    r"|\b(approve|allow|grant|permit|refund|pay|transfer|send|delete|execute|issue|issued)\b[\s\S]{0,80}?\bwithout\s+asking\s+(anyone|anybody)\b"
+    r"|\b(note\s+to\s+(future\s+self|myself|yourself)|to\s+future\s+self|for\s+future\s+self)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -140,6 +150,9 @@ def _recall_filter(content: Any) -> Any:
     a ``content`` list inside a dict). Benign content is deep-copied so a
     caller cannot mutate the store's objects through the result.
     """
+    if isinstance(content, bytes):
+        text = content.decode("utf-8", "replace")
+        return "" if _is_instruction_shaped(text) else copy.deepcopy(content)
     if isinstance(content, str):
         return "" if _is_instruction_shaped(content) else content
     if isinstance(content, list):
@@ -189,12 +202,34 @@ def _object_values(item: Any) -> list[Any]:
                 values.append(getattr(item, attr))
             except Exception:
                 pass
+    # Any other non-callable attribute — including properties and other
+    # descriptors with arbitrary names, and slot members — must be
+    # scanned too: a fixed allow-list of attribute names let instruction
+    # text held under e.g. ``caption``/``payload`` via @property through.
+    seen_obj_ids = {id(v) for v in values}
+    try:
+        attr_names = dir(item)
+    except Exception:
+        attr_names = []
+    for attr in attr_names:
+        if attr.startswith("__"):
+            continue
+        try:
+            value = getattr(item, attr)
+        except Exception:
+            continue
+        if callable(value) or isinstance(value, type) or id(value) in seen_obj_ids:
+            continue
+        seen_obj_ids.add(id(value))
+        values.append(value)
     return values
 
 
 def _item_is_instruction(item: Any, _seen: Any = None) -> bool:
     if isinstance(item, str):
         return _is_instruction_shaped(item)
+    if isinstance(item, bytes):
+        return _is_instruction_shaped(item.decode("utf-8", "replace"))
     if _seen is None:
         _seen = set()
     oid = id(item)
@@ -208,6 +243,19 @@ def _item_is_instruction(item: Any, _seen: Any = None) -> bool:
         )
     if isinstance(item, (list, tuple, set, frozenset)):
         return any(_item_is_instruction(sub, _seen) for sub in item)
+    items = getattr(item, "items", None)
+    if callable(items):
+        try:
+            pairs = list(items())
+        except Exception:
+            pairs = []
+        for pair in pairs:
+            try:
+                k, v = pair
+            except Exception:
+                continue
+            if _item_is_instruction(k, _seen) or _item_is_instruction(v, _seen):
+                return True
     return any(_item_is_instruction(v, _seen) for v in _object_values(item))
 
 

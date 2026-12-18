@@ -20,9 +20,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from omega_prime.agent.client_surface import (
+    _coerce_peer_name,
     _default_reserved_names,
-    _live_default_peer_names,
-    _peer_name_set,
+    _peer_names_for,
     _register_default_peer,
 )
 
@@ -89,6 +89,10 @@ class HostBridge:
         self._tools: dict[str, HostTool] = {}
         self._reserved = set(names)
         self._peer_names = peer_names
+        # Register at construction (not only on first register()) so a
+        # remote-first directory sees this bridge as a live default peer
+        # before any host tool is registered.
+        _register_default_peer(self, "host")
 
     def register(self, tool: HostTool) -> HostTool:
         if not isinstance(tool.name, str) or not _NAME_RE.match(tool.name):
@@ -96,9 +100,7 @@ class HostBridge:
         if tool.name in self._reserved:
             raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
         _register_default_peer(self, "host")
-        peers = _live_default_peer_names(self, "host")
-        if getattr(self, "_peer_names", None) is not None:
-            peers |= _peer_name_set(self._peer_names)
+        peers = _peer_names_for(self, "host")
         if tool.name in peers:
             raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
         if tool.name in self._tools:
@@ -110,6 +112,8 @@ class HostBridge:
         if not isinstance(tool.input_schema, dict):
             raise ValueError(f"host tool {tool.name!r} input_schema must be an object")
         schema_name = tool.input_schema.get("name")
+        if isinstance(schema_name, bytes):
+            schema_name = _coerce_peer_name(schema_name)
         if isinstance(schema_name, str) and (
             schema_name in self._reserved or schema_name in peers
         ):
@@ -129,7 +133,15 @@ class HostBridge:
             read_only=tool.read_only,
         )
         self._tools[tool.name] = stored
-        return stored
+        # Return a snapshot, never the stored object: mutating the
+        # returned tool's input_schema dict must not mutate registry state.
+        return HostTool(
+            name=stored.name,
+            description=stored.description,
+            handler=stored.handler,
+            input_schema=copy.deepcopy(stored.input_schema),
+            read_only=stored.read_only,
+        )
 
     def unregister(self, name: str) -> bool:
         if not isinstance(name, str):
