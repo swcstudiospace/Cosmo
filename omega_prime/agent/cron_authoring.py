@@ -27,8 +27,10 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
-def cron_approval_binding(spec: "CronJobSpec") -> str:
-    """Digest an approval must be bound to for this exact cron payload."""
+def cron_approval_binding(spec: "CronJobSpec", operation: str = "create", **kwargs) -> str:
+    """Digest an approval must be bound to for this exact cron payload+operation."""
+    operation = operation or kwargs.pop("op", "") or kwargs.pop("action", "") or "create"
+    operation = {"enable": "set_enabled", "enabled": "set_enabled", "delete": "remove"}.get(operation, operation)
     canonical = json.dumps(
         {
             "name": spec.name,
@@ -37,6 +39,7 @@ def cron_approval_binding(spec: "CronJobSpec") -> str:
             "kind": spec.kind,
             "delivery": spec.delivery,
             "enabled": spec.enabled,
+            "operation": operation,
         },
         sort_keys=True,
     )
@@ -181,7 +184,7 @@ class CronAuthoring:
         self._specs: dict[str, CronJobSpec] = {}
 
     def _require_approval(
-        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False, extra_bindings=()
+        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False, extra_bindings=(), operation: str = "create"
     ) -> None:
         kwargs.pop("_extra_bindings", None)
         if check_allowlist and self._allowed_commands is not None and spec.payload.strip() not in self._allowed_commands:
@@ -198,7 +201,7 @@ class CronAuthoring:
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
-        binding = cron_approval_binding(spec)
+        binding = cron_approval_binding(spec, operation=operation)
         approved = None
         bindings = [binding] + list(extra_bindings or [])
         for candidate_binding in bindings:
@@ -258,10 +261,8 @@ class CronAuthoring:
         spec = self._find_spec(job_id)
         if spec is None:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
-        alt = copy.deepcopy(spec)
-        alt.enabled = True
         kwargs.pop("_extra_bindings", None)
-        self._require_approval(spec, kwargs, extra_bindings=[cron_approval_binding(alt)])
+        self._require_approval(spec, kwargs, operation="remove")
         removed = self._scheduler.remove(job_id)
         if removed:
             self._specs.pop(job_id, None)
@@ -280,7 +281,7 @@ class CronAuthoring:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
         target = copy.deepcopy(spec)
         target.enabled = True
-        self._require_approval(target, kwargs)
+        self._require_approval(target, kwargs, operation="set_enabled")
         ok = self._scheduler.set_enabled(job_id, enabled)
         if ok and job_id in self._specs:
             self._specs[job_id].enabled = True

@@ -38,7 +38,7 @@ def test_retain_rejects_empty_content_and_clamps_importance():
     with pytest.raises(ValueError):
         memory.retain("   ")
     entry_id = memory.retain("fact", importance=7.5)
-    assert memory.get(entry_id).importance == 1.0
+    assert memory.get(entry_id).importance == 0.75
 
 
 def test_retain_many_returns_ids_in_order():
@@ -146,9 +146,10 @@ def test_memory_edit_replaces_content_by_id():
 def test_memory_edit_importance_only_and_clamped():
     memory = make_memory()
     entry_id = memory.retain("fact")
-    updated = memory.memory_edit(entry_id, importance=2.0)
-    assert updated.importance == 1.0
-    assert updated.content == "fact"
+    with pytest.raises(ValueError):
+        memory.memory_edit(entry_id, importance=2.0)
+    assert memory.get(entry_id).importance == 0.75
+    assert memory.get(entry_id).content == "fact"
     with pytest.raises(ValueError):
         memory.memory_edit(entry_id, importance=0.1)
 

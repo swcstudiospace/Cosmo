@@ -438,11 +438,11 @@ class SpeculativeRunner:
                 return SpeculativeOutcome(
                     False, None, "pre-validator rejected the step before execution"
                 )
-        if compensate is None and side_effectful is not False:
+        if compensate is None:
             raise ValueError(
-                "speculative execution requires compensate/rollback for "
-                "steps not declared side_effectful=False; a pre_validator "
-                "alone cannot undo executor side effects on rejection"
+                "speculative execution requires compensate/rollback; "
+                "the side_effectful attestation alone cannot undo executor "
+                "side effects on rejection"
             )
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1

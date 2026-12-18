@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import secrets
+import threading
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
@@ -86,6 +87,8 @@ class ProcessRegistry:
     def append_output(self, process_id: str, line: str) -> bool:
         record = self._records.get(process_id)
         if record is None:
+            return False
+        if record.state != ProcessState.RUNNING:
             return False
         record.output_tail.append(line)
         overflow = len(record.output_tail) - self._tail_lines
@@ -173,6 +176,7 @@ class ApprovalGate:
         self._decider_token = decider_token
         self._requests: dict[str, ApprovalRequest] = {}
         self._counter = 0
+        self._lock = threading.RLock()
 
     def _expire_stale(self, request: ApprovalRequest) -> None:
         now = self._clock()
@@ -307,24 +311,23 @@ class ApprovalGate:
         not burn a legitimate approval; a match consumes it so it can
         never be replayed.
         """
-        request = self._requests.get(request_id)
-        if request is None:
-            return None
-        self._expire_stale(request)
-        if request.state != ApprovalState.APPROVED:
-            return None
-        bound = request.binding or ""
-        detail_digest = (request.detail or "").strip()
-        stored = bound or detail_digest
-        if binding:
-            # A presented payload binding must match a binding stored at
-            # approval-creation time; unbound approvals authorize nothing.
-            if not stored or stored != binding:
-                raise PermissionError("approval binding does not match this payload")
-        elif bound:
-            raise PermissionError("approval requires a payload binding")
-        request.state = ApprovalState.CONSUMED
-        return copy.deepcopy(request)
+        with self._lock:
+            request = self._requests.get(request_id)
+            if request is None:
+                return None
+            self._expire_stale(request)
+            if request.state != ApprovalState.APPROVED:
+                return None
+            bound = request.binding or ""
+            detail_digest = (request.detail or "").strip()
+            stored = bound or detail_digest
+            if binding:
+                if not stored or stored != binding:
+                    raise PermissionError("approval binding does not match this payload")
+            elif bound:
+                raise PermissionError("approval requires a payload binding")
+            request.state = ApprovalState.CONSUMED
+            return copy.deepcopy(request)
 
     def consume_approved(
         self, subject: str, *, binding: str = "", request_id: str | None = None

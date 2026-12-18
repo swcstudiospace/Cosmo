@@ -108,7 +108,7 @@ class SkillsManager:
         self._roots = [Path(root) for root in roots]
         self._state_path = state_path
         self._approval_gate = approval_gate
-        self._state: dict = {"disabled": [], "uses": {}, "enabled": []}
+        self._state: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
         if state_path is not None and state_path.exists():
             loaded = json.loads(state_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
@@ -127,7 +127,9 @@ class SkillsManager:
         # F-7: a file appearing under a skills root is NOT auto-enabled.
         # Only skills explicitly enabled in state surface as enabled, so
         # an unapproved direct write cannot become a live skill.
-        explicitly_enabled = set(self._state.get("enabled", []))
+        bindings = self._state.get("enabled_bindings") or {}
+        if not isinstance(bindings, dict):
+            bindings = {}
         uses = self._state.get("uses", {})
         for root in self._roots:
             if not root.exists():
@@ -143,7 +145,11 @@ class SkillsManager:
                         bots=tuple(bots) if isinstance(bots, list) else (str(bots),),
                         path=skill_md,
                         root=root,
-                        enabled=name in explicitly_enabled and name not in disabled,
+                        enabled=(
+                            bindings.get(str(skill_md.resolve()))
+                            == skill_enable_binding(name, skill_md.read_bytes())
+                            and name not in disabled
+                        ),
                         uses=int(uses.get(name, 0)),
                     )
                 )
@@ -203,14 +209,25 @@ class SkillsManager:
                 raise PermissionError(f"approval is bound to another skill, not {name!r}")
         disabled = set(self._state.get("disabled", []))
         enabled_set = set(self._state.get("enabled", []))
+        bindings = self._state.get("enabled_bindings") or {}
+        if not isinstance(bindings, dict):
+            bindings = {}
+        record = records[name]
+        key = str(record.path.resolve())
         if enabled:
             disabled.discard(name)
             enabled_set.add(name)
+            bindings[key] = skill_enable_binding(name, record.path.read_bytes())
         else:
             disabled.add(name)
             enabled_set.discard(name)
+            for k in [k for k, v in bindings.items()]:
+                if k == key:
+                    bindings.pop(k, None)
+            # also drop any same-name bindings under other roots paths stored by name lookup impossible; path key above covers this record
         self._state["disabled"] = sorted(disabled)
         self._state["enabled"] = sorted(enabled_set)
+        self._state["enabled_bindings"] = bindings
         self._save_state()
         return True
 

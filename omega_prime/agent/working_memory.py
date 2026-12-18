@@ -150,7 +150,10 @@ class WorkingMemory:
             kind=kind,
             context=context,
             source=source,
-            importance=max(0.0, min(1.0, importance)),
+            importance=max(
+                0.0,
+                min(1.0 if source in (LEARN_SOURCE, "reflect") else RETAIN_IMPORTANCE, importance),
+            ),
             created_seq=self._seq,
             created_at=self.clock(),
         )
@@ -262,10 +265,10 @@ class WorkingMemory:
         entry = self.store.get(entry_id)
         if entry is None:
             raise MemoryNotFoundError(entry_id)
-        # An edit may never lower importance: lowering a legitimate entry
-        # to a planted entry's level would let reflect() supersede it.
-        if importance is not None and importance < entry.importance:
-            raise ValueError("memory_edit may not lower an entry's importance")
+        # An edit may never change importance: lowering a legitimate entry
+        # or raising a planted entry would let reflect() supersede wrongly.
+        if importance is not None and importance != entry.importance:
+            raise ValueError("memory_edit may not change an entry's importance")
         updated = replace(
             entry,
             content=entry.content if content is None else content,

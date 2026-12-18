@@ -149,8 +149,8 @@ def test_cron_schedule_validation():
             validate_schedule(bad)
 
 
-def _approve_cron(gate, spec) -> str:
-    req = gate.create(spec.name, binding=cron_approval_binding(spec))
+def _approve_cron(gate, spec, operation="create") -> str:
+    req = gate.create(spec.name, binding=cron_approval_binding(spec, operation=operation))
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     return req.request_id
 
@@ -166,7 +166,7 @@ def test_cron_authoring_over_in_memory_port():
         authoring.create(dup, approval_request_id=_approve_cron(gate, dup))
     assert authoring.set_enabled(job_id, False) is True
     assert authoring.list()[0].enabled is False
-    req_id = _approve_cron(gate, authoring.list()[0])
+    req_id = _approve_cron(gate, authoring.list()[0], operation="remove")
     assert authoring.remove(job_id, approval_request_id=req_id) is True
     assert authoring.list() == []
     with pytest.raises(ValueError, match="kind"):

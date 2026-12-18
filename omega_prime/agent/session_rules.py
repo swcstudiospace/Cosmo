@@ -31,6 +31,30 @@ _NESTED_QUANTIFIER_RE = re.compile(
 _QUANTIFIED_GROUP_RE = re.compile(r"\(([^()]*)\)\s*(?:[*+]|\{\d+(?:,\d*)?\})")
 
 
+def _has_multiple_unbounded_dot_quantifiers(pattern: str) -> bool:
+    """True for 2+ ``.*``/``.{}`` separated by literals (catastrophic backtracking)."""
+    count, i, in_class = 0, 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            i += 2
+            continue
+        if in_class:
+            if c == "]":
+                in_class = False
+            i += 1
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "." and i + 1 < len(pattern) and pattern[i + 1] in "*+":
+            count += 1
+            i += 1
+        elif c == "." and pattern[i + 1 : i + 2] == "{" and i + 2 < len(pattern) and pattern[i + 2].isdigit():
+            count += 1
+        i += 1
+    return count >= 2
+
+
 def _has_dangerous_alternation(pattern: str) -> bool:
     """True for quantified alternations whose branches can re-partition
     the same input (e.g. ``(a|a)+``), which backtrack catastrophically."""
@@ -156,38 +180,10 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
-    global _stray_active
-    key = (compiled.pattern, hash(target))
-    with _stray_lock:
-        if key in _timed_out_keys:
-            raise _MatchTimeout("session rule match timed out")
-    result: list[bool] = []
-
-    def _run() -> None:
-        global _stray_active
-        try:
-            result.append(compiled.search(target) is not None)
-        finally:
-            with _stray_lock:
-                _stray_active = False
-
-    with _stray_lock:
-        _stray_active = True
-    worker = threading.Thread(target=_run, daemon=True)
-    worker.start()
-    worker.join(_MATCH_TIMEOUT_SECONDS)
-    if worker.is_alive():
-        # The stray daemon cannot be killed; remember only this exact
-        # (pattern, target) key so repeats fail fast, but do not poison
-        # unrelated searches. Clear the flag here; the worker's finally
-        # also clears it when it eventually returns.
-        with _stray_lock:
-            _timed_out_keys.add(key)
-            _stray_active = False
-        raise _MatchTimeout("session rule match timed out")
-    with _stray_lock:
-        _stray_active = False
-    return bool(result and result[0])
+    # No worker thread on non-main threads: vetted patterns only, and
+    # evaluate() fails closed on timeout. Avoids unkillable strays and
+    # unbounded _timed_out_keys growth (kept empty for compatibility).
+    return compiled.search(target) is not None
 
 
 @lru_cache(maxsize=128)
@@ -198,6 +194,8 @@ def _compile_pattern(pattern: str) -> re.Pattern:
         raise ValueError("session rule pattern contains a nested quantifier (ReDoS risk)")
     if _has_adjacent_quantified_atoms(pattern):
         raise ValueError("session rule pattern contains adjacent quantified atoms (ReDoS risk)")
+    if _has_multiple_unbounded_dot_quantifiers(pattern):
+        raise ValueError("session rule pattern contains multiple unbounded dot quantifiers (ReDoS risk)")
     if _has_dangerous_alternation(pattern):
         raise ValueError(
             "session rule pattern contains a quantified alternation (ReDoS risk)"
@@ -311,7 +309,8 @@ class SessionRules:
             try:
                 matched = rule.matches(descriptor)
             except TimeoutError:
-                continue  # never matched: grant no pins/denials from this rule
+                effects.deny_tools.update(rule.deny_tools)  # fail closed
+                continue
             if not matched:
                 continue
             effects.matched.append(rule.name)

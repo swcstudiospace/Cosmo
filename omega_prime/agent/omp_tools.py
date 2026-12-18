@@ -565,8 +565,21 @@ class AstEdit:
         return node
 
     @staticmethod
-    def replace_lines(text: str, pattern: str, replacement: str) -> tuple[str, int]:
+    def replace_lines(text: str, pattern: str, replacement: str, *, path=None) -> tuple[str, int]:
         """Line-mode fallback: literal per-line replacement for non-Python text."""
+        if path is not None:
+            resolved = Path(path).resolve()
+            default_skills = Path(__file__).resolve().parent.parent / "skills"
+            if resolved.name == "SKILL.md" or resolved == default_skills or default_skills in resolved.parents:
+                raise PermissionError(
+                    "refusing generic AST edit of a skill document; "
+                    "use the approval-gated ManageSkill surface"
+                )
+        elif text.startswith("---\n") and "<skill" in text:
+            raise PermissionError(
+                "refusing generic AST edit of a skill document; "
+                "use the approval-gated ManageSkill surface"
+            )
         count = 0
         out_lines: list[str] = []
         for line in text.split("\n"):
@@ -1063,6 +1076,10 @@ class ManageSkill:
         path = skill_dir / "SKILL.md"
         if not path.exists():
             raise SkillValidationError(f'Skill "{safe}" does not exist.')
+        if any(entry.name != "SKILL.md" for entry in skill_dir.iterdir()):
+            raise SkillValidationError(
+                f'Skill directory for "{safe}" contains other files; refusing delete.'
+            )
         self._require_approval(name, kwargs, binding=skill_delete_binding(safe))
         path.unlink()
         skill_dir.rmdir()
