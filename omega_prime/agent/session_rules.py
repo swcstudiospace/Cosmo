@@ -225,7 +225,12 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
         if c == "\\" and i + 1 < n:
             charset, i = _decode_escape(pattern, i, in_class=False)
         elif c == "[":
-            j = pattern.find("]", i + 1)
+            start = i + 1
+            if start < n and pattern[start] == "^":
+                start += 1
+            if start < n and pattern[start] == "]":
+                start += 1
+            j = pattern.find("]", start)
             if j < 0:
                 return False
             charset = _charset_of_class(pattern[i + 1 : j])
@@ -311,6 +316,10 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
                 return True
         if quant:
             seen.append(charset)
+        else:
+            # A mandatory atom separates neighbours: quantified atoms on
+            # either side cannot repartition across it (F-8).
+            seen.clear()
     return False
 
 
@@ -456,6 +465,10 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
                 if remaining <= 0:
                     remaining = 1e-6
                 signal.setitimer(signal.ITIMER_REAL, remaining, prev_interval)
+    # Trivial patterns (no quantifier anywhere) cannot backtrack
+    # catastrophically; searching inline avoids a fork per call.
+    if not any(ch in compiled.pattern for ch in "*+?{"):
+        return compiled.search(target) is not None
     # Off the main thread a signal cannot interrupt the regex engine and
     # a thread cannot be killed, so run the search in a child process
     # that can be terminated on timeout. Concurrent searches for the
@@ -468,6 +481,14 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     with _stray_lock:
         entry = _inflight.get(key)
         leader = entry is None
+        if leader and (
+            len(_inflight) >= _MAX_STRAY_PATTERNS
+            or (
+                compiled.pattern not in _stray_patterns
+                and len(_stray_patterns) >= _MAX_STRAY_PATTERNS
+            )
+        ):
+            raise _MatchTimeout("bounded search capacity exceeded")
         if leader:
             methods = mp.get_all_start_methods()
             ctx = mp.get_context("fork") if "fork" in methods else mp.get_context()
@@ -498,17 +519,46 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
             global _stray_active
             proc, conn = entry["proc"], entry["conn"]
             try:
-                kind, val = conn.recv()
-                entry["result"] = {"kind": kind, "val": val}
-            except Exception:
-                proc.join()
-                if proc.exitcode not in (0, None):
-                    entry["result"] = {"kind": "timeout", "val": None}
-                else:
-                    entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+                deadline = time.monotonic() + _MATCH_TIMEOUT_SECONDS + 1.0
+                while True:
+                    if conn.poll(0.05):
+                        try:
+                            kind, val = conn.recv()
+                            entry["result"] = {"kind": kind, "val": val}
+                        except Exception:
+                            entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+                        break
+                    if not proc.is_alive():
+                        if conn.poll(0):
+                            try:
+                                kind, val = conn.recv()
+                                entry["result"] = {"kind": kind, "val": val}
+                            except Exception:
+                                entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+                        elif proc.exitcode not in (0, None):
+                            entry["result"] = {"kind": "timeout", "val": None}
+                        else:
+                            entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+                        break
+                    if time.monotonic() >= deadline:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            try:
+                                proc.terminate()
+                            except Exception:
+                                pass
+                        entry["result"] = {"kind": "timeout", "val": None}
+                        break
             finally:
                 try:
-                    proc.join()
+                    proc.join(timeout=1.0)
+                except Exception:
+                    pass
+                try:
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join(timeout=1.0)
                 except Exception:
                     pass
                 with _stray_lock:
@@ -520,8 +570,16 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
 
         threading.Thread(target=_monitor, daemon=True).start()
     if not entry["event"].wait(_MATCH_TIMEOUT_SECONDS):
+        proc = entry["proc"]
         try:
-            entry["proc"].terminate()
+            proc.terminate()
+        except Exception:
+            pass
+        try:
+            proc.join(timeout=0.5)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=0.5)
         except Exception:
             pass
         raise _MatchTimeout

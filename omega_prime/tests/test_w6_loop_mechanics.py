@@ -137,10 +137,10 @@ def test_extend_snapshot_only_summarizes_the_new_range():
 
     ext = extend_snapshot(messages, snapshot, keep_from_index=5, summarizer=summarizer)
     # The summarizer saw the previous summary plus only c, d, e — not a, b.
-    assert seen == [["c", "d", "e"]]
+    assert seen == [["SUM:a|b", "c", "d", "e"]]
     assert ext.newly_summarized == 3
     assert ext.snapshot.covered_count == 5
-    assert [m["content"] for m in ext.messages] == ["SUM:c|d|e", "f"]
+    assert [m["content"] for m in ext.messages] == ["SUM:SUM:a|b|c|d|e", "f"]
 
 
 def test_extend_snapshot_without_boundary_move_is_noop():
@@ -222,6 +222,10 @@ def test_steering_max_items_leaves_remainder_queued():
         "two",
     ]
     assert [m["content"] for m in queue.drain_at_safe_point()] == ["three"]
+    queue.push({"role": "user", "content": "four"})
+    with pytest.raises(ValueError, match="max_items"):
+        queue.drain_at_safe_point(max_items=-1)
+    assert queue.pending() == 1
 
 
 # --- speculative execution -------------------------------------------------
@@ -259,8 +263,10 @@ def test_speculative_validator_exception_discards():
 
 def test_speculative_side_effectful_mutated_restored_still_unverified():
     step = {"v": 1}
+    calls = []
 
     def executor(s):
+        calls.append(s)
         s["v"] = 2
         return "r"
 
@@ -268,17 +274,17 @@ def test_speculative_side_effectful_mutated_restored_still_unverified():
         s["v"] = 1
         return True
 
-    out = SpeculativeRunner().run(
-        step,
-        executor=executor,
-        validator=lambda r: False,
-        pre_validator=lambda s: True,
-        compensate=compensate,
-        side_effectful=True,
-    )
-    assert out.committed is False
+    with pytest.raises(ValueError, match="side_effectful"):
+        SpeculativeRunner().run(
+            step,
+            executor=executor,
+            validator=lambda r: False,
+            pre_validator=lambda s: True,
+            compensate=compensate,
+            side_effectful=True,
+        )
+    assert calls == []
     assert step == {"v": 1}
-    assert "compensation unverified" in out.reason
 
 
 def test_canonical_json_sorts_keys_and_rejects_bad_values():

@@ -39,9 +39,11 @@ def cron_approval_detail(spec: "CronJobSpec", operation: str = "create", **kwarg
             "kind": spec.kind,
             "delivery": spec.delivery,
             "enabled": spec.enabled,
+            "metadata": spec.metadata,
             "operation": operation,
         },
         sort_keys=True,
+        default=str,
     )
 
 
@@ -296,10 +298,11 @@ class CronAuthoring:
             jobs = []
         for item in jobs or []:
             spec = item[1] if isinstance(item, tuple) and len(item) == 2 else item
-            if isinstance(item, tuple) and len(item) == 2 and str(item[0]) == job_id:
-                return copy.deepcopy(spec)
+            tuple_match = (
+                isinstance(item, tuple) and len(item) == 2 and str(item[0]) == job_id
+            )
             if isinstance(spec, dict):
-                if job_id in {str(spec.get(k)) for k in ("job_id", "id") if spec.get(k) is not None}:
+                if tuple_match or job_id in {str(spec.get(k)) for k in ("job_id", "id") if spec.get(k) is not None}:
                     try:
                         return CronJobSpec(
                             name=str(spec["name"]), schedule=str(spec["schedule"]),

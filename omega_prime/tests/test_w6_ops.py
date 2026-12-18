@@ -9,6 +9,8 @@ tool contracts (C20/C21).
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from omega_prime.agent.clarify import (
@@ -22,6 +24,7 @@ from omega_prime.agent.cron_authoring import (
     CronJobSpec,
     InMemoryScheduler,
     cron_approval_binding,
+    cron_approval_detail,
     validate_schedule,
 )
 from omega_prime.agent.hermes_ops import (
@@ -37,7 +40,7 @@ from omega_prime.agent.session_rules import (
     SessionRule,
     SessionRules,
 )
-from omega_prime.agent.skills_manager import SkillsManager, validate_skill
+from omega_prime.agent.skills_manager import SkillsManager, skill_disable_binding, skill_disable_detail, validate_skill
 
 # --- clarify (C28) ----------------------------------------------------------
 
@@ -150,7 +153,7 @@ def test_cron_schedule_validation():
 
 
 def _approve_cron(gate, spec, operation="create") -> str:
-    req = gate.create(spec.name, binding=cron_approval_binding(spec, operation=operation))
+    req = gate.create(spec.name, cron_approval_detail(spec, operation=operation), binding=cron_approval_binding(spec, operation=operation))
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     return req.request_id
 
@@ -236,12 +239,15 @@ def test_skills_manager_discover_search_state(tmp_path):
     _make_skill(root, "alpha-skill")
     _make_skill(root, "beta-skill")
     state = tmp_path / "state.json"
-    manager = SkillsManager([root], state_path=state)
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    manager = SkillsManager([root], state_path=state, approval_gate=gate)
     records = manager.discover()
     assert [r.name for r in records] == ["alpha-skill", "beta-skill"]
     assert not any(r.enabled for r in records)  # F-7: not auto-enabled
     assert [r.name for r in manager.search("demo")] == ["alpha-skill", "beta-skill"]
-    assert manager.set_enabled("alpha-skill", False) is True
+    req = gate.create("alpha-skill", skill_disable_detail("alpha-skill"), binding=skill_disable_binding("alpha-skill"))
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    assert manager.set_enabled("alpha-skill", False, approval_request_id=req.request_id) is True
     assert manager.set_enabled("nope", False) is False
     assert manager.record_use("beta-skill") is True
     reloaded = SkillsManager([root], state_path=state)
@@ -331,11 +337,10 @@ def test_cron_command_job_requires_approval():
         )
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
     authoring2 = CronAuthoring(InMemoryScheduler(), approval_gate=gate)
-    req = gate.create("cmd", binding=cron_approval_binding(CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")))
+    cmd_spec = CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")
+    req = gate.create("cmd", cron_approval_detail(cmd_spec), binding=cron_approval_binding(cmd_spec))
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
-    job_id = authoring2.create(
-        CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")
-    )
+    job_id = authoring2.create(cmd_spec)
     assert job_id.startswith("cron-")
 
 
@@ -343,8 +348,8 @@ def test_cron_prompt_job_needs_no_approval_and_name_is_not_an_id():
     authoring = CronAuthoring(InMemoryScheduler())
     with pytest.raises(PermissionError):
         authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi"))
-    job_id = authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi", enabled=False))
-    assert job_id.startswith("cron-")
+    with pytest.raises(PermissionError):
+        authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi", enabled=False))
     with pytest.raises(PermissionError):
         authoring.remove("p1")
 
@@ -360,6 +365,11 @@ def test_session_rule_rejects_overlapping_atoms_inside_lookahead():
             name="cat-lookahead",
             pattern=r"^(?=[a]?a[a]?a[a]?a[a]?a[a]?a[a]?ab)a+$",
         )
+
+
+def test_session_rule_rejects_leading_bracket_literal_class_overlap():
+    with pytest.raises(ValueError, match="overlapping quantified atoms"):
+        SessionRule(name="cat-bracket", pattern=r"^[]a]*[a]*b$")
 
 
 def test_session_rule_rejects_casefolded_overlapping_atoms():
@@ -387,12 +397,15 @@ def test_session_rules_timeout_applies_deny_only():
 def test_approval_gate_sink_failure_does_not_resurrect_consumed():
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
 
+    detail = "deploy payload"
+    digest = hashlib.sha256(detail.encode("utf-8")).hexdigest()
+
     def sink(req):
-        gate.consume(req.request_id, binding="b")
+        gate.consume(req.request_id, binding=digest)
         raise RuntimeError("sink boom")
 
     gate._sink = sink
-    req = gate.create("deploy", binding="b")
+    req = gate.create("deploy", detail, binding=digest)
     with pytest.raises(RuntimeError, match="sink boom"):
         gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     assert gate.get(req.request_id).state == ApprovalState.CONSUMED
@@ -400,7 +413,9 @@ def test_approval_gate_sink_failure_does_not_resurrect_consumed():
 
 def test_consume_approved_wrong_subject_raises():
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
-    req = gate.create("other", binding="b")
+    detail = "other payload"
+    digest = hashlib.sha256(detail.encode("utf-8")).hexdigest()
+    req = gate.create("other", detail, binding=digest)
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     with pytest.raises(PermissionError, match="bound to"):
-        gate.consume_approved("deploy", binding="b", request_id=req.request_id)
+        gate.consume_approved("deploy", binding=digest, request_id=req.request_id)

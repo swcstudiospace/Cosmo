@@ -334,6 +334,8 @@ class LiveSteering:
 
     def drain_at_safe_point(self, max_items: int | None = None) -> list[Message]:
         """Take the steers due at this safe point, in delivery order."""
+        if max_items is not None and max_items < 0:
+            raise ValueError("max_items must be >= 0")
         now = self._clock()
         self._deferred = [
             s

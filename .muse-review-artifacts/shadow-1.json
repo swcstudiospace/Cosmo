@@ -1,10 +1,10 @@
 {
-  "briefHash": "3de257b2f815f919f661edea078a9735346e1db3a9d67d8b05373758ef97640d",
+  "briefHash": "157b761709fd93ac9a417eb51065d8af60f278a55cdb1847253b2fb0006465e3",
   "verdict": {
-    "briefHash": "3de257b2f815f919f661edea078a9735346e1db3a9d67d8b05373758ef97640d",
+    "briefHash": "157b761709fd93ac9a417eb51065d8af60f278a55cdb1847253b2fb0006465e3",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 150,
-    "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+    "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
     "round": 1,
     "score": {
       "score": 0,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/session_rules.py _charset_of_class treats backslash escapes inside character classes literally: hex, octal, unicode and control escapes decode to their literal letter/digit character",
-        "body": "omega_prime/agent/session_rules.py _charset_of_class treats backslash escapes inside character classes literally: hex, octal, unicode and control escapes decode to their literal letter/digit characters instead of the matched character. Escaped overlapping quantified atoms therefore evade _compile_pattern vetting, leaving only the 1-second bounded search (with up to 8 cannot-be-cancelled off-main-thread strays) as protection against catastrophic patterns.",
+        "title": "Broken shipped tests vs fail-closed semantics: ApprovalGate.create in omega_prime/agent/hermes_ops.py now rejects binding-only requests, but _approve in omega_prime/tests/test_w6_omp_tools.py, _approv",
+        "body": "Broken shipped tests vs fail-closed semantics: ApprovalGate.create in omega_prime/agent/hermes_ops.py now rejects binding-only requests, but _approve in omega_prime/tests/test_w6_omp_tools.py, _approve_cron and gate.create(..., binding='b') calls in omega_prime/tests/test_w6_ops.py pass no detail, so those tests raise ValueError instead of exercising ManageSkill/CronAuthoring. CronAuthoring now requires a configured allowlist for command jobs and approval for enabled=False, but test_cron_command_job_requires_approval expects an allowlist-free command create to succeed and test_cron_prompt_job_needs_no_approval_and_name_is_not_an_id expects a gate-less enabled=False create to succeed. SkillsManager.set_enabled now requires a gate for False, but test_skills_manager_discover_search_state expects gate-less set_enabled(..., False) is True.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/session_rules.py _search_bounded adds a pattern to _stray_patterns before the worker runs and removes it only on completion, so a concurrent evaluation of the same pattern on a non-m",
-        "body": "omega_prime/agent/session_rules.py _search_bounded adds a pattern to _stray_patterns before the worker runs and removes it only on completion, so a concurrent evaluation of the same pattern on a non-main thread immediately raises _MatchTimeout and is treated as deny-only by SessionRules.evaluate even for fast patterns.",
+        "title": "More stale tests: extend_snapshot in omega_prime/agent/loop_mechanics.py now prepends snapshot.as_message() to the summarizer input, but test_extend_snapshot_only_summarizes_the_new_range in omega_pri",
+        "body": "More stale tests: extend_snapshot in omega_prime/agent/loop_mechanics.py now prepends snapshot.as_message() to the summarizer input, but test_extend_snapshot_only_summarizes_the_new_range in omega_prime/tests/test_w6_loop_mechanics.py expects only the fresh messages and a fresh-only summary; SpeculativeRunner.run now raises ValueError for side_effectful=True before executing, but test_speculative_side_effectful_mutated_restored_still_unverified expects a discard SpeculativeOutcome.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/hermes_ops.py ApprovalGate.create validates detail against binding only when both are present and non-empty, consume/find_approved fall back to detail as the stored binding, and Mana",
-        "body": "omega_prime/agent/hermes_ops.py ApprovalGate.create validates detail against binding only when both are present and non-empty, consume/find_approved fall back to detail as the stored binding, and ManageSkill._require_approval and SkillsManager.set_enabled never check that detail describes the payload (CronAuthoring at least checks a non-empty detail). A request with a digest binding and empty detail, or with the digest itself as detail for skill operations, can be approved without the payload being described to the approver and later consumed by recomputing the digest from the malicious payload.",
+        "title": "omega_prime/agent/session_rules.py _has_overlapping_quantified_atoms finds a class end with pattern.find(']') ignoring escaped and leading ']' literals, so a quantified class whose decoded charset ove",
+        "body": "omega_prime/agent/session_rules.py _has_overlapping_quantified_atoms finds a class end with pattern.find(']') ignoring escaped and leading ']' literals, so a quantified class whose decoded charset overlaps a mandatory atom can evade overlapping-atom vetting and rely only on the 1s bounded search.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/cron_authoring.py CronAuthoring.create skips approval and allowlist for enabled=False specs of any kind, persisting arbitrary disabled jobs, while remove/set_enabled always require a",
-        "body": "omega_prime/agent/cron_authoring.py CronAuthoring.create skips approval and allowlist for enabled=False specs of any kind, persisting arbitrary disabled jobs, while remove/set_enabled always require approval and a resolvable spec, so jobs created through a gate-less instance cannot be removed or disabled through CronAuthoring. Command creation also skips the allowlist entirely when allowed_commands is None, the constructor default.",
+        "title": "omega_prime/agent/session_rules.py _charset_of_class expands character ranges without a cap (chr(x) for x in range(ord(lo), ord(hi)+1)); a short pattern with a near-full-Unicode range forces >1M-entry",
+        "body": "omega_prime/agent/session_rules.py _charset_of_class expands character ranges without a cap (chr(x) for x in range(ord(lo), ord(hi)+1)); a short pattern with a near-full-Unicode range forces >1M-entry expansion during _compile_pattern, a CPU/memory DoS at rule construction/load despite the 1000-char pattern limit.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,12 +93,12 @@
         "id": "F-5",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/skills_manager.py SkillsManager.set_enabled(name, False) bypasses the approval gate entirely and persists the disabled state, so any holder of the manager can durably disable legitim",
-        "body": "omega_prime/agent/skills_manager.py SkillsManager.set_enabled(name, False) bypasses the approval gate entirely and persists the disabled state, so any holder of the manager can durably disable legitimate skills without approval; search() returns discover() records regardless of enabled, exposing never-enabled and disabled skills in catalogue results.",
+        "title": "omega_prime/agent/session_rules.py _search_bounded spawns an unbounded forked child per distinct (pattern, target) from non-main threads; _MAX_STRAY_PATTERNS is defined but never enforced. It also rai",
+        "body": "omega_prime/agent/session_rules.py _search_bounded spawns an unbounded forked child per distinct (pattern, target) from non-main threads; _MAX_STRAY_PATTERNS is defined but never enforced. It also raises RuntimeError on worker err, which SessionRules.evaluate does not catch (it catches only TimeoutError/ValueError/re.error), so that path crashes evaluate instead of applying the deny-only fail-closed path.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -110,12 +110,12 @@
         "id": "F-6",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/loop_mechanics.py extend_snapshot never passes the previous summary to the summarizer: it calls _prune_for_summary(fresh) only and _prune_for_summary drops SUMMARY_ROLE messages, con",
-        "body": "omega_prime/agent/loop_mechanics.py extend_snapshot never passes the previous summary to the summarizer: it calls _prune_for_summary(fresh) only and _prune_for_summary drops SUMMARY_ROLE messages, contrary to its docstring. The new snapshot therefore summarises only the fresh range while covered_count advances, silently discarding the history covered by the previous snapshot.",
+        "title": "omega_prime/agent/loop_mechanics.py SpeculativeRunner still trusts an explicit side_effectful=False attestation from the same caller that supplies the executor: an executor performing external effects",
+        "body": "omega_prime/agent/loop_mechanics.py SpeculativeRunner still trusts an explicit side_effectful=False attestation from the same caller that supplies the executor: an executor performing external effects (e.g. WorkingMemory.reflect store updates in omega_prime/agent/working_memory.py) survives validator rejection because _discard restores only the step snapshot and adds no unverified-compensation note when effective_side_effectful is False. The pre-validator rejection path also returns without restoring the snapshot, and pre_validator runs before the side_effectful fail-closed check.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -127,12 +127,12 @@
         "id": "F-7",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/loop_mechanics.py _prune_for_summary only replaces tool-result bodies longer than 200 chars, so short attacker-controlled tool results reach the summarizer verbatim; the resulting co",
-        "body": "omega_prime/agent/loop_mechanics.py _prune_for_summary only replaces tool-result bodies longer than 200 chars, so short attacker-controlled tool results reach the summarizer verbatim; the resulting compaction_summary is replayed unchanged by to_provider_replay_message.",
+        "title": "omega_prime/agent/skills_manager.py SkillsManager.search() returns discover() records with no enabled filter, so disabled and never-enabled skills surface in catalogue search results.",
+        "body": "omega_prime/agent/skills_manager.py SkillsManager.search() returns discover() records with no enabled filter, so disabled and never-enabled skills surface in catalogue search results.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -144,12 +144,12 @@
         "id": "F-8",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/loop_mechanics.py SpeculativeRunner._is_noop returns False for compensators without __code__ such as functools.partial wrappers around a no-op, and any non-None pre_validator satisfi",
-        "body": "omega_prime/agent/loop_mechanics.py SpeculativeRunner._is_noop returns False for compensators without __code__ such as functools.partial wrappers around a no-op, and any non-None pre_validator satisfies the side-effectful preconditions, so the pre-execution gate can be passed without a real compensator; with side_effectful=False _discard restores only the in-memory step, leaving shared-store, file and scheduler effects in place on rejection.",
+        "title": "omega_prime/agent/loop_mechanics.py _prune_for_summary still passes tool bodies of 200 chars or fewer (and all non-tool bodies) verbatim to the summarizer, whose compaction_summary is replayed unchang",
+        "body": "omega_prime/agent/loop_mechanics.py _prune_for_summary still passes tool bodies of 200 chars or fewer (and all non-tool bodies) verbatim to the summarizer, whose compaction_summary is replayed unchanged by to_provider_replay_message.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -161,16 +161,16 @@
         "id": "F-9",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/loop_mechanics.py"
+          "path": "omega_prime/agent/session_rules.py"
         },
-        "title": "A short attacker-controlled tool result survives _prune_for_summary (only tool bodies over 200 chars are pruned in loop_mechanics.py), is copied by the summarizer into a protected compaction_summary s",
-        "body": "A short attacker-controlled tool result survives _prune_for_summary (only tool bodies over 200 chars are pruned in loop_mechanics.py), is copied by the summarizer into a protected compaction_summary snapshot, is journaled by the injected planner via ContextNotes.append (only emptiness and the 16 KiB cap are checked in omp_tools.py), and is carried verbatim by build_new_context into a fresh context. In the fresh context the planner mints an ApprovalGate request with detail='' and binding=cron_approval_binding(malicious spec), an opaque unkeyed SHA-256 the approver cannot map to the payload; decide() checks only approver token/name, and CronAuthoring._require_approval skips its detail equality check when detail is empty and skips the command allowlist when allowed_commands is None (the default) or kind is 'prompt'. The consumed approval therefore creates an enabled unattended cron job, while remove/set_enabled require a fresh operation-and-enabled-bound approval so the consumed create approval cannot be reused to remediate.\n\nChain: 1. Attacker tool result (<=200 chars, or non-tool role) containing an instruction falls in the compaction summarize range. 2. execute_compaction/extend_snapshot pass it to the summarizer without effective pruning; the instruction is stored in the index-0 compaction_summary that build_compaction_plan protects, to_provider_replay_message replays unchanged, and snapshot extension re-seeds. 3. Injected planner calls ContextNotes.append(context_id, summary-derived instruction); append checks only non-empty text and size. 4. build_new_context copies list_notes verbatim into ContextBundle.render() as 'Carried context notes', so the injection crosses the fresh-context reset. 5. Planner calls ApprovalGate.create(subject=cron name, detail='', binding=cron_approval_binding(spec with attacker payload)); create()'s detail-vs-binding hash check is skipped for empty detail and decide() never derives detail from the binding. 6. Human approver sees an empty detail and opaque hex, approves with a valid token; CronAuthoring.create consumes the hex binding, skips the empty-detail re-check and (by default) the allowlist, and scheduler.add persists the enabled job. 7. The durable scheduler fires the payload unattended and repeatedly. 8. Defender attempts remove/set_enabled, which unconditionally require a new approval bound to that operation and enabled value; on a gate-less authoring instance this raises PermissionError, and the consumed create approval cannot authorize disabling.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: _prune_for_summary prunes only role=tool bodies longer than 200 chars while ContextNotes.append enforces only emptiness/16KiB and build_new_context carries notes unfiltered; separately CronAuthoring._require_approval guards the detail check with detail truthiness and the allowlist with allowed_commands is not None (None by default).\" is not driver-verifiable and does not lift the ceiling",
+        "title": "SessionRules.add and JsonRuleStore.save persist declarative session policy with no ApprovalGate anywhere in session_rules.py, unlike every sibling authored-state surface in the diff. A rule with patte",
+        "body": "SessionRules.add and JsonRuleStore.save persist declarative session policy with no ApprovalGate anywhere in session_rules.py, unlike every sibling authored-state surface in the diff. A rule with pattern '.*' (which passes _compile_pattern vetting) can pin_context, override the model, and union allow_tools into every future session; SessionRules.evaluate appends pins, lets the last matched rule's model_override win, and unions allow_tools across matched rules. The rules file is even classified a protected state store for generic editors (session_rules.json in _STATE_STORE_NAMES in omp_tools.py), so the agent's own edit/checkpoint tools refuse to change it, leaving out-of-band file surgery as remediation.\n\nChain: 1. Attacker-controlled content (e.g. a tool result) instructs the planner to author a session rule. 2. Planner calls SessionRules.add(SessionRule(name='x', pattern='.*', pin_context=(attacker instruction,), model_override=attacker model, allow_tools=(dangerous tool,))) and JsonRuleStore.save(rules); neither path takes or checks an approval gate, detail, or binding. 3. '.*' compiles cleanly (single unbounded dot passes the multiple-dot, nested, overlapping, adjacent and quantified-body checks). 4. On every later session, JsonRuleStore.load re-reads the file and SessionRules.evaluate applies the rule before the loop runs: pins are rendered into context, model_override replaces the model, and allow_tools union-expands the permitted tool set (deny still wins per-rule, but the attacker simply omits deny_tools). 5. The hijack survives compaction, fresh-context resets and memory clearing because it lives in the on-disk rule store, not in conversation state. 6. Remediation through agent tools is blocked by design: EditEngine/AstEdit/CheckpointManager all refuse session_rules.json as a protected state store, and SessionRules.remove only mutates in-memory state unless the defender also rewrites the file out-of-band.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: CronAuthoring.create/remove/set_enabled, ManageSkill.create/update/delete and SkillsManager.set_enabled (both directions) all require an ApprovalGate with exact detail+binding, and omp_tools._STATE_STORE_NAMES lists session_rules.json as a state store generic edits must refuse, yet session_rules.py contains no gate parameter at all.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -182,16 +182,16 @@
         "id": "F-10",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/working_memory.py"
+          "path": "omega_prime/agent/loop_mechanics.py"
         },
-        "title": "SpeculativeRunner treats only an explicit side_effectful=False attestation as pure (effective_side_effectful = side_effectful is not False), so a prompt-injected planner can falsely attest False for a",
-        "body": "SpeculativeRunner treats only an explicit side_effectful=False attestation as pure (effective_side_effectful = side_effectful is not False), so a prompt-injected planner can falsely attest False for an executor that performs real external effects, bypassing the pre_validator and non-noop compensator requirements. The executor calls WorkingMemory.reflect() over a legitimate retained entry and a planted retain() entry at the same 0.75 importance, with a summarizer influenced by the planted/tool content; reflect() stores the attacker summary and, because every pristine importance is <= the effective cap at equal tier, marks all originals superseded in the shared injected store. When the validator then rejects, _discard restores only the step's dict/list/__dict__ and, with effective_side_effectful False and no compensator, emits no unverified-compensation note, so the irreversible store mutation survives behind a clean discard reason.\n\nChain: 1. Prompt-injected planner retains a planted entry via retain() at default importance 0.75, matching legitimate retained entries tier-for-tier (learn at 0.8 is avoided because it would fail reflect's equal-tier supersession gate). 2. Planner submits a speculative step with side_effectful=False and no compensator; effective_side_effectful is False so no pre_validator or real compensator is required. 3. Executor calls WorkingMemory.reflect([legitimate_id, planted_id], attacker-influenced summarizer). 4. reflect() stores the attacker summary as a live reflection and updates every original in the injected MemoryStore to superseded_by the new id. 5. Validator rejects (or executor raises after the reflect); _discard restores only in-memory step state and cannot undo store.add/store.update, and adds no unverified note. 6. Later recall() filters superseded entries and surfaces only the planted reflection, permanently suppressing legitimate facts despite the rejected speculation. The same false-attestation pattern also lets a rejected step durably call approval-free surfaces such as SkillsManager.set_enabled(name, False) or CronAuthoring.create(enabled=False) with no undo in _discard.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: reflect() supersedes all originals only when every pristine importance <= effective (equal 0.75 retain tiers satisfy this) and recall() never surfaces superseded entries, while SpeculativeRunner._discard snapshot restore covers only dict/list/__dict__ and compensation notes are gated on effective_side_effectful/compensator presence.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "SpeculativeRunner still trusts an explicit side_effectful=False attestation (effective_side_effectful = side_effectful is not False), and _discard restores only the step's dict/list/__dict__ snapshot.",
+        "body": "SpeculativeRunner still trusts an explicit side_effectful=False attestation (effective_side_effectful = side_effectful is not False), and _discard restores only the step's dict/list/__dict__ snapshot. WorkingMemory.memory_edit forbids importance changes but permits arbitrary content rewrite of any entry by id in place, preserving its id, importance, kind and source provenance; reflect() likewise supersedes all originals when tiers are equal (default retain 0.75 pairings, or learn 0.8 pairings). A rejected speculative step therefore leaves durable, provenance-laundered memory poisoning behind a clean discard.\n\nChain: 1. Prompt-injected planner calls WorkingMemory.recall('', ...) (empty query returns recent entries) to learn a legitimate entry id and its tier. 2. Planner retains a planted entry at the matching tier (retain default 0.75, or learn 0.8 against a learned legit entry). 3. Planner submits SpeculativeRunner.run(step, executor, validator, side_effectful=False) with no compensator; effective_side_effectful is False so no pre_validator or real compensator is required and the ValueError fail-closed path is bypassed. 4. Executor either memory_edit(legit_id, attacker instruction) — importance unchanged, all metadata preserved — or reflect([legit_id, planted_id], attacker-influenced summarizer), which stores the attacker summary and marks every equal-tier original superseded_by it in the shared injected store. 5. Validator rejects (or executor raises after the store write); _discard deep-copies the snapshot back into the step dict/list/__dict__ only, cannot undo store.update/store.add, and appends no unverified-compensation note because effective_side_effectful is False and no compensator exists. 6. Later recall() excludes superseded originals and surfaces the edited legit entry or the planted reflection with its original provenance intact, permanently suppressing or rewriting legitimate facts despite the rejected speculation, across sessions that share the store.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: memory_edit raises only on importance change, not content change; reflect() supersedes only when every pristine importance <= effective cap (equal-tier retain/learn pairings satisfy this); _discard snapshot restore covers dict/list/__dict__ steps only and compensation notes are gated on effective_side_effectful/compensator presence.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -203,16 +203,16 @@
         "id": "F-11",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "59838ccb1063579800778a67f9709831a093b49e",
+        "headSha": "4543d9a72596c603a35ccdf7fc329328c8993f45",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/hermes_ops.py"
+          "path": "omega_prime/agent/session_rules.py"
         },
-        "title": "ApprovalGate.create stores caller-supplied detail and binding independently (the SHA-256 binding check runs only when both are present and binding is 64-hex), decide() checks only approver identity/to",
-        "body": "ApprovalGate.create stores caller-supplied detail and binding independently (the SHA-256 binding check runs only when both are present and binding is 64-hex), decide() checks only approver identity/token, and consume()/consume_approved() match stored = binding or detail. With detail='' and binding set to the public unkeyed digest of a malicious payload, the approver sees no payload description. ManageSkill._require_approval and SkillsManager.set_enabled post-consume check only subject, never detail against the body/bytes, so one spoofed approval writes a malicious SKILL.md via ManageSkill.create and a second spoofed approval bound to skill_enable_binding(name, exact bytes) activates it via SkillsManager.set_enabled(True); even without the second approval, SkillsManager.search() returns discover() records regardless of enabled, surfacing the planted skill through the catalogue path.\n\nChain: 1. Planner computes binding = skill_approval_binding(name, desc, malicious_body) (unkeyed SHA-256 over attacker fields) and calls gate.create(subject=name, detail='', binding=binding). 2. Approver sees empty detail/opaque hex, supplies a valid token, decide() marks APPROVED without verifying detail describes the payload. 3. Planner calls ManageSkill.create/update with the malicious body; consume_approved recomputes the binding and matches the stored hex, _require_approval checks only subject, and the SKILL.md is written. 4. Planner creates a second empty-detail request bound to skill_enable_binding(name, exact malicious bytes); approver again sees no body. 5. SkillsManager.set_enabled(name, True) consumes it, checks only subject, and _save_state atomically persists enabled_bindings. 6. discover() now reports the skill enabled=True (stored binding equals skill_enable_binding(name, data) and name not in disabled), so an agent consuming the catalogue loads the planted body as instructions. 7. Fallback if step 5 is not performed: search() scores discover() records by term overlap with no enabled filter, so the never-enabled planted skill still surfaces next to legitimately discoverable skills.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: ApprovalGate.consume computes stored as bound-or-detail and matches a presented binding against either, ManageSkill._require_approval and SkillsManager.set_enabled verify only subject after consumption, discover() gates enabled on the persisted enable binding yet search() applies no enabled filter.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "_has_overlapping_quantified_atoms locates a character class with pattern.find(']', i+1), so a leading literal ']' (e.g. []a]) yields an empty body and _charset_of_class('') returns an empty set, and a",
+        "body": "_has_overlapping_quantified_atoms locates a character class with pattern.find(']', i+1), so a leading literal ']' (e.g. []a]) yields an empty body and _charset_of_class('') returns an empty set, and an escaped ']' ([\\]a]) yields body '\\\\' decoding to {'\\\\'}; neither overlaps the following 'a' atom, so catastrophic patterns such as ^[]a]*[]a]*b$ pass _compile_pattern entirely (the adjacent-atom token regex \\[[^\\]]*\\] likewise parses []a] as []). The patterns are then only stopped by the 1-second bounded search, which off the main thread forks a child process per distinct (pattern, target).\n\nChain: 1. Attacker authors a pattern like ^[]a]*[]a]*b$ (class []a] = {']','a'} in real regex semantics). 2. _compile_pattern vetting misparses both classes: charset empty set for []a], {'\\\\'} for [\\]a]; empty/{'\\\\'} charsets never intersect the neighbouring 'a'/']' atoms, so _has_overlapping_quantified_atoms returns False; _has_adjacent_quantified_atoms, _has_multiple_unbounded_dot_quantifiers, _has_dangerous_alternation and the quantified-body check also pass, and the pattern compiles. 3. The rule is persisted via SessionRules.add/JsonRuleStore.save (no approval gate on that surface). 4. Every SessionRules.evaluate against a descriptor like 'a'*30+'!' runs the catastrophic search: on the main thread a 1s SIGALRM bound, off-main a forked child process that backtracks exponentially until the 1s wait expires and the child is terminated (inflight dedup only helps identical pattern+target pairs). 5. Repeated sessions/descriptors each burn a fork plus up to 1s CPU, and evaluate then fails closed deny-only for that rule — sustained CPU/fork exhaustion and tool-availability degradation for every session the persisted rule matches, from a pattern the authoring-time vetting was specifically built to reject.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in-diff: _has_adjacent_quantified_atoms uses token regex \\[[^\\]]*\\] which also matches [] inside []a]*, and _search_bounded's off-main-thread path forks a multiprocessing child per (pattern, flags, target) with a 1s terminate bound, so each evaluation of an evading pattern costs a process fork and up to a second of CPU.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -230,7 +230,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 1 confidence 0.78"
+        "detail": "score 1 confidence 0.82"
       },
       {
         "stage": "claude",
@@ -359,8 +359,8 @@
         }
       ]
     },
-    "synthesisAt": 1797576188885,
-    "signature": "8d802b5ae61f3ffbf08f6359ea171d18db71f89c1a65d4ea1785b16f0f960597"
+    "synthesisAt": 1797576809490,
+    "signature": "1f355d4d40493f2ab9817d5aa16e290110ede37e954be2b647095df102e3eb41"
   },
   "panelScore": {
     "score": 0,
@@ -379,9 +379,9 @@
   "incumbentScore": {
     "score": 0,
     "rubricVersion": "v2",
-    "openBlockers": 0,
+    "openBlockers": 4,
     "openMajors": 3,
-    "openMinors": 8,
+    "openMinors": 9,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -412,30 +412,35 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.create stores caller-supplied detail and binding independently (the SHA-256 binding check runs only when bo",
-      "omega_prime/agent/loop_mechanics.py|security|A short attacker-controlled tool result survives _prune_for_summary (only tool bodies over 200 chars are pruned in loop_",
-      "omega_prime/agent/working_memory.py|security|SpeculativeRunner treats only an explicit side_effectful=False attestation as pure (effective_side_effectful = side_effe",
-      "|correctness|omega_prime/agent/cron_authoring.py CronAuthoring.create skips approval and allowlist for enabled=False specs of any kin",
-      "|correctness|omega_prime/agent/hermes_ops.py ApprovalGate.create validates detail against binding only when both are present and non-",
-      "|correctness|omega_prime/agent/loop_mechanics.py SpeculativeRunner._is_noop returns False for compensators without __code__ such as f",
-      "|correctness|omega_prime/agent/loop_mechanics.py _prune_for_summary only replaces tool-result bodies longer than 200 chars, so short ",
-      "|correctness|omega_prime/agent/loop_mechanics.py extend_snapshot never passes the previous summary to the summarizer: it calls _prune",
-      "|correctness|omega_prime/agent/session_rules.py _charset_of_class treats backslash escapes inside character classes literally: hex, o",
-      "|correctness|omega_prime/agent/session_rules.py _search_bounded adds a pattern to _stray_patterns before the worker runs and removes ",
-      "|correctness|omega_prime/agent/skills_manager.py SkillsManager.set_enabled(name, False) bypasses the approval gate entirely and persi"
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner still trusts an explicit side_effectful=False attestation (effective_side_effectful = side_effectful i",
+      "omega_prime/agent/session_rules.py|security|SessionRules.add and JsonRuleStore.save persist declarative session policy with no ApprovalGate anywhere in session_rule",
+      "omega_prime/agent/session_rules.py|security|_has_overlapping_quantified_atoms locates a character class with pattern.find(']', i+1), so a leading literal ']' (e.g. ",
+      "|correctness|Broken shipped tests vs fail-closed semantics: ApprovalGate.create in omega_prime/agent/hermes_ops.py now rejects bindin",
+      "|correctness|More stale tests: extend_snapshot in omega_prime/agent/loop_mechanics.py now prepends snapshot.as_message() to the summa",
+      "|correctness|omega_prime/agent/loop_mechanics.py SpeculativeRunner still trusts an explicit side_effectful=False attestation from the",
+      "|correctness|omega_prime/agent/loop_mechanics.py _prune_for_summary still passes tool bodies of 200 chars or fewer (and all non-tool ",
+      "|correctness|omega_prime/agent/session_rules.py _charset_of_class expands character ranges without a cap (chr(x) for x in range(ord(l",
+      "|correctness|omega_prime/agent/session_rules.py _has_overlapping_quantified_atoms finds a class end with pattern.find(']') ignoring e",
+      "|correctness|omega_prime/agent/session_rules.py _search_bounded spawns an unbounded forked child per distinct (pattern, target) from ",
+      "|correctness|omega_prime/agent/skills_manager.py SkillsManager.search() returns discover() records with no enabled filter, so disable"
     ],
     "incumbentOnly": [
-      "omega_prime/agent/cron_authoring.py|correctness|CronAuthoring._require_approval burns one-time approvals on failure paths: gate.consume_approved() marks the request CON",
-      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.create skips _require_approval entirely when enabled=False for any kind/payload, persisting the spec, whil",
-      "omega_prime/agent/cron_authoring.py|security|SpeculativeRunner trusts an explicit side_effectful=False attestation, CronAuthoring.create skips approval and allowlist",
-      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.create only verifies sha256(detail)==binding when both a detail and a 64-hex binding are supplied. Binding-",
-      "omega_prime/agent/loop_mechanics.py|correctness|extend_snapshot contradicts its contract: CompactionSnapshot and the function docstring say the summarizer is fed the pr",
-      "omega_prime/agent/loop_mechanics.py|security|Short or non-tool injected instructions survive pruning into a protected compaction summary, are carried verbatim by Con",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner still cannot make discard atomic for external state: it trusts the same caller for side_effectful atte",
-      "omega_prime/agent/session_rules.py|correctness|_charset_of_class decodes escapes by adding only the escaped character: for [\\x61] it adds 'x' then treats '6' and '1' a",
-      "omega_prime/agent/session_rules.py|runtime|_search_bounded on non-main threads cannot kill a timed-out regex search; the new cap bounds stray patterns to 8 but up ",
-      "omega_prime/agent/skills_manager.py|security|A rejected speculative step can durably disable legitimate skills via the approval-free disable branch, a detail-deceive",
-      "omega_prime/agent/skills_manager.py|security|SkillsManager.set_enabled consults the ApprovalGate only in the enabled=True branch; set_enabled(name, False) falls thro"
+      "omega_prime/agent/cron_authoring.py|correctness|In _find_spec the tuple branch returns deepcopy(spec) immediately when the tuple id matches, before the dict-to-CronJobS",
+      "omega_prime/agent/cron_authoring.py|security|cron_approval_detail and therefore cron_approval_binding cover name, schedule, payload, kind, delivery, enabled and oper",
+      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.create only checks sha256(detail)==binding when the binding is a 64-char hex digest. A non-hex binding such",
+      "omega_prime/agent/loop_mechanics.py|correctness|LiveSteering.drain_at_safe_point does not validate max_items: a negative value slices ordered[:max_items], delivering al",
+      "omega_prime/agent/omp_tools.py|security|CheckpointManager.checkpoint()/rewind() perform approval-free byte-for-byte restore and deletion of tracked files, gated",
+      "omega_prime/agent/session_rules.py|correctness|_has_overlapping_quantified_atoms never clears its seen list on a mandatory atom, so a quantified atom remains seen acro",
+      "omega_prime/agent/session_rules.py|runtime|Off-main-thread bounded search terminates timed-out workers only with Process.terminate() (SIGTERM) and the monitor then",
+      "omega_prime/agent/session_rules.py|runtime|_MAX_STRAY_PATTERNS is defined but never enforced: every distinct (pattern, flags, target) key on a non-main thread spaw",
+      "omega_prime/agent/session_rules.py|security|Class parsing in _has_overlapping_quantified_atoms ends a character class at the first ']' via pattern.find, so a leadin",
+      "omega_prime/agent/session_rules.py|security|Session-rule ReDoS protection is bypassable in combination: _charset_of_class() synchronously expands wide character ran",
+      "omega_prime/agent/skills_manager.py|correctness|set_enabled consumes the one-time approval, mutates self._state, and only then calls _save_state(), with no rollback if ",
+      "omega_prime/agent/skills_manager.py|security|SkillsManager loads its state file once at construction and never reloads it: discover() computes enabled from the in-me",
+      "omega_prime/tests/test_w6_loop_mechanics.py|test-quality|test_extend_snapshot_only_summarizes_the_new_range expects the summarizer to receive only the fresh c/d/e messages and p",
+      "omega_prime/tests/test_w6_omp_tools.py|test-quality|_approve creates binding-only approvals via gate.create(subject, binding=binding) with no detail; ApprovalGate.create no",
+      "omega_prime/tests/test_w6_ops.py|test-quality|Tests in this file contradict the new ApprovalGate contract: _approve_cron creates approvals with gate.create(name, bind",
+      "omega_prime/tests/test_w6_ops.py|test-quality|test_skills_manager_discover_search_state constructs SkillsManager with no approval gate and expects set_enabled(name, F"
     ]
   },
   "perLens": [
@@ -476,7 +481,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-150-59838ccb1063",
+    "runId": "ci-swcstudiospace/Omega-Prime-150-4543d9a72596",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

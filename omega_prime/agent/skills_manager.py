@@ -19,6 +19,7 @@ bookkeeping -- usage counts the curator can act on -- never self-editing.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -297,6 +298,7 @@ class SkillsManager:
         except Exception as exc:
             raise PermissionError(f"no approved approval request for skill {name!r}") from exc
         _check(approved)
+        state_before = copy.deepcopy(self._state)
         disabled = set(self._state.get("disabled", []))
         enabled_set = set(self._state.get("enabled", []))
         bindings = self._state.get("enabled_bindings") or {}
@@ -318,7 +320,11 @@ class SkillsManager:
         self._state["disabled"] = sorted(disabled)
         self._state["enabled"] = sorted(enabled_set)
         self._state["enabled_bindings"] = bindings
-        self._save_state()
+        try:
+            self._save_state()
+        except BaseException:
+            self._state = state_before
+            raise
         return True
 
     def record_use(self, name: str) -> bool:

@@ -206,7 +206,7 @@ class ApprovalGate:
             raise ValueError("approval detail must describe the payload, not repeat its binding")
         if not binding and is_digest(detail_text.strip()):
             raise ValueError("approval detail must describe the payload, not be a bare digest")
-        if binding and detail_text and is_digest(binding):
+        if binding and detail_text:
             if hashlib.sha256(detail_text.encode("utf-8")).hexdigest() != binding.lower():
                 raise ValueError("approval detail does not match binding")
         with self._lock:
