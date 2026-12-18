@@ -237,6 +237,7 @@ class EditEngine:
     ) -> EditResult:
         """Apply :meth:`replace` to a file's UTF-8 text and write it back."""
         resolved = Path(path).resolve()
+        _reject_enforcement_edit("", resolved)
         if resolved.name == "SKILL.md" or "skills" in resolved.parts[-3:-1]:
             raise PermissionError(
                 "refusing generic edit of a skill document; "
@@ -466,6 +467,47 @@ class AstGrep:
 _SKILL_TAG_RE = re.compile(r"<skill[\s>]")
 
 
+_ENFORCEMENT_MODULES = frozenset(
+    {
+        "hermes_ops.py",
+        "session_rules.py",
+        "skills_manager.py",
+        "cron_authoring.py",
+        "omp_tools.py",
+    }
+)
+_ENFORCEMENT_MARKERS = (
+    "class ApprovalGate",
+    "def _validate_approval",
+    "class SkillsManager",
+    "class SessionRules",
+    "class CronAuthoring",
+)
+
+
+def _is_enforcement_module(path) -> bool:
+    return path is not None and Path(path).name in _ENFORCEMENT_MODULES
+
+
+def _reject_enforcement_edit(source: str, path=None) -> None:
+    """Refuse generic edits of the approval/enforcement modules.
+
+    Protects by path name and, for path-less snippet edits, by
+    content markers, so the gate checks cannot be rewritten in
+    process to authorize ManageSkill/SkillsManager/CronAuthoring.
+    """
+    if _is_enforcement_module(path):
+        raise PermissionError(
+            "refusing generic edit of an enforcement module; approval-gated "
+            "surfaces must not rewrite their own checks"
+        )
+    if path is None and any(m in source for m in _ENFORCEMENT_MARKERS):
+        raise PermissionError(
+            "refusing generic edit of enforcement-module content; approval-gated "
+            "surfaces must not rewrite their own checks"
+        )
+
+
 def _reject_skill_edit(source: str, path=None) -> None:
     """Refuse generic edits of skill documents, by path or by content."""
     if path is not None:
@@ -513,6 +555,7 @@ class AstEdit:
         matched node's source segment is substituted.
         """
         _reject_skill_edit(source, path)
+        _reject_enforcement_edit(source, path)
         _reject_state_store_edit(source, path)
         grep = AstGrep()
         matches = grep.search(source, pattern)
@@ -566,12 +609,19 @@ class AstEdit:
         if template is None:
             return ""
         rendered = self._substitute(copy.deepcopy(template), captures)
+        if isinstance(rendered, ast.Module):
+            raise ValueError("replacement metavar captured a node list used as a single node")
         for node in ast.walk(rendered):
+            if isinstance(node, ast.Module):
+                raise ValueError("replacement metavar captured a node list used as a single node")
             if isinstance(node, ast.Name) and _meta_name(node.id) is not None:
                 raise ValueError(
                     f"replacement metavar ${node.id.removeprefix('__omp_meta_')} was not captured by the pattern"
                 )
-        return ast.unparse(rendered)
+        try:
+            return ast.unparse(rendered)
+        except Exception as exc:
+            raise ValueError(f"replacement rendered invalid code: {exc}") from exc
 
     def _substitute(self, node: ast.AST, captures: dict[str, ast.AST]) -> ast.AST:
         meta = None
@@ -598,23 +648,43 @@ class AstEdit:
                                 raise ValueError(
                                     f"replacement metavar ${item_meta[0]} was not captured by the pattern"
                                 )
-                            if isinstance(captured, ast.Module):
-                                new_items.extend(copy.deepcopy(captured.body))
-                            else:
-                                new_items.append(copy.deepcopy(captured))
+                            if not isinstance(captured, ast.Module):
+                                raise ValueError(
+                                    f"replacement metavar ${item_meta[0]} (many) captured a single node, not a node list"
+                                )
+                            new_items.extend(copy.deepcopy(captured.body))
                             continue
-                        new_items.append(self._substitute(item, captures))
+                        if item_meta is not None and not item_meta[1]:
+                            captured = captures.get(item_meta[0])
+                            if captured is None:
+                                raise ValueError(
+                                    f"replacement metavar ${item_meta[0]} was not captured by the pattern"
+                                )
+                            if isinstance(captured, ast.Module):
+                                raise ValueError(
+                                    f"replacement metavar ${item_meta[0]} captured a node list but was used as a single node"
+                                )
+                            new_items.append(copy.deepcopy(captured))
+                            continue
+                        sub_item = self._substitute(item, captures)
+                        if isinstance(sub_item, ast.Module):
+                            raise ValueError("replacement metavar captured a node list used as a single node")
+                        new_items.append(sub_item)
                     else:
                         new_items.append(item)
                 setattr(node, field_name, new_items)
             elif isinstance(value, ast.AST):
-                setattr(node, field_name, self._substitute(value, captures))
+                sub_value = self._substitute(value, captures)
+                if isinstance(sub_value, ast.Module):
+                    raise ValueError("replacement metavar captured a node list used as a single node")
+                setattr(node, field_name, sub_value)
         return node
 
     @staticmethod
     def replace_lines(text: str, pattern: str, replacement: str, *, path=None) -> tuple[str, int]:
         """Line-mode fallback: literal per-line replacement for non-Python text."""
         _reject_skill_edit(text, path)
+        _reject_enforcement_edit(text, path)
         _reject_state_store_edit(text, path)
         count = 0
         out_lines: list[str] = []
@@ -1119,7 +1189,21 @@ class ManageSkill:
             )
         return target
 
+    def _write_no_follow(self, path: Path, document: str) -> None:
+        import os
+
+        path = self._checked_skill_path(Path(path).parent.name)
+        try:
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        except OSError as exc:
+            raise SkillValidationError(f"Skill path for {path.parent.name!r} is a symlink; refusing to follow it.") from exc
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(document)
+
     def _checked_skill_path(self, name: str) -> Path:
+        raw_dir = self._root / sanitize_skill_name(name)
+        if raw_dir.is_symlink():
+            raise SkillValidationError(f"Skill path for {name!r} is a symlink; refusing to follow it outside the skills root.")
         skill_dir = self._skill_dir(name)
         path = skill_dir / "SKILL.md"
         if path.is_symlink():
@@ -1167,7 +1251,7 @@ class ManageSkill:
         )
         skill_dir.mkdir(parents=True, exist_ok=True)
         path = self._checked_skill_path(safe)
-        path.write_text(document, encoding="utf-8")
+        self._write_no_follow(path, document)
         return path
 
     def update(self, name: str, description: str, body: str, **kwargs) -> Path:
@@ -1182,13 +1266,13 @@ class ManageSkill:
             expected_detail=skill_approval_detail(safe, description, body),
         )
         path = self._checked_skill_path(safe)
-        path.write_text(document, encoding="utf-8")
+        self._write_no_follow(path, document)
         return path
 
     def read(self, name: str) -> str:
         """Return a skill's SKILL.md text, validating it on the way out."""
         safe = sanitize_skill_name(name)
-        path = self._skill_dir(safe) / "SKILL.md"
+        path = self._checked_skill_path(safe)
         if not path.exists():
             raise SkillValidationError(f'Skill "{safe}" does not exist.')
         text = path.read_text(encoding="utf-8")
@@ -1199,7 +1283,7 @@ class ManageSkill:
         """Remove a skill's directory; refuse if it does not exist."""
         safe = sanitize_skill_name(name)
         skill_dir = self._skill_dir(safe)
-        path = skill_dir / "SKILL.md"
+        path = self._checked_skill_path(safe)
         if not path.exists():
             raise SkillValidationError(f'Skill "{safe}" does not exist.')
         if any(entry.name != "SKILL.md" for entry in skill_dir.iterdir()):

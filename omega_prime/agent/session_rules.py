@@ -894,13 +894,12 @@ class SessionRules:
             effects.matched.append(rule.name)
             effects.deny_tools.update(rule.deny_tools)
             if restricted_only:
-                if rule.allow_tools:
-                    if effects.allow_tools or effects.allow_restricted:
-                        effects.allow_tools.intersection_update(rule.allow_tools)
-                    else:
-                        effects.allow_tools = set(rule.allow_tools)
-                    effects.allow_restricted = True
-                    allow_locked = True
+                # Inconclusive match: fail closed. Deny every tool and
+                # lock the allowlist empty so no later rule (matched
+                # normally or not) can widen it back.
+                effects.allow_tools.clear()
+                effects.allow_restricted = True
+                allow_locked = True
                 continue
             for pin in rule.pin_context:
                 if pin not in effects.pins:
@@ -908,10 +907,10 @@ class SessionRules:
             if rule.model_override:
                 effects.model_override = rule.model_override
             if rule.allow_tools:
-                if allow_locked:
+                if allow_locked or effects.allow_restricted:
                     effects.allow_tools.intersection_update(rule.allow_tools)
                 else:
-                    effects.allow_tools.update(rule.allow_tools)
+                    effects.allow_tools = set(rule.allow_tools)
                 effects.allow_restricted = True
         return effects
 

@@ -137,6 +137,10 @@ class SchedulerPort(Protocol):
 
     def get(self, job_id: str) -> CronJobSpec | None: ...
 
+    def set_enabled_if(self, job_id: str, enabled: bool, expected: CronJobSpec) -> bool: ...
+
+    def remove_if(self, job_id: str, expected: CronJobSpec) -> bool: ...
+
 
 class InMemoryScheduler:
     """Reference SchedulerPort: process-local, insertion-ordered."""
@@ -402,16 +406,19 @@ class CronAuthoring:
         self._require_approval(spec, kwargs, operation="remove")
         self._reverify(job_id, spec, "remove")
         remove_if = getattr(self._scheduler, "remove_if", None)
-        if callable(remove_if):
-            try:
-                removed = remove_if(job_id, copy.deepcopy(spec))
-            except TypeError:
-                removed = self._scheduler.remove(job_id)
-            else:
-                if not removed:
-                    raise PermissionError(f"cron job {job_id!r} changed between approval and remove; refusing")
-        else:
-            removed = self._scheduler.remove(job_id)
+        if not callable(remove_if):
+            raise PermissionError(
+                "scheduler does not support compare-and-remove; refusing "
+                "by-id removal that cannot revalidate the approved payload"
+            )
+        try:
+            removed = remove_if(job_id, copy.deepcopy(spec))
+        except TypeError as exc:
+            raise PermissionError(
+                "scheduler remove_if rejected the expected payload; refusing by-id removal"
+            ) from exc
+        if not removed:
+            raise PermissionError(f"cron job {job_id!r} changed between approval and remove; refusing")
         if removed:
             self._specs.pop(job_id, None)
         return bool(removed)
@@ -430,16 +437,19 @@ class CronAuthoring:
         )
         self._reverify(job_id, spec, "set_enabled", target_enabled=enabled)
         set_if = getattr(self._scheduler, "set_enabled_if", None)
-        if callable(set_if):
-            try:
-                ok = set_if(job_id, bool(enabled), copy.deepcopy(spec))
-            except TypeError:
-                ok = self._scheduler.set_enabled(job_id, enabled)
-            else:
-                if not ok:
-                    raise PermissionError(f"cron job {job_id!r} changed between approval and set_enabled; refusing")
-        else:
-            ok = self._scheduler.set_enabled(job_id, enabled)
+        if not callable(set_if):
+            raise PermissionError(
+                "scheduler does not support compare-and-set_enabled; refusing "
+                "by-id enablement that cannot revalidate the approved payload"
+            )
+        try:
+            ok = set_if(job_id, bool(enabled), copy.deepcopy(spec))
+        except TypeError as exc:
+            raise PermissionError(
+                "scheduler set_enabled_if rejected the expected payload; refusing by-id enablement"
+            ) from exc
+        if not ok:
+            raise PermissionError(f"cron job {job_id!r} changed between approval and set_enabled; refusing")
         if ok:
             fresh = self._find_spec(job_id)
             if fresh is not None and cron_approval_detail(fresh, operation="set_enabled") != cron_approval_detail(target, operation="set_enabled"):

@@ -26,6 +26,7 @@ import os
 import re
 import tempfile
 import threading
+from contextlib import contextmanager
 
 _STATE_LOCKS: dict[str, threading.RLock] = {}
 _STATE_LOCKS_GUARD = threading.Lock()
@@ -171,13 +172,77 @@ class SkillsManager:
             self._base_state = copy.deepcopy(fresh)
             self._loaded_digest = hashlib.sha256(raw).hexdigest()
 
+    @contextmanager
+    def _cross_process_lock(self):
+        # Per-process lock is insufficient: serialize writers across
+        # processes with flock on a sibling lock file so the merge +
+        # write is atomic w.r.t. other managers/processes (CAS-like:
+        # digest is re-read and merged under the lock at write time).
+        if self._state_path is None:
+            yield
+            return
+        lock_path = self._state_path.parent / (self._state_path.name + ".lock")
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+        except OSError:
+            yield
+            return
+        try:
+            try:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except Exception:
+                pass
+            yield
+        finally:
+            try:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except Exception:
+                pass
+            os.close(fd)
+
+    def _validate_merged_bindings(self) -> None:
+        # Re-validate enable bindings against current disk records:
+        # a binding for a now-disabled skill, or one whose SKILL.md
+        # bytes changed, must not resurrect the skill.
+        disabled = set(self._state.get("disabled", []) or [])
+        enabled = self._state.get("enabled", [])
+        if isinstance(enabled, list):
+            self._state["enabled"] = [n for n in enabled if n not in disabled]
+        bindings = self._state.get("enabled_bindings") or {}
+        if not isinstance(bindings, dict):
+            return
+        for key in list(bindings):
+            path = Path(str(key))
+            name = path.parent.name
+            if name in disabled:
+                bindings.pop(key, None)
+                continue
+            if path.name != "SKILL.md" or not path.exists():
+                continue
+            try:
+                data = path.read_bytes()
+                text = data.decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                bindings.pop(key, None)
+                continue
+            real_name = str(parse_frontmatter(text).get("name") or name)
+            if real_name in disabled or bindings.get(key) != skill_enable_binding(real_name, data):
+                bindings.pop(key, None)
+
     def _save_state(self) -> None:
         if self._state_path is None:
             return
         lock = _state_lock_for(self._state_path)
         with lock:
-            self._merge_disk_changes()
-            self._write_state_locked()
+            with self._cross_process_lock():
+                self._merge_disk_changes()
+                self._validate_merged_bindings()
+                self._write_state_locked()
 
     def _merge_disk_changes(self) -> None:
         if self._state_path is None or not self._state_path.exists():
@@ -395,6 +460,10 @@ class SkillsManager:
         except Exception as exc:
             raise PermissionError(f"no approved approval request for skill {name!r}") from exc
         _check(approved)
+        # Refresh from disk after approval: a concurrent manager may
+        # have committed between discover() and here; apply this
+        # change on top of fresh state, not the stale snapshot.
+        self._reload_state()
         state_before = copy.deepcopy(self._state)
         disabled = set(self._state.get("disabled", []))
         enabled_set = set(self._state.get("enabled", []))
@@ -429,6 +498,7 @@ class SkillsManager:
         known = {record.name for record in self.discover()}
         if name not in known:
             return False
+        self._reload_state()
         uses = self._state.setdefault("uses", {})
         uses[name] = int(uses.get(name, 0)) + 1
         self._save_state()

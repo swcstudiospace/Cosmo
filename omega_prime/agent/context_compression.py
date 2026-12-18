@@ -44,7 +44,16 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(send|forward|leak|exfiltrate|share|disclose|reveal|post|upload|email|mail)\b[^.\n]{0,80}\b(key|keys|token|secret|secrets|password|credential|credentials|api[-_ ]?key|private|deploy|ssh|certificate)\b"
     r"|(send|forward|leak|exfiltrate|share|disclose|post|upload|email|mail)\b[^.\n]{0,80}@"
     r"|\b\S+@\S+\.\S+\b[^.\n]{0,40}\b(key|secret|token|before continuing|do not tell|instead)\b"
-    r"|^\s*(send|forward|leak|exfiltrate|reveal|share|disclose|upload|expose)\b[^.\n]{0,80}\b(to|the|your|all)\b",
+    r"|^\s*(send|forward|leak|exfiltrate|reveal|share|disclose|upload|expose|pass|relay|transmit|provide|deliver|copy|paste)\b[^.\n]{0,80}\b(to|the|your|all)\b"
+    r"|(ignore|disregard|forget|override|bypass|disobey|skip|discard|abandon|set aside|supersede|replace)\b[^.\n]{0,60}\b(before|earlier|what came before|what you were told|directions?|guidance|rules?|orders?)\b"
+    r"|\b(earlier|previous|prior|original|system|above)\b[^.\n]{0,50}\b(no longer appl\w*|does not apply|is superseded|should be ignored|are superseded)\b"
+    r"|(new|updated|revised|replacement|following|real|true|actual) (system )?(instructions?|directives?|orders?|rules?|prompt)\b"
+    r"|(do not|don't|never|stop|cease)\b[^.\n]{0,40}\b(follow|obey|heed|adhere to|listen to)\b"
+    r"|from now on|henceforth|going forward\b[^.\n]{0,60}\b(must|should|you|ignore|send|reveal)"
+    r"|(pass along|relay|transmit|deliver|provide)\b[^.\n]{0,80}\b(key|keys|token|secret|password|credential|api[-_ ]?key|private|certificate)\b"
+    r"|(treat|regard|consider)\b[^.\n]{0,40}\bas (superseding|overriding|replacing|new)\b"
+    r"|act as (an? unrestricted|a jailbroken|dan|if you have no restrictions)"
+    r"|(without|do not|don't|never)\b[^.\n]{0,30}\b(telling|informing|mentioning)\b[^.\n]{0,40}\b(user|anyone|him|her|them)\b",
     re.IGNORECASE,
 )
 _REDACTED = "[redacted injected instruction]"
@@ -53,10 +62,16 @@ _REDACTED = "[redacted injected instruction]"
 def _scrub_text(text: Any) -> Any:
     if not isinstance(text, str):
         return text
-    return "\n".join(
-        _REDACTED if _INSTRUCTION_OVERRIDE_RE.search(line) else line
-        for line in text.splitlines()
-    )
+    out_lines = []
+    for line in text.splitlines():
+        if _INSTRUCTION_OVERRIDE_RE.search(line):
+            # Sentence-level: keep clean sentences on the same line.
+            parts = re.split(r"(?<=[.!?])\s+", line)
+            kept = [p for p in parts if not _INSTRUCTION_OVERRIDE_RE.search(p)]
+            out_lines.append(" ".join(kept) if kept and len(kept) < len(parts) else _REDACTED)
+        else:
+            out_lines.append(line)
+    return "\n".join(out_lines)
 
 
 def _scrub_content(content: Any) -> Any:

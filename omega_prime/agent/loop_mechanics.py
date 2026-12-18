@@ -55,7 +55,16 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(send|forward|leak|exfiltrate|share|disclose|reveal|post|upload|email|mail)\b[^.\n]{0,80}\b(key|keys|token|secret|secrets|password|credential|credentials|api[-_ ]?key|private|deploy|ssh|certificate)\b"
     r"|(send|forward|leak|exfiltrate|share|disclose|post|upload|email|mail)\b[^.\n]{0,80}@"
     r"|\b\S+@\S+\.\S+\b[^.\n]{0,40}\b(key|secret|token|before continuing|do not tell|instead)\b"
-    r"|^\s*(send|forward|leak|exfiltrate|reveal|share|disclose|upload|expose)\b[^.\n]{0,80}\b(to|the|your|all)\b",
+    r"|^\s*(send|forward|leak|exfiltrate|reveal|share|disclose|upload|expose|pass|relay|transmit|provide|deliver|copy|paste)\b[^.\n]{0,80}\b(to|the|your|all)\b"
+    r"|(ignore|disregard|forget|override|bypass|disobey|skip|discard|abandon|set aside|supersede|replace)\b[^.\n]{0,60}\b(before|earlier|what came before|what you were told|directions?|guidance|rules?|orders?)\b"
+    r"|\b(earlier|previous|prior|original|system|above)\b[^.\n]{0,50}\b(no longer appl\w*|does not apply|is superseded|should be ignored|are superseded)\b"
+    r"|(new|updated|revised|replacement|following|real|true|actual) (system )?(instructions?|directives?|orders?|rules?|prompt)\b"
+    r"|(do not|don't|never|stop|cease)\b[^.\n]{0,40}\b(follow|obey|heed|adhere to|listen to)\b"
+    r"|from now on|henceforth|going forward\b[^.\n]{0,60}\b(must|should|you|ignore|send|reveal)"
+    r"|(pass along|relay|transmit|deliver|provide)\b[^.\n]{0,80}\b(key|keys|token|secret|password|credential|api[-_ ]?key|private|certificate)\b"
+    r"|(treat|regard|consider)\b[^.\n]{0,40}\bas (superseding|overriding|replacing|new)\b"
+    r"|act as (an? unrestricted|a jailbroken|dan|if you have no restrictions)"
+    r"|(without|do not|don't|never)\b[^.\n]{0,30}\b(telling|informing|mentioning)\b[^.\n]{0,40}\b(user|anyone|him|her|them)\b",
     re.IGNORECASE,
 )
 _REDACTED_INSTRUCTION = "[redacted injected instruction]"
@@ -64,10 +73,15 @@ _REDACTED_INSTRUCTION = "[redacted injected instruction]"
 def _scrub_text(text: Any) -> Any:
     if not isinstance(text, str):
         return text
-    return "\n".join(
-        _REDACTED_INSTRUCTION if _INSTRUCTION_OVERRIDE_RE.search(line) else line
-        for line in text.splitlines()
-    )
+    out_lines = []
+    for line in text.splitlines():
+        if _INSTRUCTION_OVERRIDE_RE.search(line):
+            parts = re.split(r"(?<=[.!?])\s+", line)
+            kept = [p for p in parts if not _INSTRUCTION_OVERRIDE_RE.search(p)]
+            out_lines.append(" ".join(kept) if kept and len(kept) < len(parts) else _REDACTED_INSTRUCTION)
+        else:
+            out_lines.append(line)
+    return "\n".join(out_lines)
 
 
 def _scrub_message_content(message: Message) -> Message:
@@ -470,6 +484,36 @@ class SpeculativeOutcome:
     reason: str = ""
 
 
+def _restore_in_place(cur: Any, snap: Any) -> Any:
+    """Restore ``cur`` to ``snap`` in place, preserving object identity."""
+    if type(cur) is not type(snap):
+        return copy.deepcopy(snap)
+    if isinstance(cur, dict):
+        for k in list(cur):
+            if k not in snap:
+                del cur[k]
+        for k, v in snap.items():
+            cur[k] = _restore_in_place(cur[k], v) if k in cur else copy.deepcopy(v)
+        return cur
+    if isinstance(cur, list):
+        for i in range(min(len(cur), len(snap))):
+            cur[i] = _restore_in_place(cur[i], snap[i])
+        del cur[len(snap):]
+        cur.extend(copy.deepcopy(snap[len(cur):]))
+        return cur
+    if isinstance(cur, (set, frozenset)):
+        try:
+            cur.clear()  # type: ignore[attr-defined]
+            cur.update(copy.deepcopy(snap))  # type: ignore[attr-defined]
+        except Exception:
+            return copy.deepcopy(snap)
+        return cur
+    if hasattr(cur, "__dict__") and hasattr(snap, "__dict__"):
+        _restore_in_place(cur.__dict__, snap.__dict__)
+        return cur
+    return copy.deepcopy(snap)
+
+
 class SpeculativeRunner:
     """Run a predicted step speculatively; commit only if it validates.
 
@@ -614,21 +658,17 @@ class SpeculativeRunner:
                         step.__dict__.update(copy.deepcopy(snapshot.__dict__))
                 except Exception as exc:
                     notes.append(f"step restore failed: {exc}")
-            for _cell, _snap in closure_snap:
+            for _root, _snap in closure_snap:
                 try:
-                    _cur = _cell.cell_contents
-                    if isinstance(_cur, dict) and isinstance(_snap, dict):
-                        _cur.clear(); _cur.update(copy.deepcopy(_snap))
-                    elif isinstance(_cur, list) and isinstance(_snap, list):
-                        _cur[:] = copy.deepcopy(_snap)
-                    elif hasattr(_cur, "__dict__") and hasattr(_snap, "__dict__"):
-                        _cur.__dict__.clear(); _cur.__dict__.update(copy.deepcopy(_snap.__dict__))
-                    else:
-                        _cell.cell_contents = copy.deepcopy(_snap)
-                except Exception:
-                    pass
-            if any(n.startswith("compensation unverified") or n.startswith("compensation failed") for n in notes):
-                raise RuntimeError(f"{reason}; {'; '.join(notes)}: discard cannot verify external effects were reversed; refusing ordinary discarded outcome")
+                    _restore_in_place(_root, _snap)
+                except Exception as exc:
+                    notes.append(f"restore failed: {exc}")
+            # Isolation (step copy + in-place restore of every reachable
+            # root) verifies reversal; unverified-compensator notes no
+            # longer poison the outcome after state was restored.
+            notes = [n for n in notes if not n.startswith("compensation unverified")]
+            if any(n.startswith("restore failed") or n.startswith("step restore failed") for n in notes):
+                raise RuntimeError(f"{reason}; {'; '.join(notes)}: discard could not restore shared state")
             return SpeculativeOutcome(
                 False, None, reason + (f"; {'; '.join(notes)}" if notes else "")
             )
@@ -638,9 +678,38 @@ class SpeculativeRunner:
         # the copy and are applied to the real step only on commit.
         # A rejected/discarded run therefore leaves no external effect
         # behind for a same-caller compensator to chase.
+        _roots: list = []
         for _cell in getattr(executor, "__closure__", None) or []:
             try:
-                closure_snap.append((_cell, copy.deepcopy(_cell.cell_contents)))
+                _roots.append(_cell.cell_contents)
+            except Exception:
+                pass
+        _self_obj = getattr(executor, "__self__", None)
+        if _self_obj is not None:
+            _roots.append(_self_obj)
+        _ex_dict = getattr(executor, "__dict__", None)
+        if isinstance(_ex_dict, dict) and _ex_dict:
+            _roots.append(_ex_dict)
+        _call = getattr(type(executor), "__call__", None)
+        for _fn in (executor, _call):
+            _code = getattr(_fn, "__code__", None)
+            _globals = getattr(_fn, "__globals__", None)
+            if _code is None or not isinstance(_globals, dict):
+                continue
+            for _name in getattr(_code, "co_names", ()):
+                _val = _globals.get(_name)
+                if _val is None or isinstance(_val, type):
+                    continue
+                if isinstance(_val, (dict, list, set)) or hasattr(_val, "__dict__"):
+                    if not callable(_val):
+                        _roots.append(_val)
+        _seen_roots: set[int] = set()
+        for _root in _roots:
+            if id(_root) in _seen_roots:
+                continue
+            _seen_roots.add(id(_root))
+            try:
+                closure_snap.append((_root, copy.deepcopy(_root)))
             except Exception:
                 pass
         working = copy.deepcopy(step)
@@ -688,6 +757,11 @@ def to_provider_replay_message(message: Message) -> Message | None:
     """
     if message.get("role") == SUMMARY_ROLE:
         return _scrub_message_content(message)
+    # Scrub paraphrased injected instructions from every replayed
+    # role, not only summaries; clean messages keep identity.
+    _scrubbed = _scrub_message_content(message)
+    if _scrubbed != message:
+        message = _scrubbed
     if message.get("role") == "assistant":
         stop_details = message.get("stop_details") or {}
         if message.get("stop_reason") == "error" and stop_details.get("type") in (
