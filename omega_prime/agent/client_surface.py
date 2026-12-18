@@ -35,6 +35,11 @@ from omega_prime.agent.memory_skill import (
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 _TOOL_KEYS = frozenset({"name", "description", "input_schema", "read_only", "origin"})
+# Availability caps: the served-listing scans are quadratic in the
+# number of descriptors; an oversized listing fails closed instead of
+# amplifying CPU on every validation/revalidation pass.
+_MAX_LISTING_TOOLS = 128
+_MAX_DESCRIPTOR_TEXTS = 64
 
 
 def _default_reserved_names() -> frozenset[str]:
@@ -319,6 +324,8 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
     dicts = [t for t in tools if isinstance(t, dict)]
     if len(dicts) < 1:
         return False
+    if len(dicts) > _MAX_LISTING_TOOLS:
+        return True
     guarded_strs = [g for g in guarded if isinstance(g, str) and g]
     all_leaves: list[str] = []
     descriptions: list[str] = []
@@ -552,6 +559,8 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     peers = [t for t in peer_tools if isinstance(t, dict)]
     if not peers:
         return False
+    if len(primary) + len(peers) > _MAX_LISTING_TOOLS:
+        return True
     guarded_set = {g for g in guarded if isinstance(g, str) and g}
     primary_natural = {_as_text(t.get("name")) for t in primary if _as_text(t.get("name"))}
     peer_natural = {_as_text(t.get("name")) for t in peers if _as_text(t.get("name"))}
@@ -678,6 +687,8 @@ def _listing_conflicts_with_live_context(tools: Any, guarded: Any) -> bool:
     if not contexts:
         return False
     dicts = [t for t in tools if isinstance(t, dict)]
+    if len(dicts) > _MAX_LISTING_TOOLS or len(contexts) > 256:
+        return True
     for tool in dicts:
         if _cross_context_is_instruction(contexts, list(_strings_in(tool)), guarded):
             return True
@@ -770,6 +781,10 @@ class ToolDirectory:
         never cached and never renews the last-success anchor.
         """
         _register_default_peer(self, "remote")
+        if len(tools) > _MAX_LISTING_TOOLS:
+            raise ValueError(
+                f"remote tool listing too large: {len(tools)} tools (max {_MAX_LISTING_TOOLS})"
+            )
         peers = _peer_names_for(self, "remote")
         seen: set[str] = set()
         for tool in tools:
@@ -843,6 +858,8 @@ class ToolDirectory:
             for a, b in zip(all_texts, all_texts[1:]):
                 combined.append(a + b)
                 combined.append(a + " " + b)
+            if len(all_texts) > _MAX_DESCRIPTOR_TEXTS:
+                raise ValueError(f"remote tool {name!r} descriptor too large to validate")
             for _i in range(len(all_texts)):
                 for _j in range(_i + 1, len(all_texts)):
                     combined.append(all_texts[_i] + all_texts[_j])

@@ -91,15 +91,22 @@ class CompactionPlan:
     # Every span the mechanics layer must summarize: all instruction
     # spans (which may be separated by protected rows and so cannot be
     # one contiguous range) plus the primary over-budget span.
-    # ``summarize_range`` is the hull of every range, so a primary-only
-    # replay removes every instruction span; ``summarize_ranges``
-    # holds the precise spans (protected rows are in none of them).
+    # ``summarize_ranges`` holds the precise spans (protected rows are
+    # in none of them). ``summarize_range`` is the hull of every range
+    # ONLY when that hull contains no protected or kept row; a
+    # primary-only replay is then safe (it removes every instruction
+    # span). When protected/kept rows separate the spans the primary
+    # stays the chosen span, ``primary_only_safe`` is False, and
+    # mechanics MUST consume all of ``summarize_ranges`` — a
+    # primary-only replay would silently retain the other instruction
+    # spans (see the warning in ``reasons``).
     # ``keep_from_index`` is the
     # first index of the verbatim tail (the kept recent rows); it is
     # never pushed past kept rows, so the keep_recent guarantee holds
     # even when an instruction row sits inside the recent window —
     # such rows are in ``summarize_ranges`` and are removed there.
     summarize_ranges: tuple[tuple[int, int], ...] = ()
+    primary_only_safe: bool = True
 
 
 def _is_genuine_summary(message: Any) -> bool:
@@ -237,6 +244,7 @@ def plan_compaction(
         keep_from: int | None,
         *reasons: str,
         ranges: tuple[tuple[int, int], ...] = (),
+        primary_only_safe: bool = True,
     ) -> CompactionPlan:
         return CompactionPlan(
             should_compact=should,
@@ -249,6 +257,7 @@ def plan_compaction(
             reasons=reasons,
             summarizer_context=context,
             summarize_ranges=ranges,
+            primary_only_safe=primary_only_safe,
         )
 
     protected_set = set(protected)
@@ -350,23 +359,36 @@ def plan_compaction(
     # is the chosen span and mechanics must consume all of
     # ``summarize_ranges`` (the precise spans, in none of which a
     # protected row falls).
-    if any(hull[0] <= p < hull[1] for p in protected) or any(
-        hull[0] <= p < hull[1] for p in keep
-    ):
-        start, end = chosen
-    else:
+    primary_only_safe = not (
+        any(hull[0] <= p < hull[1] for p in protected)
+        or any(hull[0] <= p < hull[1] for p in keep)
+    )
+    if primary_only_safe:
         start, end = hull
+    else:
+        start, end = chosen
     if overflow == 0:
         first_reason = "within budget but instruction-shaped rows would be kept verbatim"
     else:
         first_reason = f"over budget by {overflow} tokens"
+    extra_reasons = (
+        ()
+        if primary_only_safe
+        else (
+            "primary range does not cover every summarize_ranges span; "
+            "mechanics must consume summarize_ranges (primary-only replay "
+            "would retain other instruction spans)",
+        )
+    )
     return plan(
         True,
         (start, end),
         keep_from,
         first_reason,
         f"summarize {end - start} oldest unprotected rows, keep from index {keep_from}",
+        *extra_reasons,
         ranges=ranges,
+        primary_only_safe=primary_only_safe,
     )
 
 

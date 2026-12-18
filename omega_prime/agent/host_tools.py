@@ -230,6 +230,8 @@ class HostBridge:
         # Mirror ToolDirectory._validate_tools: all pairs, triples,
         # and directive-fragment pooling, so filler between fragments
         # in a lone descriptor cannot evade the adjacent-only scan.
+        if len(all_texts) > 64:
+            raise ValueError(f"host tool {tool.name!r} descriptor too large to validate")
         for _i in range(len(all_texts)):
             for _j in range(_i + 1, len(all_texts)):
                 combined.append(all_texts[_i] + all_texts[_j])

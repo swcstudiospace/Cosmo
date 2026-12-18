@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import secrets
+import warnings
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -116,7 +118,10 @@ def _is_unguessable(value: Any) -> bool:
     if not isinstance(value, str) or len(value) < _MIN_SESSION_ID_LENGTH:
         return False
     lowered = value.lower()
-    if any(w in lowered for w in _PREDICTABLE_WORDS):
+    # Predictable template words count when delimited (a random
+    # base64 id merely containing the substring by chance is not a
+    # template); delimited ids like "alice-owner-token-0001" still fail.
+    if any(p in _PREDICTABLE_WORDS for p in re.split(r"[^a-z0-9]+", lowered) if p):
         return False
     if len(set(value)) < 8:
         return False
@@ -137,6 +142,16 @@ def _is_unguessable(value: Any) -> bool:
                 codes[k + 1] - codes[k] == -1 for k in range(4)
             ):
                 return False
+        if i >= 3:
+            # 4-runs within one class ("abcd", "1234") are template-like
+            # even when interleaved with the other class.
+            seq4 = value[i - 3 : i + 1]
+            if seq4.isalpha() or seq4.isdigit():
+                codes4 = [ord(c) for c in seq4]
+                if all(codes4[k + 1] - codes4[k] == 1 for k in range(3)) or all(
+                    codes4[k + 1] - codes4[k] == -1 for k in range(3)
+                ):
+                    return False
     counts: dict[str, int] = {}
     for ch in value:
         counts[ch] = counts.get(ch, 0) + 1
@@ -152,10 +167,16 @@ def _is_unguessable(value: Any) -> bool:
     # short random tokens (a 16-char hex token has ~10 distinct
     # chars in expectation), so token-like charset plus the global
     # diversity/run/predictable-word checks above are the gate here.
+    # Exact repetition of a shorter block ("a3f9c1e8" x2) is a template,
+    # and short tokens need a minimum sample entropy on top of the
+    # distinct-count floor ("abcd1234abcd1234" fails both).
+    if any(n % p == 0 and value == value[:p] * (n // p) for p in range(1, n // 2 + 1)):
+        return False
     return (
         n >= _MIN_SESSION_ID_LENGTH
         and all(ch.isalnum() or ch in "-_" for ch in value)
         and len(set(value)) >= 8
+        and entropy_per_char >= 2.8
     )
 
 
@@ -351,7 +372,14 @@ class SessionIndex:
         *,
         trusted_system: str | None = None,
         trusted_summary: Any = None,
+        allow_legacy_ids: bool = False,
     ) -> None:
+        # Migration path: allow_legacy_ids=True accepts pre-existing
+        # short ids/owners with a DeprecationWarning so stored sessions
+        # stay readable while callers move to minted ids. Default False
+        # keeps the strict unguessable floor.
+        self._allow_legacy_ids = allow_legacy_ids
+        self._legacy_ids: set[str] = set()
         self._sessions: dict[str, SessionRecord] = {}
         self._owners: dict[str, str] = {}
         # Per-session anchors effective at add() time, so plan_resume()
@@ -382,8 +410,22 @@ class SessionIndex:
         and a redacted copy (id only) is returned, never its contents.
         """
         stored = copy.deepcopy(record)
+        is_legacy_id = False
         if not _is_unguessable(stored.session_id):
-            raise ValueError(f"invalid session_id: {stored.session_id!r}")
+            if (
+                self._allow_legacy_ids
+                and isinstance(stored.session_id, str)
+                and stored.session_id
+            ):
+                warnings.warn(
+                    f"legacy session_id {stored.session_id!r} accepted; "
+                    "mint an unguessable id (>=16 chars) and re-add to migrate",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                is_legacy_id = True
+            else:
+                raise ValueError(f"invalid session_id: {stored.session_id!r}")
         eff_trusted_system = (
             self._trusted_system if trusted_system is _UNSET else trusted_system
         )
@@ -399,7 +441,9 @@ class SessionIndex:
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""
         existing = self._sessions.get(stored.session_id)
         if existing is None:
-            if not _is_unguessable(effective_owner):
+            if not _is_unguessable(effective_owner) and not (
+                is_legacy_id and isinstance(effective_owner, str) and effective_owner
+            ):
                 raise ValueError(
                     "session owner required to claim a session_id "
                     f"(at least {_MIN_OWNER_LENGTH} characters, unguessable)"
@@ -424,6 +468,8 @@ class SessionIndex:
         self._sessions[stored.session_id] = stored
         self._owners[stored.session_id] = effective_owner
         self._anchors[stored.session_id] = (eff_trusted_system, eff_trusted_summary)
+        if is_legacy_id:
+            self._legacy_ids.add(stored.session_id)
         return _public_copy(stored)
 
     def _can_read(self, session_id: str, owner: Any) -> bool:
@@ -432,6 +478,13 @@ class SessionIndex:
         if not isinstance(session_id, str):
             return False
         stored_owner = self._owners.get(session_id, "")
+        if session_id in getattr(self, "_legacy_ids", set()):
+            return (
+                bool(stored_owner)
+                and isinstance(owner, str)
+                and bool(owner)
+                and _owners_equal(owner, stored_owner)
+            )
         return (
             _is_unguessable(stored_owner)
             and _is_unguessable(owner)

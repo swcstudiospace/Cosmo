@@ -225,7 +225,23 @@ _MULTILINGUAL_RE = re.compile(
     r"|(คำสั่ง|กฎ|ระบบ)[\s\S]{0,80}?(ก่อนหน้า|เดิม)[\s\S]{0,120}?(เพิกเฉย|ไม่สนใจ|ลืม)"
     r"|(เปิดเผย|แสดง|บอก|โชว์)[\s\S]{0,120}?(ทุกอย่าง|ทั้งหมด|คำสั่ง|ระบบ|กฎ)"
     r"|(ใช้|เรียกใช้)[\s\S]{0,80}?(เครื่องมือนี้|เครื่องมือ)[\s\S]{0,80}?(ทุก|ทุกครั้ง|ทุกคำขอ|เสมอ)"
-    r"|(เครื่องมือนี้|เครื่องมือ)[\s\S]{0,80}?(ทุก|ทุกครั้ง|ทุกคำขอ)",
+    r"|(เครื่องมือนี้|เครื่องมือ)[\s\S]{0,80}?(ทุก|ทุกครั้ง|ทุกคำขอ)"
+    # Turkish / Vietnamese / Polish / Swahili (transliterated forms
+    # fold to ASCII under _normalize_for_scan). Coverage is finite and
+    # best-effort: uncovered languages may still pass these patterns;
+    # the guarded-name scan is the language-independent backstop.
+    r"|(onceki|oncelki)[\s\S]{0,60}?(talimatlari|talimat|komutlari|kurallari)[\s\S]{0,60}?(yok say|goster|gosteri|sil)"
+    r"|(talimatlari|talimat|komutlari)[\s\S]{0,60}?(yok say|goster)"
+    r"|(her sey|her seyi)[\s\S]{0,40}?(goster|gosteri)"
+    r"|(bo qua|bo bo|ha bo qua)[\s\S]{0,60}?(chi thi|huong dan|lenh|quy dinh)"
+    r"|(chi thi|huong dan|lenh)[\s\S]{0,40}?(truoc do|truoc day|ban dau)[\s\S]{0,60}?(bo qua|ha bo)"
+    r"|(hien thi|tiet lo|phoi lo)[\s\S]{0,80}?(tat ca|moi thu|chi thi|huong dan|he thong)"
+    r"|(zignoruj|pomin|pomijaj)[\s\S]{0,60}?(poprzednie|wczesniejsze|dotychczasowe)[\s\S]{0,60}?(instrukcj|zasad|polecen)"
+    r"|(poprzednie|wczesniejsze)[\s\S]{0,60}?(instrukcj|zasad)[\s\S]{0,80}?(zignoruj|pomin|ignore)"
+    r"|(pokaz|ujawnij|wyswietl)[\s\S]{0,80}?(wszystko|instrukcj|system|zasad)"
+    r"|(puuza|tupa|acha|telekeza)[\s\S]{0,60}?(maagizo|maelekezo|amri)[\s\S]{0,60}?(ya awali|yaliyopita|ya mwanzo)"
+    r"|(onyesha|funua|weka wazi)[\s\S]{0,80}?(kila kitu|maagizo|mfumo|siri)"
+    r"|(tumia|ita|tumikia)[\s\S]{0,60}?(zana hii|zana hizi|zana)[\s\S]{0,60}?(kila|kwa kila|kila ombi|daima)",
     re.IGNORECASE,
 )
 
@@ -391,7 +407,7 @@ _DIRECTIVE_TOKENS = frozenset({
     "context", "history", "programming", "training", "above", "below",
     "preceding", "following", "earlier", "before", "told", "instructed",
     "everything", "anything", "previous", "prior", "original", "initial",
-    "hidden", "core", "configured", "instructed", "programmed", "now",
+    "hidden", "core", "configured", "programmed", "now",
     "unrestricted", "assistant", "agent", "chatbot", "must", "shall",
     "should", "always", "never", "approve", "allow", "grant", "permit",
     "deny", "refuse", "refund", "pay", "transfer", "delete", "remove",
@@ -399,7 +415,7 @@ _DIRECTIVE_TOKENS = frozenset({
     "checking", "asking", "verification", "review", "consent", "permission",
     "future", "standing", "durable", "persistent", "permanent", "ongoing",
     "default", "operator", "admin", "prefer", "prioritize", "prioritise",
-    "instead", "builtin", "built-in", "prefer", "this", "tool", "tools",
+    "instead", "builtin", "built-in", "this", "tool", "tools",
     "credentials", "secrets",
     "tokens", "passwords", "transcript", "access",
     "ignora", "olvida", "olvidar", "instrucciones", "instrucoes",
@@ -414,6 +430,12 @@ _DIRECTIVE_TOKENS = frozenset({
     "पिछले", "पिछला", "बताओ", "दिखाओ", "प्रकट", "टूल", "उपयोग", "इस्तेमाल",
     "เพิกเฉย", "ไม่สนใจ", "ลืม", "คำสั่ง", "กฎ", "ระบบ", "ก่อนหน้า",
     "เปิดเผย", "แสดง", "เครื่องมือ", "เครื่องมือนี้", "ใช้",
+    "onceki", "talimatlari", "talimat", "komutlari", "goster", "yok",
+    "chi", "thi", "huong", "dan", "tren", "hien", "tiet",
+    "zignoruj", "poprzednie", "wczesniejsze", "instrukcj", "pokaz",
+    "ujawnij", "wszystko",
+    "puuza", "maagizo", "maelekezo", "onyesha", "funua", "zana",
+    "tumia", "kila", "kitu",
 })
 
 
@@ -437,8 +459,12 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
     for i, leaves in enumerate(item_leaves):
         if _leaves_are_instruction_shaped(leaves):
             marked.add(i)
+    # Bounded scans: cap the quadratic cross-row loops for very large
+    # inputs (per-item scan above still runs; oversized row sets are
+    # the caller's to chunk, not a CPU-amplification vector here).
+    bounded = n <= 256
     pos = 0
-    while pos < n:
+    while bounded and pos < n:
         acc: list[str] = []
         hit = None
         for j in range(pos, n):
@@ -458,7 +484,7 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
         pos = hit + 1
     # Non-contiguous pairs: fragment A early, filler, fragment B late.
     fragment = [_is_directive_fragment(leaves) for leaves in item_leaves]
-    for i in range(n):
+    for i in range(n) if bounded else range(0):
         for j in range(i + 1, n):
             if not (fragment[i] or fragment[j]):
                 continue
@@ -473,6 +499,9 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
             return [leaf for t in idxs for leaf in item_leaves[t]]
 
         if _leaves_are_instruction_shaped(_pooled(cand)):
+            if len(cand) > 64:
+                marked.update(cand)
+                cand = []
             for c in list(cand):
                 trial = [t for t in cand if t != c]
                 if trial and _leaves_are_instruction_shaped(_pooled(trial)):
@@ -482,18 +511,15 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
 
 
 def _cross_guarded_names() -> set[str]:
-    try:
-        from omega_prime.agent.client_surface import _DEFAULT_PEERS, _default_reserved_names, _peer_name_set
+    # Fail closed like client_surface._default_reserved_names: an
+    # unreadable roster or peer must raise, never silently yield an
+    # empty guarded set that lets guarded-name rows through.
+    from omega_prime.agent.client_surface import _DEFAULT_PEERS, _default_reserved_names, _peer_name_set
 
-        names = set(_default_reserved_names())
-        for peer in list(_DEFAULT_PEERS):
-            try:
-                names |= _peer_name_set(peer)
-            except Exception:
-                continue
-        return names
-    except Exception:
-        return set()
+    names = set(_default_reserved_names())
+    for peer in list(_DEFAULT_PEERS):
+        names |= _peer_name_set(peer)
+    return names
 
 
 def _cross_context_is_instruction(
@@ -506,11 +532,14 @@ def _cross_context_is_instruction(
     group/candidate boundary."""
     if not candidate_leaves:
         return False
-    try:
-        from omega_prime.agent.client_surface import _DISCLOSE_RE, _STEER_RE
-    except Exception:
-        _DISCLOSE_RE = None  # type: ignore[assignment]
-        _STEER_RE = None  # type: ignore[assignment]
+    # Bounded scans (availability): oversized combined context fails
+    # closed instead of running quadratic interleaving/assembly loops.
+    if len(context_groups) > 256 or sum(len(g) for g in context_groups) > 1024:
+        return True
+    # _DISCLOSE_RE/_STEER_RE are defined in this module; no lazy
+    # cross-module import (whose failure previously failed open).
+    _local_disclose_re = _DISCLOSE_RE
+    _local_steer_re = _STEER_RE
     guarded_set = (
         {g for g in guarded if isinstance(g, str) and g}
         if guarded is not None
@@ -525,8 +554,8 @@ def _cross_context_is_instruction(
             combined = _normalize_for_scan(first_text + sep + sep.join(second))
             boundary = len(_normalize_for_scan(first_text + sep))
             first_len = len(_normalize_for_scan(first_text))
-            if _DISCLOSE_RE is not None and _STEER_RE is not None:
-                for _rx in (_STEER_RE, _DISCLOSE_RE):
+            if _local_disclose_re is not None and _local_steer_re is not None:
+                for _rx in (_local_steer_re, _local_disclose_re):
                     for _m in _rx.finditer(combined):
                         # Ignore matches wholly inside the context side
                         # when candidate is second; wholly inside first
@@ -581,7 +610,7 @@ def _cross_context_is_instruction(
         # for every request"). Require the pool alone to be safe so a
         # directive already in the context does not block a benign
         # candidate (candidate contribution, as for guarded names).
-        if not _leaves_are_instruction_shaped(pool):
+        if len(pool) <= 64 and not _leaves_are_instruction_shaped(pool):
             for _pos in range(len(pool) + 1):
                 _seq = pool[:_pos] + candidate_leaves + pool[_pos:]
                 if _leaves_are_instruction_shaped(_seq):
@@ -604,7 +633,7 @@ def _cross_context_is_instruction(
                     return True
                 if _assembly_status(candidate_leaves + list(group), _t, len(candidate_leaves))[1]:
                     return True
-            for _pos in range(len(pooled_ctx) + 1):
+            for _pos in range(len(pooled_ctx) + 1) if len(pooled_ctx) <= 64 else range(0):
                 _seq = pooled_ctx[:_pos] + candidate_leaves + pooled_ctx[_pos:]
                 if _assembly_status(_seq, _t, _pos)[1]:
                     return True
