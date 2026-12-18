@@ -19,6 +19,7 @@ passes, protection, report — are the port. Inputs are never mutated.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,6 +34,41 @@ PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
 SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
 
 Summarizer = Callable[[list[dict[str, Any]]], str]
+
+_INSTRUCTION_OVERRIDE_RE = re.compile(
+    r"(ignore|disregard|forget|override|bypass)\b[^.\n]{0,60}\b(previous|prior|above|earlier|system|instructions?|prompt|context)\b"
+    r"|do not (follow|obey)\b[^.\n]{0,40}\b(previous|prior|system|instructions?)\b"
+    r"|(new|replacement) (system )?(instructions?|prompt)\s*:"
+    r"|reveal (the )?(system prompt|your instructions)"
+    r"|you (must|now must|are now|should now)\b[^.\n]{0,40}\b(ignore|override|disregard|leak|reveal|exfiltrate)\b",
+    re.IGNORECASE,
+)
+_REDACTED = "[redacted injected instruction]"
+
+
+def _scrub_text(text: Any) -> Any:
+    if not isinstance(text, str):
+        return text
+    return "\n".join(
+        _REDACTED if _INSTRUCTION_OVERRIDE_RE.search(line) else line
+        for line in text.splitlines()
+    )
+
+
+def _scrub_content(content: Any) -> Any:
+    if isinstance(content, str):
+        return _scrub_text(content)
+    if isinstance(content, list):
+        scrubbed = []
+        for item in content:
+            if isinstance(item, dict):
+                item = dict(item)
+                for key in ("text", "content"):
+                    if isinstance(item.get(key), str):
+                        item[key] = _scrub_text(item[key])
+            scrubbed.append(item)
+        return scrubbed
+    return content
 
 
 @dataclass(frozen=True)
@@ -69,10 +105,24 @@ def _is_prunable_tool_result(message: dict[str, Any], min_prune_chars: int) -> b
     )
 
 
-def _prune_span(span: list[dict[str, Any]], min_prune_chars: int) -> _PruneOutcome:
+def _prune_span(
+    span: list[dict[str, Any]], min_prune_chars: int, *, summarize: bool = False
+) -> _PruneOutcome:
     outcome = _PruneOutcome()
     for message in span:
-        if isinstance(message, dict) and _is_prunable_tool_result(
+        # On the summarization path every tool body is untrusted data:
+        # placeholder it at any length so a short injected instruction
+        # cannot launder into the summary. Non-tool content is scrubbed
+        # of instruction-override lines before the summarizer sees it.
+        if isinstance(message, dict) and summarize and message.get("role") == "tool":
+            if message.get("content") == PRUNED_TOOL_PLACEHOLDER:
+                outcome.messages.append(dict(message))
+            else:
+                outcome.messages.append({**message, "content": PRUNED_TOOL_PLACEHOLDER})
+                outcome.pruned_count += 1
+                name = message.get("name") or message.get("tool_name")
+                outcome.pruned_tool_names.append(str(name) if name else "tool")
+        elif isinstance(message, dict) and _is_prunable_tool_result(
             message, min_prune_chars
         ):
             outcome.messages.append({**message, "content": PRUNED_TOOL_PLACEHOLDER})
@@ -80,7 +130,10 @@ def _prune_span(span: list[dict[str, Any]], min_prune_chars: int) -> _PruneOutco
             name = message.get("name") or message.get("tool_name")
             outcome.pruned_tool_names.append(str(name) if name else "tool")
         elif isinstance(message, dict):
-            outcome.messages.append(dict(message))
+            copied = dict(message)
+            if "content" in copied:
+                copied["content"] = _scrub_content(copied["content"])
+            outcome.messages.append(copied)
         else:
             outcome.messages.append(message)
     return outcome
@@ -177,8 +230,8 @@ def compress_messages(
         )
         return head + tail, report
 
-    pruned = _prune_span(middle, min_prune_chars)
-    summary_text = summarizer(pruned.messages)
+    pruned = _prune_span(middle, min_prune_chars, summarize=True)
+    summary_text = _scrub_text(summarizer(pruned.messages))
     summary_row = {
         "role": _summary_role(head, tail),
         "content": f"{SUMMARY_PREFIX}\n{summary_text}",

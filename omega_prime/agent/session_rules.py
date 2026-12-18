@@ -28,6 +28,8 @@ from typing import Protocol
 
 _MAX_PATTERN_LENGTH = 1000
 _MAX_MATCH_LENGTH = 10000
+_MAX_CHARSET_SIZE = 1024
+_MAX_TOTAL_CHARSET_SIZE = 8192
 _NESTED_QUANTIFIER_RE = re.compile(
     r"\([^()]*[*+?][^()]*\)\s*[*+?]|\([^()]*\{[^}]*\}[^()]*\)\s*[*+?]"
 )
@@ -181,16 +183,22 @@ def _charset_of_class(body: str):
         ):
             lo, hi = val, tokens[k + 2][1]
             if ord(lo) <= ord(hi):
-                if ord(hi) - ord(lo) > 1024:
+                if ord(hi) - ord(lo) > _MAX_CHARSET_SIZE:
                     return None  # cap expansion: treat as universal
+                if len(chars) + (ord(hi) - ord(lo) + 1) > _MAX_CHARSET_SIZE:
+                    return None  # aggregate cap across the whole class
                 chars.update(chr(x) for x in range(ord(lo), ord(hi) + 1))
             else:
                 chars.update({lo, "-", hi})
             k += 3
             continue
         if kind == "set":
+            if len(chars) + len(val) > _MAX_CHARSET_SIZE:
+                return None
             chars.update(val)
         else:
+            if len(chars) >= _MAX_CHARSET_SIZE:
+                return None
             chars.add(val)
         k += 1
     return chars
@@ -205,13 +213,15 @@ def _pattern_enables_casei(pattern: str) -> bool:
 
 
 def _fold_charset(charset):
-    if charset is None:
+    if charset is None or len(charset) > _MAX_CHARSET_SIZE:
         return None
     folded = set(charset)
     for ch in charset:
         for variant in (ch.lower(), ch.upper(), ch.casefold()):
             if len(variant) == 1:
                 folded.add(variant)
+                if len(folded) > _MAX_CHARSET_SIZE:
+                    return None
     return folded
 
 
@@ -219,6 +229,7 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
     """True for 2+ quantified atoms with overlapping charsets (e.g. ``^[a]*a[a]*b$``)."""
     casei = _pattern_enables_casei(pattern)
     seen: list = []
+    total_charset_size = 0
     i, n = 0, len(pattern)
     while i < n:
         c = pattern[i]
@@ -318,6 +329,12 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
             i += 1
         if casei:
             charset = _fold_charset(charset)
+        if charset is not None:
+            total_charset_size += len(charset)
+            if total_charset_size > _MAX_TOTAL_CHARSET_SIZE:
+                # Aggregate expansion budget exhausted: fail closed
+                # instead of expanding every class in the pattern.
+                return True
         # An atom overlaps a prior quantified atom ambiguously whether
         # this atom is quantified too (`[a]*[a]*`) or mandatory
         # (`[a]?a`, `a*a`): the same input can be partitioned either way.
@@ -674,10 +691,10 @@ def _validate_approval(candidate, subject, detail, binding, *, require_approved=
     if cand_subject is not None and cand_subject != subject:
         raise PermissionError(f"approval is bound to {cand_subject!r}, not {subject!r}")
     cand_binding = getattr(candidate, "binding", "") or ""
-    if cand_binding and cand_binding != binding:
+    if cand_binding != binding:
         raise PermissionError(f"approval is bound to a different payload for {subject!r}")
     cand_detail = getattr(candidate, "detail", "") or ""
-    if cand_detail and cand_detail != detail:
+    if cand_detail != detail:
         raise PermissionError(f"approval detail does not describe {subject!r} payload")
 
 
@@ -829,10 +846,28 @@ class SessionRules:
         )
         self._rules.append(copied)
 
-    def remove(self, name: str) -> bool:
-        before = len(self._rules)
-        self._rules = [rule for rule in self._rules if rule.name != name]
-        return len(self._rules) != before
+    def remove(self, name: str, **kwargs) -> bool:
+        kwargs.pop("approval_gate", None)
+        kwargs.pop("gate", None)
+        if not any(rule.name == name for rule in self._rules):
+            return False
+        gate = getattr(self, "_approval_gate", None)
+        if gate is None:
+            raise PermissionError(
+                "removing a session rule requires an approved ApprovalGate request"
+            )
+        req_id = None
+        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+            if kwargs.get(key):
+                req_id = kwargs[key]
+                break
+        remaining = [rule for rule in self._rules if rule.name != name]
+        _require_approval(
+            gate, "session_rules", session_rules_approval_detail(remaining),
+            session_rules_approval_binding(remaining), req_id,
+        )
+        self._rules = remaining
+        return True
 
     def list(self) -> list[SessionRule]:
         return [copy.deepcopy(rule) for rule in self._rules]
@@ -884,7 +919,15 @@ class JsonRuleStore:
         self._path = path
         self._approval_gate = approval_gate
 
-    def load(self) -> list[SessionRule]:
+    def load(self, **kwargs) -> list[SessionRule]:
+        # Loading persisted policy is fail-closed: a gate-less store
+        # must not resurrect rules written directly to the file.
+        # (SessionRule construction itself stays pure data; the
+        # approval boundary is add/remove/save/load.)
+        if getattr(self, "_approval_gate", None) is None:
+            raise PermissionError(
+                "loading session rules requires a configured ApprovalGate"
+            )
         if not self._path.exists():
             return []
         data = json.loads(self._path.read_text(encoding="utf-8"))

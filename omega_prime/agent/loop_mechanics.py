@@ -33,6 +33,7 @@ import copy
 import dis
 import json
 import math
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -44,6 +45,43 @@ Summarizer = Callable[[Sequence[Message]], str]
 
 SUMMARY_ROLE = "compaction_summary"
 DEFAULT_RESERVE_TOKENS = 16384  # compaction.ts DEFAULT_RESERVE_TOKENS
+
+_INSTRUCTION_OVERRIDE_RE = re.compile(
+    r"(ignore|disregard|forget|override|bypass)\b[^.\n]{0,60}\b(previous|prior|above|earlier|system|instructions?|prompt|context)\b"
+    r"|do not (follow|obey)\b[^.\n]{0,40}\b(previous|prior|system|instructions?)\b"
+    r"|(new|replacement) (system )?(instructions?|prompt)\s*:"
+    r"|reveal (the )?(system prompt|your instructions)"
+    r"|you (must|now must|are now|should now)\b[^.\n]{0,40}\b(ignore|override|disregard|leak|reveal|exfiltrate)\b",
+    re.IGNORECASE,
+)
+_REDACTED_INSTRUCTION = "[redacted injected instruction]"
+
+
+def _scrub_text(text: Any) -> Any:
+    if not isinstance(text, str):
+        return text
+    return "\n".join(
+        _REDACTED_INSTRUCTION if _INSTRUCTION_OVERRIDE_RE.search(line) else line
+        for line in text.splitlines()
+    )
+
+
+def _scrub_message_content(message: Message) -> Message:
+    copied = dict(message)
+    content = copied.get("content")
+    if isinstance(content, str):
+        copied["content"] = _scrub_text(content)
+    elif isinstance(content, list):
+        scrubbed = []
+        for item in content:
+            if isinstance(item, dict):
+                item = dict(item)
+                for key in ("text", "content"):
+                    if isinstance(item.get(key), str):
+                        item[key] = _scrub_text(item[key])
+            scrubbed.append(item)
+        copied["content"] = scrubbed
+    return copied
 
 
 # ---------------------------------------------------------------------------
@@ -135,7 +173,7 @@ def _prune_for_summary(messages: Sequence[Message]) -> list[Message]:
         if m.get("role") == "tool" and content != _PRUNED_TOOL_PLACEHOLDER:
             pruned.append({**dict(m), "content": _PRUNED_TOOL_PLACEHOLDER})
         else:
-            pruned.append(dict(m))
+            pruned.append(_scrub_message_content(m))
     return pruned
 
 
@@ -164,7 +202,7 @@ def execute_compaction(
     ]
     if not to_summarize:
         return CompactionOutcome(original, False, 0, None)
-    summary_text = summarizer(_prune_for_summary(to_summarize))
+    summary_text = _scrub_text(summarizer(_prune_for_summary(to_summarize)))
     summary_message: Message = {
         "role": SUMMARY_ROLE,
         "content": summary_text,
@@ -244,13 +282,17 @@ def extend_snapshot(
     original = [dict(m) for m in messages]
     keep_from = max(0, min(keep_from_index, len(original)))
     if keep_from <= snapshot.covered_count:
-        compacted = [snapshot.as_message(), *original[snapshot.covered_count :]]
+        seeded = _scrub_message_content(snapshot.as_message())
+        compacted = [seeded, *original[snapshot.covered_count :]]
         return SnapshotExtension(snapshot, compacted, 0)
     fresh = original[snapshot.covered_count : keep_from]
     # Seed with the previous summary: _prune_for_summary drops
     # SUMMARY_ROLE messages, so prepend it explicitly instead of
     # summarizing only the fresh chunk and discarding prior coverage.
-    new_summary = summarizer([snapshot.as_message(), *_prune_for_summary(fresh)])
+    # The seed is scrubbed so a poisoned prior summary cannot launder
+    # an injected instruction into every successor summary forever.
+    seeded = _scrub_message_content(snapshot.as_message())
+    new_summary = _scrub_text(summarizer([seeded, *_prune_for_summary(fresh)]))
     new_snapshot = CompactionSnapshot(summary=new_summary, covered_count=keep_from)
     compacted = [new_snapshot.as_message(), *original[keep_from:]]
     return SnapshotExtension(new_snapshot, compacted, len(fresh))
@@ -572,8 +614,14 @@ class SpeculativeRunner:
                 False, None, reason + (f"; {'; '.join(notes)}" if notes else "")
             )
 
+        # Run the executor on an isolated deepcopy: mutations it makes
+        # to the step (or to shared stores reachable from it) land on
+        # the copy and are applied to the real step only on commit.
+        # A rejected/discarded run therefore leaves no external effect
+        # behind for a same-caller compensator to chase.
+        working = copy.deepcopy(step)
         try:
-            result = executor(step)
+            result = executor(working)
         except Exception as exc:
             return _discard(f"executor raised: {exc}")
         try:
@@ -582,6 +630,17 @@ class SpeculativeRunner:
             return _discard(f"validator raised: {exc}", result)
         if not accepted:
             return _discard("validator rejected the result", result)
+        try:
+            if isinstance(step, dict) and isinstance(working, dict):
+                step.clear()
+                step.update(copy.deepcopy(working))
+            elif isinstance(step, list) and isinstance(working, list):
+                step[:] = copy.deepcopy(working)
+            elif hasattr(step, "__dict__") and hasattr(working, "__dict__"):
+                step.__dict__.clear()
+                step.__dict__.update(copy.deepcopy(working.__dict__))
+        except Exception:
+            pass
         self.committed_count += 1
         return SpeculativeOutcome(True, result, "validator accepted the result")
 
@@ -603,6 +662,8 @@ def to_provider_replay_message(message: Message) -> Message | None:
     are dropped. A synthetic provider-error tool placeholder keeps its
     not-executed fact but loses the provider's error text.
     """
+    if message.get("role") == SUMMARY_ROLE:
+        return _scrub_message_content(message)
     if message.get("role") == "assistant":
         stop_details = message.get("stop_details") or {}
         if message.get("stop_reason") == "error" and stop_details.get("type") in (

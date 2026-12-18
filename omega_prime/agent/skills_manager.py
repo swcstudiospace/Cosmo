@@ -137,6 +137,17 @@ class SkillsManager:
             if isinstance(loaded, dict):
                 self._state.update(loaded)
 
+    def _reload_state(self) -> None:
+        """Refresh in-memory state from disk so a stale manager cannot
+        resurrect enable/disable decisions made by another manager."""
+        if self._state_path is None or not self._state_path.exists():
+            return
+        loaded = json.loads(self._state_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            fresh: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+            fresh.update(loaded)
+            self._state = fresh
+
     def _save_state(self) -> None:
         if self._state_path is None:
             return
@@ -168,6 +179,7 @@ class SkillsManager:
 
     def discover(self) -> list[SkillRecord]:
         """Every ``<root>/<skill>/SKILL.md``, in root then name order."""
+        self._reload_state()
         records: list[SkillRecord] = []
         disabled = set(self._state.get("disabled", []))
         # F-7: a file appearing under a skills root is NOT auto-enabled.

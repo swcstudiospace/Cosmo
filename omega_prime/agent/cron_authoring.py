@@ -284,14 +284,32 @@ class CronAuthoring:
         # Resolve by real job_id only, through the SchedulerPort
         # surface (get/list): never by name, never via scheduler
         # private stores.
-        tracked = self._specs.get(job_id)
-        if tracked is not None:
-            return copy.deepcopy(tracked)
+        # The scheduler is the system of record: its current record
+        # wins over the locally tracked copy, so approval/allowlist
+        # checks bind to the real payload, never a stale tracked one.
         get = getattr(self._scheduler, "get", None)
         if callable(get):
             found = get(job_id)
             if found is not None:
-                return copy.deepcopy(found)
+                if isinstance(found, dict):
+                    ids = [k for k in ("job_id", "id") if found.get(k) is not None]
+                    if ids and str(found[ids[0]]) != job_id:
+                        found = None
+                    else:
+                        try:
+                            found = CronJobSpec(
+                                name=str(found["name"]), schedule=str(found["schedule"]),
+                                payload=str(found["payload"]), kind=str(found.get("kind", "prompt")),
+                                delivery=str(found.get("delivery", "")), enabled=bool(found.get("enabled", True)),
+                                metadata=dict(found.get("metadata") or {}),
+                                job_id=job_id,
+                            )
+                        except Exception:
+                            return None
+                if found is not None:
+                    spec = copy.deepcopy(found)
+                    self._specs[job_id] = copy.deepcopy(spec)
+                    return spec
         try:
             jobs = self._scheduler.list()
         except Exception:
@@ -317,7 +335,15 @@ class CronAuthoring:
             for attr in ("job_id", "id"):
                 value = getattr(spec, attr, None)
                 if value is not None and str(value) == job_id:
-                    return copy.deepcopy(spec)
+                    found_spec = copy.deepcopy(spec)
+                    self._specs[job_id] = copy.deepcopy(found_spec)
+                    return found_spec
+        # Tracked fallback only when the scheduler exposes no get()
+        # surface to contradict it.
+        if get is None:
+            tracked = self._specs.get(job_id)
+            if tracked is not None:
+                return copy.deepcopy(tracked)
         return None
 
     def create(self, spec: CronJobSpec, **kwargs: Any) -> str:

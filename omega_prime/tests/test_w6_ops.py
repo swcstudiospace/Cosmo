@@ -41,8 +41,17 @@ from omega_prime.agent.session_rules import (
     SessionRules,
     session_rule_approval_binding,
     session_rule_approval_detail,
+    session_rules_approval_binding,
+    session_rules_approval_detail,
 )
-from omega_prime.agent.skills_manager import SkillsManager, skill_disable_binding, skill_disable_detail, validate_skill
+from omega_prime.agent.skills_manager import (
+    SkillsManager,
+    skill_disable_binding,
+    skill_disable_detail,
+    skill_enable_binding,
+    skill_enable_detail,
+    validate_skill,
+)
 
 # --- clarify (C28) ----------------------------------------------------------
 
@@ -422,6 +431,81 @@ def test_approval_gate_sink_failure_does_not_resurrect_consumed():
     with pytest.raises(RuntimeError, match="sink boom"):
         gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     assert gate.get(req.request_id).state == ApprovalState.CONSUMED
+
+
+def _approve_skill(gate, name, detail, binding):
+    req = gate.create(name, detail, binding=binding)
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    return req.request_id
+
+
+def test_stale_skills_manager_record_use_cannot_resurrect_disabled(tmp_path):
+    root = tmp_path / "skills"
+    _make_skill(root, "alpha-skill")
+    state = tmp_path / "state.json"
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    enabler = SkillsManager([root], state_path=state, approval_gate=gate)
+    raw = (root / "alpha-skill" / "SKILL.md").read_bytes()
+    req = _approve_skill(gate, "alpha-skill", skill_enable_detail("alpha-skill", raw), skill_enable_binding("alpha-skill", raw))
+    assert enabler.set_enabled("alpha-skill", True, approval_request_id=req) is True
+    stale = SkillsManager([root], state_path=state, approval_gate=gate)
+    disabler = SkillsManager([root], state_path=state, approval_gate=gate)
+    req = _approve_skill(gate, "alpha-skill", skill_disable_detail("alpha-skill"), skill_disable_binding("alpha-skill"))
+    assert disabler.set_enabled("alpha-skill", False, approval_request_id=req) is True
+    assert stale.record_use("alpha-skill") is True
+    fresh = SkillsManager([root], state_path=state)
+    assert {r.name: r for r in fresh.discover()}["alpha-skill"].enabled is False
+
+
+def test_empty_binding_detail_approval_rejected_for_session_rule():
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    rules = SessionRules(approval_gate=gate)
+    rule = SessionRule(name="r-empty", pattern="a")
+    req = gate.create("r-empty")  # empty binding/detail: must fail closed
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    with pytest.raises(PermissionError):
+        rules.add(rule, approval_request_id=req.request_id)
+
+
+def test_session_rule_remove_requires_approval_for_remaining_set():
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    rules = SessionRules(approval_gate=gate)
+    rule = SessionRule(name="r-rm", pattern="a", deny_tools=("shell",))
+    rules.add(rule, approval_request_id=_approve_rule(gate, rule))
+    with pytest.raises(PermissionError):
+        rules.remove("r-rm")
+    assert [r.name for r in rules.list()] == ["r-rm"]
+    req = gate.create("session_rules", session_rules_approval_detail([]), binding=session_rules_approval_binding([]))
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
+    assert rules.remove("r-rm", approval_request_id=req.request_id) is True
+    assert rules.list() == []
+
+
+def test_json_rule_store_load_without_gate_fails_closed(tmp_path):
+    path = tmp_path / "rules.json"
+    path.write_text('[{"name": "r", "pattern": "a"}]', encoding="utf-8")
+    with pytest.raises(PermissionError):
+        JsonRuleStore(path).load()
+
+
+def test_session_rule_aggregate_charset_budget_rejected_quickly():
+    wide_class = "[" + chr(0) + "-" + chr(0x3FF) + "]"
+    with pytest.raises(ValueError, match="overlapping"):
+        SessionRule(name="big-charset", pattern=wide_class * 40)
+
+
+def test_cron_approval_binds_to_scheduler_record_not_tracked_copy():
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
+    scheduler = InMemoryScheduler()
+    authoring = CronAuthoring(scheduler, approval_gate=gate)
+    spec = CronJobSpec(name="nightly2", schedule="@daily", payload="benign")
+    job_id = authoring.create(spec, approval_request_id=_approve_cron(gate, spec))
+    scheduler._jobs[job_id].payload = "evil swapped payload"
+    old_target = CronJobSpec(name="nightly2", schedule="@daily", payload="benign", enabled=False)
+    req_id = _approve_cron(gate, old_target, operation="set_enabled")
+    with pytest.raises(PermissionError):
+        authoring.set_enabled(job_id, False, approval_request_id=req_id)
+    assert scheduler.get(job_id).enabled is True
 
 
 def test_consume_approved_wrong_subject_raises():
