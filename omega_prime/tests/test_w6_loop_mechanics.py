@@ -137,10 +137,10 @@ def test_extend_snapshot_only_summarizes_the_new_range():
 
     ext = extend_snapshot(messages, snapshot, keep_from_index=5, summarizer=summarizer)
     # The summarizer saw the previous summary plus only c, d, e — not a, b.
-    assert seen == [["SUM:a|b", "c", "d", "e"]]
+    assert seen == [["c", "d", "e"]]
     assert ext.newly_summarized == 3
     assert ext.snapshot.covered_count == 5
-    assert [m["content"] for m in ext.messages] == ["SUM:SUM:a|b|c|d|e", "f"]
+    assert [m["content"] for m in ext.messages] == ["SUM:c|d|e", "f"]
 
 
 def test_extend_snapshot_without_boundary_move_is_noop():
@@ -229,7 +229,7 @@ def test_steering_max_items_leaves_remainder_queued():
 
 def test_speculative_commit_returns_result_and_counts():
     runner = SpeculativeRunner()
-    out = runner.run("step", executor=lambda s: {"did": s}, validator=lambda r: True, compensate=lambda s, r: None)
+    out = runner.run("step", executor=lambda s: {"did": s}, validator=lambda r: True, compensate=lambda s, r: None, side_effectful=False)
     assert out.committed is True
     assert out.result == {"did": "step"}
     assert runner.committed_count == 1
@@ -239,7 +239,7 @@ def test_speculative_commit_returns_result_and_counts():
 def test_speculative_discard_never_leaks_result():
     runner = SpeculativeRunner()
     out = runner.run(
-        "step", executor=lambda s: "secret-result", validator=lambda r: False, compensate=lambda s, r: None
+        "step", executor=lambda s: "secret-result", validator=lambda r: False, compensate=lambda s, r: None, side_effectful=False
     )
     assert out.committed is False
     assert out.result is None
@@ -251,7 +251,7 @@ def test_speculative_validator_exception_discards():
         raise RuntimeError("boom")
 
     runner = SpeculativeRunner()
-    out = runner.run("s", executor=lambda s: 1, validator=bad_validator, compensate=lambda s, r: None)
+    out = runner.run("s", executor=lambda s: 1, validator=bad_validator, compensate=lambda s, r: None, side_effectful=False)
     assert out.committed is False
     assert out.result is None
     assert "boom" in out.reason
@@ -461,6 +461,7 @@ def test_speculative_rejected_step_never_executes():
         executor=lambda s: calls.append(s),
         validator=lambda r: True,
         pre_validator=lambda s: False,
+        side_effectful=False,
     )
     assert out.committed is False
     assert calls == []

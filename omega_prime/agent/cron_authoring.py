@@ -27,11 +27,11 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
-def cron_approval_binding(spec: "CronJobSpec", operation: str = "create", **kwargs) -> str:
-    """Digest an approval must be bound to for this exact cron payload+operation."""
+def cron_approval_detail(spec: "CronJobSpec", operation: str = "create", **kwargs) -> str:
+    """Canonical detail an approver must see for this exact cron payload+operation."""
     operation = operation or kwargs.pop("op", "") or kwargs.pop("action", "") or "create"
     operation = {"enable": "set_enabled", "enabled": "set_enabled", "delete": "remove"}.get(operation, operation)
-    canonical = json.dumps(
+    return json.dumps(
         {
             "name": spec.name,
             "schedule": spec.schedule,
@@ -43,7 +43,11 @@ def cron_approval_binding(spec: "CronJobSpec", operation: str = "create", **kwar
         },
         sort_keys=True,
     )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def cron_approval_binding(spec: "CronJobSpec", operation: str = "create", **kwargs) -> str:
+    """Digest an approval must be bound to for this exact cron payload+operation."""
+    return hashlib.sha256(cron_approval_detail(spec, operation=operation, **kwargs).encode("utf-8")).hexdigest()
 
 _NAMED_SCHEDULES = {
     "@hourly": "0 * * * *",
@@ -225,6 +229,12 @@ class CronAuthoring:
                 raise PermissionError(
                     f"approval request is bound to a different cron operation for {spec.name!r}"
                 )
+        if approved is not None:
+            _detail = getattr(approved, "detail", "") or ""
+            if _detail and _detail != cron_approval_detail(spec, operation=operation):
+                raise PermissionError(
+                    f"approval detail does not describe cron job {spec.name!r} payload"
+                )
         if approved is None:
             raise PermissionError(
                 f"no approved approval request for cron job {spec.name!r}"
@@ -278,9 +288,11 @@ class CronAuthoring:
     def create(self, spec: CronJobSpec, **kwargs: Any) -> str:
         if any(job.name == spec.name for job in self._scheduler.list()):
             raise ValueError(f"a cron job named {spec.name!r} already exists")
-        if spec.kind == "command":
-            self._require_approval(spec, kwargs, check_allowlist=True)
-        # Prompt jobs need no approval (and must not consume one).
+        if spec.enabled:
+            # Any enabled job runs unattended; kind is an attacker-chosen
+            # label and must not downgrade the gate. Allowlist applies
+            # only to command payloads.
+            self._require_approval(spec, kwargs, check_allowlist=spec.kind == "command")
         job_id = self._scheduler.add(copy.deepcopy(spec))
         tracked = copy.deepcopy(spec)
         tracked.job_id = job_id

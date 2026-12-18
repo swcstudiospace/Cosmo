@@ -341,7 +341,9 @@ def test_cron_command_job_requires_approval():
 
 def test_cron_prompt_job_needs_no_approval_and_name_is_not_an_id():
     authoring = CronAuthoring(InMemoryScheduler())
-    job_id = authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi"))
+    with pytest.raises(PermissionError):
+        authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi"))
+    job_id = authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi", enabled=False))
     assert job_id.startswith("cron-")
     with pytest.raises(PermissionError):
         authoring.remove("p1")

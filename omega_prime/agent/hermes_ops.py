@@ -24,6 +24,7 @@ licence:
 from __future__ import annotations
 
 import copy
+import hashlib
 import secrets
 import threading
 import time
@@ -193,6 +194,10 @@ class ApprovalGate:
     def create(
         self, subject: str, detail: str = "", *, binding: str = "", **_kw: Any
     ) -> ApprovalRequest:
+        binding = binding or _kw.get("payload_digest", "") or ""
+        if binding and detail and len(binding) == 64 and all(c in "0123456789abcdef" for c in binding.lower()):
+            if hashlib.sha256(detail.encode("utf-8")).hexdigest() != binding.lower():
+                raise ValueError("approval detail does not match binding")
         with self._lock:
             self._counter += 1
             request = ApprovalRequest(

@@ -147,15 +147,21 @@ def _whitespace_flexible_spans(text: str, old: str) -> list[tuple[int, int]]:
     return spans
 
 
+def skill_approval_detail(name: str, description: str, body: str) -> str:
+    return f"{name}\0{description}\0{body}"
+
+
 def skill_approval_binding(name: str, description: str, body: str) -> str:
     """Digest an approval must be bound to for this exact skill write."""
-    return hashlib.sha256(
-        f"{name}\0{description}\0{body}".encode("utf-8")
-    ).hexdigest()
+    return hashlib.sha256(skill_approval_detail(name, description, body).encode("utf-8")).hexdigest()
+
+
+def skill_delete_detail(name: str) -> str:
+    return f"delete\0{name}"
 
 
 def skill_delete_binding(name: str) -> str:
-    return hashlib.sha256(f"delete\0{name}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(skill_delete_detail(name).encode("utf-8")).hexdigest()
 
 
 class EditEngine:

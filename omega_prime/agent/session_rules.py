@@ -256,6 +256,7 @@ _stray_lock = threading.Lock()
 _stray_active = False
 _timed_out_keys: set = set()
 _stray_patterns: set = set()
+_MAX_STRAY_PATTERNS = 8
 
 
 def _quantified_bodies(pattern: str):
@@ -367,6 +368,8 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     global _stray_active
     with _stray_lock:
         if compiled.pattern in _stray_patterns:
+            raise _MatchTimeout
+        if len(_stray_patterns) >= _MAX_STRAY_PATTERNS:
             raise _MatchTimeout
         _stray_patterns.add(compiled.pattern)
         _stray_active = True

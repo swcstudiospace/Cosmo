@@ -114,13 +114,29 @@ def build_compaction_plan(
     if keep_recent < 0:
         raise ValueError("keep_recent must be >= 0")
     keep_from = max(0, len(messages) - keep_recent)
-    protected = frozenset(protected_indices) | ({0} if messages else set())
+    protected = frozenset(protected_indices) | ({0} if messages and messages[0].get("role") != SUMMARY_ROLE else set())
     return CompactionPlan(
         summarize_range=(0, keep_from),
         keep_from_index=keep_from,
         protected_indices=protected,
         should_compact=should_compact(context_tokens, context_window, reserve_tokens),
     )
+
+
+_PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
+
+
+def _prune_for_summary(messages: Sequence[Message]) -> list[Message]:
+    pruned: list[Message] = []
+    for m in messages:
+        if m.get("role") == SUMMARY_ROLE:
+            continue
+        content = m.get("content")
+        if m.get("role") == "tool" and isinstance(content, str) and len(content) > 200 and content != _PRUNED_TOOL_PLACEHOLDER:
+            pruned.append({**dict(m), "content": _PRUNED_TOOL_PLACEHOLDER})
+        else:
+            pruned.append(dict(m))
+    return pruned
 
 
 def execute_compaction(
@@ -142,11 +158,13 @@ def execute_compaction(
     end = min(end, len(original))
     start = min(start, end)
     to_summarize = [
-        original[i] for i in range(start, end) if i not in plan.protected_indices
+        original[i]
+        for i in range(start, end)
+        if i not in plan.protected_indices and original[i].get("role") != SUMMARY_ROLE
     ]
     if not to_summarize:
         return CompactionOutcome(original, False, 0, None)
-    summary_text = summarizer([dict(m) for m in to_summarize])
+    summary_text = summarizer(_prune_for_summary(to_summarize))
     summary_message: Message = {
         "role": SUMMARY_ROLE,
         "content": summary_text,
@@ -229,7 +247,7 @@ def extend_snapshot(
         compacted = [snapshot.as_message(), *original[snapshot.covered_count :]]
         return SnapshotExtension(snapshot, compacted, 0)
     fresh = original[snapshot.covered_count : keep_from]
-    new_summary = summarizer([snapshot.as_message()] + [dict(m) for m in fresh])
+    new_summary = summarizer(_prune_for_summary(fresh))
     new_snapshot = CompactionSnapshot(summary=new_summary, covered_count=keep_from)
     compacted = [new_snapshot.as_message(), *original[keep_from:]]
     return SnapshotExtension(new_snapshot, compacted, len(fresh))
@@ -456,9 +474,9 @@ class SpeculativeRunner:
             ops = {ins.opname for ins in dis.get_instructions(code)}
             return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"}
 
-        # Only an explicit True attestation is side-effectful; omitted
-        # (None) keeps the plain commit/discard contract.
-        effective_side_effectful = side_effectful is True
+        # Fail closed: omitted (None) is treated as side-effectful; only
+        # an explicit False attests a pure step.
+        effective_side_effectful = side_effectful is not False
         if effective_side_effectful:
             # Honour the attestation before any effect can happen:
             # a side-effectful step needs pre-validation and a real
@@ -483,6 +501,11 @@ class SpeculativeRunner:
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1
             notes: list[str] = []
+            if compensate is None and effective_side_effectful:
+                notes.append(
+                    "compensation unverified: no compensator to undo "
+                    "external/persistent executor effects"
+                )
             if compensate is not None:
                 pre_compensate = copy.deepcopy(step)
                 comp_result: Any = None
@@ -524,6 +547,12 @@ class SpeculativeRunner:
                                 "compensation unverified: restoring the "
                                 "in-memory step cannot verify executor "
                                 "external effects were reversed"
+                            )
+                        elif pre_compensate != snapshot and step != snapshot:
+                            notes.append(
+                                "compensation unverified: compensator left "
+                                "the step at a third value, neither restored "
+                                "nor as executor left it"
                             )
                     except Exception:  # noqa: BLE001 - equality is best-effort
                         pass
