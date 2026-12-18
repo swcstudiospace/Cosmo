@@ -292,12 +292,15 @@ def _sanitize_messages(
                     break
             if hit is None:
                 return
-            start = hit
+            # Shortest suffix ending at hit that is shaped: expand
+            # leftwards from hit (the last row alone may be benign in
+            # a cross-row split) until a suffix matches; the full
+            # pos..hit run is known shaped, so expansion terminates.
+            start = pos
             for k in range(hit, pos - 1, -1):
                 suffix = [leaf for t in range(k, hit + 1) for leaf in leaves[t]]
                 if _leaves_are_instruction_shaped(suffix):
                     start = k
-                else:
                     break
             drop.update(seg_list[start : hit + 1])
             pos = hit + 1

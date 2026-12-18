@@ -131,13 +131,15 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
                     break
             if hit is None:
                 break
-            # Minimal suffix ending at hit that is instruction-shaped.
-            start = hit
+            # Minimal suffix ending at hit that is instruction-shaped:
+            # expand leftwards from hit (last row alone may be benign
+            # in a cross-row split) to the first shaped suffix; the
+            # full pos..hit run is known shaped, so this terminates.
+            start = pos
             for k in range(hit, pos - 1, -1):
                 suffix = [leaf for t in range(k, hit + 1) for leaf in leaves[seg[t]]]
                 if _leaves_are_instruction_shaped(suffix):
                     start = k
-                else:
                     break
             marked.update(seg[start : hit + 1])
             pos = hit + 1

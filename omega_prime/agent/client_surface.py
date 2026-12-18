@@ -287,7 +287,7 @@ def _evict_cached_name_from_peer(peer: Any, name: str) -> bool:
         tools = getattr(obj, "_tools", None)
         if not isinstance(tools, list):
             continue
-        if any(_tool_references_guarded(t, {name}) for t in tools):
+        if any(_tool_references_guarded(t, {name}) for t in tools) or _served_listing_unsafe(tools, {name}):
             invalidate = getattr(obj, "invalidate", None)
             if callable(invalidate):
                 try:
@@ -334,6 +334,77 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
     return False
 
 
+def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
+    """Descriptors of opposite-kind peers as served (explicit + live default)."""
+    out: list[Any] = []
+    seen: set[Any] = set()
+
+    def _add(tools: Any) -> None:
+        for t in tools or []:
+            if not isinstance(t, dict):
+                continue
+            try:
+                key = repr(sorted(t.items(), key=lambda kv: str(kv[0])))
+            except Exception:
+                key = id(t)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(t)
+
+    def _from_obj(obj: Any) -> None:
+        tools = getattr(obj, "_tools", None)
+        if isinstance(tools, list):
+            _add(tools)
+            return
+        if hasattr(obj, "descriptors") and not hasattr(obj, "known_names"):
+            try:
+                _add(obj.descriptors())
+            except Exception:
+                pass
+
+    explicit = getattr(owner, "_peer_names", None)
+    if explicit is not None:
+        for obj in _peer_eviction_candidates(explicit):
+            _from_obj(obj)
+        if not out:
+            try:
+                for n in _peer_name_set(explicit):
+                    _add([{"name": n, "description": ""}])
+            except Exception:
+                pass
+    pool = _DEFAULT_HOST_PEERS if kind == "remote" else _DEFAULT_REMOTE_PEERS if kind == "host" else _DEFAULT_PEERS
+    for obj in list(pool):
+        if obj is not owner:
+            _from_obj(obj)
+    return out
+
+
+def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any) -> bool:
+    """List-wide scan of primary+peer tools in served/plausible orders.
+
+    Natural tool names in the combined list are excluded from the
+    guarded set for the full-text scan (their own name fields are not
+    references); a descriptions-only scan with the full guarded set
+    catches a guarded name split across descriptions.
+    """
+    primary = [t for t in primary if isinstance(t, dict)]
+    peers = [t for t in peer_tools if isinstance(t, dict)]
+    if not peers:
+        return False
+    guarded_set = {g for g in guarded if isinstance(g, str) and g}
+    natural = {t.get("name") for t in primary + peers if isinstance(t.get("name"), str)}
+    scan_guarded = guarded_set - natural
+    merged = sorted(primary + peers, key=lambda d: d.get("name") if isinstance(d.get("name"), str) else "")
+    for order in (primary + peers, peers + primary, merged):
+        if _served_listing_unsafe(order, scan_guarded):
+            return True
+        pseudo = [{"description": t.get("description") if isinstance(t.get("description"), str) else ""} for t in order]
+        if _served_listing_unsafe(pseudo, guarded_set):
+            return True
+    return False
+
+
 def _evict_cached_name_from_default_remote_peers(name: str) -> None:
     """Drop a cached remote listing holding ``name`` from live default
     (non-explicit) remote directories. A host bridge reclaiming a name
@@ -346,7 +417,7 @@ def _evict_cached_name_from_default_remote_peers(name: str) -> None:
         tools = getattr(obj, "_tools", None)
         if not isinstance(tools, list):
             continue
-        if any(_tool_references_guarded(t, {name}) for t in tools):
+        if any(_tool_references_guarded(t, {name}) for t in tools) or _served_listing_unsafe(tools, {name}):
             invalidate = getattr(obj, "invalidate", None)
             if callable(invalidate):
                 try:
@@ -572,6 +643,10 @@ class ToolDirectory:
         if _served_listing_unsafe(tools, self._reserved | peers):
             raise ValueError(
                 "remote tool listing as served is instruction-shaped"
+            )
+        if _combined_served_listing_unsafe(tools, _peer_listed_tools(self, "remote"), self._reserved | peers):
+            raise ValueError(
+                "remote tool listing combined with host tools as served is instruction-shaped"
             )
 
     def _stale_beyond_bound(self, moment: float) -> bool:

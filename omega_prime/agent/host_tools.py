@@ -26,7 +26,9 @@ from omega_prime.agent.client_surface import (
     _coerce_peer_name,
     _default_reserved_names,
     _evict_cached_name_from_default_remote_peers,
+    _combined_served_listing_unsafe,
     _evict_cached_name_from_peer,
+    _peer_listed_tools,
     _peer_name_set,
     _peer_names_for,
     _register_default_peer,
@@ -122,6 +124,7 @@ class HostBridge:
         # cache reachable from its closure is evicted (remote-first
         # reclaim) and the names are re-read; if the name is still
         # advertised afterwards, registration is refused.
+        deferred_plain_reclaim = False
         if self._peer_names is not None:
             explicit_names = _peer_name_set(self._peer_names)
             if tool.name in explicit_names:
@@ -133,9 +136,10 @@ class HostBridge:
                     and getattr(explicit, "__self__", None) is None
                 )
                 if plain_callable:
-                    _evict_cached_name_from_peer(explicit, tool.name)
-                    explicit_names = _peer_name_set(self._peer_names)
-                if tool.name in explicit_names:
+                    # Defer eviction until all validation below passes,
+                    # so a failed registration cannot destroy the cache.
+                    deferred_plain_reclaim = True
+                else:
                     raise ValueError(
                         f"host tool {tool.name!r} would shadow a peer (remote) tool"
                     )
@@ -150,8 +154,9 @@ class HostBridge:
         # cannot destroy a legitimate remote cache. Explicit peers
         # were already refused above and are never reclaimed here.
         reclaim_from_default_remote = tool.name in peers
+        effective_peers = peers - {tool.name} if deferred_plain_reclaim else peers
         if reclaim_from_default_remote and self._peer_names is not None:
-            if tool.name in _peer_name_set(self._peer_names):
+            if not deferred_plain_reclaim and tool.name in _peer_name_set(self._peer_names):
                 raise ValueError(
                     f"host tool {tool.name!r} would shadow a peer (remote) tool"
                 )
@@ -167,7 +172,7 @@ class HostBridge:
         if isinstance(schema_name, bytes):
             schema_name = _coerce_peer_name(schema_name)
         if isinstance(schema_name, str) and (
-            schema_name in self._reserved or schema_name in peers
+            schema_name in self._reserved or schema_name in effective_peers
         ):
             raise ValueError(
                 f"host tool {tool.name!r} input_schema would shadow a roster tool"
@@ -190,7 +195,7 @@ class HostBridge:
         # must not steer the model to call a roster/peer tool with the
         # user's arguments or to disclose context. Combinations split
         # across name/description/schema fields are scanned too.
-        guarded = self._reserved | peers
+        guarded = self._reserved | effective_peers
         schema_texts = list(_strings_in(stored.input_schema))
         desc = stored.description
         all_texts = [stored.name, desc] + schema_texts
@@ -237,8 +242,18 @@ class HostBridge:
             raise ValueError(
                 f"host tool {tool.name!r} descriptor listing as served is instruction-shaped"
             )
+        if _combined_served_listing_unsafe(served, _peer_listed_tools(self, "host"), guarded):
+            raise ValueError(
+                f"host tool {tool.name!r} descriptor combined with remote listing as served is instruction-shaped"
+            )
         # All validation passed: only now reclaim the name from any
         # default remote peer cache, immediately before storing.
+        if deferred_plain_reclaim:
+            _evict_cached_name_from_peer(self._peer_names, tool.name)
+            if tool.name in _peer_name_set(self._peer_names):
+                raise ValueError(
+                    f"host tool {tool.name!r} would shadow a peer (remote) tool"
+                )
         if reclaim_from_default_remote:
             _evict_cached_name_from_default_remote_peers(tool.name)
             if tool.name in _peer_names_for(self, "host"):
