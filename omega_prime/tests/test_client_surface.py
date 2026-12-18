@@ -72,3 +72,15 @@ def test_tool_directory_rejects_non_dict_entries_and_backwards_clock():
     # Clock moving backwards must not count as fresh.
     assert directory.get(fetch, now=50.0) == [{"name": "ok"}]
     assert directory.last_error is not None and "entries" in directory.last_error
+
+
+def test_tool_directory_deep_copies_nested_descriptors_on_store_and_return():
+    source = [{"name": "t", "input_schema": {"properties": {"q": {"type": "string"}}}}]
+    directory = ToolDirectory(ttl_seconds=10)
+    first = directory.get(lambda: source, now=0.0)
+    first[0]["input_schema"]["properties"]["q"]["type"] = "mutated"
+    source[0]["input_schema"]["properties"]["q"]["type"] = "mutated-source"
+    again = directory.get(lambda: source, now=1.0)
+    assert again[0]["input_schema"]["properties"]["q"]["type"] == "string"
+    fallback = directory.get(lambda: (_ for _ in ()).throw(RuntimeError("down")), now=100.0)
+    assert fallback[0]["input_schema"]["properties"]["q"]["type"] == "string"

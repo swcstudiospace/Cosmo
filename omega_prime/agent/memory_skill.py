@@ -70,6 +70,18 @@ class MemorySkillSurface:
     def invoke(self, request: MemoryRequest) -> MemoryResult:
         raw_operation = getattr(request, "operation", "")
         operation = raw_operation if isinstance(raw_operation, str) else ""
+        if not isinstance(request, MemoryRequest):
+            return MemoryResult(
+                ok=False,
+                operation=operation,
+                error=f"request must be a MemoryRequest, not {type(request).__name__}",
+            )
+        if operation not in OPERATIONS:
+            return MemoryResult(
+                ok=False,
+                operation=operation,
+                error=f"unknown memory operation: {operation!r}",
+            )
         try:
             error = request.validate()
         except Exception as exc:  # validation must return values, not crash

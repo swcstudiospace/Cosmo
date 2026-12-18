@@ -53,12 +53,19 @@ def test_non_callable_store_is_refused():
         MemorySkillSurface(store=None)
 
 
-def test_invoke_uses_captured_operation_for_duck_typed_requests():
+def test_invoke_rejects_duck_typed_requests_without_allow_listed_operation():
     class Duck:
+        operation = "remember"
+
         def validate(self):
             return None
 
-    surface = MemorySkillSurface(lambda req: "stored")
+    calls = []
+    surface = MemorySkillSurface(lambda req: calls.append(req))
     result = surface.invoke(Duck())
-    assert result.ok is True
-    assert result.operation == ""
+    assert result.ok is False
+    assert "MemoryRequest" in result.error
+    assert calls == []
+    # Even a real MemoryRequest is re-checked against OPERATIONS.
+    bad = surface.invoke(MemoryRequest(operation="erase", text="x"))
+    assert bad.ok is False and "unknown" in bad.error and calls == []

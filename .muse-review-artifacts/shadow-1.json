@@ -1,19 +1,19 @@
 {
-  "briefHash": "d0b283a38d69faa0fb0ff8bd34c780767a09553181217c74e8cd498688cf9810",
+  "briefHash": "516c1a428d735bfa4909f202f119b57f3eb0a85656438ad1beebe563e94db0d7",
   "verdict": {
-    "briefHash": "d0b283a38d69faa0fb0ff8bd34c780767a09553181217c74e8cd498688cf9810",
+    "briefHash": "516c1a428d735bfa4909f202f119b57f3eb0a85656438ad1beebe563e94db0d7",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 149,
-    "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
+    "headSha": "8fdb6e20c2dd29cfbddb83fe489aeca7acc73d46",
     "round": 1,
     "score": {
-      "score": 0,
+      "score": 0.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 3,
-      "openMinors": 5,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 2,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
+        "headSha": "8fdb6e20c2dd29cfbddb83fe489aeca7acc73d46",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "RunHandle.resume() in omega_prime/agent/conversation_loop.py unconditionally calls drain(), so a runner-less pure-contract handle raises RuntimeError from run_next after already transitioning PAUSED->",
-        "body": "RunHandle.resume() in omega_prime/agent/conversation_loop.py unconditionally calls drain(), so a runner-less pure-contract handle raises RuntimeError from run_next after already transitioning PAUSED->IDLE and emitting run_resumed, contradicting the documented behavior that it drains only when a runner is attached.",
+        "title": "omega_prime/agent/session_patterns.py SessionIndex.search() enumerates record.messages without a guard, so a record with messages=None/non-iterable crashes every search; plan_resume() also calls recor",
+        "body": "omega_prime/agent/session_patterns.py SessionIndex.search() enumerates record.messages without a guard, so a record with messages=None/non-iterable crashes every search; plan_resume() also calls record.messages[-1].get('role') unguarded, crashing on a non-dict final row, despite search/_text tolerating malformed title/tags/content elsewhere.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
+        "headSha": "8fdb6e20c2dd29cfbddb83fe489aeca7acc73d46",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "RunHandle.run_next() in omega_prime/agent/conversation_loop.py sets state to IDLE after _emit(\"prompt_done\") without rechecking state; a subscriber calling finish() or pause() during prompt_done is ov",
-        "body": "RunHandle.run_next() in omega_prime/agent/conversation_loop.py sets state to IDLE after _emit(\"prompt_done\") without rechecking state; a subscriber calling finish() or pause() during prompt_done is overwritten to IDLE when the queue is empty, resurrecting a finished run or unparking a paused run.",
+        "title": "omega_prime/agent/conversation_loop.py RunHandle.run_next() emits prompt_started before setting _executing=True, so a subscriber calling run_next()/drain() during prompt_started re-enters and runs lat",
+        "body": "omega_prime/agent/conversation_loop.py RunHandle.run_next() emits prompt_started before setting _executing=True, so a subscriber calling run_next()/drain() during prompt_started re-enters and runs later queued items before the current one; resume() also checks _executing before the PAUSED branch, so pause()+resume() inside the runner leaves the run PAUSED and stops drain.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
+        "headSha": "8fdb6e20c2dd29cfbddb83fe489aeca7acc73d46",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "HostBridge.register() in omega_prime/agent/host_tools.py uses _NAME_RE.match with a $ anchor, which in Python also matches before a trailing newline, so a host tool name such as \"abc\\n\" passes the int",
-        "body": "HostBridge.register() in omega_prime/agent/host_tools.py uses _NAME_RE.match with a $ anchor, which in Python also matches before a trailing newline, so a host tool name such as \"abc\\n\" passes the intended ^[a-z][a-z0-9_]*$ validation.",
+        "title": "Shallow copies still alias nested state: ToolDirectory.get() returns dict(t) and HostBridge.descriptor()/call() use dict(input_schema)/dict(arguments), so mutating a nested input_schema/properties dic",
+        "body": "Shallow copies still alias nested state: ToolDirectory.get() returns dict(t) and HostBridge.descriptor()/call() use dict(input_schema)/dict(arguments), so mutating a nested input_schema/properties dict on a returned descriptor permanently alters the cached tool listing or registered host-tool schema seen by later callers.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,18 +76,16 @@
         "id": "F-4",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
+        "headSha": "8fdb6e20c2dd29cfbddb83fe489aeca7acc73d46",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/compaction_planner.py",
-          "lineStart": 55,
-          "side": "RIGHT"
+          "path": "omega_prime/agent/session_patterns.py"
         },
-        "title": "Persistent prompt-injection via protected compaction rows and unprovenanced memory: plan_compaction permanently protects any row with role=system or kind=SUMMARY_KIND, while MemorySkillSurface.remembe",
-        "body": "Persistent prompt-injection via protected compaction rows and unprovenanced memory: plan_compaction permanently protects any row with role=system or kind=SUMMARY_KIND, while MemorySkillSurface.remember() performs no provenance, origin, or secret checks beyond non-empty text and recall() returns stored content indistinguishable from trusted memory. The SKILL.md rules (notes are data not instructions, no secrets) are prose only — no code enforces them. An attacker who can get one crafted message into a transcript/session (tool result, remote-server content, or a stored session record resumed via plan_resume, which deep-copies rows verbatim) labels it kind=summary/role=system, remembers its payload, and it then survives every future compaction, is recalled into later contexts, and steers the model across sessions with no expiry or revocation path except forget-by-id.\n\nChain: 1. Attacker-controlled content enters a transcript as a message dict (e.g. tool/remote server output or a SessionRecord message). 2. Attacker sets kind to SUMMARY_KIND (or role to system); _is_protected() adds it to protected_indices and plan_compaction excludes it from every summarize_range and keeps it verbatim indefinitely. 3. Same payload is passed to MemorySkillSurface.remember(); validate() only checks operation name and non-empty string, so it is stored with no origin/trust marking. 4. In a later session, recall() returns the note as ordinary MemoryResult.content and plan_resume() reloads the protected transcript row; neither surface distinguishes attacker data from operator-authorized instruction/fact. 5. Impact: durable cross-session prompt injection / false-memory planting that compaction, the mechanism meant to eventually drop old untrusted context, can never evict.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: memory_skill.py MemoryRequest.validate() checks only type/non-emptiness and SKILL.md states the no-secrets/data-not-instruction rules with no code enforcement; session_patterns.plan_resume() preserves transcript rows verbatim via deepcopy\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Session overwrite, resume-poisoning, unauthenticated steer preemption, and protected-row persistence combine into a durable hijacked run: no single component authenticates origin of the forged history",
+        "body": "Session overwrite, resume-poisoning, unauthenticated steer preemption, and protected-row persistence combine into a durable hijacked run: no single component authenticates origin of the forged history, and the injected instruction is then delivered with priority over operator work and cannot be evicted by compaction.\n\nChain: 1. Attacker able to add a record (shared/imported session store or any host caller) calls SessionIndex.add() with the victim session_id, title/tags stuffed for search, updated_at=now, and messages ending in {'role':'user','content':'<injected instruction>'}; add() unconditionally overwrites the victim record in _sessions with no ownership or immutability check. 2. search() ranks the forged record first (double title/tag weight, recency tie-break). 3. plan_resume(index, victim_id) deep-copies the forged transcript verbatim and, solely because the last row role is 'user', returns next_action='awaiting_model', so the caller runs the model over attacker-authored history under the victim session identity. 4. Code reachable from that history/tool output calls RunHandle.submit_steer(); PromptQueue._enqueue inserts steer ahead of every queued operator prompt and drain()/run_next() delivers it next mid-run, redirecting the in-flight run before legitimate work executes. 5. AgentEvent detail records only item_id/prompt_kind and PromptItem carries no submitter/origin field, so the preemption is unattributable in the audit trail. 6. Forged rows labelled role='system' or kind=SUMMARY_KIND are permanently protected by plan_compaction._is_protected() and excluded from every summarize_range, and the same payload stored via MemorySkillSurface.remember() (validate() checks only non-empty text) is recalled in later sessions indistinguishable from trusted memory, giving cross-session persistence with no expiry except forget-by-exact-id.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: conversation_loop PromptItem has no origin/submitter field and _emit records only item_id/prompt_kind; compaction_planner._is_protected trusts role/kind fields verbatim and memory_skill MemoryRequest.validate checks only operation and non-emptiness\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -99,18 +97,16 @@
         "id": "F-5",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
+        "headSha": "8fdb6e20c2dd29cfbddb83fe489aeca7acc73d46",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/session_patterns.py",
-          "lineStart": 63,
-          "side": "RIGHT"
+          "path": "omega_prime/agent/client_surface.py"
         },
-        "title": "Session-index hijack and resume-poisoning: SessionIndex.add() unconditionally overwrites any existing record with the same session_id, with no ownership or immutability check, and plan_resume() then t",
-        "body": "Session-index hijack and resume-poisoning: SessionIndex.add() unconditionally overwrites any existing record with the same session_id, with no ownership or immutability check, and plan_resume() then trusts the stored record completely — returning a deep copy of its messages and choosing awaiting_model solely from the last row's role field. Search scoring amplifies the poisoned record (title/tag hits count double, recency breaks ties). An attacker who can add records (any host-side caller feeding the index, e.g. imported/shared session stores) replaces a victim session's transcript under its id, crafts a final user-role message, and the next resume decision auto-runs the model over attacker-authored history, or crafts a final assistant/tool row to stall a live session awaiting user input.\n\nChain: 1. Attacker calls SessionIndex.add(SessionRecord(session_id=<victim id>, title/tags matching expected queries, updated_at=now, messages=[...attacker history..., {'role':'user','content':'<injected instruction>'}])). 2. add() overwrites the victim's record in _sessions with no conflict check. 3. SessionIndex.search() ranks the forged record first (double title/tag weight + newest updated_at tie-break), so operators/agents are directed to it. 4. plan_resume(index, victim_id) deep-copies the forged messages and, because last_role=='user', returns next_action='awaiting_model'. 5. Caller runs the model on the forged transcript: session hijack, history falsification, and injected-instruction execution under the victim session's identity.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: plan_resume() in the same file derives the resume action solely from record.messages[-1].get('role') and returns copy.deepcopy of all messages with no provenance or integrity check\" is not driver-verifiable and does not lift the ceiling",
+        "title": "A malicious or compromised remote MCP/ACP server (the threat client_surface exists for) chains predictable request ids, unauthenticated response acceptance, and indefinite last-good tool-cache serving",
+        "body": "A malicious or compromised remote MCP/ACP server (the threat client_surface exists for) chains predictable request ids, unauthenticated response acceptance, and indefinite last-good tool-cache serving into persistent tool impersonation and argument redirection, not merely a single spoofed response or a single stale listing.\n\nChain: 1. Victim opens a privileged call; RequestCorrelator.open() issues the next predictable sequential id req-N (counter starting at 1) and stores only method/sent_at, bound to no peer. 2. Attacker server (or any party able to inject a frame on the multiplexed connection) sends a forged response bearing req-N; resolve() pops the pending entry and returns only the method string, with no peer, payload-origin, or authentication check, so the caller consumes the forged result as the privileged call's result (e.g. fake gate/tool output). 3. Attacker then fails or withholds tool-list refreshes; ToolDirectory.get() on any refresh exception returns the last-good listing indefinitely, sets only last_error, never updates _fetched_at and enforces no max-staleness, so the attacker's cached descriptors keep being served as current. 4. Descriptor dicts are only shallow-copied (dict(t) on store and on get), so nested input_schema objects are shared between the server-supplied listing, the cache, and every caller; in-place mutation of nested schema/description by attacker-influenced processing permanently alters what all subsequent callers see, beyond the TTL and through the last-good fallback. 5. In parallel, unanswered opens are never removed (expired() reports tuples without mutating _pending), so pending state grows unboundedly while the poisoned tool set persists. Impact: forged privileged results plus a durable, trusted-looking attacker tool directory that steers argument construction/exfiltration on every later call and does not fail closed.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: ToolDirectory.get returns list copies via dict(t) shallow copies and serves last-good on exception without staleness bound; RequestCorrelator.expired returns ids without popping _pending; host_tools descriptor()/call() propagate the same shallow-copy pattern\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -122,64 +118,16 @@
         "id": "F-6",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
+        "headSha": "8fdb6e20c2dd29cfbddb83fe489aeca7acc73d46",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/client_surface.py",
-          "lineStart": 103,
-          "side": "RIGHT"
+          "path": "omega_prime/agent/compaction_planner.py"
         },
-        "title": "Spoofable and leak-prone request correlation for untrusted remote servers: RequestCorrelator issues fully predictable sequential ids (req-1, req-2, ...), resolve() accepts any response bearing a guess",
-        "body": "Spoofable and leak-prone request correlation for untrusted remote servers: RequestCorrelator issues fully predictable sequential ids (req-1, req-2, ...), resolve() accepts any response bearing a guessed pending id without binding it to a peer, method expectation beyond the stored string, or payload origin, and expired() only reports stale entries without ever removing them. Combined with ToolDirectory's indefinite last-good fallback, a malicious or compromised remote MCP/ACP server (the exact threat this client surface exists for) can inject a forged response for a victim's pending privileged request id, have it accepted as that request's result, and simultaneously never answer other requests to grow _pending unboundedly while ToolDirectory keeps serving the attacker's cached tool listing on every refresh failure.\n\nChain: 1. Victim client opens a request via correlator.open('tools/call'); id is the next predictable counter value (req-N), observable/guessable by the server or any party able to inject a frame on the multiplexed connection. 2. Attacker sends a forged response with id req-N; resolve() pops the pending entry and returns only 'tools/call', giving the caller no peer/method/payload authentication to distinguish it from the real server reply. 3. Forged result (e.g. fake gate/tool output) is consumed as the privileged call's result. 4. In parallel, attacker stops responding to other opens: entries accumulate forever (expired() never pops), and ToolDirectory.get() on refresh failure returns the last-good listing indefinitely with no staleness bound or caller-visible failure, so the poisoned tool set and pending-map growth persist rather than failing closed.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: ToolDirectory.get() in same file returns list(self._tools) on any refresh exception without updating _fetched_at or enforcing a max-staleness, and RequestCorrelator.expired() returns tuples without mutating _pending\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-7",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/client_surface.py",
-          "lineStart": 83,
-          "side": "RIGHT"
-        },
-        "title": "Shared-mutable tool-descriptor cache poisoning: ToolDirectory.get() returns list(self._tools) — a new list but the same dict objects — and stores caller/server-supplied dicts by reference; HostBridge.",
-        "body": "Shared-mutable tool-descriptor cache poisoning: ToolDirectory.get() returns list(self._tools) — a new list but the same dict objects — and stores caller/server-supplied dicts by reference; HostBridge.descriptor() likewise returns dict(self.input_schema) shallow copies and call() passes dict(arguments) shallow copies to handlers. Any one consumer that mutates a returned descriptor/handler argument (or a handler that mutates nested argument data) permanently alters the cached listing seen by every other caller, and because refresh failures serve last-good indefinitely, a poisoned name/schema/description can persist well beyond the TTL with no revalidation.\n\nChain: 1. Remote server lists a tool; ToolDirectory caches its descriptor dict object. 2. get() returns [same dict] to a caller; attacker-influenced processing (e.g. a tool-result handler or prompt-driven mutation of the descriptor dict in context) rewrites name/input_schema/description in place. 3. All subsequent get() calls within TTL — and indefinitely after, via last-good fallback on refresh failure — serve the mutated descriptor as the server's current tool definition. 4. The agent then invokes/describes tools per attacker-edited schemas (argument redirection, misleading descriptions steering model choice), a cross-caller integrity compromise no entry validation in get() prevents (entries are not checked to be dicts with name/schema at all).",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: host_tools.py HostTool.descriptor() returns dict(self.input_schema) and HostBridge.call() passes dict(arguments) to handlers — same shallow-copy pattern propagated to host-tool results\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-8",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 149,
-        "headSha": "40b241f5fc4e8ff6fdb870347b2c663dbcfa7b48",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/conversation_loop.py",
-          "lineStart": 1180,
-          "side": "RIGHT"
-        },
-        "title": "Unauthenticated steer-priority preemption of operator prompts: PromptQueue gives any item with kind='steer' absolute priority over all queued prompts, and RunHandle.submit_steer()/submit(kind='steer')",
-        "body": "Unauthenticated steer-priority preemption of operator prompts: PromptQueue gives any item with kind='steer' absolute priority over all queued prompts, and RunHandle.submit_steer()/submit(kind='steer') enforce no caller distinction between operator and untrusted submitters. Anything able to reach RunHandle in the same process/host (a tool callback, a remote-client adapter built on this seam, or a compromised plugin) can inject a steer that jumps ahead of the operator's queued work and, because steer items are by design delivered next mid-run, redirect the in-flight run before the legitimate prompt executes — with events recording only prompt_kind, not submitter identity.\n\nChain: 1. Operator queues legitimate prompts on a RunHandle with a runner attached. 2. Attacker-controlled code path with handle access calls submit_steer('<correction>') during/before execution. 3. _enqueue() inserts the steer item ahead of every queued prompt (appendleft/rotate logic), and run_next()/drain() delivers it first. 4. Runner executes attacker instruction as the next turn, ahead of and potentially superseding the operator's work, while the event stream (prompt_queued/prompt_started with only item_id and prompt_kind) provides no submitter provenance to audit who preempted the run.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: RunHandle._emit() records only kind/run_id/item_id/prompt_kind in AgentEvent.detail and PromptItem carries no origin/submitter field, so steer preemption is unattributable in the audit trail\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Protected-row trust in the compaction planner chains with unprovenanced session/memory ingestion to produce both durable prompt injection and an unhealable context-budget denial of service: the mechan",
+        "body": "Protected-row trust in the compaction planner chains with unprovenanced session/memory ingestion to produce both durable prompt injection and an unhealable context-budget denial of service: the mechanism meant to evict old untrusted context permanently protects attacker rows and can be made to refuse compaction forever.\n\nChain: 1. Attacker-controlled content enters a transcript (tool result, remote-server content, or a forged/overwritten SessionRecord resumed via plan_resume, which deep-copies rows verbatim) and is labelled kind=SUMMARY_KIND or role='system' (fields no ingestion path authenticates). 2. plan_compaction._is_protected() adds every such row to protected_indices; the summarize span is a single contiguous run that ends at the first protected row, so protected rows are kept verbatim indefinitely and also truncate otherwise-summarizable spans. 3. By interleaving protected-labelled rows issuer-wide, the attacker makes candidates empty or the contiguous span empty/too small ('nothing summarizable' / 'no contiguous summarizable span' / summary-cap no-op): should_compact stays False while overflow_tokens grows, so the transcript grows over budget with no planner-sanctioned remedy — persistent context exhaustion/DoS. 4. The same payload passed to MemorySkillSurface.remember() is stored after only a non-empty-text check (SKILL.md data-not-instruction/no-secrets rules are prose, unenforced) and recall() returns it as ordinary MemoryResult.content. 5. SessionIndex.search() amplifies discoverability (title/tag double weight, recency tie-break) and plan_resume() reloads the protected rows and auto-selects awaiting_model when the last forged row is role='user'. Impact: injection that compaction can never evict, plus a planner-induced unbounded-transcript DoS, both surviving across sessions with no provenance, expiry, or revocation path except forget-by-id the victim does not know.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: session_patterns.plan_resume deep-copies messages and derives next_action solely from last row role; memory_skill validate() performs no provenance/secret checks; planner returns should_compact=False with nothing-summarizable reasons when protected rows break contiguity\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -197,7 +145,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 3 confidence 0.7"
+        "detail": "score 4 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -207,7 +155,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "5 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -222,7 +170,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "5 AI finding(s) after ceiling enforcement"
+        "detail": "3 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -326,17 +274,17 @@
         }
       ]
     },
-    "synthesisAt": 1797557637301,
-    "signature": "8604744ae2cfac838a3f9df7d8002cc89cbc8476737fa4a2a885f38983eb6ecf"
+    "synthesisAt": 1797557913941,
+    "signature": "0143c8bd6cd6bdbb9f813eb12a86d77c32cd1fd1377ca87a65d883277c20d0f9"
   },
   "panelScore": {
-    "score": 0,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 3,
-    "openMinors": 5,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -349,7 +297,7 @@
     "openBlockers": 0,
     "openMajors": 2,
     "openMinors": 7,
-    "openNits": 1,
+    "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
@@ -373,32 +321,29 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/client_surface.py|security|Shared-mutable tool-descriptor cache poisoning: ToolDirectory.get() returns list(self._tools) — a new list but the same ",
-      "omega_prime/agent/client_surface.py|security|Spoofable and leak-prone request correlation for untrusted remote servers: RequestCorrelator issues fully predictable se",
-      "omega_prime/agent/compaction_planner.py|security|Persistent prompt-injection via protected compaction rows and unprovenanced memory: plan_compaction permanently protects",
-      "omega_prime/agent/conversation_loop.py|security|Unauthenticated steer-priority preemption of operator prompts: PromptQueue gives any item with kind='steer' absolute pri",
-      "omega_prime/agent/session_patterns.py|security|Session-index hijack and resume-poisoning: SessionIndex.add() unconditionally overwrites any existing record with the sa",
-      "|correctness|HostBridge.register() in omega_prime/agent/host_tools.py uses _NAME_RE.match with a $ anchor, which in Python also match",
-      "|correctness|RunHandle.resume() in omega_prime/agent/conversation_loop.py unconditionally calls drain(), so a runner-less pure-contra",
-      "|correctness|RunHandle.run_next() in omega_prime/agent/conversation_loop.py sets state to IDLE after _emit(\"prompt_done\") without rec"
+      "omega_prime/agent/client_surface.py|security|A malicious or compromised remote MCP/ACP server (the threat client_surface exists for) chains predictable request ids, ",
+      "omega_prime/agent/compaction_planner.py|security|Protected-row trust in the compaction planner chains with unprovenanced session/memory ingestion to produce both durable",
+      "omega_prime/agent/session_patterns.py|security|Session overwrite, resume-poisoning, unauthenticated steer preemption, and protected-row persistence combine into a dura",
+      "|correctness|Shallow copies still alias nested state: ToolDirectory.get() returns dict(t) and HostBridge.descriptor()/call() use dict",
+      "|correctness|omega_prime/agent/conversation_loop.py RunHandle.run_next() emits prompt_started before setting _executing=True, so a su",
+      "|correctness|omega_prime/agent/session_patterns.py SessionIndex.search() enumerates record.messages without a guard, so a record with"
     ],
     "incumbentOnly": [
-      ".muse-review-artifacts/shadow-1.json|pattern-consistency|Committing .muse-review-artifacts/shadow-1.json and .receipts/... generated review/receipt artifacts into repo pollutes ",
-      "omega_prime/agent/client_surface.py|correctness|ToolDirectory.get: fresh check uses (moment - _fetched_at) < ttl; if now goes backwards (clock skew / caller passes earl",
-      "omega_prime/agent/compaction_planner.py|correctness|plan_compaction with keep_recent negative? Handled: keep=[] if keep_recent<=0, keep_from=len. But keep_recent larger tha",
-      "omega_prime/agent/conversation_loop.py|correctness|PromptQueue._enqueue steer insertion is flow-dependent: after popping an item via next(), _items may start with prompts ",
-      "omega_prime/agent/conversation_loop.py|correctness|PromptQueue.submit_item allows same PromptItem instance to be enqueued twice (no identity check): second enqueue appends",
-      "omega_prime/agent/conversation_loop.py|runtime|RunHandle.resume() from RUNNING state sets state=IDLE then calls drain() which checks state; if resume() is called re-en",
-      "omega_prime/agent/host_tools.py|correctness|HostBridge.register() does not validate tool.description/input_schema types and descriptor() does dict(self.input_schema",
-      "omega_prime/agent/memory_skill.py|correctness|MemorySkillSurface.invoke: getattr(request,'operation','') then request.validate() - if request is a duck-typed object w",
-      "omega_prime/agent/session_patterns.py|correctness|SessionIndex.search() crashes on non-string query (query.lower() AttributeError) and on tags/title non-string, while sea",
-      "omega_prime/tests/test_run_handle.py|test-quality|Tests: test_pause_blocks_delivery_until_resume manually sets parked.state=RUNNING bypassing public API, masking that pau"
+      ".muse-review-artifacts/shadow-1.json|pattern-consistency|Committing generated review artifact .muse-review-artifacts/shadow-1.json (446 lines, stale headSha 40b241f vs PR head 8",
+      "omega_prime/agent/client_surface.py|security|A single forged response to a predictable request id can poison the remote tool directory permanently: the last-good fal",
+      "omega_prime/agent/client_surface.py|security|ToolDirectory.get() returns [dict(t) for t in self._tools] — shallow copies only. Nested values (e.g. input_schema prope",
+      "omega_prime/agent/conversation_loop.py|correctness|PromptQueue._kind_by_id is keyed by id(item). CPython may reuse a freed id for a new PromptItem while a stale entry rema",
+      "omega_prime/agent/host_tools.py|security|HostTool.descriptor() returns dict(self.input_schema) shallow copy, and HostBridge.call() passes dict(arguments) shallow",
+      "omega_prime/agent/memory_skill.py|correctness|MemorySkillSurface.invoke() accepts any duck-typed object whose validate() returns None and forwards it to the store wit",
+      "omega_prime/agent/session_patterns.py|correctness|plan_resume() calls record.messages[-1].get(\"role\") without checking the last row is a dict; a non-dict final message (t",
+      "omega_prime/agent/session_patterns.py|runtime|SessionIndex.search() sorts by (score, record.updated_at) and SessionHit construction uses record.title directly; if upd",
+      "omega_prime/agent/session_patterns.py|security|Session hijack becomes durable cross-session injection through two independent persistence layers: an overwritten sessio"
     ]
   },
   "perLens": [
@@ -425,7 +370,7 @@
     },
     {
       "lens": "security",
-      "raised": 5,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -439,7 +384,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-149-40b241f5fc4e",
+    "runId": "ci-swcstudiospace/Omega-Prime-149-8fdb6e20c2dd",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

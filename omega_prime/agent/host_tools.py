@@ -14,6 +14,7 @@ host's serving path is a separate, later step and is not claimed here.
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,7 +38,7 @@ class HostTool:
         return {
             "name": self.name,
             "description": self.description,
-            "input_schema": dict(self.input_schema),
+            "input_schema": copy.deepcopy(self.input_schema),
             "read_only": self.read_only,
             "origin": "host",
         }
@@ -118,7 +119,7 @@ class HostBridge:
                 ok=False, tool=name, error="arguments must be an object"
             )
         try:
-            content = tool.handler(dict(arguments))
+            content = tool.handler(copy.deepcopy(arguments))
         except Exception as exc:  # host code failing must not kill the run
             return HostToolResult(
                 ok=False, tool=name, error=f"{type(exc).__name__}: {exc}"

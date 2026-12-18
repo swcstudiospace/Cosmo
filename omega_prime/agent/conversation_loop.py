@@ -1065,8 +1065,9 @@ class PromptQueue:
     """
 
     def __init__(self) -> None:
-        self._items: deque[PromptItem] = deque()
-        self._kind_by_id: dict[str, str] = {}
+        # Entries are (item, kind snapshot at enqueue); the wrapper avoids
+        # keying by id(item)/item_id, which can be reused or mutated.
+        self._items: deque[tuple[PromptItem, str]] = deque()
 
     def submit(self, text: str, *, kind: str = "prompt") -> PromptItem:
         if not isinstance(text, str) or not text.strip():
@@ -1090,41 +1091,40 @@ class PromptQueue:
             raise ValueError(
                 f"cannot queue item with status {item.status!r}"
             )
-        if any(existing is item for existing in self._items):
+        if any(existing is item for existing, _kind in self._items):
             raise ValueError("item is already queued")
         item.kind = effective_kind
         self._enqueue(item)
         return item
 
     def _enqueue(self, item: PromptItem) -> None:
-        # Snapshot the kind: callers can mutate item.kind after submitting,
-        # and the steer ordering must keep the kind it was queued with.
-        self._kind_by_id[id(item)] = item.kind
+        # Snapshot the kind on the wrapper: callers can mutate item.kind
+        # after submitting, and steer ordering keeps the queued kind.
+        entry = (item, item.kind)
         if item.kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
             # deque has no insert(); rotate so appendleft lands at pos.
             pos = 0
-            for existing in self._items:
-                if self._kind_by_id.get(id(existing), existing.kind) == "steer":
+            for _existing, existing_kind in self._items:
+                if existing_kind == "steer":
                     pos += 1
                 else:
                     break
             if pos == 0:
-                self._items.appendleft(item)
+                self._items.appendleft(entry)
             elif pos >= len(self._items):
-                self._items.append(item)
+                self._items.append(entry)
             else:
                 self._items.rotate(-pos)
-                self._items.appendleft(item)
+                self._items.appendleft(entry)
                 self._items.rotate(pos)
         else:
-            self._items.append(item)
+            self._items.append(entry)
 
     def next(self) -> PromptItem | None:
         """Pop the next queued item and mark it active, or return None."""
         while self._items:
-            item = self._items.popleft()
-            self._kind_by_id.pop(id(item), None)
+            item, _kind = self._items.popleft()
             if item.status is PromptStatus.QUEUED:
                 item.status = PromptStatus.ACTIVE
                 return item
@@ -1132,18 +1132,17 @@ class PromptQueue:
 
     def cancel_all(self, reason: str = "cancelled") -> int:
         count = 0
-        for item in self._items:
+        for item, _kind in self._items:
             if item.status is PromptStatus.QUEUED:
                 item.status = PromptStatus.CANCELLED
                 item.error = reason
                 count += 1
         self._items.clear()
-        self._kind_by_id.clear()
         return count
 
     @property
     def pending(self) -> list[PromptItem]:
-        return [i for i in self._items if i.status is PromptStatus.QUEUED]
+        return [i for i, _k in self._items if i.status is PromptStatus.QUEUED]
 
     def __len__(self) -> int:
         return len(self.pending)

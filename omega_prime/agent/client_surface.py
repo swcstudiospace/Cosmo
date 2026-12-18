@@ -11,6 +11,7 @@ seam only. No wire transport is implemented here and none is claimed.
 
 from __future__ import annotations
 
+import copy
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -72,7 +73,7 @@ class ToolDirectory:
             and 0 <= (moment - self._fetched_at) < self.ttl_seconds
         )
         if fresh:
-            return [dict(t) for t in self._tools]
+            return copy.deepcopy(self._tools)
         try:
             fetched = refresh()
             if isinstance(fetched, (dict, str, bytes)) or fetched is None:
@@ -80,14 +81,14 @@ class ToolDirectory:
             tools = list(fetched)
             if any(not isinstance(t, dict) for t in tools):
                 raise TypeError("tool listing entries must be objects")
-            tools = [dict(t) for t in tools]
+            tools = copy.deepcopy(tools)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
-            return [dict(t) for t in self._tools]
+            return copy.deepcopy(self._tools)
         self._tools = tools
         self._fetched_at = moment
         self.last_error = None
-        return [dict(t) for t in self._tools]
+        return copy.deepcopy(self._tools)
 
     def invalidate(self) -> None:
         self._fetched_at = None

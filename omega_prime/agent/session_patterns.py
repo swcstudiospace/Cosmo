@@ -13,6 +13,7 @@ stay where they are; the index is the search/resume surface above them.
 from __future__ import annotations
 
 import copy
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -64,6 +65,22 @@ def _text(message: Any) -> str:
     return _content_text(message.get("content"))
 
 
+def _safe_updated_at(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    result = float(value)
+    return result if math.isfinite(result) else 0.0
+
+
+def _safe_title(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _safe_messages(record: SessionRecord) -> tuple[Any, ...]:
+    messages = record.messages
+    return tuple(messages) if isinstance(messages, (list, tuple)) else ()
+
+
 class SessionIndex:
     """Word-match search over session titles, tags and message text.
 
@@ -102,7 +119,7 @@ class SessionIndex:
                 if term in title_text or term in tag_text:
                     score += 2
             matched: list[int] = []
-            for idx, message in enumerate(record.messages):
+            for idx, message in enumerate(_safe_messages(record)):
                 body = _text(message).lower()
                 if any(term in body for term in terms):
                     matched.append(idx)
@@ -111,9 +128,12 @@ class SessionIndex:
                 hits.append(
                     (
                         score,
-                        record.updated_at,
+                        _safe_updated_at(record.updated_at),
                         SessionHit(
-                            record.session_id, record.title, score, tuple(matched)
+                            record.session_id,
+                            _safe_title(record.title),
+                            score,
+                            tuple(matched),
                         ),
                     )
                 )
@@ -129,7 +149,7 @@ class SessionIndex:
             return ()
         needle = query.lower()
         return tuple(
-            i for i, m in enumerate(record.messages) if needle in _text(m).lower()
+            i for i, m in enumerate(_safe_messages(record)) if needle in _text(m).lower()
         )
 
 
@@ -149,15 +169,17 @@ def plan_resume(index: SessionIndex, session_id: str) -> ResumePlan:
             next_action="missing",
             reason="no such session",
         )
-    if not record.messages:
+    raw_messages = _safe_messages(record)
+    if not raw_messages:
         return ResumePlan(
             found=True,
             session_id=session_id,
             next_action="empty",
             reason="session has no messages",
         )
-    messages = tuple(copy.deepcopy(m) for m in record.messages)
-    last_role = record.messages[-1].get("role")
+    messages = tuple(copy.deepcopy(m) for m in raw_messages)
+    last = raw_messages[-1]
+    last_role = last.get("role") if isinstance(last, dict) else None
     action = "awaiting_model" if last_role == "user" else "awaiting_user"
     return ResumePlan(
         found=True,

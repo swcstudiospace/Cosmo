@@ -30,6 +30,19 @@ def test_steer_jumps_ahead_of_queued_prompts_but_not_earlier_steer():
     assert q.next().text == "work one"
 
 
+def test_steer_snapshot_survives_kind_mutation_and_id_reuse_shape():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    q = PromptQueue()
+    prompt = q.submit("work")
+    steer = PromptItem(text="correct", kind="steer")
+    q.submit_item(steer)
+    steer.kind = "prompt"  # caller mutation must not demote queued steer
+    prompt.item_id = steer.item_id  # duplicate/mutated ids must not matter
+    assert q.next() is steer
+    assert q.next() is prompt
+
+
 def test_queue_rejects_empty_text_and_unknown_kind():
     q = PromptQueue()
     with pytest.raises(ValueError):

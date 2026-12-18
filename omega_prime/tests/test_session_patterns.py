@@ -90,4 +90,16 @@ def test_search_tolerates_non_string_query_title_tags_and_list_content():
     )
     hits = idx.search("deploy")
     assert [h.session_id for h in hits] == ["s"]
+    assert hits[0].title == ""
     assert idx.search_transcript("s", "deploy") == (0,)
+
+
+def test_search_tolerates_non_numeric_updated_at_ties_and_non_dict_last_message():
+    idx = SessionIndex()
+    idx.add(SessionRecord(session_id="a", title=None, messages=[{"role": "user", "content": "deploy"}], updated_at=None))
+    idx.add(SessionRecord(session_id="b", title=None, messages=[{"role": "user", "content": "deploy"}, "not-a-dict"], updated_at="soon"))
+    hits = idx.search("deploy")
+    assert {h.session_id for h in hits} == {"a", "b"}
+    assert all(isinstance(h.title, str) for h in hits)
+    plan = plan_resume(idx, "b")
+    assert plan.found is True and plan.next_action == "awaiting_user"

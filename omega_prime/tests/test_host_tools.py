@@ -75,3 +75,22 @@ def test_register_validates_description_schema_and_read_only():
         bridge.register(HostTool(name="bad_ro", description="d", handler=lambda a: 1, read_only="yes"))
     with pytest.raises(ValueError):
         bridge.register(tool(name="abc\n"))
+
+
+def test_descriptor_and_arguments_are_deep_copied():
+    seen = {}
+
+    def handler(args):
+        seen.update(args)
+        args["nested"]["x"] = "handler-mutated"
+        return args
+
+    bridge = HostBridge()
+    bridge.register(HostTool(name="lookup", description="d", handler=handler, input_schema={"properties": {"q": {"type": "string"}}}))
+    desc = bridge.descriptors()[0]
+    desc["input_schema"]["properties"]["q"]["type"] = "mutated"
+    assert bridge.descriptors()[0]["input_schema"]["properties"]["q"]["type"] == "string"
+    arguments = {"nested": {"x": "original"}}
+    bridge.call("lookup", arguments)
+    assert arguments == {"nested": {"x": "original"}}
+    assert seen["nested"]["x"] == "original"
