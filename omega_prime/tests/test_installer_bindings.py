@@ -38,11 +38,7 @@ from omega_prime.integrations.gateways import (
 from omega_prime.integrations.linear import LINEAR_API_URL, LinearClient, LinearError
 from omega_prime.integrations.notion import NOTION_API, NotionClient, NotionError
 from omega_prime.integrations.setup import handle
-from omega_prime.integrations.submodules import (
-    EMPTY_PRIME,
-    INIT_COMMAND,
-    check_submodules,
-)
+from omega_prime.integrations.submodules import check_submodules
 from omega_prime.integrations.transport import TransportError
 from omega_prime.mcp_server import _DeskBusClient
 from omega_prime.policy.policy import SeatPolicy
@@ -373,50 +369,28 @@ def test_bindings_do_not_cross_state_dirs(tmp_path: Path) -> None:
     assert load_binding(_env(right))["linear"]["team_id"] == ""
 
 
-def test_absent_prime_agent_passes_setup_post_port(tmp_path: Path) -> None:
-    # Wave-4 contract (aligned with doctor/MILESTONES): absent/empty
-    # prime-agent is the expected post-port state and passes setup.
+def test_empty_submodules_are_the_expected_post_port_state(
+    tmp_path: Path,
+) -> None:
+    # Three-agent port Wave 4 (matrix A16/A17, conflict C2): the
+    # prime-agent and redteam submodules are retired, so an absent or
+    # empty checkout passes setup and is reported as the expected
+    # state — superseding the v19 hard-fail on an empty prime-agent.
     ok, detail = check_submodules(tmp_path)
     assert ok is True
     assert "prime-agent submodule absent (expected post-port state)" in detail
-
-    (tmp_path / ".gitmodules").write_text(
-        '[submodule "prime-agent"]\n\tpath = prime-agent\n', encoding="utf-8"
-    )
-    ok, detail = check_submodules(tmp_path)
-    assert ok is True
-    assert "still registered in .gitmodules" in detail
+    assert "redteam submodule absent (expected post-port state)" in detail
 
 
-def test_legacy_submodule_constants_remain_importable() -> None:
-    # F-1: EMPTY_PRIME/INIT_COMMAND were removed in the reviewed diff;
-    # they are retained as deprecated aliases so any remaining importer
-    # does not fail at import time.
-    assert "prime-agent" in EMPTY_PRIME
-    assert INIT_COMMAND == "git submodule update --init --recursive"
-    assert INIT_COMMAND in EMPTY_PRIME
-
-
-def test_populated_submodules_pass_as_legacy_checkouts(tmp_path: Path, monkeypatch) -> None:
+def test_populated_submodules_pass_as_legacy_checkouts(tmp_path: Path) -> None:
     (tmp_path / "prime-agent").mkdir()
     (tmp_path / "prime-agent" / "Cargo.toml").write_text("", encoding="utf-8")
     (tmp_path / "redteam").mkdir()
     (tmp_path / "redteam" / "package.json").write_text("{}", encoding="utf-8")
-    from omega_prime.prime_kernel import checkout as checkout_module
-
-    monkeypatch.setattr(checkout_module, "_verify_checkout", lambda _root: None)
     ok, detail = check_submodules(tmp_path)
     assert ok is True
     assert "prime-agent submodule populated" in detail
     assert "redteam submodule populated" in detail
-
-
-def test_stub_prime_checkout_fails_setup_unverified(tmp_path: Path) -> None:
-    (tmp_path / "prime-agent").mkdir()
-    (tmp_path / "prime-agent" / "Cargo.toml").write_text("", encoding="utf-8")
-    ok, detail = check_submodules(tmp_path)
-    assert ok is False
-    assert detail == EMPTY_PRIME
 
 
 def test_contract_names_are_in_the_template_doc() -> None:

@@ -13,9 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-import importlib
 import os
-import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -208,136 +206,112 @@ class KernelConnector:
 
     @staticmethod
     def _guarded(call: Callable[[], Any]) -> Any:
-        """Translate a bridge-load ``ImportError`` to typed unavailable.
+        """Degrade cleanly when the kernel/native bridge is absent.
 
-        Applied only to the bridge-loading step itself (kernel
-        construction, runtime/extension pre-load), never around user
-        or factory/cell execution: an ``ImportError`` raised by
-        executed code is genuine and must propagate unchanged, as must
-        runtime ``OSError``s.
+        Post-port (three-agent port Wave 4): the prime-agent checkout and
+        its native bridge are retired (deleted in Wave 7), so a missing
+        bridge is an expected state. Bridge entry failures
+        (``ImportError``/``OSError`` from the pinned runtime or the
+        native extension) surface as one explicit typed unavailable
+        result instead of leaking loader errors to the host. Genuine
+        connector errors (``PrimeError``) pass through unchanged.
         """
         try:
             return call()
-        except (ImportError, subprocess.TimeoutExpired) as exc:
+        except (ImportError, OSError) as exc:
             raise PrimeError(
                 "unavailable",
                 f"prime kernel/native bridge unavailable: {exc}",
             ) from exc
-
-    @staticmethod
-    def _bridge_entry(call: Callable[[], Any]) -> Any:
-        """Translate bridge import failures to typed unavailable.
-
-        Used only for ``importlib.import_module`` of pinned runtime
-        modules: genuine ``OSError``s (unreadable module, disk errors)
-        propagate unmasked so callers can distinguish a broken install
-        from a missing bridge. Extension ``.so`` loads use
-        ``_extension_entry`` instead.
-        """
-        try:
-            return call()
-        except (ImportError, subprocess.TimeoutExpired) as exc:
-            raise PrimeError(
-                "unavailable",
-                f"prime kernel/native bridge unavailable: {exc}",
-            ) from exc
-
-    @staticmethod
-    def _extension_entry(call: Callable[[], Any]) -> Any:
-        """Translate a native-extension (``.so``) load failure to unavailable.
-
-        Only for the extension-loader step itself (``load_extension``):
-        the file loader surfaces a missing/broken ``.so`` as
-        ``OSError`` as well as ``ImportError``. Runtime work after a
-        successful load (e.g. ``native_status`` probing) is not wrapped.
-        """
-        try:
-            return call()
-        except (ImportError, OSError, subprocess.TimeoutExpired) as exc:
-            raise PrimeError(
-                "unavailable",
-                f"prime kernel/native bridge unavailable: {exc}",
-            ) from exc
-
-    def _import_entry(self, module: str) -> Any:
-        return self._bridge_entry(lambda: importlib.import_module(module))
 
     def cell(self, request: CellRequest) -> dict:
-        # Guard construction only: ImportError there means absent/unverified
-        # runtime -> unavailable; genuine OSError from _kernel_for's
-        # mkdir/state access propagates. Execution is unguarded so an
-        # ImportError raised by user cell code propagates unchanged.
-        kernel = self._guarded(lambda: self._kernel())
-        return _run(kernel.execute(request.code))
+        return self._guarded(lambda: _run(self._kernel().execute(request.code)))
 
     def factory_run(self, request: FactoryRunRequest) -> dict:
-        factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        # mkdir/enable_factory are filesystem/state work: their OSError
-        # propagates unmasked instead of masquerading as bridge absence.
-        (self._base / "prime-agent-dir").mkdir(parents=True, exist_ok=True)
-        _enable_factory(self._base, factory_api.enable_factory)
-        return _run(factory_api.factory_run(request.spec_id, name=request.name))
+        def _call() -> dict:
+            _enable_factory(self._base)
+            from omega_prime.prime_kernel.factory_api import factory_run
+
+            return _run(factory_run(request.spec_id, name=request.name))
+
+        return self._guarded(_call)
 
     def factory_status(self, request: RunRequest) -> dict:
-        factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return _run(factory_api.factory_status(request.run_id))
+        def _call() -> dict:
+            from omega_prime.prime_kernel.factory_api import factory_status
+
+            return _run(factory_status(request.run_id))
+
+        return self._guarded(_call)
 
     def factory_stop(self, request: RunRequest) -> dict:
-        factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return _run(factory_api.factory_stop(request.run_id))
+        def _call() -> dict:
+            from omega_prime.prime_kernel.factory_api import factory_stop
+
+            return _run(factory_stop(request.run_id))
+
+        return self._guarded(_call)
 
     def factory_resume(self, request: RunRequest) -> dict:
-        factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return _run(factory_api.factory_resume(request.run_id))
+        def _call() -> dict:
+            from omega_prime.prime_kernel.factory_api import factory_resume
+
+            return _run(factory_resume(request.run_id))
+
+        return self._guarded(_call)
 
     def factory_graph(self, request: FactoryGraphRequest) -> dict:
-        factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return factory_api.factory_graph(request.ref)
+        def _call() -> dict:
+            from omega_prime.prime_kernel.factory_api import factory_graph
+
+            return factory_graph(request.ref)
+
+        return self._guarded(_call)
 
     def bash(self, request: BashRequest) -> dict:
-        # Pre-load the runtime (guarded: ImportError = bridge absence),
-        # then execute unguarded so an ImportError from executed code
-        # propagates instead of being misreported as unavailable.
-        bash_api = self._import_entry("omega_prime.prime_kernel.bash_api")
-        checkout = self._import_entry("omega_prime.prime_kernel.checkout")
-        self._guarded(checkout.ensure_runtime_imported)
-        # Restore the pre-existing contract: constructing the kernel
-        # creates the session dir and installs the host/run_child
-        # binding that bash execution relied on.
-        self._guarded(lambda: self._kernel())
-        return _run(bash_api.run_bash(request.command))
+        def _call() -> dict:
+            from omega_prime.prime_kernel.bash_api import run_bash
+
+            self._kernel()
+            return _run(run_bash(request.command))
+
+        return self._guarded(_call)
 
     def skill_list(self, request: SkillListRequest) -> dict:
-        skills = self._import_entry("omega_prime.prime_kernel.skills")
-        return {"skills": skills.list_skills()}
+        def _call() -> dict:
+            from omega_prime.prime_kernel.skills import list_skills
+
+            return {"skills": list_skills()}
+
+        return self._guarded(_call)
 
     def crates(self, request: CratesRequest) -> dict:
-        native = self._import_entry("omega_prime.prime_kernel.native")
-        # Only the .so load may surface OSError as bridge absence;
-        # native_status itself runs unguarded so its genuine OSErrors
-        # (probe/filesystem failures) propagate.
-        self._extension_entry(native.load_extension)
-        return native.native_status()
+        from omega_prime.prime_kernel.native import native_status
 
-    def _preload_extension(self) -> None:
-        native = self._import_entry("omega_prime.prime_kernel.native")
-        self._extension_entry(native.load_extension)
+        return native_status()
 
     def goal(self, request: GoalCommandRequest) -> dict:
-        bound = self._import_entry("omega_prime.prime_kernel.bound")
-        self._preload_extension()
-        return bound.apply_goal(self._base, request.args)
+        def _call() -> dict:
+            from omega_prime.prime_kernel.bound import apply_goal
+
+            return apply_goal(self._base, request.args)
+
+        return self._guarded(_call)
 
     def autonomous(self, request: AutonomousCommandRequest) -> dict:
-        bound = self._import_entry("omega_prime.prime_kernel.bound")
-        self._preload_extension()
-        return bound.apply_autonomous(self._base, request.args)
+        def _call() -> dict:
+            from omega_prime.prime_kernel.bound import apply_autonomous
+
+            return apply_autonomous(self._base, request.args)
+
+        return self._guarded(_call)
 
 
-def _enable_factory(root: Path, enable_factory: Callable[[Path], Any]) -> None:
-    # Filesystem/state setup, called unguarded by the caller so a
-    # genuine OSError propagates instead of reading as bridge absence.
+def _enable_factory(root: Path) -> None:
+    from omega_prime.prime_kernel.factory_api import enable_factory
+
     agent_dir = root / "prime-agent-dir"
+    agent_dir.mkdir(parents=True, exist_ok=True)
     enable_factory(agent_dir)
     os.environ["PRIME_AGENT_CODING_AGENT_DIR"] = str(agent_dir)
 

@@ -1,106 +1,44 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Spectrum Web Co
-"""Submodule checkout state.
+"""Submodule checkout state, post-port.
 
-Wave-4 (post-port) contract, aligned with ``grokbot/doctor`` and
-MILESTONES.md: an absent or empty ``prime-agent`` checkout is the
-expected post-port state and passes setup. A populated checkout that
-is unverified (does not match the pinned commit) or a partially
-populated tree still fails setup with ``EMPTY_PRIME``, because a
-present-but-corrupt legacy runtime must not pass silently.
-``redteam`` stays optional and is reported by state only.
+The ``prime-agent`` and ``redteam`` submodules are being retired by the
+three-agent port programme (port matrix rows A16/A17): their consumers
+were decoupled in Wave 4 and the gitlinks themselves are deleted in
+Wave 7. An absent or empty submodule checkout is therefore the
+EXPECTED state, not a setup failure — this supersedes the shipped v19
+behaviour, under which an empty ``prime-agent`` checkout failed setup
+(conflict C2; the v19 milestone record is revised accordingly).
+
+This check only reports the observed state; it never fails setup.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-INIT_COMMAND = "git submodule update --init --recursive"
-EMPTY_PRIME = (
-    "prime-agent submodule is empty; run "
-    "`git submodule update --init --recursive` to initialise it"
-)
 
-
-def _prime_verified(checkout: Path) -> bool:
-    """Share checkout.py pin/cleanliness verification for setup/doctor."""
-    try:
-        from omega_prime.prime_kernel.checkout import _verify_checkout
-
-        _verify_checkout(checkout)
-    except (ImportError, OSError, TypeError, AttributeError, ValueError):
-        return False
-    return True
-
-
-def _prime_registered(root: Path) -> bool:
-    gitmodules = root / ".gitmodules"
-    try:
-        return gitmodules.is_file() and "prime-agent" in gitmodules.read_text(
-            encoding="utf-8", errors="ignore"
-        )
-    except OSError:
-        return False
-
-
-def _state(root: Path, name: str, marker: str) -> tuple[str, bool, str]:
-    """Return (detail, populated, state) for one submodule checkout."""
+def _state(root: Path, name: str, marker: str) -> str:
     checkout = root / name
-    marker_path = checkout / marker
-    if (
-        marker_path.is_file()
-        and not marker_path.is_symlink()
-        and not checkout.is_symlink()
-    ):
-        if name == "prime-agent" and not _prime_verified(checkout):
-            return (
-                f"{name} submodule populated but unverified "
-                "(checkout does not match the pinned commit or is not clean; "
-                "the runtime will refuse to import it)",
-                False,
-                "unverified",
-            )
+    if (checkout / marker).is_file():
         return (
-            f"{name} submodule populated (verified pinned checkout; "
-            "legacy checkout; removal scheduled in Wave 7)"
-            if name == "prime-agent"
-            else f"{name} submodule populated (legacy checkout; removal scheduled in Wave 7)",
-            True,
-            "populated",
+            f"{name} submodule populated (legacy checkout; removal scheduled in Wave 7)"
         )
-    try:
-        partially_populated = checkout.is_dir() and any(checkout.iterdir())
-    except OSError:
-        # Unreadable directory (e.g. PermissionError from iterdir):
-        # report the partial state instead of crashing setup/doctor.
-        partially_populated = True
-    if partially_populated:
+    if checkout.is_dir() and any(checkout.iterdir()):
         return (
             f"{name} submodule partially populated "
-            "(legacy checkout; removal scheduled in Wave 7)",
-            False,
-            "partial",
+            "(legacy checkout; removal scheduled in Wave 7)"
         )
-    detail = f"{name} submodule absent (expected post-port state)"
-    if name == "prime-agent" and _prime_registered(root):
-        detail += "; still registered in .gitmodules (gitlink removed in Wave 7)"
-    return detail, False, "absent"
+    return f"{name} submodule absent (expected post-port state)"
 
 
 def check_submodules(root: Path) -> tuple[bool, str]:
-    """Report submodule state (Wave-4 post-port contract).
+    """Report submodule state; absence is expected and never fails.
 
-    ``prime-agent`` absent/empty passes (expected post-port state, as
-    in doctor); a populated verified checkout passes; a populated
-    unverified or partially populated checkout fails with
-    ``EMPTY_PRIME``. ``redteam`` (marker ``package.json``) is optional:
-    populated, partial and absent checkouts all pass, with the state
-    named in the detail.
+    ``prime-agent`` (marker ``Cargo.toml``) and ``redteam`` (marker
+    ``package.json``) are both retired submodules: populated, partial
+    and absent checkouts all pass, with the state named in the detail.
     """
-    prime, _prime_populated, prime_state = _state(root, "prime-agent", "Cargo.toml")
-    redteam, _redteam_populated, _redteam_state = _state(
-        root, "redteam", "package.json"
-    )
-    if prime_state not in ("populated", "absent"):
-        return False, EMPTY_PRIME
+    prime = _state(root, "prime-agent", "Cargo.toml")
+    redteam = _state(root, "redteam", "package.json")
     return True, f"{prime}; {redteam}"

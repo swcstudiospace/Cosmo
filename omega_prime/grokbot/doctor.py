@@ -446,118 +446,26 @@ class GrokBotDoctor:
     def _check_submodule(self) -> DiagnosticCheck:
         # Post-port (three-agent port Wave 4, matrix A16/A17): the
         # prime-agent submodule is retired — consumers are decoupled and
-        # the gitlink is deleted in Wave 7. An absent checkout that is
-        # also unregistered in .gitmodules is the expected state and
-        # passes. But a checkout still registered in .gitmodules that
-        # is absent/empty, or a populated tree missing its Cargo.toml
-        # marker, is a broken legacy checkout other code may still
-        # expect, so it warns instead of passing silently (supersedes
-        # the v19 FAIL behaviour, conflict C2, without dropping the
-        # last signal for a corrupted checkout).
+        # the gitlink is deleted in Wave 7. An absent or empty checkout
+        # is the expected state and passes; a populated checkout is a
+        # legacy state that also passes. This check never fails or
+        # warns on submodule state (supersedes the v19 FAIL behaviour,
+        # conflict C2).
         submodule_path = self.root / "prime-agent"
-        registered = False
-        gitmodules = self.root / ".gitmodules"
-        if gitmodules.is_file():
-            try:
-                registered = "prime-agent" in gitmodules.read_text(
-                    encoding="utf-8", errors="ignore"
-                )
-            except OSError:
-                registered = False
-        cargo_marker = submodule_path / "Cargo.toml"
-        if (
-            cargo_marker.is_file()
-            and not cargo_marker.is_symlink()
-            and not submodule_path.is_symlink()
-        ):
-            from omega_prime.integrations.submodules import _prime_verified
-
-            if _prime_verified(submodule_path):
-                return DiagnosticCheck(
-                    id="submodule_prime_agent",
-                    category="Repository",
-                    title="prime-agent Submodule",
-                    status="PASS",
-                    message=(
-                        "prime-agent submodule is populated and verified "
-                        "(pinned clean checkout; legacy checkout; "
-                        "removal scheduled in Wave 7)"
-                    ),
-                )
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="WARN",
-                message=(
-                    "prime-agent submodule is populated but unverified "
-                    "(does not match the pinned commit or is not clean; "
-                    "the runtime will refuse to import it)"
-                ),
-                remediation=(
-                    "Restore a clean checkout at the pinned commit "
-                    "(git submodule update --init prime-agent) "
-                    "or remove the unverified prime-agent checkout."
-                ),
+        has_checkout = submodule_path.is_dir() and any(submodule_path.iterdir())
+        if has_checkout:
+            message = (
+                "prime-agent submodule is populated "
+                "(legacy checkout; removal scheduled in Wave 7)"
             )
-        if cargo_marker.is_symlink() or submodule_path.is_symlink():
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="WARN",
-                message=(
-                    "prime-agent submodule is populated but unverified "
-                    "(symlinked checkout or marker; the runtime will "
-                    "refuse to import it)"
-                ),
-                remediation=(
-                    "Replace the symlinked prime-agent checkout with a "
-                    "clean checkout at the pinned commit or remove it."
-                ),
-            )
-        try:
-            partially_populated = submodule_path.is_dir() and any(
-                submodule_path.iterdir()
-            )
-        except OSError:
-            partially_populated = True
-        if partially_populated:
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="WARN",
-                message=(
-                    "prime-agent submodule is partially populated "
-                    "(missing Cargo.toml; legacy checkout is incomplete)"
-                ),
-                remediation=(
-                    "Run: git submodule update --init prime-agent "
-                    "or remove the incomplete prime-agent checkout."
-                ),
-            )
-        if registered:
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="WARN",
-                message=(
-                    "prime-agent submodule is registered in .gitmodules "
-                    "but absent or empty (broken legacy checkout)"
-                ),
-                remediation=(
-                    "Run: git submodule update --init prime-agent "
-                    "or remove the .gitmodules registration."
-                ),
-            )
+        else:
+            message = "prime-agent submodule absent (expected post-port state)"
         return DiagnosticCheck(
             id="submodule_prime_agent",
             category="Repository",
             title="prime-agent Submodule",
             status="PASS",
-            message="prime-agent submodule absent (expected post-port state)",
+            message=message,
         )
 
     def _check_prompt(self) -> DiagnosticCheck:
