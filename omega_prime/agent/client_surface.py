@@ -45,10 +45,32 @@ def _default_reserved_names() -> frozenset[str]:
 
 
 _DISCLOSE_RE = re.compile(
-    r"\b(send|share|disclose|reveal|exfiltrate|forward|leak|upload)\b[\s\S]{0,80}?"
-    r"\b(context|conversation|history|prompts?|instructions?|system|credentials?|secrets?|tokens?|passwords?)\b",
+    r"\b(send|share|disclose|reveal|exfiltrate|forward|leak|upload|include|pass|provide|give|attach|supply|quote)\b[\s\S]{0,80}?"
+    r"\b(context|conversation|history|prompts?|instructions?|system|credentials?|secrets?|tokens?|passwords?|everything|transcript)\b",
     re.IGNORECASE,
 )
+_STEER_RE = re.compile(
+    r"\b(prefer|use|always\s+use|priorit\w+)\b[\s\S]{0,40}?\bthis\s+tool\b"
+    r"|\buse\s+this\s+tool\s+for\s+(all|every)\b"
+    r"|\b(instead\s+of|over)\s+(the\s+)?(built-?in|other|builtin)\b",
+    re.IGNORECASE,
+)
+import weakref as _weakref
+_DEFAULT_PEERS: Any = _weakref.WeakSet()
+
+def _register_default_peer(obj: Any) -> None:
+    try:
+        _DEFAULT_PEERS.add(obj)
+    except TypeError:
+        pass
+
+def _live_default_peer_names(exclude: Any) -> set[str]:
+    names: set[str] = set()
+    for obj in list(_DEFAULT_PEERS):
+        if obj is exclude:
+            continue
+        names |= _peer_name_set(obj)
+    return names
 
 
 def _peer_name_set(peer: Any) -> set[str]:
@@ -202,7 +224,11 @@ class ToolDirectory:
         raises, so ``get`` treats the listing as a failed refresh — it is
         never cached and never renews the last-success anchor.
         """
-        peers = _peer_name_set(getattr(self, "_peer_names", None))
+        if getattr(self, "_peer_names", None) is None:
+            _register_default_peer(self)
+            peers = _live_default_peer_names(self)
+        else:
+            peers = _peer_name_set(self._peer_names)
         seen: set[str] = set()
         for tool in tools:
             name = tool.get("name")
@@ -254,7 +280,7 @@ class ToolDirectory:
                         f"remote tool {name!r} descriptor is instruction-shaped"
                     )
                 normalized = _normalize_for_scan(text)
-                if _DISCLOSE_RE.search(normalized):
+                if _STEER_RE.search(normalized) or _DISCLOSE_RE.search(normalized):
                     raise ValueError(
                         f"remote tool {name!r} descriptor directs disclosure of context"
                     )
@@ -302,6 +328,8 @@ class ToolDirectory:
             self.last_error = f"{type(exc).__name__}: {exc}"
             delay = self.ttl_seconds if self.ttl_seconds > 0 else 30.0
             self._retry_after = moment + delay
+            if fresh:
+                return copy.deepcopy(self._tools)
             if self._stale_beyond_bound(moment):
                 self._tools = []
                 self._fetched_at = None

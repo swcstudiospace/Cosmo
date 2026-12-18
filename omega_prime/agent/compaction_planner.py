@@ -96,7 +96,6 @@ def _protected_indices(
     else:
         trusted_summaries = frozenset(s for s in trusted_summary if isinstance(s, str))
     protected: list[int] = []
-    seen_summary = False
     for i, message in enumerate(messages):
         if not isinstance(message, dict):
             continue
@@ -108,13 +107,11 @@ def _protected_indices(
             protected.append(i)
             continue
         if (
-            not seen_summary
-            and trusted_summaries
+            trusted_summaries
             and isinstance(message.get("content"), str)
             and message.get("content") in trusted_summaries
             and _is_genuine_summary(message)
         ):
-            seen_summary = True
             protected.append(i)
     return tuple(protected)
 

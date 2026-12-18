@@ -19,7 +19,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from omega_prime.agent.client_surface import _default_reserved_names, _peer_name_set
+from omega_prime.agent.client_surface import (
+    _default_reserved_names,
+    _live_default_peer_names,
+    _peer_name_set,
+    _register_default_peer,
+)
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
@@ -90,7 +95,11 @@ class HostBridge:
             raise ValueError(f"invalid host tool name: {tool.name!r}")
         if tool.name in self._reserved:
             raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
-        peers = _peer_name_set(getattr(self, "_peer_names", None))
+        if getattr(self, "_peer_names", None) is None:
+            _register_default_peer(self)
+            peers = _live_default_peer_names(self)
+        else:
+            peers = _peer_name_set(self._peer_names)
         if tool.name in peers:
             raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
         if tool.name in self._tools:
@@ -121,7 +130,7 @@ class HostBridge:
             read_only=tool.read_only,
         )
         self._tools[tool.name] = stored
-        return tool
+        return stored
 
     def unregister(self, name: str) -> bool:
         if not isinstance(name, str):

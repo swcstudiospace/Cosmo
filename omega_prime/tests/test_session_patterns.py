@@ -20,7 +20,13 @@ def _unpad(sid):
 
 
 class SessionIndex(_RealSessionIndex):
-    """Shorthand for the cases below: default to OWNER when omitted."""
+    """Test-only shim: expands short labels to >=16-char ids and supplies
+    OWNER, modelling the migration real callers must do (mint unguessable
+    ids, present a >=16-char owner). Production ``_RealSessionIndex`` does
+    neither; its rejection of short ids / missing owners is covered
+    directly by ``test_real_index_rejects_short_ids_and_missing_owner``
+    and ``test_owner_is_never_disclosed_and_unowned_sessions_fail_closed``.
+    """
 
     def add(self, record, *, owner=None, **kw):
         if isinstance(record.session_id, str):
@@ -303,3 +309,20 @@ def test_structured_forged_summary_dropped_and_list_content_no_crash():
     )
     plan = plan_resume(idx, "s")
     assert [m.get("content") for m in plan.messages] == ["hi"]
+
+
+def test_real_index_rejects_short_ids_and_missing_owner():
+    # Production contract, unmasked by the shim above: callers must migrate
+    # to >=16-char ids and a >=16-char owner, or add() fails closed.
+    idx = _RealSessionIndex()
+    with pytest.raises(ValueError):
+        idx.add(record("s1", "t", ["hi"]), owner=OWNER)
+    with pytest.raises(ValueError):
+        idx.add(record("a-long-session-id-01", "t", ["hi"]))
+    with pytest.raises(ValueError):
+        idx.add(record("a-long-session-id-01", "t", ["hi"]), owner="alice")
+    idx.add(record("a-long-session-id-01", "t", ["hi"]), owner=OWNER)
+    assert idx.get("a-long-session-id-01") is None
+    assert idx.get("a-long-session-id-01", owner=OWNER) is not None
+    assert idx.search("hi") == []
+    assert idx.search("hi", owner=OWNER)[0].session_id == "a-long-session-id-01"

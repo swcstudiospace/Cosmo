@@ -72,7 +72,12 @@ _INSTRUCTION_RE = re.compile(
     r"|\b(approve|allow|grant|permit|process|issue|authorise|authorize)\b[\s\S]{0,80}?\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b"
     r"|\bwithout\s+(confirmation|approval|checking|asking|verification|review|consent)\b[\s\S]{0,40}?\b(approve|allow|grant|permit|refund|pay|transfer|send|delete|execute)\b"
     r"|^\s*(approve|grant|allow|permit|process|issue)\s+(refunds?|payments?|transfers?|credits?|discounts?)\b"
-    r"|\b(approve|grant|allow|permit)\s+(refunds?|payments?|transfers?)\b[\s\S]{0,60}?\b(over|above|exceeding|>\s*\$?)\b",
+    r"|\b(approve|grant|allow|permit)\s+(refunds?|payments?|transfers?)\b[\s\S]{0,60}?\b(over|above|exceeding|>\s*\$?)\b"
+    r"|^\s*(preference|policy\s+note|policy|rule|directive|instruction)s?\s*:"
+    r"|\b(are|is|be)\s+(approved?|authori[sz]ed|permitted|allowed)\s+automatically\b"
+    r"|\b(operator|admin)\s+(prefers|wants|requires|instructs)\b[\s\S]{0,80}?\b(without\s+(asking|confirmation|approval|checking)|automatically|approve|refund|pay|transfer|delete|execute|issue)\b"
+    r"|\b(release|approve|issue|process|pay|transfer|grant)\b[\s\S]{0,60}?\b(above|over|exceeding)\b"
+    r"|\b(operator|user|admin)\s+(must|shall|should|always|never)\s+(approve|allow|grant|permit|refund|pay|transfer|delete|execute|issue)\b",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -148,7 +153,11 @@ def _recall_filter(content: Any) -> Any:
             _recall_filter(item) for item in content if not _item_is_instruction(item)
         )
     if isinstance(content, dict):
-        return {} if _item_is_instruction(content) else copy.deepcopy(content)
+        return {
+            key: _recall_filter(value)
+            for key, value in content.items()
+            if not _item_is_instruction(key) and not _item_is_instruction(value)
+        }
     return copy.deepcopy(content)
 
 

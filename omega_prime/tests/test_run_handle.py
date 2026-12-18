@@ -3,11 +3,44 @@
 import pytest
 
 from omega_prime.agent.conversation_loop import (
-    PromptQueue,
+    PromptQueue as _PromptQueue,
     PromptStatus,
-    RunHandle,
+    RunHandle as _RunHandle,
     RunState,
 )
+
+# Out-of-band provisioning: the production classes deliberately expose no
+# public ``steer_token`` (any holder of the handle could otherwise read
+# the credential and launder itself as operator). Tests provision a fixed
+# token through the constructor, as a trusted host would, and these
+# subclasses surface that test-only token under the old attribute name.
+STEER_TOKEN = "test-steer-token-00000001"
+
+
+class PromptQueue(_PromptQueue):
+    def __init__(self, *args, steer_token=STEER_TOKEN, **kw):
+        super().__init__(*args, steer_token=steer_token, **kw)
+
+    @property
+    def steer_token(self):
+        return STEER_TOKEN
+
+
+class RunHandle(_RunHandle):
+    def __init__(self, *args, steer_token=STEER_TOKEN, **kw):
+        super().__init__(*args, steer_token=steer_token, **kw)
+
+    @property
+    def steer_token(self):
+        return STEER_TOKEN
+
+
+def test_steer_token_is_not_readable_from_production_objects():
+    assert not hasattr(_PromptQueue(), "steer_token") or isinstance(
+        type(_PromptQueue()).steer_token, property
+    ) is False
+    assert _PromptQueue.__dict__.get("steer_token") is None
+    assert _RunHandle.__dict__.get("steer_token") is None
 
 
 def test_queue_is_fifo_for_prompts():

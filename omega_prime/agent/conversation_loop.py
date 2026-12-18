@@ -1113,10 +1113,11 @@ class PromptQueue:
         # submission with the same id would be indistinguishable by event.
         self._active_ids: dict[str, PromptItem] = {}
 
-    @property
-    def steer_token(self) -> str:
-        """The credential trusted steer submitters must present."""
-        return self._steer_token
+    # The steer credential is deliberately not exposed through a public
+    # property: anyone holding the queue/handle (runner, subscribers,
+    # agent code) could otherwise read it and launder itself as the
+    # trusted operator channel. The host provisions it out of band via
+    # the constructor argument and hands it only to trusted submitters.
 
     def _steer_authorized(self, origin: Any, token: Any) -> bool:
         return (
@@ -1197,6 +1198,30 @@ class PromptQueue:
         self._enqueue(item)
         return item
 
+    def _insert_after_steer_prefix(self, entry: Any) -> None:
+        pos = 0
+        for _existing, existing_kind, *_snap in self._items:
+            if existing_kind == "steer":
+                pos += 1
+            else:
+                break
+        if pos == 0:
+            self._items.appendleft(entry)
+        elif pos >= len(self._items):
+            self._items.append(entry)
+        else:
+            self._items.rotate(-pos)
+            self._items.appendleft(entry)
+            self._items.rotate(pos)
+
+    def _pop_at(self, index: int) -> Any:
+        if index == 0:
+            return self._items.popleft()
+        self._items.rotate(-index)
+        entry = self._items.popleft()
+        self._items.rotate(index)
+        return entry
+
     def _enqueue(self, item: PromptItem) -> None:
         # Snapshot every field on the wrapper: callers can mutate the live
         # item after submitting; ordering, execution and cancellation keep
@@ -1204,21 +1229,7 @@ class PromptQueue:
         entry = (item, item.kind, item.text, item.item_id, item.status, item.result, item.error, item.submitted_at, item.origin)
         if item.kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
-            # deque has no insert(); rotate so appendleft lands at pos.
-            pos = 0
-            for _existing, existing_kind, *_snap in self._items:
-                if existing_kind == "steer":
-                    pos += 1
-                else:
-                    break
-            if pos == 0:
-                self._items.appendleft(entry)
-            elif pos >= len(self._items):
-                self._items.append(entry)
-            else:
-                self._items.rotate(-pos)
-                self._items.appendleft(entry)
-                self._items.rotate(pos)
+            self._insert_after_steer_prefix(entry)
         else:
             self._items.append(entry)
 
@@ -1265,20 +1276,7 @@ class PromptQueue:
         if kind == "steer":
             self._items.appendleft(entry)
             return
-        pos = 0
-        for _existing, existing_kind, *_snap in self._items:
-            if existing_kind == "steer":
-                pos += 1
-            else:
-                break
-        if pos == 0:
-            self._items.appendleft(entry)
-        elif pos >= len(self._items):
-            self._items.append(entry)
-        else:
-            self._items.rotate(-pos)
-            self._items.appendleft(entry)
-            self._items.rotate(pos)
+        self._insert_after_steer_prefix(entry)
 
     def _pop_next(self) -> tuple[PromptItem, str, str, str] | None:
         """Pop the next item, restoring its full queued snapshot.
@@ -1300,9 +1298,7 @@ class PromptQueue:
                 (i for i, e in enumerate(self._items) if e[1] != "steer"), None
             )
             if prompt_idx is not None:
-                self._items.rotate(-prompt_idx)
-                entry = self._items.popleft()
-                self._items.rotate(prompt_idx)
+                entry = self._pop_at(prompt_idx)
             else:
                 entry = self._items.popleft()
         else:
@@ -1453,11 +1449,6 @@ class RunHandle:
                 f"run {self.run_id} is {self.state.value}; cannot submit"
             )
 
-    @property
-    def steer_token(self) -> str:
-        """Credential trusted steer submitters must present (see PromptQueue)."""
-        return self.queue.steer_token
-
     def submit(
         self,
         item: PromptItem | str,
@@ -1544,13 +1535,19 @@ class RunHandle:
         # Only nested draining is suppressed while _executing, since the
         # outer run_next/drain frame owns execution. A RUNNING state with
         # no frame executing (between manual run_next() calls) drains.
-        if self.state is RunState.PAUSED:
+        was_paused = self.state is RunState.PAUSED
+        if was_paused:
             self.state = RunState.IDLE
             self._emit("run_resumed")
         if getattr(self, "_executing", False):
             return []
         if self.runner is None:
             return []
+        if not was_paused:
+            # A resume that drains is a resume regardless of prior state:
+            # emit consistently so consumers can distinguish it from a
+            # fresh drain() call.
+            self._emit("run_resumed")
         return self.drain()
 
     def finish(self, reason: str = "completed") -> bool:

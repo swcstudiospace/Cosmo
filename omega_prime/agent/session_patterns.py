@@ -156,7 +156,6 @@ def _sanitize_messages(
     trusted_summaries = _trusted_summaries(trusted_summary)
     rows = list(messages) if isinstance(messages, (list, tuple)) else []
     out: list[Any] = []
-    seen_summary = False
     for idx, message in enumerate(rows):
         if isinstance(message, dict):
             if message.get("role") == "system":
@@ -168,13 +167,11 @@ def _sanitize_messages(
                     out.append(message)
                 continue
             if (
-                not seen_summary
-                and trusted_summaries
+                trusted_summaries
                 and isinstance(message.get("content"), str)
                 and message.get("content") in trusted_summaries
                 and _is_genuine_summary(message)
             ):
-                seen_summary = True
                 out.append(message)
                 continue
             content = message.get("content")
@@ -437,7 +434,7 @@ def plan_resume(
                 if trusted_system is not None
                 else (
                     _stored_system
-                    if stored_anchor is not None
+                    if _stored_system is not None
                     else getattr(index, "_trusted_system", None)
                 )
             ),
@@ -446,7 +443,7 @@ def plan_resume(
                 if trusted_summary is not None
                 else (
                     _stored_summary
-                    if stored_anchor is not None
+                    if _stored_summary is not None
                     else getattr(index, "_trusted_summary", None)
                 )
             ),
