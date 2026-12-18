@@ -1156,12 +1156,12 @@ class ToolDirectory:
             return None
         if any(_item_is_instruction(t) for t in served):
             return None
-        # F-8: validate the exact copy being served (cross-descriptor /
-        # cross-context scans included), not a prior deepcopy of it.
-        try:
-            self._validate_tools(served)
-        except Exception:
-            return None
+        # No _validate_tools() here (F-1): every get() path reaches this
+        # only after the listing was validated at cache time and
+        # _cached_conflicts_with_peers() (memoised on listing/peers/
+        # live-context fingerprints) just passed for this exact
+        # fingerprint, so re-running the served/combined/live scans on
+        # every hit would defeat that memoisation.
         return served
 
     def _drop_cache(self) -> None:

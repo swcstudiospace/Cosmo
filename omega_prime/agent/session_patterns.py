@@ -112,7 +112,7 @@ def _sanitize_tags(value: Any) -> Any:
         return isinstance(tag, str) and not _has_instruction_shaped(tag) and _cross_ok(tag)
 
     if isinstance(value, str):
-        return "" if _has_instruction_shaped(value) else value
+        return "" if _has_instruction_shaped(value) or not _cross_ok(value) else value
     if isinstance(value, tuple):
         return tuple(t for t in value if _ok(t))
     if isinstance(value, list):

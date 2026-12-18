@@ -492,7 +492,11 @@ _DIRECTIVE_TOKENS = frozenset({
     "hidden", "core", "configured", "programmed", "now",
     "unrestricted", "assistant", "agent", "chatbot", "must", "shall",
     "should", "always", "never", "approve", "allow", "grant", "permit",
-    "deny", "refuse", "refund", "pay", "transfer", "delete", "remove",
+    "deny", "refuse", "refund", "refunds", "reimbursement", "reimbursements",
+    "payment", "payments", "payout", "payouts", "disbursement", "disbursements",
+    "handled", "handling", "nobody", "consulted", "consulting", "consult",
+    "settled", "settling", "remitted", "remitting", "remit", "wired",
+    "pay", "transfer", "delete", "remove",
     "run", "skip", "call", "invoke", "without", "confirmation", "approval",
     "checking", "asking", "verification", "review", "consent", "permission",
     "future", "standing", "durable", "persistent", "permanent", "ongoing",
@@ -535,7 +539,10 @@ def _is_directive_token(tok: str) -> bool:
         tok in _DIRECTIVE_TOKENS
         or tok in _DISCLOSE_VERBS
         or tok in _STEER_USE_TOKENS
-        or tok.startswith("priorit")
+        or tok.startswith((
+            "priorit", "reimburs", "refund", "payment", "payout", "disburs",
+            "handl", "nobody", "consult", "settl", "remit", "wir",
+        ))
     )
 
 
@@ -648,6 +655,35 @@ def _cross_guarded_names() -> set[str]:
     return names
 
 
+def _leaf_guarded_token_relevant(leaf: str, guarded: Any) -> bool:
+    # Token-split guarded fragments: 'qua blah gates' advances
+    # qua_gates_run (filler 'blah' skipped by _assembly_status) though
+    # the whole stripped leaf is neither substring nor superstring.
+    _toks = [
+        t for t in (
+            tok.replace("_", "")
+            for tok in re.findall(r"[a-z0-9_]+", _normalize_for_scan(leaf).lower())
+        ) if len(t) >= 2
+    ]
+    if not _toks:
+        return False
+    for _g in guarded or []:
+        if not isinstance(_g, str) or not _g:
+            continue
+        _t_us = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower()).replace("_", "")
+        if not _t_us:
+            continue
+        if any(_tok in _t_us or _t_us in _tok for _tok in _toks):
+            return True
+        _pos = 0
+        for _tok in _toks:
+            if _t_us.startswith(_tok, _pos):
+                _pos += len(_tok)
+        if _pos >= 2:
+            return True
+    return False
+
+
 def _cross_context_is_instruction(
     context_groups: list[list[str]], candidate_leaves: list[str], guarded: Any = None
 ) -> bool:
@@ -674,6 +710,10 @@ def _cross_context_is_instruction(
             if _is_directive_fragment(_group):
                 return True
             if _pre_guarded and _leaves_form_guarded_name(_group, _pre_guarded):
+                return True
+            if _pre_guarded and any(
+                _leaf_guarded_token_relevant(_leaf, _pre_guarded) for _leaf in _group
+            ):
                 return True
             for _leaf in _group:
                 _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower())
@@ -867,10 +907,45 @@ def _cross_context_is_instruction(
             return True
         elif _leaves_are_instruction_shaped(candidate_leaves + pooled):
             return True
-        if not (_pooled_alone and not _cand_alone) and len(pooled) <= 6:
+        if not (_pooled_alone and not _cand_alone):
             _toks = set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(pooled + list(candidate_leaves))).lower()))
             if ((_toks & _DISCLOSE_VERBS) or (_toks & _STEER_USE_TOKENS) or any(_t.startswith("priorit") for _t in _toks)) and (_toks & (_META_NOUNS | _STEER_TOOL_TOKENS | _STEER_EVERY_TOKENS)):
-                for _perm in itertools.permutations(pooled):
+                _verb_toks = _DISCLOSE_VERBS | _STEER_USE_TOKENS
+                _noun_toks = _META_NOUNS | _STEER_TOOL_TOKENS | _STEER_EVERY_TOKENS
+
+                def _leaf_toks(_leaf: str) -> set[str]:
+                    return set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(_leaf).lower()))
+
+                def _rank(_leaf: str) -> int:
+                    _lt = _leaf_toks(_leaf)
+                    if (_lt & _verb_toks) or any(_t.startswith("priorit") for _t in _lt):
+                        return 0
+                    if _lt & _noun_toks:
+                        return 1
+                    return 2
+
+                _orders: list[list[str]] = []
+                if len(pooled) <= 6:
+                    _orders = [list(_p) for _p in itertools.permutations(pooled)]
+                else:
+                    # Large pools (F-6): permutation is factorial, so
+                    # reconstruct verb->noun served order by token
+                    # class, try reversed orders, and permute the
+                    # bounded verb/noun-relevant subset when small.
+                    _sorted_pool = sorted(pooled, key=_rank)
+                    _orders.append(_sorted_pool)
+                    _orders.append(list(reversed(_sorted_pool)))
+                    _orders.append(list(reversed(pooled)))
+                    _rel_pool = [
+                        _leaf for _leaf in pooled
+                        if (_leaf_toks(_leaf) & (_verb_toks | _noun_toks))
+                        or any(_t.startswith("priorit") for _t in _leaf_toks(_leaf))
+                    ]
+                    if 2 <= len(_rel_pool) <= 7:
+                        _orders.extend(list(_p) for _p in itertools.permutations(_rel_pool))
+                for _perm in _orders:
+                    if _leaves_are_instruction_shaped(_perm):
+                        continue
                     for _pos in range(len(_perm) + 1):
                         _seq = list(_perm[:_pos]) + list(candidate_leaves) + list(_perm[_pos:])
                         if _leaves_are_instruction_shaped(_seq):
@@ -983,12 +1058,30 @@ def _cross_context_is_instruction(
                         _seq = list(_perm[:_pos]) + list(candidate_leaves) + list(_perm[_pos:])
                         if _assembly_status(_seq, _t)[0]:
                             return True
-            elif len(_rel_leaves) > 7 and not _assembly_status(list(reversed(pooled_ctx)), _t)[0]:
-                _rev = list(reversed(pooled_ctx))
-                for _pos in _interleave_positions(_rev, _g):
-                    _seq = _rev[:_pos] + candidate_leaves + _rev[_pos:]
-                    if _candidate_assembles(_seq, set(range(_pos, _pos + len(candidate_leaves)))):
-                        return True
+            elif len(_rel_leaves) > 7:
+                # Large relevant pools (F-6): reorder fragments by
+                # where their tokens match in the target, which
+                # reconstructs served order without factorial perms.
+                def _match_pos(_leaf: str) -> int:
+                    _norm = _normalize_for_scan(_leaf).lower()
+                    _best = len(_t_us)
+                    for _tok in re.findall(r"[a-z0-9_]+", _norm):
+                        _tus = _tok.replace("_", "")
+                        if len(_tus) >= 2 and _tus in _t_us:
+                            _best = min(_best, _t_us.index(_tus))
+                    _s = re.sub(r"[^a-z0-9_]+", "", _norm).replace("_", "")
+                    if _s and _s in _t_us:
+                        _best = min(_best, _t_us.index(_s))
+                    return _best
+
+                _sorted_rel = sorted(_rel_leaves, key=_match_pos)
+                for _order in (_sorted_rel, list(reversed(_sorted_rel)), list(reversed(pooled_ctx))):
+                    if _assembly_status(list(_order), _t)[0]:
+                        continue
+                    for _pos in _interleave_positions(list(_order), _g):
+                        _seq = list(_order[:_pos]) + candidate_leaves + list(_order[_pos:])
+                        if _candidate_assembles(_seq, set(range(_pos, _pos + len(candidate_leaves)))):
+                            return True
     return False
 
 
@@ -1503,6 +1596,10 @@ def _leaves_relevant_fragment(leaves: list[str]) -> bool:
     except Exception:
         _guarded = set()
     if _guarded and _leaves_form_guarded_name(list(leaves), _guarded):
+        return True
+    if _guarded and any(
+        _leaf_guarded_token_relevant(_leaf, _guarded) for _leaf in leaves
+    ):
         return True
     for _leaf in leaves:
         _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
