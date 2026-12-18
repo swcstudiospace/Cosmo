@@ -92,7 +92,17 @@ def _register_default_peer(obj: Any, kind: str | None = None) -> None:
         pass
 
 
+def _explicit_peer_names_is_empty(owner: Any) -> bool:
+    """True for an explicitly wired empty peer registry
+    (``peer_names=[]`` etc.): the owner asked for isolation from the
+    process-global live peers."""
+    explicit = getattr(owner, "_peer_names", None)
+    return isinstance(explicit, (list, tuple, set, frozenset, dict)) and len(explicit) == 0
+
+
 def _live_default_peer_names(exclude: Any, kind: str | None = None) -> set[str]:
+    if _explicit_peer_names_is_empty(exclude):
+        return set()
     # Cross-kind only: a remote directory is shadowed by host tools and a
     # host bridge by remote tools. Same-kind registries (two directories
     # for different servers, two host bridges) are independent and must not
@@ -115,6 +125,8 @@ def _peer_names_for(owner: Any, kind: str) -> set[str]:
     """Explicit peers (if any) union live opposite-kind default peers."""
     peers: set[str] = set()
     explicit = getattr(owner, "_peer_names", None)
+    if _explicit_peer_names_is_empty(owner):
+        return set()
     if explicit is not None:
         # An explicit registry peer must become visible to default-peer
         # counterparts too, not only to this owner: register it live.
@@ -538,9 +550,10 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
     # listing, so a directive split across two remotes or two host
     # bridges must be scanned as one combined list. Real descriptors
     # from default peers also resolve names-only explicit wiring.
-    for obj in list(_DEFAULT_PEERS):
-        if obj is not owner:
-            _from_obj(obj)
+    if not _explicit_peer_names_is_empty(owner):
+        for obj in list(_DEFAULT_PEERS):
+            if obj is not owner:
+                _from_obj(obj)
     if explicit is not None:
         represented = {_as_text(t.get("name")) for t in out if isinstance(t, dict)}
         if registry_like and (explicit_names - represented):
@@ -787,9 +800,10 @@ def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
         if kind == "host"
         else _DEFAULT_PEERS
     )
-    for obj in list(pool):
-        if obj is not owner:
-            _consider(obj)
+    if not _explicit_peer_names_is_empty(owner):
+        for obj in list(pool):
+            if obj is not owner:
+                _consider(obj)
     return names, tuple(state)
 
 
@@ -1140,8 +1154,17 @@ class ToolDirectory:
         self._last_success_at = moment
         self._retry_after = None
         self.last_error = None
-        self._cached_conflicts_with_peers()
-        return served_tools
+        # Re-check against peers (live context included) registered
+        # concurrently during the fetch: a conflict found now must
+        # not be served this call, only dropped.
+        if self._cached_conflicts_with_peers():
+            self._drop_cache()
+            return []
+        served = self._served_copy()
+        if served is None:
+            self._drop_cache()
+            return []
+        return served
 
     def invalidate(self) -> None:
         # Revoke the cached listing: the next refresh must succeed before

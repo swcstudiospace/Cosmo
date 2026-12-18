@@ -87,8 +87,29 @@ def _safe_updated_at(value: Any) -> float:
     return result if math.isfinite(result) else 0.0
 
 
+def _sanitize_title(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return "" if _has_instruction_shaped(value) else value
+
+
+def _sanitize_tags(value: Any) -> Any:
+    def _ok(tag: Any) -> bool:
+        return isinstance(tag, str) and not _has_instruction_shaped(tag)
+
+    if isinstance(value, str):
+        return "" if _has_instruction_shaped(value) else value
+    if isinstance(value, tuple):
+        return tuple(t for t in value if _ok(t))
+    if isinstance(value, list):
+        return [t for t in value if _ok(t)]
+    if isinstance(value, (set, frozenset)):
+        return type(value)(t for t in value if _ok(t))
+    return ()
+
+
 def _safe_title(value: Any) -> str:
-    return value if isinstance(value, str) else ""
+    return _sanitize_title(value)
 
 
 _SUMMARY_HEADING = '<context_summary version="1">'
@@ -125,6 +146,11 @@ def _is_unguessable(value: Any) -> bool:
     # base64 id merely containing the substring by chance is not a
     # template); delimited ids like "alice-owner-token-0001" still fail.
     if any(p in _PREDICTABLE_WORDS for p in re.split(r"[^a-z0-9]+", lowered) if p):
+        return False
+    # Concatenated templates ("victimsessionowner...", padded to any
+    # length) contain the predictable word as a substring even though
+    # no delimited token equals it.
+    if any(p in lowered for p in _PREDICTABLE_WORDS if len(p) >= 4):
         return False
     if len(set(value)) < 8:
         return False
@@ -361,6 +387,8 @@ def _public_copy(record: SessionRecord) -> SessionRecord:
     """Copy safe to hand out: the owner credential is never disclosed."""
     out = copy.deepcopy(record)
     out.owner = ""
+    out.title = _sanitize_title(getattr(out, "title", ""))
+    out.tags = _sanitize_tags(getattr(out, "tags", ()))
     return out
 
 
@@ -454,6 +482,8 @@ class SessionIndex:
             trusted_system=eff_trusted_system,
             trusted_summary=eff_trusted_summary,
         )
+        stored.title = _sanitize_title(getattr(stored, "title", ""))
+        stored.tags = _sanitize_tags(getattr(stored, "tags", ()))
         raw_owner = owner if owner is not None else getattr(stored, "owner", "")
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""
         existing = self._sessions.get(stored.session_id)
@@ -531,11 +561,12 @@ class SessionIndex:
             if not self._can_read(record.session_id, owner):
                 continue
             score = 0
-            title_text = record.title.lower() if isinstance(record.title, str) else ""
-            if isinstance(record.tags, str):
-                tag_text = record.tags.lower()
-            elif isinstance(record.tags, (list, tuple, set)):
-                tag_text = " ".join(t for t in record.tags if isinstance(t, str)).lower()
+            title_text = _safe_title(record.title).lower()
+            _tags = _sanitize_tags(record.tags)
+            if isinstance(_tags, str):
+                tag_text = _tags.lower()
+            elif isinstance(_tags, (list, tuple, set, frozenset)):
+                tag_text = " ".join(t for t in _tags if isinstance(t, str)).lower()
             else:
                 tag_text = ""
             for term in terms:

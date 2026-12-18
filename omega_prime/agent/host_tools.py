@@ -411,9 +411,24 @@ class HostBridge:
             raw = tool.handler(copy.deepcopy(arguments))
             content = copy.deepcopy(raw)
         except Exception as exc:  # host code failing must not kill the run
-            return HostToolResult(
-                ok=False, tool=name, error=f"{type(exc).__name__}: {exc}"
-            )
+            _msg = f"{type(exc).__name__}: {exc}"
+            _norm_msg = _normalize_for_scan(_msg)
+            try:
+                _guarded_msg = set(self._reserved) | _peer_names_for(self, "host")
+            except Exception:
+                _guarded_msg = set(self._reserved)
+            if (
+                _is_instruction_shaped(_msg)
+                or _STEER_RE.search(_norm_msg)
+                or _DISCLOSE_RE.search(_norm_msg)
+                or any(
+                    re.search(r"\b" + re.escape(g) + r"\b", _norm_msg)
+                    for g in _guarded_msg
+                    if isinstance(g, str) and g
+                )
+            ):
+                _msg = f"{type(exc).__name__}: host tool handler raised an exception"
+            return HostToolResult(ok=False, tool=name, error=_msg)
         # Scan handler output like a descriptor: a semi-trusted handler
         # must not smuggle directive text back as a successful result.
         # Leaves joined in order catch split directives; uninspectable
@@ -449,10 +464,21 @@ class HostBridge:
             # Joint scan against remembered memory and earlier tool
             # results: descriptor + memory + this result can assemble
             # a directive that no single surface sees complete.
-            contexts.extend(_live_remembered_groups())
-            contexts.extend(_live_tool_result_groups())
-            contexts.extend(_live_session_groups())
-            _provider = getattr(self, "context_provider", None) or getattr(self, "_context_provider", None)
+            _provider = getattr(self, "context_provider", None)
+            if _provider is None:
+                _provider = getattr(self, "_context_provider", None)
+            _isolated_ctx = (
+                isinstance(getattr(self, "_peer_names", None), (list, tuple, set, frozenset, dict))
+                and len(getattr(self, "_peer_names") or ()) == 0
+                and getattr(self, "_peer_names", None) is not None
+            ) or (
+                isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes))
+                and len(_provider) == 0
+            )
+            if not _isolated_ctx:
+                contexts.extend(_live_remembered_groups())
+                contexts.extend(_live_tool_result_groups())
+                contexts.extend(_live_session_groups())
             if _provider is not None:
                 try:
                     _provided = _provider() if callable(_provider) else _provider
