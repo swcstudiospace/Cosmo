@@ -294,13 +294,27 @@ class ApprovalGate:
                 raise ValueError(
                     f"approval request {request_id} is {request.state}, not pending"
                 )
-            request.state = ApprovalState.APPROVED if approve else ApprovalState.DENIED
+            decided_state = ApprovalState.APPROVED if approve else ApprovalState.DENIED
+            request.state = decided_state
             request.decided_at = self._clock()
             request.decided_by = decider
             request.note = note
-            if self._sink is not None:
-                self._sink(copy.deepcopy(request))
-            return copy.deepcopy(request)
+            snapshot = copy.deepcopy(request)
+        # Sink runs outside _lock; on failure roll back to PENDING so a
+        # failed decision never leaves a consumable approval behind.
+        if self._sink is not None:
+            try:
+                self._sink(copy.deepcopy(snapshot))
+            except BaseException:
+                with self._lock:
+                    current = self._requests.get(request_id)
+                    if current is not None and current.state == decided_state:
+                        current.state = ApprovalState.PENDING
+                        current.decided_at = None
+                        current.decided_by = ""
+                        current.note = ""
+                raise
+        return snapshot
 
     def consume(
         self, request_id: str, *, binding: str = ""

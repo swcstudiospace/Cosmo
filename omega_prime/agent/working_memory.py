@@ -261,10 +261,24 @@ class WorkingMemory:
             source="reflect",
             importance=effective,
         )
-        for entry in pristine:
-            if entry.importance <= effective:
+        # All-or-none: supersede only when every original is at/below
+        # the effective importance (i.e. homogeneous tiers). Mixing
+        # tiers must not selectively supersede only the lower entry
+        # while a higher planted entry survives (or vice versa).
+        if all(entry.importance <= effective for entry in pristine):
+            for entry in pristine:
                 self.store.update(replace(entry, superseded=True, superseded_by=new_id))
         return new_id
+
+    def forget(self, entry_id: str | None = None, **kwargs) -> bool:
+        """Remove an entry from recall (supersede it); missing id is an error."""
+        target = entry_id or kwargs.get("id") or kwargs.get("entry") or ""
+        entry = self.store.get(str(target))
+        if entry is None:
+            raise MemoryNotFoundError(str(target))
+        if not entry.superseded:
+            self.store.update(replace(entry, superseded=True))
+        return True
 
     # -- memory_edit -----------------------------------------------------------
 

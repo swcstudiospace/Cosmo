@@ -72,6 +72,110 @@ def _has_dangerous_alternation(pattern: str) -> bool:
     return False
 
 
+def _charset_of_class(body: str):
+    negated = body.startswith("^")
+    if negated:
+        return None  # universal: overlaps any quantified atom
+    chars: set[str] = set()
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            nxt = body[i + 1]
+            if nxt == "d":
+                chars.update("0123456789")
+            elif nxt == "w":
+                chars.update("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+            elif nxt == "s":
+                chars.update(" \t\n\r\f\v")
+            elif nxt in "DWS":
+                return None
+            else:
+                chars.add(nxt)
+            i += 2
+            continue
+        if c == "-" and chars and i + 1 < len(body):
+            lo = body[i - 1]
+            hi = body[i + 1]
+            if hi != "\\" and ord(hi) - ord(lo) < 0x110000:
+                chars.update(chr(x) for x in range(ord(lo), ord(hi) + 1))
+            i += 2
+            continue
+        chars.add(c)
+        i += 1
+    return chars
+
+
+def _has_overlapping_quantified_atoms(pattern: str) -> bool:
+    """True for 2+ quantified atoms with overlapping charsets (e.g. ``^[a]*a[a]*b$``)."""
+    seen: list = []
+    i, n = 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c in "^$":
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if nxt == "d":
+                charset = set("0123456789")
+            elif nxt == "w":
+                charset = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+            elif nxt == "s":
+                charset = set(" \t\n\r\f\v")
+            elif nxt in "DWS":
+                charset = None
+            else:
+                charset = {nxt}
+            i += 2
+        elif c == "[":
+            j = pattern.find("]", i + 1)
+            if j < 0:
+                return False
+            charset = _charset_of_class(pattern[i + 1 : j])
+            i = j + 1
+        elif c == ".":
+            charset = None
+            i += 1
+        elif c == "(":
+            # Quantified groups are judged by the group checks; skip a
+            # quantified group as one opaque atom that overlaps all.
+            depth, j = 1, i + 1
+            while j < n and depth:
+                if pattern[j] == "\\":
+                    j += 2
+                    continue
+                if pattern[j] == "(":
+                    depth += 1
+                elif pattern[j] == ")":
+                    depth -= 1
+                j += 1
+            charset = None
+            i = j
+        else:
+            charset = {c}
+            i += 1
+        # Quantifier?
+        quant = False
+        if i < n and pattern[i] in "*+":
+            quant = True
+            i += 1
+        elif i < n and pattern[i] == "{":
+            m = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[i:])
+            if m:
+                hi = m.group(2)
+                quant = hi is None or hi == "" or int(hi) > 1
+                i += m.end()
+        if pattern[i : i + 1] == "?":
+            i += 1
+        if quant:
+            for prev in seen:
+                if prev is None or charset is None or prev & charset:
+                    return True
+            seen.append(charset)
+    return False
+
+
 def _has_adjacent_quantified_atoms(pattern: str) -> bool:
     """True for group-free catastrophic shapes like ``.*.*`` / ``a*a*``."""
     token_re = re.compile(r"(\\.|\\.|\[[^\]]*\]|[^\s\\.\[\]()*+?{}|^$])(\*|\+|\?|\{\d+(?:,\d*)?\})\??")
@@ -233,6 +337,8 @@ def _compile_pattern(pattern: str) -> re.Pattern:
         raise ValueError("session rule pattern exceeds maximum length")
     if _NESTED_QUANTIFIER_RE.search(pattern):
         raise ValueError("session rule pattern contains a nested quantifier (ReDoS risk)")
+    if _has_overlapping_quantified_atoms(pattern):
+        raise ValueError("session rule pattern contains overlapping quantified atoms (ReDoS risk)")
     if _has_adjacent_quantified_atoms(pattern):
         raise ValueError("session rule pattern contains adjacent quantified atoms (ReDoS risk)")
     if _has_multiple_unbounded_dot_quantifiers(pattern):
@@ -351,7 +457,9 @@ class SessionRules:
                 continue
             try:
                 matched = rule.matches(descriptor)
-            except (TimeoutError, ValueError, re.error):
+            except TimeoutError:
+                matched = False  # timeout grants nothing (no pins/override/allow)
+            except (ValueError, re.error):
                 matched = True  # fail closed: apply the full effect set
             if not matched:
                 continue

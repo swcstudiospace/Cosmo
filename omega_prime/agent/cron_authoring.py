@@ -203,24 +203,21 @@ class CronAuthoring:
                 break
         binding = cron_approval_binding(spec, operation=operation)
         approved = None
-        bindings = [binding] + list(extra_bindings or [])
-        for candidate_binding in bindings:
-            if hasattr(gate, "consume_approved"):
-                try:
-                    approved = gate.consume_approved(
-                        spec.name, binding=candidate_binding, request_id=req_id
-                    )
-                except PermissionError:
-                    approved = None
-            elif req_id and hasattr(gate, "consume"):
-                approved = gate.consume(req_id, binding=candidate_binding)
-            else:
-                approved = None
-            if approved is not None:
-                if (getattr(approved, "binding", "") or "") not in bindings and getattr(approved, "binding", ""):
-                    approved = None
-                    continue
-                break
+        # Only the exact binding for this operation+enabled value may
+        # authorize: an approval minted for the opposite enabled value
+        # (extra_bindings) must never be consumable here.
+        del extra_bindings
+        if hasattr(gate, "consume_approved"):
+            approved = gate.consume_approved(
+                spec.name, binding=binding, request_id=req_id
+            )
+        elif req_id and hasattr(gate, "consume"):
+            approved = gate.consume(req_id, binding=binding)
+        if approved is not None and getattr(approved, "binding", ""):
+            if approved.binding != binding:
+                raise PermissionError(
+                    f"approval request is bound to a different cron operation for {spec.name!r}"
+                )
         if approved is None:
             raise PermissionError(
                 f"no approved approval request for cron command job {spec.name!r}"
@@ -274,14 +271,10 @@ class CronAuthoring:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
         target = copy.deepcopy(spec)
         target.enabled = bool(enabled)
-        alternate = copy.deepcopy(spec)
-        alternate.enabled = not bool(enabled)
-        extra = [cron_approval_binding(alternate, operation="set_enabled")]
         self._require_approval(
             target,
             kwargs,
             check_allowlist=bool(enabled) and target.kind == "command",
-            extra_bindings=extra,
             operation="set_enabled",
         )
         ok = self._scheduler.set_enabled(job_id, enabled)

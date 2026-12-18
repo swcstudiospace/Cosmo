@@ -616,8 +616,17 @@ _STATE_STORE_NAMES = frozenset(
 
 
 def _is_state_store(resolved: Path, content: bytes | None) -> bool:
-    """True for approval-gated state files a rewind must never resurrect."""
+    """True for approval-gated state files a rewind must never resurrect.
+
+    Fail closed by category, not by a finite name/shape list: every
+    ``.json`` file (OP's stores are JSON, including empty-list rule
+    stores and stores absent at checkpoint time) and any tracked file
+    whose content parses as a JSON list/dict is treated as a state
+    store a checkpoint/rewind must never restore or delete.
+    """
     if resolved.name in _STATE_STORE_NAMES or "cron" in resolved.parts:
+        return True
+    if resolved.suffix == ".json":
         return True
     if not content:
         return False
@@ -627,12 +636,7 @@ def _is_state_store(resolved: Path, content: bytes | None) -> bool:
         data = json.loads(content.decode("utf-8"))
     except Exception:  # noqa: BLE001 - non-JSON content is not a state store
         return False
-    if isinstance(data, dict):
-        return "enabled_bindings" in data or {"disabled", "enabled"} <= set(data)
-    if isinstance(data, list) and data and all(isinstance(item, dict) for item in data):
-        first = data[0]
-        return "pattern" in first or "schedule" in first or "cron" in first
-    return False
+    return isinstance(data, (dict, list))
 
 
 class CheckpointManager:
@@ -663,7 +667,13 @@ class CheckpointManager:
             raise OmpToolError(f"Checkpoint {label!r} already exists.")
         snapshot: dict[str, bytes | None] = {}
         for path in self._files:
-            snapshot[str(path)] = path.read_bytes() if path.exists() else None
+            content = path.read_bytes() if path.exists() else None
+            if _is_state_store(Path(path).resolve(), content):
+                raise PermissionError(
+                    f"refusing checkpoint of protected state store {path}; "
+                    "state changes require the approval-gated surface"
+                )
+            snapshot[str(path)] = content
         entry = Checkpoint(
             index=len(self._checkpoints), label=label, goal=goal, files=snapshot
         )
@@ -706,7 +716,8 @@ class CheckpointManager:
                     f"refusing checkpoint rewind of protected skill path {resolved}; "
                     "use the approval-gated ManageSkill surface"
                 )
-            if _is_state_store(resolved, entry.files[raw_path]):
+            current = Path(raw_path).read_bytes() if Path(raw_path).exists() else None
+            if _is_state_store(resolved, entry.files[raw_path]) or _is_state_store(resolved, current):
                 raise PermissionError(
                     f"refusing checkpoint rewind of protected state store {resolved}; "
                     "state changes require the approval-gated surface"
@@ -1075,7 +1086,7 @@ class ManageSkill:
             )
         document = self._render(safe, description, body)
         self._require_approval(
-            name, kwargs, binding=skill_approval_binding(name, description, body)
+            safe, kwargs, binding=skill_approval_binding(safe, description, body)
         )
         skill_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(document, encoding="utf-8")
@@ -1089,7 +1100,7 @@ class ManageSkill:
             raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
         document = self._render(safe, description, body)
         self._require_approval(
-            name, kwargs, binding=skill_approval_binding(name, description, body)
+            safe, kwargs, binding=skill_approval_binding(safe, description, body)
         )
         path.write_text(document, encoding="utf-8")
         return path
@@ -1115,7 +1126,7 @@ class ManageSkill:
             raise SkillValidationError(
                 f'Skill directory for "{safe}" contains other files; refusing delete.'
             )
-        self._require_approval(name, kwargs, binding=skill_delete_binding(safe))
+        self._require_approval(safe, kwargs, binding=skill_delete_binding(safe))
         path.unlink()
         skill_dir.rmdir()
 

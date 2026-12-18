@@ -456,6 +456,21 @@ class SpeculativeRunner:
                 c is None or isinstance(c, str) for c in code.co_consts
             )
 
+        if side_effectful:
+            # Honour the attestation before any effect can happen:
+            # a side-effectful step needs pre-validation and a real
+            # compensator; neither can be checked after execution.
+            if pre_validator is None:
+                raise ValueError(
+                    "side_effectful speculative execution requires a "
+                    "pre_validator to judge the step before the executor runs"
+                )
+            if _is_noop(compensate):
+                raise ValueError(
+                    "side_effectful speculative execution requires a "
+                    "compensator that can undo external effects (not a no-op)"
+                )
+
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1
             notes: list[str] = []
@@ -470,6 +485,11 @@ class SpeculativeRunner:
                     notes.append(
                         "compensation unverified: compensator is a no-op and "
                         "cannot undo external/persistent side effects"
+                    )
+                elif side_effectful and comp_result is not True:
+                    notes.append(
+                        "compensation unverified: side-effectful discard was "
+                        "not explicitly confirmed reversed by the compensator"
                     )
                 elif comp_result is False:
                     notes.append("compensation unverified: compensator did not confirm reversal")

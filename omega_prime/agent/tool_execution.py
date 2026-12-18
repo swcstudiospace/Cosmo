@@ -229,12 +229,31 @@ def should_parallelize_tool_batch(
     return len(segments) == 1 and segments[0][0] == "parallel"
 
 
+def _raw_identity(call: Any) -> tuple[str, str | None]:
+    """Best-effort (name, call_id) from a raw call normalize_call rejected."""
+    function: Any = None
+    call_id: Any = None
+    if isinstance(call, ToolCall):
+        return call.name, call.call_id
+    if isinstance(call, dict):
+        function = call.get("function") if isinstance(call.get("function"), dict) else call
+        call_id = call.get("id") or call.get("tool_call_id")
+    else:
+        function = getattr(call, "function", None) or call
+        call_id = getattr(call, "id", None) or getattr(call, "tool_call_id", None)
+    name = function.get("name") if isinstance(function, dict) else getattr(function, "name", None)
+    if not isinstance(name, str):
+        name = ""
+    return name, call_id if isinstance(call_id, str) else None
+
+
 def _run_one(call: Any, executor: Executor) -> ToolResult:
     normalized = normalize_call(call)
     if normalized is None:
+        raw_name, raw_id = _raw_identity(call)
         return ToolResult(
-            name="",
-            call_id=None,
+            name=raw_name,
+            call_id=raw_id,
             ok=False,
             content="error: unparseable tool call",
             error="unparseable tool call",

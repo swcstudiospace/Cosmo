@@ -188,8 +188,16 @@ class SkillsManager:
         records = {record.name: record for record in self.discover()}
         if name not in records:
             return False
+        enable_binding = ""
         if enabled:
-            problems = validate_skill(records[name].path)
+            # Single read: validate, bind approval, and persist the
+            # binding from these exact bytes (no re-read after consume).
+            try:
+                raw = records[name].path.read_bytes()
+                text = raw.decode("utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise PermissionError(f"cannot read skill {name!r} to bind approval") from exc
+            problems = _validate_skill_text(text, records[name].path)
             if problems:
                 raise PermissionError(
                     f"cannot enable invalid skill {name!r}: {'; '.join(problems)}"
@@ -204,11 +212,9 @@ class SkillsManager:
                 if kwargs.get(key):
                     req_id = kwargs[key]
                     break
-            try:
-                content = records[name].path.read_bytes()
-            except OSError as exc:
-                raise PermissionError(f"cannot read skill {name!r} to bind approval") from exc
+            content = raw
             binding = skill_enable_binding(name, content)
+            enable_binding = binding
             try:
                 approved = gate.consume_approved(name, binding=binding, request_id=req_id)
             except PermissionError:
@@ -233,7 +239,7 @@ class SkillsManager:
         if enabled:
             disabled.discard(name)
             enabled_set.add(name)
-            bindings[key] = skill_enable_binding(name, record.path.read_bytes())
+            bindings[key] = enable_binding
         else:
             disabled.add(name)
             enabled_set.discard(name)
