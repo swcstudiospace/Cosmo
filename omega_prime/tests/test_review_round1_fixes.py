@@ -420,7 +420,7 @@ def test_round3_sixteen_char_random_tokens_accepted():
     from omega_prime.agent.session_patterns import _is_unguessable
 
     assert _is_unguessable("a3f9c1e84b7d42f0") is True
-    assert _is_unguessable("a1b2c3d4a1b2c3d4a1b2") is True
+    assert _is_unguessable("a1b2c3d4a1b2c3d4a1b2") is False
     assert _is_unguessable("alice-owner-token-0001") is False
 
 

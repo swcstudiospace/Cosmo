@@ -154,6 +154,28 @@ def _is_unguessable(value: Any) -> bool:
         return False
     if len(set(value)) < 8:
         return False
+    # Structural predictability (F-6): a repeated 4-gram, heavy bigram
+    # repetition, or a sequential run in the alpha-only / digit-only
+    # subsequence (interleaved templates like "a1b2c3...") is enumerable
+    # even when sample entropy looks random-like.
+    _grams4 = [value[i:i + 4] for i in range(len(value) - 3)]
+    if len(set(_grams4)) != len(_grams4):
+        return False
+    _bigrams = [value[i:i + 2] for i in range(len(value) - 1)]
+    if _bigrams and len(set(_bigrams)) < 0.75 * len(_bigrams):
+        return False
+    for _sub in (
+        "".join(c for c in value if c.isalpha()),
+        "".join(c for c in value if c.isdigit()),
+    ):
+        _run = 1
+        for _i in range(1, len(_sub)):
+            if ord(_sub[_i]) - ord(_sub[_i - 1]) in (1, -1):
+                _run += 1
+                if _run >= 5:
+                    return False
+            else:
+                _run = 1
     # Long runs of one char or a sequential run are template-like.
     run = 1
     for i in range(1, len(value)):
@@ -206,8 +228,8 @@ def _is_unguessable(value: Any) -> bool:
     return (
         n >= _MIN_SESSION_ID_LENGTH
         and all(ch.isalnum() or ch in "-_" for ch in value)
-        and len(set(value)) >= 8
-        and entropy_per_char >= 2.8
+        and len(set(value)) >= 9
+        and entropy_per_char >= 3.0
     )
 
 

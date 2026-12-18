@@ -699,23 +699,47 @@ def _cross_context_is_instruction(
         if len(seq) <= 64:
             return list(range(len(seq) + 1))
         _t = re.sub(r"[^a-z0-9_]+", "", _normalize_for_scan(target).lower()) if target else ""
+        _t_us = _t.replace("_", "")
         positions = {0, len(seq)}
         for _i, _leaf in enumerate(seq):
             _relevant = _is_directive_fragment([_leaf])
             if not _relevant and _t:
                 _norm = _normalize_for_scan(_leaf).lower()
                 _s = re.sub(r"[^a-z0-9_]+", "", _norm)
-                if _s and (_s in _t or _t in _s):
+                _s_us = _s.replace("_", "")
+                # _assembly_status also advances on underscore-omitted
+                # substrings, on 1-char advances from short leaves, and
+                # on token-split fragments; relevance must be at least
+                # as permissive or obfuscated padding fragments hide
+                # the insertion point past the 64-leaf cap.
+                if _s_us and (
+                    _s_us in _t_us
+                    or _t_us in _s_us
+                    or _s in _t
+                    or _t in _s
+                ):
+                    _relevant = True
+                elif _s_us and len(_s_us) <= 4 and (set(_s_us) & set(_t_us)):
+                    _relevant = True
+                elif _s_us and any(
+                    _s_us[_k:_k + 3] in _t_us
+                    for _k in range(len(_s_us) - 2)
+                ):
                     _relevant = True
                 else:
                     for _tok in re.findall(r"[a-z0-9_]+", _norm):
-                        if _tok and (_tok in _t or _t in _tok):
+                        _tok_us = _tok.replace("_", "")
+                        if _tok and (
+                            _tok in _t or _t in _tok
+                            or (_tok_us and (_tok_us in _t_us or _t_us in _tok_us))
+                        ):
                             _relevant = True
                             break
             if _relevant:
-                positions.add(_i)
-                positions.add(_i + 1)
-        return sorted(positions)
+                # Neighbours too: insertion between a relevant leaf and
+                # an irrelevant-looking successor must be tried.
+                positions.update({_i - 1, _i, _i + 1, _i + 2})
+        return sorted(p for p in positions if 0 <= p <= len(seq))
 
     def _combined_unsafe(first: list[str], second: list[str], second_is_candidate: bool) -> bool:
         if _leaves_are_instruction_shaped(first + second):
@@ -1318,6 +1342,49 @@ class MemoryResult:
 _LIVE_MEMORY_SURFACES: Any = weakref.WeakSet()
 
 
+def _is_isolated_surface(obj: Any) -> bool:
+    """Explicit isolation knob on an owner: empty ``peer_names`` or
+    empty ``context_provider``. Such an instance neither reads nor
+    pollutes the process-global live registries (F-5)."""
+    explicit = getattr(obj, "_peer_names", None)
+    if isinstance(explicit, (list, tuple, set, frozenset, dict)) and len(explicit) == 0:
+        return True
+    for _attr in ("_context_provider", "context_provider"):
+        _provider = getattr(obj, _attr, None)
+        if isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes)) and len(_provider) == 0:
+            return True
+    return False
+
+
+def _leaves_relevant_fragment(leaves: list[str]) -> bool:
+    if _is_directive_fragment(list(leaves)):
+        return True
+    try:
+        _guarded = _cross_guarded_names()
+    except Exception:
+        _guarded = set()
+    if _guarded and _leaves_form_guarded_name(list(leaves), _guarded):
+        return True
+    for _leaf in leaves:
+        _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
+        if len(_s) < 2:
+            continue
+        for _g in _guarded:
+            _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower()).replace("_", "")
+            if _t and (_s in _t or _t in _s):
+                return True
+    return False
+
+
+def _prune_to_cap(items: list, cap: int, relevant: Any) -> None:
+    """Evict oldest entries past ``cap``, benign ones first (F-3):
+    flooding with benign entries must not evict a staged
+    directive/guarded fragment still visible in context."""
+    while len(items) > cap:
+        _idx = next((i for i, it in enumerate(items) if not relevant(it)), 0)
+        items.pop(_idx)
+
+
 def _live_remembered_groups() -> list[list[str]]:
     """Remembered texts of every live MemorySkillSurface, so a later
     surface (or HostBridge.call) scans jointly against memory held by
@@ -1325,6 +1392,7 @@ def _live_remembered_groups() -> list[list[str]]:
     return [
         [t]
         for s in list(_LIVE_MEMORY_SURFACES)
+        if not _is_isolated_surface(s)
         for t in getattr(s, "_remembered_texts", [])
         if isinstance(t, str)
     ]
@@ -1338,6 +1406,8 @@ def _live_tool_result_groups() -> list[list[str]]:
         from omega_prime.agent.client_surface import _DEFAULT_PEERS as _peers
 
         for _peer in list(_peers):
+            if _is_isolated_surface(_peer):
+                continue
             for _leaves in getattr(_peer, "_served_result_leaves", []) or []:
                 out.append(list(_leaves))
     except Exception:
@@ -1361,10 +1431,26 @@ def _live_session_groups() -> list[list[str]]:
     host-wired context_provider required)."""
     out: list[list[str]] = []
     for surface in list(_LIVE_SESSION_SURFACES):
+        if _is_isolated_surface(surface):
+            continue
         sessions = getattr(surface, "_sessions", None)
         if isinstance(sessions, dict):
             for record in sessions.values():
+                # Titles/tags are served by search()/get() alongside
+                # messages, so they are cross-context leaves too (F-7).
+                _title = record.get("title") if isinstance(record, dict) else getattr(record, "title", None)
+                if isinstance(_title, str) and _title:
+                    out.append(_string_leaves(_title))
+                _tags = record.get("tags") if isinstance(record, dict) else getattr(record, "tags", None)
+                if isinstance(_tags, (list, tuple, set, frozenset)):
+                    for _tag in _tags:
+                        if isinstance(_tag, str) and _tag:
+                            out.append([_tag])
+                elif isinstance(_tags, str) and _tags:
+                    out.append([_tags])
                 msgs = getattr(record, "messages", None)
+                if isinstance(record, dict) and not isinstance(msgs, (list, tuple)):
+                    msgs = record.get("messages")
                 if isinstance(msgs, (list, tuple)):
                     for m in msgs:
                         content = m.get("content") if isinstance(m, dict) else m
@@ -1392,6 +1478,8 @@ def _live_descriptor_groups() -> list[list[str]]:
     except Exception:
         return out
     for peer in list(_peers):
+        if _is_isolated_surface(peer):
+            continue
         tools = getattr(peer, "_tools", None)
         if isinstance(tools, list):
             for t in tools:
@@ -1475,6 +1563,8 @@ class MemorySkillSurface:
                 from omega_prime.agent.client_surface import _DEFAULT_PEERS as _peers
 
                 for _peer in list(_peers):
+                    if _is_isolated_surface(_peer):
+                        continue
                     _tools = getattr(_peer, "_tools", None)
                     if isinstance(_tools, list):
                         for _t in _tools:
@@ -1604,10 +1694,9 @@ class MemorySkillSurface:
                 _new_id = _v if isinstance(_v, str) and _v else None
             if _new_id:
                 self._remembered_by_id[_new_id] = request.text
-            while len(self._remembered_texts) > 256:
-                _oldest = self._remembered_texts.pop(0)
-                for _k in [k for k, v in self._remembered_by_id.items() if v == _oldest]:
-                    del self._remembered_by_id[_k]
+            _prune_to_cap(self._remembered_texts, 256, lambda t: _leaves_relevant_fragment([t]))
+            for _k in [k for k, v in self._remembered_by_id.items() if v not in self._remembered_texts]:
+                del self._remembered_by_id[_k]
         if operation == "recall":
             content = _recall_filter(content)
             # Drop items that only form a directive combined with the
@@ -1749,10 +1838,9 @@ class MemorySkillSurface:
                 for _leaf in _string_leaves(content):
                     if isinstance(_leaf, str) and _leaf.strip() and _leaf not in self._remembered_texts:
                         self._remembered_texts.append(_leaf)
-                while len(self._remembered_texts) > 256:
-                    _oldest = self._remembered_texts.pop(0)
-                    for _k in [k for k, v in self._remembered_by_id.items() if v == _oldest]:
-                        del self._remembered_by_id[_k]
+                _prune_to_cap(self._remembered_texts, 256, lambda t: _leaves_relevant_fragment([t]))
+                for _k in [k for k, v in self._remembered_by_id.items() if v not in self._remembered_texts]:
+                    del self._remembered_by_id[_k]
             except Exception:
                 pass
         return MemoryResult(ok=True, operation=operation, content=content)

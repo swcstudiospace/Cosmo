@@ -81,6 +81,8 @@ def _peer_kind(obj: Any) -> str | None:
 
 
 def _register_default_peer(obj: Any, kind: str | None = None) -> None:
+    if _explicit_peer_names_is_empty(obj):
+        return
     resolved = kind or _peer_kind(obj)
     try:
         _DEFAULT_PEERS.add(obj)
@@ -552,7 +554,7 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
     # from default peers also resolve names-only explicit wiring.
     if not _explicit_peer_names_is_empty(owner):
         for obj in list(_DEFAULT_PEERS):
-            if obj is not owner:
+            if obj is not owner and not _explicit_peer_names_is_empty(obj):
                 _from_obj(obj)
     if explicit is not None:
         represented = {_as_text(t.get("name")) for t in out if isinstance(t, dict)}
@@ -697,9 +699,16 @@ def negotiate_capabilities(wanted: Any, offered: Any) -> Negotiation:
     return Negotiation(agreed=agreed, unsupported=unsupported)
 
 
-def _listing_conflicts_with_live_context(tools: Any, guarded: Any) -> bool:
+def _listing_conflicts_with_live_context(tools: Any, guarded: Any, owner: Any = None) -> bool:
     """True when served descriptors plus live remembered memory / tool
     results assemble a directive no single surface sees complete."""
+    if owner is not None:
+        if _explicit_peer_names_is_empty(owner):
+            return False
+        for _attr in ("_context_provider", "context_provider"):
+            _provider = getattr(owner, _attr, None)
+            if isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes)) and len(_provider) == 0:
+                return False
     contexts = (
         _live_remembered_groups()
         + _live_tool_result_groups()
@@ -804,6 +813,22 @@ def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
         for obj in list(pool):
             if obj is not owner:
                 _consider(obj)
+        # Fingerprint same-kind peers too (F-4): the recomputation
+        # guards via _peer_listed_tools over both kinds, so a same-kind
+        # descriptor change must change the memo key — but its names
+        # are not guarded names here, so roll back name collection.
+        _same_pool = (
+            _DEFAULT_HOST_PEERS
+            if kind == "host"
+            else _DEFAULT_REMOTE_PEERS
+            if kind == "remote"
+            else _DEFAULT_PEERS
+        )
+        _pre_names = set(names)
+        for obj in list(_same_pool):
+            if obj is not owner and not _explicit_peer_names_is_empty(obj):
+                _consider(obj)
+        names.intersection_update(_pre_names)
     return names, tuple(state)
 
 
@@ -1026,7 +1051,7 @@ class ToolDirectory:
             raise ValueError(
                 "remote tool listing combined with host tools as served is instruction-shaped"
             )
-        if _listing_conflicts_with_live_context(tools, self._reserved | peers):
+        if _listing_conflicts_with_live_context(tools, self._reserved | peers, owner=self):
             raise ValueError(
                 "remote tool listing combined with remembered memory as served is instruction-shaped"
             )
@@ -1054,7 +1079,9 @@ class ToolDirectory:
             peer_names, peer_state = _fast_peer_names_and_state(self, "remote")
             peers = peer_names | set(self._reserved)
             contexts = (
-                _live_remembered_groups()
+                []
+                if _explicit_peer_names_is_empty(self)
+                else _live_remembered_groups()
                 + _live_tool_result_groups()
                 + _live_session_groups()
             )
@@ -1073,7 +1100,7 @@ class ToolDirectory:
                 any(_tool_references_guarded(t, peers) for t in self._tools if isinstance(t, dict))
                 or _served_listing_unsafe(self._tools, peers)
                 or _combined_served_listing_unsafe(self._tools, _peer_listed_tools(self, "remote"), peers)
-                or _listing_conflicts_with_live_context(self._tools, peers)
+                or _listing_conflicts_with_live_context(self._tools, peers, owner=self)
             )
         except Exception:
             result = True
@@ -1086,6 +1113,12 @@ class ToolDirectory:
         if _listing_fingerprint(served) != _listing_fingerprint(self._tools):
             return None
         if any(_item_is_instruction(t) for t in served):
+            return None
+        # F-8: validate the exact copy being served (cross-descriptor /
+        # cross-context scans included), not a prior deepcopy of it.
+        try:
+            self._validate_tools(served)
+        except Exception:
             return None
         return served
 

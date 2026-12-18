@@ -46,8 +46,11 @@ from omega_prime.agent.memory_skill import (
     _live_tool_result_groups,
     _is_directive_fragment,
     _is_instruction_shaped,
+    _is_isolated_surface,
     _item_is_instruction,
+    _leaves_relevant_fragment,
     _live_session_groups,
+    _prune_to_cap,
     _leaves_are_instruction_shaped,
     _normalize_for_scan,
     _string_leaves,
@@ -301,7 +304,7 @@ class HostBridge:
             raise ValueError(
                 f"host tool {tool.name!r} descriptor combined with remote listing as served is instruction-shaped"
             )
-        if _listing_conflicts_with_live_context([stored.descriptor()], guarded):
+        if _listing_conflicts_with_live_context([stored.descriptor()], guarded, owner=self):
             raise ValueError(
                 f"host tool {tool.name!r} descriptor combined with live context is instruction-shaped"
             )
@@ -378,7 +381,7 @@ class HostBridge:
                 _served_listing_unsafe(served, guarded_refs)
                 or any(_tool_references_guarded(d, guarded_refs) for d in served)
                 or _combined_served_listing_unsafe(served, _peer_listed_tools(self, "host"), guarded)
-                or _listing_conflicts_with_live_context(served, guarded)
+                or _listing_conflicts_with_live_context(served, guarded, owner=self)
             )
         finally:
             self._revalidating_descriptors = False
@@ -417,7 +420,7 @@ class HostBridge:
                 _guarded_msg = set(self._reserved) | _peer_names_for(self, "host")
             except Exception:
                 _guarded_msg = set(self._reserved)
-            if (
+            _blocked_msg = (
                 _is_instruction_shaped(_msg)
                 or _STEER_RE.search(_norm_msg)
                 or _DISCLOSE_RE.search(_norm_msg)
@@ -426,8 +429,46 @@ class HostBridge:
                     for g in _guarded_msg
                     if isinstance(g, str) and g
                 )
-            ):
+            )
+            if not _blocked_msg:
+                # F-1: a benign-alone exception fragment can assemble
+                # with memory/session/tool context into a directive.
+                try:
+                    _ctxs = [_string_leaves(d) for d in self.descriptors()] + [
+                        _string_leaves(d) for d in _peer_listed_tools(self, "host")
+                    ]
+                    if not _is_isolated_surface(self):
+                        _ctxs.extend(_live_remembered_groups())
+                        _ctxs.extend(_live_tool_result_groups())
+                        _ctxs.extend(_live_session_groups())
+                    _provider = getattr(self, "context_provider", None) or getattr(
+                        self, "_context_provider", None
+                    )
+                    if _provider is not None and not _is_isolated_surface(self):
+                        _provided = _provider() if callable(_provider) else _provider
+                        if isinstance(_provided, (str, bytes)):
+                            _ctxs.append(_string_leaves(_provided))
+                        elif _provided is not None:
+                            for _item in _provided:
+                                _ctxs.append(_string_leaves(_item))
+                    _msg_leaves = _string_leaves(_msg) or [_msg]
+                    if _cross_context_is_instruction(_ctxs, _msg_leaves, _guarded_msg) or any(
+                        _cross_context_is_instruction(_ctxs, [_t], _guarded_msg)
+                        for _t in _msg_leaves
+                    ):
+                        _blocked_msg = True
+                except Exception:
+                    _blocked_msg = True
+            if _blocked_msg:
                 _msg = f"{type(exc).__name__}: host tool handler raised an exception"
+            # Record the served error text so later scans see it whole.
+            try:
+                self._served_result_leaves.append([_msg])
+                _prune_to_cap(
+                    self._served_result_leaves, 256, _leaves_relevant_fragment
+                )
+            except Exception:
+                pass
             return HostToolResult(ok=False, tool=name, error=_msg)
         # Scan handler output like a descriptor: a semi-trusted handler
         # must not smuggle directive text back as a successful result.
@@ -553,15 +594,19 @@ class HostBridge:
                 # A guarded name that is final_content's own plain name
                 # value is still a reference in a result payload.
                 return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+        if final_leaves and "contexts" in locals() and _cross_context_is_instruction(
+            contexts, final_leaves, guarded
+        ):
+            return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
         if final_leaves:
             for _text in final_rendered:
                 if _cross_context_is_instruction(contexts, [_text], guarded):
                     return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
         try:
             self._served_result_leaves.append(list(final_leaves))
-            while len(self._served_result_leaves) > 256:
-                self._served_result_leaves.pop(0)
-            del self._served_result_leaves[:-256]
+            _prune_to_cap(
+                self._served_result_leaves, 256, _leaves_relevant_fragment
+            )
         except Exception:
             pass
         return HostToolResult(ok=True, tool=name, content=final_content)
