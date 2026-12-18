@@ -8,6 +8,8 @@ source tree on ``sys.path``. It does not copy the Prime runtime into Omega.
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -24,6 +26,46 @@ def checkout_root() -> Path:
 def runtime_src() -> Path:
     """Return ``prime-agent/prime-agent-runtime/src``, the import root for ``rlm``."""
     return checkout_root() / "prime-agent-runtime" / "src"
+
+
+def _verify_checkout(root: Path) -> None:
+    """Refuse to import ``rlm`` from an unverified checkout tree.
+
+    A tree with ``runtime_src`` but no ``Cargo.toml`` marker (a partial
+    or planted checkout) is never imported into the host process. When
+    git metadata is present, HEAD must equal the pinned commit in
+    ``omega_prime/contracts/prime-agent.pin.json``.
+    """
+    if not (root / "Cargo.toml").is_file():
+        raise ImportError(
+            "prime runtime unavailable: prime-agent checkout is unverified "
+            "(missing Cargo.toml marker; refusing to import runtime_src "
+            "from a partially populated tree)"
+        )
+    if not (root / ".git").exists():
+        return
+    pin_path = Path(__file__).resolve().parents[1] / "contracts" / "prime-agent.pin.json"
+    try:
+        pinned = json.loads(pin_path.read_text(encoding="utf-8"))["commit"]
+    except (OSError, ValueError, KeyError) as exc:
+        raise ImportError(
+            "prime runtime unavailable: cannot read pinned prime-agent commit"
+        ) from exc
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+    except OSError as exc:
+        raise ImportError(
+            "prime runtime unavailable: cannot verify prime-agent HEAD"
+        ) from exc
+    head = result.stdout.strip()
+    if result.returncode != 0 or head != pinned:
+        raise ImportError(
+            f"prime runtime unavailable: prime-agent checkout HEAD {head!r} "
+            f"does not match pinned commit {pinned!r}"
+        )
 
 
 def ensure_runtime_imported() -> ModuleType:
@@ -44,6 +86,7 @@ def ensure_runtime_imported() -> ModuleType:
             "(expected post-port state; the kernel-coupled prime/rlm "
             "families retire in Wave 7)"
         )
+    _verify_checkout(checkout_root())
     src = str(runtime_src())
     if src not in sys.path:
         sys.path.insert(0, src)

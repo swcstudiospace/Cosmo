@@ -225,12 +225,14 @@ class KernelConnector:
 
     @staticmethod
     def _bridge_entry(call: Callable[[], Any]) -> Any:
-        """Translate bridge-entry failures to typed unavailable.
+        """Translate bridge-loader failures to typed unavailable.
 
-        Used only for importing the pinned runtime modules and
-        constructing the kernel (including native-extension loading,
-        whose loader may raise ``OSError``). Execution itself runs
-        outside this guard, so its genuine ``OSError``s are not masked.
+        Used only for importing pinned runtime modules and for loader
+        steps that may surface a missing/broken native extension as
+        ``OSError`` (``_enable_factory`` setup, ``native_status``).
+        Kernel construction in ``cell``/``bash`` uses ``_guarded``
+        (``ImportError`` only) instead, so genuine filesystem/state
+        ``OSError``s from construction propagate unmasked.
         """
         try:
             return call()
@@ -244,12 +246,16 @@ class KernelConnector:
         return self._bridge_entry(lambda: importlib.import_module(module))
 
     def cell(self, request: CellRequest) -> dict:
-        kernel = self._bridge_entry(lambda: self._kernel())
+        # ImportError (absent/unverified runtime) -> unavailable; genuine
+        # OSError from _kernel_for's mkdir/state access propagates.
+        kernel = self._guarded(lambda: self._kernel())
         return self._guarded(lambda: _run(kernel.execute(request.code)))
 
     def factory_run(self, request: FactoryRunRequest) -> dict:
         factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        _enable_factory(self._base, factory_api.enable_factory)
+        self._bridge_entry(
+            lambda: _enable_factory(self._base, factory_api.enable_factory)
+        )
         return self._guarded(
             lambda: _run(factory_api.factory_run(request.spec_id, name=request.name))
         )
@@ -276,7 +282,8 @@ class KernelConnector:
             self._kernel()
             return bash_api
 
-        bash_api = self._bridge_entry(_entry)
+        bash_api = self._import_entry("omega_prime.prime_kernel.bash_api")
+        self._guarded(_entry)
         return self._guarded(lambda: _run(bash_api.run_bash(request.command)))
 
     def skill_list(self, request: SkillListRequest) -> dict:
@@ -285,7 +292,9 @@ class KernelConnector:
 
     def crates(self, request: CratesRequest) -> dict:
         native = self._import_entry("omega_prime.prime_kernel.native")
-        return self._guarded(lambda: native.native_status())
+        # native_status lazily loads the extension; its loader may raise
+        # OSError (not just ImportError) for a missing/broken .so.
+        return self._bridge_entry(lambda: native.native_status())
 
     def goal(self, request: GoalCommandRequest) -> dict:
         bound = self._import_entry("omega_prime.prime_kernel.bound")

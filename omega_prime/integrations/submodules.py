@@ -31,7 +31,13 @@ def _state(root: Path, name: str, marker: str) -> str:
         return (
             f"{name} submodule populated (legacy checkout; removal scheduled in Wave 7)"
         )
-    if checkout.is_dir() and any(checkout.iterdir()):
+    try:
+        partially_populated = checkout.is_dir() and any(checkout.iterdir())
+    except OSError:
+        # Unreadable directory (e.g. PermissionError from iterdir):
+        # report the partial state instead of crashing setup/doctor.
+        partially_populated = True
+    if partially_populated:
         return (
             f"{name} submodule partially populated "
             "(legacy checkout; removal scheduled in Wave 7)"
