@@ -8,6 +8,7 @@ source tree on ``sys.path``. It does not copy the Prime runtime into Omega.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -31,6 +32,8 @@ _GIT_ENV_REDIRECT = frozenset(
         "GIT_COMMON_DIR",
         "GIT_CONFIG",
         "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_ATTR_SOURCE",
     }
 )
 
@@ -46,14 +49,18 @@ def runtime_src() -> Path:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run git against ``root`` without honoring the checkout's own config.
+    """Run read-only git plumbing against ``root``.
 
-    A planted ``.git/config`` must not be able to execute code (hooks,
-    fsmonitor, pager, filters) or redirect the repository while we are
-    merely verifying it, so system/global config is disabled, redirect
-    env vars are dropped, dangerous local settings are overridden on
-    the command line (which outranks local config, includes included),
-    and optional locks are not taken.
+    A planted ``.git/config`` must not be able to execute code or
+    redirect the repository while we are merely verifying it, so
+    system/global config is disabled, redirect env vars are dropped,
+    dangerous local settings are overridden on the command line (which
+    outranks local config, includes included), and optional locks are
+    not taken. Callers must only use plumbing that never hashes
+    working-tree files through filter/textconv drivers (``rev-parse``,
+    ``config``, ``ls-tree``, ``ls-files``): ``git status`` is not used,
+    because a planted filter driver plus ``.gitattributes`` would run
+    during verification itself, before any refusal could happen.
     """
     env = {
         key: value
@@ -146,7 +153,9 @@ def _resolve_gitdir(root: Path, git_entry: Path) -> Path:
     if not any(resolved == base or resolved.is_relative_to(base) for base in allowed):
         raise _unverified(f"gitdir {resolved} is outside the checkout")
     common = resolved / "commondir"
-    if common.is_file() and not common.is_symlink():
+    if common.is_symlink():
+        raise _unverified("commondir is a symlink; refusing to follow it")
+    if common.is_file():
         try:
             common_target = Path(
                 common.read_text(encoding="utf-8", errors="strict").strip()
@@ -162,6 +171,67 @@ def _resolve_gitdir(root: Path, git_entry: Path) -> Path:
         ):
             raise _unverified(f"commondir {common_resolved} is outside the checkout")
     return resolved
+
+
+def _verify_runtime_tree(root: Path, pinned: str) -> None:
+    """Refuse unless runtime_src contents exactly match the pinned tree.
+
+    ``git status`` is not used: it reports nothing for files hidden by
+    assume-unchanged/skip-worktree index bits and does not list ignored
+    files, and it hashes through filter drivers. Instead, blob hashes
+    from the pinned tree (object store only) are compared against the
+    working-tree bytes, index bits are checked via ``ls-files -v``
+    (lowercase = assume-unchanged, ``S`` = skip-worktree), and any
+    extra file under runtime_src (untracked or ignored shadow module)
+    is refused.
+    """
+    dirty = _unverified(
+        "working tree does not match the pinned runtime tree "
+        "(modified, hidden, missing or extra runtime_src file)"
+    )
+    try:
+        tree = _git(root, "ls-tree", "-r", "-z", pinned)
+        index = _git(root, "ls-files", "-v")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _unverified("cannot list pinned runtime tree") from exc
+    if tree.returncode != 0 or index.returncode != 0:
+        raise dirty
+    for line in index.stdout.splitlines():
+        if line and (line[0].islower() or line[0] == "S"):
+            raise dirty
+    prefix = "prime-agent-runtime/src/"
+    tracked: dict[str, str] = {}
+    for entry in tree.stdout.split("\0"):
+        if not entry:
+            continue
+        meta, _, path = entry.partition("\t")
+        parts = meta.split()
+        if len(parts) == 3 and parts[1] == "blob" and path.startswith(prefix):
+            tracked[path] = parts[2]
+    algo = "sha256" if len(str(pinned)) == 64 else "sha1"
+    seen: set[str] = set()
+    for dirpath, dirnames, filenames in os.walk(root / prefix.rstrip("/")):
+        for name in dirnames:
+            if Path(dirpath, name).is_symlink():
+                raise dirty
+        for name in filenames:
+            path = Path(dirpath, name)
+            rel = path.relative_to(root).as_posix()
+            seen.add(rel)
+            expected = tracked.get(rel)
+            if expected is None or path.is_symlink():
+                raise dirty
+            try:
+                data = path.read_bytes()
+            except OSError as exc:
+                raise dirty from exc
+            digest = hashlib.new(
+                algo, b"blob " + str(len(data)).encode() + b"\0" + data
+            ).hexdigest()
+            if digest != expected:
+                raise dirty
+    if seen != set(tracked):
+        raise dirty
 
 
 def _verify_checkout(root: Path) -> None:
@@ -196,8 +266,10 @@ def _verify_checkout(root: Path) -> None:
     pin_path = Path(__file__).resolve().parents[1] / "contracts" / "prime-agent.pin.json"
     try:
         pin = json.loads(pin_path.read_text(encoding="utf-8"))
+        if not isinstance(pin, dict):
+            raise ValueError("prime-agent pin is not a JSON object")
         pinned = pin["commit"]
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise ImportError(
             "prime runtime unavailable: cannot read pinned prime-agent commit"
         ) from exc
@@ -205,7 +277,6 @@ def _verify_checkout(root: Path) -> None:
         result = _git(root, "rev-parse", "HEAD")
         remote = _git(root, "config", "--get", "remote.origin.url")
         tree = _git(root, "rev-parse", "--verify", f"{pinned}^{{tree}}")
-        status = _git(root, "status", "--porcelain", "--untracked-files=all")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ImportError(
             "prime runtime unavailable: cannot verify prime-agent HEAD"
@@ -227,12 +298,7 @@ def _verify_checkout(root: Path) -> None:
             "prime runtime unavailable: pinned prime-agent commit tree "
             "is absent from the local object store"
         )
-    if status.returncode != 0 or status.stdout.strip():
-        raise ImportError(
-            "prime runtime unavailable: prime-agent working tree is "
-            "dirty; refusing to import runtime_src that does not match "
-            "the pinned commit"
-        )
+    _verify_runtime_tree(root, str(pinned))
 
 
 def ensure_runtime_imported() -> ModuleType:
@@ -254,6 +320,9 @@ def ensure_runtime_imported() -> ModuleType:
             "families retire in Wave 7)"
         )
     _verify_checkout(checkout_root())
+    # Do not leave __pycache__ behind that a later verification would
+    # (correctly) refuse as an extra ignored file under runtime_src.
+    sys.dont_write_bytecode = True
     src = str(runtime_src())
     if src not in sys.path:
         sys.path.insert(0, src)

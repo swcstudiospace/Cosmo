@@ -373,14 +373,19 @@ def test_bindings_do_not_cross_state_dirs(tmp_path: Path) -> None:
     assert load_binding(_env(right))["linear"]["team_id"] == ""
 
 
-def test_empty_prime_agent_fails_setup_with_empty_prime(
-    tmp_path: Path,
-) -> None:
-    # v19 contract restored (F-4): absent/empty prime-agent fails with
-    # (False, EMPTY_PRIME); redteam remains optional.
+def test_absent_prime_agent_passes_setup_post_port(tmp_path: Path) -> None:
+    # Wave-4 contract (aligned with doctor/MILESTONES): absent/empty
+    # prime-agent is the expected post-port state and passes setup.
     ok, detail = check_submodules(tmp_path)
-    assert ok is False
-    assert detail == EMPTY_PRIME
+    assert ok is True
+    assert "prime-agent submodule absent (expected post-port state)" in detail
+
+    (tmp_path / ".gitmodules").write_text(
+        '[submodule "prime-agent"]\n\tpath = prime-agent\n', encoding="utf-8"
+    )
+    ok, detail = check_submodules(tmp_path)
+    assert ok is True
+    assert "still registered in .gitmodules" in detail
 
 
 def test_legacy_submodule_constants_remain_importable() -> None:

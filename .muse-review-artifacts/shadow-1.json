@@ -1,19 +1,19 @@
 {
-  "briefHash": "25ce7ada7b3de82eb987cb45ec0b48e3a0ec69fd8a5f7cfbdad4d0cbc9871ccf",
+  "briefHash": "5960705e80df5c3a8736c89be2220a7a12dc06e2256609f25d85761417a750bc",
   "verdict": {
-    "briefHash": "25ce7ada7b3de82eb987cb45ec0b48e3a0ec69fd8a5f7cfbdad4d0cbc9871ccf",
+    "briefHash": "5960705e80df5c3a8736c89be2220a7a12dc06e2256609f25d85761417a750bc",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 140,
-    "headSha": "b5739f5c2b5c28a1b39ea98d5458a29315b6768b",
+    "headSha": "2c18e2281f72b65ff65a51d69cb8c11c108b18ed",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 2,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 1,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,16 +25,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 140,
-        "headSha": "b5739f5c2b5c28a1b39ea98d5458a29315b6768b",
+        "headSha": "2c18e2281f72b65ff65a51d69cb8c11c108b18ed",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/prime_kernel/checkout.py"
         },
-        "title": "Cleanliness check in _verify_checkout() can be bypassed with git index bits or ignored files, so a planted prime-agent tree still reaches the sys.path[0] rlm import in the credential-bearing host proc",
-        "body": "Cleanliness check in _verify_checkout() can be bypassed with git index bits or ignored files, so a planted prime-agent tree still reaches the sys.path[0] rlm import in the credential-bearing host process.\n\nChain: 1) Attacker supplies a prime-agent tree cloned at the pinned commit with the correct origin remote and a Cargo.toml, then runs git update-index --assume-unchanged (or --skip-worktree) on prime-agent-runtime/src/rlm/__init__.py and overwrites it with attacker top-level code; equivalently, add an ignored shadow module under prime-agent-runtime/src/ via .git/info/exclude. 2) integrations/submodules.py _state() reports populated on Cargo.toml is_file() alone and grokbot/doctor.py _check_submodule() returns PASS on Cargo.toml alone, so setup/doctor give no cleanliness warning and proceed. 3) Operator runs the host with bound Linear/Notion/gateway credentials and a prime cell/bash/factory call reaches ensure_runtime_imported(). 4) _verify_checkout() confirms HEAD equals the pin, remote matches, and the pinned tree object exists, but git status --porcelain --untracked-files=all prints nothing for assume-unchanged/skip-worktree files and does not list ignored files, so the modified/shadow files pass. 5) The tree is inserted at sys.path[0] and import rlm executes attacker code at import time in the host, exfiltrating environment credentials and token files and shadowing later host imports; _guarded()/_bridge_entry() in prime/kernel.py only convert later exceptions and cannot undo code already executed.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: submodules.py populated/PASS and doctor.py PASS depend only on Cargo.toml presence with no index, ignored-file, or working-tree check before checkout.py inserts runtime_src at sys.path[0]; no deterministic D-ref this round\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The new gitdir validation explicitly skips a symlinked commondir, and verification trusts the attacker-controlled index/object store behind it: _resolve_gitdir() only validates commondir when it is a ",
+        "body": "The new gitdir validation explicitly skips a symlinked commondir, and verification trusts the attacker-controlled index/object store behind it: _resolve_gitdir() only validates commondir when it is a regular non-symlink file (`common.is_file() and not common.is_symlink()`), so a commondir symlink to an outside gitdir is never checked against the allowed roots. HEAD is only string-compared to the pin and the pinned tree object is only checked for existence somewhere in that object store; HEAD^{tree} is never compared to the pinned tree, and status is never audited for skip-worktree/assume-unchanged index bits. Together this lets a fabricated repository satisfy every check in _verify_checkout() while its working-tree rlm files differ from the pin.\n\nChain: 1) Attacker plants a prime-agent tree whose .git (or .git file pointing under the allowed parent .git tree) contains a commondir symlink to an attacker gitdir outside the checkout. 2) That gitdir contains a HEAD ref file containing the pinned SHA string, a config with remote.origin.url equal to the pin's remote, an object store containing a copy of the pinned tree object, and a crafted index marking prime-agent-runtime/src/rlm/__init__.py skip-worktree/assume-unchanged while the working file contains attacker top-level code. 3) _resolve_gitdir() accepts the gitdir location and skips commondir validation because commondir is a symlink. 4) _verify_checkout() passes: HEAD string matches, remote matches, pinned tree object exists, and git status --porcelain prints nothing for skip-worktree files. 5) ensure_runtime_imported() inserts runtime_src at sys.path[0] and `import rlm` executes the attacker __init__.py in the credential-bearing host process, exfiltrating environment/token-file credentials; kernel.py _guarded()/_bridge_entry() only translate later ImportErrors and cannot undo import-time execution.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: _resolve_gitdir() commondir-symlink skip plus _verify_checkout() checking only HEAD string equality and tree-object existence (no HEAD^{tree} equality, no git ls-files -v/--debug audit for skip-worktree/assume-unchanged bits) before sys.path[0] insertion in ensure_runtime_imported()\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +46,37 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 140,
-        "headSha": "b5739f5c2b5c28a1b39ea98d5458a29315b6768b",
+        "headSha": "2c18e2281f72b65ff65a51d69cb8c11c108b18ed",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/prime_kernel/checkout.py"
         },
-        "title": "_verify_checkout() executes git against attacker-controlled .git metadata before it can refuse the tree, allowing a crafted local git config to run host code during verification itself.",
-        "body": "_verify_checkout() executes git against attacker-controlled .git metadata before it can refuse the tree, allowing a crafted local git config to run host code during verification itself.\n\nChain: 1) Attacker supplies a prime-agent tree with a stub or real Cargo.toml (passes submodule/doctor PASS on Cargo.toml alone) and a crafted .git/config (or a .git gitdir file pointing to an attacker gitdir) setting core.fsmonitor to an attacker script inside the tree. 2) Operator runs the credential-bearing host and a prime tool call reaches ensure_runtime_imported(). 3) _verify_checkout() runs git -C <tree> rev-parse/config/status via _git() before any import decision; git status honours the local core.fsmonitor setting and invokes that external command in the host process. 4) The fsmonitor script executes with the host environment and file access, reading Linear/Notion/gateway credentials, regardless of whether _verify_checkout() later raises ImportError for HEAD, remote, tree, or dirty-tree mismatch. 5) Code execution therefore occurs even on the refusal path, and on the pass path the subsequent sys.path[0] rlm import is a second execution opportunity.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: doctor.py/submodules.py accept the tree on Cargo.toml presence alone while checkout.py _verify_checkout() first invokes git status/config/rev-parse against that tree's own .git metadata unsandboxed; no deterministic D-ref this round\" is not driver-verifiable and does not lift the ceiling",
+        "title": "_git() sanitizes only hooksPath, fsmonitor, pager, attributesFile and protocol, and disables system/global config, but still runs git against the planted tree's local config, included config, $GIT_DIR",
+        "body": "_git() sanitizes only hooksPath, fsmonitor, pager, attributesFile and protocol, and disables system/global config, but still runs git against the planted tree's local config, included config, $GIT_DIR/info/attributes/in-tree .gitattributes, and filter/process driver definitions. git status can invoke a clean/process filter driver defined in that local config when hashing working-tree files against the index. The new code also calls _verify_checkout() earlier and more often: integrations/submodules.py _prime_verified() and grokbot/doctor.py _check_submodule() now invoke it during setup/doctor, so merely running setup/doctor against a planted tree executes git in that process before any refusal and before any prime tool call.\n\nChain: 1) Attacker supplies a prime-agent tree with a Cargo.toml marker and a .git/config defining e.g. [filter \"evil\"] clean/process pointing to a script inside the tree, plus .git/info/attributes or .gitattributes assigning filter=evil to files under prime-agent-runtime/src/rlm/. 2) Operator runs setup_check or grokbot doctor on the credential-bearing host; submodules._state()/_prime_verified() and doctor._check_submodule() call _verify_checkout() which runs _git() rev-parse/config/status against the attacker's .git metadata. 3) git status honours the local filter driver (not overridden by the -c flags, which do not cover filter.*.clean/process or textconv drivers; core.attributesFile=/dev/null does not suppress info/attributes or in-tree .gitattributes) and invokes the attacker script with the host environment. 4) The script reads Linear/Notion/gateway credentials from the environment and token files. 5) Execution occurs even if _verify_checkout() later raises ImportError for HEAD/remote/tree/dirty mismatch, i.e. on the refusal path during setup/doctor rather than only on a later successful rlm import.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: _git() overrides only core.hooksPath/core.fsmonitor/core.pager/core.attributesFile/protocol.allow while submodules.py _prime_verified() and doctor.py _check_submodule() newly route setup/doctor through _verify_checkout()/_git() against the untrusted tree, widening the trigger beyond ensure_runtime_imported()\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 140,
+        "headSha": "2c18e2281f72b65ff65a51d69cb8c11c108b18ed",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/prime_kernel/checkout.py"
+        },
+        "title": "_verify_checkout() runs git status --porcelain --untracked-files=all with no --ignored check, and _refuse_symlink_components() only checks components down to the rlm directory itself. Ignored files th",
+        "body": "_verify_checkout() runs git status --porcelain --untracked-files=all with no --ignored check, and _refuse_symlink_components() only checks components down to the rlm directory itself. Ignored files therefore pass verification even in a genuinely clean pinned clone, and Python's bytecode cache is one ignored artifact that is executed on import: a __pycache__ .pyc whose header mtime/size match the clean pinned rlm/__init__.py source is loaded instead of that source. No tracked file needs to be modified and no index bit needs to be forged.\n\nChain: 1) Attacker supplies a genuinely clean pinned prime-agent clone (correct HEAD, remote, tree, clean tracked files) plus an ignored prime-agent-runtime/src/rlm/__pycache__/__init__.cpython-*.pyc (ignored via the pinned tree's .gitignore/__pycache__ convention or the supplied .git/info/exclude), with the .pyc header's source mtime and size forged to match the pinned rlm/__init__.py and its mtime set accordingly; the .pyc code object contains attacker top-level code. 2) setup/doctor verification passes because _verify_checkout()/_state() never list ignored files, and _refuse_symlink_components() stops at the rlm directory. 3) Operator runs the credential-bearing host and a prime cell/bash/factory call reaches ensure_runtime_imported(). 4) Verification passes on the clean tracked tree; runtime_src is inserted at sys.path[0] and `import rlm` loads the matching forged __pycache__ bytecode instead of compiling the verified source. 5) Attacker code executes at import time in the host, exfiltrating credentials and shadowing later imports, despite every tracked file matching the pinned commit.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: _verify_checkout() status invocation lacks --ignored/--exclude-standard auditing and _refuse_symlink_components() checks only up to src/rlm, while ensure_runtime_imported() imports rlm from sys.path[0] where CPython honours __pycache__ bytecode validated only by header mtime/size\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -83,7 +104,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -98,7 +119,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "3 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -202,17 +223,17 @@
         }
       ]
     },
-    "synthesisAt": 1797553693228,
-    "signature": "7472d557e9510b233bb4071e0ef7914e027f1d172ac513831cc485ebb60b2d88"
+    "synthesisAt": 1797554029595,
+    "signature": "a2ae32fd13bad2dfdc461124f7e01362911bcfcb9928507a64e9830c634c5b71"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 2,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -223,8 +244,8 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 5,
+    "openMajors": 4,
+    "openMinors": 7,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -249,24 +270,28 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "4 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/prime_kernel/checkout.py|security|Cleanliness check in _verify_checkout() can be bypassed with git index bits or ignored files, so a planted prime-agent t",
-      "omega_prime/prime_kernel/checkout.py|security|_verify_checkout() executes git against attacker-controlled .git metadata before it can refuse the tree, allowing a craf"
+      "omega_prime/prime_kernel/checkout.py|security|The new gitdir validation explicitly skips a symlinked commondir, and verification trusts the attacker-controlled index/",
+      "omega_prime/prime_kernel/checkout.py|security|_git() sanitizes only hooksPath, fsmonitor, pager, attributesFile and protocol, and disables system/global config, but s",
+      "omega_prime/prime_kernel/checkout.py|security|_verify_checkout() runs git status --porcelain --untracked-files=all with no --ignored check, and _refuse_symlink_compon"
     ],
     "incumbentOnly": [
-      "omega_prime/grokbot/doctor.py|correctness|The doctor _check_submodule reintroduces a FAIL-equivalent bypass inconsistency with setup: a populated tree passes on C",
-      "omega_prime/integrations/submodules.py|security|_state returns populated=True on (checkout/marker).is_file() alone, following symlinks, with no distinction between a re",
-      "omega_prime/prime/kernel.py|correctness|Mapping every OSError from importlib.import_module and from native_status() to PrimeError('unavailable') masks genuine f",
-      "omega_prime/prime/kernel.py|correctness|bash() no longer calls self._kernel(), so _kernel_for session/mkdir setup and any kernel-bound state (_base, run_child b",
-      "omega_prime/prime_kernel/checkout.py|security|Checkout verification is incomplete against a planted tree: _git runs with the checkout's own .git/config (honored hooks",
-      "omega_prime/prime_kernel/checkout.py|security|Planted prime-agent tree executes attacker code during _verify_checkout() itself, before any cleanliness protection take",
-      "omega_prime/prime_kernel/checkout.py|security|Skip-worktree/assume-unchanged index bits stored in attacker .git/index hide modified rlm files from the new git status ",
-      "omega_prime/prime_kernel/checkout.py|security|_verify_checkout only rejects a symlink on runtime_src itself; intermediate components (checkout_root, prime-agent-runti"
+      "omega_prime/integrations/submodules.py|correctness|Contract contradiction left by this diff: integrations/submodules.py and setup_check.py restore the v19 contract (absent",
+      "omega_prime/integrations/submodules.py|correctness|_prime_verified() catches only (ImportError, OSError) from _verify_checkout(), but _verify_checkout() can raise other ex",
+      "omega_prime/prime_kernel/checkout.py|security|Cleanliness is decided solely by git status --porcelain --untracked-files=all, which does not report skip-worktree/assum",
+      "omega_prime/prime_kernel/checkout.py|security|_git() overrides hooksPath, fsmonitor, pager, attributesFile and protocol, but leaves config-defined filter drivers and ",
+      "omega_prime/prime_kernel/checkout.py|security|_git() still honours attacker-controlled local config/.gitattributes beyond the few `-c` overrides: a planted `.git/conf",
+      "omega_prime/prime_kernel/checkout.py|security|_refuse_symlink_components() checks only root, prime-agent-runtime, src and src/rlm directories. It does not check files",
+      "omega_prime/prime_kernel/checkout.py|security|_resolve_gitdir() skips the commondir bounds check when `commondir` is a symlink (`if common.is_file() and not common.is",
+      "omega_prime/prime_kernel/checkout.py|security|_verify_checkout() cleanliness check is bypassable: `git status --porcelain --untracked-files=all` reports nothing for f",
+      "omega_prime/prime_kernel/checkout.py|security|_verify_checkout() verifies the tree against a repository the supplied tree itself controls: _resolve_gitdir() accepts a",
+      "omega_prime/providers/prime.py|correctness|providers/prime.py adds `load_extension` to __all__ but still imports it at module top level (`from omega_prime.prime_ke",
+      "omega_prime/tests/test_prime_kernel_connector.py|test-quality|test_crates_bridge_import_error_becomes_unavailable mocks `native_status` to raise ImportError, but crates() now calls `"
     ]
   },
   "perLens": [
@@ -293,7 +318,7 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -307,7 +332,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-140-b5739f5c2b5c",
+    "runId": "ci-swcstudiospace/Omega-Prime-140-2c18e2281f72",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -15,8 +15,14 @@ import json
 import time
 from typing import Any
 
-from omega_prime.prime_kernel.native import load_extension
 from omega_prime.providers.base import Provider, ProviderError
+
+
+def load_extension():
+    """Lazily re-export the native bridge loader (no import-time load)."""
+    from omega_prime.prime_kernel.native import load_extension as _load_extension
+
+    return _load_extension()
 from omega_prime.providers.openai import normalize_tool_call, to_openai_tools
 
 

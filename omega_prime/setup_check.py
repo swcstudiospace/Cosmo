@@ -4,9 +4,10 @@
 assembly, plugin, registry, ultrathink, substrate, and submodule checks and
 exits 0 only when every required check passes. An unconfigured ultrathink
 checkout is reported as a skip; missing substrate configuration fails with
-guidance and no reachability probe. An empty/absent ``prime-agent``
-submodule fails setup (v19 contract, ``EMPTY_PRIME``); ``redteam``
-stays optional and is reported by state only.
+guidance and no reachability probe. An absent/empty ``prime-agent``
+submodule passes setup (Wave-4 post-port contract, as in doctor); a
+populated unverified or partial checkout fails (``EMPTY_PRIME``);
+``redteam`` stays optional and is reported by state only.
 """
 
 from __future__ import annotations

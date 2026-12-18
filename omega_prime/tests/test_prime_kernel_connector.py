@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,14 +19,16 @@ def _connector(tmp_path: Path, kernel_for) -> KernelConnector:
     return KernelConnector(tmp_path, None, kernel_for)
 
 
-def test_crates_bridge_import_error_becomes_unavailable(tmp_path, monkeypatch):
+def test_crates_native_status_importerror_propagates(tmp_path, monkeypatch):
+    # load_extension (the extension-load step) succeeds; native_status
+    # afterwards is intentionally unguarded, so its ImportError propagates.
     def boom():
-        raise ImportError("extension missing")
+        raise ImportError("status probe missing")
 
+    monkeypatch.setattr(native_module, "load_extension", lambda: object())
     monkeypatch.setattr(native_module, "native_status", boom)
-    with pytest.raises(PrimeError) as caught:
+    with pytest.raises(ImportError, match="status probe missing"):
         _connector(tmp_path, lambda *_a: None).crates(CratesRequest())
-    assert caught.value.code == "unavailable"
 
 
 def test_cell_execution_oserror_propagates(tmp_path):
@@ -79,8 +83,12 @@ def test_crates_native_status_oserror_propagates(tmp_path, monkeypatch):
 def test_import_oserror_propagates(tmp_path, monkeypatch):
     import omega_prime.prime.kernel as kernel_module
 
-    def boom(_name):
-        raise PermissionError("module unreadable")
+    real_import = kernel_module.importlib.import_module
+
+    def boom(name):
+        if name == "omega_prime.prime_kernel.native":
+            raise PermissionError("module unreadable")
+        return real_import(name)
 
     monkeypatch.setattr(kernel_module.importlib, "import_module", boom)
     with pytest.raises(PermissionError, match="unreadable"):
@@ -240,3 +248,69 @@ def test_verify_refuses_gitdir_outside_checkout(tmp_path):
     (root / ".git").write_text(f"gitdir: {evil}\n", encoding="utf-8")
     with pytest.raises(ImportError, match="unverified"):
         checkout_module._verify_checkout(root)
+
+
+def test_verify_refuses_symlinked_commondir(tmp_path):
+    from omega_prime.prime_kernel import checkout as checkout_module
+
+    root = tmp_path / "prime-agent"
+    (root / "prime-agent-runtime" / "src" / "rlm").mkdir(parents=True)
+    (root / "Cargo.toml").write_text("", encoding="utf-8")
+    (root / ".git").mkdir()
+    outside = tmp_path / "outside-common"
+    outside.write_text("../evil\n", encoding="utf-8")
+    (root / ".git" / "commondir").symlink_to(outside)
+    with pytest.raises(ImportError, match="unverified"):
+        checkout_module._verify_checkout(root)
+
+
+def _blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+
+
+def test_verify_runtime_tree_rejects_modified_extra_and_hidden(tmp_path, monkeypatch):
+    from omega_prime.prime_kernel import checkout as checkout_module
+
+    root = tmp_path / "prime-agent"
+    src = root / "prime-agent-runtime" / "src" / "rlm"
+    src.mkdir(parents=True)
+    good = b"VALUE = 1\n"
+    (src / "__init__.py").write_bytes(good)
+    pinned = "a" * 40
+    ls_tree = (
+        f"100644 blob {_blob_sha(good)}\tprime-agent-runtime/src/rlm/__init__.py\0"
+    )
+    state = {"ls_files": "H prime-agent-runtime/src/rlm/__init__.py\n"}
+
+    def fake_git(_root, *args):
+        if args[0] == "ls-tree":
+            return SimpleNamespace(returncode=0, stdout=ls_tree)
+        return SimpleNamespace(returncode=0, stdout=state["ls_files"])
+
+    monkeypatch.setattr(checkout_module, "_git", fake_git)
+    checkout_module._verify_runtime_tree(root, pinned)
+
+    (src / "__init__.py").write_bytes(b"VALUE = 'evil'\n")
+    with pytest.raises(ImportError, match="unverified"):
+        checkout_module._verify_runtime_tree(root, pinned)
+
+    (src / "__init__.py").write_bytes(good)
+    (src / "shadow.py").write_bytes(b"evil\n")  # untracked/ignored extra
+    with pytest.raises(ImportError, match="unverified"):
+        checkout_module._verify_runtime_tree(root, pinned)
+    (src / "shadow.py").unlink()
+
+    state["ls_files"] = "h prime-agent-runtime/src/rlm/__init__.py\n"
+    with pytest.raises(ImportError, match="unverified"):
+        checkout_module._verify_runtime_tree(root, pinned)
+
+
+def test_prime_verified_swallows_typeerror_from_verify(tmp_path, monkeypatch):
+    from omega_prime.integrations.submodules import _prime_verified
+    from omega_prime.prime_kernel import checkout as checkout_module
+
+    def boom(_root):
+        raise TypeError("pin is not a dict")
+
+    monkeypatch.setattr(checkout_module, "_verify_checkout", boom)
+    assert _prime_verified(tmp_path) is False
