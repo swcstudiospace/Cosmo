@@ -94,7 +94,7 @@ class SkillsManager:
     def __init__(self, roots: list[Path], state_path: Path | None = None):
         self._roots = [Path(root) for root in roots]
         self._state_path = state_path
-        self._state: dict = {"disabled": [], "uses": {}}
+        self._state: dict = {"disabled": [], "uses": {}, "enabled": []}
         if state_path is not None and state_path.exists():
             loaded = json.loads(state_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
@@ -110,6 +110,10 @@ class SkillsManager:
         """Every ``<root>/<skill>/SKILL.md``, in root then name order."""
         records: list[SkillRecord] = []
         disabled = set(self._state.get("disabled", []))
+        # F-7: a file appearing under a skills root is NOT auto-enabled.
+        # Only skills explicitly enabled in state surface as enabled, so
+        # an unapproved direct write cannot become a live skill.
+        explicitly_enabled = set(self._state.get("enabled", []))
         uses = self._state.get("uses", {})
         for root in self._roots:
             if not root.exists():
@@ -125,7 +129,7 @@ class SkillsManager:
                         bots=tuple(bots) if isinstance(bots, list) else (str(bots),),
                         path=skill_md,
                         root=root,
-                        enabled=name not in disabled,
+                        enabled=name in explicitly_enabled and name not in disabled,
                         uses=int(uses.get(name, 0)),
                     )
                 )
@@ -150,11 +154,15 @@ class SkillsManager:
         if name not in known:
             return False
         disabled = set(self._state.get("disabled", []))
+        enabled_set = set(self._state.get("enabled", []))
         if enabled:
             disabled.discard(name)
+            enabled_set.add(name)
         else:
             disabled.add(name)
+            enabled_set.discard(name)
         self._state["disabled"] = sorted(disabled)
+        self._state["enabled"] = sorted(enabled_set)
         self._save_state()
         return True
 

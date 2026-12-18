@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import hashlib
 import re
 import uuid
 from dataclasses import dataclass
@@ -146,8 +147,27 @@ def _whitespace_flexible_spans(text: str, old: str) -> list[tuple[int, int]]:
     return spans
 
 
+def skill_approval_binding(name: str, description: str, body: str) -> str:
+    """Digest an approval must be bound to for this exact skill write."""
+    return hashlib.sha256(
+        f"{name}\0{description}\0{body}".encode("utf-8")
+    ).hexdigest()
+
+
+def skill_delete_binding(name: str) -> str:
+    return hashlib.sha256(f"delete\0{name}".encode("utf-8")).hexdigest()
+
+
 class EditEngine:
-    """Exact-match replacement with the source's uniqueness contract."""
+    """Exact-match replacement with the source's uniqueness contract.
+
+    ``protected_roots`` (e.g. a managed skills root) refuse file writes
+    under them outright, so the generic edit path cannot bypass the
+    approval-gated ManageSkill surface (F-7).
+    """
+
+    def __init__(self, protected_roots=None) -> None:
+        self._protected_roots = [Path(p).resolve() for p in (protected_roots or [])]
 
     def replace(
         self,
@@ -206,6 +226,13 @@ class EditEngine:
         self, path: Path, old: str, new: str, *, replace_all: bool = False
     ) -> EditResult:
         """Apply :meth:`replace` to a file's UTF-8 text and write it back."""
+        resolved = Path(path).resolve()
+        for root in self._protected_roots:
+            if resolved == root or root in resolved.parents:
+                raise PermissionError(
+                    f"refusing generic edit under protected root {root}; "
+                    "use the approval-gated surface"
+                )
         original = path.read_text(encoding="utf-8")
         result = self.replace(original, old, new, replace_all=replace_all)
         path.write_text(result.text, encoding="utf-8")
@@ -883,9 +910,9 @@ class ManageSkill:
         self._root = Path(skills_root)
         self._approval_gate = approval_gate
 
-    def _require_approval(self, subject: str, kwargs: dict) -> None:
-        from omega_prime.agent.hermes_ops import ApprovalState
-
+    def _require_approval(
+        self, subject: str, kwargs: dict, binding: str = ""
+    ) -> None:
         gate = self._approval_gate
         if gate is None:
             raise PermissionError(
@@ -898,12 +925,10 @@ class ManageSkill:
                 req_id = kwargs[key]
                 break
         approved = None
-        if req_id:
-            req = gate.get(req_id)
-            if req is not None and req.state == ApprovalState.APPROVED:
-                approved = req
-        elif hasattr(gate, "find_approved"):
-            approved = gate.find_approved(subject)
+        if hasattr(gate, "consume_approved"):
+            approved = gate.consume_approved(subject, binding=binding, request_id=req_id)
+        elif req_id and hasattr(gate, "consume"):
+            approved = gate.consume(req_id, binding=binding)
         if approved is None:
             raise PermissionError(
                 f"no approved approval request for skill {subject!r}"
@@ -951,7 +976,9 @@ class ManageSkill:
 
     def create(self, name: str, description: str, body: str, **kwargs) -> Path:
         """Create a new skill; refuse if it already exists. Return its path."""
-        self._require_approval(name, kwargs)
+        self._require_approval(
+            name, kwargs, binding=skill_approval_binding(name, description, body)
+        )
         safe = sanitize_skill_name(name)
         skill_dir = self._skill_dir(safe)
         path = skill_dir / "SKILL.md"
@@ -965,7 +992,9 @@ class ManageSkill:
 
     def update(self, name: str, description: str, body: str, **kwargs) -> Path:
         """Rewrite an existing skill; refuse if it does not exist."""
-        self._require_approval(name, kwargs)
+        self._require_approval(
+            name, kwargs, binding=skill_approval_binding(name, description, body)
+        )
         safe = sanitize_skill_name(name)
         path = self._skill_dir(safe) / "SKILL.md"
         if not path.exists():
@@ -986,7 +1015,7 @@ class ManageSkill:
     def delete(self, name: str, **kwargs) -> None:
         """Remove a skill's directory; refuse if it does not exist."""
         safe = sanitize_skill_name(name)
-        self._require_approval(name, kwargs)
+        self._require_approval(name, kwargs, binding=skill_delete_binding(safe))
         skill_dir = self._skill_dir(safe)
         path = skill_dir / "SKILL.md"
         if not path.exists():

@@ -238,13 +238,13 @@ class TestTodoList:
 def _approved_manager(tmp_path):  # type: ignore[no-untyped-def]
     from omega_prime.agent.hermes_ops import ApprovalGate
 
-    gate = ApprovalGate(approvers={"ove"})
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
     return ManageSkill(tmp_path, approval_gate=gate), gate
 
 
 def _approve(gate, subject: str) -> str:  # type: ignore[no-untyped-def]
     req = gate.create(subject)
-    gate.decide(req.request_id, approve=True, decided_by="ove")
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     return req.request_id
 
 
@@ -266,8 +266,10 @@ class TestManageSkill:
         manager, gate = _approved_manager(tmp_path)
         _approve(gate, "skill-one")
         manager.create("skill-one", "desc", "body")
+        _approve(gate, "skill-one")
         manager.update("skill-one", "desc v2", "body v2")
         assert "body v2" in manager.read("skill-one")
+        _approve(gate, "skill-one")
         manager.delete("skill-one")
         assert manager.list_skills() == []
 
@@ -276,6 +278,7 @@ class TestManageSkill:
         _approve(gate, "dup")
         _approve(gate, "ghost")
         manager.create("dup", "desc", "body")
+        _approve(gate, "dup")
         with pytest.raises(SkillValidationError):
             manager.create("dup", "desc", "body")
         with pytest.raises(SkillValidationError):

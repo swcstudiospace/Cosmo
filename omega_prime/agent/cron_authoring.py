@@ -19,9 +19,27 @@ rather than failing inside the scheduler later.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+
+def cron_approval_binding(spec: "CronJobSpec") -> str:
+    """Digest an approval must be bound to for this exact cron payload."""
+    canonical = json.dumps(
+        {
+            "name": spec.name,
+            "schedule": spec.schedule,
+            "payload": spec.payload,
+            "kind": spec.kind,
+            "delivery": spec.delivery,
+            "enabled": spec.enabled,
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 _NAMED_SCHEDULES = {
     "@hourly": "0 * * * *",
@@ -171,8 +189,11 @@ class CronAuthoring:
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
+        binding = cron_approval_binding(spec)
         approved = None
-        if req_id:
+        if hasattr(gate, "consume_approved"):
+            approved = gate.consume_approved(spec.name, binding=binding, request_id=req_id)
+        elif req_id:
             req = gate.get(req_id)
             if req is not None and req.state == ApprovalState.APPROVED:
                 approved = req

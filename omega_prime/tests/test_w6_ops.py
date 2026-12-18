@@ -118,14 +118,14 @@ def test_process_registry_lifecycle_and_tail():
 def test_approval_gate_decide_once_and_expire():
     now = [1000.0]
     decided: list = []
-    gate = ApprovalGate(ttl_seconds=60.0, clock=lambda: now[0], sink=decided.append, approvers={"ove"})
+    gate = ApprovalGate(ttl_seconds=60.0, clock=lambda: now[0], sink=decided.append, approvers={"ove"}, decider_token="tok-ove")
     request = gate.create("deploy", "ship it")
     assert gate.list_pending() == [request]
-    done = gate.decide(request.request_id, approve=True, decided_by="ove", note="go")
+    done = gate.decide(request.request_id, approve=True, decided_by="ove", note="go", token="tok-ove")
     assert done.state == ApprovalState.APPROVED
     assert decided == [done]
     with pytest.raises(ValueError, match="not pending"):
-        gate.decide(request.request_id, approve=False, decided_by="ove")
+        gate.decide(request.request_id, approve=False, decided_by="ove", token="tok-ove")
     stale = gate.create("old")
     now[0] += 61.0
     expired = gate.get(stale.request_id)
@@ -133,7 +133,7 @@ def test_approval_gate_decide_once_and_expire():
     assert expired.state == ApprovalState.EXPIRED
     assert gate.list_pending() == []
     with pytest.raises(KeyError):
-        gate.decide("appr-999", approve=True, decided_by="ove")
+        gate.decide("appr-999", approve=True, decided_by="ove", token="tok-ove")
 
 
 # --- cron authoring (C18) -----------------------------------------------------
@@ -227,7 +227,7 @@ def test_skills_manager_discover_search_state(tmp_path):
     manager = SkillsManager([root], state_path=state)
     records = manager.discover()
     assert [r.name for r in records] == ["alpha-skill", "beta-skill"]
-    assert all(r.enabled for r in records)
+    assert not any(r.enabled for r in records)  # F-7: not auto-enabled
     assert [r.name for r in manager.search("demo")] == ["alpha-skill", "beta-skill"]
     assert manager.set_enabled("alpha-skill", False) is True
     assert manager.set_enabled("nope", False) is False
@@ -306,6 +306,9 @@ def test_approval_gate_requires_configured_approver_and_unpredictable_ids():
         gate2.decide(req2.request_id, approve=True, decided_by="mallory")
     with pytest.raises(PermissionError):
         gate2.decide(req2.request_id, approve=True, decided_by="self")
+    # F-1: the right name without a token no longer authenticates.
+    with pytest.raises(PermissionError):
+        gate2.decide(req2.request_id, approve=True, decided_by="ove")
 
 
 def test_cron_command_job_requires_approval():
@@ -314,10 +317,10 @@ def test_cron_command_job_requires_approval():
         authoring.create(
             CronJobSpec(name="cmd", schedule="@daily", payload="rm -rf /", kind="command")
         )
-    gate = ApprovalGate(approvers={"ove"})
+    gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
     authoring2 = CronAuthoring(InMemoryScheduler(), approval_gate=gate)
     req = gate.create("cmd")
-    gate.decide(req.request_id, approve=True, decided_by="ove")
+    gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     job_id = authoring2.create(
         CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")
     )

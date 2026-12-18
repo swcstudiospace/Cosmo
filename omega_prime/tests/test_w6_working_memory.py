@@ -25,7 +25,7 @@ def test_retain_stores_entry_with_defaults_and_id():
     memory = make_memory()
     entry_id = memory.retain("the deploy key rotates monthly", context="ops chat")
     entry = memory.get(entry_id)
-    assert entry_id == "mem-1"
+    assert entry_id.startswith("mem-") and entry_id != "mem-1"
     assert entry.content == "the deploy key rotates monthly"
     assert entry.context == "ops chat"
     assert entry.kind == "fact"
@@ -149,6 +149,8 @@ def test_memory_edit_importance_only_and_clamped():
     updated = memory.memory_edit(entry_id, importance=2.0)
     assert updated.importance == 1.0
     assert updated.content == "fact"
+    with pytest.raises(ValueError):
+        memory.memory_edit(entry_id, importance=0.1)
 
 
 def test_memory_edit_errors():

@@ -407,7 +407,17 @@ class SpeculativeRunner:
         validator: Callable[[Any], bool],
         *,
         pre_validator: Callable[[Any], bool] | None = None,
+        compensate: Callable[[Any, Any], Any] | None = None,
+        rollback: Callable[[Any, Any], Any] | None = None,
+        side_effectful: bool = False,
     ) -> SpeculativeOutcome:
+        compensate = compensate or rollback
+        if side_effectful and pre_validator is None and compensate is None:
+            raise ValueError(
+                "side-effectful speculative steps require a pre_validator "
+                "or a compensate/rollback callable before execution"
+            )
+        snapshot = copy.deepcopy(step) if side_effectful or compensate else None
         # Only an explicit pre_validator judges the step; the result
         # validator must never be applied to it. When a pre_validator
         # rejects (or raises on) the step, the executor never runs.
@@ -422,15 +432,40 @@ class SpeculativeRunner:
                 return SpeculativeOutcome(
                     False, None, "pre-validator rejected the step before execution"
                 )
-        result = executor(step)
+        def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
+            self.discarded_count += 1
+            notes: list[str] = []
+            if compensate is not None:
+                try:
+                    compensate(step, result)
+                except Exception as exc:  # rollback failure is reported, not hidden
+                    notes.append(f"compensation failed: {exc}")
+            if snapshot is not None:
+                try:
+                    if isinstance(step, dict) and isinstance(snapshot, dict):
+                        step.clear()
+                        step.update(copy.deepcopy(snapshot))
+                    elif isinstance(step, list) and isinstance(snapshot, list):
+                        step[:] = copy.deepcopy(snapshot)
+                    elif hasattr(step, "__dict__") and hasattr(snapshot, "__dict__"):
+                        step.__dict__.clear()
+                        step.__dict__.update(copy.deepcopy(snapshot.__dict__))
+                except Exception as exc:
+                    notes.append(f"step restore failed: {exc}")
+            return SpeculativeOutcome(
+                False, None, reason + (f"; {'; '.join(notes)}" if notes else "")
+            )
+
+        try:
+            result = executor(step)
+        except Exception as exc:
+            return _discard(f"executor raised: {exc}")
         try:
             accepted = bool(validator(result))
         except Exception as exc:  # validator failure discards, never commits
-            self.discarded_count += 1
-            return SpeculativeOutcome(False, None, f"validator raised: {exc}")
+            return _discard(f"validator raised: {exc}", result)
         if not accepted:
-            self.discarded_count += 1
-            return SpeculativeOutcome(False, None, "validator rejected the result")
+            return _discard("validator rejected the result", result)
         self.committed_count += 1
         return SpeculativeOutcome(True, result, "validator accepted the result")
 

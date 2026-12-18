@@ -27,6 +27,7 @@ substrate/hindsight store of record is not touched.
 from __future__ import annotations
 
 import re
+import secrets
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -89,21 +90,23 @@ class InMemoryMemoryStore:
 
     def add(self, entry: MemoryEntry) -> str:
         self._counter += 1
-        entry_id = f"mem-{self._counter}"
+        entry_id = f"mem-{secrets.token_hex(12)}"
+        stored = replace(entry, id=entry_id)
         entry.id = entry_id
-        self._entries[entry_id] = entry
+        self._entries[entry_id] = stored
         return entry_id
 
     def get(self, entry_id: str) -> MemoryEntry | None:
-        return self._entries.get(entry_id)
+        entry = self._entries.get(entry_id)
+        return replace(entry) if entry is not None else None
 
     def update(self, entry: MemoryEntry) -> None:
         if entry.id not in self._entries:
             raise MemoryNotFoundError(entry.id)
-        self._entries[entry.id] = entry
+        self._entries[entry.id] = replace(entry)
 
     def all(self) -> list[MemoryEntry]:
-        return list(self._entries.values())
+        return [replace(e) for e in self._entries.values()]
 
 
 def _terms(text: str) -> set[str]:
@@ -180,7 +183,7 @@ class WorkingMemory:
         """
         if limit < 1:
             raise ValueError("limit must be >= 1")
-        live = [e for e in self.store.all() if not e.superseded]
+        live = [replace(e) for e in self.store.all() if not e.superseded]
         query_terms = _terms(query)
         hits: list[RecallHit] = []
         max_seq = max((e.created_seq for e in live), default=0)
@@ -258,6 +261,10 @@ class WorkingMemory:
         entry = self.store.get(entry_id)
         if entry is None:
             raise MemoryNotFoundError(entry_id)
+        # An edit may never lower importance: lowering a legitimate entry
+        # to a planted entry's level would let reflect() supersede it.
+        if importance is not None and importance < entry.importance:
+            raise ValueError("memory_edit may not lower an entry's importance")
         updated = replace(
             entry,
             content=entry.content if content is None else content,
@@ -274,4 +281,4 @@ class WorkingMemory:
         entry = self.store.get(entry_id)
         if entry is None:
             raise MemoryNotFoundError(entry_id)
-        return entry
+        return replace(entry)

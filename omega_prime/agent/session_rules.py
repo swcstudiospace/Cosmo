@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import re
+import signal
+import threading
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -44,6 +46,39 @@ def _has_dangerous_alternation(pattern: str) -> bool:
     return False
 
 
+_MATCH_TIMEOUT_SECONDS = 1.0
+
+
+class _MatchTimeout(Exception):
+    pass
+
+
+def _search_bounded(compiled: re.Pattern, target: str) -> bool:
+    """Search with a wall-clock bound (signal on main thread, else thread)."""
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer"):
+        def _handler(signum, frame):  # noqa: ANN001
+            raise _MatchTimeout
+
+        previous = signal.signal(signal.SIGALRM, _handler)
+        signal.setitimer(signal.ITIMER_REAL, _MATCH_TIMEOUT_SECONDS)
+        try:
+            return compiled.search(target) is not None
+        except _MatchTimeout:
+            return False
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+    result: list[bool] = []
+
+    def _run() -> None:
+        result.append(compiled.search(target) is not None)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(_MATCH_TIMEOUT_SECONDS)
+    return bool(result and result[0])
+
+
 @lru_cache(maxsize=128)
 def _compile_pattern(pattern: str) -> re.Pattern:
     if len(pattern) > _MAX_PATTERN_LENGTH:
@@ -54,6 +89,18 @@ def _compile_pattern(pattern: str) -> re.Pattern:
         raise ValueError(
             "session rule pattern contains a quantified alternation (ReDoS risk)"
         )
+    # Any quantified group whose body holds alternation or an inner
+    # quantifier can re-partition input catastrophically, including
+    # shapes the first-char/branch checks miss (nullable branches,
+    # overlapping classes). Reject them at authoring time; the bounded
+    # search in matches() is the backstop for everything else.
+    for match in _QUANTIFIED_GROUP_RE.finditer(pattern):
+        body = match.group(1)
+        if "|" in body or re.search(r"[*+?{]", body):
+            raise ValueError(
+                "session rule pattern contains a quantified group with "
+                "alternation or inner quantifier (ReDoS risk)"
+            )
     return re.compile(pattern)
 
 
@@ -75,7 +122,7 @@ class SessionRule:
     def matches(self, descriptor: dict) -> bool:
         """Match the regex against the descriptor's match string."""
         target = str(descriptor.get("match", ""))[:_MAX_MATCH_LENGTH]
-        return _compile_pattern(self.pattern).search(target) is not None
+        return _search_bounded(_compile_pattern(self.pattern), target)
 
     def to_dict(self) -> dict:
         return {

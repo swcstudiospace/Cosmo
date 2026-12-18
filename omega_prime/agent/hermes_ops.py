@@ -114,6 +114,7 @@ class ApprovalState(StrEnum):
     APPROVED = "approved"
     DENIED = "denied"
     EXPIRED = "expired"
+    CONSUMED = "consumed"
 
 
 @dataclass
@@ -126,6 +127,7 @@ class ApprovalRequest:
     decided_at: float | None = None
     decided_by: str = ""
     note: str = ""
+    binding: str = ""
 
 
 class ApprovalGate:
@@ -141,13 +143,16 @@ class ApprovalGate:
         ttl_seconds: float = 900.0,
         clock: Callable[[], float] = time.time,
         sink: Callable[[ApprovalRequest], None] | None = None,
-        approvers: Collection[str] | None = None,
+        approvers: Collection[str] | Any = None,
         decider_token: str | None = None,
+        approver_tokens: dict[str, str] | None = None,
         **kwargs: Any,
     ):
         for alias in ("authorized_deciders", "allowed_deciders", "deciders", "authorized_approvers"):
             if approvers is None and kwargs.get(alias) is not None:
                 approvers = kwargs.pop(alias)
+        if approver_tokens is None:
+            approver_tokens = kwargs.pop("approver_secrets", None)
         if decider_token is None:
             decider_token = kwargs.pop("token", None) or kwargs.pop("auth_token", None)
         if kwargs:
@@ -155,24 +160,39 @@ class ApprovalGate:
         self._ttl = ttl_seconds
         self._clock = clock
         self._sink = sink
+        # A mapping approvers={name: token} is per-approver token auth.
+        if isinstance(approvers, dict):
+            approver_tokens = {**approvers, **(approver_tokens or {})}
+            approvers = set(approver_tokens)
         self._approvers = frozenset(approvers) if approvers is not None else None
+        self._approver_tokens = dict(approver_tokens or {})
+        if self._approver_tokens and self._approvers is None:
+            self._approvers = frozenset(self._approver_tokens)
         self._decider_token = decider_token
         self._requests: dict[str, ApprovalRequest] = {}
         self._counter = 0
 
     def _expire_stale(self, request: ApprovalRequest) -> None:
+        now = self._clock()
         if (
             request.state == ApprovalState.PENDING
-            and self._clock() - request.created_at > self._ttl
+            and now - request.created_at > self._ttl
         ):
             request.state = ApprovalState.EXPIRED
+        elif request.state == ApprovalState.APPROVED:
+            decided_at = request.decided_at or request.created_at
+            if now - decided_at > self._ttl:
+                request.state = ApprovalState.EXPIRED
 
-    def create(self, subject: str, detail: str = "", **_kw: Any) -> ApprovalRequest:
+    def create(
+        self, subject: str, detail: str = "", *, binding: str = "", **_kw: Any
+    ) -> ApprovalRequest:
         self._counter += 1
         request = ApprovalRequest(
             request_id=f"appr-{secrets.token_hex(12)}",
             subject=subject,
             detail=detail,
+            binding=binding or _kw.get("payload_digest", "") or "",
             created_at=self._clock(),
         )
         self._requests[request.request_id] = request
@@ -218,15 +238,26 @@ class ApprovalGate:
         decider = decided_by.strip() if isinstance(decided_by, str) else ""
         if decider.casefold() in self._SELF_NAMES:
             raise PermissionError("decided_by must name an authorized human approver")
+        # F-1: a name alone never authenticates. Some secret mechanism must
+        # be configured AND presented: a per-approver token, or the shared
+        # decider_token. Approvers configured without either refuse.
+        authenticated = False
+        if self._approver_tokens:
+            expected = self._approver_tokens.get(decider)
+            if not expected or not token or not secrets.compare_digest(token, expected):
+                raise PermissionError("decide requires a valid token for this approver")
+            authenticated = True
         if self._decider_token is not None:
             if not token or not secrets.compare_digest(token, self._decider_token):
                 raise PermissionError("decide requires a valid decider token")
+            authenticated = True
         if self._approvers is not None:
             if decider not in self._approvers:
                 raise PermissionError(f"{decider!r} is not an authorized approver")
-        elif self._decider_token is None:
+        if not authenticated:
             raise PermissionError(
-                "ApprovalGate has no authorized approvers configured; refusing unauthenticated decision"
+                "ApprovalGate has no decider token configured; refusing "
+                "unauthenticated decision (approver names alone do not authenticate)"
             )
         request = self._requests.get(request_id)
         if request is None:
@@ -243,6 +274,50 @@ class ApprovalGate:
         if self._sink is not None:
             self._sink(request)
         return request
+
+    def consume(
+        self, request_id: str, *, binding: str = ""
+    ) -> ApprovalRequest | None:
+        """Atomically spend an APPROVED request exactly once, if bound.
+
+        Returns the request only when it is approved, unexpired, subject
+        binding holds, and (when the request carries a binding or detail
+        digest) the presented binding matches. A mismatch raises
+        PermissionError without consuming, so a wrong-payload attempt does
+        not burn a legitimate approval; a match consumes it so it can
+        never be replayed.
+        """
+        request = self._requests.get(request_id)
+        if request is None:
+            return None
+        self._expire_stale(request)
+        if request.state != ApprovalState.APPROVED:
+            return None
+        bound = request.binding or ""
+        if bound and binding and bound != binding:
+            raise PermissionError("approval binding does not match this payload")
+        if bound and not binding:
+            raise PermissionError("approval requires a payload binding")
+        detail_digest = (request.detail or "").strip()
+        if not bound and detail_digest and binding and detail_digest != binding:
+            raise PermissionError("approval binding does not match this payload")
+        request.state = ApprovalState.CONSUMED
+        return request
+
+    def consume_approved(
+        self, subject: str, *, binding: str = "", request_id: str | None = None
+    ) -> ApprovalRequest | None:
+        """Spend one approved request for ``subject`` (and ``binding``)."""
+        if request_id:
+            req = self._requests.get(request_id)
+            if req is not None and req.subject == subject:
+                return self.consume(request_id, binding=binding)
+            return None
+        for candidate in list(self._requests.values()):
+            self._expire_stale(candidate)
+            if candidate.state == ApprovalState.APPROVED and candidate.subject == subject:
+                return self.consume(candidate.request_id, binding=binding)
+        return None
 
 
 class MemoryTool:

@@ -19,9 +19,10 @@ Converse requires role alternation.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from omega_prime.providers.base import Provider, ProviderError
 
@@ -158,6 +159,19 @@ class BedrockProvider(Provider):
     max_tokens: int = 8192
 
     def _endpoint(self) -> str:
+        default = "https://bedrock-runtime.us-east-1.amazonaws.com"
+        if self.base_url and self.base_url.rstrip("/") != default:
+            parsed = urlsplit(self.base_url)
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                raise ProviderError(f"{self.name} has an invalid base_url {self.base_url!r}")
+            return self.base_url.rstrip("/")
+        if not re.fullmatch(r"[a-z]{2}(?:-[a-z]+)+-\d+", self.region or ""):
+            raise ProviderError(f"{self.name} has an invalid region {self.region!r}")
         return f"https://bedrock-runtime.{self.region}.amazonaws.com"
 
     def build_request(

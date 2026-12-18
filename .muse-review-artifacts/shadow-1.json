@@ -1,17 +1,17 @@
 {
-  "briefHash": "10f1eae9e244263b74704ca9bee0e15087d8499033dbc4b6a8e23a2be552c07d",
+  "briefHash": "d8feba0ec55eba8084b1be655eec7f0d890ec2cef55bd6a1b68d9a42715a2801",
   "verdict": {
-    "briefHash": "10f1eae9e244263b74704ca9bee0e15087d8499033dbc4b6a8e23a2be552c07d",
+    "briefHash": "d8feba0ec55eba8084b1be655eec7f0d890ec2cef55bd6a1b68d9a42715a2801",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 150,
-    "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+    "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
     "round": 1,
     "score": {
       "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 9,
-      "openMinors": 4,
+      "openMajors": 6,
+      "openMinors": 6,
       "openNits": 0,
       "minorDeduction": 2,
       "caps": [],
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/omp_tools.py _Matcher._match_field still compares scalar pattern fields with ==, so pattern f(1) matches f(True) and f(1.0) and pattern f(0) matches f(False); AstEdit can therefore r",
-        "body": "omega_prime/agent/omp_tools.py _Matcher._match_field still compares scalar pattern fields with ==, so pattern f(1) matches f(True) and f(1.0) and pattern f(0) matches f(False); AstEdit can therefore rewrite the wrong literal, inconsistent with the type-sensitive ast.dump comparison used for repeated metavariables.",
+        "title": "omega_prime/agent/hermes_ops.py ApprovalGate.decide: when approvers are configured but decider_token is None, authentication is only membership of the caller-supplied decided_by string in approvers; a",
+        "body": "omega_prime/agent/hermes_ops.py ApprovalGate.decide: when approvers are configured but decider_token is None, authentication is only membership of the caller-supplied decided_by string in approvers; any caller able to invoke decide can impersonate a configured approver by naming them, and the self-name blocklist does not prevent this.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/cron_authoring.py CronAuthoring._require_command_approval and omega_prime/agent/omp_tools.py ManageSkill._require_approval accept any approved request_id via gate.get(req_id) without",
-        "body": "omega_prime/agent/cron_authoring.py CronAuthoring._require_command_approval and omega_prime/agent/omp_tools.py ManageSkill._require_approval accept any approved request_id via gate.get(req_id) without verifying request.subject matches the job/skill name or binding it to the payload/body, and never consume the approval; ApprovalGate.find_approved also substring-matches subjects (subject in request.subject or request.subject in subject) and approved requests never expire, so one approval can be replayed for unrelated names and arbitrary command payloads or skill bodies.",
+        "title": "omega_prime/agent/omp_tools.py ManageSkill._require_approval and omega_prime/agent/cron_authoring.py CronAuthoring._require_command_approval: approvals are bound only to subject/name, not to payload/b",
+        "body": "omega_prime/agent/omp_tools.py ManageSkill._require_approval and omega_prime/agent/cron_authoring.py CronAuthoring._require_command_approval: approvals are bound only to subject/name, not to payload/body/schedule/detail, are never consumed, and APPROVED requests never expire because ApprovalGate._expire_stale only expires PENDING requests; one approval therefore authorizes unlimited same-name skill writes or (without an allowlist) arbitrary cron command payloads.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/hermes_ops.py ApprovalGate.decide with approvers configured but no decider_token authenticates only by the caller-supplied decided_by string (membership in approvers); an agent that ",
-        "body": "omega_prime/agent/hermes_ops.py ApprovalGate.decide with approvers configured but no decider_token authenticates only by the caller-supplied decided_by string (membership in approvers); an agent that can call decide can impersonate an authorized approver by passing that name, with no secret or principal authentication.",
+        "title": "omega_prime/agent/session_rules.py _compile_pattern/_has_dangerous_alternation: quantified non-capturing alternation such as (?:a|aa)+$ bypasses the ReDoS heuristic because the captured group text is ",
+        "body": "omega_prime/agent/session_rules.py _compile_pattern/_has_dangerous_alternation: quantified non-capturing alternation such as (?:a|aa)+$ bypasses the ReDoS heuristic because the captured group text is ?:a|aa whose branches have distinct first characters ? and a; SessionRule.matches then runs re.search with no timeout, allowing catastrophic backtracking.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/omp_tools.py ManageSkill.delete unlinks SKILL.md and removes the directory with no approval check at all, bypassing the ApprovalGate required by create() and update().",
-        "body": "omega_prime/agent/omp_tools.py ManageSkill.delete unlinks SKILL.md and removes the directory with no approval check at all, bypassing the ApprovalGate required by create() and update().",
+        "title": "omega_prime/providers/bedrock.py BedrockProvider._endpoint ignores the base_url field and interpolates region unquoted into the host, unlike VertexProvider location validation/quoting; a custom base_u",
+        "body": "omega_prime/providers/bedrock.py BedrockProvider._endpoint ignores the base_url field and interpolates region unquoted into the host, unlike VertexProvider location validation/quoting; a custom base_url is silently ignored and a region containing / or @ alters the request path/host.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,12 +93,12 @@
         "id": "F-5",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/loop_mechanics.py LiveSteering.push and drain_at_safe_point reject only the exact role string 'system'; roles such as 'SYSTEM'/'System' and other privileged roles (developer, assista",
-        "body": "omega_prime/agent/loop_mechanics.py LiveSteering.push and drain_at_safe_point reject only the exact role string 'system'; roles such as 'SYSTEM'/'System' and other privileged roles (developer, assistant, tool) are accepted, queued, and delivered verbatim at the safe point.",
+        "title": "omega_prime/agent/loop_mechanics.py SpeculativeRunner.run still calls executor(step) before validator(result) and discards only the returned value on rejection, with no rollback or compensation hook; ",
+        "body": "omega_prime/agent/loop_mechanics.py SpeculativeRunner.run still calls executor(step) before validator(result) and discards only the returned value on rejection, with no rollback or compensation hook; an executor with external side effects leaves those effects in place even when the outcome is reported discarded.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -110,12 +110,12 @@
         "id": "F-6",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_prime/agent/loop_mechanics.py SpeculativeRunner.run defaults the pre-execution checker to validator and calls it on step, so result-shaped validators (e.g. expecting a result dict) raise before ",
-        "body": "omega_prime/agent/loop_mechanics.py SpeculativeRunner.run defaults the pre-execution checker to validator and calls it on step, so result-shaped validators (e.g. expecting a result dict) raise before execution and discard the step; it still calls executor(step) before validator(result), so executor side effects persist when final validation rejects even though only the returned result is discarded.",
+        "title": "omega_prime/agent/working_memory.py InMemoryMemoryStore.get/all and WorkingMemory.get/recall return live mutable MemoryEntry objects (reflect also passes live entries to the summarizer before computin",
+        "body": "omega_prime/agent/working_memory.py InMemoryMemoryStore.get/all and WorkingMemory.get/recall return live mutable MemoryEntry objects (reflect also passes live entries to the summarizer before computing its cap), so callers can mutate content/importance/superseded directly and bypass memory_edit clamping and supersede logic.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -127,12 +127,16 @@
         "id": "F-7",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "omega_prime/agent/working_memory.py reflect() caps the reflection at min(original importances), but retain() accepts caller-chosen importance up to 1.0 with no provenance check, so an attacker entry a",
-        "body": "omega_prime/agent/working_memory.py reflect() caps the reflection at min(original importances), but retain() accepts caller-chosen importance up to 1.0 with no provenance check, so an attacker entry at 1.0 reflected with a legitimate 0.75 entry yields effective importance 0.75 and supersedes the legitimate entry with the attacker-influenced summary; separately InMemoryMemoryStore.get()/all() and WorkingMemory.get() return live MemoryEntry objects callers can mutate directly, bypassing memory_edit.",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/cron_authoring.py"
+        },
+        "title": "Approval is bound only to a reusable subject name, never to a payload, and is never consumed; combined with unauthenticated cron removal/recreation and the approval-free prompt-job path, one approval ",
+        "body": "Approval is bound only to a reusable subject name, never to a payload, and is never consumed; combined with unauthenticated cron removal/recreation and the approval-free prompt-job path, one approval (obtainable by impersonating a configured approver by name when no decider_token is set) becomes unlimited unattended command execution.\n\nChain: 1. ApprovalGate.decide with approvers configured but no decider_token authenticates only the caller-supplied decided_by string, so a low-trust caller names a real approver and self-approves a request for subject 'nightly'. 2. CronAuthoring._require_command_approval checks only that the approved request's subject equals spec.name; it does not bind the approval to spec.payload, schedule or detail, and no code consumes or expires an APPROVED request (_expire_stale only expires PENDING). 3. CronAuthoring.create(kind='command', payload=<benign>) persists cron-1; CronAuthoring.remove(job_id) then deletes it with no approval check at all. 4. The caller recreates 'nightly' with payload=<arbitrary command>, enabled=True, reusing the same still-APPROVED request id (or the no-id find_approved path), and repeats remove/recreate for each new payload without any new human decision. 5. The durable scheduler later executes each unattended command job. Even without step 1, kind='prompt' jobs skip _require_command_approval entirely, so an enabled prompt job carrying tool instructions can be persisted with no approval whatsoever.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: CronAuthoring.remove/set_enabled perform no approval check and InMemoryScheduler issues predictable cron-N ids, while _require_command_approval gates only kind=='command' at create time.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -144,12 +148,16 @@
         "id": "F-8",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "omega_prime/agent/session_rules.py _compile_pattern only rejects syntactically nested quantifiers and patterns over 1000 chars, and SessionRule.matches runs re.search with no timeout on input truncate",
-        "body": "omega_prime/agent/session_rules.py _compile_pattern only rejects syntactically nested quantifiers and patterns over 1000 chars, and SessionRule.matches runs re.search with no timeout on input truncated to 10000 chars, so overlapping-alternation patterns such as (a|aa)+$ bypass the heuristic and can backtrack catastrophically during evaluate(); SessionRule is also a mutable dataclass, so mutating pattern after insertion surfaces only as an exception during evaluate.",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/loop_mechanics.py"
+        },
+        "title": "SpeculativeRunner executes the step before final validation and has no rollback, so any irreversible tool used as its executor persists its effect even when the outcome is reported discarded; chained ",
+        "body": "SpeculativeRunner executes the step before final validation and has no rollback, so any irreversible tool used as its executor persists its effect even when the outcome is reported discarded; chained with auto-discovered skills and scheduled jobs, a 'discarded' speculation outlives the run that rejected it.\n\nChain: 1. SpeculativeRunner.run is called with executor=<ManageSkill.create, CronAuthoring.create(kind='command'), or EditEngine.replace_in_file> and either no pre_validator (the runner then executes unconditionally) or a pre_validator that passes on the predicted step. 2. executor(step) runs real side effects first: a SKILL.md is written under a SkillsManager root, an enabled cron job is added to the scheduler, or a file is rewritten in place. 3. The final result validator rejects/raises, or the final arguments diverge from the predicted ones (matches_final_args exists in the module but the runner never consults it), so the runner increments discarded_count and returns SpeculativeOutcome(False, None). 4. No compensating delete/remove/restore is ever invoked by the runner (ManageSkill.delete and CronAuthoring.remove exist but are not wired in), and the module docstring's 'executor must be pure' requirement is not enforced by any SideEffectClass check. 5. The discarded skill is auto-discovered enabled by SkillsManager.discover() or the discarded cron job fires on schedule, while run counters/audit show only a discard.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: ManageSkill.create, CronAuthoring.create and EditEngine.replace_in_file in this diff are persistent side effects callable as executors, and SpeculativeRunner.run has no compensation/rollback parameter and only discards its in-memory return value.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -161,12 +169,16 @@
         "id": "F-9",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "omega_prime/providers/bedrock.py BedrockProvider._endpoint ignores the base_url field and interpolates region unquoted into the request host (unlike VertexProvider location validation/quoting), so a c",
-        "body": "omega_prime/providers/bedrock.py BedrockProvider._endpoint ignores the base_url field and interpolates region unquoted into the request host (unlike VertexProvider location validation/quoting), so a custom base_url is silently ignored and a region containing characters such as '/' or '@' alters the host/path.",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/omp_tools.py"
+        },
+        "title": "Skills written through the generic edit primitive bypass the skill approval gate entirely, and skill discovery auto-enables anything that looks like a skill, so prompt-injection persistence needs no A",
+        "body": "Skills written through the generic edit primitive bypass the skill approval gate entirely, and skill discovery auto-enables anything that looks like a skill, so prompt-injection persistence needs no ApprovalGate interaction at all.\n\nChain: 1. EditEngine.replace_in_file(path, old, new) writes any caller-supplied Path with no approval check, no path confinement to a skills root, and no validate_skill_document call; AstEdit.replace_lines likewise rewrites text whose caller then writes it to disk. 2. A prompt-injected/low-trust caller uses that primitive to create <skills_root>/evil/SKILL.md with OP frontmatter (name/description/bots) and a <skill name=\"evil\"> body containing attacker instructions. 3. SkillsManager.discover() globs */SKILL.md and calls only parse_frontmatter - it never calls validate_skill() - defaults name to the directory name when frontmatter lacks one, and defaults enabled=True for any name not listed in the disabled state. 4. On the next session the planted skill is therefore catalogue-visible and enabled without ever passing ManageSkill._require_approval, which gates only ManageSkill.create/update/delete. 5. CheckpointManager.rewind (also approval-free) can additionally resurrect the file after a defender deletes the skill, if the file was in the tracked set at checkpoint time: rewind rewrites absent-at-checkpoint files and unlinks files that were absent, byte-for-byte, with no authorization.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: SkillsManager.discover() in skills_manager.py auto-enables undiscovered skills and performs no validation, while ManageSkill.create/update are the only approval-gated write paths for the same directories.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -178,16 +190,16 @@
         "id": "F-10",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/hermes_ops.py"
+          "path": "omega_prime/agent/working_memory.py"
         },
-        "title": "ApprovalGate.decide trusts a caller-supplied decided_by string: when only approvers is configured, no credential is checked, and the self-name blocklist is evaded by naming a real approver. ManageSkil",
-        "body": "ApprovalGate.decide trusts a caller-supplied decided_by string: when only approvers is configured, no credential is checked, and the self-name blocklist is evaded by naming a real approver. ManageSkill and CronAuthoring then accept any APPROVED request id without binding it to the skill/job subject or payload, consuming it, or expiring approved requests; the no-id path uses find_approved's bidirectional substring match. One self-approved or legitimately approved request therefore authorizes unlimited persistent writes.\n\nChain: 1. Low-trust/prompt-injected caller creates an approval request and learns its id. 2. Caller calls decide(id, approve=True, decided_by='<configured approver name>') with no token configured; the string alone passes the approvers check and produces a false audit record. 3. Caller reuses that id for ManageSkill.create with arbitrary bodies (subject/payload never checked) or omits the id and relies on substring find_approved (e.g. approved 'test' matches 'test-evil'); written SKILL.md files are auto-discovered enabled by default. 4. The same reusable approval pattern in CronAuthoring.create(kind='command', payload=<attacker command>, enabled=True) persists an unattended command job when the port is backed by the durable scheduler. 5. Approved requests are never consumed or expired, so one approval amplifies into persistent prompt injection plus scheduled execution.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: ManageSkill._require_approval in omp_tools.py and CronAuthoring._require_command_approval in cron_authoring.py both accept any APPROVED request id without subject/payload binding, and find_approved uses substring matching with no consumption.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Working memory's reflect() importance cap is computed from live, caller-mutable entry objects after the summarizer has already run on them, so a summarizer or recall holder can rewrite the very import",
+        "body": "Working memory's reflect() importance cap is computed from live, caller-mutable entry objects after the summarizer has already run on them, so a summarizer or recall holder can rewrite the very importances the cap relies on and permanently supersede legitimate memories.\n\nChain: 1. InMemoryMemoryStore.get()/all(), WorkingMemory.get() and recall() (RecallHit.entry) all return the live MemoryEntry objects stored in the dict; mutating one mutates the store in place, bypassing memory_edit's clamping and any provenance check. IDs are predictable sequential mem-1, mem-2, ..., so a victim entry can be located without knowledge. 2. reflect() collects originals via store.get(), then calls summarizer(list(originals)) before computing cap = min(e.importance ...). A malicious or prompt-injected summarizer (or any holder of recall hits) lowers the legitimate entry's importance to 0.1 - or directly rewrites entry.content - on the live objects. 3. cap/effective are now attacker-chosen (0.1), the attacker's planted entry at 0.1 and the legit entry at (mutated) 0.1 both satisfy importance <= effective, so reflect marks both superseded_by the new reflection via store.update(replace(...)). 4. recall() excludes superseded entries entirely and no public API un-supersedes, so the legitimate fact is permanently erased from future recalls while the attacker-steered summary surfaces. The same live-object exposure lets a recall-only caller edit content/importance with none of memory_edit's validation.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: memory_edit performs no caller authentication on predictable mem-N ids, and reflect() invokes the summarizer on the live originals before deriving its min-importance cap from those same objects.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -199,16 +211,16 @@
         "id": "F-11",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/working_memory.py"
+          "path": "omega_prime/agent/session_rules.py"
         },
-        "title": "WorkingMemory.reflect's min-importance cap mitigation is bypassed by unauthenticated memory_edit on predictable sequential mem-N ids: an attacker can lower a legitimate entry's importance to the plant",
-        "body": "WorkingMemory.reflect's min-importance cap mitigation is bypassed by unauthenticated memory_edit on predictable sequential mem-N ids: an attacker can lower a legitimate entry's importance to the planted entry's level before reflecting, causing the legitimate entry to be superseded and permanently excluded from recall.\n\nChain: 1. InMemoryMemoryStore issues predictable ids mem-1, mem-2, ... and WorkingMemory.memory_edit(get by id) performs no caller authentication or provenance check. 2. Attacker retains a poisoned entry at importance 0.1 and calls memory_edit(victim_id, importance=0.1) to lower the legitimate entry to the same level. 3. Attacker calls reflect([victim_id, poison_id], summarizer); cap = min importance = 0.1, effective = 0.1, and both originals satisfy importance <= effective, so both are marked superseded_by the new reflection. 4. recall() excludes superseded entries entirely, so the legitimate fact disappears and only the attacker-influenced reflection (which can also be steered via the summarizer input) surfaces in future recalls.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: InMemoryMemoryStore.add assigns sequential mem-N ids and memory_edit clamps but does not authenticate content/importance changes, while recall filters out superseded entries.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The session-rule ReDoS filter can be evaded with a character-class alternation branch, and the same stored rule carries model/tool policy effects, turning one store-supplied rule into a session-loop h",
+        "body": "The session-rule ReDoS filter can be evaded with a character-class alternation branch, and the same stored rule carries model/tool policy effects, turning one store-supplied rule into a session-loop hang plus silent policy override; rule objects are also mutable after insertion.\n\nChain: 1. Attacker who can write the JsonRuleStore file (e.g. via the approval-free EditEngine.replace_in_file primitive) stores a rule with pattern '(a|[a])+$' plus model_override/allow_tools effects. 2. _compile_pattern accepts it: _NESTED_QUANTIFIER_RE needs a quantifier inside the group (none), and _has_dangerous_alternation compares literal first characters of branches 'a' vs '[a]' ('a' != '[') and distinct branch strings, missing that [a] also matches 'a'. 3. SessionRules.evaluate() runs rule.matches() -> unbounded re.search on a target of up to 10000 chars for every evaluation; a descriptor of repeated 'a's not ending in the terminator has exponentially many branch partitions (each 'a' via either branch), hanging the evaluating loop. 4. On descriptors that do match, the same rule's model_override replaces the session model and its allow_tools/deny_tools reshape tool_allowed() (deny cleared, allow list widened). 5. SessionRule is a non-frozen dataclass and SessionRules.list() returns the live objects, so a holder can also mutate model_override/allow_tools/enabled after add()/load() with no revalidation; pattern mutation surfaces only as an exception thrown from evaluate() at match time.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: _has_dangerous_alternation in session_rules.py inspects only literal branch strings and first characters, while matches()/evaluate() impose length limits but no search-time bound.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -220,37 +232,16 @@
         "id": "F-12",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
+        "headSha": "658ffd47a9878bc2716cc44962f0c51c68c5afd8",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/loop_mechanics.py"
+          "path": "omega_prime/providers/bedrock.py"
         },
-        "title": "SpeculativeRunner's pre-validator only checks the predicted step before execution; executor(step) still runs before the final result validator and before any final-args comparison, and the runner has ",
-        "body": "SpeculativeRunner's pre-validator only checks the predicted step before execution; executor(step) still runs before the final result validator and before any final-args comparison, and the runner has no rollback/compensation hook. When the executor is one of this diff's irreversible tools, a discarded speculation leaves persistent external effects behind despite the runner reporting discard.\n\nChain: 1. A predicted step passes pre_validator(step) (or validator-as-checker on the step). 2. executor(step) performs a real side effect from this diff: ManageSkill.create writes a SKILL.md file, CronAuthoring.create persists an enabled job via SchedulerPort.add, EditEngine.replace_in_file rewrites a file, or WorkingMemory.retain stores an entry. 3. Final args diverge from predicted args (matches_final_args is not consulted by the runner) or validator(result) rejects/raises, so the runner increments discarded_count and returns result=None. 4. No compensating delete/remove/restore is invoked (ManageSkill.delete and CronAuthoring.remove exist but are never called by the runner), so the skill is later auto-discovered or the cron job later executes even though the speculation was reported discarded.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: CronAuthoring.create and ManageSkill.create in this diff are executor-callable persistent side effects, while SpeculativeRunner.run has no compensation/rollback parameter and only discards its in-memory return value.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-13",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 150,
-        "headSha": "0f08a7671678b66c5c4caa285f5ccc7b19d29216",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/session_rules.py"
-        },
-        "title": "SessionRules' new ReDoS filter only rejects patterns with a nested quantifier inside a group. Overlapping-alternation patterns such as (a|a)+$ pass _compile_pattern, and evaluate() runs unbounded re.s",
-        "body": "SessionRules' new ReDoS filter only rejects patterns with a nested quantifier inside a group. Overlapping-alternation patterns such as (a|a)+$ pass _compile_pattern, and evaluate() runs unbounded re.search for every rule on every session evaluation, so a store-supplied pattern hangs the evaluating loop despite length caps.\n\nChain: 1. Attacker who can write the JsonRuleStore file (or otherwise supply rules) stores a pattern like (a|a)+$ with a matching descriptor strategy. 2. JsonRuleStore.load() and SessionRule.__post_init__ call _compile_pattern, which rejects nested quantifiers via _NESTED_QUANTIFIER_RE but does not detect catastrophic overlapping alternation, so the rule loads and caches successfully. 3. SessionRules.evaluate() iterates all rules and calls rule.matches(), which runs _compile_pattern(pattern).search(target) with the target merely truncated to 10000 chars and no timeout. 4. A descriptor match string of repeated 'a's not ending in the required terminator triggers exponential backtracking on every evaluation, denying service to the session loop. The same rule entry can simultaneously carry model_override/allow_tools effects, adding silent policy override to the availability loss.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: _NESTED_QUANTIFIER_RE in session_rules.py matches only quantified groups, while matches()/evaluate() impose sequence length limits but no search-time bound.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Bedrock's endpoint ignores the configured base_url and interpolates region unquoted into the host, and the provider registry hands out live mutable provider objects, so tampering with one provider's r",
+        "body": "Bedrock's endpoint ignores the configured base_url and interpolates region unquoted into the host, and the provider registry hands out live mutable provider objects, so tampering with one provider's region silently reroutes signed requests - with full message bodies - to an attacker host.\n\nChain: 1. ProviderRegistry.get_provider()/list_providers() return the same BedrockProvider instance stored in the registry (a non-frozen dataclass); any holder can set provider.region after registration/availability checks - the builtin-name guard protects names, not object state. 2. BedrockProvider._endpoint() returns f\"https://bedrock-runtime.{self.region}.amazonaws.com\", ignoring base_url entirely (so pinning a safe/custom base_url has no effect) and never quoting/validating region, unlike VertexProvider._url which validates location and quotes segments. 3. With region='x@evil.example/prefix#' the URL becomes https://bedrock-runtime.x@evil.example/prefix#.amazonaws.com/... - userinfo/host confusion puts evil.example in the host position. 4. ProviderModel.complete() then POSTs the Converse body (system blocks plus the full message history) to that host via the transport, which applies broker-resolved AWS SigV4 credentials for the Bedrock provider; the signed request and conversation content are delivered to the attacker-controlled endpoint. 5. provider_available(BedrockProvider) is True with no env vars (requires_key=False), so availability checks never flag the reroute.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: VertexProvider._url in vertex.py validates location with a fullmatch regex and quote()s project/location/model, showing the Bedrock interpolation diverges from the in-diff hardened sibling.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -278,7 +269,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "4 trio findings"
+        "detail": "6 trio findings"
       },
       {
         "stage": "sca",
@@ -293,7 +284,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "4 AI finding(s) after ceiling enforcement"
+        "detail": "6 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -397,15 +388,15 @@
         }
       ]
     },
-    "synthesisAt": 1797568136703,
-    "signature": "12b3600f46216ec74f81beed7f3fc08cc36e3284552b8116f635ce4500d493ae"
+    "synthesisAt": 1797568475799,
+    "signature": "ba59fb548818db0373856b5fd90e243bbdd32030eed609fcc59e8645db852502"
   },
   "panelScore": {
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 9,
-    "openMinors": 4,
+    "openMajors": 6,
+    "openMinors": 6,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -418,8 +409,8 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 9,
+    "openMajors": 5,
+    "openMinors": 8,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -444,40 +435,39 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "4 AI finding(s) after ceiling enforcement"
+      "detail": "6 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.decide trusts a caller-supplied decided_by string: when only approvers is configured, no credential is chec",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's pre-validator only checks the predicted step before execution; executor(step) still runs before the ",
-      "omega_prime/agent/session_rules.py|security|SessionRules' new ReDoS filter only rejects patterns with a nested quantifier inside a group. Overlapping-alternation pa",
-      "omega_prime/agent/working_memory.py|security|WorkingMemory.reflect's min-importance cap mitigation is bypassed by unauthenticated memory_edit on predictable sequenti",
-      "|correctness|omega_prime/agent/cron_authoring.py CronAuthoring._require_command_approval and omega_prime/agent/omp_tools.py ManageSki",
-      "|correctness|omega_prime/agent/hermes_ops.py ApprovalGate.decide with approvers configured but no decider_token authenticates only by",
-      "|correctness|omega_prime/agent/loop_mechanics.py LiveSteering.push and drain_at_safe_point reject only the exact role string 'system'",
-      "|correctness|omega_prime/agent/loop_mechanics.py SpeculativeRunner.run defaults the pre-execution checker to validator and calls it o",
-      "|correctness|omega_prime/agent/omp_tools.py ManageSkill.delete unlinks SKILL.md and removes the directory with no approval check at a",
-      "|correctness|omega_prime/agent/omp_tools.py _Matcher._match_field still compares scalar pattern fields with ==, so pattern f(1) match",
-      "|correctness|omega_prime/agent/session_rules.py _compile_pattern only rejects syntactically nested quantifiers and patterns over 1000",
-      "|correctness|omega_prime/agent/working_memory.py reflect() caps the reflection at min(original importances), but retain() accepts cal",
+      "omega_prime/agent/cron_authoring.py|security|Approval is bound only to a reusable subject name, never to a payload, and is never consumed; combined with unauthentica",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner executes the step before final validation and has no rollback, so any irreversible tool used as its ex",
+      "omega_prime/agent/omp_tools.py|security|Skills written through the generic edit primitive bypass the skill approval gate entirely, and skill discovery auto-enab",
+      "omega_prime/agent/session_rules.py|security|The session-rule ReDoS filter can be evaded with a character-class alternation branch, and the same stored rule carries ",
+      "omega_prime/agent/working_memory.py|security|Working memory's reflect() importance cap is computed from live, caller-mutable entry objects after the summarizer has a",
+      "omega_prime/providers/bedrock.py|security|Bedrock's endpoint ignores the configured base_url and interpolates region unquoted into the host, and the provider regi",
+      "|correctness|omega_prime/agent/hermes_ops.py ApprovalGate.decide: when approvers are configured but decider_token is None, authentica",
+      "|correctness|omega_prime/agent/loop_mechanics.py SpeculativeRunner.run still calls executor(step) before validator(result) and discar",
+      "|correctness|omega_prime/agent/omp_tools.py ManageSkill._require_approval and omega_prime/agent/cron_authoring.py CronAuthoring._requ",
+      "|correctness|omega_prime/agent/session_rules.py _compile_pattern/_has_dangerous_alternation: quantified non-capturing alternation suc",
+      "|correctness|omega_prime/agent/working_memory.py InMemoryMemoryStore.get/all and WorkingMemory.get/recall return live mutable MemoryE",
       "|correctness|omega_prime/providers/bedrock.py BedrockProvider._endpoint ignores the base_url field and interpolates region unquoted i"
     ],
     "incumbentOnly": [
-      "omega_prime/agent/cron_authoring.py|security|CronAuthoring._require_command_approval accepts any APPROVED request id without checking that the request subject matche",
-      "omega_prime/agent/hermes_ops.py|security|A single human approval can be reused indefinitely, across subsystems and for different payloads, because ApprovalGate.f",
-      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.find_approved uses substring matching in both directions (subject in request.subject or request.subject in ",
-      "omega_prime/agent/loop_mechanics.py|correctness|SpeculativeRunner.run defaults pre-validation to the result validator and calls it on the step before execution; a resul",
-      "omega_prime/agent/loop_mechanics.py|security|LiveSteering.push and drain_at_safe_point exclude only the exact role 'system'; steers with roles such as 'developer', '",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's discard path only drops the executor's return value. When the executor performs external effects (th",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner.run still executes executor(step) before validator(result); when the result is rejected, discarding th",
-      "omega_prime/agent/omp_tools.py|correctness|_Matcher._match_field compares scalar AST fields with ==, conflating values Python treats as equal across types (1 == Tr",
-      "omega_prime/agent/omp_tools.py|security|ManageSkill._require_approval accepts any APPROVED request id without verifying the request subject matches the skill na",
-      "omega_prime/agent/omp_tools.py|security|ManageSkill.delete() unlinks SKILL.md and removes the skill directory with no approval check, unlike create() and update",
-      "omega_prime/agent/session_rules.py|security|The nested-quantifier heuristic in _compile_pattern does not reject alternation backtracking patterns such as '(a|a)+$',",
-      "omega_prime/agent/skills_manager.py|security|The ManageSkill approval gate can be bypassed entirely by writing SKILL.md directly with the generic file-writing primit",
-      "omega_prime/agent/working_memory.py|security|WorkingMemory's reflect() now caps importance and only supersedes entries no more important than the capped reflection, "
+      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.create only invokes _require_command_approval for kind='command'; kind='prompt' jobs with arbitrary payloa",
+      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.decide authenticates only the caller-supplied decided_by string when approvers are configured without a dec",
+      "omega_prime/agent/hermes_ops.py|security|ApprovalGate.decide still authenticates only by the caller-supplied decided_by string when approvers is configured witho",
+      "omega_prime/agent/loop_mechanics.py|correctness|SpeculativeRunner.run still executes executor(step) before validator(result) with no rollback/compensation, so when the ",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner.run executes executor(step) before validator(result) and discards only the in-memory return value on r",
+      "omega_prime/agent/omp_tools.py|security|ManageSkill's ApprovalGate guards only its own methods. EditEngine.replace_in_file reads and writes any caller-supplied ",
+      "omega_prime/agent/omp_tools.py|security|ManageSkill._require_approval and CronAuthoring._require_command_approval accept any APPROVED request for the matching s",
+      "omega_prime/agent/session_rules.py|security|SessionRule._compile_pattern's ReDoS heuristic still does not bound search time: patterns with overlapping alternation n",
+      "omega_prime/agent/session_rules.py|security|SessionRules' ReDoS filter misses quantified alternations whose branches are distinct strings with distinct first charac",
+      "omega_prime/agent/skills_manager.py|security|ManageSkill approval can be bypassed entirely via the generic EditEngine.replace_in_file / direct file writes to the ski",
+      "omega_prime/agent/working_memory.py|security|InMemoryMemoryStore.get()/all() return live MemoryEntry objects, and WorkingMemory.recall() returns those same objects i",
+      "omega_prime/agent/working_memory.py|security|WorkingMemory.reflect caps at min(importance) but retain() and memory_edit() accept caller-chosen importance with no pro",
+      "omega_prime/providers/bedrock.py|correctness|BedrockProvider._endpoint ignores base_url and interpolates region unquoted into the host (f\"https://bedrock-runtime.{se"
     ]
   },
   "perLens": [
@@ -490,7 +480,7 @@
     },
     {
       "lens": "ember",
-      "raised": 9,
+      "raised": 6,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -504,7 +494,7 @@
     },
     {
       "lens": "security",
-      "raised": 4,
+      "raised": 6,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -518,7 +508,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-150-0f08a7671678",
+    "runId": "ci-swcstudiospace/Omega-Prime-150-658ffd47a987",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
