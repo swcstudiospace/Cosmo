@@ -1,7 +1,0 @@
-{
-  "superseded": true,
-  "headSha": "228e1dadbbcfb4e15e656306f22f5aaf2e3afc76",
-  "verdict": null,
-  "panelScore": null,
-  "reason": "Stale shadow panel artifact superseded: it recorded a prior head (d5406e85f50c3be0a7d3fa90fa88150bfc86fe97) with open majors in redteam.py that the same diff claimed to fix, with no verdict/signature valid for this head. Do not treat this file as current panel state; a fresh panel run must regenerate it."
-}

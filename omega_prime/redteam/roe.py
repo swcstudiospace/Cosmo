@@ -463,8 +463,8 @@ def grant_scope_filter(
     filters the union down first. Matching is case-insensitive: a tool is
     kept when the scope appears in its name, or when a ``_``-separated
     name token (length 4+, so ``"roe"`` never fuzzy-matches) appears in
-    the scope — so scope ``"mission-start"`` keeps
-    ``tempest_mission_start`` via its ``mission``/``start`` tokens.
+    the scope — so scope ``"coverage"`` keeps ``tempest_black_cover``
+    via its ``cover`` token, and ``"gaps"`` keeps ``tempest_blue_gaps``.
 
     ``None`` (the unrestricted ``tools: []`` convention) passes through
     as ``None`` — there is nothing to restrict. Anything else that

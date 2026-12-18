@@ -83,4 +83,3 @@ def test_live_tempest_hats_list_returns_a_list():
     assert result.get("ok") is True
     hats = result.get("hats")
     assert isinstance(hats, list)
-

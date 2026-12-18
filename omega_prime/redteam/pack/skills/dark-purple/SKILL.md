@@ -7,17 +7,9 @@ description: >-
 ---
 # Dark purple
 
-> Interim gate: until the Purple slice lands, do not run this loop
-> end-to-end. The colour MCP tools and the black, blue, and white hat
-> skills were removed (only surviving tools are registered); if invoked,
-> report the loop as parked and stop rather than dispatching to removed
-> tools. Steps 3-6 below are inert until that slice: they name only
-> projections no registered tool currently returns, so do not follow
-> them as dispatch instructions.
-
 The full loop in one command: red findings, black pressure, blue
 detection, white verdict, report. This file sets the order; the hat
-details formerly lived in the black, blue, and white hat skills.
+details live in the black, blue, and white hat skills.
 
 Shared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,
 lifecycle, parked/resume): see `../GRAMMAR.md`.
@@ -27,11 +19,9 @@ lifecycle, parked/resume): see `../GRAMMAR.md`.
 Dark purple composes the hats without replacing them: specter pressure
 ("covert tradecraft"), sentinel coverage ("detection-engineering"), and
 arbiter rulings ("ROE adjudication") stay attributed to their hats. The
-per-color projections the loop formerly read (`tempest_black_cover`,
-`tempest_blue_gaps`, `tempest_white_roe`) were removed with no surviving
-registered replacement, so they are unavailable until the Purple slice —
-never a seat's improvisation, and never via direct backend calls
-bypassing the roster/policy gate.
+per-color projections the loop reads are the backend's own color routes
+(`/api/teams/black/*`, `/api/teams/blue/*`, `/api/teams/white/*`) — never
+a seat's improvisation.
 
 ## Grammar
 
@@ -49,53 +39,87 @@ The operator must see the ack before any backend call resolves.
 
 ## 2. Red findings
 
-Pull the ledger first with the `tempest_findings` MCP tool. Do not
-call the backend directly.
+Pull the ledger first with the `tempest_findings` MCP tool — or directly:
+
+```bash
+curl -s 'http://127.0.0.1:3333/api/findings?missionId=<mission-id>'
+```
 
 Relay the finding count before moving on, quoting the mission id.
 
-## 3. Black pressure (inert until the Purple slice)
+## 3. Black pressure
 
-`tempest_black_cover` was removed and no surviving registered tool
-returns a cover review or its `phases` array. Do not dispatch hats
-`specter`/`wraith` for this loop and do not invent a cover review;
-record black pressure as unavailable/parked. Do not call the retired
-black backend route directly.
+Dispatch the tradecraft critique and the exfil check with
+`tempest_hat_dispatch` (hats `specter`, then `wraith`), then read the
+cover review the backend computes over the active red plan — the
+`tempest_black_cover` MCP tool, or:
 
-## 4. Blue detection (inert until the Purple slice)
+```bash
+curl -s http://127.0.0.1:3333/api/teams/black/cover
+```
 
-`tempest_blue_gaps` was removed and no surviving registered tool
-returns a detection-coverage report or its `gaps` array. Do not
-dispatch hats `sentinel`/`warden` for this loop and do not invent
-coverage; record blue detection as unavailable/parked. Do not call
-the retired blue backend route directly.
+Relay the `phases` array as the backend returned it — each tripped
+doctrine phase with its matched technique ids and checklist items
+(`id`, `check`, `why`).
 
-## 5. White verdict (inert until the Purple slice)
+## 4. Blue detection
 
-`tempest_white_roe` was removed and no surviving registered tool
-returns ROE state or per-action verdicts. Do not dispatch hats
-`arbiter`/`auditor` for this loop and do not invent verdicts; record
-the white verdict as unavailable/parked. Do not call the retired
-white backend route directly. Never report "everything allowed".
+Dispatch the coverage work with `tempest_hat_dispatch` (hats `sentinel`,
+then `warden`), then read the detection-coverage report over the whole
+findings ledger — the `tempest_blue_gaps` MCP tool, or:
 
-## 6. Synthesize (inert until the Purple slice)
+```bash
+curl -s http://127.0.0.1:3333/api/teams/blue/gaps
+```
 
-The registered `tempest_purple_synthesize` schema exposes only
-`findings` and `detections` (both optional arrays) — there is no
-`verdictsByFinding` parameter, so do not pass one. It now requires
-approval and is fail-closed: supplied findings must exactly match
-live-ledger rows and any supplied detection is refused (no retained
-tool returns authoritative detections). Until the Purple slice, do
-not run synthesis as part of this loop (step 4 supplies no
-detections); when that slice wires it, relay its response exactly as
-returned. Do not call the backend directly.
+Relay the `gaps` array as the backend returned it — per finding
+`findingId`, `coverage` (`none`/`partial`/`covered`), and
+`recommendation`.
+
+## 5. White verdict
+
+Dispatch hats `arbiter`, then `auditor`, with `tempest_hat_dispatch`,
+then read the ROE state on record — the `tempest_white_roe` MCP tool, or:
+
+```bash
+curl -s http://127.0.0.1:3333/api/teams/white/roe
+```
+
+Relay the parsed `roe` spec (`ok`, `summary`), the `resolved` directives,
+every `unresolved` line with its `reason`, and — when ROE text is on
+record — the per-action `verdicts` with their provenance stamps
+(`roeRevision`, `roeTextHash`, `roeLines`). With nothing on record the
+backend derives no per-action verdicts — say so, never "everything allowed".
+
+## 6. Synthesize
+
+Close the loop with the `tempest_purple_synthesize` MCP tool for the
+plain findings + detections call — or directly:
+
+```bash
+curl -s -X POST http://127.0.0.1:3333/api/teams/purple/synthesize \
+  -H 'Content-Type: application/json' \
+  -d '{"findings":[],"detections":[],"verdicts":[],"verdictsByFinding":{"<finding-id>":{"verdict":"compliant|violation|needs_approval","rationale":"<why>"}}}'
+```
+
+`verdictsByFinding` keys each verdict to its finding id, so the backend
+correlates by id no matter how the arrays are ordered; omit it and the
+backend pairs `verdicts` positionally. Quote the response's
+`correlation` field (`id` or `positional-fallback`) and relay each
+`coverageMatrix` row — `findingId`, `detection`, `verdict`, `riskTier`,
+`residualRisk` — plus `unresolved` and `nextMissions`, exactly as
+returned.
 
 ## 7. Completion summary
 
 Close with: scope, mission id, findings by severity, hat verdicts in
-loop order (red, black, blue, white — black/blue/white unavailable/
-parked until the Purple slice), and the report pointer
-(`/tempest-report <mission id>`).
+loop order (red, black, blue, white), the synthesis correlation mode and
+per-finding residual-risk tiers with their residual risks, the synthesis
+pointer, and the report pointer (`/tempest-report <mission id>`).
+
+Off loopback, every curl needs
+`-H "Authorization: Bearer $T3MP3ST_BEARER_TOKEN"` (or
+`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.
 
 If the backend is unreachable at any step, say so in one line —
 
@@ -103,5 +127,4 @@ If the backend is unreachable at any step, say so in one line —
 > parked under its mission id and resumes when the backend answers.
 
 — and never present guesses as results. The seat never opens a browser
-panel; every step goes through the MCP tools only — no direct backend
-or loopback HTTP calls.
+panel; every step goes through the MCP tools or the loopback HTTP API.

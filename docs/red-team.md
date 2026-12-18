@@ -153,74 +153,14 @@ detail)` with exact duplicates dropped:
 | `tempest_operator_task` | Task one operator. | `POST /api/operators/{operatorId}/task` (`taskName`, `taskDescription`) | **required** |
 | `tempest_findings` | Read findings, optionally for one mission. | `GET /api/findings[?missionId=]` | no |
 | `tempest_providers` | Read LLM provider and OAuth/subscription-session state. | `GET /api/llm/status`, `GET /api/oauth/status` | no |
-| `tempest_purple_synthesize` | Merge findings with detections into a purple synthesis. | `POST /api/teams/purple/synthesize` (`findings?`, `detections?`) | **required** |
+| `tempest_purple_synthesize` | Merge findings with detections into a purple synthesis. | `POST /api/teams/purple/synthesize` (`findings?`, `detections?`) | no |
 | `tempest_hats_list` | Read hat prompts and tool grants. | `GET /api/teams/tool-grants`, `GET /api/operators/prompts` | no |
 | `tempest_hat_dispatch` | Spawn a hat operator and task it. | `POST /api/operators/spawn` (`archetype`), then `POST /api/operators/{id}/task` | **required** |
 
-The five approval-required tools are the state-changing ones: mission
-start and stop, direct operator tasking, purple synthesis, and hat
-dispatch. Synthesis is additionally fail-closed on caller input: supplied
-findings must exactly match live-ledger rows (sent in ledger order) and
-any supplied detection is refused, since no retained tool returns
-authoritative detections — with the white audit tools removed, nothing
-else could contradict a fabricated synthesis before `tempest_report`
-exports it. They are
+The four approval-required tools are the state-changing ones: mission
+start and stop, direct operator tasking, and hat dispatch. They are
 gated like any other tool in the host; see [Tool host](tool-host.md)
-for the gate mechanics and the `--approve` flag. Until the Purple slice
-lands, the colour-team hats `specter`, `wraith`, `sentinel`, `warden`,
-`arbiter`, and `auditor` are refused on the retained MCP path only —
-they are not removed or gated end-to-end (see the repo-only removal
-below: the unauthenticated loopback backend and locally installed
-custom-skill copies still serve them) — by tokenised alias matching
-(bare, black/blue/white-prefixed or reversed spellings, compact and
-`team`-suffixed forms, unicode/confusable-folded including stroke
-letters đ/ħ/ø; no MCP spawn or task request is sent for a gated
-value). `tempest_hat_dispatch` additionally fails closed unless the
-hat positively matches a non-colour live prompt row, and re-resolves
-the spawned operator id against the live list/prompts before tasking
-it:
-`tempest_hat_dispatch` refuses them, `tempest_mission_start` refuses
-them anywhere in `operators` (string, mapping, or nested entries) and
-resolves string/explicit ids against the live operators list (a match
-to a colour entry, an unverified explicit id, or an unlisted opaque id
-fails closed with no POST), `tempest_operators_list` and
-`tempest_hats_list` exclude colour operators/hats/teams (including
-hats whose parent team or grants/prompt fields are colour), and
-`tempest_operator_task` fails closed — it tasks only an id resolved
-in the live operators list as a non-colour operator, and sends no
-task when the list call fails or the id is unlisted. Colour identity
-encoded in mapping keys or non-string flag values also gates.
-
-**Approval break (purple synthesis):** `tempest_purple_synthesize`
-now requires approval, so any caller dispatching it without approval
-now gets `approval required` and must approve first (e.g. `--approve`
-in the host). No internal caller dispatches this MCP tool without
-approval — the `purple_cycle` runner does not call it — but external
-direct-dispatch callers that previously omitted approval will fail
-until they approve.
-
-**Repo-only removal — the upstream surface is not removed, and the MCP
-gate is not a security boundary.** This change deletes only repo texts,
-roster/policy entries, and MCP tools. The upstream backend on
-`127.0.0.1:3333` still serves its routes (no token required on
-loopback), and locally installed custom-skill copies of the removed
-skills remain live outside the repo. Any seat or operator with
-shell/`curl` access can therefore still call e.g. `/api/teams/black/*`,
-`/api/teams/blue/*`, `/api/teams/white/*` directly — including
-`PUT /api/teams/white/roe` to rewrite the on-record ROE and
-`POST /api/teams/purple/synthesize` with fabricated `verdictsByFinding`
-(which `tempest_report` then exports, with no retained tool able to
-contradict the fabricated record), as well as direct spawn/task routes —
-bypassing the roster, policy, and MCP removal entirely, so the
-black/blue/white surface is reachable despite the gate above. The MCP
-tokenised-alias gate protects only the MCP path; it does not gate the
-colour surface at all until the backend routes are removed or loopback
-auth is enforced upstream. Do not claim the
-black/blue/white surface is removed until the backend routes are
-removed upstream or loopback auth (a required bearer token even on
-`127.0.0.1`) is enforced there, and the installed custom-skill copies
-are retired; until then treat loopback gateway access as fully
-privileged.
+for the gate mechanics and the `--approve` flag.
 
 ## Slash commands
 

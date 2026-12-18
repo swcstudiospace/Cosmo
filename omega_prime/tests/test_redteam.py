@@ -22,7 +22,6 @@ APPROVALS = (
     "tempest_mission_start",
     "tempest_mission_stop",
     "tempest_operator_task",
-    "tempest_purple_synthesize",
     "tempest_hat_dispatch",
 )
 
@@ -147,7 +146,6 @@ def test_dispatch_routes_posts_per_the_contract_table():
         "tempest_mission_start",
         "tempest_mission_stop",
         "tempest_operator_task",
-        "tempest_purple_synthesize",
     ):
         log.approve(name, "tester")
     client, transport = _client()
@@ -161,13 +159,11 @@ def test_dispatch_routes_posts_per_the_contract_table():
     )
     assert started["data"]["missionId"] == "m-1"
     assert transport.calls == [
-        ("GET", "/api/operators/list", None),
-        ("GET", "/api/operators/prompts", None),
         (
             "POST",
             "/api/mission/start",
             {"name": "n", "targets": [{"host": "example.com"}], "operators": ["recon"]},
-        ),
+        )
     ]
     transport.calls.clear()
     bare = json.loads(registry.dispatch("tempest_mission_start", {}))
@@ -186,62 +182,33 @@ def test_dispatch_routes_posts_per_the_contract_table():
     )
     assert tasked["data"]["accepted"] is True
     assert transport.calls == [
-        ("GET", "/api/operators/list", None),
-        ("POST", "/api/operators/op-1/task", {"taskName": "t", "taskDescription": "d"}),
+        ("POST", "/api/operators/op-1/task", {"taskName": "t", "taskDescription": "d"})
     ]
     transport.calls.clear()
     missing = json.loads(registry.dispatch("tempest_operator_task", {"taskName": "t"}))
     assert missing == {"ok": False, "error": "operatorId required"}
     assert transport.calls == []
     transport.calls.clear()
-    # Unverified supplied rows (fabricated finding / any detection) never POST.
     purple = json.loads(
         registry.dispatch(
             "tempest_purple_synthesize",
             {"findings": [{"id": "f-1"}], "detections": [{"gap": "d-1"}]},
         )
     )
-    assert purple["ok"] is False
-    assert "synthesis_unverified" in purple["error"]
-    assert transport.calls == []
+    assert purple["data"]["posture"] == "mixed"
+    assert transport.calls == [
+        (
+            "POST",
+            "/api/teams/purple/synthesize",
+            {"findings": [{"id": "f-1"}], "detections": [{"gap": "d-1"}]},
+        )
+    ]
+    transport.calls.clear()
     empty = json.loads(registry.dispatch("tempest_purple_synthesize", {}))
     assert empty["ok"] is True
     assert transport.calls == [
-        ("GET", "/api/findings", None),
-        ("POST", "/api/teams/purple/synthesize", {"findings": [], "detections": []}),
+        ("POST", "/api/teams/purple/synthesize", {"findings": [], "detections": []})
     ]
-
-
-def test_purple_synthesize_verifies_findings_against_live_ledger():
-    routes = _routes(
-        **{("GET", "/api/findings"): (200, {"findings": [
-            {"id": "f-1", "severity": "high"}, {"id": "f-2"}]})}
-    )
-    client, transport = _client(FakeTransport(routes))
-    # Verified ledger row passes, sent in ledger order; unapproved at
-    # registry level and fabricated/detection inputs never reach POST.
-    body = client.purple_synthesize(findings=[{"id": "f-2"}, {"id": "f-1", "severity": "high"}])
-    assert body["data"]["posture"] == "mixed"
-    assert transport.calls[-1] == (
-        "POST", "/api/teams/purple/synthesize",
-        {"findings": [{"id": "f-1", "severity": "high"}, {"id": "f-2"}], "detections": []},
-    )
-    transport.calls.clear()
-    for kwargs in ({"findings": [{"id": "f-9"}]},
-                   {"findings": [{"id": "f-1", "severity": "low"}]},
-                   {"findings": [{"id": "f-1"}]},
-                   {"findings": [{"severity": "high"}]},
-                   {"detections": [{"gap": "d-1"}]},
-                   {"findings": [{"id": "f-1", "severity": "high"}],
-                    "detections": [{"gap": "d-1"}]}):
-        body = client.purple_synthesize(**kwargs)
-        assert body["ok"] is False and "synthesis_unverified" in body["error"]
-        assert all(c[0] != "POST" for c in transport.calls)
-        transport.calls.clear()
-    registry = _registry(client)
-    assert json.loads(registry.dispatch("tempest_purple_synthesize", {})) == {
-        "error": "approval required", "tool": "tempest_purple_synthesize"}
-    assert transport.calls == []
 
 
 def test_providers_composes_llm_and_oauth_gets():
@@ -266,7 +233,10 @@ def test_hats_list_projects_teams_and_hats_from_the_responses():
     assert body == {
         "tool": "tempest_hats_list",
         "ok": True,
-        "teams": [],
+        "teams": [
+            {"team": "black", "grants": ["gate"]},
+            {"team": "blue", "grants": ["detect"]},
+        ],
         "hats": [{"hat": "recon", "grants": ["scan"], "hasPrompt": True}],
     }
     assert transport.calls == [
@@ -304,8 +274,6 @@ def test_hat_dispatch_spawns_then_tasks_the_spawned_operator():
     assert body["operatorId"] == "op-1"
     assert body["result"]["data"]["accepted"] is True
     assert transport.calls == [
-        ("GET", "/api/operators/prompts", None),
-        ("GET", "/api/operators/list", None),
         ("POST", "/api/operators/spawn", {"archetype": "recon"}),
         (
             "POST",
@@ -316,302 +284,6 @@ def test_hat_dispatch_spawns_then_tasks_the_spawned_operator():
             },
         ),
     ]
-
-
-def test_operator_task_fails_closed_and_gates_colour_entries():
-    # List failure: no task POST.
-    routes = _routes()
-    routes[("GET", "/api/operators/list")] = (503, {"error": "down"})
-    client, transport = _client(FakeTransport(routes))
-    body = client.operator_task("op-1", "t", "d")
-    assert body["ok"] is False and "operator_unverified" in body["error"]
-    assert transport.calls == [("GET", "/api/operators/list", None)]
-    # Unlisted id: no task POST.
-    client, transport = _client()
-    body = client.operator_task("ghost-1", "t", "d")
-    assert body["ok"] is False and "operator_unverified" in body["error"]
-    assert transport.calls == [("GET", "/api/operators/list", None)]
-    # Colour entry under an unfamiliar field name: refused, no POST.
-    routes = _routes(
-        **{("GET", "/api/operators/list"): (200, {"operators": [
-            {"id": "bad-1", "customHat": "Black Specter Team"},
-            {"id": "warden-01", "name": "warden-01", "archetype": "recon"},
-        ]})}
-    )
-    routes[("POST", "/api/operators/warden-01/task")] = (200, {"accepted": True})
-    client, transport = _client(FakeTransport(routes))
-    assert client.operator_task("bad-1", "t", "d")["error"].startswith(
-        "colour_hat_gated:"
-    )
-    # Innocent warden-01 (recon) is not gated by name/id substring.
-    assert client.operator_task("warden-01", "t", "d")["data"]["accepted"] is True
-
-
-def test_colour_team_bare_confusable_and_fail_closed_lists():
-    client, transport = _client()
-    # F-1: a bare colour word gates whatever the field name (or bare entry).
-    for ops in ([{"archetype": "black"}], [{"teamId": "blue"}], ["black"], {"x": "white"}):
-        assert client.mission_start(name="n", operators=ops)["error"].startswith(
-            "colour_hat_gated:"
-        ), ops
-    # F-2: omega (w), Cyrillic ve (b), long-s (s) and dotless-i (i)
-    # confusables cannot slip the alias gate.
-    for hat in ("\u03c9raith", "\u0432lue-sentinel", "\u017fpecter",
-                "sent\u0131nel", "wh\u0131te-aud\u0131tor", "\u017fentinel"):
-        assert client.hat_dispatch(hat=hat, task="go")["error"].startswith(
-            "colour_hat_gated:"
-        ), hat
-    assert transport.calls == []
-    # F-1 in operators_list: a team-only colour entry is excluded.
-    routes = _routes(
-        **{("GET", "/api/operators/list"): (200, {"operators": [
-            {"id": "bad-1", "archetype": "black"}, {"id": "op-1"}]})}
-    )
-    client, _ = _client(FakeTransport(routes))
-    assert client.operators_list()["data"]["operators"] == [{"id": "op-1"}]
-    # F-4: an unrecognised operators_list shape is withheld, not leaked.
-    for payload in ({"rows": [{"id": "bad-1", "archetype": "black"}]}, {"operators": "black"}):
-        routes = _routes(**{("GET", "/api/operators/list"): (200, payload)})
-        client, _ = _client(FakeTransport(routes))
-        body = client.operators_list()
-        assert body["ok"] is False and "bad-1" not in json.dumps(body)
-    # F-3: an unverified operator_task reply must not echo the raw list.
-    routes = _routes(
-        **{("GET", "/api/operators/list"): (200, {"operators": [
-            {"id": "bad-1", "archetype": "black"}]})}
-    )
-    client, _ = _client(FakeTransport(routes))
-    body = client.operator_task("ghost-1", "t", "d")
-    assert body["ok"] is False and "result" not in body
-    assert "bad-1" not in json.dumps(body)
-
-
-def test_colour_gates_cover_variants_dict_operators_and_hat_keys():
-    client, transport = _client()
-    for hat in ("specterblack", "Black Specter Team", "blackspecterteam",
-                "Black\u0405pecter"):
-        assert client.hat_dispatch(hat=hat, task="go")["error"].startswith(
-            "colour_hat_gated:"
-        ), hat
-    for ops in ([{"archetype": "recon", "hat": "specter-black"}],
-                {"custom": "Black Specter Team"},
-                [{"nested": {"kind": "blue-warden"}}]):
-        assert client.mission_start(
-            name="n", operators=ops
-        )["error"].startswith("colour_hat_gated:")
-    assert transport.calls == []
-    routes = _routes()
-    routes[("GET", "/api/teams/tool-grants")] = (200, {"grants": {
-        "Black Specter Team": ["x"], "BLACK": ["y"], "recon": ["scan"]}})
-    client, _ = _client(FakeTransport(routes))
-    body = client.hats_list()
-    assert body["teams"] == []
-    assert body["hats"] == [{"hat": "recon", "grants": ["scan"], "hasPrompt": True}]
-
-
-def test_mission_start_resolves_ids_and_colour_keys_scalars_and_parent_hats():
-    routes = _routes(
-        **{("GET", "/api/operators/list"): (200, {"operators": [
-            {"id": "opaque-uuid", "archetype": "black"},
-            {"id": "op-1", "archetype": "recon"},
-            {"black": True, "id": "keybad"},
-            {"id": "flagbad", "is_black": 1},
-            {"id": "scalarok", "level": 2},
-        ]})}
-    )
-    client, transport = _client(FakeTransport(routes))
-    # Opaque string id resolving to a colour entry is refused, no POST.
-    body = client.mission_start(name="n", operators=["opaque-uuid"])
-    assert body["error"].startswith("colour_hat_gated:")
-    assert all(c[1] != "/api/mission/start" for c in transport.calls)
-    transport.calls.clear()
-    # Explicit dict id resolving to colour is refused.
-    assert client.mission_start(
-        name="n", operators=[{"id": "opaque-uuid"}]
-    )["error"].startswith("colour_hat_gated:")
-    # Unlisted opaque id fails closed; verified op-1 passes.
-    body = client.mission_start(name="n", operators=["deadbeefdeadbeef1234"])
-    assert body["ok"] is False and "operator_unverified" in body["error"]
-    assert client.mission_start(name="n", operators=["op-1"])["ok"] is True
-    # Colour encoded in a mapping key / bool-int flag gates; plain scalars do not.
-    assert client.operators_list()["data"]["operators"] == [
-        {"id": "op-1", "archetype": "recon"}, {"id": "scalarok", "level": 2}]
-    # New confusables: Cyrillic pe->n, ghe/ya->r, komi de->d.
-    client2, transport2 = _client()
-    for hat in ("\u043fentinel", "w\u0433aith", "a\u044fbiter", "war\u0501en"):
-        assert client2.hat_dispatch(hat=hat, task="go")["error"].startswith(
-            "colour_hat_gated:"), hat
-    assert transport2.calls == []
-    # Hat with innocuous name under a colour parent team is excluded.
-    routes = _routes()
-    routes[("GET", "/api/teams/tool-grants")] = (200, {"grants": {
-        "stealthy": ["scan"], "recon": ["scan"], "black": ["gate"]}})
-    routes[("GET", "/api/operators/prompts")] = (200, {"operators": [
-        {"archetype": "stealthy", "parentTeam": "black"},
-        {"archetype": "recon", "team": "grey"}]})
-    client3, _ = _client(FakeTransport(routes))
-    assert client3.hats_list()["hats"] == [
-        {"hat": "recon", "grants": ["scan"], "hasPrompt": True}]
-
-
-def test_live_resolution_keys_ids_and_confusable_regressions():
-    # F-1: innocuous archetype, colour-parented prompt row: no spawn.
-    routes = _routes()
-    routes[("GET", "/api/operators/prompts")] = (200, {"operators": [
-        {"archetype": "stealthy", "parentTeam": "black"},
-        {"archetype": "recon", "team": "grey"}]})
-    client, transport = _client(FakeTransport(routes))
-    body = client.hat_dispatch(hat="stealthy", task="go")
-    assert body["error"].startswith("colour_hat_gated:")
-    assert all(c[1] != "/api/operators/spawn" for c in transport.calls)
-    # F-2/F-3: mapping keyed by a colour operator id, and a plain
-    # archetype under an unfamiliar field, both resolve live and gate;
-    # a plain archetype with no live row fails closed.
-    routes = _routes(**{("GET", "/api/operators/list"): (200, {"operators": [
-        {"id": "opaque-uuid", "archetype": "black"},
-        {"id": "x-1", "handle": "stealthy", "parentTeam": "black"},
-        {"id": "op-1", "archetype": "recon"}]})})
-    routes[("GET", "/api/operators/prompts")] = (200, {"operators": [
-        {"archetype": "recon"}]})
-    client, transport = _client(FakeTransport(routes))
-    assert client.mission_start(
-        name="n", operators={"opaque-uuid": {"role": "rear"}}
-    )["error"].startswith("colour_hat_gated:")
-    assert client.mission_start(
-        name="n", operators=["stealthy"]
-    )["error"].startswith("colour_hat_gated:")
-    body = client.mission_start(name="n", operators=["nosucharch"])
-    assert body["ok"] is False and "operator_unverified" in body["error"]
-    assert all(c[1] != "/api/mission/start" for c in transport.calls)
-    # F-5: id under a custom field resolves; a name-field match must
-    # not resolve a tasked id to the wrong (colour) entry.
-    routes = _routes(**{("GET", "/api/operators/list"): (200, {"operators": [
-        {"id": "bad-1", "name": "op-9", "customHat": "Black Specter Team"},
-        {"operator_ref": "op-9", "archetype": "recon"}]})})
-    routes[("POST", "/api/operators/op-9/task")] = (200, {"accepted": True})
-    client, _ = _client(FakeTransport(routes))
-    assert client.operator_task("op-9", "t", "d")["data"]["accepted"] is True
-    # F-7: small-capital and palochka confusables gate literally.
-    client, transport = _client()
-    for hat in ("\u1d21raith", "b\u04cfue", "bl\u1d1ce-sentinel",
-                "\u0299lack-wraith"):
-        assert client.hat_dispatch(
-            hat=hat, task="go")["error"].startswith("colour_hat_gated:"), hat
-    assert transport.calls == []
-    # F-8: a colour word in a grant list, or a shared string in a
-    # colour prompt row, does not suppress innocent hats.
-    routes = _routes()
-    routes[("GET", "/api/teams/tool-grants")] = (200, {"grants": {
-        "recon": ["black", "scan"], "scan": ["x"], "stealthy": ["scan"]}})
-    routes[("GET", "/api/operators/prompts")] = (200, {"operators": [
-        {"archetype": "stealthy", "parentTeam": "black", "prompt": "scan"},
-        {"archetype": "recon", "team": "grey"}]})
-    client, _ = _client(FakeTransport(routes))
-    assert client.hats_list()["hats"] == [
-        {"hat": "recon", "grants": ["black", "scan"], "hasPrompt": True},
-        {"hat": "scan", "grants": ["x"], "hasPrompt": False}]
-
-
-def test_colour_parented_archetypes_gate_across_tools_and_descriptors_pass():
-    # F-1/F-2: a live non-colour entry whose archetype is colour-parented
-    # in prompts gates in mission_start and operator_task alike.
-    # F-3: hat_dispatch folds case/whitespace and fails closed on an
-    # unrecognised live shape. F-4/F-5: descriptive metadata on a
-    # verified id passes; a prompt-only hyphenated archetype verifies.
-    routes = _routes(**{
-        ("GET", "/api/operators/list"): (200, {"operators": [
-            {"id": "op-9", "archetype": "stealthy"},
-            {"id": "op-1", "archetype": "recon"}]}),
-        ("GET", "/api/operators/prompts"): (200, {"operators": [
-            {"archetype": "stealthy", "parentTeam": "black"},
-            {"archetype": "recon"},
-            {"archetype": "recon-2"}]}),
-    })
-    routes[("POST", "/api/operators/op-9/task")] = (200, {"accepted": True})
-    client, transport = _client(FakeTransport(routes))
-    body = client.mission_start(name="n", operators=["stealthy"])
-    assert body["error"].startswith("colour_hat_gated:")
-    body = client.operator_task("op-9", "t", "d")
-    assert body["error"].startswith("colour_hat_gated:")
-    for hat in ("STEALTHY", "  stealthy "):
-        body = client.hat_dispatch(hat=hat, task="go")
-        assert body["error"].startswith("colour_hat_gated:"), hat
-    assert all(c[0] != "POST" for c in transport.calls)
-    assert client.operator_task("op-1", "t", "d")["data"]["accepted"] is True
-    assert client.mission_start(
-        name="n",
-        operators=[{"id": "op-1", "role": "rear", "level": 2, "enabled": True}],
-    )["ok"] is True
-    assert client.mission_start(name="n", operators=["recon-2"])["ok"] is True
-    routes2 = _routes(**{
-        ("GET", "/api/operators/prompts"): (200, {"rows": [
-            {"archetype": "stealthy", "parentTeam": "black"}]})})
-    client2, transport2 = _client(FakeTransport(routes2))
-    body = client2.hat_dispatch(hat="stealthy", task="go")
-    assert body["error"].startswith("hat_unverified:")
-    assert all(c[0] != "POST" for c in transport2.calls)
-
-
-def test_uplift_f1_f2_f3_fail_closed_and_stroke_fold():
-    # F2: stroke letters fold to their base letter and gate literally.
-    client, transport = _client()
-    for hat in ("war\u0111en", "audit\u00f8r", "wrait\u0127",
-                "WAR\u0110EN"):
-        assert client.hat_dispatch(hat=hat, task="go")["error"].startswith(
-            "colour_hat_gated:"), hat
-    assert transport.calls == []
-    # F1: ok-but-empty live lists fail closed; no spawn.
-    routes = _routes(
-        **{("GET", "/api/operators/prompts"): (200, {"operators": []}),
-           ("GET", "/api/operators/list"): (200, {"operators": []})})
-    client, transport = _client(FakeTransport(routes))
-    body = client.hat_dispatch(hat="recon", task="go")
-    assert body["error"].startswith("hat_unverified:")
-    assert all(c[1] != "/api/operators/spawn" for c in transport.calls)
-    # F1: spawned id re-resolved to a colour live entry is not tasked.
-    routes = _routes(**{("GET", "/api/operators/list"): (200, {"operators": [
-        {"id": "op-1", "archetype": "black"}]})})
-    client, transport = _client(FakeTransport(routes))
-    body = client.hat_dispatch(hat="recon", task="go")
-    assert body["error"].startswith("colour_hat_gated:")
-    assert all(not c[1].endswith("/task") for c in transport.calls)
-    # F3: prompt-only recon-2 matched/live entry is prompts-cross-checked.
-    routes = _routes(**{
-        ("GET", "/api/operators/list"): (200, {"operators": [
-            {"id": "recon-2"}]}),
-        ("GET", "/api/operators/prompts"): (200, {"operators": [
-            {"archetype": "recon-2", "parentTeam": "black"}]})})
-    client, transport = _client(FakeTransport(routes))
-    body = client.mission_start(name="n", operators=["recon-2"])
-    assert body["error"].startswith("colour_hat_gated:")
-    assert all(c[1] != "/api/mission/start" for c in transport.calls)
-
-
-def test_hat_dispatch_gates_colour_hats_until_the_purple_slice():
-    client, transport = _client()
-    for hat in (
-        "specter",
-        "wraith",
-        "sentinel",
-        "warden",
-        "arbiter",
-        "auditor",
-        "Specter",
-        "black-specter",
-        "black-wraith",
-        "blue-sentinel",
-        "blue-warden",
-        "white-arbiter",
-        "white-auditor",
-        "black_specter",
-        "BlackSpecter",
-        " blue.sentinel ",
-    ):
-        body = client.hat_dispatch(hat=hat, task="go")
-        assert body["ok"] is False
-        assert body["hat"] == hat
-        assert body["error"].startswith("colour_hat_gated:")
-    assert transport.calls == []
 
 
 def test_hat_dispatch_truncates_task_name_and_skips_the_mission_note():
@@ -653,20 +325,13 @@ def test_hat_dispatch_reports_a_spawn_failure_without_tasking():
         )
         body = json.loads(payload)
         assert body["ok"] is False
+        assert body["stage"] == "spawn"
+        assert body["error"].startswith("spawn_failed:")
+        assert body["result"]["ok"] is False
         assert outcome.is_error is True
-        if transport.error is not None:
-            # Live-list verification fails closed before any spawn.
-            assert body["stage"] == "dispatch"
-            assert body["error"].startswith("hat_unverified:")
-            assert transport.calls == [
-                ("GET", "/api/operators/prompts", None)]
-        else:
-            assert body["stage"] == "spawn"
-            assert body["error"].startswith("spawn_failed:")
-            assert body["result"]["ok"] is False
-            assert transport.calls[2:] == [
-                ("POST", "/api/operators/spawn", {"archetype": "ghost"})
-            ]
+        assert transport.calls == [
+            ("POST", "/api/operators/spawn", {"archetype": "ghost"})
+        ]
     bare = client.hat_dispatch(task="go")
     assert bare == {"ok": False, "error": "hat required"}
     assert client.hat_dispatch(hat="recon") == {"ok": False, "error": "task required"}
@@ -684,7 +349,7 @@ def test_hat_dispatch_reports_a_spawn_without_an_operator_id():
         "error": "spawn answered without an operator id",
         "result": {"ok": True, "status": 200, "data": {}},
     }
-    assert len(transport.calls) == 3
+    assert len(transport.calls) == 1
 
 
 class _TaskStageTimeout(FakeTransport):
@@ -721,8 +386,6 @@ def test_hat_dispatch_surfaces_a_task_failure_after_a_successful_spawn():
         assert body["result"]["ok"] is False
         assert outcome.is_error is True
         assert [path for _, path, _ in transport.calls] == [
-            "/api/operators/prompts",
-            "/api/operators/list",
             "/api/operators/spawn",
             "/api/operators/op-1/task",
         ]

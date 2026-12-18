@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "publisher": "t3mp3st",
   "displayName": "Purple Team \u2014 4-Hat Vulnerability AI Pack",
-  "description": "Grok Bot pack for the Purple Team loopback backend: five seat templates plus the eight retained skills (the seven tempest skills and dark-purple).",
+  "description": "Grok Bot pack for the Purple Team loopback backend: five seat templates plus the seven tempest skills and seven hat skills.",
   "connectors": [
     {
       "name": "tempest-commander",
