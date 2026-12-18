@@ -236,6 +236,8 @@ def provider_available(
     ``CatalogProviderBase.is_available`` (must not raise, must not call
     the network).
     """
+    if getattr(provider, "dark", False):
+        return False
     if not provider.requires_key:
         return True
     env = os.environ if environ is None else environ

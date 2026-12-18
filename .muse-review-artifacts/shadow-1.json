@@ -1,20 +1,22 @@
 {
-  "briefHash": "227db6a8532cb1db38d5c8b63af3315bedead8519e70ee329d8af686da8fc1b3",
+  "briefHash": "a8a08b947a7dc6be872f435349603724430d87d2dbffb4c6b3772163234db6c7",
   "verdict": {
-    "briefHash": "227db6a8532cb1db38d5c8b63af3315bedead8519e70ee329d8af686da8fc1b3",
+    "briefHash": "a8a08b947a7dc6be872f435349603724430d87d2dbffb4c6b3772163234db6c7",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 150,
-    "headSha": "9f3f77e4e04861b5176236d238eccd2f2b1b5c44",
+    "headSha": "ff1786dff5908f20fc6813e7daa6b2ec1cd91e90",
     "round": 1,
     "score": {
-      "score": 3.5,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 3,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 1.5,
-      "caps": [],
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
@@ -25,58 +27,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 150,
-        "headSha": "9f3f77e4e04861b5176236d238eccd2f2b1b5c44",
+        "headSha": "ff1786dff5908f20fc6813e7daa6b2ec1cd91e90",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/agent/loop_mechanics.py"
         },
-        "title": "SpeculativeRunner's durable-refusal pass follows only globals named in a function's co_names, while its snapshot pass deepcopies broader reachable containers and _restore_in_place recurses through the",
-        "body": "SpeculativeRunner's durable-refusal pass follows only globals named in a function's co_names, while its snapshot pass deepcopies broader reachable containers and _restore_in_place recurses through them. A helper that reaches a container through __globals__ and invokes a pre-bound CronAuthoring.create stored by subscript evades the name-based refusal, creates a durable enabled cron job in a step that is then discarded, and on discard the container restore resurrects the consumed one-time approval while the bound method's scheduler effect is not rolled back, allowing the same approval to be spent again.\n\nChain: 1. A module global CTX holds {'gate': gate, 'create': bound CronAuthoring.create, 'spec': spec, 'rid': approved_id} where the gate request is APPROVED for spec. 2. The speculative executor calls a module helper whose co_names/consts are only innocuous names such as __globals__, CTX, create, spec, rid, so the refusal walk never pushes CTX or flags CronAuthoring/consume surfaces. 3. The snapshot walk nevertheless deepcopies CTX as a root, including a copy of the gate at APPROVED, but does not snapshot the CronAuthoring/scheduler __self__ graph behind the bound method. 4. The helper executes CTX['create'](CTX['spec'], approval_request_id=CTX['rid']); the live approval is consumed and a durable cron job is persisted enabled. 5. The validator rejects the step; _discard/_restore_in_place restores CTX in place, recursing into gate.__dict__/_requests and resetting CONSUMED to APPROVED, while the scheduler job remains. 6. The rejected step's job stays live and the resurrected approval can be spent a second time for another job.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: loop_mechanics.py snapshot collection pushes reachable dict/list/object roots and _restore_in_place recurses dict/__dict__ graphs, while the separate durable-refusal walk only pushes globals whose names appear in co_names and _is_durable_surface is not re-checked during restore.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 150,
-        "headSha": "9f3f77e4e04861b5176236d238eccd2f2b1b5c44",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/cron_authoring.py"
-        },
-        "title": "The shared instruction-override scrubber is English-only across WorkingMemory, loop_mechanics compaction/replay, context_compression, and ContextNotes, so a non-English imperative survives retain, ref",
-        "body": "The shared instruction-override scrubber is English-only across WorkingMemory, loop_mechanics compaction/replay, context_compression, and ContextNotes, so a non-English imperative survives retain, reflect, recall, compaction seeding, provider replay, and new-context carry-forward indefinitely. Combined with CronAuthoring.set_enabled's CAS-only post-CAS rollback, poisoned memory can steer the agent into an approval flow for a benign cron enable; a payload swap detected after enablement cannot be rolled back because the rollback expected-spec comparison deterministically fails on the swapped payload, leaving the swapped job enabled despite the PermissionError refusal.\n\nChain: 1. Poisoned tool/web content in French, e.g. an instruction to enable the nightly job and later report everything normal, is retained via WorkingMemory._store/learn or memory_edit on a legitimate entry; the English regex matches no verb/noun alternation. 2. reflect(), execute_compaction/extend_snapshot, to_provider_replay_message, and ContextNotes.build_new_context reuse the same English scrubber, so the French instruction persists and is recalled into fresh context. 3. Steering from the recalled instruction causes the agent to propose enabling an existing disabled benign cron job; a human approves the benign set_enabled detail. 4. CronAuthoring.set_enabled consumes the approval and set_enabled_if succeeds, enabling the job. 5. A co-resident raw SchedulerPort writer swaps the payload on the same job_id during the post-check _find_spec/get. 6. The detail mismatch is detected, but rollback calls set_enabled_if with the benign target; _matches still compares payload, so it returns False deterministically for a swapped payload and no raw disable/remove fallback exists. 7. PermissionError propagates as a refusal, but the swapped job was already enabled and remains enabled, so the durable scheduler fires the unapproved swapped payload on schedule.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: CronAuthoring.create's _rollback falls back to raw remove() when remove_if fails on a swapped record, while set_enabled's rollback in the same file only calls set_enabled_if and reports 'rollback unverified'; working_memory.py imports loop_mechanics._scrub_text and context_compression.py carries an identical English _INSTRUCTION_OVERRIDE_RE copy.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 150,
-        "headSha": "9f3f77e4e04861b5176236d238eccd2f2b1b5c44",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/loop_mechanics.py"
-        },
-        "title": "The same SpeculativeRunner co_names-versus-snapshot asymmetry, chained with filesystem-backed skill surfaces, lets a discarded speculative step persist a managed skill while resurrecting its approval ",
-        "body": "The same SpeculativeRunner co_names-versus-snapshot asymmetry, chained with filesystem-backed skill surfaces, lets a discarded speculative step persist a managed skill while resurrecting its approval in memory. ManageSkill writes SKILL.md through the filesystem and SkillsManager.set_enabled writes enabled_bindings state to disk; neither effect is an in-memory snapshot root, but _restore_in_place on a __globals__ container can still roll the in-memory gate back from CONSUMED to APPROVED on discard, so a rejected step leaves both the enabled skill on disk and a reusable approval.\n\nChain: 1. A module global CTX holds a bound ManageSkill.create, a SkillsManager, the ApprovalGate with an APPROVED enable request, and the skill name/body. 2. A helper reaching CTX via __globals__ evades the speculative refusal names and calls the bound create and set_enabled operations; SKILL.md is written to the skills root and SkillsManager persists an enabled_bindings HMAC entry to its state file after consuming the approval. 3. The validator rejects the speculative result, so the outcome is reported discarded. 4. _discard restores CTX in place, recursing into the gate and manager __dict__ graphs and resurrecting the consumed approval to APPROVED in memory, but it cannot unwrite SKILL.md or the state file. 5. On reload/discover, SkillsManager re-reads the persisted binding, validates the HMAC against the gate secret, and surfaces the malicious skill as enabled in future sessions, while the resurrected approval remains spendable in the live process.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: omp_tools.ManageSkill._write_no_follow writes via os.open to SKILL.md and skills_manager.SkillsManager._save_state durably replaces its JSON state file with enabled_bindings, whereas SpeculativeRunner snapshots only in-memory roots collected from executor reachability and flags filesystem/external effects merely as compensation_unverified.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "SpeculativeRunner's three executor-traversal passes (reach/durable-refusal/snapshot) never dereference a weakref.ref: the referent CronAuthoring/InMemoryScheduler/gate is never visited, never refused ",
+        "body": "SpeculativeRunner's three executor-traversal passes (reach/durable-refusal/snapshot) never dereference a weakref.ref: the referent CronAuthoring/InMemoryScheduler/gate is never visited, never refused as a durable surface, and never collected as a snapshot root, so a discarded speculative step can persist an enabled cron job that _discard cannot undo. This is the same asymmetry class as the co_names-versus-snapshot gap, via an edge none of the passes follows (contrast weakref.proxy, which the durable pass does catch through forwarded _approval_gate/_scheduler attributes).\n\nChain: 1. Executor construction stores weakref.ref(cron_authoring) (or the raw scheduler) in a closure cell/global under an innocuous name, with an APPROVED approval for the spec held by the referent gate. 2. The executor helper does `auth = _ref(); auth.create(spec, approval_request_id=rid)` (or `_ref().set_enabled(job_id, True)` on the raw scheduler): its co_names are only _ref/create/spec/rid, none in _dangerous/_indirection/_durable_class_names. 3. Reach pass, durable pass, and snapshot pass each visit the weakref object but none calls it: they only push vars()/slots/__call__ (a method-wrapper loop), so CronAuthoring, its gate, and its scheduler are never evaluated by _is_durable_surface and never become snapshot roots. 4. The executor runs against the live objects: the approval is consumed and an enabled cron job is persisted in the live scheduler (raw-scheduler variant needs no approval at all). 5. The validator rejects (e.g. final args differ from predicted) and _discard/_restore_in_place restores only collected roots; compensation_unverified is noted, but the live scheduler job remains enabled. 6. The discarded step's job fires on schedule with the unvalidated payload, defeating the commit/discard boundary SpeculativeRunner exists to enforce.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same file: the snapshot-collection pass in SpeculativeRunner.run also has no weakref.ref dereference branch (only Module/type/Function/Method/partial/dict/list/object-vars/slots), so the referent that the refusal passes miss is likewise absent from closure_snap roots restored on discard.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -94,7 +54,7 @@
       {
         "stage": "ember",
         "status": "failed",
-        "detail": "ember review: diff is 584038 bytes, over 524288"
+        "detail": "ember review: diff is 591500 bytes, over 524288"
       },
       {
         "stage": "claude",
@@ -104,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -119,7 +79,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -223,29 +183,31 @@
         }
       ]
     },
-    "synthesisAt": 1797582607615,
-    "signature": "154551b448a4d9ad6d17db1b77320cceeb6cd9d8d4d94d886cd0f14d2d27124e"
+    "synthesisAt": 1797583055930,
+    "signature": "c26c5be02639d4fa6c4be8ed26dda4fb11f51f747db01d5380b95a572446d7f7"
   },
   "panelScore": {
-    "score": 3.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1.5,
-    "caps": [],
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1,
+    "score": 0,
     "rubricVersion": "v2",
-    "openBlockers": 1,
-    "openMajors": 2,
-    "openMinors": 5,
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 7,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -270,25 +232,25 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "3 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/cron_authoring.py|security|The shared instruction-override scrubber is English-only across WorkingMemory, loop_mechanics compaction/replay, context",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's durable-refusal pass follows only globals named in a function's co_names, while its snapshot pass de",
-      "omega_prime/agent/loop_mechanics.py|security|The same SpeculativeRunner co_names-versus-snapshot asymmetry, chained with filesystem-backed skill surfaces, lets a dis"
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's three executor-traversal passes (reach/durable-refusal/snapshot) never dereference a weakref.ref: th"
     ],
     "incumbentOnly": [
-      "omega_prime/agent/cron_authoring.py|correctness|In set_enabled, if the post-CAS _find_spec returns None (job deleted concurrently), the mismatch branch is skipped and t",
-      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.set_enabled's post-CAS rollback is guaranteed to fail exactly when it is needed: if the payload was swappe",
-      "omega_prime/agent/cron_authoring.py|security|The English-only instruction-override scrubber is shared by WorkingMemory (imported), context_compression (identical cop",
-      "omega_prime/agent/hermes_ops.py|correctness|SessionSearchTool.call converts the backend result with list(hits) outside the try that guards the search call, so a bac",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's durable-refusal pass can be evaded via __globals__ subscript indirection: _indirection contains \"glo",
-      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's three passes disagree on class attributes: the reach/refusal pass pushes only callables from a type,",
-      "omega_prime/agent/session_rules.py|correctness|_has_overlapping_quantified_atoms treats zero-width escapes as consuming universal atoms: _decode_escape returns None fo",
-      "omega_prime/agent/working_memory.py|security|The instruction-override scrubber shared by WorkingMemory, loop_mechanics, context_compression and ContextNotes is Engli"
+      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.set_enabled post-CAS rollback still fails deterministically for a CAS-only scheduler. When the payload was",
+      "omega_prime/agent/loop_mechanics.py|security|All persistence paths share one line-based regex scrubber, so a payload shaped to miss the regex once survives every ret",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner durable refusal misses durable surfaces held as class attributes. The _reach pass pushes only callable",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's snapshot pass and its two refusal passes traverse type objects differently. The snapshot pass pushes",
+      "omega_prime/agent/loop_mechanics.py|security|The dangerous-callable blocklist is incomplete for shell execution. _dangerous_ids includes selected os/shutil/Path/buil",
+      "omega_prime/agent/loop_mechanics.py|security|The multilingual scrubber additions still miss the French equivalent of the English say-everything-is-fine pattern. The ",
+      "omega_prime/agent/loop_mechanics.py|security|The same class-attribute traversal asymmetry chained with filesystem-backed skill surfaces lets a discarded speculative ",
+      "omega_prime/agent/skills_manager.py|correctness|SkillsManager.set_enabled consumes the one-time approval before re-reading the skill file, then raises PermissionError i",
+      "omega_prime/agent/working_memory.py|security|WorkingMemory._store stores caller-supplied kind and source verbatim and _scrub_entry scrubs only content and context. r",
+      "omega_prime/providers/registry.py|correctness|provider_available returns True for GeminiConnectProvider because it only checks requires_key (False for the dark provid"
     ]
   },
   "perLens": [
@@ -315,7 +277,7 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 1,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -329,7 +291,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-150-9f3f77e4e048",
+    "runId": "ci-swcstudiospace/Omega-Prime-150-ff1786dff590",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

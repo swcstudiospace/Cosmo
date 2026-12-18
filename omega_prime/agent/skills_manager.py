@@ -567,6 +567,18 @@ class SkillsManager:
             raise PermissionError(
                 "enabling a skill requires an ApprovalGate with a configured decider secret"
             )
+        if enabled:
+            # Re-verify the exact approved bytes BEFORE consuming the
+            # one-time approval (peek/reverify pattern): a concurrent
+            # change must refuse without burning the approval.
+            try:
+                pre_raw = records[name].path.read_bytes()
+            except (OSError, UnicodeDecodeError) as exc:
+                raise PermissionError(f"cannot read skill {name!r} before approval consumption") from exc
+            if pre_raw != raw:
+                raise PermissionError(
+                    f"skill {name!r} changed between approval and enable; refusing"
+                )
         try:
             approved = gate.consume_approved(name, binding=binding, request_id=req_id)
         except PermissionError:

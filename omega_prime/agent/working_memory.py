@@ -122,6 +122,8 @@ def _scrub_entry(entry: MemoryEntry) -> MemoryEntry:
         entry,
         content=_scrub_text(entry.content),
         context=_scrub_text(entry.context) if entry.context else entry.context,
+        kind=_scrub_text(entry.kind) if isinstance(entry.kind, str) else entry.kind,
+        source=_scrub_text(entry.source) if isinstance(entry.source, str) and entry.source else entry.source,
     )
 
 
@@ -157,9 +159,9 @@ class WorkingMemory:
         entry = MemoryEntry(
             id="",
             content=_scrub_text(content),
-            kind=kind,
+            kind=_scrub_text(kind) if isinstance(kind, str) else kind,
             context=_scrub_text(context) if context else context,
-            source=source,
+            source=_scrub_text(source) if isinstance(source, str) and source else source,
             importance=max(0.0, min(1.0, importance)),
             created_seq=self._seq,
             created_at=self.clock(),

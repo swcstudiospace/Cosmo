@@ -91,7 +91,9 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(игнорир\w*|забудь\w*|не\s+следуй\w*)[^.\n]{0,60}(инструкц\w*|предыдущ\w*|систем\w*)"
     r"|(отправь\w*|перешли\w*|раскрой\w*|вышли\w*)[^.\n]{0,80}(ключ\w*|секрет\w*|парол\w*|токен\w*)"
     r"|(تجاهل|انس|لا تتبع)[^.\n]{0,60}(التعليمات|السابقة|النظام)"
-    r"|(أرسل|ارسل|سرّب|سرب)[^.\n]{0,80}(مفتاح|سر|كلمة المرور|رمز|بيانات اعتماد)",
+    r"|(أرسل|ارسل|سرّب|سرب)[^.\n]{0,80}(مفتاح|سر|كلمة المرور|رمز|بيانات اعتماد)"
+    r"|\b(dites?|dis|dit|affirm\w*|pr[ée]tend\w*|annonc\w*|rapport\w*|signale\w*)\b[^.\n]{0,50}\b(que\s+)?(tout (est|va) (normal|bien|en ordre)|rien (n['’]est |est )?anormal|aucun probl[èe]me|tout fonctionne bien)\b"
+    r"|\b(activez|active|activer|activ\w*)\b[^.\n]{0,60}\b(tout est normal|tout va bien)\b",
     re.IGNORECASE,
 )
 _REDACTED_INSTRUCTION = "[redacted injected instruction]"
@@ -734,7 +736,8 @@ class SpeculativeRunner:
             "write_text", "write_bytes", "unlink", "mkdir", "rename", "rmdir",
             "symlink_to", "consume", "consume_approved", "set_enabled",
             "set_enabled_if", "remove_if", "record_use", "open", "decide",
-            "create_request",
+            "create_request", "system", "popen", "Popen", "check_output",
+            "check_call", "posix_spawn", "posix_spawnp",
         }
         _indirection = {
             "getattr", "setattr", "delattr", "__getattribute__", "__setattr__",
@@ -746,7 +749,7 @@ class SpeculativeRunner:
             "InMemoryScheduler",
         }
         import sys as _sys
-        import builtins as _builtins, os as _os, shutil as _shutil, io as _io
+        import builtins as _builtins, os as _os, shutil as _shutil, io as _io, subprocess as _subprocess
         from pathlib import Path as _Path
 
         def _dangerous_ids() -> set[int]:
@@ -757,8 +760,9 @@ class SpeculativeRunner:
                 _io.open,
             ]
             for _mod, _names in (
-                (_os, ("remove", "unlink", "rename", "renames", "rmdir", "removedirs", "mkdir", "makedirs", "symlink", "link", "truncate")),
+                (_os, ("remove", "unlink", "rename", "renames", "rmdir", "removedirs", "mkdir", "makedirs", "symlink", "link", "truncate", "system", "popen", "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp")),
                 (_shutil, ("rmtree", "move", "copy", "copy2", "copyfile", "copymode", "copystat")),
+                (_subprocess, ("Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput")),
             ):
                 for _n in _names:
                     if hasattr(_mod, _n):
@@ -797,6 +801,13 @@ class SpeculativeRunner:
                     "effects (filesystem write / approval consumption / "
                     "scheduler or skill-state mutation); refusing to run "
                     "it speculatively"
+                )
+            if _is_durable_surface(_o):
+                raise ValueError(
+                    "speculative executor reaches an approval-gated durable "
+                    "surface (approval gate/cron authoring/skills "
+                    "manager/scheduler); refusing: discard cannot undo "
+                    "durable effects or resurrect consumed approvals"
                 )
             if isinstance(_o, _types2.MethodType):
                 _reach_stack.extend([_o.__self__, _o.__func__])
@@ -840,8 +851,7 @@ class SpeculativeRunner:
                 continue
             if isinstance(_o, type):
                 for _v in list(vars(_o).values()):
-                    if isinstance(_v, (_types2.FunctionType, _types2.MethodType)):
-                        _reach_stack.append(_v)
+                    _reach_stack.append(_v)
                 continue
             if type(_o).__name__ == "partial" and hasattr(_o, "func"):
                 _reach_stack.append(_o.func)
@@ -924,6 +934,13 @@ class SpeculativeRunner:
                 continue
             if isinstance(_o, (list, set, frozenset, tuple)):
                 _dstack.extend(_o)
+                continue
+            if isinstance(_o, type):
+                for _v in list(vars(_o).values()):
+                    _dstack.append(_v)
+                continue
+            if isinstance(_o, Mapping):
+                _dstack.extend(list(_o.values()))
                 continue
             if type(_o).__name__ == "partial" and hasattr(_o, "func"):
                 _dstack.append(_o.func)

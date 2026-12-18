@@ -587,6 +587,26 @@ class CronAuthoring:
                 except Exception as exc:
                     rollback_note = f"rollback failed: {exc}"
                 if not rolled:
+                    # CAS-only fallback: re-read the current (swapped)
+                    # record and CAS against it, so rollback works on a
+                    # port implementing only set_enabled_if/remove_if.
+                    try:
+                        fresh_now = self._find_spec(job_id)
+                    except Exception:
+                        fresh_now = None
+                    if fresh_now is not None:
+                        try:
+                            rolled = bool(set_if(job_id, False, copy.deepcopy(fresh_now)))
+                        except Exception as exc:
+                            rollback_note = f"rollback failed: {exc}"
+                        if not rolled:
+                            remove_if_rb = getattr(self._scheduler, "remove_if", None)
+                            if callable(remove_if_rb):
+                                try:
+                                    rolled = bool(remove_if_rb(job_id, copy.deepcopy(fresh_now)))
+                                except Exception as exc:
+                                    rollback_note = f"rollback failed: {exc}"
+                if not rolled:
                     # set_enabled_if still compares payload, so it cannot
                     # match a swapped record: disable raw so the
                     # unapproved payload cannot fire, else remove it.
