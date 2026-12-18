@@ -1637,7 +1637,7 @@ class RunHandle:
                 self.state = RunState.IDLE
             return None
         item, popped_kind, popped_text, popped_id = popped
-        snap_result, snap_error = item.result, item.error
+        snap_result, snap_error = copy.deepcopy(item.result), copy.deepcopy(item.error)
         snap_submitted_at, snap_origin = item.submitted_at, item.origin
         self.state = RunState.RUNNING
         # Set the re-entrancy guard before prompt_started and keep it set

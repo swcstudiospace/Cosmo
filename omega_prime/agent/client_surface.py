@@ -184,6 +184,37 @@ def _strings_in(value: Any) -> Any:
             yield from _strings_in(item)
 
 
+def _tool_references_guarded(tool: Any, guarded: Any) -> bool:
+    """True when a cached descriptor names a guarded tool anywhere:
+    top-level name, input_schema name, or any descriptor string
+    (description/schema, incl. no-separator joins) referencing it."""
+    if not isinstance(tool, dict) or not guarded:
+        return False
+    guarded_strs = {g for g in guarded if isinstance(g, str) and g}
+    if not guarded_strs:
+        return False
+    if isinstance(tool.get("name"), str) and tool["name"] in guarded_strs:
+        return True
+    schema = tool.get("input_schema")
+    if isinstance(schema, dict):
+        schema_name = schema.get("name")
+        if isinstance(schema_name, bytes):
+            try:
+                schema_name = _coerce_peer_name(schema_name)
+            except ValueError:
+                return True
+        if isinstance(schema_name, str) and schema_name in guarded_strs:
+            return True
+    texts = list(_strings_in(tool))
+    candidates = texts + ["".join(texts), " ".join(texts)]
+    for text in candidates:
+        normalized = _normalize_for_scan(text)
+        for guarded_name in guarded_strs:
+            if re.search(r"\b" + re.escape(guarded_name) + r"\b", normalized):
+                return True
+    return False
+
+
 def _evict_cached_name_from_default_remote_peers(name: str) -> None:
     """Drop a cached remote listing holding ``name`` from live default
     (non-explicit) remote directories. A host bridge reclaiming a name
@@ -196,7 +227,7 @@ def _evict_cached_name_from_default_remote_peers(name: str) -> None:
         tools = getattr(obj, "_tools", None)
         if not isinstance(tools, list):
             continue
-        if any(isinstance(t, dict) and t.get("name") == name for t in tools):
+        if any(_tool_references_guarded(t, {name}) for t in tools):
             invalidate = getattr(obj, "invalidate", None)
             if callable(invalidate):
                 try:
@@ -436,12 +467,11 @@ class ToolDirectory:
             peers = _peer_names_for(self, "remote") | set(self._reserved)
         except Exception:
             return True
-        names = {
-            t.get("name")
+        return any(
+            _tool_references_guarded(t, peers)
             for t in self._tools
-            if isinstance(t, dict) and isinstance(t.get("name"), str)
-        }
-        return bool(names & peers)
+            if isinstance(t, dict)
+        )
 
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now

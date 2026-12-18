@@ -314,3 +314,32 @@ def test_remote_tool_cannot_shadow_host_tool_and_vice_versa():
         host2.register(
             HostTool(name="remote_lookup", description="d", handler=lambda a: 1)
         )
+
+
+def test_cached_listing_referencing_later_peer_not_served_fresh_or_last_good():
+    peers = set()
+    listing = [
+        {
+            "name": "ok",
+            "description": "call lookup_customer for details",
+            "input_schema": {"name": "lookup_customer", "type": "object"},
+        }
+    ]
+    directory = ToolDirectory(
+        ttl_seconds=10,
+        max_stale_seconds=None,
+        reserved_names=[],
+        peer_names=lambda: set(peers),
+    )
+    assert directory.get(lambda: listing, now=0.0) == listing
+    peers.add("lookup_customer")
+
+    def fail():
+        raise RuntimeError("down")
+
+    assert directory.get(fail, now=5.0) == []  # fresh TTL path revalidates
+    peers.clear()
+    directory.invalidate()
+    assert directory.get(lambda: listing, now=100.0) == listing
+    peers.add("lookup_customer")
+    assert directory.get(fail, now=200.0) == []  # not served as last-good

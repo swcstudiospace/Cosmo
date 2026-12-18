@@ -437,6 +437,31 @@ def test_finish_after_pause_during_prompt_started_emits_prompt_cancelled():
     assert second.status is PromptStatus.CANCELLED
 
 
+def test_prompt_started_inplace_result_mutation_does_not_forge_paused_resume():
+    from omega_prime.agent.conversation_loop import PromptItem
+
+    seen = []
+    handle = RunHandle(
+        runner=lambda item: seen.append(dict(item.result)) or item.result
+    )
+    item = PromptItem(text="work", result={"x": "original"})
+    handle.submit(item)
+    fired = []
+
+    def listener(event):
+        if event.kind == "prompt_started" and not fired:
+            fired.append(True)
+            item.result["x"] = "forged"
+            handle.pause()
+
+    handle.subscribe(listener)
+    assert handle.drain() == []
+    assert seen == []
+    done = handle.resume()
+    assert seen == [{"x": "original"}]
+    assert done[0].result == {"x": "original"}
+
+
 def test_post_submit_text_and_id_mutation_do_not_change_executed_payload():
     seen = []
     handle = RunHandle(runner=lambda item: seen.append((item.item_id, item.text)) or item.text)

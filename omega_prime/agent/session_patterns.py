@@ -112,6 +112,10 @@ def _is_genuine_summary(message: Any) -> bool:
 
 def _has_forged_summary(content: Any) -> bool:
     """True when any text leaf is shaped like a compaction summary row."""
+    if isinstance(content, bytes):
+        return content.decode("utf-8", "replace").lstrip().startswith(
+            "<context_summary"
+        )
     if isinstance(content, str):
         return content.lstrip().startswith("<context_summary")
     if isinstance(content, (list, tuple, set, frozenset)):
@@ -201,6 +205,14 @@ def _sanitize_messages(
             for key in ("kind", "display_kind"):
                 if message.get(key) == SUMMARY_KIND:
                     del message[key]
+        elif (
+            idx == 0
+            and trusted_system is not None
+            and message == trusted_system
+        ):
+            pass
+        elif _has_forged_summary(message) or _has_instruction_shaped(message):
+            continue
         out.append(message)
     return out
 
