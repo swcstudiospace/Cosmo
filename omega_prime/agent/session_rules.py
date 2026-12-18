@@ -26,6 +26,22 @@ _MAX_MATCH_LENGTH = 10000
 _NESTED_QUANTIFIER_RE = re.compile(
     r"\([^()]*[*+][^()]*\)\s*[*+]|\([^()]*\{[^}]*\}[^()]*\)\s*[*+]"
 )
+_QUANTIFIED_GROUP_RE = re.compile(r"\(([^()]*)\)\s*(?:[*+]|\{\d+(?:,\d*)?\})")
+
+
+def _has_dangerous_alternation(pattern: str) -> bool:
+    """True for quantified alternations whose branches can re-partition
+    the same input (e.g. ``(a|a)+``), which backtrack catastrophically."""
+    for match in _QUANTIFIED_GROUP_RE.finditer(pattern):
+        branches = [branch.strip() for branch in match.group(1).split("|")]
+        if len(branches) < 2:
+            continue
+        if len(set(branches)) != len(branches):
+            return True
+        firsts = [branch[:1] for branch in branches if branch]
+        if len(firsts) != len(set(firsts)):
+            return True
+    return False
 
 
 @lru_cache(maxsize=128)
@@ -34,6 +50,10 @@ def _compile_pattern(pattern: str) -> re.Pattern:
         raise ValueError("session rule pattern exceeds maximum length")
     if _NESTED_QUANTIFIER_RE.search(pattern):
         raise ValueError("session rule pattern contains a nested quantifier (ReDoS risk)")
+    if _has_dangerous_alternation(pattern):
+        raise ValueError(
+            "session rule pattern contains a quantified alternation (ReDoS risk)"
+        )
     return re.compile(pattern)
 
 

@@ -182,6 +182,12 @@ class CronAuthoring:
             raise PermissionError(
                 f"no approved approval request for cron command job {spec.name!r}"
             )
+        approved_subject = getattr(approved, "subject", None)
+        if approved_subject is not None and approved_subject != spec.name:
+            raise PermissionError(
+                f"approval request is bound to {approved_subject!r}, "
+                f"not cron command job {spec.name!r}"
+            )
 
     def create(self, spec: CronJobSpec, **kwargs: Any) -> str:
         if spec.kind == "command":

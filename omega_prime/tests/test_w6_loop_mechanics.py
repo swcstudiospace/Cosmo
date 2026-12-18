@@ -428,7 +428,8 @@ def test_speculative_rejected_step_never_executes():
     out = runner.run(
         "step",
         executor=lambda s: calls.append(s),
-        validator=lambda r: False,
+        validator=lambda r: True,
+        pre_validator=lambda s: False,
     )
     assert out.committed is False
     assert calls == []

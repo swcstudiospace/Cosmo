@@ -264,8 +264,11 @@ class LiveSteering:
     ) -> Steer:
         if not isinstance(message, Mapping):
             raise ValueError("steering message must be a mapping")
-        if message.get("role") == "system":
-            raise ValueError("steering messages cannot use the system role")
+        if message.get("role") != "user":
+            raise ValueError(
+                "steering messages cannot use the system role; "
+                "only the user role is allowed"
+            )
         expires = None if ttl_seconds is None else self._clock() + ttl_seconds
         steer = Steer(dict(message), priority, expires, self._seq)
         self._seq += 1
@@ -294,12 +297,12 @@ class LiveSteering:
         self._deferred = [
             s
             for s in self._deferred
-            if not self._expired(s, now) and s.message.get("role") != "system"
+            if not self._expired(s, now) and s.message.get("role") == "user"
         ]
         self._queue = [
             s
             for s in self._queue
-            if not self._expired(s, now) and s.message.get("role") != "system"
+            if not self._expired(s, now) and s.message.get("role") == "user"
         ]
         deferred_ids = {id(s) for s in self._deferred}
         ordered = list(self._deferred) + sorted(
@@ -385,8 +388,12 @@ class SpeculativeRunner:
 
     The executor's result is held locally and returned solely on commit.
     A validator returning false, or raising, discards the result — it is
-    never stored on the runner, so discarded work cannot leak into state.
-    Only commit/discard counters are kept.
+    never stored on the runner. Only commit/discard counters are kept.
+    The executor must be a pure planning step: the runner cannot undo
+    side effects an executor performs itself, so irreversible effects
+    belong in the caller, applied only to a committed outcome, or must
+    be gated by an explicit ``pre_validator`` rejecting the step before
+    the executor runs.
     """
 
     def __init__(self) -> None:
@@ -401,19 +408,20 @@ class SpeculativeRunner:
         *,
         pre_validator: Callable[[Any], bool] | None = None,
     ) -> SpeculativeOutcome:
-        # Validate the planned step before any executor call so a rejected
-        # speculation can never produce irreversible external side effects.
-        checker = pre_validator if pre_validator is not None else validator
-        try:
-            pre_ok = bool(checker(step))
-        except Exception as exc:  # validator failure discards, never executes
-            self.discarded_count += 1
-            return SpeculativeOutcome(False, None, f"validator raised: {exc}")
-        if not pre_ok:
-            self.discarded_count += 1
-            return SpeculativeOutcome(
-                False, None, "validator rejected the step before execution"
-            )
+        # Only an explicit pre_validator judges the step; the result
+        # validator must never be applied to it. When a pre_validator
+        # rejects (or raises on) the step, the executor never runs.
+        if pre_validator is not None:
+            try:
+                pre_ok = bool(pre_validator(step))
+            except Exception as exc:  # pre-validation failure discards
+                self.discarded_count += 1
+                return SpeculativeOutcome(False, None, f"pre-validator raised: {exc}")
+            if not pre_ok:
+                self.discarded_count += 1
+                return SpeculativeOutcome(
+                    False, None, "pre-validator rejected the step before execution"
+                )
         result = executor(step)
         try:
             accepted = bool(validator(result))

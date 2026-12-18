@@ -196,9 +196,7 @@ class ApprovalGate:
         """Return an approved request for ``subject``, if one exists."""
         for request in self._requests.values():
             self._expire_stale(request)
-            if request.state == ApprovalState.APPROVED and (
-                request.subject == subject or subject in request.subject or request.subject in subject
-            ):
+            if request.state == ApprovalState.APPROVED and request.subject == subject:
                 return request
         return None
 

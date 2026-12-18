@@ -315,7 +315,7 @@ class _Matcher:
             return isinstance(node_value, list) and self._match_list(
                 pattern_value, node_value, captures
             )
-        return bool(pattern_value == node_value)
+        return type(pattern_value) is type(node_value) and bool(pattern_value == node_value)
 
     def _match_list(
         self,
@@ -908,6 +908,11 @@ class ManageSkill:
             raise PermissionError(
                 f"no approved approval request for skill {subject!r}"
             )
+        approved_subject = getattr(approved, "subject", None)
+        if approved_subject is not None and approved_subject != subject:
+            raise PermissionError(
+                f"approval request is bound to {approved_subject!r}, not skill {subject!r}"
+            )
 
     @property
     def root(self) -> Path:
@@ -978,9 +983,10 @@ class ManageSkill:
         validate_skill_document(text)
         return text
 
-    def delete(self, name: str) -> None:
+    def delete(self, name: str, **kwargs) -> None:
         """Remove a skill's directory; refuse if it does not exist."""
         safe = sanitize_skill_name(name)
+        self._require_approval(name, kwargs)
         skill_dir = self._skill_dir(safe)
         path = skill_dir / "SKILL.md"
         if not path.exists():
