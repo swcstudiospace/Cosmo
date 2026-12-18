@@ -453,11 +453,15 @@ class CronAuthoring:
         if ok:
             fresh = self._find_spec(job_id)
             if fresh is not None and cron_approval_detail(fresh, operation="set_enabled") != cron_approval_detail(target, operation="set_enabled"):
+                rollback_note = ""
                 try:
-                    self._scheduler.set_enabled(job_id, spec.enabled)
-                except Exception:
-                    pass
-                raise PermissionError(f"cron job {job_id!r} changed during set_enabled; rolled back enablement")
+                    rolled = set_if(job_id, bool(spec.enabled), copy.deepcopy(target))
+                    if not rolled:
+                        rollback_note = "rollback unverified: record changed again before rollback"
+                except Exception as exc:
+                    rollback_note = f"rollback failed: {exc}"
+                suffix = f"; {rollback_note}" if rollback_note else "; rolled back enablement"
+                raise PermissionError(f"cron job {job_id!r} changed during set_enabled{suffix}")
             if job_id in self._specs:
                 self._specs[job_id].enabled = bool(enabled)
         return ok

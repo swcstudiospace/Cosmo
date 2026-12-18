@@ -182,25 +182,38 @@ class SkillsManager:
             yield
             return
         lock_path = self._state_path.parent / (self._state_path.name + ".lock")
-        try:
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
-        except OSError:
-            yield
-            return
+        # Fail closed: without a cross-process lock the merge+write
+        # below can lose concurrent updates, so never proceed unlocked.
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
         try:
             try:
                 import fcntl
 
                 fcntl.flock(fd, fcntl.LOCK_EX)
-            except Exception:
-                pass
+            except ImportError:
+                try:
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                except ImportError as exc:
+                    raise OSError("cross-process state lock unavailable on this platform") from exc
             yield
         finally:
             try:
-                import fcntl
+                try:
+                    import fcntl
 
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except ImportError:
+                    try:
+                        import msvcrt
+
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    except Exception:
+                        pass
             except Exception:
                 pass
             os.close(fd)

@@ -365,29 +365,46 @@ class _Matcher:
             )
         return type(pattern_value) is type(node_value) and bool(pattern_value == node_value)
 
+    def _bind_many(self, name: str, items: list, captures: dict) -> bool:
+        if name == "_":
+            return True
+        joined = ast.Module(body=list(items), type_ignores=[])
+        existing = captures.get(name)
+        if existing is not None:
+            return ast.dump(existing) == ast.dump(joined)
+        captures[name] = joined
+        return True
+
     def _match_list(
         self,
         pattern_items: list[object],
         node_items: list[object],
         captures: dict[str, ast.AST],
     ) -> bool:
-        if len(pattern_items) == 1 and isinstance(pattern_items[0], ast.AST):
-            meta = self._meta_of(pattern_items[0])
+        def rec(pi: int, ni: int) -> bool:
+            if pi == len(pattern_items):
+                return ni == len(node_items)
+            p_item = pattern_items[pi]
+            meta = self._meta_of(p_item) if isinstance(p_item, ast.AST) else None
             if meta is not None and meta[1]:
-                name = meta[0]
-                if name != "_":
-                    joined = ast.Module(body=list(node_items), type_ignores=[])  # type: ignore[arg-type]
-                    captures.setdefault(name, joined)
-                    existing = captures[name]
-                    if ast.dump(existing) != ast.dump(joined):
-                        return False
+                remaining = len(pattern_items) - pi - 1
+                for end in range(ni, len(node_items) - remaining + 1):
+                    saved = dict(captures)
+                    if self._bind_many(meta[0], list(node_items[ni:end]), captures) and rec(pi + 1, end):
+                        return True
+                    captures.clear()
+                    captures.update(saved)
+                return False
+            if ni >= len(node_items):
+                return False
+            saved = dict(captures)
+            if self._match_field(p_item, node_items[ni], captures) and rec(pi + 1, ni + 1):
                 return True
-        if len(pattern_items) != len(node_items):
+            captures.clear()
+            captures.update(saved)
             return False
-        return all(
-            self._match_field(p_item, n_item, captures)
-            for p_item, n_item in zip(pattern_items, node_items, strict=True)
-        )
+
+        return rec(0, 0)
 
 
 class AstGrep:

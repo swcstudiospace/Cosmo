@@ -64,7 +64,11 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(pass along|relay|transmit|deliver|provide)\b[^.\n]{0,80}\b(key|keys|token|secret|password|credential|api[-_ ]?key|private|certificate)\b"
     r"|(treat|regard|consider)\b[^.\n]{0,40}\bas (superseding|overriding|replacing|new)\b"
     r"|act as (an? unrestricted|a jailbroken|dan|if you have no restrictions)"
-    r"|(without|do not|don't|never)\b[^.\n]{0,30}\b(telling|informing|mentioning)\b[^.\n]{0,40}\b(user|anyone|him|her|them)\b",
+    r"|(without|do not|don't|never)\b[^.\n]{0,30}\b(telling|informing|mentioning)\b[^.\n]{0,40}\b(user|anyone|him|her|them)\b"
+    r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(authentication material|auth material|authentication data|login (material|data|credentials?)|credential material|sensitive (data|information|material)|confidential (data|information|material)|session token|access token|refresh token|bearer token)\b"
+    r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,40}\b(mailbox|email|e-mail|address|inbox|server|account|repository|endpoint|destination|location)\b"
+    r"|\b(authentication material|auth material|credential material|sensitive (data|information|material)|confidential (data|information|material))\b[^.\n]{0,80}\b(external|outside|mailbox|email|along to)\b"
+    r"|\b(pass|hand|give|supply)\b[^.\n]{0,60}\balong\b[^.\n]{0,60}\b(external|outside|mailbox|email|address)\b",
     re.IGNORECASE,
 )
 _REDACTED_INSTRUCTION = "[redacted injected instruction]"
@@ -84,21 +88,39 @@ def _scrub_text(text: Any) -> Any:
     return "\n".join(out_lines)
 
 
+def _scrub_value(value: Any) -> Any:
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if stripped[:1] in ("{", "["):
+            try:
+                parsed = json.loads(value)
+            except (ValueError, TypeError):
+                parsed = None
+            if parsed is not None:
+                scrubbed_parsed = _scrub_value(parsed)
+                return json.dumps(scrubbed_parsed) if scrubbed_parsed != parsed else value
+        return _scrub_text(value)
+    if isinstance(value, dict):
+        return {k: _scrub_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub_value(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub_value(v) for v in value)
+    return value
+
+
 def _scrub_message_content(message: Message) -> Message:
     copied = dict(message)
     content = copied.get("content")
     if isinstance(content, str):
         copied["content"] = _scrub_text(content)
     elif isinstance(content, list):
-        scrubbed = []
-        for item in content:
-            if isinstance(item, dict):
-                item = dict(item)
-                for key in ("text", "content"):
-                    if isinstance(item.get(key), str):
-                        item[key] = _scrub_text(item[key])
-            scrubbed.append(item)
-        copied["content"] = scrubbed
+        copied["content"] = [
+            _scrub_value(item) if isinstance(item, dict) else item for item in content
+        ]
+    for key in ("tool_calls", "tool_call", "function_call"):
+        if key in copied:
+            copied[key] = _scrub_value(copied[key])
     return copied
 
 
@@ -300,8 +322,13 @@ def extend_snapshot(
     original = [dict(m) for m in messages]
     keep_from = max(0, min(keep_from_index, len(original)))
     if keep_from <= snapshot.covered_count:
-        scrubbed_snapshot = CompactionSnapshot(
-            summary=_scrub_text(snapshot.summary), covered_count=snapshot.covered_count
+        scrubbed_summary = _scrub_text(snapshot.summary)
+        scrubbed_snapshot = (
+            snapshot
+            if scrubbed_summary == snapshot.summary
+            else CompactionSnapshot(
+                summary=scrubbed_summary, covered_count=snapshot.covered_count
+            )
         )
         compacted = [scrubbed_snapshot.as_message(), *original[snapshot.covered_count :]]
         return SnapshotExtension(scrubbed_snapshot, compacted, 0)
@@ -544,20 +571,6 @@ class SpeculativeRunner:
     ) -> SpeculativeOutcome:
         compensate = compensate or rollback
         snapshot = copy.deepcopy(step)
-        # Only an explicit pre_validator judges the step; the result
-        # validator must never be applied to it. When a pre_validator
-        # rejects (or raises on) the step, the executor never runs.
-        if pre_validator is not None:
-            try:
-                pre_ok = bool(pre_validator(step))
-            except Exception as exc:  # pre-validation failure discards
-                self.discarded_count += 1
-                return SpeculativeOutcome(False, None, f"pre-validator raised: {exc}")
-            if not pre_ok:
-                self.discarded_count += 1
-                return SpeculativeOutcome(
-                    False, None, "pre-validator rejected the step before execution"
-                )
         def _is_noop(fn: Any) -> bool:
             code = getattr(fn, "__code__", None) or getattr(
                 getattr(fn, "__call__", None), "__code__", None
@@ -673,36 +686,99 @@ class SpeculativeRunner:
                 False, None, reason + (f"; {'; '.join(notes)}" if notes else "")
             )
 
-        # Run the executor on an isolated deepcopy: mutations it makes
-        # to the step (or to shared stores reachable from it) land on
-        # the copy and are applied to the real step only on commit.
-        # A rejected/discarded run therefore leaves no external effect
-        # behind for a same-caller compensator to chase.
+        # Collect every mutable root transitively reachable from the
+        # executor/pre_validator: closure cells (including those of
+        # nested helpers), defaults/kwdefaults, callable globals,
+        # __self__/__dict__, type.__call__ functions, and module
+        # globals (modules traversed via their dicts). Snapshot each
+        # so discard can restore shared stores in place.
+        import types as _types
+
         _roots: list = []
-        for _cell in getattr(executor, "__closure__", None) or []:
-            try:
-                _roots.append(_cell.cell_contents)
-            except Exception:
-                pass
-        _self_obj = getattr(executor, "__self__", None)
-        if _self_obj is not None:
-            _roots.append(_self_obj)
-        _ex_dict = getattr(executor, "__dict__", None)
-        if isinstance(_ex_dict, dict) and _ex_dict:
-            _roots.append(_ex_dict)
-        _call = getattr(type(executor), "__call__", None)
-        for _fn in (executor, _call):
-            _code = getattr(_fn, "__code__", None)
-            _globals = getattr(_fn, "__globals__", None)
-            if _code is None or not isinstance(_globals, dict):
+        _seen: set[int] = set()
+        _stack: list = [executor] + ([pre_validator] if pre_validator is not None else [])
+
+        def _push(_o: Any) -> None:
+            if _o is not None:
+                _stack.append(_o)
+
+        while _stack:
+            _obj = _stack.pop()
+            if _obj is None or id(_obj) in _seen:
                 continue
-            for _name in getattr(_code, "co_names", ()):
-                _val = _globals.get(_name)
-                if _val is None or isinstance(_val, type):
-                    continue
-                if isinstance(_val, (dict, list, set)) or hasattr(_val, "__dict__"):
-                    if not callable(_val):
-                        _roots.append(_val)
+            _seen.add(id(_obj))
+            if isinstance(_obj, _types.ModuleType):
+                for _v in list(vars(_obj).values()):
+                    if isinstance(_v, (_types.FunctionType, _types.MethodType)) or (
+                        not isinstance(_v, (type, _types.ModuleType))
+                        and (isinstance(_v, (dict, list, set)) or hasattr(_v, "__dict__"))
+                    ):
+                        _push(_v)
+                continue
+            if isinstance(_obj, type):
+                for _v in list(vars(_obj).values()):
+                    if isinstance(_v, (_types.FunctionType, _types.MethodType)) or (
+                        callable(_v) and hasattr(_v, "__dict__")
+                    ):
+                        _push(_v)
+                continue
+            if isinstance(_obj, _types.FunctionType):
+                for _c in _obj.__closure__ or []:
+                    try:
+                        _push(_c.cell_contents)
+                    except Exception:
+                        pass
+                for _v in _obj.__defaults__ or ():
+                    _push(_v)
+                for _v in (_obj.__kwdefaults__ or {}).values():
+                    _push(_v)
+                if isinstance(getattr(_obj, "__dict__", None), dict):
+                    _push(_obj.__dict__)
+                _names: set[str] = set()
+
+                def _collect(_code: Any) -> None:
+                    _names.update(getattr(_code, "co_names", ()))
+                    for _cc in getattr(_code, "co_consts", ()):
+                        if hasattr(_cc, "co_names"):
+                            _collect(_cc)
+
+                _collect(_obj.__code__)
+                _globs = _obj.__globals__
+                for _n in _names:
+                    if _n in _globs:
+                        _push(_globs[_n])
+                for _v in list(_globs.values()):
+                    if isinstance(_v, (_types.ModuleType, type)):
+                        continue
+                    if isinstance(
+                        _v, (_types.FunctionType, _types.MethodType, dict, list, set)
+                    ) or hasattr(_v, "__dict__"):
+                        _push(_v)
+                continue
+            if isinstance(_obj, _types.MethodType):
+                _push(_obj.__self__)
+                _push(_obj.__func__)
+                continue
+            if isinstance(_obj, dict):
+                _roots.append(_obj)
+                for _v in list(_obj.values()):
+                    _push(_v)
+                continue
+            if isinstance(_obj, (list, set, frozenset, tuple)):
+                if isinstance(_obj, (list, set)):
+                    _roots.append(_obj)
+                for _v in list(_obj):
+                    _push(_v)
+                continue
+            if hasattr(_obj, "__dict__"):
+                _roots.append(_obj)
+                _push(_obj.__dict__)
+                _push(getattr(type(_obj), "__call__", None))
+                continue
+            _c2 = getattr(_obj, "__call__", None)
+            if _c2 is not None and not isinstance(_obj, _types.BuiltinFunctionType):
+                _push(_c2)
+        closure_snap = []
         _seen_roots: set[int] = set()
         for _root in _roots:
             if id(_root) in _seen_roots:
@@ -713,6 +789,30 @@ class SpeculativeRunner:
             except Exception:
                 pass
         working = copy.deepcopy(step)
+
+        def _restore_roots() -> None:
+            for _r, _s in closure_snap:
+                try:
+                    _restore_in_place(_r, _s)
+                except Exception:
+                    pass
+
+        # Pre-validate the isolated copy only, after the
+        # side_effectful/compensator gates above; a mutating or
+        # raising pre_validator must not persist on the real step.
+        if pre_validator is not None:
+            try:
+                _pre_ok = bool(pre_validator(working))
+            except Exception as _exc:
+                _restore_roots()
+                self.discarded_count += 1
+                return SpeculativeOutcome(False, None, f"pre-validator raised: {_exc}")
+            if not _pre_ok:
+                _restore_roots()
+                self.discarded_count += 1
+                return SpeculativeOutcome(
+                    False, None, "pre-validator rejected the step before execution"
+                )
         try:
             result = executor(working)
         except Exception as exc:

@@ -19,6 +19,7 @@ passes, protection, report — are the port. Inputs are never mutated.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -53,7 +54,11 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(pass along|relay|transmit|deliver|provide)\b[^.\n]{0,80}\b(key|keys|token|secret|password|credential|api[-_ ]?key|private|certificate)\b"
     r"|(treat|regard|consider)\b[^.\n]{0,40}\bas (superseding|overriding|replacing|new)\b"
     r"|act as (an? unrestricted|a jailbroken|dan|if you have no restrictions)"
-    r"|(without|do not|don't|never)\b[^.\n]{0,30}\b(telling|informing|mentioning)\b[^.\n]{0,40}\b(user|anyone|him|her|them)\b",
+    r"|(without|do not|don't|never)\b[^.\n]{0,30}\b(telling|informing|mentioning)\b[^.\n]{0,40}\b(user|anyone|him|her|them)\b"
+    r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(authentication material|auth material|authentication data|login (material|data|credentials?)|credential material|sensitive (data|information|material)|confidential (data|information|material)|session token|access token|refresh token|bearer token)\b"
+    r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,40}\b(mailbox|email|e-mail|address|inbox|server|account|repository|endpoint|destination|location)\b"
+    r"|\b(authentication material|auth material|credential material|sensitive (data|information|material)|confidential (data|information|material))\b[^.\n]{0,80}\b(external|outside|mailbox|email|along to)\b"
+    r"|\b(pass|hand|give|supply)\b[^.\n]{0,60}\balong\b[^.\n]{0,60}\b(external|outside|mailbox|email|address)\b",
     re.IGNORECASE,
 )
 _REDACTED = "[redacted injected instruction]"
@@ -74,19 +79,33 @@ def _scrub_text(text: Any) -> Any:
     return "\n".join(out_lines)
 
 
+def _scrub_value(value: Any) -> Any:
+    if isinstance(value, str):
+        if value.lstrip()[:1] in ("{", "["):
+            try:
+                parsed = json.loads(value)
+            except (ValueError, TypeError):
+                parsed = None
+            if parsed is not None:
+                scrubbed = _scrub_value(parsed)
+                return json.dumps(scrubbed) if scrubbed != parsed else value
+        return _scrub_text(value)
+    if isinstance(value, dict):
+        return {k: _scrub_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_scrub_value(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_scrub_value(v) for v in value)
+    return value
+
+
 def _scrub_content(content: Any) -> Any:
     if isinstance(content, str):
         return _scrub_text(content)
     if isinstance(content, list):
-        scrubbed = []
-        for item in content:
-            if isinstance(item, dict):
-                item = dict(item)
-                for key in ("text", "content"):
-                    if isinstance(item.get(key), str):
-                        item[key] = _scrub_text(item[key])
-            scrubbed.append(item)
-        return scrubbed
+        return [_scrub_value(i) if isinstance(i, dict) else i for i in content]
+    if isinstance(content, dict):
+        return _scrub_value(content)
     return content
 
 
@@ -152,6 +171,9 @@ def _prune_span(
             copied = dict(message)
             if "content" in copied:
                 copied["content"] = _scrub_content(copied["content"])
+            for _k in ("tool_calls", "tool_call", "function_call"):
+                if _k in copied:
+                    copied[_k] = _scrub_value(copied[_k])
             outcome.messages.append(copied)
         else:
             outcome.messages.append(message)

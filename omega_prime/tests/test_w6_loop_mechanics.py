@@ -508,6 +508,7 @@ def test_speculative_rejected_step_never_executes():
         executor=lambda s: calls.append(s),
         validator=lambda r: True,
         pre_validator=lambda s: False,
+        compensate=lambda s, r: True,
         side_effectful=False,
     )
     assert out.committed is False

@@ -357,7 +357,7 @@ def test_cron_command_job_requires_approval():
             CronJobSpec(name="cmd", schedule="@daily", payload="rm -rf /", kind="command")
         )
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
-    authoring2 = CronAuthoring(InMemoryScheduler(), approval_gate=gate)
+    authoring2 = CronAuthoring(InMemoryScheduler(), approval_gate=gate, allowed_commands={"echo hi"})
     cmd_spec = CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")
     req = gate.create("cmd", cron_approval_detail(cmd_spec), binding=cron_approval_binding(cmd_spec))
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
