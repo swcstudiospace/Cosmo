@@ -48,12 +48,15 @@ are untouched).
 ## Deploy (repo → Space)
 
 1. Merge the PR (5/5 + green CI).
-2. **SDK anchor check (required):** the merged tree's
-   `vendor/space-sdk.tgz` sha512 must equal the platform-issued copy
-   already in the target Space tree. If they differ, **stop**: the
-   binary changed outside a platform re-export, which
-   `vendor/PROVENANCE.md` forbids — the deploy does not proceed on a
-   PR-authored tarball, however consistent its in-repo pins are.
+2. **SDK anchor check (required, enforced in code):** run
+   `bun scripts/verify-deploy-anchor.mjs <target-space-tree-dir>`
+   (the tree step 3 syncs over). The script fails closed unless the
+   target tree's platform-issued `vendor/space-sdk.tgz` sha512 equals
+   the merged tree's reviewed pin in `vendor/space-sdk.sha512`. If
+   they differ, **stop**: the binary changed outside a platform
+   re-export, which `vendor/PROVENANCE.md` forbids — the deploy does
+   not proceed on a PR-authored tarball, however consistent its
+   in-repo pins are.
 3. Sync the merged `console/` tree over the Space source tree
    (`~/workspace/ts-spaces/agent-tasks/` on the Muse VM) — source files
    only; the Space's data files (`app.db*`) are never part of the sync.
