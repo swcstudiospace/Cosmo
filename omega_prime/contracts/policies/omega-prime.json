@@ -156,13 +156,6 @@
       "sandbox_down",
       "sandbox_status",
       "sandbox_list",
-      "rlm_spawn",
-      "rlm_collect",
-      "rlm_list_subagents",
-      "rlm_delete_subagent",
-      "rlm_create_session",
-      "rlm_progress_note",
-      "rlm_rename",
       "harness_upsert",
       "harness_get",
       "harness_list",
@@ -181,18 +174,7 @@
       "autonomous_status",
       "autonomous_stop",
       "agent_message_send",
-      "agent_observe",
-      "prime_cell",
-      "prime_factory_run",
-      "prime_factory_status",
-      "prime_factory_stop",
-      "prime_factory_resume",
-      "prime_factory_graph",
-      "prime_bash",
-      "prime_skill_list",
-      "prime_crates",
-      "prime_goal",
-      "prime_autonomous"
+      "agent_observe"
     ]
   },
   "paths": {

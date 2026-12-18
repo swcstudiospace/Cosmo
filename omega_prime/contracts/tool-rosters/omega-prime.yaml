@@ -16,20 +16,16 @@
 # register_capacity_tools, then omega_dispatch, omega_jobs_status, and
 # omega_jobs_cancel from register_dispatch_tools, then sandbox_create,
 # sandbox_exec, sandbox_down, sandbox_status, and sandbox_list from
-# register_sandbox_control_tools, then RLM names from
-# register_rlm_tools
-# (gated: prime.rlm.enabled, default off — registered only when enabled),
-# then Harness names from register_harness_tools
+# register_sandbox_control_tools, then Harness names from
+# register_harness_tools
 # (gated: prime.harness.enabled, default off — registered only when enabled),
 # then Goals names from register_goal_tools, then Heartbeat names from
 # register_heartbeat_tools, then Autonomous names from
 # register_autonomous_tools, then Messaging names from
-# register_messaging_tools, then Kernel names from
-# register_prime_kernel_tools (each gated: prime.<family>.enabled, default
+# register_messaging_tools (each gated: prime.<family>.enabled, default
 # off — registered only when enabled), then Red Team names from
 # register_redteam_tools (gated: the top-level redteam.enabled key, default
-# off — registered only when enabled). The kernel family loads the pinned
-# Prime rlm package and the nine pa-* crates in-process.
+# off — registered only when enabled).
 # This list is exactly those names, in that order.
 # Absorbed desk contracts (Phase 32): tool-rosters lead/systems/web/
 # android/ios/infra/quality/_core.yaml and tool-packs clippyos/desklanes/
@@ -168,13 +164,6 @@ tools:
   - sandbox_down
   - sandbox_status
   - sandbox_list
-  - rlm_spawn
-  - rlm_collect
-  - rlm_list_subagents
-  - rlm_delete_subagent
-  - rlm_create_session
-  - rlm_progress_note
-  - rlm_rename
   - harness_upsert
   - harness_get
   - harness_list
@@ -194,17 +183,6 @@ tools:
   - autonomous_stop
   - agent_message_send
   - agent_observe
-  - prime_cell
-  - prime_factory_run
-  - prime_factory_status
-  - prime_factory_stop
-  - prime_factory_resume
-  - prime_factory_graph
-  - prime_bash
-  - prime_skill_list
-  - prime_crates
-  - prime_goal
-  - prime_autonomous
   # Red Team names from register_redteam_tools
   - tempest_status
   - tempest_mission_start
