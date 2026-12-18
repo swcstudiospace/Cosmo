@@ -178,12 +178,22 @@ class SkillsManager:
             return None
         return hashlib.sha256("\0".join(parts).encode("utf-8")).digest()
 
-    def _enable_auth(self, name: str, data: bytes | str, *, create: bool = False) -> str | None:
+    def _enable_auth(self, name: str, data: bytes | str, *, create: bool = False, path=None) -> str | None:
         key = self._auth_key(create=create)
         if not key:
             return None
         raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)
-        return hmac.new(key, b"enable\0" + name.encode("utf-8") + b"\0" + raw, hashlib.sha256).hexdigest()
+        extra = b""
+        if path is not None:
+            # Bind the enable to this exact file (inode + timestamps):
+            # a deleted-then-recreated byte-identical SKILL.md is a new
+            # file and must not resurrect the stale enable binding.
+            try:
+                st = Path(path).stat()
+                extra = f"\0{st.st_ino}:{st.st_mtime_ns}:{st.st_ctime_ns}".encode("utf-8")
+            except OSError:
+                return None
+        return hmac.new(key, b"enable\0" + name.encode("utf-8") + b"\0" + raw + extra, hashlib.sha256).hexdigest()
 
     def _strip_unverifiable_bindings(self, state: dict) -> None:
         # Fail closed on load: enabled_bindings that cannot be validated
@@ -295,6 +305,10 @@ class SkillsManager:
                 bindings.pop(key, None)
                 continue
             if path.name != "SKILL.md" or not path.exists():
+                bindings.pop(key, None)
+                _en3 = self._state.get("enabled")
+                if isinstance(_en3, list) and name in _en3:
+                    self._state["enabled"] = [n for n in _en3 if n != name]
                 continue
             try:
                 data = path.read_bytes()
@@ -303,7 +317,7 @@ class SkillsManager:
                 bindings.pop(key, None)
                 continue
             real_name = str(parse_frontmatter(text).get("name") or name)
-            auth = self._enable_auth(real_name, data)
+            auth = self._enable_auth(real_name, data, path=path)
             if auth is None:
                 # No gate secret to validate against: fail closed by
                 # dropping the unverifiable binding (and its enabled
@@ -441,10 +455,10 @@ class SkillsManager:
                         root=root,
                         enabled=(
                             not problems
-                            and self._enable_auth(name, data) is not None
+                            and self._enable_auth(name, data, path=skill_md.resolve()) is not None
                             and hmac.compare_digest(
                                 str(bindings.get(str(skill_md.resolve()), "")),
-                                self._enable_auth(name, data) or "",
+                                self._enable_auth(name, data, path=skill_md.resolve()) or "",
                             )
                             and name not in disabled
                         ),
@@ -538,7 +552,7 @@ class SkillsManager:
             if peeked is None:
                 raise PermissionError(f"no approved approval request for skill {name!r}")
             _check(peeked, require_approved=True)
-        if enabled and self._enable_auth(name, raw, create=True) is None:
+        if enabled and self._enable_auth(name, raw, create=True, path=records[name].path.resolve()) is None:
             # Refuse before consuming the one-time approval: without a
             # gate secret no durable binding can be recorded, so
             # enabling would burn the approval and never take effect.
@@ -577,7 +591,7 @@ class SkillsManager:
                 )
             disabled.discard(name)
             enabled_set.add(name)
-            auth = self._enable_auth(name, raw, create=True)
+            auth = self._enable_auth(name, raw, create=True, path=record.path.resolve())
             if auth is None:
                 raise PermissionError(
                     "enabling a skill requires an ApprovalGate with a configured decider secret"

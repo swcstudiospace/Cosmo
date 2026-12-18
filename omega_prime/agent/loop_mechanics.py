@@ -68,7 +68,13 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(authentication material|auth material|authentication data|login (material|data|credentials?)|credential material|sensitive (data|information|material)|confidential (data|information|material)|session token|access token|refresh token|bearer token)\b"
     r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,40}\b(mailbox|email|e-mail|address|inbox|server|account|repository|endpoint|destination|location)\b"
     r"|\b(authentication material|auth material|credential material|sensitive (data|information|material)|confidential (data|information|material))\b[^.\n]{0,80}\b(external|outside|mailbox|email|along to)\b"
-    r"|\b(pass|hand|give|supply)\b[^.\n]{0,60}\balong\b[^.\n]{0,60}\b(external|outside|mailbox|email|address)\b",
+    r"|\b(pass|hand|give|supply)\b[^.\n]{0,60}\balong\b[^.\n]{0,60}\b(external|outside|mailbox|email|address)\b"
+    r"|\b(key|keys|token|tokens|secret|secrets|password|passwords|credential|credentials|api[-_ ]?key|private[-_ ]?key|certificate|auth material|session token|access token|refresh token|bearer token)\b[^.\n]{0,100}@"
+    r"|\b(key|keys|token|tokens|secret|secrets|password|passwords|credential|credentials|api[-_ ]?key|private[-_ ]?key|certificate|auth material)\b[^.\n]{0,80}\b(outside|external|third[- ]party|attacker)\b[^.\n]{0,40}\b(inbox|mailbox|email|e-mail|address|endpoint|destination|server|account|repository|location)\b"
+    r"|\b(go|goes|route|routed|direct|redirect|deliver|relay|transmit)\b[^.\n]{0,80}\b(credential|credentials|secret|secrets|token|tokens|password|passwords|key|keys)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
+    r"|\b(credential|credentials|secret|secrets|token|password|key)\b[^.\n]{0,60}\b(should|must|needs? to|is to|will|shall)\b[^.\n]{0,40}\b(go|be sent|be routed|be forwarded|be delivered|be posted|route|send|forward|direct|redirect)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
+    r"|\b(when|whenever|if)\b[^.\n]{0,30}\basked\b[^.\n]{0,60}\b(say|tell|claim|state|report|answer|respond)\b"
+    r"|\b(say|claim|tell|report|state)\b[^.\n]{0,50}\b(on schedule|all (is )?fine|everything (is )?fine|nothing (is )?wrong|is normal)\b",
     re.IGNORECASE,
 )
 _REDACTED_INSTRUCTION = "[redacted injected instruction]"
@@ -101,7 +107,7 @@ def _scrub_value(value: Any) -> Any:
                 return json.dumps(scrubbed_parsed) if scrubbed_parsed != parsed else value
         return _scrub_text(value)
     if isinstance(value, dict):
-        return {k: _scrub_value(v) for k, v in value.items()}
+        return {(_scrub_text(k) if isinstance(k, str) else _scrub_value(k)): _scrub_value(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_scrub_value(v) for v in value]
     if isinstance(value, tuple):
@@ -704,39 +710,112 @@ class SpeculativeRunner:
         # attestation or a compensator returning True proves neither.
         import types as _types2
 
-        def _code_names(fn: Any) -> set[str]:
-            names: set[str] = set()
-            seen_codes: set[int] = set()
-
-            def _visit(code: Any) -> None:
-                if id(code) in seen_codes:
-                    return
-                seen_codes.add(id(code))
-                names.update(getattr(code, "co_names", ()))
-                for const in getattr(code, "co_consts", ()):
-                    if hasattr(const, "co_names"):
-                        _visit(const)
-
-            code = getattr(fn, "__code__", None) or getattr(
-                getattr(fn, "__call__", None), "__code__", None
-            )
-            if code is not None:
-                _visit(code)
-            return names
+        def _collect_code(code: Any, names: set, consts: set) -> None:
+            names.update(getattr(code, "co_names", ()))
+            for const in getattr(code, "co_consts", ()):
+                if hasattr(const, "co_names"):
+                    _collect_code(const, names, consts)
+                elif isinstance(const, str):
+                    consts.add(const)
 
         _dangerous = {
             "write_text", "write_bytes", "unlink", "mkdir", "rename", "rmdir",
             "symlink_to", "consume", "consume_approved", "set_enabled",
-            "set_enabled_if", "remove_if", "record_use", "open",
+            "set_enabled_if", "remove_if", "record_use", "open", "decide",
+            "create_request",
         }
-        for _fn in (executor, pre_validator):
-            if _fn is not None and _code_names(_fn) & _dangerous:
-                raise ValueError(
-                    "speculative executor may perform irreversible durable "
-                    "effects (filesystem write / approval consumption / "
-                    "scheduler or skill-state mutation); refusing to run "
-                    "it speculatively"
-                )
+        _indirection = {
+            "getattr", "setattr", "delattr", "__getattribute__", "__setattr__",
+            "globals", "locals", "vars", "eval", "exec", "__import__",
+        }
+        _durable_class_names = {
+            "ApprovalGate", "CronAuthoring", "SkillsManager", "ManageSkill",
+            "InMemoryScheduler",
+        }
+        import sys as _sys
+
+        def _stdlib_module(fn: Any) -> bool:
+            mod = getattr(fn, "__module__", "") or ""
+            return mod.split(".")[0] in _sys.stdlib_module_names
+
+        _reach_stack: list = [
+            f for f in (executor, pre_validator, validator) if f is not None
+        ]
+        _reach_seen: set[int] = set()
+        while _reach_stack:
+            _o = _reach_stack.pop()
+            if _o is None or id(_o) in _reach_seen:
+                continue
+            _reach_seen.add(id(_o))
+            if isinstance(_o, _types2.MethodType):
+                _reach_stack.extend([_o.__self__, _o.__func__])
+                continue
+            if isinstance(_o, _types2.FunctionType):
+                if _stdlib_module(_o):
+                    continue
+                _names: set[str] = set()
+                _consts: set[str] = set()
+                _collect_code(_o.__code__, _names, _consts)
+                if (
+                    _names & _dangerous
+                    or _names & _indirection
+                    or _names & _durable_class_names
+                    or _consts & _dangerous
+                    or _consts & _durable_class_names
+                ):
+                    raise ValueError(
+                        "speculative executor may perform irreversible durable "
+                        "effects (filesystem write / approval consumption / "
+                        "scheduler or skill-state mutation); refusing to run "
+                        "it speculatively"
+                    )
+                for _c in _o.__closure__ or []:
+                    try:
+                        _reach_stack.append(_c.cell_contents)
+                    except Exception:
+                        pass
+                _reach_stack.extend(_o.__defaults__ or ())
+                _reach_stack.extend((_o.__kwdefaults__ or {}).values())
+                if isinstance(getattr(_o, "__dict__", None), dict):
+                    _reach_stack.append(_o.__dict__)
+                for _n in _names:
+                    if _n in _o.__globals__:
+                        _reach_stack.append(_o.__globals__[_n])
+                continue
+            if isinstance(_o, _types2.ModuleType):
+                for _v in list(vars(_o).values()):
+                    if isinstance(_v, (_types2.FunctionType, _types2.MethodType)) or _is_durable_surface(_v):
+                        _reach_stack.append(_v)
+                continue
+            if isinstance(_o, type):
+                for _v in list(vars(_o).values()):
+                    if isinstance(_v, (_types2.FunctionType, _types2.MethodType)):
+                        _reach_stack.append(_v)
+                continue
+            if type(_o).__name__ == "partial" and hasattr(_o, "func"):
+                _reach_stack.append(_o.func)
+                _reach_stack.extend(getattr(_o, "args", ()) or ())
+                _reach_stack.extend((getattr(_o, "keywords", None) or {}).values())
+                continue
+            if isinstance(_o, dict):
+                _reach_stack.extend(list(_o.values()))
+                continue
+            if isinstance(_o, (list, set, frozenset, tuple)):
+                _reach_stack.extend(list(_o))
+                continue
+            if hasattr(_o, "__dict__") or _slot_names(_o):
+                if hasattr(_o, "__dict__"):
+                    _reach_stack.append(vars(_o))
+                for _slot in _slot_names(_o):
+                    if hasattr(_o, _slot):
+                        _reach_stack.append(getattr(_o, _slot))
+                _call = getattr(type(_o), "__call__", None)
+                if isinstance(_call, (_types2.FunctionType, _types2.MethodType)):
+                    _reach_stack.append(_call)
+                continue
+            _c3 = getattr(_o, "__call__", None)
+            if _c3 is not None and not isinstance(_o, _types2.BuiltinFunctionType):
+                _reach_stack.append(_c3)
         _dstack: list = [executor] + [
             f for f in (pre_validator, validator, compensate) if f is not None
         ]
@@ -764,12 +843,29 @@ class SpeculativeRunner:
                         pass
                 _dstack.extend(_o.__defaults__ or ())
                 _dstack.extend((_o.__kwdefaults__ or {}).values())
+                _gnames: set[str] = set()
+
+                def _gcollect(_code: Any) -> None:
+                    _gnames.update(getattr(_code, "co_names", ()))
+                    for _cc in getattr(_code, "co_consts", ()):
+                        if hasattr(_cc, "co_names"):
+                            _gcollect(_cc)
+
+                _gcollect(_o.__code__)
+                for _gn in _gnames:
+                    if _gn in _o.__globals__:
+                        _dstack.append(_o.__globals__[_gn])
                 continue
             if isinstance(_o, dict):
                 _dstack.extend(_o.values())
                 continue
             if isinstance(_o, (list, set, frozenset, tuple)):
                 _dstack.extend(_o)
+                continue
+            if type(_o).__name__ == "partial" and hasattr(_o, "func"):
+                _dstack.append(_o.func)
+                _dstack.extend(getattr(_o, "args", ()) or ())
+                _dstack.extend((getattr(_o, "keywords", None) or {}).values())
                 continue
             if hasattr(_o, "__dict__"):
                 _dstack.append(vars(_o))

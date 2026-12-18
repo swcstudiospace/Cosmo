@@ -871,6 +871,18 @@ class CheckpointManager:
                     f"refusing checkpoint of enforcement module {path}; "
                     "approval-gated surfaces must not rewrite their own checks"
                 )
+            _resolved_cp = Path(path).resolve()
+            _protected_cp = [Path(p).resolve() for p in getattr(self, "_protected_roots", [])]
+            _default_skills_cp = Path(__file__).resolve().parent.parent / "skills"
+            if _default_skills_cp not in _protected_cp:
+                _protected_cp.append(_default_skills_cp)
+            if _resolved_cp.name == "SKILL.md" or any(
+                _resolved_cp == root or root in _resolved_cp.parents for root in _protected_cp
+            ):
+                raise PermissionError(
+                    f"refusing checkpoint of protected skill path {_resolved_cp}; "
+                    "use the approval-gated ManageSkill surface"
+                )
             content = path.read_bytes() if path.exists() else None
             if _is_state_store(Path(path).resolve(), content):
                 raise PermissionError(
@@ -951,8 +963,10 @@ def _scrub_note_text(text: str) -> str:
     try:
         from omega_prime.agent.loop_mechanics import _scrub_text
         return _scrub_text(text)
-    except Exception:
-        return text
+    except Exception as exc:
+        raise OmpToolError(
+            "context note scrubbing failed; refusing to store or carry unscrubbed text"
+        ) from exc
 
 
 class ContextNotes:
@@ -1224,10 +1238,38 @@ class ManageSkill:
     def __init__(self, skills_root: Path, approval_gate=None, **kwargs) -> None:
         if approval_gate is None:
             approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+        self._skills_manager = kwargs.pop("skills_manager", None)
+        self._state_path = kwargs.pop("state_path", None)
         if kwargs:
             raise TypeError(f"unknown ManageSkill arguments: {sorted(kwargs)}")
         self._root = Path(skills_root)
         self._approval_gate = approval_gate
+
+    def _purge_skill_enable_state(self, safe: str) -> None:
+        mgr = self._skills_manager
+        if mgr is None and self._state_path is not None:
+            from omega_prime.agent.skills_manager import SkillsManager
+
+            mgr = SkillsManager([self._root], state_path=Path(self._state_path), approval_gate=self._approval_gate)
+        if mgr is None:
+            return
+        state = getattr(mgr, "_state", None)
+        if not isinstance(state, dict):
+            return
+        bindings = state.get("enabled_bindings") or {}
+        if isinstance(bindings, dict):
+            for k in [k for k in bindings if Path(str(k)).parent.name == safe]:
+                bindings.pop(k, None)
+            state["enabled_bindings"] = bindings
+        enabled = state.get("enabled")
+        if isinstance(enabled, list):
+            state["enabled"] = [n for n in enabled if n != safe]
+        disabled = state.get("disabled")
+        if isinstance(disabled, list) and safe not in disabled:
+            state["disabled"] = sorted([*disabled, safe], key=str)
+        save = getattr(mgr, "_save_state", None)
+        if callable(save):
+            save()
 
     def _require_approval(
         self, subject: str, kwargs: dict, binding: str = "", expected_detail: str = "", _consume: bool = True
@@ -1423,6 +1465,7 @@ class ManageSkill:
                 f'Skill directory for "{safe}" contains other files; refusing delete.'
             )
         self._require_approval(safe, kwargs, binding=skill_delete_binding(safe), expected_detail=skill_delete_detail(safe))
+        self._purge_skill_enable_state(safe)
         path.unlink()
         skill_dir.rmdir()
 

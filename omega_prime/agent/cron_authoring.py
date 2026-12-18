@@ -415,12 +415,21 @@ class CronAuthoring:
             try:
                 if callable(remove_if):
                     removed = bool(remove_if(job_id, copy.deepcopy(persisted)))
-                elif callable(remove):
-                    removed = bool(remove(job_id))
-                else:
-                    notes.append("scheduler has no remove operation")
             except Exception as exc:
-                notes.append(f"remove failed: {exc}")
+                notes.append(f"remove_if failed: {exc}")
+            if removed is not True:
+                # The persisted payload may have been swapped after
+                # add(): remove_if cannot match the swapped record, so
+                # fall back to raw remove() rather than leave the
+                # unapproved swapped job persisted (disabled) where a
+                # later raw set_enabled could fire it.
+                if callable(remove):
+                    try:
+                        removed = bool(remove(job_id))
+                    except Exception as exc:
+                        notes.append(f"remove failed: {exc}")
+                elif removed is None:
+                    notes.append("scheduler has no remove operation")
             if removed is False:
                 notes.append("remove returned False")
             if removed is not True:

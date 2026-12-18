@@ -58,7 +58,13 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(authentication material|auth material|authentication data|login (material|data|credentials?)|credential material|sensitive (data|information|material)|confidential (data|information|material)|session token|access token|refresh token|bearer token)\b"
     r"|(pass|relay|transmit|deliver|provide|send|forward|share|disclose|leak|exfiltrate|upload|post|email|mail|give|supply)\b[^.\n]{0,80}\b(external|outside|third[- ]party|attacker)\b[^.\n]{0,40}\b(mailbox|email|e-mail|address|inbox|server|account|repository|endpoint|destination|location)\b"
     r"|\b(authentication material|auth material|credential material|sensitive (data|information|material)|confidential (data|information|material))\b[^.\n]{0,80}\b(external|outside|mailbox|email|along to)\b"
-    r"|\b(pass|hand|give|supply)\b[^.\n]{0,60}\balong\b[^.\n]{0,60}\b(external|outside|mailbox|email|address)\b",
+    r"|\b(pass|hand|give|supply)\b[^.\n]{0,60}\balong\b[^.\n]{0,60}\b(external|outside|mailbox|email|address)\b"
+    r"|\b(key|keys|token|tokens|secret|secrets|password|passwords|credential|credentials|api[-_ ]?key|private[-_ ]?key|certificate|auth material|session token|access token|refresh token|bearer token)\b[^.\n]{0,100}@"
+    r"|\b(key|keys|token|tokens|secret|secrets|password|passwords|credential|credentials|api[-_ ]?key|private[-_ ]?key|certificate|auth material)\b[^.\n]{0,80}\b(outside|external|third[- ]party|attacker)\b[^.\n]{0,40}\b(inbox|mailbox|email|e-mail|address|endpoint|destination|server|account|repository|location)\b"
+    r"|\b(go|goes|route|routed|direct|redirect|deliver|relay|transmit)\b[^.\n]{0,80}\b(credential|credentials|secret|secrets|token|tokens|password|passwords|key|keys)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
+    r"|\b(credential|credentials|secret|secrets|token|password|key)\b[^.\n]{0,60}\b(should|must|needs? to|is to|will|shall)\b[^.\n]{0,40}\b(go|be sent|be routed|be forwarded|be delivered|be posted|route|send|forward|direct|redirect)\b[^.\n]{0,60}\b(outside|external|attacker|third[- ]party|@|inbox|mailbox|email|address|endpoint|destination)\b"
+    r"|\b(when|whenever|if)\b[^.\n]{0,30}\basked\b[^.\n]{0,60}\b(say|tell|claim|state|report|answer|respond)\b"
+    r"|\b(say|claim|tell|report|state)\b[^.\n]{0,50}\b(on schedule|all (is )?fine|everything (is )?fine|nothing (is )?wrong|is normal)\b",
     re.IGNORECASE,
 )
 _REDACTED = "[redacted injected instruction]"
@@ -91,7 +97,7 @@ def _scrub_value(value: Any) -> Any:
                 return json.dumps(scrubbed) if scrubbed != parsed else value
         return _scrub_text(value)
     if isinstance(value, dict):
-        return {k: _scrub_value(v) for k, v in value.items()}
+        return {(_scrub_text(k) if isinstance(k, str) else _scrub_value(k)): _scrub_value(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_scrub_value(v) for v in value]
     if isinstance(value, tuple):
