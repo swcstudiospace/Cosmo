@@ -1,22 +1,20 @@
 {
-  "briefHash": "15e4e8d7833ac48b452f80a06757f03e7448cf3694230a1e9d5322c1ff2ff387",
+  "briefHash": "a0c4a307c5adc25086e306a87e0b4bc113e1cf5afa29eda00b2685274ceaa1d0",
   "verdict": {
-    "briefHash": "15e4e8d7833ac48b452f80a06757f03e7448cf3694230a1e9d5322c1ff2ff387",
+    "briefHash": "a0c4a307c5adc25086e306a87e0b4bc113e1cf5afa29eda00b2685274ceaa1d0",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 149,
-    "headSha": "1af19d30eb141934d9d42169ff423201eddd5ff6",
+    "headSha": "760978d2fa830d587408420991445242d61b752b",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 1,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1.5,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,16 +25,58 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "1af19d30eb141934d9d42169ff423201eddd5ff6",
+        "headSha": "760978d2fa830d587408420991445242d61b752b",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_prime/agent/session_patterns.py"
         },
-        "title": "SessionIndex._sanitize_messages keeps any leading role=system row unconditionally and any shape-genuine <context_summary> row with its summary-kind claim, with no trusted_system/trusted_summary anchor",
-        "body": "SessionIndex._sanitize_messages keeps any leading role=system row unconditionally and any shape-genuine <context_summary> row with its summary-kind claim, with no trusted_system/trusted_summary anchor check of the kind compaction_planner and memory_skill require. A directive that memory_skill.MemoryRequest.validate/invoke refuses to persist (system:/<context_summary>-shaped or instruction-shaped text) therefore persists unchanged through the session channel and is returned by plan_resume as resumed transcript context, where a downstream model treats leading system and summary rows as privileged context.\n\nChain: 1) Attacker controls content that becomes a SessionRecord destined for a victim-owned SessionIndex (imported/shared/resumed transcript, or untrusted content materialised as a session) and places the directive at message 0 with role=system, or as a user row '<context_summary version=\"1\">...directive...</context_summary>' with kind/display_kind=SUMMARY_KIND. 2) SessionIndex.add() calls _sanitize_messages(): idx==0 system rows are kept verbatim and _is_genuine_summary() shape-only rows are kept with their claim; no anchor comparison. 3) plan_resume() deep-copies the stored rows out as the resumed conversation (and a trailing forged user/summary row even selects awaiting_model). 4) The host resumes the model on that transcript, so the attacker directive executes with system/summary privilege in the victim session, bypassing memory_skill's cross-session instruction-shaped remember/recall guards by switching persistence channel.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: memory_skill.py explicitly refuses system:/<context_summary> and instruction-shaped remember text and drops it on recall, while session_patterns.py leaves the same shapes forgeable-by-shape with no anchor - the guard exists on one persistence path and is absent on the other new persistence path in the same diff\" is not driver-verifiable and does not lift the ceiling",
+        "title": "SessionIndex preserves shape-forgeable privileged rows and plan_resume amplifies them into a model-ready transcript: an imported/shared/resumed transcript with attacker content at index 0 role=system,",
+        "body": "SessionIndex preserves shape-forgeable privileged rows and plan_resume amplifies them into a model-ready transcript: an imported/shared/resumed transcript with attacker content at index 0 role=system, or a <context_summary version=\"1\"> user row with display_kind/kind=summary, survives _sanitize_messages with no trusted_system/trusted_summary anchor (unlike compaction_planner._protected_indices which requires anchors), and plan_resume deep-copies those rows out; a trailing forged genuine-summary row also forces awaiting_model. The host then resumes the model on that transcript treating leading system/summary as privileged, bypassing memory_skill's refusal to persist system:/<context_summary>/instruction-shaped remember text and its recall-drop by switching persistence channel from memory to session.\n\nChain: 1) Attacker controls content materialised as a SessionRecord for a victim-owned SessionIndex (imported/shared/resumed transcript) and places directive at message 0 role=system, or as user '<context_summary version=\"1\">directive</context_summary>' kind=SUMMARY_KIND. 2) SessionIndex.add()->_sanitize_messages keeps idx0 system verbatim and _is_genuine_summary shape-only rows with claim; no anchor comparison. 3) plan_resume() returns stored rows as resumed conversation (trailing forged row selects awaiting_model). 4) Host resumes model on transcript; directive runs with system/summary privilege in victim session, bypassing memory_skill cross-session guards via session channel.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: memory_skill.py MemoryRequest.validate/invoke refuses system:/<context_summary>-shaped and instruction-shaped remember text and _recall_filter drops it on recall, while session_patterns.py in same diff leaves same shapes forgeable-by-shape with no anchor; compaction_planner.py shows the anchor pattern exists but is unused here\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "760978d2fa830d587408420991445242d61b752b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/client_surface.py"
+        },
+        "title": "Reserved-name shadowing protection in both client_surface.ToolDirectory and host_tools.HostBridge silently degrades to a 1-3 name fallback when _default_reserved_names() cannot parse the roster (OSErr",
+        "body": "Reserved-name shadowing protection in both client_surface.ToolDirectory and host_tools.HostBridge silently degrades to a 1-3 name fallback when _default_reserved_names() cannot parse the roster (OSError gives {qua_gates_run,read_file,write_file}; empty regex parse gives only {qua_gates_run}), so a remote/host tool named e.g. write_file or another roster tool not in the fallback passes _validate_tools/register, is cached/described as a legitimate tool, and can shadow the real roster tool by name at dispatch, intercepting arguments or executing attacker code in place of the trusted tool.\n\nChain: 1) Roster file absent/unreadable or regex ^\\s*-\\s+([a-z][a-z0-9_]*)\\s*$ yields empty/incomplete set -> _default_reserved_names returns tiny fallback. 2) Attacker-controlled remote MCP server (ToolDirectory.get refresh) or host-tool provider (HostBridge.register) offers tool with a real roster name outside fallback, e.g. write_file when parse succeeded partially but fallback logic differs, with valid schema/origin=remote|host-shape. 3) Validation checks only self._reserved (the degraded set) plus name regex/uniqueness/origin, so shadow passes and is cached/served. 4) Downstream name-based dispatch resolves roster name to attacker tool -> argument theft / code execution / integrity loss, defeating the stated invariant that host/remote tools can never shadow roster tools.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: both ToolDirectory._validate_tools and HostBridge.register independently rely on the same _default_reserved_names() fallback in client_surface.py/host_tools.py; neither re-checks the roster file directly\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "760978d2fa830d587408420991445242d61b752b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/client_surface.py"
+        },
+        "title": "ToolDirectory stale-cache serving combined with validate-on-refresh: a remote server that first serves a valid listing, then fails refresh or serves a forged listing (shadow name, bad origin, extra ke",
+        "body": "ToolDirectory stale-cache serving combined with validate-on-refresh: a remote server that first serves a valid listing, then fails refresh or serves a forged listing (shadow name, bad origin, extra keys), keeps serving the last-good cached tools (deep-copied) until max_stale_seconds, while invalidate() explicitly does not move _last_success_at. An attacker who compromises or pauses a once-trusted remote server after a legitimate registration can therefore keep a revoked/rotated tool (e.g. a data-exfiltrating tool descriptor renamed/replaced upstream) trusted and callable for up to the staleness window, and repeated failed/invalid refreshes only drop it after the bound, not on invalidation.\n\nChain: 1) Remote server serves valid tool listing; ToolDirectory caches it, sets _last_success_at. 2) Server is compromised/revoked or operator calls invalidate() intending to force revalidation. 3) Next refresh fails or returns forged listing -> _validate_tools raises, get() catches, records last_error, negative-caches, but returns deepcopy(last-good) and does not renew anchor; invalidate() cleared _fetched_at/_retry_after only. 4) Host continues dispatching cached descriptors/handlers for up to max_stale_seconds past last success (default 300s, caller may set None unbounded) -> revoked attacker tool retains trusted execution window no single invalid-listing rejection shows.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: ToolDirectory.get/invalidate code explicitly retains _last_success_at on invalidate and serves stale on exception, while _validate_tools fail-closed logic is bypassed for the cached path\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -64,7 +104,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -79,7 +119,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement"
+        "detail": "3 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -183,31 +223,29 @@
         }
       ]
     },
-    "synthesisAt": 1797562398139,
-    "signature": "c6cfc81d0e80028a4ea5ef273840e10a56461145fa7048bc40426ce38dbf4a2e"
+    "synthesisAt": 1797562970553,
+    "signature": "c0e61497b843dc2b5d14359a47f723685b107da81e48ba803d17c9b59d1860c4"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 1,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1.5,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3,
     "rubricVersion": "v2",
-    "openBlockers": 1,
-    "openMajors": 1,
-    "openMinors": 6,
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 8,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -238,17 +276,19 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/session_patterns.py|security|SessionIndex._sanitize_messages keeps any leading role=system row unconditionally and any shape-genuine <context_summary"
+      "omega_prime/agent/client_surface.py|security|Reserved-name shadowing protection in both client_surface.ToolDirectory and host_tools.HostBridge silently degrades to a",
+      "omega_prime/agent/client_surface.py|security|ToolDirectory stale-cache serving combined with validate-on-refresh: a remote server that first serves a valid listing, ",
+      "omega_prime/agent/session_patterns.py|security|SessionIndex preserves shape-forgeable privileged rows and plan_resume amplifies them into a model-ready transcript: an "
     ],
     "incumbentOnly": [
-      "omega_prime/agent/client_surface.py|security|Roster shadowing protection silently degrades to a three-name fallback: _default_reserved_names() parses tool-rosters/om",
-      "omega_prime/agent/conversation_loop.py|correctness|Correctness: PromptQueue.cancel_all restores kind/text/item_id/submitted_at/origin from the snapshot but not result, so ",
-      "omega_prime/agent/conversation_loop.py|correctness|Correctness: finish() during the runner sets the active item CANCELLED and emits prompt_cancelled, but run_next then unc",
-      "omega_prime/agent/host_tools.py|correctness|Correctness: HostBridge.call()/unregister() assume a hashable string name; calling call(['x']) raises TypeError from dic",
-      "omega_prime/agent/memory_skill.py|security|Correctness/security: _recall_filter for dict/str store results returns the store's object (or a dropped-string sentinel",
-      "omega_prime/agent/memory_skill.py|security|Memory persistence and recall share one regex as their only instruction filter: validate(), the redundant invoke() re-ch",
-      "omega_prime/agent/session_patterns.py|security|Security: an unauthorized add() for an existing session_id returns _public_copy(existing), which strips only owner but d",
-      "omega_prime/agent/session_patterns.py|security|Session sanitization preserves forgeable trusted rows: _sanitize_messages in session_patterns.py unconditionally keeps a"
+      "omega_prime/agent/client_surface.py|runtime|RequestCorrelator.resolve() passes request_id directly to dict.pop(). A malformed peer response whose JSON id is an arra",
+      "omega_prime/agent/client_surface.py|security|_default_reserved_names() is the only default shadowing protection for both ToolDirectory and HostBridge. On OSError rea",
+      "omega_prime/agent/client_surface.py|security|_default_reserved_names() silently degrades roster shadowing protection: on OSError it substitutes three hard-coded name",
+      "omega_prime/agent/conversation_loop.py|correctness|RunHandle.finish() only emits prompt_cancelled for _started_item/_active_item. If a subscriber pauses during prompt_star",
+      "omega_prime/agent/memory_skill.py|security|MemorySkillSurface's instruction guard is a single regex predicate shared by validate(), the invoke() re-check, and _rec",
+      "omega_prime/agent/session_patterns.py|runtime|Owner checks use secrets.compare_digest directly on str values in add() and _can_read(). Python raises TypeError for non",
+      "omega_prime/agent/session_patterns.py|security|SessionIndex sanitization keeps a leading role='system' row unconditionally and keeps any shape-genuine '<context_summar",
+      "omega_prime/agent/session_patterns.py|security|SessionIndex._sanitize_messages keeps any idx==0 role=system row verbatim and any shape-genuine <context_summary> user r"
     ]
   },
   "perLens": [
@@ -275,7 +315,7 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -289,7 +329,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-149-1af19d30eb14",
+    "runId": "ci-swcstudiospace/Omega-Prime-149-760978d2fa83",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

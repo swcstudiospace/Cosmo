@@ -1447,6 +1447,18 @@ class RunHandle:
         """Terminate the run. Returns False when already terminal."""
         if self.state in (RunState.FINISHED, RunState.FAILED):
             return False
+        # Items that emitted prompt_started but were requeued when a
+        # subscriber paused during that emit: snapshot them (with their
+        # queued ids) before cancel_all, so finish() can still give each
+        # its terminal prompt_cancelled before run_finished.
+        started_queued = [
+            (entry_item, entry_id)
+            for entry_item, _k, _t, entry_id, snap_status, *_rest in list(
+                self.queue._items
+            )
+            if snap_status is PromptStatus.QUEUED
+            and id(entry_item) in self._started_ids
+        ]
         cancelled = self.queue.cancel_all(reason=f"run finished: {reason}")
         self.state = RunState.FINISHED
         self.finish_reason = reason
@@ -1479,6 +1491,17 @@ class RunHandle:
                 "prompt_cancelled",
                 item_id=self._active_item_id or active.item_id,
                 error=active.error,
+            )
+        for requeued_item, queued_id in started_queued:
+            if requeued_item is started or requeued_item is active:
+                continue
+            if id(requeued_item) not in self._started_ids:
+                continue
+            self._started_ids.discard(id(requeued_item))
+            self._emit(
+                "prompt_cancelled",
+                item_id=queued_id,
+                error=requeued_item.error or f"run finished: {reason}",
             )
         self._emit("run_finished", reason=reason, cancelled=cancelled)
         return True

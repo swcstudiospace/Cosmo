@@ -43,6 +43,27 @@ def test_tool_directory_keeps_last_good_listing_on_fetch_failure():
     assert "server gone" in directory.last_error
 
 
+def test_request_correlator_rejects_unhashable_ids_with_keyerror():
+    correlator = RequestCorrelator()
+    for bad in (["req-1"], {"id": "req-1"}, None, 42):
+        with pytest.raises(KeyError):
+            correlator.resolve(bad)
+
+
+def test_default_reserved_names_fail_closed(monkeypatch):
+    from pathlib import Path
+
+    def boom(self, *a, **k):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(Path, "read_text", boom)
+    with pytest.raises(OSError):
+        ToolDirectory()
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: "no names here")
+    with pytest.raises(ValueError):
+        ToolDirectory()
+
+
 def test_request_correlator_matches_and_rejects_strays():
     correlator = RequestCorrelator()
     rid = correlator.open("tools/list", now=10.0)

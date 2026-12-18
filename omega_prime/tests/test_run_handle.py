@@ -337,6 +337,29 @@ def test_finish_during_prompt_started_emits_prompt_cancelled_and_counts_it():
     assert second.status is PromptStatus.CANCELLED
 
 
+def test_finish_after_pause_during_prompt_started_emits_prompt_cancelled():
+    handle = RunHandle(runner=lambda item: item.text)
+    fired = []
+
+    def listener(event):
+        if event.kind == "prompt_started" and not fired:
+            fired.append(True)
+            handle.pause()
+
+    handle.subscribe(listener)
+    first = handle.submit_text("one")
+    second = handle.submit_text("two")
+    assert handle.drain() == []
+    assert handle.finish("stop") is True
+    cancelled = [e for e in handle.events if e.kind == "prompt_cancelled"]
+    assert [e.detail["item_id"] for e in cancelled] == [first.item_id]
+    kinds = [e.kind for e in handle.events]
+    assert kinds.index("prompt_cancelled") < kinds.index("run_finished")
+    assert handle.events[kinds.index("run_finished")].detail["cancelled"] == 2
+    assert first.status is PromptStatus.CANCELLED
+    assert second.status is PromptStatus.CANCELLED
+
+
 def test_post_submit_text_and_id_mutation_do_not_change_executed_payload():
     seen = []
     handle = RunHandle(runner=lambda item: seen.append((item.item_id, item.text)) or item.text)

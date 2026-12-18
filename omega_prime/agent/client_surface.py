@@ -30,15 +30,16 @@ def _default_reserved_names() -> frozenset[str]:
     this; omitting it must not silently drop protection. The roster file
     is the source of truth when present.
     """
-    try:
-        text = (
-            Path(__file__).resolve().parents[1]
-            / "contracts" / "tool-rosters" / "omega-prime.yaml"
-        ).read_text(encoding="utf-8")
-    except OSError:
-        return frozenset({"qua_gates_run", "read_file", "write_file"})
+    # Fail closed: an unreadable or unparsable roster must not silently
+    # weaken shadowing protection to a hard-coded subset.
+    text = (
+        Path(__file__).resolve().parents[1]
+        / "contracts" / "tool-rosters" / "omega-prime.yaml"
+    ).read_text(encoding="utf-8")
     names = frozenset(re.findall(r"^\s*-\s+([a-z][a-z0-9_]*)\s*$", text, re.M))
-    return names or frozenset({"qua_gates_run"})
+    if not names:
+        raise ValueError("tool roster contains no tool names")
+    return names
 
 
 @dataclass(frozen=True)
@@ -254,6 +255,8 @@ class RequestCorrelator:
 
     def resolve(self, request_id: str) -> str:
         """Return the method a response belongs to; unknown ids raise."""
+        if not isinstance(request_id, str):
+            raise KeyError(f"response for unknown request id: {request_id}")
         pending = self._pending.pop(request_id, None)
         if pending is None:
             raise KeyError(f"response for unknown request id: {request_id}")

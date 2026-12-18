@@ -88,6 +88,7 @@ _SUMMARY_CLOSE = "</context_summary>"
 # ("s1", "victim") can be pre-claimed/squatted by whoever guesses them
 # first, locking the legitimate owner out permanently.
 _MIN_SESSION_ID_LENGTH = 16
+_UNSET = object()
 
 
 def _is_genuine_summary(message: Any) -> bool:
@@ -104,24 +105,57 @@ def _is_genuine_summary(message: Any) -> bool:
     )
 
 
-def _sanitize_messages(messages: Any) -> list[Any]:
+def _trusted_summaries(value: Any) -> frozenset[str]:
+    if value is None:
+        return frozenset()
+    if isinstance(value, str):
+        return frozenset({value})
+    try:
+        return frozenset(s for s in value if isinstance(s, str))
+    except TypeError:
+        return frozenset()
+
+
+def _sanitize_messages(
+    messages: Any,
+    *,
+    trusted_system: Any = None,
+    trusted_summary: Any = None,
+) -> list[Any]:
     """Drop forged protected rows from a supplied transcript.
 
-    Only a leading system row is a system prompt and is kept; later
-    ``role=='system'`` rows are dropped. A genuine summary row (user
-    role, summary heading + close tag, and a summary kind claim — the
-    shape compaction actually writes) is kept with its claim; forged
-    ``<context_summary`` rows are dropped and forged summary claims on
-    other rows are stripped so they cannot claim compaction protection
-    or drive resume/memory decisions downstream.
+    Shape and position alone are forgeable, so — as in
+    ``compaction_planner`` — a protected row survives only when its exact
+    content equals a caller-supplied anchor: a leading system row whose
+    content equals ``trusted_system``, or the first genuine summary row
+    (user role, summary heading + close tag, and a summary kind claim —
+    the shape compaction actually writes) whose content is in
+    ``trusted_summary``. Unanchored system/summary rows are dropped, as
+    are later system rows; forged summary claims on other rows are
+    stripped so they cannot claim compaction protection or drive
+    resume/memory decisions downstream.
     """
+    trusted_summaries = _trusted_summaries(trusted_summary)
     rows = list(messages) if isinstance(messages, (list, tuple)) else []
     out: list[Any] = []
+    seen_summary = False
     for idx, message in enumerate(rows):
         if isinstance(message, dict):
-            if message.get("role") == "system" and idx != 0:
+            if message.get("role") == "system":
+                if (
+                    idx == 0
+                    and trusted_system is not None
+                    and message.get("content") == trusted_system
+                ):
+                    out.append(message)
                 continue
-            if _is_genuine_summary(message):
+            if (
+                not seen_summary
+                and trusted_summaries
+                and message.get("content") in trusted_summaries
+                and _is_genuine_summary(message)
+            ):
+                seen_summary = True
                 out.append(message)
                 continue
             content = message.get("content")
@@ -132,6 +166,14 @@ def _sanitize_messages(messages: Any) -> list[Any]:
                     del message[key]
         out.append(message)
     return out
+
+
+def _owners_equal(candidate: str, stored: str) -> bool:
+    # compare_digest rejects non-ASCII str; compare the encoded bytes.
+    return secrets.compare_digest(
+        candidate.encode("utf-8", "surrogatepass"),
+        stored.encode("utf-8", "surrogatepass"),
+    )
 
 
 def _public_copy(record: SessionRecord) -> SessionRecord:
@@ -160,12 +202,24 @@ class SessionIndex:
     so "the session where we discussed X" finds the latest one first.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        trusted_system: str | None = None,
+        trusted_summary: Any = None,
+    ) -> None:
         self._sessions: dict[str, SessionRecord] = {}
         self._owners: dict[str, str] = {}
+        self._trusted_system = trusted_system
+        self._trusted_summary = trusted_summary
 
     def add(
-        self, record: SessionRecord, *, owner: str | None = None
+        self,
+        record: SessionRecord,
+        *,
+        owner: str | None = None,
+        trusted_system: Any = _UNSET,
+        trusted_summary: Any = _UNSET,
     ) -> SessionRecord:
         """Index a record without allowing session_id takeover.
 
@@ -186,7 +240,15 @@ class SessionIndex:
             or len(stored.session_id) < _MIN_SESSION_ID_LENGTH
         ):
             raise ValueError(f"invalid session_id: {stored.session_id!r}")
-        stored.messages = _sanitize_messages(stored.messages)
+        stored.messages = _sanitize_messages(
+            stored.messages,
+            trusted_system=(
+                self._trusted_system if trusted_system is _UNSET else trusted_system
+            ),
+            trusted_summary=(
+                self._trusted_summary if trusted_summary is _UNSET else trusted_summary
+            ),
+        )
         raw_owner = owner if owner is not None else getattr(stored, "owner", "")
         effective_owner = raw_owner if isinstance(raw_owner, str) else ""
         existing = self._sessions.get(stored.session_id)
@@ -205,7 +267,7 @@ class SessionIndex:
                     return _denied_copy(existing)
             elif (
                 not explicit_owner
-                or not secrets.compare_digest(explicit_owner, stored_owner)
+                or not _owners_equal(explicit_owner, stored_owner)
             ):
                 return _denied_copy(existing)
             effective_owner = explicit_owner
@@ -222,7 +284,7 @@ class SessionIndex:
             bool(stored_owner)
             and isinstance(owner, str)
             and bool(owner)
-            and secrets.compare_digest(owner, stored_owner)
+            and _owners_equal(owner, stored_owner)
         )
 
     def get(self, session_id: str, *, owner: str | None = None) -> SessionRecord | None:
@@ -294,7 +356,12 @@ class SessionIndex:
 
 
 def plan_resume(
-    index: SessionIndex, session_id: str, *, owner: str | None = None
+    index: SessionIndex,
+    session_id: str,
+    *,
+    owner: str | None = None,
+    trusted_system: Any = None,
+    trusted_summary: Any = None,
 ) -> ResumePlan:
     """Decide how a session resumes, without loading anything anywhere.
 
@@ -319,8 +386,29 @@ def plan_resume(
             next_action="empty",
             reason="session has no messages",
         )
-    messages = tuple(copy.deepcopy(m) for m in raw_messages)
-    last = raw_messages[-1]
+    messages = tuple(
+        _sanitize_messages(
+            copy.deepcopy(list(raw_messages)),
+            trusted_system=(
+                trusted_system
+                if trusted_system is not None
+                else getattr(index, "_trusted_system", None)
+            ),
+            trusted_summary=(
+                trusted_summary
+                if trusted_summary is not None
+                else getattr(index, "_trusted_summary", None)
+            ),
+        )
+    )
+    if not messages:
+        return ResumePlan(
+            found=True,
+            session_id=session_id,
+            next_action="empty",
+            reason="session has no messages",
+        )
+    last = messages[-1]
     last_role = last.get("role") if isinstance(last, dict) else None
     action = "awaiting_model" if last_role == "user" else "awaiting_user"
     return ResumePlan(
