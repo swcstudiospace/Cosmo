@@ -1,0 +1,115 @@
+"""Client-side MCP/ACP surface patterns (three-agent port, Wave 5, matrix A10/D12).
+
+Clean-room at the pattern level: original code written from the *behaviours*
+a protocol client needs when Omega Prime consumes other servers' tools —
+negotiate capabilities down to the intersection, cache the remote tool
+directory instead of re-listing it every call, and correlate responses to
+requests by id so a late or stray response is an error, not a mystery.
+Omega Prime remains the MCP host (invariant); this is the outbound client
+seam only. No wire transport is implemented here and none is claimed.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class Negotiation:
+    agreed: tuple[str, ...]
+    unsupported: tuple[str, ...]  # the client wanted these; the server lacks them
+
+
+def negotiate_capabilities(wanted: Any, offered: Any) -> Negotiation:
+    """Intersect the client's wanted capabilities with the server's offered set."""
+    offered_set = set(offered)
+    agreed = tuple(sorted({c for c in wanted if c in offered_set}))
+    unsupported = tuple(sorted({c for c in wanted if c not in offered_set}))
+    return Negotiation(agreed=agreed, unsupported=unsupported)
+
+
+class ToolDirectory:
+    """A TTL cache over a remote server's tool descriptors.
+
+    ``refresh`` is the caller's fetcher; the directory only decides *when* a
+    fetch is needed. A failed refresh keeps serving the last good listing and
+    records the error — a flaky server must not empty the client's world.
+    """
+
+    def __init__(self, *, ttl_seconds: float = 60.0) -> None:
+        self.ttl_seconds = ttl_seconds
+        self._tools: list[dict[str, Any]] = []
+        self._fetched_at: float | None = None
+        self.last_error: str | None = None
+
+    def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
+        moment = time.time() if now is None else now
+        fresh = (
+            self._fetched_at is not None
+            and (moment - self._fetched_at) < self.ttl_seconds
+        )
+        if fresh:
+            return list(self._tools)
+        try:
+            fetched = refresh()
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            return list(self._tools)
+        self._tools = list(fetched)
+        self._fetched_at = moment
+        self.last_error = None
+        return list(self._tools)
+
+    def invalidate(self) -> None:
+        self._fetched_at = None
+
+
+@dataclass
+class _Pending:
+    method: str
+    sent_at: float
+
+
+class RequestCorrelator:
+    """Match protocol responses to the requests that asked for them."""
+
+    def __init__(self) -> None:
+        self._pending: dict[str, _Pending] = {}
+        self._counter = 0
+
+    def open(self, method: str, *, now: float | None = None) -> str:
+        self._counter += 1
+        request_id = f"req-{self._counter}"
+        self._pending[request_id] = _Pending(
+            method=method, sent_at=time.time() if now is None else now
+        )
+        return request_id
+
+    def resolve(self, request_id: str) -> str:
+        """Return the method a response belongs to; unknown ids raise."""
+        pending = self._pending.pop(request_id, None)
+        if pending is None:
+            raise KeyError(f"response for unknown request id: {request_id}")
+        return pending.method
+
+    def expired(
+        self, *, older_than: float, now: float | None = None
+    ) -> tuple[str, ...]:
+        moment = time.time() if now is None else now
+        return tuple(
+            rid for rid, p in self._pending.items() if moment - p.sent_at > older_than
+        )
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
+
+
+__all__ = [
+    "Negotiation",
+    "RequestCorrelator",
+    "ToolDirectory",
+    "negotiate_capabilities",
+]

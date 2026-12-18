@@ -1,0 +1,86 @@
+"""Memory skill surface (three-agent port, Wave 5, matrix A7/D9).
+
+Clean-room: original code written from the *pattern* of a memory skill — a
+small, named surface of remember/recall/forget operations an agent invokes
+as a skill, over a store the skill does not own. In Omega Prime the store of
+record stays the substrate/hindsight wiring (matrix A7 invariant-adjacent);
+this module is the skill *surface* only: the operation contracts, their
+validation, and dispatch onto an injected store callable. The companion
+operator-facing skill text lives in ``omega_prime/skills/memory/SKILL.md``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+OPERATIONS = ("remember", "recall", "forget")
+
+
+@dataclass(frozen=True)
+class MemoryRequest:
+    operation: str
+    text: str = ""
+    query: str = ""
+    memory_id: str = ""
+
+    def validate(self) -> str | None:
+        """Return an error string, or None when the request is well-formed."""
+        if self.operation not in OPERATIONS:
+            return f"unknown memory operation: {self.operation!r}"
+        if self.operation == "remember" and not self.text.strip():
+            return "remember requires non-empty text"
+        if self.operation == "recall" and not self.query.strip():
+            return "recall requires a non-empty query"
+        if self.operation == "forget" and not self.memory_id.strip():
+            return "forget requires a memory_id"
+        return None
+
+
+@dataclass(frozen=True)
+class MemoryResult:
+    ok: bool
+    operation: str
+    content: Any = None
+    error: str | None = None
+
+
+class MemorySkillSurface:
+    """Dispatch memory-skill requests onto an injected store.
+
+    ``store`` is any callable ``store(request) -> content``. Keeping the
+    store injected is the point of the pattern: the skill surface can be
+    tested, swapped and audited without touching the store of record.
+    """
+
+    def __init__(self, store: Any) -> None:
+        if not callable(store):
+            raise ValueError("memory store must be callable")
+        self._store = store
+
+    def invoke(self, request: MemoryRequest) -> MemoryResult:
+        error = request.validate()
+        if error is not None:
+            return MemoryResult(ok=False, operation=request.operation, error=error)
+        try:
+            content = self._store(request)
+        except Exception as exc:  # a store failure is a result, not a crash
+            return MemoryResult(
+                ok=False,
+                operation=request.operation,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        return MemoryResult(ok=True, operation=request.operation, content=content)
+
+    # Convenience wrappers mirroring the skill's three verbs.
+    def remember(self, text: str) -> MemoryResult:
+        return self.invoke(MemoryRequest(operation="remember", text=text))
+
+    def recall(self, query: str) -> MemoryResult:
+        return self.invoke(MemoryRequest(operation="recall", query=query))
+
+    def forget(self, memory_id: str) -> MemoryResult:
+        return self.invoke(MemoryRequest(operation="forget", memory_id=memory_id))
+
+
+__all__ = ["OPERATIONS", "MemoryRequest", "MemoryResult", "MemorySkillSurface"]

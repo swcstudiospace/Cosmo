@@ -1,0 +1,137 @@
+"""Compaction *planning* only (three-agent port, Wave 5, matrix A4/D2).
+
+Clean-room: original code written from the pattern of a two-phase compaction
+design — a pure planner first decides *what* would be summarized, and only a
+separate mechanics layer (Wave 6) ever rewrites a transcript. No third-party
+source code was copied or adapted.
+
+The planner never mutates the messages it is given. Its output is a
+:class:`CompactionPlan` a caller can inspect, log, or hand to the mechanics
+layer. Rules the plan always honours:
+
+- system rows are protected and never fall inside the summarize range;
+- rows already carrying a context summary are protected (summarizing a
+  summary loses the thread);
+- the most recent ``keep_recent`` unprotected rows are always kept verbatim;
+- when nothing can be summarized without breaking a rule above, the plan
+  says so instead of pretending compaction will help.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from omega_prime.agent.compression import SUMMARY_KIND
+
+_CHARS_PER_TOKEN = 4  # documented heuristic; the planner compares like with like
+
+
+def estimate_tokens(content: Any) -> int:
+    """Rough token estimate for one message content (chars / 4, min 1)."""
+    if content is None:
+        return 0
+    text = content if isinstance(content, str) else str(content)
+    return max(1, len(text) // _CHARS_PER_TOKEN) if text else 0
+
+
+@dataclass(frozen=True)
+class SummarizerContext:
+    """What the (future) summarizer should preserve when it rewrites."""
+
+    focus: str = ""
+    max_summary_tokens: int = 512
+    preserve_terms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CompactionPlan:
+    """The planner's decision. ``summarize_range`` is [start, end) indices."""
+
+    should_compact: bool
+    total_tokens: int
+    budget_tokens: int
+    overflow_tokens: int
+    summarize_range: tuple[int, int] | None
+    protected_indices: tuple[int, ...]
+    keep_from_index: int | None
+    reasons: tuple[str, ...] = ()
+    summarizer_context: SummarizerContext = field(default_factory=SummarizerContext)
+
+
+def _is_protected(message: Any) -> bool:
+    if not isinstance(message, dict):
+        return False
+    if message.get("role") == "system":
+        return True
+    return message.get("kind") == SUMMARY_KIND
+
+
+def plan_compaction(
+    messages: list,
+    *,
+    budget_tokens: int,
+    keep_recent: int = 4,
+    summarizer_context: SummarizerContext | None = None,
+) -> CompactionPlan:
+    """Decide whether ``messages`` needs compaction, and what to summarize.
+
+    Pure: the input list and its rows are never mutated. ``budget_tokens``
+    is the caller's context budget for the transcript as a whole.
+    """
+    context = summarizer_context or SummarizerContext()
+    protected = tuple(i for i, m in enumerate(messages) if _is_protected(m))
+    total = sum(
+        estimate_tokens(m.get("content") if isinstance(m, dict) else m)
+        for m in messages
+    )
+    overflow = max(0, total - budget_tokens)
+
+    def plan(
+        should: bool, rng: tuple[int, int] | None, keep_from: int | None, *reasons: str
+    ) -> CompactionPlan:
+        return CompactionPlan(
+            should_compact=should,
+            total_tokens=total,
+            budget_tokens=budget_tokens,
+            overflow_tokens=overflow,
+            summarize_range=rng,
+            protected_indices=protected,
+            keep_from_index=keep_from,
+            reasons=reasons,
+            summarizer_context=context,
+        )
+
+    if overflow == 0:
+        return plan(False, None, None, "within budget")
+    unprotected = [i for i in range(len(messages)) if i not in set(protected)]
+    keep = unprotected[-keep_recent:] if keep_recent > 0 else []
+    keep_from = keep[0] if keep else len(messages)
+    candidates = [i for i in unprotected if i < keep_from]
+    if not candidates:
+        return plan(
+            False,
+            None,
+            keep_from,
+            "over budget but nothing summarizable under the protection rules",
+        )
+    # The summarize range must be one contiguous span for the mechanics
+    # layer; protected rows inside it would break contiguity, so the span
+    # ends at the first protected row after the first candidate.
+    start = candidates[0]
+    end = start
+    candidate_set = set(candidates)
+    while end in candidate_set:
+        end += 1
+    if end == start:
+        return plan(False, None, keep_from, "no contiguous summarizable span")
+    return plan(
+        True,
+        (start, end),
+        keep_from,
+        f"over budget by {overflow} tokens",
+        f"summarize {end - start} oldest unprotected rows, keep from index {keep_from}",
+    )
+
+
+__all__ = ["CompactionPlan", "SummarizerContext", "estimate_tokens", "plan_compaction"]

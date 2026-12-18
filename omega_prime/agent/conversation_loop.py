@@ -12,7 +12,9 @@ from __future__ import annotations
 import contextlib
 import time
 import uuid
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any
 
 from omega_prime.agent.budget import IterationBudget
@@ -1003,4 +1005,262 @@ def _report_leftover_steer(agent: Agent) -> None:
         agent.pending_steer = queued or None
 
 
-__all__ = ["Agent", "run_conversation"]
+# ---------------------------------------------------------------------------
+# Clean-room agent-core contract (three-agent port, Wave 5, matrix A1/D1/D3).
+#
+# Original code written for Omega Prime from the *pattern* of a handle-driven
+# agent core: callers submit prompts to a queue, steer a live run, pause and
+# resume it, and finish it explicitly, while an event stream reports what the
+# run did. No third-party source code was copied or adapted line-by-line.
+# The Hermes-derived turn loop above remains the execution engine; a
+# ``RunHandle`` drives any prompt-runner callable (including one wrapping
+# ``run_conversation``) through this contract. Swapping the loop's internals
+# onto the handle is deliberately *not* claimed here: the contract, its
+# semantics and its tests are what this wave lands.
+# ---------------------------------------------------------------------------
+
+
+class RunState(StrEnum):
+    """Lifecycle of one run. ``FINISHED`` and ``FAILED`` are terminal."""
+
+    IDLE = "idle"
+    RUNNING = "running"
+    PAUSED = "paused"
+    FINISHED = "finished"
+    FAILED = "failed"
+
+
+class PromptStatus(StrEnum):
+    QUEUED = "queued"
+    ACTIVE = "active"
+    DONE = "done"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+@dataclass
+class PromptItem:
+    """One unit of work in a :class:`PromptQueue`.
+
+    ``kind`` is ``"prompt"`` for a new turn of work or ``"steer"`` for a
+    mid-run correction. Steer items are delivered ahead of queued prompts.
+    """
+
+    text: str
+    kind: str = "prompt"
+    item_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    status: PromptStatus = PromptStatus.QUEUED
+    result: Any = None
+    error: str | None = None
+    submitted_at: float = field(default_factory=time.time)
+
+
+class PromptQueue:
+    """FIFO prompt queue with steer priority.
+
+    Semantics: prompts are delivered in submission order; a steer item is
+    delivered next, ahead of every still-queued prompt, because a correction
+    is worthless after the work it corrects. Cancelling is total: every
+    queued item is marked cancelled, active items are untouched.
+    """
+
+    def __init__(self) -> None:
+        self._items: deque[PromptItem] = deque()
+
+    def submit(self, text: str, *, kind: str = "prompt") -> PromptItem:
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("prompt text must be a non-empty string")
+        if kind not in ("prompt", "steer"):
+            raise ValueError(f"unknown prompt kind: {kind!r}")
+        item = PromptItem(text=text, kind=kind)
+        if kind == "steer":
+            # Steer jumps the queue but stays behind earlier steer items.
+            pos = 0
+            for existing in self._items:
+                if existing.kind == "steer":
+                    pos += 1
+                else:
+                    break
+            self._items.insert(pos, item)
+        else:
+            self._items.append(item)
+        return item
+
+    def next(self) -> PromptItem | None:
+        """Pop the next queued item and mark it active, or return None."""
+        while self._items:
+            item = self._items.popleft()
+            if item.status is PromptStatus.QUEUED:
+                item.status = PromptStatus.ACTIVE
+                return item
+        return None
+
+    def cancel_all(self, reason: str = "cancelled") -> int:
+        count = 0
+        for item in self._items:
+            if item.status is PromptStatus.QUEUED:
+                item.status = PromptStatus.CANCELLED
+                item.error = reason
+                count += 1
+        self._items.clear()
+        return count
+
+    @property
+    def pending(self) -> list[PromptItem]:
+        return [i for i in self._items if i.status is PromptStatus.QUEUED]
+
+    def __len__(self) -> int:
+        return len(self.pending)
+
+
+@dataclass
+class AgentEvent:
+    """One entry on a run's event stream (matrix D3 pattern, clean-room)."""
+
+    kind: str
+    run_id: str
+    detail: dict[str, Any] = field(default_factory=dict)
+    at: float = field(default_factory=time.time)
+
+
+@dataclass
+class StreamDelta:
+    """An incremental piece of streamed model output."""
+
+    text: str
+    index: int = 0
+    final: bool = False
+
+
+class RunHandle:
+    """The handle a host holds to drive one agent run.
+
+    ``runner`` is the execution callable ``runner(item) -> result``; when it
+    is omitted the handle is a pure contract object (queue + lifecycle +
+    events) and :meth:`run_next` raises until a runner is attached. This is
+    the seam the existing conversation loop, or any other engine, plugs into.
+
+    Lifecycle: ``submit``/``submit_text`` queue work from any state except a
+    terminal one; ``pause`` parks delivery; ``resume`` un-parks and, when a
+    runner is attached, drains the queue; ``finish`` is terminal and
+    idempotent — queued work is cancelled, never silently dropped.
+    """
+
+    def __init__(self, runner: Any = None, *, run_id: str | None = None) -> None:
+        self.run_id = run_id or uuid.uuid4().hex[:12]
+        self.runner = runner
+        self.queue = PromptQueue()
+        self.state = RunState.IDLE
+        self.events: list[AgentEvent] = []
+        self.finish_reason: str | None = None
+        self._listeners: list[Any] = []
+
+    # -- events ---------------------------------------------------------
+    def _emit(self, kind: str, **detail: Any) -> AgentEvent:
+        event = AgentEvent(kind=kind, run_id=self.run_id, detail=detail)
+        self.events.append(event)
+        for listener in list(self._listeners):
+            with contextlib.suppress(Exception):
+                listener(event)
+        return event
+
+    def subscribe(self, listener: Any) -> None:
+        self._listeners.append(listener)
+
+    # -- submission -----------------------------------------------------
+    def _check_open(self) -> None:
+        if self.state in (RunState.FINISHED, RunState.FAILED):
+            raise RuntimeError(
+                f"run {self.run_id} is {self.state.value}; cannot submit"
+            )
+
+    def submit(self, item: PromptItem | str, *, kind: str = "prompt") -> PromptItem:
+        self._check_open()
+        prompt = (
+            item if isinstance(item, PromptItem) else self.queue.submit(item, kind=kind)
+        )
+        if isinstance(item, PromptItem):
+            self.queue._items.append(prompt)
+        self._emit("prompt_queued", item_id=prompt.item_id, prompt_kind=prompt.kind)
+        return prompt
+
+    def submit_text(self, text: str) -> PromptItem:
+        return self.submit(text, kind="prompt")
+
+    def submit_steer(self, text: str) -> PromptItem:
+        return self.submit(text, kind="steer")
+
+    # -- lifecycle ------------------------------------------------------
+    def pause(self) -> None:
+        if self.state is RunState.RUNNING:
+            self.state = RunState.PAUSED
+            self._emit("run_paused")
+
+    def resume(self) -> list[PromptItem]:
+        """Un-park the run; with a runner attached, drain the queue."""
+        if self.state in (RunState.FINISHED, RunState.FAILED):
+            raise RuntimeError(
+                f"run {self.run_id} is {self.state.value}; cannot resume"
+            )
+        if self.state is RunState.PAUSED:
+            self.state = RunState.IDLE
+            self._emit("run_resumed")
+        return self.drain()
+
+    def finish(self, reason: str = "completed") -> bool:
+        """Terminate the run. Returns False when already terminal."""
+        if self.state in (RunState.FINISHED, RunState.FAILED):
+            return False
+        cancelled = self.queue.cancel_all(reason=f"run finished: {reason}")
+        self.state = RunState.FINISHED
+        self.finish_reason = reason
+        self._emit("run_finished", reason=reason, cancelled=cancelled)
+        return True
+
+    # -- execution ------------------------------------------------------
+    def run_next(self) -> PromptItem | None:
+        if self.runner is None:
+            raise RuntimeError("no runner attached to this RunHandle")
+        if self.state in (RunState.FINISHED, RunState.FAILED, RunState.PAUSED):
+            return None
+        item = self.queue.next()
+        if item is None:
+            if self.state is RunState.RUNNING:
+                self.state = RunState.IDLE
+            return None
+        self.state = RunState.RUNNING
+        self._emit("prompt_started", item_id=item.item_id, prompt_kind=item.kind)
+        try:
+            item.result = self.runner(item)
+        except Exception as exc:  # runner failure fails the item and the run
+            item.status = PromptStatus.FAILED
+            item.error = f"{type(exc).__name__}: {exc}"
+            self.state = RunState.FAILED
+            self._emit("prompt_failed", item_id=item.item_id, error=item.error)
+            return item
+        item.status = PromptStatus.DONE
+        self._emit("prompt_done", item_id=item.item_id)
+        return item
+
+    def drain(self) -> list[PromptItem]:
+        done: list[PromptItem] = []
+        while True:
+            item = self.run_next()
+            if item is None:
+                return done
+            done.append(item)
+            if item.status is PromptStatus.FAILED:
+                return done
+
+
+__all__ = [
+    "Agent",
+    "AgentEvent",
+    "PromptItem",
+    "PromptQueue",
+    "PromptStatus",
+    "RunHandle",
+    "RunState",
+    "StreamDelta",
+    "run_conversation",
+]

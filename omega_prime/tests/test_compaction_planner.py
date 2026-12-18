@@ -1,0 +1,68 @@
+"""Wave 5 clean-room compaction planner (A4/D2): planning only, no mutation."""
+
+from omega_prime.agent.compaction_planner import (
+    SummarizerContext,
+    estimate_tokens,
+    plan_compaction,
+)
+
+BIG = "x" * 400  # ~100 estimated tokens
+
+
+def msgs(n, role="user"):
+    return [{"role": role, "content": BIG} for _ in range(n)]
+
+
+def test_within_budget_needs_no_compaction():
+    plan = plan_compaction(msgs(2), budget_tokens=1000)
+    assert plan.should_compact is False
+    assert plan.summarize_range is None
+    assert plan.overflow_tokens == 0
+
+
+def test_over_budget_plans_oldest_unprotected_span_and_keeps_recent():
+    messages = [{"role": "system", "content": "sys"}, *msgs(10)]
+    plan = plan_compaction(messages, budget_tokens=300, keep_recent=3)
+    assert plan.should_compact is True
+    start, end = plan.summarize_range
+    assert start == 1  # system row at 0 is protected
+    assert 0 in plan.protected_indices
+    assert end <= plan.keep_from_index
+    assert plan.keep_from_index == len(messages) - 3
+
+
+def test_planner_never_mutates_input():
+    messages = msgs(8)
+    snapshot = [dict(m) for m in messages]
+    plan_compaction(messages, budget_tokens=10)
+    assert messages == snapshot
+
+
+def test_existing_summary_rows_are_protected():
+    messages = [{"role": "user", "content": "ctx", "kind": "summary"}, *msgs(8)]
+    plan = plan_compaction(messages, budget_tokens=100, keep_recent=2)
+    assert 0 in plan.protected_indices
+    if plan.summarize_range is not None:
+        assert plan.summarize_range[0] >= 1
+
+
+def test_nothing_summarizable_is_an_honest_no():
+    messages = [{"role": "system", "content": BIG}, *msgs(2)]
+    plan = plan_compaction(messages, budget_tokens=10, keep_recent=4)
+    assert plan.should_compact is False
+    assert "nothing summarizable" in plan.reasons[-1]
+
+
+def test_summarizer_context_is_carried_into_the_plan():
+    ctx = SummarizerContext(
+        focus="decisions", max_summary_tokens=128, preserve_terms=("SPE-51572",)
+    )
+    plan = plan_compaction(msgs(10), budget_tokens=100, summarizer_context=ctx)
+    assert plan.summarizer_context is ctx
+
+
+def test_estimate_tokens_is_monotonic_and_handles_non_strings():
+    assert estimate_tokens("") == 0
+    assert estimate_tokens(None) == 0
+    assert estimate_tokens("abcd") == 1
+    assert estimate_tokens(BIG) > estimate_tokens("abcd")

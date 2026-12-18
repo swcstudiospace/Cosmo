@@ -1,0 +1,60 @@
+"""Wave 5 clean-room MCP/ACP client-side patterns (A10/D12)."""
+
+import pytest
+
+from omega_prime.agent.client_surface import (
+    RequestCorrelator,
+    ToolDirectory,
+    negotiate_capabilities,
+)
+
+
+def test_negotiation_is_the_intersection_with_the_gap_named():
+    result = negotiate_capabilities(
+        ["tools", "prompts", "sampling"], ["tools", "resources"]
+    )
+    assert result.agreed == ("tools",)
+    assert result.unsupported == ("prompts", "sampling")
+
+
+def test_tool_directory_caches_within_ttl_and_refreshes_after():
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return [{"name": f"t{len(calls)}"}]
+
+    directory = ToolDirectory(ttl_seconds=10)
+    assert directory.get(fetch, now=100.0)[0]["name"] == "t1"
+    assert directory.get(fetch, now=105.0)[0]["name"] == "t1"
+    assert directory.get(fetch, now=111.0)[0]["name"] == "t2"
+    directory.invalidate()
+    assert directory.get(fetch, now=112.0)[0]["name"] == "t3"
+
+
+def test_tool_directory_keeps_last_good_listing_on_fetch_failure():
+    directory = ToolDirectory(ttl_seconds=0)
+    assert directory.get(lambda: [{"name": "ok"}], now=0.0)
+    result = directory.get(
+        lambda: (_ for _ in ()).throw(RuntimeError("server gone")), now=1.0
+    )
+    assert result == [{"name": "ok"}]
+    assert "server gone" in directory.last_error
+
+
+def test_request_correlator_matches_and_rejects_strays():
+    correlator = RequestCorrelator()
+    rid = correlator.open("tools/list", now=10.0)
+    assert correlator.pending_count == 1
+    assert correlator.resolve(rid) == "tools/list"
+    with pytest.raises(KeyError):
+        correlator.resolve(rid)
+    with pytest.raises(KeyError):
+        correlator.resolve("req-999")
+
+
+def test_request_correlator_reports_expired_pending():
+    correlator = RequestCorrelator()
+    rid = correlator.open("ping", now=0.0)
+    assert correlator.expired(older_than=30, now=10.0) == ()
+    assert correlator.expired(older_than=30, now=100.0) == (rid,)

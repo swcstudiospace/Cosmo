@@ -1,0 +1,110 @@
+"""Host-provided tool bridge (three-agent port, Wave 5, matrix A5/D7).
+
+Clean-room: original code written from the *pattern* of a host bridge — the
+embedding application supplies tools the agent core does not own, the core
+calls them through one narrow protocol, and results come back as a structured
+envelope instead of raised exceptions.
+
+The roster contract stays the invariant (matrix A5): a host tool can never
+shadow a roster tool name, registration is explicit, and nothing here mutates
+``omega_prime/contracts/tool-rosters/omega-prime.yaml`` or the MCP host's
+registry. The bridge is the seam a host plugs into; wiring it into the MCP
+host's serving path is a separate, later step and is not claimed here.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+
+@dataclass(frozen=True)
+class HostTool:
+    """A tool the host application provides to the agent core."""
+
+    name: str
+    description: str
+    handler: Any  # callable(arguments: dict) -> Any
+    input_schema: dict[str, Any] = field(
+        default_factory=lambda: {"type": "object", "properties": {}}
+    )
+    read_only: bool = False
+
+    def descriptor(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "input_schema": dict(self.input_schema),
+            "read_only": self.read_only,
+            "origin": "host",
+        }
+
+
+@dataclass(frozen=True)
+class HostToolResult:
+    """Structured call outcome: failures are values, never exceptions."""
+
+    ok: bool
+    tool: str
+    content: Any = None
+    error: str | None = None
+
+
+class HostBridge:
+    """Registry + dispatch for host-provided tools.
+
+    ``reserved_names`` are the roster's own tool names; a host tool trying to
+    register under one is refused, so a host can extend the core but never
+    silently replace a roster tool.
+    """
+
+    def __init__(self, reserved_names: Any = ()) -> None:
+        self._tools: dict[str, HostTool] = {}
+        self._reserved = set(reserved_names)
+
+    def register(self, tool: HostTool) -> HostTool:
+        if not _NAME_RE.match(tool.name):
+            raise ValueError(f"invalid host tool name: {tool.name!r}")
+        if tool.name in self._reserved:
+            raise ValueError(f"host tool {tool.name!r} would shadow a roster tool")
+        if tool.name in self._tools:
+            raise ValueError(f"host tool {tool.name!r} already registered")
+        if not callable(tool.handler):
+            raise ValueError(f"host tool {tool.name!r} handler is not callable")
+        self._tools[tool.name] = tool
+        return tool
+
+    def unregister(self, name: str) -> bool:
+        return self._tools.pop(name, None) is not None
+
+    def descriptors(self) -> list[dict[str, Any]]:
+        return [self._tools[name].descriptor() for name in sorted(self._tools)]
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._tools
+
+    def call(self, name: str, arguments: Any = None) -> HostToolResult:
+        tool = self._tools.get(name)
+        if tool is None:
+            return HostToolResult(
+                ok=False, tool=name, error=f"unknown host tool: {name}"
+            )
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return HostToolResult(
+                ok=False, tool=name, error="arguments must be an object"
+            )
+        try:
+            content = tool.handler(dict(arguments))
+        except Exception as exc:  # host code failing must not kill the run
+            return HostToolResult(
+                ok=False, tool=name, error=f"{type(exc).__name__}: {exc}"
+            )
+        return HostToolResult(ok=True, tool=name, content=content)
+
+
+__all__ = ["HostBridge", "HostTool", "HostToolResult"]

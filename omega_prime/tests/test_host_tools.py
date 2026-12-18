@@ -1,0 +1,65 @@
+"""Wave 5 clean-room HostTool bridge pattern (A5/D7)."""
+
+import pytest
+
+from omega_prime.agent.host_tools import HostBridge, HostTool
+
+
+def tool(name="lookup", handler=None):
+    return HostTool(
+        name=name, description="d", handler=handler or (lambda args: {"echo": args})
+    )
+
+
+def test_register_and_call_round_trip():
+    bridge = HostBridge()
+    bridge.register(tool())
+    result = bridge.call("lookup", {"q": "x"})
+    assert result.ok is True
+    assert result.content == {"echo": {"q": "x"}}
+
+
+def test_host_tool_cannot_shadow_a_roster_name():
+    bridge = HostBridge(reserved_names=["qua_gates_run"])
+    with pytest.raises(ValueError):
+        bridge.register(tool(name="qua_gates_run"))
+
+
+def test_duplicate_and_invalid_names_are_refused():
+    bridge = HostBridge()
+    bridge.register(tool())
+    with pytest.raises(ValueError):
+        bridge.register(tool())
+    with pytest.raises(ValueError):
+        bridge.register(tool(name="Bad Name"))
+
+
+def test_unknown_tool_and_bad_arguments_are_values_not_exceptions():
+    bridge = HostBridge()
+    assert bridge.call("nope").ok is False
+    bridge.register(tool())
+    bad = bridge.call("lookup", ["not", "a", "dict"])
+    assert bad.ok is False
+    assert "object" in bad.error
+
+
+def test_handler_exception_is_captured_in_the_envelope():
+    def boom(args):
+        raise RuntimeError("host exploded")
+
+    bridge = HostBridge()
+    bridge.register(tool(handler=boom))
+    result = bridge.call("lookup", {})
+    assert result.ok is False
+    assert "host exploded" in result.error
+
+
+def test_descriptors_are_sorted_and_marked_host_origin():
+    bridge = HostBridge()
+    bridge.register(tool(name="zeta"))
+    bridge.register(tool(name="alpha"))
+    names = [d["name"] for d in bridge.descriptors()]
+    assert names == ["alpha", "zeta"]
+    assert all(d["origin"] == "host" for d in bridge.descriptors())
+    assert bridge.unregister("alpha") is True
+    assert "alpha" not in bridge

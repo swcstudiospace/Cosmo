@@ -1,0 +1,147 @@
+"""Session search and resume patterns (three-agent port, Wave 5, matrix A6/D10).
+
+Clean-room: original code written from the *patterns* — past sessions are
+searchable by the words they contain, and resuming a session is an explicit
+decision (what state it was left in, what happens next) rather than a blind
+reload. No third-party source code was copied or adapted.
+
+This module is deliberately storage-free: an in-memory index over session
+records the host supplies. Omega Prime's own session lease and persistence
+stay where they are; the index is the search/resume surface above them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class SessionRecord:
+    session_id: str
+    title: str = ""
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    tags: tuple[str, ...] = ()
+    updated_at: float = 0.0
+
+
+@dataclass(frozen=True)
+class SessionHit:
+    session_id: str
+    title: str
+    score: int
+    matched_messages: tuple[int, ...]  # indices into the session's messages
+
+
+@dataclass(frozen=True)
+class ResumePlan:
+    """What resuming a session means, decided before any state is loaded."""
+
+    found: bool
+    session_id: str
+    next_action: str  # "awaiting_model" | "awaiting_user" | "empty" | "missing"
+    messages: tuple[dict[str, Any], ...] = ()
+    reason: str = ""
+
+
+def _text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    return content if isinstance(content, str) else ""
+
+
+class SessionIndex:
+    """Word-match search over session titles, tags and message text.
+
+    Scoring is transparent: a title or tag hit counts double, each matching
+    message counts once. Ties break toward the most recently updated session
+    so "the session where we discussed X" finds the latest one first.
+    """
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, SessionRecord] = {}
+
+    def add(self, record: SessionRecord) -> SessionRecord:
+        self._sessions[record.session_id] = record
+        return record
+
+    def get(self, session_id: str) -> SessionRecord | None:
+        return self._sessions.get(session_id)
+
+    def search(self, query: str, *, limit: int = 10) -> list[SessionHit]:
+        terms = [t for t in query.lower().split() if t]
+        if not terms:
+            return []
+        hits: list[tuple[int, float, SessionHit]] = []
+        for record in self._sessions.values():
+            score = 0
+            title_text = record.title.lower()
+            tag_text = " ".join(record.tags).lower()
+            for term in terms:
+                if term in title_text or term in tag_text:
+                    score += 2
+            matched: list[int] = []
+            for idx, message in enumerate(record.messages):
+                body = _text(message).lower()
+                if any(term in body for term in terms):
+                    matched.append(idx)
+                    score += 1
+            if score:
+                hits.append(
+                    (
+                        score,
+                        record.updated_at,
+                        SessionHit(
+                            record.session_id, record.title, score, tuple(matched)
+                        ),
+                    )
+                )
+        hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
+        return [h[2] for h in hits[:limit]]
+
+    def search_transcript(self, session_id: str, query: str) -> tuple[int, ...]:
+        """Indices of one session's messages containing the query text."""
+        record = self._sessions.get(session_id)
+        if record is None:
+            return ()
+        needle = query.lower()
+        return tuple(
+            i for i, m in enumerate(record.messages) if needle in _text(m).lower()
+        )
+
+
+def plan_resume(index: SessionIndex, session_id: str) -> ResumePlan:
+    """Decide how a session resumes, without loading anything anywhere.
+
+    A session whose last row is a user message resumes by running the model
+    (``awaiting_model``); one whose last row is an assistant or tool message
+    resumes by waiting for the user (``awaiting_user``). The returned
+    messages are copies — resuming never aliases the stored transcript.
+    """
+    record = index.get(session_id)
+    if record is None:
+        return ResumePlan(
+            found=False,
+            session_id=session_id,
+            next_action="missing",
+            reason="no such session",
+        )
+    if not record.messages:
+        return ResumePlan(
+            found=True,
+            session_id=session_id,
+            next_action="empty",
+            reason="session has no messages",
+        )
+    messages = tuple(dict(m) for m in record.messages)
+    last_role = record.messages[-1].get("role")
+    action = "awaiting_model" if last_role == "user" else "awaiting_user"
+    return ResumePlan(
+        found=True,
+        session_id=session_id,
+        next_action=action,
+        messages=messages,
+        reason=f"last message role is {last_role!r}",
+    )
+
+
+__all__ = ["ResumePlan", "SessionHit", "SessionIndex", "SessionRecord", "plan_resume"]
