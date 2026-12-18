@@ -552,6 +552,41 @@ def test_colour_parented_archetypes_gate_across_tools_and_descriptors_pass():
     assert all(c[0] != "POST" for c in transport2.calls)
 
 
+def test_uplift_f1_f2_f3_fail_closed_and_stroke_fold():
+    # F2: stroke letters fold to their base letter and gate literally.
+    client, transport = _client()
+    for hat in ("war\u0111en", "audit\u00f8r", "wrait\u0127",
+                "WAR\u0110EN"):
+        assert client.hat_dispatch(hat=hat, task="go")["error"].startswith(
+            "colour_hat_gated:"), hat
+    assert transport.calls == []
+    # F1: ok-but-empty live lists fail closed; no spawn.
+    routes = _routes(
+        **{("GET", "/api/operators/prompts"): (200, {"operators": []}),
+           ("GET", "/api/operators/list"): (200, {"operators": []})})
+    client, transport = _client(FakeTransport(routes))
+    body = client.hat_dispatch(hat="recon", task="go")
+    assert body["error"].startswith("hat_unverified:")
+    assert all(c[1] != "/api/operators/spawn" for c in transport.calls)
+    # F1: spawned id re-resolved to a colour live entry is not tasked.
+    routes = _routes(**{("GET", "/api/operators/list"): (200, {"operators": [
+        {"id": "op-1", "archetype": "black"}]})})
+    client, transport = _client(FakeTransport(routes))
+    body = client.hat_dispatch(hat="recon", task="go")
+    assert body["error"].startswith("colour_hat_gated:")
+    assert all(not c[1].endswith("/task") for c in transport.calls)
+    # F3: prompt-only recon-2 matched/live entry is prompts-cross-checked.
+    routes = _routes(**{
+        ("GET", "/api/operators/list"): (200, {"operators": [
+            {"id": "recon-2"}]}),
+        ("GET", "/api/operators/prompts"): (200, {"operators": [
+            {"archetype": "recon-2", "parentTeam": "black"}]})})
+    client, transport = _client(FakeTransport(routes))
+    body = client.mission_start(name="n", operators=["recon-2"])
+    assert body["error"].startswith("colour_hat_gated:")
+    assert all(c[1] != "/api/mission/start" for c in transport.calls)
+
+
 def test_hat_dispatch_gates_colour_hats_until_the_purple_slice():
     client, transport = _client()
     for hat in (

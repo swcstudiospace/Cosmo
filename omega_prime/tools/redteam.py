@@ -175,6 +175,16 @@ def _unmapped_letter_fold(ch: str) -> str:
     parts = unicodedata.name(ch, "").split()
     if parts and len(parts[-1]) == 1 and parts[-1].isascii() and parts[-1].isalpha():
         return parts[-1]
+    # Stroke letters (đ/Đ, ħ/Ħ, ø/Ø): name ends in STROKE, base letter is
+    # the penultimate word (LATIN SMALL LETTER D WITH STROKE -> d).
+    if (
+        len(parts) >= 2
+        and parts[-1] == "STROKE"
+        and len(parts[-2]) == 1
+        and parts[-2].isascii()
+        and parts[-2].isalpha()
+    ):
+        return parts[-2].lower()
     return ch
 
 
@@ -304,10 +314,9 @@ def _looks_opaque_id(value: str) -> bool:
         return True
     if re.fullmatch(r"[0-9a-fA-F]{16,}", text) and any(ch.isdigit() for ch in text):
         return True
-    if any(ch.isdigit() for ch in text):
-        return True
-    if re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+", text):
-        return True
+    # A digit or '-'/'_' separator alone (recon-2, op-1) is a readable
+    # archetype/id, not an opaque identifier: treating it as explicit
+    # short-circuited the prompts cross-check for prompt-only archetypes.
     return bool(re.fullmatch(r"[A-Za-z0-9]{24,}", text))
 
 
@@ -498,6 +507,7 @@ def _candidate_identifiers(
                 and (
                     isinstance(value, collections)
                     or _looks_opaque_id(key)
+                    or isinstance(key, str)
                 )
             ):
                 found.append((key, False))
@@ -1154,14 +1164,45 @@ class RedteamClient:
                                 entry, frozenset({"archetype", "hat"})
                             )
                         )
+                    # Always cross-check prompts for a matched entry:
+                    # archetype under an unfamiliar field, the ident
+                    # itself (recon-2 style), or an id-only entry whose
+                    # prompt row is colour-parented must not clear on
+                    # the operators list alone.
+                    names = set(arch_names) | {ident}
+                    for entry in matched:
+                        names.update(_entry_value_strings(entry))
+                    prompts = _load_prompts()
+                    if prompts is None:
+                        return _unverified(ident)
+                    for name in names:
+                        for row in prompts:
+                            if _operator_is_colour(row) and _fold_matches(
+                                name,
+                                _entry_identity_strings(
+                                    row,
+                                    frozenset(
+                                        {"archetype", "hat", "name", "id"}
+                                    ),
+                                ),
+                            ):
+                                return _colour_refusal(
+                                    "tempest_mission_start", "operator", ident
+                                )
                     if arch_names:
-                        gate = _colour_prompt_for(arch_names)
-                        if gate is None:
-                            return _unverified(ident)
-                        if gate:
-                            return _colour_refusal(
-                                "tempest_mission_start", "operator", ident
+                        verified = any(
+                            not _operator_is_colour(row)
+                            and _fold_matches(
+                                arch,
+                                _entry_identity_strings(
+                                    row, _PROMPT_IDENTITY_KEYS
+                                ),
                             )
+                            for arch in arch_names
+                            for row in prompts
+                        )
+                        if not verified:
+                            return _unverified(ident)
                     continue
                 if entries is None or explicit:
                     return _unverified(ident)
@@ -1299,7 +1340,9 @@ class RedteamClient:
                 arch_names.update(
                     _entry_identity_strings(entry, frozenset({"archetype", "hat"}))
                 )
-            if arch_names:
+            # Always cross-check prompts (arch under any field, the id
+            # itself, or an id-only entry) before tasking.
+            if True:
                 prompts_resp = self._get(
                     "/api/operators/prompts", tool="tempest_operator_task"
                 )
@@ -1321,17 +1364,41 @@ class RedteamClient:
                         stage="dispatch",
                         operator=operator_id,
                     )
-                for name in arch_names:
+                names = set(arch_names) | {operator_id}
+                for entry in matched_entries:
+                    names.update(_entry_value_strings(entry))
+                for name in names:
                     for row in prompt_entries:
                         if _operator_is_colour(row) and _fold_matches(
                             name,
                             _entry_identity_strings(
-                                row, frozenset({"archetype", "hat", "name"})
+                                row,
+                                frozenset({"archetype", "hat", "name", "id"}),
                             ),
                         ):
                             return _colour_refusal(
                                 "tempest_operator_task", "operator", operator_id
                             )
+                if arch_names and not any(
+                    not _operator_is_colour(row)
+                    and _fold_matches(
+                        arch,
+                        _entry_identity_strings(
+                            row, frozenset({"archetype", "hat", "name"})
+                        ),
+                    )
+                    for arch in arch_names
+                    for row in prompt_entries
+                ):
+                    return _error(
+                        "operator_unverified",
+                        f"could not verify operator {operator_id!r} against "
+                        "the live prompts list; no task was sent",
+                        tool="tempest_operator_task",
+                        ok=False,
+                        stage="dispatch",
+                        operator=operator_id,
+                    )
         if not matched_entries:
             return _error(
                 "operator_unverified",
@@ -1579,8 +1646,11 @@ class RedteamClient:
             # spawn with backend colour grants. Fail closed if the
             # live lists cannot be read.
             live_rows: list[Any] = []
+            prompt_rows: list[Any] = []
             live_failed = False
-            for live_path in ("/api/operators/prompts", "/api/operators/list"):
+            for live_idx, live_path in enumerate(
+                ("/api/operators/prompts", "/api/operators/list")
+            ):
                 live = self._call(
                     "GET", live_path, tool="tempest_hat_dispatch",
                     bound_gateway=base,
@@ -1598,6 +1668,8 @@ class RedteamClient:
                     live_failed = True
                     break
                 live_rows.extend(live_entries)
+                if live_idx == 0:
+                    prompt_rows.extend(live_entries)
             if live_failed:
                 return _error(
                     "hat_unverified",
@@ -1621,6 +1693,28 @@ class RedteamClient:
                         stage="dispatch",
                         hat=hat,
                     )
+            # Positive verification, fail closed: ok-but-empty lists or a
+            # hat absent/raced out of both lists must not spawn. The hat
+            # must fold-match a non-colour prompt row identity.
+            if not any(
+                not _operator_is_colour(row)
+                and _fold_matches(
+                    hat,
+                    _entry_identity_strings(
+                        row, frozenset({"archetype", "hat", "name"})
+                    ),
+                )
+                for row in prompt_rows
+            ):
+                return _error(
+                    "hat_unverified",
+                    f"could not verify hat {hat!r} against the live "
+                    "prompts/operators list; no spawn was sent",
+                    tool="tempest_hat_dispatch",
+                    ok=False,
+                    stage="dispatch",
+                    hat=hat,
+                )
             spawned = self._call(
                 "POST",
                 "/api/operators/spawn",
@@ -1652,6 +1746,99 @@ class RedteamClient:
                 "error": "spawn answered without an operator id",
                 "result": spawned,
             }
+        # Re-resolve the spawned id against the live list before tasking
+        # it internally: a colour entry (or colour-parented archetype)
+        # returned/raced after spawn must not receive the task.
+        if _operator_is_colour(operator):
+            return _error(
+                "colour_hat_gated",
+                f"hat {hat!r} is a colour-team hat gated until the "
+                "Purple slice; no task was sent",
+                tool="tempest_hat_dispatch",
+                ok=False,
+                stage="task",
+                hat=hat,
+                operatorId=operator_id,
+            )
+        relisted = self._call(
+            "GET", "/api/operators/list", tool="tempest_hat_dispatch",
+            bound_gateway=base,
+        )
+        rdata = relisted.get("data") if relisted.get("ok") else None
+        rentries = (
+            rdata.get("operators") if isinstance(rdata, dict)
+            else rdata if isinstance(rdata, list) else None
+        )
+        rexisting = [
+            e for e in (rentries or [])
+            if operator_id in _entry_id_strings(e)
+        ]
+        if not isinstance(rentries, list) or not rexisting:
+            return _error(
+                "operator_unverified",
+                f"could not verify spawned operator {operator_id!r} "
+                "against the live operators list; no task was sent",
+                tool="tempest_hat_dispatch",
+                ok=False,
+                stage="task",
+                hat=hat,
+                operatorId=operator_id,
+            )
+        for entry in rexisting:
+            if _operator_is_colour(entry):
+                return _error(
+                    "colour_hat_gated",
+                    f"hat {hat!r} is a colour-team hat gated until the "
+                    "Purple slice; no task was sent",
+                    tool="tempest_hat_dispatch",
+                    ok=False,
+                    stage="task",
+                    hat=hat,
+                    operatorId=operator_id,
+                )
+            entry_archs = _entry_identity_strings(
+                entry, frozenset({"archetype", "hat"})
+            )
+            for name in entry_archs | {hat} | _entry_value_strings(entry):
+                for row in prompt_rows:
+                    if _operator_is_colour(row) and _fold_matches(
+                        name,
+                        _entry_identity_strings(
+                            row,
+                            frozenset({"archetype", "hat", "name", "id"}),
+                        ),
+                    ):
+                        return _error(
+                            "colour_hat_gated",
+                            f"hat {hat!r} is a colour-team hat gated until "
+                            "the Purple slice; no task was sent",
+                            tool="tempest_hat_dispatch",
+                            ok=False,
+                            stage="task",
+                            hat=hat,
+                            operatorId=operator_id,
+                        )
+            if entry_archs and not any(
+                not _operator_is_colour(row)
+                and _fold_matches(
+                    arch,
+                    _entry_identity_strings(
+                        row, frozenset({"archetype", "hat", "name"})
+                    ),
+                )
+                for arch in entry_archs
+                for row in prompt_rows
+            ):
+                return _error(
+                    "operator_unverified",
+                    f"could not verify spawned operator {operator_id!r} "
+                    "against the live prompts list; no task was sent",
+                    tool="tempest_hat_dispatch",
+                    ok=False,
+                    stage="task",
+                    hat=hat,
+                    operatorId=operator_id,
+                )
         quoted = (
             f"{task} (mission {mission_id})"
             if isinstance(mission_id, str) and mission_id

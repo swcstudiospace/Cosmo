@@ -168,10 +168,17 @@ exports it. They are
 gated like any other tool in the host; see [Tool host](tool-host.md)
 for the gate mechanics and the `--approve` flag. Until the Purple slice
 lands, the colour-team hats `specter`, `wraith`, `sentinel`, `warden`,
-`arbiter`, and `auditor` are gated in the retained MCP tools by
-tokenised alias matching (bare, black/blue/white-prefixed or reversed
-spellings, compact and `team`-suffixed forms, unicode/confusable-folded;
-no spawn or task request is sent for a gated value):
+`arbiter`, and `auditor` are refused on the retained MCP path only —
+they are not removed or gated end-to-end (see the repo-only removal
+below: the unauthenticated loopback backend and locally installed
+custom-skill copies still serve them) — by tokenised alias matching
+(bare, black/blue/white-prefixed or reversed spellings, compact and
+`team`-suffixed forms, unicode/confusable-folded including stroke
+letters đ/ħ/ø; no MCP spawn or task request is sent for a gated
+value). `tempest_hat_dispatch` additionally fails closed unless the
+hat positively matches a non-colour live prompt row, and re-resolves
+the spawned operator id against the live list/prompts before tasking
+it:
 `tempest_hat_dispatch` refuses them, `tempest_mission_start` refuses
 them anywhere in `operators` (string, mapping, or nested entries) and
 resolves string/explicit ids against the live operators list (a match
