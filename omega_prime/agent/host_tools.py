@@ -142,10 +142,19 @@ class HostBridge:
         # A name cached only by a live default remote directory (polled
         # before this bridge existed) is a remote-first shadow: the
         # local host tool reclaims it and the stale cache is evicted.
-        _evict_cached_name_from_default_remote_peers(tool.name)
         peers = _peer_names_for(self, "host")
-        if tool.name in peers:
-            raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
+        # A default-remote peer holding this name is a remote-first
+        # reclaim, not a hard refusal yet: eviction from those peers
+        # is deferred until ALL validation below has succeeded (just
+        # before storing), so a registration that fails validation
+        # cannot destroy a legitimate remote cache. Explicit peers
+        # were already refused above and are never reclaimed here.
+        reclaim_from_default_remote = tool.name in peers
+        if reclaim_from_default_remote and self._peer_names is not None:
+            if tool.name in _peer_name_set(self._peer_names):
+                raise ValueError(
+                    f"host tool {tool.name!r} would shadow a peer (remote) tool"
+                )
         if tool.name in self._tools:
             raise ValueError(f"host tool {tool.name!r} already registered")
         if not callable(tool.handler):
@@ -217,12 +226,25 @@ class HostBridge:
         # Cross-descriptor scan over the served list (existing tools +
         # this one): a directive split across host descriptors must not
         # evade the per-descriptor checks above.
-        if _served_listing_unsafe(
-            self.descriptors() + [stored.descriptor()], guarded
-        ):
+        # descriptors() serves sorted by name, so the check must run
+        # over the list in that same served order with the new tool
+        # inserted at its sorted position (not appended last).
+        served = sorted(
+            self.descriptors() + [stored.descriptor()],
+            key=lambda d: d.get("name") if isinstance(d.get("name"), str) else "",
+        )
+        if _served_listing_unsafe(served, guarded):
             raise ValueError(
                 f"host tool {tool.name!r} descriptor listing as served is instruction-shaped"
             )
+        # All validation passed: only now reclaim the name from any
+        # default remote peer cache, immediately before storing.
+        if reclaim_from_default_remote:
+            _evict_cached_name_from_default_remote_peers(tool.name)
+            if tool.name in _peer_names_for(self, "host"):
+                raise ValueError(
+                    f"host tool {tool.name!r} would shadow a peer (remote) tool"
+                )
         self._tools[tool.name] = stored
         # Return a snapshot, never the stored object: mutating the
         # returned tool's input_schema dict must not mutate registry state.

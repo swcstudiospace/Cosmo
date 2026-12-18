@@ -599,7 +599,7 @@ class ToolDirectory:
             _tool_references_guarded(t, peers)
             for t in self._tools
             if isinstance(t, dict)
-        )
+        ) or _served_listing_unsafe(self._tools, peers)
 
     def get(self, refresh: Any, *, now: float | None = None) -> list[dict[str, Any]]:
         moment = time.time() if now is None else now
