@@ -512,6 +512,46 @@ def test_live_resolution_keys_ids_and_confusable_regressions():
         {"hat": "scan", "grants": ["x"], "hasPrompt": False}]
 
 
+def test_colour_parented_archetypes_gate_across_tools_and_descriptors_pass():
+    # F-1/F-2: a live non-colour entry whose archetype is colour-parented
+    # in prompts gates in mission_start and operator_task alike.
+    # F-3: hat_dispatch folds case/whitespace and fails closed on an
+    # unrecognised live shape. F-4/F-5: descriptive metadata on a
+    # verified id passes; a prompt-only hyphenated archetype verifies.
+    routes = _routes(**{
+        ("GET", "/api/operators/list"): (200, {"operators": [
+            {"id": "op-9", "archetype": "stealthy"},
+            {"id": "op-1", "archetype": "recon"}]}),
+        ("GET", "/api/operators/prompts"): (200, {"operators": [
+            {"archetype": "stealthy", "parentTeam": "black"},
+            {"archetype": "recon"},
+            {"archetype": "recon-2"}]}),
+    })
+    routes[("POST", "/api/operators/op-9/task")] = (200, {"accepted": True})
+    client, transport = _client(FakeTransport(routes))
+    body = client.mission_start(name="n", operators=["stealthy"])
+    assert body["error"].startswith("colour_hat_gated:")
+    body = client.operator_task("op-9", "t", "d")
+    assert body["error"].startswith("colour_hat_gated:")
+    for hat in ("STEALTHY", "  stealthy "):
+        body = client.hat_dispatch(hat=hat, task="go")
+        assert body["error"].startswith("colour_hat_gated:"), hat
+    assert all(c[0] != "POST" for c in transport.calls)
+    assert client.operator_task("op-1", "t", "d")["data"]["accepted"] is True
+    assert client.mission_start(
+        name="n",
+        operators=[{"id": "op-1", "role": "rear", "level": 2, "enabled": True}],
+    )["ok"] is True
+    assert client.mission_start(name="n", operators=["recon-2"])["ok"] is True
+    routes2 = _routes(**{
+        ("GET", "/api/operators/prompts"): (200, {"rows": [
+            {"archetype": "stealthy", "parentTeam": "black"}]})})
+    client2, transport2 = _client(FakeTransport(routes2))
+    body = client2.hat_dispatch(hat="stealthy", task="go")
+    assert body["error"].startswith("hat_unverified:")
+    assert all(c[0] != "POST" for c in transport2.calls)
+
+
 def test_hat_dispatch_gates_colour_hats_until_the_purple_slice():
     client, transport = _client()
     for hat in (

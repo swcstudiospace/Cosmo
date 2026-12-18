@@ -411,47 +411,107 @@ def _entry_id_strings(entry: Any) -> set[str]:
 
 _FIELD_NAME_KEYS = _ENTRY_IDENTITY_KEYS | _TEAM_FIELDS | frozenset(
     {"uuid", "uid", "guid", "host", "target", "targets", "url", "grants",
-     "tools", "prompt", "prompts", "description", "task", "missionid"}
+     "tools", "prompt", "prompts", "description", "task", "missionid",
+     "role", "level", "enabled", "active", "priority", "count", "note",
+     "notes", "details", "metadata", "meta", "info", "data"}
 )
 
 
-def _candidate_identifiers(candidate: Any) -> list[tuple[str, bool]]:
-    """(identifier, explicit) pairs: mapping keys and all string values.
+def _fold_matches(candidate: str, values: Any) -> bool:
+    """True when a value folds (case/whitespace/confusables) to candidate."""
+    tokens = _hat_tokens(candidate)
+    if not tokens:
+        return False
+    compact = "".join(tokens)
+    for value in values:
+        if not isinstance(value, str):
+            continue
+        value_tokens = _hat_tokens(value)
+        if value_tokens == tokens or "".join(value_tokens) == compact:
+            return True
+    return False
 
-    Keys are identifiers unless they are known field names, so a
-    descriptor keyed by an operator id/archetype is resolved live.
-    Values under any field name count (the backend may resolve a
-    non-identity field differently); explicit means an id-bearing
-    field or an opaque-looking value.
+
+def _candidate_identifiers(
+    candidate: Any, _operator_context: bool = True
+) -> list[tuple[str, bool]]:
+    """(identifier, explicit_id) pairs requiring live verification.
+
+    Only id/archetype/hat identity fields, plain string operators, and
+    operator keys (keys of an operator-keyed descriptor with no identity
+    field of its own, or of an opaque-looking key) are mandatory
+    identifiers. Descriptive fields (``role``, level/flag metadata,
+    nested metadata, ...) are not verified: colour anywhere still gates
+    via :func:`_operator_is_colour`, but a verified id carrying
+    descriptive metadata must not fail closed on the metadata itself.
+    ``explicit_id`` is True only for id-bearing fields, whose values
+    must resolve in the live operators list; archetype-capable
+    identifiers (bare strings, archetype/hat values, operator keys) may
+    instead verify against live prompt rows, however opaque-looking.
     """
     if isinstance(candidate, str):
-        return [(candidate, _looks_opaque_id(candidate))]
+        return [(candidate, False)] if _operator_context else []
     if isinstance(candidate, Mapping):
+        def _is_identity(key: Any) -> bool:
+            return isinstance(key, str) and (
+                _norm_key(key) in _ENTRY_IDENTITY_KEYS
+                or "id" in _hat_tokens(key)
+            )
+
+        has_identity = any(_is_identity(key) for key in candidate)
+        collections = (Mapping, list, tuple, set, frozenset)
         found: list[tuple[str, bool]] = []
         for key, value in candidate.items():
             norm = _norm_key(key)
-            if isinstance(key, str) and norm and norm not in _FIELD_NAME_KEYS:
-                found.append((key, _looks_opaque_id(key)))
-            elif type(key) is int:
-                found.append((str(key), True))
             id_like = norm in _ENTRY_ID_KEYS or (
                 isinstance(key, str) and "id" in _hat_tokens(key)
             )
-            if isinstance(value, str):
-                found.append((value, id_like or _looks_opaque_id(value)))
-            elif type(value) is int:
-                found.append((str(value), id_like))
-            elif isinstance(value, (Mapping, list, tuple, set, frozenset)):
-                found.extend(_candidate_identifiers(value))
-            elif isinstance(value, (bool, float)):
-                found.append((str(value), False))
+            arch_like = norm in {"archetype", "hat"}
+            if id_like:
+                if isinstance(value, str):
+                    found.append((value, True))
+                elif type(value) is int:
+                    found.append((str(value), True))
+                elif isinstance(value, collections):
+                    found.extend(_candidate_identifiers(value, False))
+            elif arch_like:
+                if isinstance(value, str):
+                    found.append((value, False))
+                elif type(value) is int:
+                    found.append((str(value), False))
+                elif isinstance(value, (list, tuple, set, frozenset)):
+                    for item in value:
+                        if isinstance(item, str):
+                            found.append((item, False))
+                        elif type(item) is int:
+                            found.append((str(item), False))
+                        elif isinstance(item, collections):
+                            found.extend(_candidate_identifiers(item, False))
+                elif isinstance(value, Mapping):
+                    found.extend(_candidate_identifiers(value, False))
+            elif (
+                _operator_context
+                and not has_identity
+                and isinstance(key, str)
+                and norm
+                and norm not in _FIELD_NAME_KEYS
+                and (
+                    isinstance(value, collections)
+                    or _looks_opaque_id(key)
+                )
+            ):
+                found.append((key, False))
+                if isinstance(value, collections):
+                    found.extend(_candidate_identifiers(value, False))
+            elif isinstance(value, collections):
+                found.extend(_candidate_identifiers(value, False))
         return found
     if isinstance(candidate, (list, tuple, set, frozenset)):
         found = []
         for item in candidate:
-            found.extend(_candidate_identifiers(item))
+            found.extend(_candidate_identifiers(item, _operator_context))
         return found
-    if isinstance(candidate, (bool, int, float)):
+    if _operator_context and type(candidate) is int:
         return [(str(candidate), True)]
     return []
 
@@ -1025,69 +1085,108 @@ class RedteamClient:
                     operator=ident,
                 )
 
-            prompt_entries: list[Any] | None = None
-            prompts_tried = False
+            _prompts_cache: dict[str, Any] = {}
+
+            def _load_prompts() -> list[Any] | None:
+                if "entries" not in _prompts_cache:
+                    prompts_resp = self._get(
+                        "/api/operators/prompts", tool="tempest_mission_start"
+                    )
+                    pdata = (
+                        prompts_resp.get("data") if prompts_resp.get("ok") else None
+                    )
+                    loaded = (
+                        pdata.get("operators")
+                        if isinstance(pdata, dict)
+                        else pdata
+                        if isinstance(pdata, list)
+                        else None
+                    )
+                    _prompts_cache["entries"] = (
+                        loaded if isinstance(loaded, list) else None
+                    )
+                return _prompts_cache["entries"]
+
+            _PROMPT_IDENTITY_KEYS = frozenset({"archetype", "hat", "name"})
+
+            def _colour_prompt_for(names: Any) -> bool | None:
+                # True: a name is a colour prompt row; None: prompts
+                # unavailable/unrecognised; False: no colour match.
+                prompts = _load_prompts()
+                if prompts is None:
+                    return None
+                for name in names:
+                    for row in prompts:
+                        if _operator_is_colour(row) and _fold_matches(
+                            name, _entry_identity_strings(row, _PROMPT_IDENTITY_KEYS)
+                        ):
+                            return True
+                return False
+
             for ident, explicit in identifiers:
-                # Match against every value in a live entry (any field
-                # name), not only identity fields: a plain archetype
-                # string colour-parented under an unfamiliar field must
-                # still gate. entries=None (list failed/unrecognised)
-                # verifies nothing.
+                # Explicit ids match id fields only. Archetype-capable
+                # identifiers match any live value (a plain archetype
+                # colour-parented under an unfamiliar field must still
+                # gate) or a folded identity value. entries=None (list
+                # failed/unrecognised) verifies nothing.
                 matched = [
                     e
                     for e in (entries or [])
-                    if ident in _entry_value_strings(e)
-                    or ident in _entry_identity_strings(e)
+                    if ident in _entry_id_strings(e)
+                    if explicit
+                    else ident in _entry_value_strings(e)
+                    or _fold_matches(ident, _entry_identity_strings(e))
                 ]
                 for entry in matched:
                     if _operator_is_colour(entry):
                         return _colour_refusal(
                             "tempest_mission_start", "operator", ident
                         )
-                if not matched and (
-                    entries is None or explicit or _looks_opaque_id(ident)
-                ):
-                    return _unverified(ident)
-                if not matched:
-                    # Plain archetype identifiers fail closed too: they
-                    # must verify against live prompt rows (a colour-
-                    # parented archetype gates; no live row at all
-                    # verifies nothing).
-                    if not prompts_tried:
-                        prompts_tried = True
-                        prompts_resp = self._get(
-                            "/api/operators/prompts",
-                            tool="tempest_mission_start",
+                if matched:
+                    # An archetype-bearing live entry is not cleared by
+                    # the list alone: its archetype must also clear the
+                    # prompt rows (a colour-parented innocuous archetype
+                    # gates even when the entry itself carries no colour).
+                    arch_names: set[str] = set()
+                    for entry in matched:
+                        arch_names.update(
+                            _entry_identity_strings(
+                                entry, frozenset({"archetype", "hat"})
+                            )
                         )
-                        pdata = (
-                            prompts_resp.get("data")
-                            if prompts_resp.get("ok")
-                            else None
-                        )
-                        prompt_entries = (
-                            pdata.get("operators")
-                            if isinstance(pdata, dict)
-                            else pdata
-                            if isinstance(pdata, list)
-                            else None
-                        )
-                        if not isinstance(prompt_entries, list):
-                            prompt_entries = None
-                    if prompt_entries is None:
-                        return _unverified(ident)
-                    pmatched = [
-                        e
-                        for e in prompt_entries
-                        if ident in _entry_value_strings(e)
-                        or ident in _entry_identity_strings(e)
-                    ]
-                    for entry in pmatched:
-                        if _operator_is_colour(entry):
+                    if arch_names:
+                        gate = _colour_prompt_for(arch_names)
+                        if gate is None:
+                            return _unverified(ident)
+                        if gate:
                             return _colour_refusal(
                                 "tempest_mission_start", "operator", ident
                             )
-                    if not pmatched:
-                        return _unverified(ident)
+                    continue
+                if entries is None or explicit:
+                    return _unverified(ident)
+                # Archetype-capable identifiers (bare/arch/key, however
+                # opaque-looking) prompt-check before failing: a live
+                # non-colour prompt row verifies them, a colour row
+                # gates, and no row at all verifies nothing.
+                prompt_entries = _load_prompts()
+                if prompt_entries is None:
+                    return _unverified(ident)
+                pmatched = [
+                    e
+                    for e in prompt_entries
+                    if ident in _entry_value_strings(e)
+                    or _fold_matches(
+                        ident, _entry_identity_strings(e, _PROMPT_IDENTITY_KEYS)
+                    )
+                ]
+                for entry in pmatched:
+                    if _operator_is_colour(entry):
+                        return _colour_refusal(
+                            "tempest_mission_start", "operator", ident
+                        )
+                if not pmatched:
+                    return _unverified(ident)
         payload = {"name": name, "targets": targets, "operators": operators}
         return self._post(
             "/api/mission/start",
@@ -1182,7 +1281,7 @@ class RedteamClient:
                 stage="dispatch",
                 operator=operator_id,
             )
-        found = False
+        matched_entries: list[Any] = []
         for entry in entries:
             entry_ids = _entry_id_strings(entry)
             if operator_id in entry_ids:
@@ -1190,8 +1289,50 @@ class RedteamClient:
                     return _colour_refusal(
                         "tempest_operator_task", "operator", operator_id
                     )
-                found = True
-        if not found:
+                matched_entries.append(entry)
+        if matched_entries:
+            # A non-colour list entry is not cleared by the list alone:
+            # its archetype must also clear the prompt rows, so a
+            # colour-parented innocuous archetype cannot be tasked.
+            arch_names: set[str] = set()
+            for entry in matched_entries:
+                arch_names.update(
+                    _entry_identity_strings(entry, frozenset({"archetype", "hat"}))
+                )
+            if arch_names:
+                prompts_resp = self._get(
+                    "/api/operators/prompts", tool="tempest_operator_task"
+                )
+                pdata = prompts_resp.get("data") if prompts_resp.get("ok") else None
+                prompt_entries = (
+                    pdata.get("operators")
+                    if isinstance(pdata, dict)
+                    else pdata
+                    if isinstance(pdata, list)
+                    else None
+                )
+                if not isinstance(prompt_entries, list):
+                    return _error(
+                        "operator_unverified",
+                        f"could not verify operator {operator_id!r} against "
+                        "the live prompts list; no task was sent",
+                        tool="tempest_operator_task",
+                        ok=False,
+                        stage="dispatch",
+                        operator=operator_id,
+                    )
+                for name in arch_names:
+                    for row in prompt_entries:
+                        if _operator_is_colour(row) and _fold_matches(
+                            name,
+                            _entry_identity_strings(
+                                row, frozenset({"archetype", "hat", "name"})
+                            ),
+                        ):
+                            return _colour_refusal(
+                                "tempest_operator_task", "operator", operator_id
+                            )
+        if not matched_entries:
             return _error(
                 "operator_unverified",
                 f"operator {operator_id!r} is not in the live operators "
@@ -1277,22 +1418,6 @@ class RedteamClient:
                     "no synthesis was sent",
                     tool=tool, ok=False, stage="synthesize",
                 )
-            def _subset(supplied: Any, ledger_row: Any) -> bool:
-                if isinstance(supplied, Mapping):
-                    return isinstance(ledger_row, Mapping) and all(
-                        k in ledger_row and _subset(v, ledger_row[k])
-                        for k, v in supplied.items()
-                    )
-                if isinstance(supplied, (list, tuple)):
-                    return (
-                        isinstance(ledger_row, (list, tuple))
-                        and len(supplied) == len(ledger_row)
-                        and all(_subset(s, l) for s, l in zip(supplied, ledger_row))
-                    )
-                if isinstance(supplied, bool) or isinstance(ledger_row, bool):
-                    return type(supplied) is type(ledger_row) and supplied == ledger_row
-                return supplied == ledger_row
-
             def _row_id(row: Any) -> Any:
                 if isinstance(row, Mapping):
                     for k, v in row.items():
@@ -1467,10 +1592,12 @@ class RedteamClient:
                 live_entries = (
                     live_data.get("operators")
                     if isinstance(live_data, dict)
-                    else live_data if isinstance(live_data, list) else []
+                    else live_data if isinstance(live_data, list) else None
                 )
-                if isinstance(live_entries, list):
-                    live_rows.extend(live_entries)
+                if not isinstance(live_entries, list):
+                    live_failed = True
+                    break
+                live_rows.extend(live_entries)
             if live_failed:
                 return _error(
                     "hat_unverified",
@@ -1482,7 +1609,9 @@ class RedteamClient:
                     hat=hat,
                 )
             for row in live_rows:
-                if hat in _entry_value_strings(row) and _operator_is_colour(row):
+                if _operator_is_colour(row) and _fold_matches(
+                    hat, _entry_value_strings(row)
+                ):
                     return _error(
                         "colour_hat_gated",
                         f"hat {hat!r} is a colour-team hat gated until the "
