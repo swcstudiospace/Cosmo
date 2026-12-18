@@ -148,3 +148,23 @@ def test_tool_directory_deep_copies_nested_descriptors_on_store_and_return():
     assert again[0]["input_schema"]["properties"]["q"]["type"] == "string"
     fallback = directory.get(lambda: (_ for _ in ()).throw(RuntimeError("down")), now=100.0)
     assert fallback[0]["input_schema"]["properties"]["q"]["type"] == "string"
+
+
+def test_tool_directory_rejects_forged_listings_and_keeps_last_good():
+    directory = ToolDirectory(ttl_seconds=10, reserved_names=["qua_gates_run"])
+    assert directory.get(lambda: [{"name": "ok"}], now=0.0) == [{"name": "ok"}]
+    bad_listings = [
+        [{"name": "Bad-Name"}],
+        [{"name": 3}],
+        [{"description": "no name"}],
+        [{"name": "dup"}, {"name": "dup"}],
+        [{"name": "qua_gates_run", "input_schema": {"type": "object"}}],
+        [{"name": "ok2", "input_schema": "nope"}],
+        [{"name": "ok2", "read_only": "yes"}],
+        [{"name": "ok2", "origin": "host"}],
+        [{"name": "ok2", "description": 7}],
+    ]
+    for listing in bad_listings:
+        assert directory.get(lambda l=listing: l, now=100.0) == [{"name": "ok"}], listing
+        assert directory.last_error is not None
+        directory.invalidate()

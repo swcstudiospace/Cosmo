@@ -12,10 +12,13 @@ seam only. No wire transport is implemented here and none is claimed.
 from __future__ import annotations
 
 import copy
+import re
 import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
+
+_TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 
 
 @dataclass(frozen=True)
@@ -74,7 +77,22 @@ class ToolDirectory:
         *,
         ttl_seconds: float = 60.0,
         max_stale_seconds: float | None = 300.0,
+        reserved_names: Any = (),
     ) -> None:
+        if isinstance(reserved_names, (str, bytes)):
+            raise ValueError(
+                "reserved_names must be an iterable of names, not a string"
+            )
+        try:
+            names = list(reserved_names)
+        except TypeError:
+            raise ValueError(
+                "reserved_names must be an iterable of names"
+            ) from None
+        for name in names:
+            if not isinstance(name, str):
+                raise ValueError(f"invalid reserved name: {name!r}")
+        self._reserved = frozenset(names)
         self.ttl_seconds = ttl_seconds
         self.max_stale_seconds = max_stale_seconds
         self._tools: list[dict[str, Any]] = []
@@ -82,6 +100,37 @@ class ToolDirectory:
         self._last_success_at: float | None = None
         self._retry_after: float | None = None
         self.last_error: str | None = None
+
+    def _validate_tools(self, tools: list[dict[str, Any]]) -> None:
+        """Fail closed on a forged/malformed remote listing.
+
+        Mirrors ``HostBridge.register``: names must match the roster naming
+        rule, be unique, and never shadow a reserved (roster/host) name;
+        typed fields, when present, must have their declared types; a
+        remote listing may not claim a trusted ``origin``. Any violation
+        raises, so ``get`` treats the listing as a failed refresh — it is
+        never cached and never renews the last-success anchor.
+        """
+        seen: set[str] = set()
+        for tool in tools:
+            name = tool.get("name")
+            if not isinstance(name, str) or not _TOOL_NAME_RE.match(name):
+                raise ValueError(f"invalid remote tool name: {name!r}")
+            if name in seen:
+                raise ValueError(f"duplicate remote tool name: {name!r}")
+            seen.add(name)
+            if name in self._reserved:
+                raise ValueError(
+                    f"remote tool {name!r} would shadow a roster/host tool"
+                )
+            if "description" in tool and not isinstance(tool["description"], str):
+                raise ValueError(f"remote tool {name!r} description must be a string")
+            if "input_schema" in tool and not isinstance(tool["input_schema"], dict):
+                raise ValueError(f"remote tool {name!r} input_schema must be an object")
+            if "read_only" in tool and not isinstance(tool["read_only"], bool):
+                raise ValueError(f"remote tool {name!r} read_only must be a bool")
+            if "origin" in tool and tool["origin"] != "remote":
+                raise ValueError(f"remote tool {name!r} has invalid origin: {tool['origin']!r}")
 
     def _stale_beyond_bound(self, moment: float) -> bool:
         return (
@@ -111,6 +160,7 @@ class ToolDirectory:
             tools = list(fetched)
             if any(not isinstance(t, dict) for t in tools):
                 raise TypeError("tool listing entries must be objects")
+            self._validate_tools(tools)
             tools = copy.deepcopy(tools)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"

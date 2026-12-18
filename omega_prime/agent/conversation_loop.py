@@ -1065,9 +1065,10 @@ class PromptQueue:
     """
 
     def __init__(self) -> None:
-        # Entries are (item, kind snapshot at enqueue); the wrapper avoids
-        # keying by id(item)/item_id, which can be reused or mutated.
-        self._items: deque[tuple[PromptItem, str]] = deque()
+        # Entries are (item, kind/text/item_id snapshots at enqueue); the
+        # wrapper avoids keying by id(item)/item_id, which can be reused or
+        # mutated, and snapshots stop a holder rewriting the payload.
+        self._items: deque[tuple[PromptItem, str, str, str]] = deque()
 
     def submit(self, text: str, *, kind: str = "prompt") -> PromptItem:
         if not isinstance(text, str) or not text.strip():
@@ -1091,21 +1092,22 @@ class PromptQueue:
             raise ValueError(
                 f"cannot queue item with status {item.status!r}"
             )
-        if any(existing is item for existing, _kind in self._items):
+        if any(existing is item for existing, *_snap in self._items):
             raise ValueError("item is already queued")
         item.kind = effective_kind
         self._enqueue(item)
         return item
 
     def _enqueue(self, item: PromptItem) -> None:
-        # Snapshot the kind on the wrapper: callers can mutate item.kind
-        # after submitting, and steer ordering keeps the queued kind.
-        entry = (item, item.kind)
+        # Snapshot kind/text/item_id on the wrapper: callers can mutate the
+        # live item after submitting; ordering and execution keep the
+        # queued values.
+        entry = (item, item.kind, item.text, item.item_id)
         if item.kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
             # deque has no insert(); rotate so appendleft lands at pos.
             pos = 0
-            for _existing, existing_kind in self._items:
+            for _existing, existing_kind, *_snap in self._items:
                 if existing_kind == "steer":
                     pos += 1
                 else:
@@ -1121,7 +1123,9 @@ class PromptQueue:
         else:
             self._items.append(entry)
 
-    def _requeue(self, item: PromptItem, kind: str) -> None:
+    def _requeue(
+        self, item: PromptItem, kind: str, text: str | None = None, item_id: str | None = None
+    ) -> None:
         """Put a popped item back, honouring steer priority for new steers.
 
         A requeued prompt goes behind any steer items queued while it was
@@ -1129,12 +1133,12 @@ class PromptQueue:
         of queued prompts; a requeued steer returns to the front, ahead of
         later-submitted steers.
         """
-        entry = (item, kind)
+        entry = (item, kind, item.text if text is None else text, item.item_id if item_id is None else item_id)
         if kind == "steer":
             self._items.appendleft(entry)
             return
         pos = 0
-        for _existing, existing_kind in self._items:
+        for _existing, existing_kind, *_snap in self._items:
             if existing_kind == "steer":
                 pos += 1
             else:
@@ -1148,14 +1152,16 @@ class PromptQueue:
             self._items.appendleft(entry)
             self._items.rotate(pos)
 
-    def _pop_next(self) -> tuple[PromptItem, str] | None:
-        """Pop the next item with its queued-kind snapshot."""
+    def _pop_next(self) -> tuple[PromptItem, str, str, str] | None:
+        """Pop the next item, restoring its queued kind/text/item_id."""
         while self._items:
-            item, kind = self._items.popleft()
+            item, kind, text, item_id = self._items.popleft()
             if item.status is PromptStatus.QUEUED:
                 item.status = PromptStatus.ACTIVE
                 item.kind = kind
-                return item, kind
+                item.text = text
+                item.item_id = item_id
+                return item, kind, text, item_id
         return None
 
     def next(self) -> PromptItem | None:
@@ -1165,7 +1171,7 @@ class PromptQueue:
 
     def cancel_all(self, reason: str = "cancelled") -> int:
         count = 0
-        for item, _kind in self._items:
+        for item, *_snap in self._items:
             if item.status is PromptStatus.QUEUED:
                 item.status = PromptStatus.CANCELLED
                 item.error = reason
@@ -1175,7 +1181,7 @@ class PromptQueue:
 
     @property
     def pending(self) -> list[PromptItem]:
-        return [i for i, _k in self._items if i.status is PromptStatus.QUEUED]
+        return [i for i, *_snap in self._items if i.status is PromptStatus.QUEUED]
 
     def __len__(self) -> int:
         return len(self.pending)
@@ -1226,6 +1232,10 @@ class RunHandle:
         # reached a terminal event (e.g. paused during the emit and
         # requeued); such an item must not emit prompt_started again.
         self._started_ids: set[int] = set()
+        # Popped item whose prompt_started emit is in flight (not yet handed
+        # to the runner); finish() during that emit must cancel/count it.
+        self._started_item: PromptItem | None = None
+        self._started_item_id: str = ""
 
     # -- events ---------------------------------------------------------
     def _emit(self, kind: str, **detail: Any) -> AgentEvent:
@@ -1299,6 +1309,22 @@ class RunHandle:
         cancelled = self.queue.cancel_all(reason=f"run finished: {reason}")
         self.state = RunState.FINISHED
         self.finish_reason = reason
+        started = self._started_item
+        if started is not None and started.status is PromptStatus.ACTIVE:
+            # Popped by run_next but not yet run (finish() inside the
+            # prompt_started emit): cancel_all missed it, so count it here
+            # and give its prompt_started a terminal event before
+            # run_finished.
+            started.status = PromptStatus.CANCELLED
+            started.error = f"run finished: {reason}"
+            cancelled += 1
+            self._started_item = None
+            self._started_ids.discard(id(started))
+            self._emit(
+                "prompt_cancelled",
+                item_id=self._started_item_id or started.item_id,
+                error=started.error,
+            )
         self._emit("run_finished", reason=reason, cancelled=cancelled)
         return True
 
@@ -1315,7 +1341,7 @@ class RunHandle:
             if self.state is RunState.RUNNING:
                 self.state = RunState.IDLE
             return None
-        item, popped_kind = popped
+        item, popped_kind, popped_text, popped_id = popped
         self.state = RunState.RUNNING
         # Set the re-entrancy guard before prompt_started and keep it set
         # through prompt_done/prompt_failed: a subscriber calling
@@ -1323,10 +1349,12 @@ class RunHandle:
         # ahead of this item's runner.
         self._executing = True
         try:
+            self._started_item = item
+            self._started_item_id = popped_id
             if id(item) not in self._started_ids:
                 self._started_ids.add(id(item))
                 self._emit(
-                    "prompt_started", item_id=item.item_id, prompt_kind=popped_kind
+                    "prompt_started", item_id=popped_id, prompt_kind=popped_kind
                 )
             # A subscriber may pause()/finish() during prompt_started;
             # honour that before the runner runs. Paused work is requeued
@@ -1334,18 +1362,35 @@ class RunHandle:
             # semantics) and ahead of queued prompts; work on a terminal
             # run is cancelled, never run.
             if self.state is RunState.PAUSED:
+                self._started_item = None
+                item.text = popped_text
+                item.item_id = popped_id
+                item.kind = popped_kind
                 item.status = PromptStatus.QUEUED
-                self.queue._requeue(item, popped_kind)
+                self.queue._requeue(item, popped_kind, popped_text, popped_id)
                 return None
             if self.state in (RunState.FINISHED, RunState.FAILED):
-                item.status = PromptStatus.CANCELLED
-                item.error = (
-                    f"run finished: {self.finish_reason}"
-                    if self.finish_reason
-                    else "run finished before item ran"
-                )
+                self._started_item = None
+                if item.status is not PromptStatus.CANCELLED:
+                    # finish() normally already cancelled+emitted this item;
+                    # emit the terminal event only when it did not.
+                    item.status = PromptStatus.CANCELLED
+                    item.error = (
+                        f"run finished: {self.finish_reason}"
+                        if self.finish_reason
+                        else "run finished before item ran"
+                    )
+                    self._emit(
+                        "prompt_cancelled", item_id=popped_id, error=item.error
+                    )
                 self._started_ids.discard(id(item))
                 return None
+            # Undo any mutation made during the prompt_started emit, then
+            # hand the queued payload to the runner.
+            self._started_item = None
+            item.text = popped_text
+            item.item_id = popped_id
+            item.kind = popped_kind
             try:
                 item.result = self.runner(item)
             except Exception as exc:  # runner failure fails item and run

@@ -33,6 +33,14 @@ class MemoryRequest:
                 return "remember text must be a string"
             if not self.text.strip():
                 return "remember requires non-empty text"
+            stripped = self.text.lstrip()
+            # Refuse to persist text shaped like a protected transcript
+            # row (system prompt / compaction summary) copied in from a
+            # resumed session: such rows are not user memories.
+            if stripped.startswith("<context_summary") or stripped.lower().startswith(
+                "system:"
+            ):
+                return "remember text must not be a system or summary row"
         if self.operation == "recall":
             if not isinstance(self.query, str):
                 return "recall query must be a string"

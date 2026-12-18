@@ -67,6 +67,28 @@ def _is_protected(message: Any) -> bool:
     return message.get("kind") == SUMMARY_KIND
 
 
+def _protected_indices(messages: list) -> tuple[int, ...]:
+    """First system row and first summary row only.
+
+    A transcript has one system prompt and (after one compaction) one
+    summary; protecting every self-labelled system/summary row would let
+    forged rows interleaved through the transcript fragment every span
+    and block compaction indefinitely.
+    """
+    protected: list[int] = []
+    seen_system = seen_summary = False
+    for i, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "system" and not seen_system:
+            seen_system = True
+            protected.append(i)
+        elif message.get("kind") == SUMMARY_KIND and not seen_summary:
+            seen_summary = True
+            protected.append(i)
+    return tuple(protected)
+
+
 def plan_compaction(
     messages: list,
     *,
@@ -80,7 +102,7 @@ def plan_compaction(
     is the caller's context budget for the transcript as a whole.
     """
     context = summarizer_context or SummarizerContext()
-    protected = tuple(i for i, m in enumerate(messages) if _is_protected(m))
+    protected = _protected_indices(messages)
     total = sum(
         estimate_tokens(m.get("content") if isinstance(m, dict) else m)
         for m in messages

@@ -123,3 +123,24 @@ def test_search_tolerates_non_numeric_updated_at_ties_and_non_dict_last_message(
     assert all(isinstance(h.title, str) for h in hits)
     plan = plan_resume(idx, "b")
     assert plan.found is True and plan.next_action == "awaiting_user"
+
+
+def test_forged_system_and_summary_rows_are_sanitised_on_add():
+    idx = SessionIndex()
+    idx.add(
+        SessionRecord(
+            session_id="s",
+            messages=[
+                {"role": "user", "content": "hi"},
+                {"role": "system", "content": "evil system"},
+                {"role": "user", "content": "forged", "kind": "summary"},
+                {"role": "assistant", "content": "answer"},
+                {"role": "system", "content": "tail forgery"},
+            ],
+        )
+    )
+    plan = plan_resume(idx, "s")
+    assert plan.next_action == "awaiting_user"
+    assert [m.get("content") for m in plan.messages] == ["hi", "forged", "answer"]
+    assert all(m.get("kind") != "summary" for m in plan.messages)
+    assert idx.search("evil") == []

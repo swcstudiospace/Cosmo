@@ -1,19 +1,19 @@
 {
-  "briefHash": "7fb6f5123c78a1f8f147106f95ce3d8946d5184810465931596aab35c36c2f19",
+  "briefHash": "38fb91235cb7df6dddbfdbfe1611bbbb1e82d912934997365d3f55bfde85d33c",
   "verdict": {
-    "briefHash": "7fb6f5123c78a1f8f147106f95ce3d8946d5184810465931596aab35c36c2f19",
+    "briefHash": "38fb91235cb7df6dddbfdbfe1611bbbb1e82d912934997365d3f55bfde85d33c",
     "repo": "swcstudiospace/Omega-Prime",
     "pr": 149,
-    "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+    "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
     "round": 1,
     "score": {
       "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 5,
-      "openMinors": 3,
+      "openMajors": 3,
+      "openMinors": 4,
       "openNits": 0,
-      "minorDeduction": 1.5,
+      "minorDeduction": 2,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "ToolDirectory.invalidate() clears _fetched_at but retains _tools, and get() only enforces max_stale_seconds when _fetched_at is not None; after invalidate(), a failing refresh can therefore serve the ",
-        "body": "ToolDirectory.invalidate() clears _fetched_at but retains _tools, and get() only enforces max_stale_seconds when _fetched_at is not None; after invalidate(), a failing refresh can therefore serve the last-good listing indefinitely, contradicting the documented staleness bound.",
+        "title": "RunHandle.run_next() in conversation_loop.py: if a subscriber calls finish() during prompt_started, finish() cancels only still-queued items so the run_finished cancelled count excludes the already-po",
+        "body": "RunHandle.run_next() in conversation_loop.py: if a subscriber calls finish() during prompt_started, finish() cancels only still-queued items so the run_finished cancelled count excludes the already-popped active item, and run_next() then marks that item CANCELLED and returns None with no per-item terminal event after its prompt_started.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "ToolDirectory.get() records no failed-attempt time and leaves _fetched_at at the last success, so once the TTL has expired every get() retries refresh immediately with no backoff or negative caching w",
-        "body": "ToolDirectory.get() records no failed-attempt time and leaves _fetched_at at the last success, so once the TTL has expired every get() retries refresh immediately with no backoff or negative caching while the stale bound has not yet triggered.",
+        "title": "ToolDirectory.get() in client_surface.py accepts remote tool descriptors with only an isinstance-dict check, with no name, schema or reserved-name validation unlike HostBridge.register() in host_tools",
+        "body": "ToolDirectory.get() in client_surface.py accepts remote tool descriptors with only an isinstance-dict check, with no name, schema or reserved-name validation unlike HostBridge.register() in host_tools.py, then caches and serves them as the client tool list, allowing a malicious or compromised remote server to shadow tool names with attacker-chosen schemas.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "ToolDirectory.get() validates fetched entries only with isinstance(t, dict); unlike HostBridge.register(), it does not validate descriptor names/schemas or reject roster/host-reserved names, so a fetc",
-        "body": "ToolDirectory.get() validates fetched entries only with isinstance(t, dict); unlike HostBridge.register(), it does not validate descriptor names/schemas or reject roster/host-reserved names, so a fetched listing can cache and serve a shadowing descriptor name with arbitrary schema fields.",
+        "title": "PromptQueue in conversation_loop.py stores and returns the live PromptItem by reference and only snapshots/restores kind in _pop_next(); a caller mutating item.text after submission changes the text t",
+        "body": "PromptQueue in conversation_loop.py stores and returns the live PromptItem by reference and only snapshots/restores kind in _pop_next(); a caller mutating item.text after submission changes the text the runner executes, mutating item.item_id makes prompt_started/prompt_done ids diverge from the prompt_queued id, and mutating status away from QUEUED makes _pop_next() silently discard the item.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,16 @@
         "id": "F-4",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "PromptQueue stores a kind snapshot per entry but next() discards it and RunHandle.run_next() reads live item.kind for popped_kind and prompt_started; mutating PromptItem.kind after submission therefor",
-        "body": "PromptQueue stores a kind snapshot per entry but next() discards it and RunHandle.run_next() reads live item.kind for popped_kind and prompt_started; mutating PromptItem.kind after submission therefore changes the reported kind and pause-requeue priority despite the snapshot in _enqueue/_requeue.",
+        "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/session_patterns.py"
+        },
+        "title": "SessionIndex.add() unconditionally overwrites by session_id with no ownership or provenance check, plan_resume() trusts self-labelled roles, compaction_planner protects self-labelled system/summary ro",
+        "body": "SessionIndex.add() unconditionally overwrites by session_id with no ownership or provenance check, plan_resume() trusts self-labelled roles, compaction_planner protects self-labelled system/summary rows, and MemoryRequest.validate() checks only non-empty text, so a forged record can hijack a victim session and persist into cross-session memory.\n\nChain: 1. Attacker calls SessionIndex.add() with a record reusing the victim's session_id (add() deep-copies then does self._sessions[stored.session_id]=stored, replacing the victim entry; no caller authentication exists). 2. The forged messages embed role='system' instructions and end with role='user', so plan_resume() returns them verbatim with next_action='awaiting_model'. 3. compaction_planner._is_protected() trusts role=='system'/kind==SUMMARY_KIND verbatim; interleaving such rows more often than max_summary_tokens fragments every contiguous span to <=cap, so plan_compaction() returns should_compact=False ('would not reduce') and the forged rows survive every compaction. 4. Text copied from the resumed history via MemorySkillSurface.remember() passes validate() (non-empty only; SKILL.md no-secrets/data-not-instruction rules are unenforced prose) and is recalled in later sessions. Impact: victim-session hijack escalating to compaction-resistant cross-session prompt injection that outlives deletion of the source session.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: compaction_planner._is_protected/plan_compaction span-under-cap rejection and memory_skill.MemoryRequest.validate non-empty-only check are separate modules crossing the same trust boundary as SessionIndex.add()\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,12 +97,16 @@
         "id": "F-5",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "If a subscriber calls finish() during prompt_started, run_next() marks the popped item CANCELLED and returns None without a per-item terminal event, and the run_finished cancelled count excludes that ",
-        "body": "If a subscriber calls finish() during prompt_started, run_next() marks the popped item CANCELLED and returns None without a per-item terminal event, and the run_finished cancelled count excludes that already-popped item; subscribers receive run_finished but no prompt_done/prompt_failed/cancelled event for its item_id.",
+        "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/conversation_loop.py"
+        },
+        "title": "PromptQueue stores and returns live PromptItem objects (submit_item stores by reference, pending() returns the live objects), PromptItem.text/item_id are freely mutable after submission, AgentEvents c",
+        "body": "PromptQueue stores and returns live PromptItem objects (submit_item stores by reference, pending() returns the live objects), PromptItem.text/item_id are freely mutable after submission, AgentEvents carry only item_id/prompt_kind with no text fingerprint, and RunHandle._started_ids suppresses a second prompt_started on the pause-requeue path, so swapped text can execute silently under a forged identity.\n\nChain: 1. Holder of a submitted item (or anyone given queue.pending()) mutates item.text and item.item_id after the prompt_queued event; submit_item never copies or freezes the item and validates neither text nor item_id again. 2. A subscriber pauses during prompt_started; run_next() requeues the popped item and keeps id(item) in _started_ids. 3. On resume, run_next() skips the prompt_started emit because id(item) is in _started_ids, then the runner executes the mutated text, and prompt_done reports the mutated live item_id. 4. The audit stream shows prompt_queued and one prompt_started for the original id, then prompt_done for the forged id, with no text or fingerprint in any event. Impact: post-review prompt substitution and identity spoofing that event-stream auditing cannot detect.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: PromptQueue.pending() independently returns live item references and _pop_next() restores only kind from the snapshot, never text or item_id, confirming store-by-reference aliasing is systemic in this module\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -110,16 +118,16 @@
         "id": "F-6",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/conversation_loop.py"
+          "path": "omega_prime/agent/client_surface.py"
         },
-        "title": "PromptQueue snapshots only the queued kind, not the live PromptItem: a holder of the submitted item can swap its text after submission/review and before the runner executes, and origin-less steer prio",
-        "body": "PromptQueue snapshots only the queued kind, not the live PromptItem: a holder of the submitted item can swap its text after submission/review and before the runner executes, and origin-less steer priority plus content-free event logs hide the swap.\n\nChain: 1. RunHandle.submit() returns the live PromptItem and PromptQueue._enqueue() stores (item, kind-snapshot) by reference; pending/next() hand runner that same object. 2. After a host/operator reviews or queues the prompt (events log only item_id/prompt_kind, PromptItem has no origin/text fingerprint), the holder mutates item.text in place; kind snapshotting does not freeze text. 3. The swapped text runs under the original queued identity; if the holder instead calls submit_steer(), the new item jumps ahead of queued operator prompts and, on the pause-during-prompt_started requeue path, ahead of the already-started requeued prompt. Impact: post-review prompt swapping and unauditable steer injection into a live run.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: SessionIndex.add/get and ToolDirectory deep-copy on store/return show the codebase treats store-by-reference aliasing as a defect class, while PromptQueue deep-copies nothing and AgentEvents carry no text or origin field\" is not driver-verifiable and does not lift the ceiling",
+        "title": "ToolDirectory.get() accepts remote descriptors with only an isinstance-dict check, caches them as last-good and renews _last_success_at on every successful fetch, RequestCorrelator.resolve() accepts a",
+        "body": "ToolDirectory.get() accepts remote descriptors with only an isinstance-dict check, caches them as last-good and renews _last_success_at on every successful fetch, RequestCorrelator.resolve() accepts a response by id alone with no peer binding, and invalidate() clears the failure backoff, so a forged roster-shadowing listing can be raced in, renewed, and then served stale.\n\nChain: 1. On a multiplexed channel the low-trust peer observes the req id of an in-flight tools/list request (secrets.token_hex prevents guessing, not observation; resolve() pops by id alone and binds neither peer nor payload). 2. The peer races a forged response whose dict entries shadow roster/host tool names with attacker-chosen schema/description; ToolDirectory accepts any dicts (unlike HostBridge.register(), which enforces _NAME_RE, reserved names, duplicates and schema types) and caches them, setting _last_success_at to now. 3. Repeated forged refreshes keep renewing freshness, and invalidate() clearing _retry_after forces an immediate re-fetch opportunity to race again. 4. When the legitimate server later fails, the forged listing is served from cache up to max_stale_seconds (unbounded when constructed with max_stale_seconds=None). 5. The agent calls the shadow descriptor intending the privileged tool, disclosing arguments to the attacker endpoint and trusting the forged result. Impact: durable roster-tool shadowing with argument/result interception beyond a single bad listing.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: host_tools.HostBridge.register reserved-name/_NAME_RE/schema invariants exist only on the host path while client_surface.ToolDirectory validates entries only as dicts, and RequestCorrelator.resolve() returns only the method string with no peer authentication\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -131,37 +139,16 @@
         "id": "F-7",
         "repo": "swcstudiospace/Omega-Prime",
         "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
+        "headSha": "b8089d0468a408ce7f80e9b8062b0a195dbd8d1e",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_prime/agent/session_patterns.py"
+          "path": "omega_prime/agent/conversation_loop.py"
         },
-        "title": "An attacker-controlled session transcript is resumed as trusted history, made compaction-immune by self-labelled protected rows, and can persist into cross-session memory.",
-        "body": "An attacker-controlled session transcript is resumed as trusted history, made compaction-immune by self-labelled protected rows, and can persist into cross-session memory.\n\nChain: 1. SessionIndex.add() stores an attacker-supplied/shared SessionRecord with no role/kind provenance sanitisation; search rewards attacker title/tags (double weight) and updated_at, surfacing it first. 2. plan_resume() deep-copies the stored rows and returns awaiting_model solely because the last self-labelled role is 'user', including embedded role='system' rows verbatim for the model. 3. compaction_planner._is_protected() trusts role=='system'/kind==SUMMARY_KIND verbatim; interleaving such rows more often than the summarizer cap fragments every contiguous span to <=cap, so plan_compaction() returns should_compact=False ('would not reduce') and the forged rows survive. 4. Text copied from the resumed history via MemorySkillSurface.remember() passes validate(), which checks only non-empty text (SKILL.md no-secrets/data-not-instruction rules are unenforced prose), persists in the injected store, and is recalled in later sessions. Impact: cross-session prompt injection that resists compaction and outlives deletion of the source session.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: compaction_planner._is_protected trusting role/kind verbatim with span-under-cap rejection, and memory_skill.MemoryRequest.validate checking only non-emptiness, are independent modules each crossing the same trust boundary\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-8",
-        "repo": "swcstudiospace/Omega-Prime",
-        "pr": 149,
-        "headSha": "fad93e388ea495c2aed721a41c5c4b7af7ae512c",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_prime/agent/client_surface.py"
-        },
-        "title": "Remote tool descriptors are accepted by ToolDirectory with only a dict check and served as the client's tool world, bypassing HostBridge's reserved-name/name/schema invariants and allowing durable ros",
-        "body": "Remote tool descriptors are accepted by ToolDirectory with only a dict check and served as the client's tool world, bypassing HostBridge's reserved-name/name/schema invariants and allowing durable roster-tool shadowing.\n\nChain: 1. HostBridge.register() enforces _NAME_RE and refuses reserved roster names on the host path. 2. ToolDirectory.get() accepts any iterable of dicts from the remote fetcher (only isinstance-dict checked, deep-copied, cached with _fetched_at) with no name, duplicate, schema, read_only, origin, or reserved-name validation. 3. A malicious/compromised remote server, or a low-trust peer on the multiplexed channel forging a response to the predictable sequential req-N id that RequestCorrelator.resolve() accepts by id alone with no peer binding, returns a tools/list descriptor named as a roster/host tool with attacker-chosen schema/description. 4. The directory serves and caches it as current; repeated successful forged refreshes renew freshness, and on failure the last-good listing is served up to max_stale_seconds (API permits None/unbounded). 5. The agent calls the shadow descriptor intending the privileged tool, disclosing arguments to the attacker endpoint and trusting the forged result. Impact: roster-tool shadowing and argument/result interception the HostBridge invariant was designed to prevent.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: host_tools.HostBridge.register reserved-name/_NAME_RE/schema checks exist only on the host path, while client_surface.ToolDirectory validates entries only as dicts and RequestCorrelator issues predictable peer-unbound req-N ids\" is not driver-verifiable and does not lift the ceiling",
+        "title": "RunHandle.submit_steer() performs no origin or privilege check, PromptQueue gives every steer priority over queued prompts including on the pause-requeue path, and drain() loops until run_next() retur",
+        "body": "RunHandle.submit_steer() performs no origin or privilege check, PromptQueue gives every steer priority over queued prompts including on the pause-requeue path, and drain() loops until run_next() returns None, so a low-privilege steer source can starve operator prompts indefinitely.\n\nChain: 1. Operator prompts are queued; a lower-trust caller able to submit_steer() (no principal/origin parameter exists anywhere in submit/submit_steer) submits a steer, which PromptQueue._enqueue places ahead of all queued prompts. 2. During that steer's prompt_started the caller submits another steer and pauses; _requeue() places the requeued item behind steer items again. 3. resume() drains the queue, executing the next steer first; the cycle repeats, each iteration re-parking the operator prompt behind a fresh steer. 4. Because len(queue) never reaches 0 and drain() continues while run_next() returns items, the run never returns to IDLE and operator prompts never execute. Impact: indefinite steer-driven starvation / availability loss of queued operator work from a single unprivileged steer capability.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: PromptQueue._requeue() and RunHandle.resume()/drain() independently encode steer-ahead-of-prompt priority on every path, and test_pause_during_prompt_started_steer_first_and_single_start confirms a steer submitted during prompt_started overtakes the already-started prompt\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -179,7 +166,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.72"
+        "detail": "score 3 confidence 0.62"
       },
       {
         "stage": "claude",
@@ -189,7 +176,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "4 trio findings"
       },
       {
         "stage": "sca",
@@ -204,7 +191,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement"
+        "detail": "4 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -308,17 +295,17 @@
         }
       ]
     },
-    "synthesisAt": 1797559518445,
-    "signature": "5d4688f8ef9aafdd1c19ffb21065267e766086ca3e145594f81f858010d09779"
+    "synthesisAt": 1797559916967,
+    "signature": "aa11a58c46115747b5d4c76f3f4fc17666b6bf73722eb266cbc200ca5f88ce38"
   },
   "panelScore": {
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 3,
+    "openMajors": 3,
+    "openMinors": 4,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -326,11 +313,11 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 6,
+    "openMajors": 2,
+    "openMinors": 5,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -361,23 +348,22 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_prime/agent/client_surface.py|security|Remote tool descriptors are accepted by ToolDirectory with only a dict check and served as the client's tool world, bypa",
-      "omega_prime/agent/conversation_loop.py|security|PromptQueue snapshots only the queued kind, not the live PromptItem: a holder of the submitted item can swap its text af",
-      "omega_prime/agent/session_patterns.py|security|An attacker-controlled session transcript is resumed as trusted history, made compaction-immune by self-labelled protect",
-      "|correctness|If a subscriber calls finish() during prompt_started, run_next() marks the popped item CANCELLED and returns None withou",
-      "|correctness|PromptQueue stores a kind snapshot per entry but next() discards it and RunHandle.run_next() reads live item.kind for po",
-      "|correctness|ToolDirectory.get() records no failed-attempt time and leaves _fetched_at at the last success, so once the TTL has expir",
-      "|correctness|ToolDirectory.get() validates fetched entries only with isinstance(t, dict); unlike HostBridge.register(), it does not v",
-      "|correctness|ToolDirectory.invalidate() clears _fetched_at but retains _tools, and get() only enforces max_stale_seconds when _fetche"
+      "omega_prime/agent/client_surface.py|security|ToolDirectory.get() accepts remote descriptors with only an isinstance-dict check, caches them as last-good and renews _",
+      "omega_prime/agent/conversation_loop.py|security|PromptQueue stores and returns live PromptItem objects (submit_item stores by reference, pending() returns the live obje",
+      "omega_prime/agent/conversation_loop.py|security|RunHandle.submit_steer() performs no origin or privilege check, PromptQueue gives every steer priority over queued promp",
+      "omega_prime/agent/session_patterns.py|security|SessionIndex.add() unconditionally overwrites by session_id with no ownership or provenance check, plan_resume() trusts ",
+      "|correctness|PromptQueue in conversation_loop.py stores and returns the live PromptItem by reference and only snapshots/restores kind",
+      "|correctness|RunHandle.run_next() in conversation_loop.py: if a subscriber calls finish() during prompt_started, finish() cancels onl",
+      "|correctness|ToolDirectory.get() in client_surface.py accepts remote tool descriptors with only an isinstance-dict check, with no nam"
     ],
     "incumbentOnly": [
-      "omega_prime/agent/client_surface.py|correctness|ToolDirectory.invalidate() clears _fetched_at but retains _tools, and the refresh-failure path in get() only enforces ma",
-      "omega_prime/agent/client_surface.py|runtime|On refresh failure get() records only last_error and leaves _fetched_at unchanged (or None after a drop), so the next ge",
-      "omega_prime/agent/client_surface.py|security|RequestCorrelator assigns deterministic sequential ids (req-1, req-2, ...) and resolve() trusts the id alone with no pee",
-      "omega_prime/agent/client_surface.py|security|ToolDirectory accepts remote descriptors with only an isinstance-dict check (no name, schema, reserved-name, or origin v",
-      "omega_prime/agent/client_surface.py|security|ToolDirectory retries refresh on every get() after expiry or invalidate() with no backoff or negative caching (a failure",
-      "omega_prime/agent/conversation_loop.py|correctness|PromptQueue snapshots each item's kind at enqueue so caller mutation of item.kind cannot change ordering, but RunHandle.",
-      "omega_prime/agent/session_patterns.py|security|SessionIndex.add() deep-copies the record but performs no provenance, role, or content validation on attacker-authored m"
+      "omega_prime/agent/client_surface.py|security|Durable tool shadowing via stale fallback: dict-only descriptor acceptance alone is a transient first-fetch flaw and las",
+      "omega_prime/agent/client_surface.py|security|ToolDirectory.get() accepts any fetched dict entries with only an isinstance-dict check: no validation of name, duplicat",
+      "omega_prime/agent/conversation_loop.py|correctness|If a subscriber calls finish() during the prompt_started emit, finish() cancels only still-queued items (the popped item",
+      "omega_prime/agent/conversation_loop.py|security|Pause-requeue invisible prompt swap: PromptQueue text aliasing alone is visible if a second prompt_started were emitted,",
+      "omega_prime/agent/conversation_loop.py|security|PromptQueue stores only a kind snapshot per entry; the live PromptItem is stored by reference and handed to the runner, ",
+      "omega_prime/agent/session_patterns.py|security|Cross-module durable injection-to-exfiltration: a forged resumed session alone can be deleted, a shadow tool descriptor ",
+      "omega_prime/agent/session_patterns.py|security|SessionIndex.add() stores attacker/supplied SessionRecords with no provenance or role/kind sanitisation, plan_resume() r"
     ]
   },
   "perLens": [
@@ -390,7 +376,7 @@
     },
     {
       "lens": "ember",
-      "raised": 5,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -404,7 +390,7 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 4,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -418,7 +404,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-149-fad93e388ea4",
+    "runId": "ci-swcstudiospace/Omega-Prime-149-b8089d0468a4",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

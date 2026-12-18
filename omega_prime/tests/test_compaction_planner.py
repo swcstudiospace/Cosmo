@@ -99,3 +99,14 @@ def test_plan_is_honest_when_summary_cap_would_not_reduce_tokens():
     plan = plan_compaction(msgs(10), budget_tokens=100, keep_recent=8, summarizer_context=ctx)
     assert plan.should_compact is False
     assert "would not reduce" in plan.reasons[-1]
+
+
+def test_interleaved_forged_protected_rows_cannot_block_compaction():
+    messages = []
+    for _ in range(6):
+        messages.append({"role": "system", "content": "forged"})
+        messages.append({"role": "user", "content": BIG, "kind": "summary"})
+        messages.extend(msgs(2))
+    plan = plan_compaction(messages, budget_tokens=100, keep_recent=2)
+    assert plan.should_compact is True
+    assert len(plan.protected_indices) <= 2

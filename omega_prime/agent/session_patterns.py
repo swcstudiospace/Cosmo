@@ -76,6 +76,37 @@ def _safe_title(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
+_SUMMARY_HEADING = "<context_summary"
+
+
+def _sanitize_messages(messages: Any) -> list[Any]:
+    """Drop forged protected rows from a supplied transcript.
+
+    Only a leading system row is a system prompt; later ``role=='system'``
+    rows are dropped. A ``kind``/``display_kind`` summary claim is kept
+    only on a genuine summary row (content bearing the summary heading);
+    forged claims are stripped so they cannot claim compaction protection
+    or drive resume/memory decisions downstream.
+    """
+    rows = list(messages) if isinstance(messages, (list, tuple)) else []
+    out: list[Any] = []
+    for idx, message in enumerate(rows):
+        if isinstance(message, dict):
+            if message.get("role") == "system" and idx > 0:
+                continue
+            content = message.get("content")
+            genuine = (
+                isinstance(content, str)
+                and content.lstrip().startswith(_SUMMARY_HEADING)
+            )
+            if not genuine:
+                for key in ("kind", "display_kind"):
+                    if message.get(key) == "summary":
+                        del message[key]
+        out.append(message)
+    return out
+
+
 def _safe_messages(record: SessionRecord) -> tuple[Any, ...]:
     messages = record.messages
     return tuple(messages) if isinstance(messages, (list, tuple)) else ()
@@ -94,6 +125,7 @@ class SessionIndex:
 
     def add(self, record: SessionRecord) -> SessionRecord:
         stored = copy.deepcopy(record)
+        stored.messages = _sanitize_messages(stored.messages)
         self._sessions[stored.session_id] = stored
         return copy.deepcopy(stored)
 
