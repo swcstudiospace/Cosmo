@@ -28,38 +28,58 @@ def runtime_src() -> Path:
     return checkout_root() / "prime-agent-runtime" / "src"
 
 
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+
+
 def _verify_checkout(root: Path) -> None:
     """Refuse to import ``rlm`` from an unverified checkout tree.
 
     A tree with ``runtime_src`` but no ``Cargo.toml`` marker (a partial
     or planted checkout) is never imported into the host process. When
     git metadata is present, HEAD must equal the pinned commit in
-    ``omega_prime/contracts/prime-agent.pin.json``.
+    ``omega_prime/contracts/prime-agent.pin.json``, the origin remote
+    must match the pin, the pinned tree object must exist in the local
+    object store, and the working tree must be clean — a HEAD-string
+    match alone proves nothing about the files about to be imported.
+    Symlinked markers/gitdir are refused so verification cannot be
+    redirected outside the checkout.
     """
-    if not (root / "Cargo.toml").is_file():
+    cargo = root / "Cargo.toml"
+    git_entry = root / ".git"
+    if cargo.is_symlink() or not cargo.is_file():
         raise ImportError(
             "prime runtime unavailable: prime-agent checkout is unverified "
             "(missing Cargo.toml marker; refusing to import runtime_src "
             "from a partially populated tree)"
         )
-    if not (root / ".git").exists():
+    if git_entry.is_symlink() or not git_entry.exists():
         raise ImportError(
             "prime runtime unavailable: prime-agent checkout is unverified "
             "(missing .git metadata; refusing to import runtime_src "
             "from a tree whose pinned commit cannot be verified)"
         )
+    if runtime_src().is_symlink():
+        raise ImportError(
+            "prime runtime unavailable: prime-agent checkout is unverified "
+            "(runtime_src is a symlink; refusing to import through it)"
+        )
     pin_path = Path(__file__).resolve().parents[1] / "contracts" / "prime-agent.pin.json"
     try:
-        pinned = json.loads(pin_path.read_text(encoding="utf-8"))["commit"]
+        pin = json.loads(pin_path.read_text(encoding="utf-8"))
+        pinned = pin["commit"]
     except (OSError, ValueError, KeyError) as exc:
         raise ImportError(
             "prime runtime unavailable: cannot read pinned prime-agent commit"
         ) from exc
     try:
-        result = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True, text=True, timeout=10, check=False,
-        )
+        result = _git(root, "rev-parse", "HEAD")
+        remote = _git(root, "config", "--get", "remote.origin.url")
+        tree = _git(root, "rev-parse", "--verify", f"{pinned}^{{tree}}")
+        status = _git(root, "status", "--porcelain", "--untracked-files=all")
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ImportError(
             "prime runtime unavailable: cannot verify prime-agent HEAD"
@@ -69,6 +89,23 @@ def _verify_checkout(root: Path) -> None:
         raise ImportError(
             f"prime runtime unavailable: prime-agent checkout HEAD {head!r} "
             f"does not match pinned commit {pinned!r}"
+        )
+    expected_remote = pin.get("remote")
+    if expected_remote and remote.stdout.strip() != expected_remote:
+        raise ImportError(
+            "prime runtime unavailable: prime-agent checkout origin "
+            "does not match the pinned remote"
+        )
+    if tree.returncode != 0:
+        raise ImportError(
+            "prime runtime unavailable: pinned prime-agent commit tree "
+            "is absent from the local object store"
+        )
+    if status.returncode != 0 or status.stdout.strip():
+        raise ImportError(
+            "prime runtime unavailable: prime-agent working tree is "
+            "dirty; refusing to import runtime_src that does not match "
+            "the pinned commit"
         )
 
 

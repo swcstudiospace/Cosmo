@@ -66,19 +66,18 @@ def test_crates_native_oserror_becomes_unavailable(tmp_path, monkeypatch):
     assert caught.value.code == "unavailable"
 
 
-def test_factory_enable_oserror_becomes_unavailable(tmp_path, monkeypatch):
+def test_factory_enable_oserror_propagates(tmp_path, monkeypatch):
     from omega_prime.prime_kernel import factory_api as factory_module
     from omega_prime.prime.kernel import FactoryRunRequest
 
     def boom(_root):
-        raise OSError("native bridge missing")
+        raise OSError("settings.json unwritable")
 
     monkeypatch.setattr(factory_module, "enable_factory", boom)
-    with pytest.raises(PrimeError) as caught:
+    with pytest.raises(OSError, match="unwritable"):
         _connector(tmp_path, lambda *_a: None).factory_run(
             FactoryRunRequest(spec_id="x")
         )
-    assert caught.value.code == "unavailable"
 
 
 def test_unreadable_submodule_reports_partial_state(tmp_path, monkeypatch):
@@ -91,8 +90,8 @@ def test_unreadable_submodule_reports_partial_state(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "iterdir", boom)
     ok, detail = check_submodules(tmp_path)
-    assert ok is True
-    assert "prime-agent submodule partially populated" in detail
+    assert ok is False
+    assert "prime-agent submodule is empty" in detail
 
 
 def test_cell_execution_importerror_propagates(tmp_path):
@@ -125,7 +124,10 @@ def test_bash_does_not_construct_kernel(tmp_path, monkeypatch):
     async def fake_run(command):
         return {"exit_code": 0, "stdout": command}
 
+    from omega_prime.prime_kernel import checkout as checkout_module
+
     monkeypatch.setattr(bash_module, "run_bash", fake_run)
+    monkeypatch.setattr(checkout_module, "ensure_runtime_imported", lambda: None)
     connector = _connector(tmp_path, lambda *_a: calls.append(1))
     assert connector.bash(BashRequest(command="true")) == {"exit_code": 0, "stdout": "true"}
     assert calls == []
