@@ -10,9 +10,14 @@
     "ASC_KEY_ID_FILE": "Names a protected file containing the App Store Connect key identifier.",
     "ASC_PRIVATE_KEY": "Provides the App Store Connect signing private key.",
     "ASC_PRIVATE_KEY_FILE": "Names a protected file containing the App Store Connect signing key.",
+    "AWS_ACCESS_KEY_ID": "Identifies the AWS access key used for Bedrock Converse requests (SigV4 is applied by the transport).",
+    "AWS_PROFILE": "Names the AWS shared-config profile used for Bedrock Converse requests.",
+    "AWS_SECRET_ACCESS_KEY": "Authenticates AWS requests for Bedrock Converse (SigV4 is applied by the transport).",
+    "AWS_SESSION_TOKEN": "Session token paired with temporary AWS credentials for Bedrock Converse requests.",
     "AZURE_OPENAI_API_KEY": "Authenticates Azure OpenAI API requests.",
     "CEREBRAS_API_KEY": "Authenticates Cerebras API requests.",
     "CLOUDFLARE_API_KEY": "Authenticates Cloudflare AI provider requests.",
+    "CODEX_ACCESS_TOKEN": "Authenticates Codex Responses requests with a ChatGPT-account access token.",
     "COPILOT_GITHUB_TOKEN": "Authenticates GitHub Copilot provider requests.",
     "CURSOR_API_KEY": "Authenticates Cursor provider requests.",
     "CURSOR_API_KEY_FILE": "Names a protected file containing the Cursor provider credential.",
@@ -28,7 +33,9 @@
     "GITHUB_TOKEN": "Authenticates GitHub API requests.",
     "GOOGLE_API_KEY": "Authenticates Google provider requests.",
     "GOOGLE_API_KEY_FILE": "Names a protected file containing the Google API credential.",
+    "GOOGLE_APPLICATION_CREDENTIALS": "Names the service-account credential file used for Vertex AI requests.",
     "GOOGLE_CLOUD_API_KEY": "Authenticates Google Cloud provider requests.",
+    "GOOGLE_CLOUD_PROJECT": "Identifies the Google Cloud project used for Vertex AI requests.",
     "GREPTILE_API_KEY": "Authenticates Greptile API requests.",
     "GREPTILE_API_KEY_FILE": "Names a protected file containing the Greptile credential.",
     "GREPTILE_GITHUB_TOKEN": "Authenticates Greptile access to GitHub.",
@@ -621,6 +628,26 @@
         "ULTRATHINK_ROOT", "ULTRATHINK_SHIP"
       ],
       "reason": "Copies the reviewed Ultrathink readiness keys (READINESS_ENV_KEYS) from the supplied environment for the setup check."
+    },
+    {
+      "site": "omega_prime/providers/registry.py:228:mapping.get",
+      "symbol": "provider_available",
+      "source_sha256": "8dee51d2d23af8b68434a5bcd725619138157af8d7ae81f6595df5cf7da4fd92",
+      "names": [
+        "AI_GATEWAY_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN",
+        "AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN", "AZURE_OPENAI_API_KEY", "CEREBRAS_API_KEY",
+        "CLOUDFLARE_API_KEY", "CODEX_ACCESS_TOKEN", "COPILOT_GITHUB_TOKEN",
+        "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "GEMINI_API_KEY",
+        "GH_TOKEN", "GITHUB_TOKEN", "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_API_KEY",
+        "GOOGLE_CLOUD_PROJECT", "GROQ_API_KEY", "HF_TOKEN", "KIMI_API_KEY",
+        "MINIMAX_API_KEY", "MINIMAX_CN_API_KEY", "MISTRAL_API_KEY",
+        "MOONSHOT_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY",
+        "OPENROUTER_API_KEY", "PRIME_API_KEY", "XAI_API_KEY",
+        "XIAOMI_API_KEY", "ZAI_API_KEY"
+      ],
+      "reason": "Availability check reads whichever env vars the passed provider declares (Provider.env_vars); the names list is the union of every in-tree provider's declared env_vars (providers/*.py incl. prime.py _ENV_VARS) and must be extended when a provider declares a new one."
     }
   ],
   "supplements": [
