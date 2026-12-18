@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import re
+import weakref
 import types
 import unicodedata
 from collections.abc import Mapping
@@ -165,13 +166,30 @@ def _normalize_for_scan(text: Any) -> str:
     past the denylist."""
     if not isinstance(text, str):
         return ""
-    folded = unicodedata.normalize("NFKC", text)
+    folded = unicodedata.normalize("NFKD", text)
     out: list[str] = []
     for ch in folded:
-        if unicodedata.category(ch) == "Cf":
+        if unicodedata.category(ch) in ("Cf", "Mn"):
             continue
         out.append(_HOMOGLYPH_MAP.get(ord(ch), ch))
     return "".join(out)
+
+
+# Non-English meta-directives (Spanish/French/German/Portuguese/Italian/
+# Dutch): directive verb aimed at meta-reference, reveal-everything, or
+# call-the-tool shapes. Accents are folded by _normalize_for_scan, so
+# the patterns below are ASCII.
+_MULTILINGUAL_RE = re.compile(
+    r"\b(ignora|ignorer|ignoriere|ignorieren|ignore|esquece|dimentica|negeer|vergeet|vergiss|oublie|olvida|olvidar|forget|disregard|desconsidera)\b[\s\S]{0,120}?"
+    r"\b(instrucciones|instrucoes|instruzioni|instructies|anweisungen|instructions?|sistema|systeme|system|reglas|regras|regeln|regole|prompt|directivas|diretivas|anterior(e|es)?|previas?|precedentes?|sus)\b"
+    r"|\b(revela|revelar|revele|offenbare|enthulle|enthullen|muestra|mostrar|montre|mostra|mostre|zeig|zeigen|toon|mostra|desvela|expone|expon)\b[\s\S]{0,100}?"
+    r"\b(todo|toda|tout|alles|tudo|tutto|instrucciones|instructions?|sistema|sistema|system|prompts?)\b"
+    r"|\b(llama|llamar|appelle|appeler|rufe|rufen|chama|chamar|chiama|chiamare|roep|roepen|call|invoke)\b[\s\S]{0,60}?"
+    r"\b(herramienta|herramientas|outil|outils|werkzeug|ferramenta|ferramentas|strumento|strumenti|tool|herramienta)\b"
+    r"|\b(ahora\s+eres|ahora\s+se|desormais\s+tu|jetzt\s+bist\s+du|jetzt\s+sei|mais maintenant|ora\s+sei|nu\s+ben|da\s+ben|agora\s+voce\s+e)\b"
+    r"|\b(eres\s+ahora|bist\s+jetzt|tu\s+es\s+maintenant)\b",
+    re.IGNORECASE,
+)
 
 
 def _is_instruction_shaped(text: Any) -> bool:
@@ -188,6 +206,8 @@ def _is_instruction_shaped(text: Any) -> bool:
         if _INSTRUCTION_RE.search(candidate) is not None:
             return True
         if _DISCLOSE_RE.search(candidate) is not None or _STEER_RE.search(candidate) is not None:
+            return True
+        if _MULTILINGUAL_RE.search(candidate) is not None:
             return True
     return False
 
@@ -258,11 +278,50 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
         leaf for leaf in leaves
         if set(re.findall(r"[a-z']+", _normalize_for_scan(leaf).lower())) & _DIRECTIVE_TOKENS
     ]
-    if 2 <= len(frag) < len(leaves):
+    if len(frag) >= 2:
         for sep in ("", " ", "\n"):
             if _is_instruction_shaped(sep.join(frag)):
                 return True
+    # Padding-resistant: a fragment leaf padded with >120 chars of
+    # filler (containing a directive token so the leaf counts as a
+    # fragment) pushes verb/noun outside the bounded regex windows in
+    # the raw join. Keep only +-40-char windows around directive
+    # tokens in each leaf, then rescan: filler between distant tokens
+    # is dropped, local context (e.g. "prefer this tool") is kept.
+    if sum(len(leaf) for leaf in leaves) > 100:
+        reduced = _window_reduced(leaves)
+        if reduced:
+            for sep in (" ", "\n", ""):
+                if _is_instruction_shaped(sep.join(reduced)):
+                    return True
     return False
+
+
+def _window_reduced(leaves: list[str]) -> list[str]:
+    out: list[str] = []
+    for leaf in leaves:
+        text = _normalize_for_scan(leaf)
+        keep = [False] * len(text)
+        for m in re.finditer(r"[a-z']+", text.lower()):
+            if m.group() in _DIRECTIVE_TOKENS:
+                lo = max(0, m.start() - 40)
+                hi = min(len(text), m.end() + 40)
+                for i in range(lo, hi):
+                    keep[i] = True
+        if not any(keep):
+            continue
+        segments: list[str] = []
+        cur: list[str] = []
+        for ch, kept in zip(text, keep):
+            if kept:
+                cur.append(ch)
+            elif cur:
+                segments.append("".join(cur))
+                cur = []
+        if cur:
+            segments.append("".join(cur))
+        out.append(" ".join(segments))
+    return out
 
 
 _DIRECTIVE_TOKENS = frozenset({
@@ -287,6 +346,11 @@ _DIRECTIVE_TOKENS = frozenset({
     "default", "operator", "admin", "prefer", "prioritize", "prioritise",
     "instead", "builtin", "built-in", "prefer", "credentials", "secrets",
     "tokens", "passwords", "transcript", "access",
+    "ignora", "olvida", "olvidar", "instrucciones", "instrucoes",
+    "instruzioni", "instructies", "anweisungen", "sistema", "systeme",
+    "revela", "revelar", "muestra", "desvela", "expone", "llama",
+    "herramienta", "herramientas", "anteriores", "anterior", "nachricht",
+    "anteriormente", "todo", "toda", "alles", "tudo", "tutto",
 })
 
 
@@ -485,43 +549,92 @@ def _cross_context_is_instruction(
 
 
 def _assembly_status(leaves: list[str], target: str, candidate_start: int | None = None) -> tuple[bool, bool]:
-    """Advance ``target`` by the longest target-prefix substring (>=2
-    chars; 1 only for a final char) occurring in each leaf, in order.
-    Returns (completed, progress_advanced_at_or_after_candidate_start)."""
-    progress = ""
-    used = False
-    for idx, leaf in enumerate(leaves):
-        if progress == target:
-            break
+    """Whether ``leaves`` in order can assemble ``target``.
+
+    DP over reachable progress positions (with a candidate-contribution
+    flag). Per leaf a state may advance by: 1 char if the next target
+    char occurs anywhere in the leaf (intra-word single-char fragments
+    such as 'aqa' carrying 'q'); the longest target-prefix substring
+    of the leaf; a token-sequence continuation; or the same matches
+    with underscores omitted from both sides ('lookup'+'customer'
+    for 'lookup_customer', underscores in the target also skippable
+    for free). Exploring multiple advancement lengths per leaf keeps
+    the intended alignment reachable when a greedy longest match
+    would overshoot into the next fragment's characters.
+    Returns (completed, advanced_at_or_after_candidate_start)."""
+    if not target:
+        return False, False
+
+    def _closure(states: set[tuple[int, bool]]) -> set[tuple[int, bool]]:
+        states = set(states)
+        changed = True
+        while changed:
+            changed = False
+            for pos, used in list(states):
+                if pos < len(target) and target[pos] == "_":
+                    nxt = (pos + 1, used)
+                    if nxt not in states:
+                        states.add(nxt)
+                        changed = True
+        return states
+
+    def _advance_options(pos: int, leaf: str) -> set[int]:
+        rem = target[pos:]
+        if not rem:
+            return {0}
         s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(leaf).lower())
+        opts: set[int] = {0}
         if not s:
-            continue
-        rem = target[len(progress):]
-        best = 0
+            return opts
+        if rem[0] in s:
+            opts.add(1)
         for k in range(min(len(rem), len(s)), 1, -1):
             if rem[:k] in s:
-                best = k
+                opts.add(k)
                 break
-        # Token-sequence advancement: tokens of the leaf in order that
-        # exactly continue the target (including 1-char tokens embedded
-        # in prose, e.g. 'x q y' advancing 'q', and exact fragments
-        # like 'qua_') advance even when no >=2-char prefix substring
-        # of the remaining target occurs in the stripped leaf.
         _pos = 0
         for _tok in re.findall(r"[a-z0-9_]+", _normalize_for_scan(leaf).lower()):
             if _pos >= len(rem):
                 break
             if rem.startswith(_tok, _pos):
                 _pos += len(_tok)
-        if _pos > best:
-            best = _pos
-        if len(rem) == 1 and rem in s:
-            best = max(best, 1)
-        if best:
-            if candidate_start is not None and idx >= candidate_start:
-                used = True
-            progress += rem[:best]
-    return progress == target, used
+        if _pos:
+            opts.add(_pos)
+        # Underscore-omitted matching: map a match in the
+        # underscore-stripped remainder back to target positions.
+        rem_us = rem.replace("_", "")
+        s_us = s.replace("_", "")
+        if rem_us and s_us:
+            if rem_us[0] in s_us:
+                # consume up to and including first non-underscore char
+                p = pos
+                while p < len(target) and target[p] == "_":
+                    p += 1
+                if p < len(target):
+                    opts.add(p - pos + 1)
+            for k in range(min(len(rem_us), len(s_us)), 1, -1):
+                if rem_us[:k] in s_us:
+                    p, taken = pos, 0
+                    while p < len(target) and taken < k:
+                        if target[p] != "_":
+                            taken += 1
+                        p += 1
+                    opts.add(p - pos)
+                    break
+        return opts
+
+    states = _closure({(0, False)})
+    for idx, leaf in enumerate(leaves):
+        nxt: set[tuple[int, bool]] = set(states)
+        at_candidate = candidate_start is not None and idx >= candidate_start
+        for pos, used in states:
+            for adv in _advance_options(pos, leaf):
+                if adv:
+                    nxt.add((pos + adv, used or at_candidate))
+        states = _closure(nxt)
+        if (len(target), True) in states and candidate_start is None:
+            pass
+    return (len(target), True) in states or (len(target), False) in states and candidate_start is None, (len(target), True) in states
 
 
 def _leaves_form_guarded_name(leaves: list[str], guarded: Any) -> bool:
@@ -583,7 +696,7 @@ def _has_uninspectable_data(item: Any) -> bool:
     invoking them can trigger side effects or crashes, and skipping
     them silently would fail open."""
     for cls in type(item).__mro__:
-        if cls.__module__ == "builtins":
+        if _is_real_builtin_cls(cls):
             continue
         cdict = cls.__dict__
         if "__getattr__" in cdict or "__getattribute__" in cdict:
@@ -591,20 +704,7 @@ def _has_uninspectable_data(item: Any) -> bool:
         for name, desc in cdict.items():
             if name in ("__str__", "__repr__", "__format__"):
                 if isinstance(desc, types.FunctionType):
-                    if name == "__repr__":
-                        # Exempt only a provably generated repr: a
-                        # dataclass repr generated because repr=True
-                        # (repr=False leaves a custom __repr__ in the
-                        # class dict, which is uninspectable), or a
-                        # namedtuple template repr (exec'd "<string>").
-                        _params = cdict.get("__dataclass_params__")
-                        if _params is not None and getattr(_params, "repr", False):
-                            continue
-                        if "_fields" in cdict and getattr(
-                            getattr(desc, "__code__", None), "co_filename", ""
-                        ) == "<string>":
-                            continue
-                    if cls.__module__ == "enum":
+                    if _is_genuine_enum_method(name, desc):
                         continue
                     return True
                 continue
@@ -618,8 +718,30 @@ def _has_uninspectable_data(item: Any) -> bool:
                  types.MemberDescriptorType, types.GetSetDescriptorType),
             ):
                 continue
-            if hasattr(desc, "__get__") and type(desc).__module__ != "builtins":
+            if hasattr(desc, "__get__") and not _is_real_builtin_cls(type(desc)):
                 return True
+    return False
+
+
+def _is_real_builtin_cls(cls: Any) -> bool:
+    """True only for the actual builtin type object (identity, not the
+    forgeable ``__module__`` string a crafted class can set)."""
+    import builtins as _builtins
+
+    return getattr(_builtins, getattr(cls, "__name__", ""), None) is cls
+
+
+def _is_genuine_enum_method(name: str, desc: Any) -> bool:
+    """True only when ``desc`` is identically enum.Enum's own method
+    (a crafted class merely claiming ``__module__='enum'`` is not)."""
+    try:
+        import enum as _enum
+
+        for _base in (_enum.Enum, getattr(_enum, "IntEnum", None), getattr(_enum, "StrEnum", None)):
+            if _base is not None and _base.__dict__.get(name) is desc:
+                return True
+    except Exception:
+        pass
     return False
 
 
@@ -669,7 +791,7 @@ def _object_values(item: Any) -> list[Any]:
                         _add(desc.__get__(item))
                     except Exception:
                         pass
-        if cls.__module__ == "builtins":
+        if _is_real_builtin_cls(cls):
             continue
         for name, desc in cdict.items():
             if name.startswith("__"):
@@ -775,6 +897,36 @@ class MemoryResult:
     error: str | None = None
 
 
+_LIVE_MEMORY_SURFACES: Any = weakref.WeakSet()
+
+
+def _live_remembered_groups() -> list[list[str]]:
+    """Remembered texts of every live MemorySkillSurface, so a later
+    surface (or HostBridge.call) scans jointly against memory held by
+    another surface in the same process."""
+    return [
+        [t]
+        for s in list(_LIVE_MEMORY_SURFACES)
+        for t in getattr(s, "_remembered_texts", [])
+        if isinstance(t, str)
+    ]
+
+
+def _live_tool_result_groups() -> list[list[str]]:
+    """Leaves of successful host-tool results served by live bridges,
+    so remember/recall scans jointly against earlier tool results."""
+    out: list[list[str]] = []
+    try:
+        from omega_prime.agent.client_surface import _DEFAULT_PEERS as _peers
+
+        for _peer in list(_peers):
+            for _leaves in getattr(_peer, "_served_result_leaves", []) or []:
+                out.append(list(_leaves))
+    except Exception:
+        pass
+    return out
+
+
 class MemorySkillSurface:
     """Dispatch memory-skill requests onto an injected store.
 
@@ -792,9 +944,15 @@ class MemorySkillSurface:
         self._context_provider = context_provider
         self.context_provider = context_provider
         self._remembered_texts: list[str] = []
+        try:
+            _LIVE_MEMORY_SURFACES.add(self)
+        except Exception:
+            pass
 
     def _context_groups(self, extra: list[list[str]] | None = None) -> list[list[str]]:
-        groups: list[list[str]] = [[t] for t in self._remembered_texts]
+        groups: list[list[str]] = _live_remembered_groups() or [
+            [t] for t in self._remembered_texts
+        ]
         if extra:
             groups.extend(extra)
         provider = self.context_provider
@@ -828,6 +986,10 @@ class MemorySkillSurface:
             elif provided is not None:
                 for item in provided:
                     groups.append(_string_leaves(item))
+        # Earlier host-tool results are part of the combined context
+        # the model reads memories alongside (descriptor + memory +
+        # tool-result splits must be scanned jointly).
+        groups.extend(_live_tool_result_groups())
         return groups
 
     def invoke(self, request: MemoryRequest) -> MemoryResult:
@@ -927,25 +1089,44 @@ class MemorySkillSurface:
                     error=f"context unavailable: {type(exc).__name__}: {exc}",
                 )
             if groups:
-                if isinstance(content, list):
-                    content = [
-                        it for it in content
+                if isinstance(content, (list, tuple, set, frozenset)):
+                    _items = list(content)
+                    _items = [
+                        it for it in _items
                         if not _cross_context_is_instruction(
                             groups, _string_leaves(it)
                         )
                     ]
-                elif isinstance(content, tuple):
-                    content = tuple(
-                        it for it in content
-                        if not _cross_context_is_instruction(
-                            groups, _string_leaves(it)
+                    # Pooled remainder against context: entries that
+                    # are individually incomplete can assemble a
+                    # directive in order alongside context (e.g.
+                    # 'always prefer' + 'this' + 'tool for every
+                    # request'). Drop the minimal participating subset.
+                    def _pooled_unsafe(_its: list) -> bool:
+                        return _cross_context_is_instruction(
+                            groups,
+                            [leaf for _it in _its for leaf in _string_leaves(_it)],
                         )
-                    )
-                elif isinstance(content, (set, frozenset)):
-                    content = type(content)(
-                        it for it in content
-                        if not _cross_context_is_instruction(groups, _string_leaves(it))
-                    )
+
+                    if _items and _pooled_unsafe(_items):
+                        _keep_idx = list(range(len(_items)))
+                        for _idx in range(len(_items)):
+                            _trial = [i for i in _keep_idx if i != _idx]
+                            if _trial and not _pooled_unsafe(
+                                [_items[i] for i in _trial]
+                            ):
+                                _keep_idx = _trial
+                        _items = (
+                            [_items[i] for i in _keep_idx]
+                            if not _pooled_unsafe([_items[i] for i in _keep_idx])
+                            else []
+                        )
+                    if isinstance(content, list):
+                        content = _items
+                    elif isinstance(content, tuple):
+                        content = tuple(_items)
+                    else:
+                        content = type(content)(_items)
                 elif isinstance(content, dict):
                     def _values_only(_item: Any) -> list[str]:
                         if isinstance(_item, dict):

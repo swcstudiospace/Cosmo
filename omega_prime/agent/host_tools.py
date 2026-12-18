@@ -39,6 +39,8 @@ from omega_prime.agent.client_surface import (
 )
 from omega_prime.agent.memory_skill import (
     _cross_context_is_instruction,
+    _live_remembered_groups,
+    _live_tool_result_groups,
     _is_directive_fragment,
     _is_instruction_shaped,
     _item_is_instruction,
@@ -90,7 +92,10 @@ class HostBridge:
     silently replace a roster tool.
     """
 
-    def __init__(self, reserved_names: Any = None, peer_names: Any = None) -> None:
+    def __init__(self, reserved_names: Any = None, peer_names: Any = None, context_provider: Any = None) -> None:
+        self._context_provider = context_provider
+        self.context_provider = context_provider
+        self._served_result_leaves: list[list[str]] = []
         if reserved_names is None:
             names = list(_default_reserved_names())
         elif isinstance(reserved_names, (str, bytes)):
@@ -420,6 +425,24 @@ class HostBridge:
                 contexts = [
                     _string_leaves(d) for d in self.descriptors()
                 ] + [_string_leaves(d) for d in _peer_listed_tools(self, "host")]
+            # Joint scan against remembered memory and earlier tool
+            # results: descriptor + memory + this result can assemble
+            # a directive that no single surface sees complete.
+            contexts.extend(_live_remembered_groups())
+            contexts.extend(_live_tool_result_groups())
+            _provider = getattr(self, "context_provider", None) or getattr(self, "_context_provider", None)
+            if _provider is not None:
+                try:
+                    _provided = _provider() if callable(_provider) else _provider
+                    if isinstance(_provided, (str, bytes)):
+                        contexts.append(_string_leaves(_provided))
+                    elif _provided is not None:
+                        for _item in _provided:
+                            contexts.append(_string_leaves(_item))
+                except Exception as exc:
+                    return HostToolResult(
+                        ok=False, tool=name, error=f"context unavailable: {exc}"
+                    )
             except Exception as exc:
                 return HostToolResult(
                     ok=False, tool=name, error=f"peer names unavailable: {exc}"
@@ -486,6 +509,10 @@ class HostBridge:
             for _text in final_rendered:
                 if _cross_context_is_instruction(contexts, [_text], guarded):
                     return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+        try:
+            self._served_result_leaves.append(list(final_leaves))
+        except Exception:
+            pass
         return HostToolResult(ok=True, tool=name, content=final_content)
 
 

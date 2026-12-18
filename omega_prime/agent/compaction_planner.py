@@ -91,10 +91,10 @@ class CompactionPlan:
     # Every span the mechanics layer must summarize: all instruction
     # spans (which may be separated by protected rows and so cannot be
     # one contiguous range) plus the primary over-budget span.
-    # ``summarize_range`` is the primary span for existing callers; when
-    # ``summarize_ranges`` holds more than that one span, mechanics
-    # MUST consume every range (a primary-only replay would leave the
-    # other instruction spans verbatim). ``keep_from_index`` is the
+    # ``summarize_range`` is the hull of every range, so a primary-only
+    # replay removes every instruction span; ``summarize_ranges``
+    # holds the precise spans (protected rows are in none of them).
+    # ``keep_from_index`` is the
     # first index of the verbatim tail (the kept recent rows); it is
     # never pushed past kept rows, so the keep_recent guarantee holds
     # even when an instruction row sits inside the recent window —
@@ -340,8 +340,14 @@ def plan_compaction(
     # instruction row sits inside the recent window (that row is in
     # ranges, not in the verbatim tail's kept set).
     hull = (ranges[0][0], ranges[-1][1])
-    if not any(hull[0] <= p < hull[1] for p in protected):
-        start, end = hull
+    # The primary range must alone remove every instruction span: a
+    # consumer replacing only summarize_range would otherwise keep
+    # earlier fragments verbatim before keep_from and they would
+    # reassemble across a protected row. So the primary is always the
+    # hull of all ranges; protected rows inside the hull are preserved
+    # by mechanics (they are in protected_indices and in no range of
+    # summarize_ranges, which remain the precise spans).
+    start, end = hull
     if overflow == 0:
         first_reason = "within budget but instruction-shaped rows would be kept verbatim"
     else:

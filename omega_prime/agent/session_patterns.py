@@ -145,14 +145,17 @@ def _is_unguessable(value: Any) -> bool:
         (c / n) * math.log2(c / n) for c in counts.values()
     )
     if n >= 32:
-        return len(set(value)) >= 10 and entropy_per_char >= 3.0
-    # Shorter values must be token-like (random hex/base64url): high
-    # diversity and entropy, alphanumeric/-/underscore only.
+        return len(set(value)) >= 8 and entropy_per_char >= 3.0
+    # The documented floor is _MIN_SESSION_ID_LENGTH (16): a random
+    # 16-31 char token (hex/base64url) meets it. Sample entropy and
+    # distinct-count thresholds above the floor reject legitimate
+    # short random tokens (a 16-char hex token has ~10 distinct
+    # chars in expectation), so token-like charset plus the global
+    # diversity/run/predictable-word checks above are the gate here.
     return (
-        n >= 20
+        n >= _MIN_SESSION_ID_LENGTH
         and all(ch.isalnum() or ch in "-_" for ch in value)
-        and len(set(value)) >= 12
-        and entropy_per_char >= 3.5
+        and len(set(value)) >= 8
     )
 
 

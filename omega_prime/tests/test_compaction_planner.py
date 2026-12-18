@@ -177,7 +177,11 @@ def test_second_instruction_span_after_protected_row_not_kept_verbatim():
     assert plan.summarize_range[1] > 6
     assert plan.keep_from_index > 6
     assert 1 in plan.protected_indices
-    assert not (plan.summarize_range[0] <= 1 < plan.summarize_range[1])
+    # Primary range is the hull of all ranges (covers both instruction
+    # spans so a primary-only replay is safe); the protected row is in
+    # no precise summarize_ranges span.
+    covered = {i for s in plan.summarize_ranges for i in range(s[0], s[1])}
+    assert 1 not in covered and 0 in covered and 6 in covered
 
 
 def test_split_leaf_instruction_row_not_kept_verbatim():
