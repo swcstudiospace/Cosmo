@@ -15,6 +15,7 @@ import asyncio
 import concurrent.futures
 import importlib
 import os
+import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -217,7 +218,7 @@ class KernelConnector:
         """
         try:
             return call()
-        except ImportError as exc:
+        except (ImportError, subprocess.TimeoutExpired) as exc:
             raise PrimeError(
                 "unavailable",
                 f"prime kernel/native bridge unavailable: {exc}",
@@ -236,7 +237,7 @@ class KernelConnector:
         """
         try:
             return call()
-        except (ImportError, OSError) as exc:
+        except (ImportError, OSError, subprocess.TimeoutExpired) as exc:
             raise PrimeError(
                 "unavailable",
                 f"prime kernel/native bridge unavailable: {exc}",
@@ -246,44 +247,43 @@ class KernelConnector:
         return self._bridge_entry(lambda: importlib.import_module(module))
 
     def cell(self, request: CellRequest) -> dict:
-        # ImportError (absent/unverified runtime) -> unavailable; genuine
-        # OSError from _kernel_for's mkdir/state access propagates.
+        # Guard construction only: ImportError there means absent/unverified
+        # runtime -> unavailable; genuine OSError from _kernel_for's
+        # mkdir/state access propagates. Execution is unguarded so an
+        # ImportError raised by user cell code propagates unchanged.
         kernel = self._guarded(lambda: self._kernel())
-        return self._guarded(lambda: _run(kernel.execute(request.code)))
+        return _run(kernel.execute(request.code))
 
     def factory_run(self, request: FactoryRunRequest) -> dict:
         factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
+        # mkdir is setup filesystem work: its OSError propagates unmasked.
+        (self._base / "prime-agent-dir").mkdir(parents=True, exist_ok=True)
         self._bridge_entry(
             lambda: _enable_factory(self._base, factory_api.enable_factory)
         )
-        return self._guarded(
-            lambda: _run(factory_api.factory_run(request.spec_id, name=request.name))
-        )
+        return _run(factory_api.factory_run(request.spec_id, name=request.name))
 
     def factory_status(self, request: RunRequest) -> dict:
         factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return self._guarded(lambda: _run(factory_api.factory_status(request.run_id)))
+        return _run(factory_api.factory_status(request.run_id))
 
     def factory_stop(self, request: RunRequest) -> dict:
         factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return self._guarded(lambda: _run(factory_api.factory_stop(request.run_id)))
+        return _run(factory_api.factory_stop(request.run_id))
 
     def factory_resume(self, request: RunRequest) -> dict:
         factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return self._guarded(lambda: _run(factory_api.factory_resume(request.run_id)))
+        return _run(factory_api.factory_resume(request.run_id))
 
     def factory_graph(self, request: FactoryGraphRequest) -> dict:
         factory_api = self._import_entry("omega_prime.prime_kernel.factory_api")
-        return self._guarded(lambda: factory_api.factory_graph(request.ref))
+        return factory_api.factory_graph(request.ref)
 
     def bash(self, request: BashRequest) -> dict:
-        def _entry() -> Any:
-            bash_api = importlib.import_module("omega_prime.prime_kernel.bash_api")
-            self._kernel()
-            return bash_api
-
+        # Single import; no redundant _kernel() probe (construction side
+        # effects / raw OSError). run_bash loads the runtime itself, so
+        # its ImportError is bridge absence -> unavailable.
         bash_api = self._import_entry("omega_prime.prime_kernel.bash_api")
-        self._guarded(_entry)
         return self._guarded(lambda: _run(bash_api.run_bash(request.command)))
 
     def skill_list(self, request: SkillListRequest) -> dict:
@@ -308,8 +308,9 @@ class KernelConnector:
 
 
 def _enable_factory(root: Path, enable_factory: Callable[[Path], Any]) -> None:
+    # Caller creates agent_dir outside _bridge_entry so mkdir OSError
+    # propagates; only enable_factory bridge failures become unavailable.
     agent_dir = root / "prime-agent-dir"
-    agent_dir.mkdir(parents=True, exist_ok=True)
     enable_factory(agent_dir)
     os.environ["PRIME_AGENT_CODING_AGENT_DIR"] = str(agent_dir)
 

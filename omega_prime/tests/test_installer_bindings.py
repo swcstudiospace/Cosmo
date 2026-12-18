@@ -391,7 +391,8 @@ def test_legacy_submodule_constants_remain_importable() -> None:
     # they are retained as deprecated aliases so any remaining importer
     # does not fail at import time.
     assert "prime-agent" in EMPTY_PRIME
-    assert INIT_COMMAND == "git submodule update --init prime-agent"
+    assert INIT_COMMAND == "git submodule update --init --recursive"
+    assert INIT_COMMAND in EMPTY_PRIME
 
 
 def test_populated_submodules_pass_as_legacy_checkouts(tmp_path: Path) -> None:

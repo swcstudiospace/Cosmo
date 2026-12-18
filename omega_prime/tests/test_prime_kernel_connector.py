@@ -95,6 +95,55 @@ def test_unreadable_submodule_reports_partial_state(tmp_path, monkeypatch):
     assert "prime-agent submodule partially populated" in detail
 
 
+def test_cell_execution_importerror_propagates(tmp_path):
+    class Kernel:
+        def execute(self, code):
+            raise ModuleNotFoundError("user cell import")
+
+    connector = _connector(tmp_path, lambda *_a: Kernel())
+    with pytest.raises(ModuleNotFoundError, match="user cell import"):
+        connector.cell(CellRequest(code="1"))
+
+
+def test_factory_mkdir_oserror_propagates(tmp_path, monkeypatch):
+    from omega_prime.prime_kernel import factory_api as factory_module
+    from omega_prime.prime.kernel import BashRequest, FactoryRunRequest
+
+    (tmp_path / "prime-agent-dir").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(factory_module, "enable_factory", lambda _r: None)
+    with pytest.raises(OSError):
+        _connector(tmp_path, lambda *_a: None).factory_run(
+            FactoryRunRequest(spec_id="x")
+        )
+
+
+def test_bash_does_not_construct_kernel(tmp_path, monkeypatch):
+    from omega_prime.prime_kernel import bash_api as bash_module
+    from omega_prime.prime.kernel import BashRequest
+
+    calls = []
+    async def fake_run(command):
+        return {"exit_code": 0, "stdout": command}
+
+    monkeypatch.setattr(bash_module, "run_bash", fake_run)
+    connector = _connector(tmp_path, lambda *_a: calls.append(1))
+    assert connector.bash(BashRequest(command="true")) == {"exit_code": 0, "stdout": "true"}
+    assert calls == []
+
+
+def test_runtime_refuses_tree_without_git(tmp_path, monkeypatch):
+    from omega_prime.prime_kernel import checkout as checkout_module
+
+    root = tmp_path / "prime-agent"
+    (root / "prime-agent-runtime" / "src" / "rlm").mkdir(parents=True)
+    (root / "Cargo.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(checkout_module, "checkout_root", lambda: root)
+    monkeypatch.setattr(checkout_module, "runtime_src", lambda: root / "prime-agent-runtime" / "src")
+    monkeypatch.setattr(checkout_module, "_RUNTIME", None)
+    with pytest.raises(ImportError, match="unverified"):
+        checkout_module.ensure_runtime_imported()
+
+
 def test_runtime_refuses_tree_without_cargo_marker(tmp_path, monkeypatch):
     from omega_prime.prime_kernel import checkout as checkout_module
 

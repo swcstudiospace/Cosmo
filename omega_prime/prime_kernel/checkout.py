@@ -43,7 +43,11 @@ def _verify_checkout(root: Path) -> None:
             "from a partially populated tree)"
         )
     if not (root / ".git").exists():
-        return
+        raise ImportError(
+            "prime runtime unavailable: prime-agent checkout is unverified "
+            "(missing .git metadata; refusing to import runtime_src "
+            "from a tree whose pinned commit cannot be verified)"
+        )
     pin_path = Path(__file__).resolve().parents[1] / "contracts" / "prime-agent.pin.json"
     try:
         pinned = json.loads(pin_path.read_text(encoding="utf-8"))["commit"]
@@ -56,7 +60,7 @@ def _verify_checkout(root: Path) -> None:
             ["git", "-C", str(root), "rev-parse", "HEAD"],
             capture_output=True, text=True, timeout=10, check=False,
         )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise ImportError(
             "prime runtime unavailable: cannot verify prime-agent HEAD"
         ) from exc
