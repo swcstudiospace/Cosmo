@@ -141,6 +141,12 @@ def _public_copy(record: SessionRecord) -> SessionRecord:
     return out
 
 
+def _denied_copy(record: SessionRecord) -> SessionRecord:
+    """Redacted copy for an unauthorized add(): only the id the caller
+    already presented is echoed; title, tags and transcript stay stored."""
+    return SessionRecord(session_id=record.session_id)
+
+
 def _safe_messages(record: SessionRecord) -> tuple[Any, ...]:
     messages = record.messages
     return tuple(messages) if isinstance(messages, (list, tuple)) else ()
@@ -172,7 +178,7 @@ class SessionIndex:
         presents the same non-empty owner that claimed the id (an
         existing unowned legacy record may be claimed by the first
         caller presenting an owner); otherwise the stored record wins
-        and is returned unchanged.
+        and a redacted copy (id only) is returned, never its contents.
         """
         stored = copy.deepcopy(record)
         if (
@@ -196,12 +202,12 @@ class SessionIndex:
             if not stored_owner:
                 # Legacy unowned record: first owner to present one claims it.
                 if not explicit_owner:
-                    return _public_copy(existing)
+                    return _denied_copy(existing)
             elif (
                 not explicit_owner
                 or not secrets.compare_digest(explicit_owner, stored_owner)
             ):
-                return _public_copy(existing)
+                return _denied_copy(existing)
             effective_owner = explicit_owner
         stored.owner = effective_owner
         self._sessions[stored.session_id] = stored

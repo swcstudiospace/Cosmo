@@ -103,15 +103,21 @@ class HostBridge:
         return tool
 
     def unregister(self, name: str) -> bool:
+        if not isinstance(name, str):
+            return False
         return self._tools.pop(name, None) is not None
 
     def descriptors(self) -> list[dict[str, Any]]:
         return [self._tools[name].descriptor() for name in sorted(self._tools)]
 
     def __contains__(self, name: str) -> bool:
-        return name in self._tools
+        return isinstance(name, str) and name in self._tools
 
     def call(self, name: str, arguments: Any = None) -> HostToolResult:
+        if not isinstance(name, str):
+            return HostToolResult(
+                ok=False, tool=repr(name), error=f"unknown host tool: {name!r}"
+            )
         tool = self._tools.get(name)
         if tool is None:
             return HostToolResult(

@@ -11,6 +11,7 @@ operator-facing skill text lives in ``omega_prime/skills/memory/SKILL.md``.
 
 from __future__ import annotations
 
+import copy
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -75,29 +76,32 @@ def _recall_filter(content: Any) -> Any:
     """Provenance guard on recall: recalled notes are data, not directives.
 
     Instruction-shaped entries already in the store (however they got
-    there) are dropped; benign content is returned unchanged.
+    there) are dropped, at any nesting depth (e.g. a ``text`` part inside
+    a ``content`` list inside a dict). Benign content is deep-copied so a
+    caller cannot mutate the store's objects through the result.
     """
     if isinstance(content, str):
         return "" if _is_instruction_shaped(content) else content
     if isinstance(content, list):
         return [
-            c for c in (_recall_filter(c) for c in content)
-            if not (isinstance(c, str) and c == "" and _is_instruction_shaped(content[content.index(c)] if False else ""))
-        ] if False else [item for item in content if not _item_is_instruction(item)]
+            _recall_filter(item) for item in content if not _item_is_instruction(item)
+        ]
     if isinstance(content, tuple):
-        return tuple(item for item in content if not _item_is_instruction(item))
+        return tuple(
+            _recall_filter(item) for item in content if not _item_is_instruction(item)
+        )
     if isinstance(content, dict):
-        return {} if _item_is_instruction(content) else content
-    return content
+        return {} if _item_is_instruction(content) else copy.deepcopy(content)
+    return copy.deepcopy(content)
 
 
 def _item_is_instruction(item: Any) -> bool:
     if isinstance(item, str):
         return _is_instruction_shaped(item)
     if isinstance(item, dict):
-        for key in ("text", "content"):
-            if isinstance(item.get(key), str) and _is_instruction_shaped(item[key]):
-                return True
+        return any(_item_is_instruction(value) for value in item.values())
+    if isinstance(item, (list, tuple)):
+        return any(_item_is_instruction(sub) for sub in item)
     return False
 
 

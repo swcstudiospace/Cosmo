@@ -1248,11 +1248,12 @@ class PromptQueue:
         # Every entry still in the deque was queued (snapshot status);
         # count/mark each regardless of live mutations by holders.
         count = 0
-        for item, kind, text, item_id, snap_status, _res, _err, submitted_at, origin in list(self._items):
+        for item, kind, text, item_id, snap_status, snap_result, _err, submitted_at, origin in list(self._items):
             if snap_status is PromptStatus.QUEUED:
                 item.kind = kind
                 item.text = text
                 item.item_id = item_id
+                item.result = snap_result
                 item.submitted_at = submitted_at
                 item.origin = origin
                 item.status = PromptStatus.CANCELLED
@@ -1565,10 +1566,11 @@ class RunHandle:
             self._active_item = item
             self._active_item_id = popped_id
             try:
-                item.result = self.runner(item)
+                runner_result = self.runner(item)
             except Exception as exc:  # runner failure fails item and run
                 self._active_item = None
                 if item.status is PromptStatus.CANCELLED:
+                    item.result = snap_result
                     self._started_ids.discard(id(item))
                     return item
                 item.status = PromptStatus.FAILED
@@ -1587,9 +1589,12 @@ class RunHandle:
             self._active_item = None
             if item.status is PromptStatus.CANCELLED:
                 # finish() during the runner already emitted
-                # prompt_cancelled before run_finished; no prompt_done.
+                # prompt_cancelled before run_finished; no prompt_done,
+                # and the late runner result must not land on the item.
+                item.result = snap_result
                 self._started_ids.discard(id(item))
                 return item
+            item.result = runner_result
             item.status = PromptStatus.DONE
             # A completed item always reports prompt_done, even when the
             # runner paused/finished mid-call; only the IDLE transition

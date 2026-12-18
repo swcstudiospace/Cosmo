@@ -1,1 +1,296 @@
-{}
+{
+  "briefHash": "15e4e8d7833ac48b452f80a06757f03e7448cf3694230a1e9d5322c1ff2ff387",
+  "verdict": {
+    "briefHash": "15e4e8d7833ac48b452f80a06757f03e7448cf3694230a1e9d5322c1ff2ff387",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 149,
+    "headSha": "1af19d30eb141934d9d42169ff423201eddd5ff6",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 149,
+        "headSha": "1af19d30eb141934d9d42169ff423201eddd5ff6",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/session_patterns.py"
+        },
+        "title": "SessionIndex._sanitize_messages keeps any leading role=system row unconditionally and any shape-genuine <context_summary> row with its summary-kind claim, with no trusted_system/trusted_summary anchor",
+        "body": "SessionIndex._sanitize_messages keeps any leading role=system row unconditionally and any shape-genuine <context_summary> row with its summary-kind claim, with no trusted_system/trusted_summary anchor check of the kind compaction_planner and memory_skill require. A directive that memory_skill.MemoryRequest.validate/invoke refuses to persist (system:/<context_summary>-shaped or instruction-shaped text) therefore persists unchanged through the session channel and is returned by plan_resume as resumed transcript context, where a downstream model treats leading system and summary rows as privileged context.\n\nChain: 1) Attacker controls content that becomes a SessionRecord destined for a victim-owned SessionIndex (imported/shared/resumed transcript, or untrusted content materialised as a session) and places the directive at message 0 with role=system, or as a user row '<context_summary version=\"1\">...directive...</context_summary>' with kind/display_kind=SUMMARY_KIND. 2) SessionIndex.add() calls _sanitize_messages(): idx==0 system rows are kept verbatim and _is_genuine_summary() shape-only rows are kept with their claim; no anchor comparison. 3) plan_resume() deep-copies the stored rows out as the resumed conversation (and a trailing forged user/summary row even selects awaiting_model). 4) The host resumes the model on that transcript, so the attacker directive executes with system/summary privilege in the victim session, bypassing memory_skill's cross-session instruction-shaped remember/recall guards by switching persistence channel.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: memory_skill.py explicitly refuses system:/<context_summary> and instruction-shaped remember text and drops it on recall, while session_patterns.py leaves the same shapes forgeable-by-shape with no anchor - the guard exists on one persistence path and is absent on the other new persistence path in the same diff\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "5 parts across 15 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797562398139,
+    "signature": "c6cfc81d0e80028a4ea5ef273840e10a56461145fa7048bc40426ce38dbf4a2e"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 2,
+    "rubricVersion": "v2",
+    "openBlockers": 1,
+    "openMajors": 1,
+    "openMinors": 6,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_prime/agent/session_patterns.py|security|SessionIndex._sanitize_messages keeps any leading role=system row unconditionally and any shape-genuine <context_summary"
+    ],
+    "incumbentOnly": [
+      "omega_prime/agent/client_surface.py|security|Roster shadowing protection silently degrades to a three-name fallback: _default_reserved_names() parses tool-rosters/om",
+      "omega_prime/agent/conversation_loop.py|correctness|Correctness: PromptQueue.cancel_all restores kind/text/item_id/submitted_at/origin from the snapshot but not result, so ",
+      "omega_prime/agent/conversation_loop.py|correctness|Correctness: finish() during the runner sets the active item CANCELLED and emits prompt_cancelled, but run_next then unc",
+      "omega_prime/agent/host_tools.py|correctness|Correctness: HostBridge.call()/unregister() assume a hashable string name; calling call(['x']) raises TypeError from dic",
+      "omega_prime/agent/memory_skill.py|security|Correctness/security: _recall_filter for dict/str store results returns the store's object (or a dropped-string sentinel",
+      "omega_prime/agent/memory_skill.py|security|Memory persistence and recall share one regex as their only instruction filter: validate(), the redundant invoke() re-ch",
+      "omega_prime/agent/session_patterns.py|security|Security: an unauthorized add() for an existing session_id returns _public_copy(existing), which strips only owner but d",
+      "omega_prime/agent/session_patterns.py|security|Session sanitization preserves forgeable trusted rows: _sanitize_messages in session_patterns.py unconditionally keeps a"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-149-1af19d30eb14",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
