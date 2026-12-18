@@ -165,6 +165,93 @@ def test_steer_submitted_by_runner_jumps_queued_prompts():
     assert [d.text for d in done] == ["work", "correct course", "later prompt"]
 
 
+def test_subscriber_run_next_during_prompt_started_and_done_is_not_reentrant():
+    seen, nested = [], []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    fired = set()
+
+    def listener(event):
+        if event.kind in ("prompt_started", "prompt_done") and event.kind not in fired:
+            fired.add(event.kind)
+            nested.append((event.kind, handle.run_next(), handle.drain()))
+
+    handle.subscribe(listener)
+    handle.submit_text("one")
+    handle.submit_text("two")
+    done = handle.drain()
+    assert seen == ["one", "two"]
+    assert [d.text for d in done] == ["one", "two"]
+    assert nested == [("prompt_started", None, []), ("prompt_done", None, [])]
+
+
+def test_subscriber_pause_during_prompt_started_prevents_runner_until_resume():
+    seen = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    paused_once = []
+
+    def listener(event):
+        if event.kind == "prompt_started" and not paused_once:
+            paused_once.append(True)
+            handle.pause()
+
+    handle.subscribe(listener)
+    handle.submit_text("one")
+    handle.submit_text("two")
+    assert handle.drain() == []
+    assert seen == [] and handle.state is RunState.PAUSED
+    assert [d.text for d in handle.resume()] == ["one", "two"]
+    assert seen == ["one", "two"]
+
+
+def test_subscriber_finish_during_prompt_started_prevents_runner():
+    seen = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+
+    def listener(event):
+        if event.kind == "prompt_started":
+            handle.finish("stop")
+
+    handle.subscribe(listener)
+    first = handle.submit_text("one")
+    second = handle.submit_text("two")
+    assert handle.drain() == []
+    assert seen == []
+    assert first.status is PromptStatus.CANCELLED
+    assert second.status is PromptStatus.CANCELLED
+
+
+def test_runner_pause_then_resume_inside_runner_honours_resume():
+    seen = []
+    handle = None
+
+    def runner(item):
+        seen.append(item.text)
+        if item.text == "one":
+            handle.pause()
+            assert handle.resume() == []
+        return item.text
+
+    handle = RunHandle(runner=runner)
+    handle.submit_text("one")
+    handle.submit_text("two")
+    done = handle.drain()
+    assert seen == ["one", "two"]
+    assert [d.text for d in done] == ["one", "two"]
+    assert handle.state is RunState.IDLE
+
+
+def test_resume_between_manual_run_next_calls_drains_remaining():
+    seen = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    handle.submit_text("one")
+    handle.submit_text("two")
+    handle.submit_text("three")
+    assert handle.run_next().text == "one"
+    assert handle.state is RunState.RUNNING
+    assert [d.text for d in handle.resume()] == ["two", "three"]
+    assert seen == ["one", "two", "three"]
+
+
 def test_subscribers_receive_events_and_bad_listeners_do_not_break_the_run():
     handle = RunHandle(runner=lambda item: 1)
 

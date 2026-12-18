@@ -117,29 +117,40 @@ def plan_compaction(
             "over budget but nothing summarizable under the protection rules",
         )
     # The summarize range must be one contiguous span for the mechanics
-    # layer; protected rows inside it would break contiguity, so the span
-    # ends at the first protected row after the first candidate.
-    start = candidates[0]
-    end = start
-    candidate_set = set(candidates)
-    while end in candidate_set:
-        end += 1
-    if end == start:
-        return plan(False, None, keep_from, "no contiguous summarizable span")
-    range_tokens = sum(
-        estimate_tokens(
-            messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
-        )
-        for i in range(start, end)
-    )
+    # layer; protected rows inside it would break contiguity. Partition
+    # the candidates into maximal contiguous spans (protected rows break
+    # spans) and take the oldest span large enough to reduce tokens
+    # under the summary cap — a tiny first span must not hide a later
+    # span that would help.
+    spans: list[tuple[int, int]] = []
+    span_start = candidates[0]
+    prev = candidates[0]
+    for idx in candidates[1:]:
+        if idx == prev + 1:
+            prev = idx
+        else:
+            spans.append((span_start, prev + 1))
+            span_start = prev = idx
+    spans.append((span_start, prev + 1))
     summary_cap = max(0, context.max_summary_tokens)
-    if range_tokens <= summary_cap:
+
+    def span_tokens(span: tuple[int, int]) -> int:
+        return sum(
+            estimate_tokens(
+                messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
+            )
+            for i in range(span[0], span[1])
+        )
+
+    chosen = next((s for s in spans if span_tokens(s) > summary_cap), None)
+    if chosen is None:
         return plan(
             False,
             None,
             keep_from,
             "summarizing the oldest span would not reduce tokens under the summary cap",
         )
+    start, end = chosen
     return plan(
         True,
         (start, end),

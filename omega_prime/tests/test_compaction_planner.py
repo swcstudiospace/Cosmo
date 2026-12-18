@@ -68,6 +68,32 @@ def test_estimate_tokens_is_monotonic_and_handles_non_strings():
     assert estimate_tokens(BIG) > estimate_tokens("abcd")
 
 
+def test_later_span_selected_when_first_span_too_small_under_cap():
+    messages = [
+        {"role": "user", "content": "x"},
+        {"role": "system", "content": "sys"},
+        *msgs(10),
+    ]
+    plan = plan_compaction(messages, budget_tokens=300, keep_recent=2)
+    assert plan.should_compact is True
+    assert plan.summarize_range == (2, 10)
+    assert plan.keep_from_index == 10
+
+
+def test_plan_is_honest_when_no_interleaved_span_reduces_tokens():
+    messages = [
+        {"role": "user", "content": "x"},
+        {"role": "system", "content": BIG},
+        {"role": "user", "content": "x"},
+        {"role": "system", "content": BIG},
+        *msgs(2),
+    ]
+    ctx = SummarizerContext(max_summary_tokens=10_000)
+    plan = plan_compaction(messages, budget_tokens=10, keep_recent=2, summarizer_context=ctx)
+    assert plan.should_compact is False
+    assert "would not reduce" in plan.reasons[-1]
+
+
 def test_plan_is_honest_when_summary_cap_would_not_reduce_tokens():
     ctx = SummarizerContext(max_summary_tokens=10_000)
     plan = plan_compaction(msgs(10), budget_tokens=100, keep_recent=8, summarizer_context=ctx)

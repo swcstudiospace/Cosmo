@@ -1240,14 +1240,17 @@ class RunHandle:
             raise RuntimeError(
                 f"run {self.run_id} is {self.state.value}; cannot resume"
             )
-        # Re-entrant resume from inside the runner (state RUNNING) is a
-        # no-op: the outer run_next/drain frame owns execution and will
-        # continue with the next queued item itself.
-        if self.state is RunState.RUNNING or getattr(self, "_executing", False):
-            return []
+        # Apply the PAUSED transition even when called re-entrantly from
+        # inside the runner/subscriber: an explicit pause()+resume() pair
+        # there must leave the run unparked so the outer drain continues.
+        # Only nested draining is suppressed while _executing, since the
+        # outer run_next/drain frame owns execution. A RUNNING state with
+        # no frame executing (between manual run_next() calls) drains.
         if self.state is RunState.PAUSED:
             self.state = RunState.IDLE
             self._emit("run_resumed")
+        if getattr(self, "_executing", False):
+            return []
         if self.runner is None:
             return []
         return self.drain()
@@ -1276,31 +1279,55 @@ class RunHandle:
                 self.state = RunState.IDLE
             return None
         self.state = RunState.RUNNING
-        self._emit("prompt_started", item_id=item.item_id, prompt_kind=item.kind)
+        # Set the re-entrancy guard before prompt_started and keep it set
+        # through prompt_done/prompt_failed: a subscriber calling
+        # run_next()/drain() during those emits must not pop later items
+        # ahead of this item's runner.
         self._executing = True
         try:
-            item.result = self.runner(item)
-        except Exception as exc:  # runner failure fails the item and the run
-            item.status = PromptStatus.FAILED
-            item.error = f"{type(exc).__name__}: {exc}"
-            # The runner may have paused/finished the run mid-call; only
-            # fail the run itself when it is still running, and cancel any
-            # still-queued work instead of stranding it in QUEUED.
-            if self.state is RunState.RUNNING:
-                self.queue.cancel_all(reason=f"run failed: {item.error}")
-                self.state = RunState.FAILED
-            self._emit("prompt_failed", item_id=item.item_id, error=item.error)
+            self._emit("prompt_started", item_id=item.item_id, prompt_kind=item.kind)
+            # A subscriber may pause()/finish() during prompt_started;
+            # honour that before the runner runs. Paused work goes back
+            # to the front of the queue so resume() delivers it in order;
+            # work on a terminal run is cancelled, never run.
+            if self.state is RunState.PAUSED:
+                item.status = PromptStatus.QUEUED
+                self.queue._items.appendleft((item, item.kind))
+                return None
+            if self.state in (RunState.FINISHED, RunState.FAILED):
+                item.status = PromptStatus.CANCELLED
+                item.error = (
+                    f"run finished: {self.finish_reason}"
+                    if self.finish_reason
+                    else "run finished before item ran"
+                )
+                return None
+            try:
+                item.result = self.runner(item)
+            except Exception as exc:  # runner failure fails item and run
+                item.status = PromptStatus.FAILED
+                item.error = f"{type(exc).__name__}: {exc}"
+                # The runner may have paused/finished the run mid-call;
+                # only fail the run itself when still running, and cancel
+                # any still-queued work instead of stranding it QUEUED.
+                if self.state is RunState.RUNNING:
+                    self.queue.cancel_all(reason=f"run failed: {item.error}")
+                    self.state = RunState.FAILED
+                self._emit(
+                    "prompt_failed", item_id=item.item_id, error=item.error
+                )
+                return item
+            item.status = PromptStatus.DONE
+            # A completed item always reports prompt_done, even when the
+            # runner paused/finished mid-call; only the IDLE transition
+            # is re-checked (after _emit, so a subscriber pause()/finish()
+            # is not overwritten).
+            self._emit("prompt_done", item_id=item.item_id)
+            if self.state is RunState.RUNNING and len(self.queue) == 0:
+                self.state = RunState.IDLE
             return item
         finally:
             self._executing = False
-        item.status = PromptStatus.DONE
-        # A completed item always reports prompt_done, even when the runner
-        # paused/finished mid-call; only the IDLE transition is re-checked
-        # (after _emit, so a subscriber pause()/finish() is not overwritten).
-        self._emit("prompt_done", item_id=item.item_id)
-        if self.state is RunState.RUNNING and len(self.queue) == 0:
-            self.state = RunState.IDLE
-        return item
 
     def drain(self) -> list[PromptItem]:
         if getattr(self, "_executing", False):
