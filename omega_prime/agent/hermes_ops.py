@@ -195,8 +195,19 @@ class ApprovalGate:
         self, subject: str, detail: str = "", *, binding: str = "", **_kw: Any
     ) -> ApprovalRequest:
         binding = binding or _kw.get("payload_digest", "") or ""
-        if binding and detail and len(binding) == 64 and all(c in "0123456789abcdef" for c in binding.lower()):
-            if hashlib.sha256(detail.encode("utf-8")).hexdigest() != binding.lower():
+        detail_text = detail or ""
+        is_digest = lambda v: len(v) == 64 and all(c in "0123456789abcdef" for c in v.lower())  # noqa: E731
+        # A binding must be tied to a describable payload the approver
+        # can inspect: binding-only requests approve an opaque digest,
+        # and a digest smuggled as the detail itself describes nothing.
+        if binding and not detail_text:
+            raise ValueError("approval binding requires a describable detail")
+        if binding and detail_text.strip() == binding.strip():
+            raise ValueError("approval detail must describe the payload, not repeat its binding")
+        if not binding and is_digest(detail_text.strip()):
+            raise ValueError("approval detail must describe the payload, not be a bare digest")
+        if binding and detail_text and is_digest(binding):
+            if hashlib.sha256(detail_text.encode("utf-8")).hexdigest() != binding.lower():
                 raise ValueError("approval detail does not match binding")
         with self._lock:
             self._counter += 1
@@ -236,8 +247,9 @@ class ApprovalGate:
                 if request.state != ApprovalState.APPROVED or request.subject != subject:
                     continue
                 if binding:
-                    stored = (request.binding or "") or (request.detail or "").strip()
-                    if stored != binding:
+                    # Only an explicit binding counts; a detail string is
+                    # a description, never a smuggled digest.
+                    if (request.binding or "") != binding:
                         continue
                 return copy.deepcopy(request)
             return None
@@ -344,8 +356,7 @@ class ApprovalGate:
             if request.state != ApprovalState.APPROVED:
                 return None
             bound = request.binding or ""
-            detail_digest = (request.detail or "").strip()
-            stored = bound or detail_digest
+            stored = bound
             if binding:
                 if not stored or stored != binding:
                     raise PermissionError("approval binding does not match this payload")

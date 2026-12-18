@@ -247,7 +247,10 @@ def extend_snapshot(
         compacted = [snapshot.as_message(), *original[snapshot.covered_count :]]
         return SnapshotExtension(snapshot, compacted, 0)
     fresh = original[snapshot.covered_count : keep_from]
-    new_summary = summarizer(_prune_for_summary(fresh))
+    # Seed with the previous summary: _prune_for_summary drops
+    # SUMMARY_ROLE messages, so prepend it explicitly instead of
+    # summarizing only the fresh chunk and discarding prior coverage.
+    new_summary = summarizer([snapshot.as_message(), *_prune_for_summary(fresh)])
     new_snapshot = CompactionSnapshot(summary=new_summary, covered_count=keep_from)
     compacted = [new_snapshot.as_message(), *original[keep_from:]]
     return SnapshotExtension(new_snapshot, compacted, len(fresh))
@@ -478,25 +481,15 @@ class SpeculativeRunner:
         # an explicit False attests a pure step.
         effective_side_effectful = side_effectful is not False
         if effective_side_effectful:
-            # Honour the attestation before any effect can happen:
-            # a side-effectful step needs pre-validation and a real
-            # compensator; neither can be checked after execution.
-            if compensate is None:
-                raise ValueError(
-                    "speculative execution requires compensate/rollback; "
-                    "the side_effectful attestation alone cannot undo executor "
-                    "side effects on rejection"
-                )
-            if pre_validator is None:
-                raise ValueError(
-                    "side_effectful speculative execution requires a "
-                    "pre_validator to judge the step before the executor runs"
-                )
-            if _is_noop(compensate):
-                raise ValueError(
-                    "side_effectful speculative execution requires a "
-                    "compensator that can undo external effects (not a no-op)"
-                )
+            # Caller attestation, a pre_validator, and a compensator are
+            # all supplied by the same caller and cannot prove external
+            # effects (shared stores, files, cron jobs) were reversed.
+            # Fail closed before the executor runs: speculative discard
+            # is only atomic for steps attested pure (side_effectful=False).
+            raise ValueError(
+                "side_effectful steps cannot run speculatively: discard "
+                "cannot undo external/persistent executor effects"
+            )
 
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1

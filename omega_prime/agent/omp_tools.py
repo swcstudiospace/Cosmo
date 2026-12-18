@@ -1041,7 +1041,7 @@ class ManageSkill:
         self._approval_gate = approval_gate
 
     def _require_approval(
-        self, subject: str, kwargs: dict, binding: str = ""
+        self, subject: str, kwargs: dict, binding: str = "", expected_detail: str = ""
     ) -> None:
         gate = self._approval_gate
         if gate is None:
@@ -1054,20 +1054,45 @@ class ManageSkill:
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
+
+        def _check(candidate, *, require_approved: bool = False) -> None:
+            if candidate is None:
+                raise PermissionError(f"no approved approval request for skill {subject!r}")
+            if require_approved:
+                state = getattr(candidate, "state", None)
+                if state is not None and getattr(state, "value", str(state)) != "approved":
+                    raise PermissionError(f"no approved approval request for skill {subject!r}")
+            approved_subject = getattr(candidate, "subject", None)
+            if approved_subject is not None and approved_subject != subject:
+                raise PermissionError(
+                    f"approval request is bound to {approved_subject!r}, not skill {subject!r}"
+                )
+            if binding and (getattr(candidate, "binding", "") or "") != binding:
+                raise PermissionError("approval is bound to a different skill payload")
+            if expected_detail and (getattr(candidate, "detail", "") or "") != expected_detail:
+                raise PermissionError("approval detail does not describe this skill payload")
+
+        peeked = None
+        peek_available = False
+        if req_id and hasattr(gate, "get"):
+            peeked = gate.get(req_id)
+            peek_available = True
+        elif hasattr(gate, "find_approved"):
+            try:
+                peeked = gate.find_approved(subject, binding=binding)
+            except TypeError:
+                peeked = gate.find_approved(subject)
+            peek_available = True
+        if peek_available:
+            if peeked is None:
+                raise PermissionError(f"no approved approval request for skill {subject!r}")
+            _check(peeked, require_approved=True)
         approved = None
         if hasattr(gate, "consume_approved"):
             approved = gate.consume_approved(subject, binding=binding, request_id=req_id)
         elif req_id and hasattr(gate, "consume"):
             approved = gate.consume(req_id, binding=binding)
-        if approved is None:
-            raise PermissionError(
-                f"no approved approval request for skill {subject!r}"
-            )
-        approved_subject = getattr(approved, "subject", None)
-        if approved_subject is not None and approved_subject != subject:
-            raise PermissionError(
-                f"approval request is bound to {approved_subject!r}, not skill {subject!r}"
-            )
+        _check(approved)
 
     @property
     def root(self) -> Path:
@@ -1115,7 +1140,8 @@ class ManageSkill:
             )
         document = self._render(safe, description, body)
         self._require_approval(
-            safe, kwargs, binding=skill_approval_binding(safe, description, body)
+            safe, kwargs, binding=skill_approval_binding(safe, description, body),
+            expected_detail=skill_approval_detail(safe, description, body),
         )
         skill_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(document, encoding="utf-8")
@@ -1129,7 +1155,8 @@ class ManageSkill:
             raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
         document = self._render(safe, description, body)
         self._require_approval(
-            safe, kwargs, binding=skill_approval_binding(safe, description, body)
+            safe, kwargs, binding=skill_approval_binding(safe, description, body),
+            expected_detail=skill_approval_detail(safe, description, body),
         )
         path.write_text(document, encoding="utf-8")
         return path
@@ -1155,7 +1182,7 @@ class ManageSkill:
             raise SkillValidationError(
                 f'Skill directory for "{safe}" contains other files; refusing delete.'
             )
-        self._require_approval(safe, kwargs, binding=skill_delete_binding(safe))
+        self._require_approval(safe, kwargs, binding=skill_delete_binding(safe), expected_detail=skill_delete_detail(safe))
         path.unlink()
         skill_dir.rmdir()
 

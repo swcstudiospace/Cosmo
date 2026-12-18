@@ -72,6 +72,22 @@ def skill_enable_binding(name: str, content: bytes | str) -> str:
     return hashlib.sha256(b"enable\0" + name.encode("utf-8") + b"\0" + data).hexdigest()
 
 
+def skill_enable_detail(name: str, content: bytes | str) -> str:
+    """Describable payload an enable approval's detail must match."""
+    text = content.decode("utf-8") if isinstance(content, (bytes, bytearray)) else str(content)
+    return f"enable\0{name}\0{text}"
+
+
+def skill_disable_detail(name: str) -> str:
+    """Describable payload a disable approval's detail must match."""
+    return f"disable\0{name}"
+
+
+def skill_disable_binding(name: str) -> str:
+    """Digest a disable approval must be bound to for this exact skill."""
+    return hashlib.sha256(skill_disable_detail(name).encode("utf-8")).hexdigest()
+
+
 def _validate_skill_text(text: str, path: Path) -> list[str]:
     """Problems with one SKILL.md's already-read text (no re-read)."""
     problems: list[str] = []
@@ -213,10 +229,18 @@ class SkillsManager:
         records = {record.name: record for record in self.discover()}
         if name not in records:
             return False
+        gate = getattr(self, "_approval_gate", None)
+        if gate is None:
+            raise PermissionError(
+                "changing skill enable state requires an approved ApprovalGate request"
+            )
+        req_id = None
+        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+            if kwargs.get(key):
+                req_id = kwargs[key]
+                break
         enable_binding = ""
         if enabled:
-            # Single read: validate, bind approval, and persist the
-            # binding from these exact bytes (no re-read after consume).
             try:
                 raw = records[name].path.read_bytes()
                 text = raw.decode("utf-8")
@@ -227,33 +251,52 @@ class SkillsManager:
                 raise PermissionError(
                     f"cannot enable invalid skill {name!r}: {'; '.join(problems)}"
                 )
-            gate = getattr(self, "_approval_gate", None)
-            if gate is None:
-                raise PermissionError(
-                    "enabling a skill requires an approved ApprovalGate request"
-                )
-            req_id = None
-            for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
-                if kwargs.get(key):
-                    req_id = kwargs[key]
-                    break
-            content = raw
-            binding = skill_enable_binding(name, content)
+            binding = skill_enable_binding(name, raw)
             enable_binding = binding
-            try:
-                approved = gate.consume_approved(name, binding=binding, request_id=req_id)
-            except PermissionError:
-                raise
-            except Exception as exc:
+            expected_detail = skill_enable_detail(name, raw)
+        else:
+            binding = skill_disable_binding(name)
+            expected_detail = skill_disable_detail(name)
+
+        def _check(candidate, *, require_approved: bool = False) -> None:
+            if candidate is None:
                 raise PermissionError(
-                    f"no approved approval request to enable skill {name!r}"
-                ) from exc
-            if approved is None:
-                raise PermissionError(
-                    f"no approved approval request to enable skill {name!r}"
+                    f"no approved approval request to {'enable' if enabled else 'disable'} skill {name!r}"
                 )
-            if getattr(approved, "subject", None) != name:
+            if require_approved:
+                state = getattr(candidate, "state", None)
+                if state is not None and getattr(state, "value", str(state)) != "approved":
+                    raise PermissionError(f"no approved approval request for skill {name!r}")
+            subject = getattr(candidate, "subject", None)
+            if subject is not None and subject != name:
                 raise PermissionError(f"approval is bound to another skill, not {name!r}")
+            if (getattr(candidate, "detail", "") or "") != expected_detail:
+                raise PermissionError("approval detail does not describe this skill change")
+            if (getattr(candidate, "binding", "") or "") != binding:
+                raise PermissionError("approval is bound to a different skill change")
+
+        peeked = None
+        peek_available = False
+        if req_id and hasattr(gate, "get"):
+            peeked = gate.get(req_id)
+            peek_available = True
+        elif hasattr(gate, "find_approved"):
+            try:
+                peeked = gate.find_approved(name, binding=binding)
+            except TypeError:
+                peeked = gate.find_approved(name)
+            peek_available = True
+        if peek_available:
+            if peeked is None:
+                raise PermissionError(f"no approved approval request for skill {name!r}")
+            _check(peeked, require_approved=True)
+        try:
+            approved = gate.consume_approved(name, binding=binding, request_id=req_id)
+        except PermissionError:
+            raise
+        except Exception as exc:
+            raise PermissionError(f"no approved approval request for skill {name!r}") from exc
+        _check(approved)
         disabled = set(self._state.get("disabled", []))
         enabled_set = set(self._state.get("enabled", []))
         bindings = self._state.get("enabled_bindings") or {}
@@ -298,4 +341,4 @@ class SkillsManager:
         ]
 
 
-__all__ = ["SkillRecord", "SkillsManager", "parse_frontmatter", "skill_enable_binding", "validate_skill"]
+__all__ = ["SkillRecord", "SkillsManager", "parse_frontmatter", "skill_disable_binding", "skill_disable_detail", "skill_enable_binding", "skill_enable_detail", "validate_skill"]

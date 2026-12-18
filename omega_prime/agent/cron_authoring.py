@@ -198,8 +198,13 @@ class CronAuthoring:
         self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False, extra_bindings=(), operation: str = "create"
     ) -> None:
         kwargs.pop("_extra_bindings", None)
-        if check_allowlist and self._allowed_commands is not None and spec.payload.strip() not in self._allowed_commands:
-            raise PermissionError(f"command payload {spec.payload!r} is not allowlisted")
+        if check_allowlist:
+            if self._allowed_commands is None:
+                raise PermissionError(
+                    "command cron jobs require a configured command allowlist"
+                )
+            if spec.payload.strip() not in self._allowed_commands:
+                raise PermissionError(f"command payload {spec.payload!r} is not allowlisted")
         gate = self._approval_gate
         if gate is None:
             raise PermissionError(
@@ -213,38 +218,65 @@ class CronAuthoring:
                 req_id = kwargs[key]
                 break
         binding = cron_approval_binding(spec, operation=operation)
-        approved = None
+        expected_detail = cron_approval_detail(spec, operation=operation)
         # Only the exact binding for this operation+enabled value may
         # authorize: an approval minted for the opposite enabled value
         # (extra_bindings) must never be consumable here.
         del extra_bindings
+
+        def _validate(candidate, *, require_approved: bool = False) -> None:
+            if candidate is None:
+                raise PermissionError(
+                    f"no approved approval request for cron job {spec.name!r}"
+                )
+            if require_approved:
+                state = getattr(candidate, "state", None)
+                if state is not None and getattr(state, "value", str(state)) != "approved":
+                    raise PermissionError(
+                        f"no approved approval request for cron job {spec.name!r}"
+                    )
+            approved_subject = getattr(candidate, "subject", None)
+            if approved_subject is not None and approved_subject != spec.name:
+                raise PermissionError(
+                    f"approval request is bound to {approved_subject!r}, "
+                    f"not cron job {spec.name!r}"
+                )
+            if (getattr(candidate, "binding", "") or "") != binding:
+                raise PermissionError(
+                    f"approval request is bound to a different cron operation for {spec.name!r}"
+                )
+            if (getattr(candidate, "detail", "") or "") != expected_detail:
+                raise PermissionError(
+                    f"approval detail does not describe cron job {spec.name!r} payload"
+                )
+
+        # Peek and validate BEFORE consuming, so a detail/subject/binding
+        # mismatch rejects without burning the one-time approval.
+        peeked = None
+        peek_available = False
+        if req_id and hasattr(gate, "get"):
+            peeked = gate.get(req_id)
+            peek_available = True
+        elif hasattr(gate, "find_approved"):
+            try:
+                peeked = gate.find_approved(spec.name, binding=binding)
+            except TypeError:
+                peeked = gate.find_approved(spec.name)
+            peek_available = True
+        if peek_available:
+            if peeked is None:
+                raise PermissionError(
+                    f"no approved approval request for cron job {spec.name!r}"
+                )
+            _validate(peeked, require_approved=True)
+        approved = None
         if hasattr(gate, "consume_approved"):
             approved = gate.consume_approved(
                 spec.name, binding=binding, request_id=req_id
             )
         elif req_id and hasattr(gate, "consume"):
             approved = gate.consume(req_id, binding=binding)
-        if approved is not None and getattr(approved, "binding", ""):
-            if approved.binding != binding:
-                raise PermissionError(
-                    f"approval request is bound to a different cron operation for {spec.name!r}"
-                )
-        if approved is not None:
-            _detail = getattr(approved, "detail", "") or ""
-            if _detail and _detail != cron_approval_detail(spec, operation=operation):
-                raise PermissionError(
-                    f"approval detail does not describe cron job {spec.name!r} payload"
-                )
-        if approved is None:
-            raise PermissionError(
-                f"no approved approval request for cron job {spec.name!r}"
-            )
-        approved_subject = getattr(approved, "subject", None)
-        if approved_subject is not None and approved_subject != spec.name:
-            raise PermissionError(
-                f"approval request is bound to {approved_subject!r}, "
-                f"not cron job {spec.name!r}"
-            )
+        _validate(approved)
 
     def _find_spec(self, job_id: str) -> CronJobSpec | None:
         # Resolve by real job_id only, through the SchedulerPort
@@ -288,11 +320,10 @@ class CronAuthoring:
     def create(self, spec: CronJobSpec, **kwargs: Any) -> str:
         if any(job.name == spec.name for job in self._scheduler.list()):
             raise ValueError(f"a cron job named {spec.name!r} already exists")
-        if spec.enabled:
-            # Any enabled job runs unattended; kind is an attacker-chosen
-            # label and must not downgrade the gate. Allowlist applies
-            # only to command payloads.
-            self._require_approval(spec, kwargs, check_allowlist=spec.kind == "command")
+        # Creation always requires approval, enabled or not: a disabled
+        # job persisted approval-free could not be removed/disabled
+        # through this layer without a gate, and could be enabled later.
+        self._require_approval(spec, kwargs, check_allowlist=spec.kind == "command")
         job_id = self._scheduler.add(copy.deepcopy(spec))
         tracked = copy.deepcopy(spec)
         tracked.job_id = job_id

@@ -72,37 +72,124 @@ def _has_dangerous_alternation(pattern: str) -> bool:
     return False
 
 
+_ESCAPE_CHARS = {"n": "\n", "r": "\r", "t": "\t", "f": "\f", "v": "\v", "a": "\a"}
+
+
+def _decode_escape(s: str, i: int, *, in_class: bool):
+    """Decode escape at ``s[i] == '\\'`` -> (charset|None, next_i).
+
+    None means universal/unknown (overlaps any atom). Handles \\xHH,
+    \\uHHHH, \\UHHHHHHHH, \\N{name}, octal, and control escapes so the
+    decoded character (not the escape letter) enters the charset.
+    """
+    if i + 1 >= len(s):
+        return {"\\"}, i + 1
+    nxt = s[i + 1]
+    if nxt == "d":
+        return set("0123456789"), i + 2
+    if nxt == "w":
+        return set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"), i + 2
+    if nxt == "s":
+        return set(" \t\n\r\f\v"), i + 2
+    if nxt in "DWS":
+        return None, i + 2
+    if nxt in _ESCAPE_CHARS:
+        return {_ESCAPE_CHARS[nxt]}, i + 2
+    if nxt == "b":
+        return {"\b"} if in_class else None, i + 2
+    if nxt in "ABGZz" and not in_class:
+        return None, i + 2
+    if nxt == "x":
+        hexpart = s[i + 2 : i + 4]
+        if len(hexpart) == 2 and all(c in "0123456789abcdefABCDEF" for c in hexpart):
+            return {chr(int(hexpart, 16))}, i + 4
+        return {"x"}, i + 2
+    if nxt == "u":
+        hexpart = s[i + 2 : i + 6]
+        if len(hexpart) == 4 and all(c in "0123456789abcdefABCDEF" for c in hexpart):
+            return {chr(int(hexpart, 16))}, i + 6
+        return {"u"}, i + 2
+    if nxt == "U":
+        hexpart = s[i + 2 : i + 10]
+        if len(hexpart) == 8 and all(c in "0123456789abcdefABCDEF" for c in hexpart):
+            try:
+                return {chr(int(hexpart, 16))}, i + 10
+            except ValueError:
+                return None, i + 10
+        return {"U"}, i + 2
+    if nxt == "N" and i + 2 < len(s) and s[i + 2] == "{":
+        end = s.find("}", i + 3)
+        if end > 0:
+            try:
+                import unicodedata
+
+                return {unicodedata.lookup(s[i + 3 : end])}, end + 1
+            except (KeyError, ValueError):
+                return None, end + 1
+        return None, i + 2
+    if nxt in "01234567":
+        # Octal escape inside a class; outside, a short digit escape is
+        # a backreference (universal here), a 3-digit/leading-0 one octal.
+        j = i + 1
+        while j < len(s) and j < i + 4 and s[j] in "01234567":
+            j += 1
+        digits = s[i + 1 : j]
+        if in_class or len(digits) == 3 or digits.startswith("0"):
+            value = int(digits, 8) if digits else 0
+            if value <= 0x10FFFF:
+                return {chr(value)}, j
+            return None, j
+        return None, j
+    return {nxt}, i + 2
+
+
 def _charset_of_class(body: str):
     negated = body.startswith("^")
     if negated:
         return None  # universal: overlaps any quantified atom
-    chars: set[str] = set()
+    # Tokenize into single chars / sets so ranges between escaped
+    # endpoints (e.g. [\x61-\x63]) expand from decoded characters.
+    tokens: list[tuple] = []  # ("char", ch) | ("set", set[str]) | ("-", "-")
     i = 0
     while i < len(body):
         c = body[i]
         if c == "\\" and i + 1 < len(body):
-            nxt = body[i + 1]
-            if nxt == "d":
-                chars.update("0123456789")
-            elif nxt == "w":
-                chars.update("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
-            elif nxt == "s":
-                chars.update(" \t\n\r\f\v")
-            elif nxt in "DWS":
+            charset, i = _decode_escape(body, i, in_class=True)
+            if charset is None:
                 return None
+            if len(charset) == 1:
+                tokens.append(("char", next(iter(charset))))
             else:
-                chars.add(nxt)
-            i += 2
+                tokens.append(("set", charset))
             continue
-        if c == "-" and chars and i + 1 < len(body):
-            lo = body[i - 1]
-            hi = body[i + 1]
-            if hi != "\\" and ord(hi) - ord(lo) < 0x110000:
-                chars.update(chr(x) for x in range(ord(lo), ord(hi) + 1))
-            i += 2
+        if c == "-":
+            tokens.append(("-", "-"))
+            i += 1
             continue
-        chars.add(c)
+        tokens.append(("char", c))
         i += 1
+    chars: set[str] = set()
+    k = 0
+    while k < len(tokens):
+        kind, val = tokens[k]
+        if (
+            kind == "char"
+            and k + 2 < len(tokens)
+            and tokens[k + 1][0] == "-"
+            and tokens[k + 2][0] == "char"
+        ):
+            lo, hi = val, tokens[k + 2][1]
+            if ord(lo) <= ord(hi):
+                chars.update(chr(x) for x in range(ord(lo), ord(hi) + 1))
+            else:
+                chars.update({lo, "-", hi})
+            k += 3
+            continue
+        if kind == "set":
+            chars.update(val)
+        else:
+            chars.add(val)
+        k += 1
     return chars
 
 
@@ -136,18 +223,7 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
             i += 1
             continue
         if c == "\\" and i + 1 < n:
-            nxt = pattern[i + 1]
-            if nxt == "d":
-                charset = set("0123456789")
-            elif nxt == "w":
-                charset = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
-            elif nxt == "s":
-                charset = set(" \t\n\r\f\v")
-            elif nxt in "DWS":
-                charset = None
-            else:
-                charset = {nxt}
-            i += 2
+            charset, i = _decode_escape(pattern, i, in_class=False)
         elif c == "[":
             j = pattern.find("]", i + 1)
             if j < 0:
@@ -257,6 +333,7 @@ _stray_active = False
 _timed_out_keys: set = set()
 _stray_patterns: set = set()
 _MAX_STRAY_PATTERNS = 8
+_inflight: dict = {}
 
 
 def _quantified_bodies(pattern: str):
@@ -335,6 +412,21 @@ class _MatchTimeout(TimeoutError):
     pass
 
 
+def _child_search(pattern: str, flags: int, target: str, conn) -> None:
+    try:
+        conn.send(("ok", re.compile(pattern, flags).search(target) is not None))
+    except BaseException as exc:  # noqa: BLE001 - reported to parent
+        try:
+            conn.send(("err", f"{type(exc).__name__}: {exc}"))
+        except Exception:
+            pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     """Search with a wall-clock bound (signal on main thread, else thread)."""
     if (
@@ -364,40 +456,81 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
                 if remaining <= 0:
                     remaining = 1e-6
                 signal.setitimer(signal.ITIMER_REAL, remaining, prev_interval)
-    result: dict = {}
+    # Off the main thread a signal cannot interrupt the regex engine and
+    # a thread cannot be killed, so run the search in a child process
+    # that can be terminated on timeout. Concurrent searches for the
+    # same (pattern, target) share one in-flight child and await its
+    # result instead of timing out or spawning duplicates.
+    import multiprocessing as mp
+
     global _stray_active
+    key = (compiled.pattern, compiled.flags, target)
     with _stray_lock:
-        if compiled.pattern in _stray_patterns:
-            raise _MatchTimeout
-        if len(_stray_patterns) >= _MAX_STRAY_PATTERNS:
-            raise _MatchTimeout
-        _stray_patterns.add(compiled.pattern)
-        _stray_active = True
-
-    def _run() -> None:
-        global _stray_active
+        entry = _inflight.get(key)
+        leader = entry is None
+        if leader:
+            methods = mp.get_all_start_methods()
+            ctx = mp.get_context("fork") if "fork" in methods else mp.get_context()
+            parent_conn, child_conn = ctx.Pipe(duplex=False)
+            proc = ctx.Process(
+                target=_child_search,
+                args=(compiled.pattern, compiled.flags, target, child_conn),
+                daemon=True,
+            )
+            entry = {
+                "proc": proc,
+                "conn": parent_conn,
+                "child_conn": child_conn,
+                "event": threading.Event(),
+                "result": {},
+            }
+            _inflight[key] = entry
+            _stray_patterns.add(compiled.pattern)
+            _stray_active = True
+    if leader:
+        entry["proc"].start()
         try:
-            result["matched"] = compiled.search(target) is not None
-        except BaseException as exc:  # noqa: BLE001 - re-raised on caller thread
-            result["error"] = exc
-        finally:
-            with _stray_lock:
-                _stray_patterns.discard(compiled.pattern)
-                _timed_out_keys.discard(compiled.pattern)
-                _stray_active = bool(_stray_patterns)
+            entry["child_conn"].close()
+        except Exception:
+            pass
 
-    worker = threading.Thread(target=_run, daemon=True)
-    worker.start()
-    worker.join(_MATCH_TIMEOUT_SECONDS)
-    if worker.is_alive():
-        # The (a+)+-style search cannot be killed; it stays registered
-        # only while it runs (cleared by _run on completion), so other
-        # patterns are not blocked and this pattern is not blacklisted
-        # for the process lifetime.
+        def _monitor(entry=entry, key=key) -> None:
+            global _stray_active
+            proc, conn = entry["proc"], entry["conn"]
+            try:
+                kind, val = conn.recv()
+                entry["result"] = {"kind": kind, "val": val}
+            except Exception:
+                proc.join()
+                if proc.exitcode not in (0, None):
+                    entry["result"] = {"kind": "timeout", "val": None}
+                else:
+                    entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+            finally:
+                try:
+                    proc.join()
+                except Exception:
+                    pass
+                with _stray_lock:
+                    _inflight.pop(key, None)
+                    if not any(k[0] == key[0] for k in _inflight):
+                        _stray_patterns.discard(key[0])
+                    _stray_active = bool(_inflight)
+                entry["event"].set()
+
+        threading.Thread(target=_monitor, daemon=True).start()
+    if not entry["event"].wait(_MATCH_TIMEOUT_SECONDS):
+        try:
+            entry["proc"].terminate()
+        except Exception:
+            pass
         raise _MatchTimeout
-    if "error" in result:
-        raise result["error"]
-    return bool(result.get("matched"))
+    res = entry["result"]
+    if res.get("kind") == "timeout":
+        raise _MatchTimeout
+    if res.get("kind") == "err":
+        raise RuntimeError(res.get("val") or "search worker failed")
+    return bool(res.get("val"))
 
 
 @lru_cache(maxsize=128)
