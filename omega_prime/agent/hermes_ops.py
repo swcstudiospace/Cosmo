@@ -71,7 +71,7 @@ class ProcessRegistry:
             started_at=self._clock(),
         )
         self._records[record.process_id] = record
-        return copy.deepcopy(record)
+        return record
 
     def get(self, process_id: str) -> ProcessRecord | None:
         record = self._records.get(process_id)
@@ -322,7 +322,7 @@ class ApprovalGate:
         elif bound:
             raise PermissionError("approval requires a payload binding")
         request.state = ApprovalState.CONSUMED
-        return request
+        return copy.deepcopy(request)
 
     def consume_approved(
         self, subject: str, *, binding: str = "", request_id: str | None = None

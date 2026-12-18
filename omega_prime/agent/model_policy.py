@@ -163,10 +163,12 @@ class _Parser:
                 self._skip_block_comment()
             elif char == "\\":  # KDL line continuation
                 self._pos += 1
-                while self._peek() in " \t":
+                while self._pos < len(self._text) and self._peek() in " \t":
                     self._pos += 1
                 if self._peek() == "\n":
                     self._pos += 1
+                elif self._pos >= len(self._text):
+                    raise self._fail("line continuation at end of input")
             else:
                 break
         return terminated

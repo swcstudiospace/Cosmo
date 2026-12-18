@@ -422,17 +422,7 @@ class SpeculativeRunner:
         rollback: Callable[[Any, Any], Any] | None = None,
         side_effectful: bool | None = None,
     ) -> SpeculativeOutcome:
-        # Purity cannot be proven from a caller flag: side_effectful=False
-        # is not trusted. Every run needs a pre_validator or compensation
-        # before the executor may run, otherwise external effects would
-        # execute before validation with nothing to undo them.
-        del side_effectful
         compensate = compensate or rollback
-        if pre_validator is None and compensate is None:
-            raise ValueError(
-                "speculative steps require a pre_validator or a "
-                "compensate/rollback callable before execution"
-            )
         snapshot = copy.deepcopy(step)
         # Only an explicit pre_validator judges the step; the result
         # validator must never be applied to it. When a pre_validator
@@ -448,6 +438,12 @@ class SpeculativeRunner:
                 return SpeculativeOutcome(
                     False, None, "pre-validator rejected the step before execution"
                 )
+        if compensate is None and side_effectful is not False:
+            raise ValueError(
+                "speculative execution requires compensate/rollback for "
+                "steps not declared side_effectful=False; a pre_validator "
+                "alone cannot undo executor side effects on rejection"
+            )
         def _discard(reason: str, result: Any = None) -> SpeculativeOutcome:
             self.discarded_count += 1
             notes: list[str] = []

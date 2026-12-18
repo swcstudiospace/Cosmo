@@ -612,7 +612,7 @@ class CheckpointManager:
 
     @property
     def checkpoints(self) -> tuple[Checkpoint, ...]:
-        return tuple(self._checkpoints)
+        return tuple(copy.deepcopy(cp) for cp in self._checkpoints)
 
     def checkpoint(self, label: str, *, goal: str = "") -> Checkpoint:
         """Snapshot every tracked file under ``label``; return the checkpoint."""
@@ -625,7 +625,7 @@ class CheckpointManager:
             index=len(self._checkpoints), label=label, goal=goal, files=snapshot
         )
         self._checkpoints.append(entry)
-        return entry
+        return copy.deepcopy(entry)
 
     def _resolve(self, label_or_index: str | int) -> Checkpoint:
         if isinstance(label_or_index, int):
@@ -649,8 +649,13 @@ class CheckpointManager:
         protected = [Path(p).resolve() for p in getattr(self, "_protected_roots", [])]
         if default_skills not in protected:
             protected.append(default_skills)
+        tracked = {Path(p).resolve() for p in self._files}
         for raw_path in entry.files:
             resolved = Path(raw_path).resolve()
+            if tracked and resolved not in tracked:
+                raise PermissionError(
+                    f"refusing checkpoint rewind of untracked path {resolved}"
+                )
             if resolved.name == "SKILL.md" or any(
                 resolved == root or root in resolved.parents for root in protected
             ):
@@ -666,7 +671,7 @@ class CheckpointManager:
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-        return entry
+        return copy.deepcopy(entry)
 
 
 # ---------------------------------------------------------------------------
@@ -1013,9 +1018,6 @@ class ManageSkill:
 
     def create(self, name: str, description: str, body: str, **kwargs) -> Path:
         """Create a new skill; refuse if it already exists. Return its path."""
-        self._require_approval(
-            name, kwargs, binding=skill_approval_binding(name, description, body)
-        )
         safe = sanitize_skill_name(name)
         skill_dir = self._skill_dir(safe)
         path = skill_dir / "SKILL.md"
@@ -1023,20 +1025,25 @@ class ManageSkill:
             raise SkillValidationError(
                 f'Skill "{safe}" already exists; use update instead.'
             )
+        document = self._render(safe, description, body)
+        self._require_approval(
+            name, kwargs, binding=skill_approval_binding(name, description, body)
+        )
         skill_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(self._render(safe, description, body), encoding="utf-8")
+        path.write_text(document, encoding="utf-8")
         return path
 
     def update(self, name: str, description: str, body: str, **kwargs) -> Path:
         """Rewrite an existing skill; refuse if it does not exist."""
-        self._require_approval(
-            name, kwargs, binding=skill_approval_binding(name, description, body)
-        )
         safe = sanitize_skill_name(name)
         path = self._skill_dir(safe) / "SKILL.md"
         if not path.exists():
             raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
-        path.write_text(self._render(safe, description, body), encoding="utf-8")
+        document = self._render(safe, description, body)
+        self._require_approval(
+            name, kwargs, binding=skill_approval_binding(name, description, body)
+        )
+        path.write_text(document, encoding="utf-8")
         return path
 
     def read(self, name: str) -> str:

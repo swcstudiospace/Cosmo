@@ -239,6 +239,8 @@ class CronAuthoring:
         return None
 
     def create(self, spec: CronJobSpec, **kwargs: Any) -> str:
+        if any(job.name == spec.name for job in self._scheduler.list()):
+            raise ValueError(f"a cron job named {spec.name!r} already exists")
         if spec.kind == "command":
             self._require_approval(spec, kwargs, check_allowlist=True)
         elif spec.enabled:
@@ -268,9 +270,6 @@ class CronAuthoring:
         if spec is None:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
         if not enabled:
-            target = copy.deepcopy(spec)
-            target.enabled = False
-            self._require_approval(target, kwargs)
             ok = self._scheduler.set_enabled(job_id, enabled)
             if ok and job_id in self._specs:
                 self._specs[job_id].enabled = False

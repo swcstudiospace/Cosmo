@@ -26,6 +26,7 @@ substrate/hindsight store of record is not touched.
 
 from __future__ import annotations
 
+import copy
 import re
 import secrets
 import time

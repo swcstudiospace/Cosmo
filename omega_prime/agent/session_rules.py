@@ -88,7 +88,7 @@ def _quantified_bodies(pattern: str):
             if depth == 0 and j - 1 > i:
                 after = pattern[j] if j < n else ""
                 nxt = pattern[j + 1] if j + 1 < n else ""
-                if after in "*+" or (after == "{" and nxt.isdigit()):
+                if after and (after in "*+" or (after == "{" and nxt.isdigit())):
                     yield pattern[i + 1 : j - 1]
         i += 1
 
@@ -143,6 +143,7 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous)
+    global _stray_active
     key = (compiled.pattern, hash(target))
     with _stray_lock:
         if key in _timed_out_keys or _stray_active:
@@ -150,7 +151,12 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     result: list[bool] = []
 
     def _run() -> None:
-        result.append(compiled.search(target) is not None)
+        global _stray_active
+        try:
+            result.append(compiled.search(target) is not None)
+        finally:
+            with _stray_lock:
+                _stray_active = False
 
     with _stray_lock:
         _stray_active = True
@@ -285,19 +291,22 @@ class SessionRules:
         for rule in self._rules:
             if not rule.enabled:
                 continue
+            timed_out = False
             try:
                 matched = rule.matches(descriptor)
             except TimeoutError:
                 matched = True  # fail closed: protective effects still apply
+                timed_out = True
             if not matched:
                 continue
             effects.matched.append(rule.name)
             for pin in rule.pin_context:
                 if pin not in effects.pins:
                     effects.pins.append(pin)
-            if rule.model_override:
-                effects.model_override = rule.model_override
-            effects.allow_tools.update(rule.allow_tools)
+            if not timed_out:
+                if rule.model_override:
+                    effects.model_override = rule.model_override
+                effects.allow_tools.update(rule.allow_tools)
             effects.deny_tools.update(rule.deny_tools)
         return effects
 
