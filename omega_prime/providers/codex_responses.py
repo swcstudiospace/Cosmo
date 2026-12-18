@@ -120,6 +120,10 @@ class CodexResponsesProvider(OpenAIProvider):
     def _responses_request(
         self, model: str, messages: list, tools: Any, api_key: str
     ) -> tuple[str, dict, dict]:
+        if not is_official_codex_base_url(self.base_url):
+            raise PermissionError(
+                "refusing to send Codex credentials to a non-official Codex base_url"
+            )
         url = self.base_url.rstrip("/") + "/responses"
         headers = {
             "Authorization": f"Bearer {api_key}",

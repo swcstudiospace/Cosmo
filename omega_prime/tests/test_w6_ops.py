@@ -104,12 +104,13 @@ def test_process_registry_lifecycle_and_tail():
     assert record.state == ProcessState.RUNNING
     for line in ("one", "two", "three"):
         assert registry.append_output(record.process_id, line)
-    assert record.output_tail == ["two", "three"]
+    stored = registry.get(record.process_id)
+    assert stored is not None and stored.output_tail == ["two", "three"]
     finished = registry.finish(record.process_id, exit_code=3)
     assert finished is not None and finished.state == ProcessState.FAILED
     assert finished.ended_at == 105.0
-    assert registry.finish(record.process_id, exit_code=0) is finished
-    assert registry.list(state=ProcessState.FAILED) == [record]
+    assert registry.finish(record.process_id, exit_code=0) == finished
+    assert registry.list(state=ProcessState.FAILED) == [finished]
     assert registry.append_output("proc-999", "x") is False
 
 

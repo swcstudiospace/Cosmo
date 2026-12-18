@@ -815,7 +815,7 @@ class TodoList:
 
     @property
     def items(self) -> tuple[TodoItem, ...]:
-        return tuple(self._items)
+        return tuple(copy.deepcopy(item) for item in self._items)
 
     def add(self, content: str, *, phase: str | None = None) -> TodoItem:
         """Append a pending item (``phase`` is accepted for source parity)."""
@@ -824,7 +824,7 @@ class TodoList:
             raise OmpToolError("Todo content cannot be empty.")
         item = TodoItem(content)
         self._items.append(item)
-        return item
+        return copy.deepcopy(item)
 
     def _find(self, target: str | int) -> TodoItem:
         if isinstance(target, int):
@@ -843,7 +843,7 @@ class TodoList:
             if other is not item and other.status == "in_progress":
                 other.status = "pending"
         item.status = "in_progress"
-        return item
+        return copy.deepcopy(item)
 
     def set_status(self, target: str | int, status: str) -> TodoItem:
         """Set an item's status, keeping the one-in-progress invariant."""
@@ -851,7 +851,7 @@ class TodoList:
             return self.start(target)
         item = self._find(target)
         item.status = _normalise_status(status)
-        return item
+        return copy.deepcopy(item)
 
     def done(self, target: str | int) -> TodoItem:
         """Mark an item done (the source's ``completed``)."""
@@ -861,17 +861,17 @@ class TodoList:
         """Remove an item and return it (the source's ``rm``/``drop``)."""
         item = self._find(target)
         self._items.remove(item)
-        return item
+        return copy.deepcopy(item)
 
     def next_actionable(self) -> TodoItem | None:
         """The in-progress item, else the first pending one, else None."""
         first_pending: TodoItem | None = None
         for item in self._items:
             if item.status == "in_progress":
-                return item
+                return copy.deepcopy(item)
             if first_pending is None and item.status == "pending":
                 first_pending = item
-        return first_pending
+        return copy.deepcopy(first_pending) if first_pending is not None else None
 
     def clear(self) -> None:
         """Remove every item."""
@@ -1059,11 +1059,11 @@ class ManageSkill:
     def delete(self, name: str, **kwargs) -> None:
         """Remove a skill's directory; refuse if it does not exist."""
         safe = sanitize_skill_name(name)
-        self._require_approval(name, kwargs, binding=skill_delete_binding(safe))
         skill_dir = self._skill_dir(safe)
         path = skill_dir / "SKILL.md"
         if not path.exists():
             raise SkillValidationError(f'Skill "{safe}" does not exist.')
+        self._require_approval(name, kwargs, binding=skill_delete_binding(safe))
         path.unlink()
         skill_dir.rmdir()
 

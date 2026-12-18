@@ -46,6 +46,19 @@ def _has_dangerous_alternation(pattern: str) -> bool:
     return False
 
 
+def _has_adjacent_quantified_atoms(pattern: str) -> bool:
+    """True for group-free catastrophic shapes like ``.*.*`` / ``a*a*``."""
+    token_re = re.compile(r"(\\.|\\.|\[[^\]]*\]|[^\s\\.\[\]()*+?{}|^$])(\*|\+|\{\d+(?:,\d*)?\})")
+    prev_atom = None
+    prev_end = -1
+    for m in token_re.finditer(pattern):
+        atom = m.group(1)
+        if prev_atom is not None and m.start() == prev_end and (atom == prev_atom or atom == "." or prev_atom == "."):
+            return True
+        prev_atom, prev_end = atom, m.end()
+    return False
+
+
 _MATCH_TIMEOUT_SECONDS = 1.0
 _stray_lock = threading.Lock()
 _stray_active = False
@@ -146,7 +159,7 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     global _stray_active
     key = (compiled.pattern, hash(target))
     with _stray_lock:
-        if key in _timed_out_keys or _stray_active:
+        if key in _timed_out_keys:
             raise _MatchTimeout("session rule match timed out")
     result: list[bool] = []
 
@@ -164,11 +177,13 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
     worker.start()
     worker.join(_MATCH_TIMEOUT_SECONDS)
     if worker.is_alive():
-        # The stray daemon cannot be killed; bound the leak to one such
-        # thread overall and fail this and repeat timed-out matches fast
-        # instead of spawning another thread per call.
+        # The stray daemon cannot be killed; remember only this exact
+        # (pattern, target) key so repeats fail fast, but do not poison
+        # unrelated searches. Clear the flag here; the worker's finally
+        # also clears it when it eventually returns.
         with _stray_lock:
             _timed_out_keys.add(key)
+            _stray_active = False
         raise _MatchTimeout("session rule match timed out")
     with _stray_lock:
         _stray_active = False
@@ -181,6 +196,8 @@ def _compile_pattern(pattern: str) -> re.Pattern:
         raise ValueError("session rule pattern exceeds maximum length")
     if _NESTED_QUANTIFIER_RE.search(pattern):
         raise ValueError("session rule pattern contains a nested quantifier (ReDoS risk)")
+    if _has_adjacent_quantified_atoms(pattern):
+        raise ValueError("session rule pattern contains adjacent quantified atoms (ReDoS risk)")
     if _has_dangerous_alternation(pattern):
         raise ValueError(
             "session rule pattern contains a quantified alternation (ReDoS risk)"
@@ -291,22 +308,19 @@ class SessionRules:
         for rule in self._rules:
             if not rule.enabled:
                 continue
-            timed_out = False
             try:
                 matched = rule.matches(descriptor)
             except TimeoutError:
-                matched = True  # fail closed: protective effects still apply
-                timed_out = True
+                continue  # never matched: grant no pins/denials from this rule
             if not matched:
                 continue
             effects.matched.append(rule.name)
             for pin in rule.pin_context:
                 if pin not in effects.pins:
                     effects.pins.append(pin)
-            if not timed_out:
-                if rule.model_override:
-                    effects.model_override = rule.model_override
-                effects.allow_tools.update(rule.allow_tools)
+            if rule.model_override:
+                effects.model_override = rule.model_override
+            effects.allow_tools.update(rule.allow_tools)
             effects.deny_tools.update(rule.deny_tools)
         return effects
 

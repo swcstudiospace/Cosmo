@@ -47,8 +47,9 @@ def test_registry_register_get_and_case_insensitive_names():
     registry = ProviderRegistry()
     gemini = GeminiProvider()
     registry.register(gemini)
-    assert registry.get_provider("gemini") is gemini
-    assert registry.get_provider("  GEMINI ") is gemini
+    assert registry.get_provider("gemini") == gemini
+    assert registry.get_provider("gemini") is not gemini
+    assert registry.get_provider("  GEMINI ") == gemini
     assert registry.get_provider("missing") is None
     assert registry.list_providers() == [gemini]
 
@@ -70,9 +71,9 @@ def test_registry_scoped_overlay_wins_and_generations_move():
     registry.register(global_provider)
     gen_before = registry.registry_generation()
     registry.register(scoped_provider, scope="profile-a")
-    assert registry.get_provider("gemini", scope="profile-a") is scoped_provider
-    assert registry.get_provider("gemini") is global_provider
-    assert registry.get_provider("gemini", scope="profile-b") is global_provider
+    assert registry.get_provider("gemini", scope="profile-a") == scoped_provider
+    assert registry.get_provider("gemini") == global_provider
+    assert registry.get_provider("gemini", scope="profile-b") == global_provider
     gen_after = registry.registry_generation(scope="profile-a")
     assert gen_after[0] == gen_before[0]
     assert gen_after[1] == 1
@@ -85,9 +86,9 @@ def test_registry_snapshot_and_restore_unwinds_a_plugin_registration():
     previous = registry.snapshot_registration("gemini")
     replacement = GeminiProvider()
     registry.register(replacement)
-    assert registry.get_provider("gemini") is replacement
+    assert registry.get_provider("gemini") == replacement
     assert registry.restore_registration("gemini", replacement, previous)
-    assert registry.get_provider("gemini") is original
+    assert registry.get_provider("gemini") == original
     # A stale restore (current no longer installed) is refused.
     assert not registry.restore_registration("gemini", replacement, None)
 

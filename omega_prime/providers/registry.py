@@ -110,7 +110,7 @@ class ProviderRegistry:
         with self._lock:
             target = self._target(scope, create=True)
             existing = target.get(key)
-            target[key] = provider
+            target[key] = copy.deepcopy(provider)
             self._bump(scope)
         if existing is not None:
             logger.debug(
@@ -134,7 +134,7 @@ class ProviderRegistry:
             merged = dict(self._providers)
             if scope is not None:
                 merged.update(self._scoped_providers.get(scope, {}))
-        return merged
+        return copy.deepcopy(merged)
 
     def list_providers(self, *, scope: str | None = None) -> list[Provider]:
         """Return all registered providers, sorted by name."""
@@ -150,8 +150,9 @@ class ProviderRegistry:
             if scope is not None:
                 scoped = self._scoped_providers.get(scope, {}).get(key)
                 if scoped is not None:
-                    return scoped
-            return self._providers.get(key)
+                    return copy.deepcopy(scoped)
+            found = self._providers.get(key)
+            return copy.deepcopy(found) if found is not None else None
 
     def registry_generation(self, *, scope: str | None = None) -> tuple:
         """Cache fingerprint ``(global_generation, scoped_generation)``."""
@@ -166,7 +167,9 @@ class ProviderRegistry:
         self, name: str, *, scope: str | None = None
     ) -> Provider | None:
         """Exact-slot lookup (no global fallback) used to detect ownership."""
-        return self._target(scope, create=False).get(self.normalize(name))
+        with self._lock:
+            found = self._target(scope, create=False).get(self.normalize(name))
+            return copy.deepcopy(found) if found is not None else None
 
     def restore_registration(
         self,
@@ -181,12 +184,13 @@ class ProviderRegistry:
         scope = _normalize_scope(scope)
         with self._lock:
             target = self._target(scope, create=True)
-            if target.get(key) is not current:
+            installed = target.get(key)
+            if installed is None or installed != current:
                 return False
             if previous is None:
                 target.pop(key, None)
             else:
-                target[key] = previous
+                target[key] = copy.deepcopy(previous)
             self._bump(scope)
             if scope is not None and not target:
                 self._scoped_providers.pop(scope, None)

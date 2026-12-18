@@ -71,7 +71,7 @@ class ProcessRegistry:
             started_at=self._clock(),
         )
         self._records[record.process_id] = record
-        return record
+        return copy.deepcopy(record)
 
     def get(self, process_id: str) -> ProcessRecord | None:
         record = self._records.get(process_id)
@@ -99,7 +99,7 @@ class ProcessRegistry:
         """Close a record exactly once; a second finish is a no-op."""
         record = self._records.get(process_id)
         if record is None or record.state != ProcessState.RUNNING:
-            return record
+            return copy.deepcopy(record) if record is not None else None
         record.exit_code = exit_code
         record.ended_at = self._clock()
         if killed:
@@ -108,7 +108,7 @@ class ProcessRegistry:
             record.state = ProcessState.EXITED
         else:
             record.state = ProcessState.FAILED
-        return record
+        return copy.deepcopy(record)
 
 
 class ApprovalState(StrEnum):
@@ -222,9 +222,11 @@ class ApprovalGate:
             self._expire_stale(request)
             if request.state != ApprovalState.APPROVED or request.subject != subject:
                 continue
-            if binding and (request.binding or request.detail or "") != binding and (request.binding or "") != binding:
-                # Bound approvals must match; detail-digest legacy handled in consume.
-                if (request.binding or "") != binding:
+            if binding:
+                # Mirror consume(): the stored binding is the explicit
+                # binding, falling back to the detail digest.
+                stored = (request.binding or "") or (request.detail or "").strip()
+                if stored != binding:
                     continue
             return copy.deepcopy(request)
         return None

@@ -181,8 +181,9 @@ class CronAuthoring:
         self._specs: dict[str, CronJobSpec] = {}
 
     def _require_approval(
-        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False
+        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False, extra_bindings=()
     ) -> None:
+        kwargs.pop("_extra_bindings", None)
         if check_allowlist and self._allowed_commands is not None and spec.payload.strip() not in self._allowed_commands:
             raise PermissionError(f"command payload {spec.payload!r} is not allowlisted")
         gate = self._approval_gate
@@ -199,7 +200,7 @@ class CronAuthoring:
                 break
         binding = cron_approval_binding(spec)
         approved = None
-        bindings = [binding] + list(kwargs.pop("_extra_bindings", []) or [])
+        bindings = [binding] + list(extra_bindings or [])
         for candidate_binding in bindings:
             if hasattr(gate, "consume_approved"):
                 try:
@@ -243,7 +244,8 @@ class CronAuthoring:
             raise ValueError(f"a cron job named {spec.name!r} already exists")
         if spec.kind == "command":
             self._require_approval(spec, kwargs, check_allowlist=True)
-        elif spec.enabled:
+        else:
+            kwargs.pop("_extra_bindings", None)
             self._require_approval(spec, kwargs)
         job_id = self._scheduler.add(copy.deepcopy(spec))
         self._specs[job_id] = copy.deepcopy(spec)
@@ -258,8 +260,8 @@ class CronAuthoring:
             raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
         alt = copy.deepcopy(spec)
         alt.enabled = True
-        kwargs["_extra_bindings"] = [cron_approval_binding(alt)]
-        self._require_approval(spec, kwargs)
+        kwargs.pop("_extra_bindings", None)
+        self._require_approval(spec, kwargs, extra_bindings=[cron_approval_binding(alt)])
         removed = self._scheduler.remove(job_id)
         if removed:
             self._specs.pop(job_id, None)
