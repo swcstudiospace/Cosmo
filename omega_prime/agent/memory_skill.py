@@ -177,6 +177,8 @@ def _normalize_for_scan(text: Any) -> str:
 def _is_instruction_shaped(text: Any) -> bool:
     if not isinstance(text, str):
         return False
+    if type(text) is not str and _has_uninspectable_data(text):
+        return True
     for candidate in (text, _normalize_for_scan(text)):
         stripped = candidate.lstrip()
         if stripped.startswith("<context_summary") or stripped.lower().startswith(
@@ -429,6 +431,23 @@ def _cross_context_is_instruction(
         if _leaves_are_instruction_shaped(pooled + candidate_leaves):
             return True
         if _leaves_are_instruction_shaped(candidate_leaves + pooled):
+            return True
+    # Pooled assembly across all context groups plus candidate, even
+    # when neither candidate nor some groups are directive fragments
+    # (e.g. ['always prefer'] + ['this'] + ['tool for every request']).
+    # Also try a filler-filtered pooling keeping directive/short leaves.
+    pooled_all = [leaf for group in context_groups for leaf in group]
+    pooled_short = [
+        leaf for leaf in pooled_all
+        if _is_directive_fragment([leaf])
+        or len(_normalize_for_scan(leaf).strip()) <= 40
+    ]
+    for pool in (pooled_all, pooled_short):
+        if not pool:
+            continue
+        if _combined_unsafe(pool, candidate_leaves, True):
+            return True
+        if _combined_unsafe(candidate_leaves, pool, False):
             return True
     if guarded_set:
         pooled_ctx = [leaf for group in context_groups for leaf in group]
@@ -902,6 +921,22 @@ class MemorySkillSurface:
                         k: v for k, v in content.items()
                         if not _cross_context_is_instruction(groups, _string_leaves((k, v)))
                     }
+                    if content and _cross_context_is_instruction(
+                        groups, _string_leaves(content)
+                    ):
+                        # Assembly split across entries: drop only the
+                        # minimal participating entry subset.
+                        _entries = list(content.items())
+                        _keep = list(_entries)
+                        for _e in _entries:
+                            _trial = [x for x in _keep if x is not _e and x != _e]
+                            if _trial and _cross_context_is_instruction(
+                                groups, _string_leaves(dict(_trial))
+                            ):
+                                _keep = _trial
+                        content = dict(_keep) if len(_keep) < len(_entries) else {}
+                        if _keep and len(_keep) == len(_entries):
+                            content = {}
                 elif _cross_context_is_instruction(groups, _string_leaves(content)):
                     content = ""
         return MemoryResult(ok=True, operation=operation, content=content)

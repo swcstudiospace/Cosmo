@@ -40,7 +40,16 @@ def estimate_tokens(content: Any) -> int:
     """Rough token estimate for one message content (chars / 4, min 1)."""
     if content is None:
         return 0
-    text = content if isinstance(content, str) else str(content)
+    if isinstance(content, str):
+        text = content
+    else:
+        try:
+            text = str(content)
+        except Exception:
+            try:
+                text = "".join(_string_leaves(content))
+            except Exception:
+                return 0
     return max(1, len(text) // _CHARS_PER_TOKEN) if text else 0
 
 

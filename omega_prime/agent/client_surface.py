@@ -358,6 +358,9 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
                     return True
         return False
 
+    for _leaves in per_tool:
+        if _leaves and _leaves_are_instruction_shaped(_leaves):
+            return True
     frag = [_is_directive_fragment(leaves) for leaves in per_tool]
     for i in range(len(dicts)):
         for j in range(i + 1, len(dicts)):
