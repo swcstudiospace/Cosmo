@@ -1778,6 +1778,9 @@ class RunHandle:
             item = self.run_next()
             if item is None:
                 return done
+            if item.status is PromptStatus.CANCELLED:
+                # Cancelled-by-finish() during the runner: not done work.
+                return done
             done.append(item)
             if item.status is PromptStatus.FAILED:
                 return done

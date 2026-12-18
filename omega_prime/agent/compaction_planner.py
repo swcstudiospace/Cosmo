@@ -221,14 +221,18 @@ def plan_compaction(
             for i in range(span[0], span[1])
         )
 
-    chosen = next((s for s in spans if span_tokens(s) > summary_cap), None)
-    if chosen is None and instruction_idx:
-        # An instruction-shaped span must not survive verbatim merely
-        # because summarizing it would not beat the token cap.
-        chosen = next(
-            (s for s in spans if any(i in instruction_idx for i in range(s[0], s[1]))),
-            None,
-        )
+    # An instruction-shaped span must never survive verbatim, so it
+    # outranks an earlier non-instruction span that merely exceeds the
+    # cap: a later isolated instruction span (separated by a protected
+    # row) is chosen even when an earlier span is token-large.
+    instruction_spans = [
+        s for s in spans if any(i in instruction_idx for i in range(s[0], s[1]))
+    ]
+    chosen = (
+        next((s for s in instruction_spans if span_tokens(s) > summary_cap), None)
+        or (instruction_spans[0] if instruction_spans else None)
+        or next((s for s in spans if span_tokens(s) > summary_cap), None)
+    )
     if chosen is None:
         return plan(
             False,

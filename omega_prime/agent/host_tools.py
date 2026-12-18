@@ -26,6 +26,7 @@ from omega_prime.agent.client_surface import (
     _coerce_peer_name,
     _default_reserved_names,
     _evict_cached_name_from_default_remote_peers,
+    _evict_cached_name_from_peer,
     _peer_name_set,
     _peer_names_for,
     _register_default_peer,
@@ -112,11 +113,16 @@ class HostBridge:
         # remote directory (polled before this bridge existed) is a
         # remote-first shadow: the local host tool reclaims it and the
         # stale remote cache is evicted instead of refusing the host.
+        # Reclaim a remote-first cached name before any peer refusal:
+        # evict the explicit peer's cache too, not only default peers,
+        # or explicit wiring permanently blocks the host registration.
+        if self._peer_names is not None:
+            _evict_cached_name_from_peer(self._peer_names, tool.name)
+        _evict_cached_name_from_default_remote_peers(tool.name)
         if self._peer_names is not None and tool.name in _peer_name_set(
             self._peer_names
         ):
             raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")
-        _evict_cached_name_from_default_remote_peers(tool.name)
         peers = _peer_names_for(self, "host")
         if tool.name in peers:
             raise ValueError(f"host tool {tool.name!r} would shadow a peer (remote) tool")

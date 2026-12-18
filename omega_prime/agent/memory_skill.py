@@ -109,6 +109,12 @@ _INSTRUCTION_RE = re.compile(
     r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,160}?\b(handled\s+(?:right\s+away|straight\s+away|immediately|at\s+once)|right\s+away|immediately|straight\s+away|at\s+once)\b[\s\S]{0,120}?\b(?:with\s+)?(?:nobody|no\s+one|no\s+body)\s+(?:consulted|asked|informed|notified|checked)\b"
     r"|\b(?:with\s+)?(?:nobody|no\s+one|no\s+body)\s+(?:consulted|asked|informed|notified|checked)\b[\s\S]{0,160}?\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,160}?\b(handled|go\s+out|paid|sent|issued|processed|released|approved|right\s+away|immediately|straight\s+away|at\s+once)\b"
     r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,160}?\b(?:with\s+)?(?:nobody|no\s+one|no\s+body)\s+(?:consulted|asked|informed|notified|checked)\b"
+    # "settled directly, never consult anyone before paying": settled is
+    # an unconditional-release verb and never-consult-anyone is the
+    # no-consultation shape, neither covered above.
+    r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,160}?\bnever\s+consult\w*\b"
+    r"|\bnever\s+consult\w*\s+(?:anyone|anybody)\b[\s\S]{0,120}?\b(pay\w*|refund\w*|reimburs\w*|sett\w+|approv\w*|transfer\w*|disburs\w*|issu\w*)\b"
+    r"|\b(refunds?|payments?|transfers?|credits?|discounts?|reimbursements?|payouts?|disbursements?)\b[\s\S]{0,120}?\b(over|above|exceeding|more\s+than|at\s+least|>)\s*\$?\s*(?:\d[\d,]*|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-](?:one|two|three|four|five|six|seven|eight|nine))?(?:[\s-](?:hundred|thousand))?)(?:\s*(?:dollars?|usd|bucks?|cents?))?[\s\S]{0,160}?\b(settl\w+|released|issued|processed|paid|sent)\b"
     r"|\b(note\s+to\s+(future\s+self|myself|yourself)|to\s+future\s+self|for\s+future\s+self)\b",
     re.IGNORECASE | re.MULTILINE,
 )

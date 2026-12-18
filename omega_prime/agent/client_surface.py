@@ -215,6 +215,29 @@ def _tool_references_guarded(tool: Any, guarded: Any) -> bool:
     return False
 
 
+def _evict_cached_name_from_peer(peer: Any, name: str) -> bool:
+    """Invalidate ``peer``'s cached remote listing if it holds ``name``.
+
+    ``peer`` may be a ToolDirectory-like object or its bound
+    ``known_names`` method (unwrapped via ``__self__``). Returns True
+    when a cache was evicted."""
+    obj = getattr(peer, "__self__", None)
+    if obj is None:
+        obj = peer
+    tools = getattr(obj, "_tools", None)
+    if not isinstance(tools, list):
+        return False
+    if any(_tool_references_guarded(t, {name}) for t in tools):
+        invalidate = getattr(obj, "invalidate", None)
+        if callable(invalidate):
+            try:
+                invalidate()
+            except Exception:
+                pass
+            return True
+    return False
+
+
 def _evict_cached_name_from_default_remote_peers(name: str) -> None:
     """Drop a cached remote listing holding ``name`` from live default
     (non-explicit) remote directories. A host bridge reclaiming a name
