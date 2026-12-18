@@ -1072,19 +1072,47 @@ class PromptQueue:
             raise ValueError("prompt text must be a non-empty string")
         if kind not in ("prompt", "steer"):
             raise ValueError(f"unknown prompt kind: {kind!r}")
-        item = PromptItem(text=text, kind=kind)
-        if kind == "steer":
+        return self.submit_item(PromptItem(text=text, kind=kind))
+
+    def submit_item(
+        self, item: PromptItem, *, kind: str | None = None
+    ) -> PromptItem:
+        """Validate and enqueue an existing item; steer priority applies."""
+        if not isinstance(item, PromptItem):
+            raise ValueError("item must be a PromptItem")
+        effective_kind = item.kind if kind is None else kind
+        if effective_kind not in ("prompt", "steer"):
+            raise ValueError(f"unknown prompt kind: {effective_kind!r}")
+        if not isinstance(item.text, str) or not item.text.strip():
+            raise ValueError("prompt text must be a non-empty string")
+        if item.status is not PromptStatus.QUEUED:
+            raise ValueError(
+                f"cannot queue item with status {item.status!r}"
+            )
+        item.kind = effective_kind
+        self._enqueue(item)
+        return item
+
+    def _enqueue(self, item: PromptItem) -> None:
+        if item.kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
+            # deque has no insert(); rotate so appendleft lands at pos.
             pos = 0
             for existing in self._items:
                 if existing.kind == "steer":
                     pos += 1
                 else:
                     break
-            self._items.insert(pos, item)
+            if pos == 0:
+                self._items.appendleft(item)
+            elif pos >= len(self._items):
+                self._items.append(item)
+            else:
+                self._items.rotate(-pos)
+                self._items.appendleft(item)
+                self._items.rotate(pos)
         else:
             self._items.append(item)
-        return item
 
     def next(self) -> PromptItem | None:
         """Pop the next queued item and mark it active, or return None."""
@@ -1174,13 +1202,16 @@ class RunHandle:
                 f"run {self.run_id} is {self.state.value}; cannot submit"
             )
 
-    def submit(self, item: PromptItem | str, *, kind: str = "prompt") -> PromptItem:
+    def submit(
+        self, item: PromptItem | str, *, kind: str | None = None
+    ) -> PromptItem:
         self._check_open()
-        prompt = (
-            item if isinstance(item, PromptItem) else self.queue.submit(item, kind=kind)
-        )
         if isinstance(item, PromptItem):
-            self.queue._items.append(prompt)
+            prompt = self.queue.submit_item(item, kind=kind)
+        else:
+            prompt = self.queue.submit(
+                item, kind="prompt" if kind is None else kind
+            )
         self._emit("prompt_queued", item_id=prompt.item_id, prompt_kind=prompt.kind)
         return prompt
 
@@ -1192,7 +1223,7 @@ class RunHandle:
 
     # -- lifecycle ------------------------------------------------------
     def pause(self) -> None:
-        if self.state is RunState.RUNNING:
+        if self.state in (RunState.IDLE, RunState.RUNNING):
             self.state = RunState.PAUSED
             self._emit("run_paused")
 
@@ -1202,7 +1233,7 @@ class RunHandle:
             raise RuntimeError(
                 f"run {self.run_id} is {self.state.value}; cannot resume"
             )
-        if self.state is RunState.PAUSED:
+        if self.state in (RunState.PAUSED, RunState.RUNNING):
             self.state = RunState.IDLE
             self._emit("run_resumed")
         return self.drain()
@@ -1235,11 +1266,21 @@ class RunHandle:
         except Exception as exc:  # runner failure fails the item and the run
             item.status = PromptStatus.FAILED
             item.error = f"{type(exc).__name__}: {exc}"
-            self.state = RunState.FAILED
-            self._emit("prompt_failed", item_id=item.item_id, error=item.error)
+            # The runner may have paused/finished the run mid-call; only
+            # fail the run itself when it is still running, and cancel any
+            # still-queued work instead of stranding it in QUEUED.
+            if self.state is RunState.RUNNING:
+                self.queue.cancel_all(reason=f"run failed: {item.error}")
+                self.state = RunState.FAILED
+                self._emit("prompt_failed", item_id=item.item_id, error=item.error)
             return item
         item.status = PromptStatus.DONE
-        self._emit("prompt_done", item_id=item.item_id)
+        # Re-check state: a runner-side pause()/finish() already emitted its
+        # event; do not emit prompt_done after it or overwrite that state.
+        if self.state is RunState.RUNNING:
+            self._emit("prompt_done", item_id=item.item_id)
+            if len(self.queue) == 0:
+                self.state = RunState.IDLE
         return item
 
     def drain(self) -> list[PromptItem]:

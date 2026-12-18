@@ -28,12 +28,21 @@ class MemoryRequest:
         """Return an error string, or None when the request is well-formed."""
         if self.operation not in OPERATIONS:
             return f"unknown memory operation: {self.operation!r}"
-        if self.operation == "remember" and not self.text.strip():
-            return "remember requires non-empty text"
-        if self.operation == "recall" and not self.query.strip():
-            return "recall requires a non-empty query"
-        if self.operation == "forget" and not self.memory_id.strip():
-            return "forget requires a memory_id"
+        if self.operation == "remember":
+            if not isinstance(self.text, str):
+                return "remember text must be a string"
+            if not self.text.strip():
+                return "remember requires non-empty text"
+        if self.operation == "recall":
+            if not isinstance(self.query, str):
+                return "recall query must be a string"
+            if not self.query.strip():
+                return "recall requires a non-empty query"
+        if self.operation == "forget":
+            if not isinstance(self.memory_id, str):
+                return "forget memory_id must be a string"
+            if not self.memory_id.strip():
+                return "forget requires a memory_id"
         return None
 
 
@@ -59,9 +68,17 @@ class MemorySkillSurface:
         self._store = store
 
     def invoke(self, request: MemoryRequest) -> MemoryResult:
-        error = request.validate()
+        operation = getattr(request, "operation", "")
+        try:
+            error = request.validate()
+        except Exception as exc:  # validation must return values, not crash
+            return MemoryResult(
+                ok=False,
+                operation=operation,
+                error=f"{type(exc).__name__}: {exc}",
+            )
         if error is not None:
-            return MemoryResult(ok=False, operation=request.operation, error=error)
+            return MemoryResult(ok=False, operation=operation, error=error)
         try:
             content = self._store(request)
         except Exception as exc:  # a store failure is a result, not a crash

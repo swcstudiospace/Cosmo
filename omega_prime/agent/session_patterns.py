@@ -12,6 +12,7 @@ stay where they are; the index is the search/resume surface above them.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -103,6 +104,8 @@ class SessionIndex:
         record = self._sessions.get(session_id)
         if record is None:
             return ()
+        if not isinstance(query, str) or not query.strip():
+            return ()
         needle = query.lower()
         return tuple(
             i for i, m in enumerate(record.messages) if needle in _text(m).lower()
@@ -132,7 +135,7 @@ def plan_resume(index: SessionIndex, session_id: str) -> ResumePlan:
             next_action="empty",
             reason="session has no messages",
         )
-    messages = tuple(dict(m) for m in record.messages)
+    messages = tuple(copy.deepcopy(m) for m in record.messages)
     last_role = record.messages[-1].get("role")
     action = "awaiting_model" if last_role == "user" else "awaiting_user"
     return ResumePlan(

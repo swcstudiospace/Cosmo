@@ -62,8 +62,21 @@ class HostBridge:
     """
 
     def __init__(self, reserved_names: Any = ()) -> None:
+        if isinstance(reserved_names, (str, bytes)):
+            raise ValueError(
+                "reserved_names must be an iterable of names, not a string"
+            )
+        try:
+            names = list(reserved_names)
+        except TypeError:
+            raise ValueError(
+                "reserved_names must be an iterable of names"
+            ) from None
+        for name in names:
+            if not isinstance(name, str):
+                raise ValueError(f"invalid reserved name: {name!r}")
         self._tools: dict[str, HostTool] = {}
-        self._reserved = set(reserved_names)
+        self._reserved = set(names)
 
     def register(self, tool: HostTool) -> HostTool:
         if not _NAME_RE.match(tool.name):

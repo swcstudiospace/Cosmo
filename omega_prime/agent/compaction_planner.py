@@ -104,7 +104,8 @@ def plan_compaction(
 
     if overflow == 0:
         return plan(False, None, None, "within budget")
-    unprotected = [i for i in range(len(messages)) if i not in set(protected)]
+    protected_set = set(protected)
+    unprotected = [i for i in range(len(messages)) if i not in protected_set]
     keep = unprotected[-keep_recent:] if keep_recent > 0 else []
     keep_from = keep[0] if keep else len(messages)
     candidates = [i for i in unprotected if i < keep_from]

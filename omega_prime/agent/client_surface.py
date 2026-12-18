@@ -22,11 +22,32 @@ class Negotiation:
     unsupported: tuple[str, ...]  # the client wanted these; the server lacks them
 
 
+def _capability_set(values: Any) -> set[str]:
+    """Coerce untrusted capability data to a set of name strings.
+
+    A single string is one capability (not iterated character-by-character);
+    None, non-iterables, and non-string entries yield no capabilities
+    instead of raising.
+    """
+    if values is None:
+        return set()
+    if isinstance(values, str):
+        return {values} if values else set()
+    if isinstance(values, bytes):
+        return set()
+    try:
+        iterator = iter(values)
+    except TypeError:
+        return set()
+    return {v for v in iterator if isinstance(v, str) and v}
+
+
 def negotiate_capabilities(wanted: Any, offered: Any) -> Negotiation:
     """Intersect the client's wanted capabilities with the server's offered set."""
-    offered_set = set(offered)
-    agreed = tuple(sorted({c for c in wanted if c in offered_set}))
-    unsupported = tuple(sorted({c for c in wanted if c not in offered_set}))
+    wanted_set = _capability_set(wanted)
+    offered_set = _capability_set(offered)
+    agreed = tuple(sorted(wanted_set & offered_set))
+    unsupported = tuple(sorted(wanted_set - offered_set))
     return Negotiation(agreed=agreed, unsupported=unsupported)
 
 
@@ -54,10 +75,13 @@ class ToolDirectory:
             return list(self._tools)
         try:
             fetched = refresh()
+            if isinstance(fetched, (dict, str, bytes)) or fetched is None:
+                raise TypeError(f"invalid tool listing: {type(fetched).__name__}")
+            tools = list(fetched)
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             return list(self._tools)
-        self._tools = list(fetched)
+        self._tools = tools
         self._fetched_at = moment
         self.last_error = None
         return list(self._tools)
