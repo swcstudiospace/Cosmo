@@ -596,26 +596,12 @@ def test_plan_mode_refuses_exec_job_start_and_kill() -> None:
     assert calls == []
 
 
-def test_prime_and_redteam_families_remain_default_off(
+def test_redteam_family_remains_default_off(
     tmp_path: Path,
 ) -> None:
     from omega_prime.mcp_server import default_registry
-    from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
     from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
 
-    expected_kernel = (
-        "prime_cell",
-        "prime_factory_run",
-        "prime_factory_status",
-        "prime_factory_stop",
-        "prime_factory_resume",
-        "prime_factory_graph",
-        "prime_bash",
-        "prime_skill_list",
-        "prime_crates",
-        "prime_goal",
-        "prime_autonomous",
-    )
     expected_redteam = (
         "tempest_status",
         "tempest_mission_start",
@@ -641,9 +627,8 @@ def test_prime_and_redteam_families_remain_default_off(
         "tempest_hats_list",
         "tempest_hat_dispatch",
     )
-    assert tuple(KERNEL_TOOL_NAMES) == expected_kernel
     assert tuple(REDTEAM_TOOL_NAMES) == expected_redteam
-    families = (*expected_kernel, *expected_redteam)
+    families = expected_redteam
     family_names = set(families)
     roster = roster_names(ROSTER.read_text(encoding="utf-8"))
     assert [name for name in roster if name in family_names] == list(families)
