@@ -32,6 +32,7 @@ Phase 100 (omp engine wiring) is complete and integrated after Phase 99 (PR #50)
 
 Phase 102 (Schedulers, dead modules, env docs) is integrated in wiring order (PR #52); see `.planning/phases/` for its summary.
 - **v21 Event Stream** — Phases 104–108 (started 2026-10-23, task 00046). Apache Pulsar event backbone for the Autonomous Event-Driven ADLC; timer routines banned (event-driven only). Runs in parallel with v20; see `phases/104-event-stream-broker-decision-and-railway-spec/DESIGN.md`.
+- **v22 Agent Tasks Harness wave-phases** — Phases 123–202 (recorded 2026-12-18). The literal wave-phases of the Agent Tasks Harness programme (Agent Tasks Space task 14: Waves 1–75 plus Wave 222, and the four owner-named gaps from the original SOTA commission) written into `.planning/phases/` so the programme is trackable from the repo. At recording: 74 of 76 legacy waves landed; Waves 74–75 at gate.
 
 Archives: `milestones/v1-ROADMAP.md` through `milestones/v16-ROADMAP.md`
 with phase directories under `milestones/v1-phases/` through
@@ -420,3 +421,91 @@ Task 00030 node n2 (`/sandbox/home/refs/uplift2.xml`): the merge of sbx-0's roun
 5. `114-AUDIT-RERUN.md` covers C1..C13 with runnable commands and expected results (all PASS except C13); `python3 -m pytest -q -p no:cacheprovider omega_prime/tests/test_docs.py omega_prime/tests/test_public_repo.py` stays green; no existing test weakened, skipped or deleted.
 
 - [x] Phase 114: Sandbox steering end-to-end (sbx-5) — completed 2026-10-21 (audit re-run PASS at every proof site except C13 push, blocked on Ove; hermetic e2e: the ultrathink routine drives plan zai/glm-5.3 then execute zai/glm-5.3-flash through the backend, exports land, rows/panes done, forced plan gate raises one immediate waiting_on_ove item; omp-sandbox tsc 0 errors, npm test 27/27)
+
+<details>
+<summary>🔄 v22 Agent Tasks Harness wave-phases (Phases 123–202) — RECORDED 2026-12-18</summary>
+
+One phase directory per legacy wave of the Agent Tasks Harness programme (Agent Tasks Space task 14), plus the four owner-named gaps from the original SOTA commission — 80 phase directories, each carrying its wave’s recorded prompt and status. Statuses are as recorded in the Space on 2026-12-18.
+
+- [x] Phase 123: Wave 1 — Staleness SLA engine + feed-dark badge — landed
+- [x] Phase 124: Wave 2 — One-command programme scaffolding — landed
+- [x] Phase 125: Wave 3 — True push streaming — landed
+- [x] Phase 126: Wave 4 — Tamper-evident audit log — landed
+- [x] Phase 127: Wave 5 — Two-way tracker sync — landed
+- [x] Phase 128: Wave 6 — Cost and capacity telemetry — landed
+- [x] Phase 129: Wave 7 — Fleet command view + global search — landed
+- [x] Phase 130: Wave 8 — Enterprise shell — landed
+- [x] Phase 131: Wave 9 — Timeline replay + diff view + natural-language query — landed
+- [x] Phase 132: Wave 10 — Anomaly detection + dependency graph — landed
+- [x] Phase 133: Wave 11 — In-Space actions + approval inbox — landed
+- [x] Phase 134: Wave 12 — What-if simulation + budgets/circuit breakers — landed
+- [x] Phase 135: Wave 13 — Scheduled digests + mobile glance mode — landed
+- [x] Phase 136: Wave 14 — Gate evidence attachments + independent verifier — landed
+- [x] Phase 137: Wave 15 — Decision log + Space regression watch — landed
+- [x] Phase 138: Wave 16 — Status pages + chat bridges + subscriptions — landed
+- [x] Phase 139: Wave 17 — Auto post-mortems + pattern mining — landed
+- [x] Phase 140: Wave 18 — Command palette + custom dashboards + webhook API — landed
+- [x] Phase 141: Wave 19 — Multi-agent attribution + SLOs + conditional alerts — landed
+- [x] Phase 142: Wave 20 — Programme packs + templates library + self-audit + voice briefing — landed
+- [x] Phase 143: Wave 21 — Motion core — live ticker, presence, animated progress, toasts — landed
+- [x] Phase 144: Wave 22 — Omp identity — terminal theme, density/font controls, shortcuts, focus mode — landed
+- [x] Phase 145: Wave 23 — NATS JetStream transport — landed
+- [x] Phase 146: Wave 24 — Harness consumers — health page, rules engine, owner-reply ingestion — landed
+- [x] Phase 147: Wave 25 — Data display — call tree, inline diffs, hover cards, sparklines — landed
+- [x] Phase 148: Wave 26 — Harness event bus core — typed events, append-only log, schema registry, DLQ — landed
+- [x] Phase 149: Wave 27 — Interaction robustness — real kanban drag, virtualised threads, skeleton states — landed
+- [x] Phase 150: Wave 28 — Internal Browser — landed
+- [x] Phase 151: Wave 29 — THE PLANNER + task rename + Linear/Notion nesting — landed
+- [x] Phase 152: Wave 30 — Start Tasks from Agent Tasks + code-edit visibility — landed
+- [x] Phase 153: Wave 31 — Uplift visualiser — landed
+- [x] Phase 154: Wave 32 — IDE shell — file explorer + terminal panel — landed
+- [x] Phase 155: Wave 33 — Slash command library — landed
+- [x] Phase 156: Wave 34 — CI/CD live events — landed
+- [x] Phase 157: Wave 35 — Swarm connection — landed
+- [x] Phase 158: Wave 36 — Data plane — TimescaleDB, Databend, AutoMQ, GreptimeDB — landed
+- [x] Phase 159: Wave 37 — Tool connectivity indicators — landed
+- [x] Phase 160: Wave 38 — Substrate connection + Live Session Steering UI — landed
+- [x] Phase 161: Wave 39 — Streaming view — Omp-style stream with per-type colour theme — landed
+- [x] Phase 162: Wave 40 — WhatsApp notifications — landed
+- [x] Phase 163: Wave 41 — Kanban Board View — landed
+- [x] Phase 164: Wave 42 — HITL cards on blocks — landed
+- [x] Phase 165: Wave 43 — Font + dual theme — Greptile typeface, Emerald dark / Dark Purple light — landed
+- [x] Phase 166: Wave 44 — Uplifted prompt viewer — landed
+- [x] Phase 167: Wave 45 — Device toasts for Agent Tasks — landed
+- [x] Phase 168: Wave 46 — Ship Room — landed
+- [x] Phase 169: Wave 47 — Loop Cockpit — landed
+- [x] Phase 170: Wave 48 — Seat Roster — landed
+- [x] Phase 171: Wave 49 — Commission Workbench — landed
+- [x] Phase 172: Wave 50 — Burn Guard panel — landed
+- [x] Phase 173: Wave 51 — Realm Manager — landed
+- [x] Phase 174: Wave 52 — Memory Inspector — landed
+- [x] Phase 175: Wave 53 — Model Router Console — landed
+- [x] Phase 176: Wave 54 — Fork & rewind — landed
+- [x] Phase 177: Wave 55 — Core Work-Order Desk — landed
+- [x] Phase 178: Wave 56 — Overnight Queue & voice control — landed
+- [x] Phase 179: Wave 57 — Design system — token-driven — landed
+- [x] Phase 180: Wave 58 — Motion with physics — landed
+- [x] Phase 181: Wave 59 — IDE-grade app chrome — landed
+- [x] Phase 182: Wave 60 — Micro-interaction finish — landed
+- [x] Phase 183: Wave 61 — Instant-feel performance — landed
+- [x] Phase 184: Wave 62 — Quiet states & accessibility — landed
+- [x] Phase 185: Wave 63 — Sound & haptics — landed
+- [x] Phase 186: Wave 64 — Solana devnet proof anchoring — landed
+- [x] Phase 187: Wave 65 — Time-travel metrics — landed
+- [x] Phase 188: Wave 66 — The Estate River — landed
+- [x] Phase 189: Wave 67 — BendSQL analytics console — landed
+- [x] Phase 190: Wave 68 — Computed health scores — landed
+- [x] Phase 191: Wave 69 — Predicted blocks — landed
+- [x] Phase 192: Wave 70 — Lynx companion — design + thin prototype — landed
+- [x] Phase 193: Wave 71 — Muse Desktop view — landed
+- [x] Phase 194: Wave 72 — Add-prompt chat window + slash-command palette — landed
+- [x] Phase 195: Wave 73 — Dashboard shell (left side menu) + proper Terminal — landed
+- [ ] Phase 196: Wave 74 — Console into the Omega-Prime repo, repo-first from now — at gate
+- [ ] Phase 197: Wave 75 — Vendored pinned command registries (no submodules) — at gate
+- [x] Phase 198: Wave 222 — Orderless waves — the Planner has no sequence — landed
+- [x] Phase 199: Gap — Slash commands in chat — landed
+- [ ] Phase 200: Gap — Clunky UI — pending
+- [x] Phase 201: Gap — “Random things” — orphan surfaces — landed
+- [x] Phase 202: Gap — A proper Terminal — landed
+
+</details>
