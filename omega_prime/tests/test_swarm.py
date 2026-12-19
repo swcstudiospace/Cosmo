@@ -99,7 +99,7 @@ def test_dispatch_writes_bridge_plan_and_calls_custom_mode(tmp_path: Path) -> No
         agent_id="A15",
         title="Write the docs",
     )
-    (plan_path, plan_text), = written.items()
+    ((plan_path, plan_text),) = written.items()
     assert "/.swarm/results/dispatch-muse-fanout-20261220-docs.json" in plan_path
     plan = json.loads(plan_text)
     assert plan["tasks"][0]["agent"] == "A15"
@@ -338,12 +338,17 @@ def test_fan_out_fail_payload_never_spawns_the_seat() -> None:
             return {"status": "fail"}  # no "error" key: still a failure
 
     spawned: list[str] = []
+
+    def _spawn(unit: dict) -> str:
+        spawned.append(unit["suffix"])
+        return "ok"
+
     manifest = fan_out(
         FailSwarm(),
         correlation_id="muse-fanout-20261220",
         prefix="FAN",
         units=_units(2),
-        spawn=lambda unit: spawned.append(unit["suffix"]) or "ok",
+        spawn=_spawn,
     )
     assert spawned == []
     assert all(unit["state"] == "FAILED" for unit in manifest["units"])

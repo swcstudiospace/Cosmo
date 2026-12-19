@@ -197,6 +197,7 @@ def build_child_env(
         "OMEGA_PRIME_AUDIT_LOG": str(audit / "audit.jsonl"),
         "OMEGA_PRIME_COMMAND_LOG": str(command_log),
         "ULTRATHINK_ROOT": str(base / "ultrathink"),
+        "SWARM_ROOT": str(base / "swarm"),
         "PRIME_AGENT_CODING_AGENT_DIR": str(base / "prime-agent-dir"),
     }
     if extra:

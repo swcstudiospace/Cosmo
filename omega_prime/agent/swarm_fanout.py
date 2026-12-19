@@ -152,9 +152,7 @@ def _run_unit(client, correlation_id, prefix, unit, spawn):
         if isinstance(result, dict) and (
             "error" in result or result.get("status") == "fail"
         ):
-            outcome["errors"].append(
-                str(result.get("error") or result.get("status"))
-            )
+            outcome["errors"].append(str(result.get("error") or result.get("status")))
             return None
         return result
 
@@ -167,9 +165,7 @@ def _run_unit(client, correlation_id, prefix, unit, spawn):
             "agent_id": unit["agent_id"],
             "title": unit["title"],
             "acceptance": unit.get("acceptance") or [],
-            "depends_on": [
-                f"{prefix}-{dep}" for dep in unit.get("depends_on") or []
-            ],
+            "depends_on": [f"{prefix}-{dep}" for dep in unit.get("depends_on") or []],
         }
     except (KeyError, TypeError) as exc:  # malformed unit: recorded, not raised
         outcome["errors"].append(f"malformed unit: {exc}")

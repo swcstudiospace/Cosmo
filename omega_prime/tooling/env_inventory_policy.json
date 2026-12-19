@@ -758,70 +758,70 @@
       "reason": "Reads GUARD_NAME only to select the named CI JUnit testcase."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1515:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1516:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_INSTALL"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1516:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1517:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_INCLUDE_PRIME"],
       "reason": "Fixture-only toggle for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1517:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1518:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_PRIME_MISSING"],
       "reason": "Fixture-only input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1519:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1520:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_SOURCE"],
       "reason": "Fixture-only checkout path for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1520:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1521:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_BASE"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1522:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1523:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_HOME"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1523:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1524:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_WORK"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1524:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1525:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_STATE"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1525:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1526:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_AUDIT"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1526:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1527:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_COMMAND_LOG"],

@@ -229,7 +229,9 @@ class SwarmClient:
             f"--risk-class={risk_class}",
         ]
         if correlation_id is not None:
-            args.append(f"--correlation-id={_require_id(correlation_id, 'correlation_id')}")
+            args.append(
+                f"--correlation-id={_require_id(correlation_id, 'correlation_id')}"
+            )
         if prefix is not None:
             args.append(f"--prefix={_require_id(prefix, 'prefix')}")
         if priority is not None:
@@ -373,7 +375,9 @@ class SwarmClient:
         """Per-task states, gates and verdicts for one correlation."""
         args: list[str] = []
         if correlation_id is not None:
-            args.append(f"--correlation-id={_require_id(correlation_id, 'correlation_id')}")
+            args.append(
+                f"--correlation-id={_require_id(correlation_id, 'correlation_id')}"
+            )
         args.append("--json")
         return self._call("orch_status.py", args)
 
@@ -384,11 +388,7 @@ class SwarmClient:
 
 
 def _require_id(value: Any, name: str) -> str:
-    if (
-        not isinstance(value, str)
-        or not _ID_RE.match(value)
-        or ".." in value
-    ):
+    if not isinstance(value, str) or not _ID_RE.match(value) or ".." in value:
         raise ValueError(f"{name} must be a safe id")
     return value
 
@@ -415,15 +415,12 @@ def _validate_slices(slices: Any) -> None:
         if (
             not isinstance(paths, list)
             or not (1 <= len(paths) <= 64)
-            or any(
-                not isinstance(p, str) or not (1 <= len(p) <= 1000) for p in paths
-            )
+            or any(not isinstance(p, str) or not (1 <= len(p) <= 1000) for p in paths)
         ):
             raise ValueError("slice.paths must be 1..64 non-empty strings")
         agent = item.get("agent")
         if agent is not None and not (
-            isinstance(agent, str)
-            and (_AGENT_RE.match(agent) or _ID_RE.match(agent))
+            isinstance(agent, str) and (_AGENT_RE.match(agent) or _ID_RE.match(agent))
         ):
             raise ValueError("slice.agent must be a registry identity or slug")
         capability = item.get("capability")
@@ -445,9 +442,7 @@ def _validate_slices(slices: Any) -> None:
             raise ValueError("slice.acceptance must be up to 10 short strings")
 
 
-def register_swarm_tools(
-    registry: ToolRegistry, client: SwarmClient
-) -> list[str]:
+def register_swarm_tools(registry: ToolRegistry, client: SwarmClient) -> list[str]:
     """Register the 6 swarm bridge tools. Writes need approval."""
 
     def _wrap(fn, *args, **kwargs):
@@ -528,9 +523,13 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
         _object(
             {
                 "correlation_id": _CORR,
-                "task_suffix": _string("Row id; the task id is <prefix>-<task_suffix>."),
+                "task_suffix": _string(
+                    "Row id; the task id is <prefix>-<task_suffix>."
+                ),
                 "prefix": _string("Task id prefix."),
-                "capability": _string("Capability the agent must offer, e.g. docs.bundle."),
+                "capability": _string(
+                    "Capability the agent must offer, e.g. docs.bundle."
+                ),
                 "agent_id": _string("Registry identity, A01..A30."),
                 "title": _string("Task title."),
                 "risk_class": _string("low, medium or high."),
@@ -539,7 +538,14 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
                 "depends_on": _strings("Task ids this task depends on."),
                 "dry_run": {"type": "boolean", "description": "Plan only."},
             },
-            ["correlation_id", "task_suffix", "prefix", "capability", "agent_id", "title"],
+            [
+                "correlation_id",
+                "task_suffix",
+                "prefix",
+                "capability",
+                "agent_id",
+                "title",
+            ],
         ),
     ),
     "swarm_transition": (
@@ -581,8 +587,7 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
         _object({"correlation_id": _CORR}, []),
     ),
     "swarm_verify": (
-        "The X6 proof verdict for one correlation. Read-only; never "
-        "writes state.",
+        "The X6 proof verdict for one correlation. Read-only; never writes state.",
         _object({"correlation_id": _CORR}, ["correlation_id"]),
     ),
 }
