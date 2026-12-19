@@ -7399,7 +7399,7 @@ export const Actions = {
 
   saveShellPrefs: defineAction({
     description:
-      "Writes the console shell preferences to Databend (REPLACE INTO omega_console.shell_prefs) and publishes harness.events.console.shell.prefs.updated to JetStream. Returns plane: down when either plane write fails; nothing is stored anywhere else.",
+      "Writes the console shell preferences to Databend (DELETE + INSERT INTO omega_console.shell_prefs, one row per actor) and publishes harness.events.console.shell.prefs.updated to JetStream. Returns plane: down when either plane write fails; nothing is stored anywhere else.",
     request: z.object({
       navWidth: z.number().min(180).max(420),
       navCollapsed: z.boolean(),

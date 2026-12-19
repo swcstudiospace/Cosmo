@@ -11,7 +11,7 @@ const url = process.env.DATABEND_HTTP_URL ?? "http://127.0.0.1:8000";
 const user = process.env.DATABEND_USER ?? "root";
 const pass = process.env.DATABEND_PASSWORD ?? "";
 let databendLive = false;
-for (const stmt of ddl.split(";").map((x) => x.replace(/--.*$/gm, "").trim()).filter(Boolean)) {
+for (const stmt of ddl.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n").split(";").map((x) => x.trim()).filter(Boolean)) {
   try {
     const res = await fetch(`${url}/v1/query`, {
       method: "POST",
@@ -20,6 +20,8 @@ for (const stmt of ddl.split(";").map((x) => x.replace(/--.*$/gm, "").trim()).fi
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const body = (await res.json()) as { state?: string; error?: unknown };
+    if (body.error || (body.state && body.state !== "Succeeded")) throw new Error(`DDL failed: ${JSON.stringify(body.error ?? body.state)}`);
     databendLive = true;
   } catch (e) {
     console.log(`DATABEND DOWN: ${e instanceof Error ? e.message : String(e)}`);

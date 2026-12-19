@@ -54,8 +54,9 @@ async function bendsql(sqlText: string): Promise<PlaneResult<unknown[][]>> {
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) return { plane: "down", error: `databend HTTP ${res.status}` };
-    const body = (await res.json()) as { data?: unknown[][]; error?: { message?: string } };
-    if (body.error) return { plane: "down", error: body.error.message ?? "databend error" };
+    const body = (await res.json()) as { data?: unknown[][]; state?: string; error?: { message?: string } | string };
+    if (body.error) return { plane: "down", error: typeof body.error === "string" ? body.error : body.error.message ?? "databend error" };
+    if (body.state && body.state !== "Succeeded") return { plane: "down", error: `databend state ${body.state}` };
     return { plane: "live", value: body.data ?? [] };
   } catch (e) {
     return { plane: "down", error: e instanceof Error ? e.message : String(e) };
@@ -85,8 +86,13 @@ export async function planeSaveShellPrefs(
   actor: string,
   prefs: ShellPrefsRecord,
 ): Promise<PlaneResult<true>> {
+  // One row per actor: DELETE + INSERT in place of an upsert — Databend's
+  // REPLACE INTO requires an ON (conflict) clause; the two-statement form
+  // is the verified round-trip on the local engine (2026-12-19).
+  const del = await bendsql(`DELETE FROM omega_console.shell_prefs WHERE actor = '${esc(actor)}'`);
+  if (del.plane === "down") return del;
   const w = await bendsql(
-    `REPLACE INTO omega_console.shell_prefs (actor, nav_width, nav_collapsed, last_view, updated_at) VALUES ('${esc(actor)}', ${Math.trunc(prefs.navWidth)}, ${prefs.navCollapsed ? 1 : 0}, '${esc(prefs.lastView)}', now())`,
+    `INSERT INTO omega_console.shell_prefs (actor, nav_width, nav_collapsed, last_view, updated_at) VALUES ('${esc(actor)}', ${Math.trunc(prefs.navWidth)}, ${prefs.navCollapsed ? "true" : "false"}, '${esc(prefs.lastView)}', now())`,
   );
   if (w.plane === "down") return w;
   const pub = await planePublish("harness.events.console.shell.prefs.updated", {
