@@ -150,11 +150,21 @@ def _python() -> str:
     return _running_python() or shutil.which("python3") or "python3"
 
 
+def _runs_on(argv: list[str], interpreter: str) -> bool:
+    """Whether ``argv`` runs on ``interpreter``, resolving a bare name on PATH."""
+    if not argv:
+        return False
+    head = argv[0]
+    if head == interpreter:
+        return True
+    return Path(head).name == head and shutil.which(head) == interpreter
+
+
 def _warn_if_fallback(argv: list[str], fallback: str | None) -> None:
     """Warn when a gate is about to run on the PATH fallback interpreter."""
-    if fallback is not None and argv and argv[0] == fallback:
+    if fallback is not None and _runs_on(argv, fallback):
         warnings.warn(
-            f"suite interpreter falls back to {argv[0]} on PATH; it may lack "
+            f"suite interpreter falls back to {fallback} on PATH; it may lack "
             "pytest and the project's dev dependencies",
             RuntimeWarning,
             stacklevel=3,
@@ -162,19 +172,30 @@ def _warn_if_fallback(argv: list[str], fallback: str | None) -> None:
 
 
 def _interpreter_hint(
-    argv: list[str], python: str, exit_code: Any, output: str
+    argv: list[str],
+    python: str,
+    fallback: str | None,
+    exit_code: Any,
+    output: str,
 ) -> str:
-    """Name the interpreter when a built-in leg fails on a missing module.
+    """Name the interpreter when a leg on ``python`` fails on a missing module.
 
     Built-in legs run on the server's own interpreter, which may be a
-    production venv without pytest or the project's dev dependencies.
+    production venv without pytest or the project's dev dependencies. On a
+    frozen or embedded host ``python`` is the PATH fallback (``fallback``),
+    and the hint names it as such.
     """
-    if exit_code == 0 or not argv or argv[0] != python:
+    if exit_code == 0 or "No module named" not in output:
         return ""
-    if "No module named" not in output:
+    if not _runs_on(argv, python):
         return ""
+    label = (
+        "the PATH fallback interpreter"
+        if fallback is not None
+        else "the server interpreter"
+    )
     return (
-        f"\n[omega-prime] this leg ran on the server interpreter {python}, which "
+        f"\n[omega-prime] this leg ran on {label} {python}, which "
         "lacks a module it needs; install the dev dependencies into that "
         "interpreter, or declare the argv in omega-desk-gates.json (or pass "
         'suites), for example ["python3", "-m", "pytest", "-q"]'
@@ -374,12 +395,12 @@ class QualityClient:
             output = ((result.get("stdout") or "") + (result.get("stderr") or ""))[
                 -2500:
             ]
-            # Only unsandboxed legs ran on the server interpreter; sandboxed
+            # Only unsandboxed legs ran on the host interpreter; sandboxed
             # gates returned above with their own record.
             gates[name] = {
                 "exit_code": exit_code,
                 "output": output
-                + _interpreter_hint(argv, python, exit_code, output),
+                + _interpreter_hint(argv, python, fallback, exit_code, output),
             }
         return {"ok": all(g["exit_code"] == 0 for g in gates.values()), "gates": gates}
 
