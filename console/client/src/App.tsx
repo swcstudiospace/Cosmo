@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode, type PointerEvent as ReactPointerEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -144,6 +144,80 @@ const G_JUMPS: { key: string; view: ListView; label: string }[] = [
   { key: "e", view: "enterprise", label: "Enterprise" },
   { key: "s", view: "search", label: "Search" },
 ];
+
+// — Console Unit 1 (phases 181/195-shell/200): persistent left side menu —
+// The dashboard shell's primary navigation. Groups mirror the Space's own
+// section families; every entry is a real ListView, so the menu can never
+// point at a surface that does not exist. The exported pre-umbrella form
+// was a wrapping pill tablist in a narrow centred column (the Gap 2
+// "clunky" complaint); the menu replaces it wholesale.
+const NAV_GROUPS: { group: string; items: { view: ListView; label: string }[] }[] = [
+  { group: "Programmes", items: [
+    { view: "programmes", label: "Programmes" },
+    { view: "board", label: "Board" },
+    { view: "fleet", label: "Fleet" },
+    { view: "telemetry", label: "Fleet telemetry" },
+  ]},
+  { group: "Streams", items: [
+    { view: "timeline", label: "Timeline" },
+    { view: "anomalies", label: "Anomalies" },
+    { view: "dependencies", label: "Dependencies" },
+    { view: "patterns", label: "Patterns" },
+  ]},
+  { group: "Decisions", items: [
+    { view: "approvals", label: "Approvals" },
+    { view: "budgets", label: "Budgets" },
+    { view: "decisions", label: "Decisions" },
+    { view: "verify", label: "Verify" },
+    { view: "digest", label: "Digest" },
+  ]},
+  { group: "Build", items: [
+    { view: "dashboards", label: "Dashboards" },
+    { view: "templates", label: "Templates" },
+    { view: "commands", label: "Commands" },
+    { view: "uplift", label: "Uplift" },
+    { view: "ide", label: "IDE" },
+  ]},
+  { group: "System", items: [
+    { view: "health", label: "Health" },
+    { view: "bushealth", label: "Bus & Health" },
+    { view: "bridges", label: "Bridges" },
+    { view: "subscriptions", label: "Subscriptions" },
+    { view: "enterprise", label: "Enterprise" },
+    { view: "search", label: "Search" },
+    { view: "api", label: "API surface" },
+  ]},
+];
+const NAV_LABELS: Partial<Record<ListView, string>> = Object.fromEntries(
+  NAV_GROUPS.flatMap((g) => g.items.map((i) => [i.view, i.label])),
+);
+
+// Shell preferences (Unit 1's own data): sidebar width, collapsed state
+// and the last view. Persisted locally as a cache; the data-plane copy
+// lives in Databend via the getShellPrefs/saveShellPrefs actions
+// (server/src/plane.ts) and wins when the plane answers.
+type ShellPrefs = { navWidth: number; navCollapsed: boolean; lastView: ListView };
+const SHELL_PREFS_KEY = "ath-shell-prefs-v1";
+const NAV_WIDTH_MIN = 180;
+const NAV_WIDTH_MAX = 420;
+function loadShellPrefs(): ShellPrefs {
+  try {
+    const raw = window.localStorage.getItem(SHELL_PREFS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<ShellPrefs>;
+      const width = typeof parsed.navWidth === "number" ? parsed.navWidth : 232;
+      return {
+        navWidth: Math.min(NAV_WIDTH_MAX, Math.max(NAV_WIDTH_MIN, width)),
+        navCollapsed: parsed.navCollapsed === true,
+        lastView:
+          typeof parsed.lastView === "string" && parsed.lastView in NAV_LABELS
+            ? (parsed.lastView as ListView)
+            : "programmes",
+      };
+    }
+  } catch { /* fall through to defaults */ }
+  return { navWidth: 232, navCollapsed: false, lastView: "programmes" };
+}
 
 const VIEW_PREFS_KEY = "ath-view-prefs-v1";
 
@@ -11350,6 +11424,93 @@ function BoardView({
   );
 }
 
+// — ShellNav (Console Unit 1, phases 181/195-shell/200) ————————————————————
+// Persistent left side menu: the dashboard shell's primary navigation.
+// Sticky, collapsible, and resizable by drag handle or keyboard (the
+// handle is a focusable separator: arrow keys resize, Home/End jump to
+// the bounds). Width/collapse/last-view are Unit 1's shell prefs — cached
+// locally, recorded on the data plane (Databend via saveShellPrefs), and
+// the plane state is shown honestly in the menu footer: "live" only when
+// the plane actually answered, "down" when it did not. No transform
+// animation on the pane itself, so reduced-motion needs no exception.
+function ShellNav({
+  listView, onNavigate, width, collapsed, planeState, onPrefs,
+}: {
+  listView: ListView;
+  onNavigate: (view: ListView) => void;
+  width: number;
+  collapsed: boolean;
+  planeState: "unknown" | "live" | "down";
+  onPrefs: (next: ShellPrefs) => void;
+}) {
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const onPointerDown = (e: ReactPointerEvent) => {
+    dragRef.current = { startX: e.clientX, startWidth: width };
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+  };
+  const onPointerMove = (e: ReactPointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    const next = Math.min(NAV_WIDTH_MAX, Math.max(NAV_WIDTH_MIN, d.startWidth + (e.clientX - d.startX)));
+    onPrefs({ navWidth: next, navCollapsed: false, lastView: listView });
+  };
+  const onPointerUp = () => { dragRef.current = null; };
+  const onHandleKey = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 24 : 8;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const delta = e.key === "ArrowRight" ? step : -step;
+      onPrefs({ navWidth: Math.min(NAV_WIDTH_MAX, Math.max(NAV_WIDTH_MIN, width + delta)), navCollapsed: false, lastView: listView });
+    } else if (e.key === "Home") { e.preventDefault(); onPrefs({ navWidth: NAV_WIDTH_MIN, navCollapsed: false, lastView: listView }); }
+    else if (e.key === "End") { e.preventDefault(); onPrefs({ navWidth: NAV_WIDTH_MAX, navCollapsed: false, lastView: listView }); }
+  };
+  if (collapsed) {
+    return (
+      <div className="ath-shell-nav-collapsed">
+        <button type="button" className="ath-shell-nav-toggle" aria-label="Expand navigation menu"
+          onClick={() => onPrefs({ navWidth: width, navCollapsed: false, lastView: listView })}>
+          »
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="ath-shell-nav-wrap" style={{ width }}>
+      <nav className="ath-shell-nav" aria-label="Omega Prime sections" style={{ width }}>
+        <div className="ath-shell-nav-head">
+          <span className="text-sm font-semibold">Omega Prime</span>
+          <button type="button" className="ath-shell-nav-toggle" aria-label="Collapse navigation menu"
+            onClick={() => onPrefs({ navWidth: width, navCollapsed: true, lastView: listView })}>
+            «
+          </button>
+        </div>
+        {NAV_GROUPS.map((g) => (
+          <div key={g.group} className="ath-shell-nav-group">
+            <p className="ath-shell-nav-group-label">{g.group}</p>
+            {g.items.map((item) => (
+              <button key={item.view} type="button"
+                className="ath-shell-nav-item"
+                aria-current={listView === item.view ? "page" : undefined}
+                data-active={listView === item.view || undefined}
+                onClick={() => onNavigate(item.view)}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        ))}
+        <p className="ath-shell-nav-plane ath-data" aria-live="polite">
+          data plane: {planeState === "live" ? "live — shell prefs in Databend" : planeState === "down" ? "down — prefs are session-local only" : "checking…"}
+        </p>
+      </nav>
+      <div role="separator" aria-orientation="vertical" aria-label="Resize navigation menu"
+        aria-valuemin={NAV_WIDTH_MIN} aria-valuemax={NAV_WIDTH_MAX} aria-valuenow={width}
+        tabIndex={0} className="ath-shell-resize"
+        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
+        onKeyDown={onHandleKey} />
+    </div>
+  );
+}
+
 function TaskList({
   onOpen,
   onNew,
@@ -11375,7 +11536,43 @@ function TaskList({
   onViewPrefsChange: (next: ViewPrefs) => void;
   prefsPersisted: boolean;
 }) {
-  const [listView, setListView] = useState<ListView>("programmes");
+  const [shellPrefs, setShellPrefs] = useState<ShellPrefs>(loadShellPrefs);
+  const [listView, setListViewState] = useState<ListView>(() => loadShellPrefs().lastView);
+  const [planeState, setPlaneState] = useState<"unknown" | "live" | "down">("unknown");
+  const setListView = (view: ListView) => {
+    setListViewState(view);
+    setShellPrefs((prev) => {
+      const next = { ...prev, lastView: view };
+      try { window.localStorage.setItem(SHELL_PREFS_KEY, JSON.stringify(next)); } catch { /* session-only */ }
+      // Data-plane write-through: the Databend copy is the record; a down
+      // plane is reported, never silently replaced by the local cache.
+      void api.saveShellPrefs({ navWidth: next.navWidth, navCollapsed: next.navCollapsed, lastView: view })
+        .then((r) => setPlaneState(r.plane === "live" ? "live" : "down"))
+        .catch(() => setPlaneState("down"));
+      return next;
+    });
+  };
+  // On mount, the plane copy of the shell prefs wins over the local cache.
+  useEffect(() => {
+    let cancelled = false;
+    void api.getShellPrefs({})
+      .then((r) => {
+        if (cancelled) return;
+        setPlaneState(r.plane === "live" ? "live" : "down");
+        if (r.plane === "live" && r.prefs) {
+          const next: ShellPrefs = {
+            navWidth: Math.min(NAV_WIDTH_MAX, Math.max(NAV_WIDTH_MIN, r.prefs.navWidth)),
+            navCollapsed: r.prefs.navCollapsed,
+            lastView: (r.prefs.lastView in NAV_LABELS ? r.prefs.lastView : "programmes") as ListView,
+          };
+          setShellPrefs(next);
+          setListViewState(next.lastView);
+          try { window.localStorage.setItem(SHELL_PREFS_KEY, JSON.stringify(next)); } catch { /* session-only */ }
+        }
+      })
+      .catch(() => { if (!cancelled) setPlaneState("down"); });
+    return () => { cancelled = true; };
+  }, []);
   const [showDisplay, setShowDisplay] = useState(false);
   const [headerSearch, setHeaderSearch] = useState("");
   const [searchSeed, setSearchSeed] = useState("");
@@ -11505,7 +11702,22 @@ function TaskList({
   const staleSecs = updatedAt ? Math.max(0, Math.round((now - updatedAt.getTime()) / 1000)) : null;
 
   return (
-    <main className={`mx-auto w-full px-4 pb-10 ${listView === "board" ? "max-w-6xl" : listView === "telemetry" || listView === "dashboards" || listView === "api" || listView === "uplift" || listView === "ide" ? "max-w-5xl" : "max-w-3xl"}`}>
+    <main className="flex w-full items-start">
+      {!glance && (
+        <ShellNav
+          listView={listView}
+          onNavigate={setListView}
+          width={shellPrefs.navWidth}
+          collapsed={shellPrefs.navCollapsed}
+          planeState={planeState}
+          onPrefs={(next) => {
+            setShellPrefs(next);
+            try { window.localStorage.setItem(SHELL_PREFS_KEY, JSON.stringify(next)); } catch { /* session-only */ }
+            void api.saveShellPrefs(next).then((r) => setPlaneState(r.plane === "live" ? "live" : "down")).catch(() => setPlaneState("down"));
+          }}
+        />
+      )}
+      <div className={`mx-auto w-full min-w-0 px-4 pb-10 ${listView === "board" ? "max-w-6xl" : listView === "telemetry" || listView === "dashboards" || listView === "api" || listView === "uplift" || listView === "ide" ? "max-w-5xl" : "max-w-3xl"}`}>
       <div className="flex flex-wrap items-end justify-between gap-3 pb-4 pt-6">
         <div className="min-w-[220px] flex-1">
           <h1 className="text-2xl font-semibold leading-tight">
@@ -11684,361 +11896,6 @@ function TaskList({
       </form>
       )}
 
-      {!glance && (
-      <div className="mb-4 flex flex-wrap gap-1.5" role="tablist" aria-label="Task list views">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "programmes"}
-          onClick={() => setListView("programmes")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "programmes"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Programmes
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "board"}
-          onClick={() => setListView("board")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "board"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Board
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "fleet"}
-          onClick={() => setListView("fleet")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "fleet"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Fleet
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "telemetry"}
-          onClick={() => setListView("telemetry")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "telemetry"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Fleet telemetry
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "search"}
-          onClick={() => setListView("search")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "search"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Search
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "enterprise"}
-          onClick={() => setListView("enterprise")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "enterprise"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Enterprise
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "timeline"}
-          onClick={() => setListView("timeline")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "timeline"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Timeline
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "anomalies"}
-          onClick={() => setListView("anomalies")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "anomalies"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Anomalies
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "dependencies"}
-          onClick={() => setListView("dependencies")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "dependencies"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Dependencies
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "approvals"}
-          onClick={() => setListView("approvals")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "approvals"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Approvals
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "budgets"}
-          onClick={() => setListView("budgets")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "budgets"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Budgets
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "digest"}
-          onClick={() => setListView("digest")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "digest"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Digest
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "verify"}
-          onClick={() => setListView("verify")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "verify"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Verify
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "decisions"}
-          onClick={() => setListView("decisions")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "decisions"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Decisions
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "health"}
-          onClick={() => setListView("health")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "health"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Health
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "bushealth"}
-          onClick={() => setListView("bushealth")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "bushealth"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Bus &amp; Health
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "bridges"}
-          onClick={() => setListView("bridges")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "bridges"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Bridges
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "subscriptions"}
-          onClick={() => setListView("subscriptions")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "subscriptions"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Subscriptions
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "patterns"}
-          onClick={() => setListView("patterns")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "patterns"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Patterns
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "dashboards"}
-          onClick={() => setListView("dashboards")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "dashboards"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Dashboards
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "templates"}
-          onClick={() => setListView("templates")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "templates"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Templates
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "commands"}
-          onClick={() => setListView("commands")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "commands"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Commands
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "uplift"}
-          onClick={() => setListView("uplift")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "uplift"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          Uplift
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "ide"}
-          onClick={() => setListView("ide")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "ide"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          IDE
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={listView === "api"}
-          onClick={() => setListView("api")}
-          className="rounded-full px-3.5 py-1.5 text-sm font-medium"
-          style={
-            listView === "api"
-              ? { background: "var(--accent)", color: "var(--on-accent)", minHeight: "2.25rem" }
-              : { border: "1px solid var(--border)", color: "var(--dim)", minHeight: "2.25rem" }
-          }
-        >
-          API
-        </button>
-      </div>
-      )}
-
       <div key={glance ? "glance" : listView} className="ath-view-enter">
       {glance ? (
         <GlanceView onOpen={onOpen} />
@@ -12159,6 +12016,7 @@ function TaskList({
       </ul>
         </>
       )}
+      </div>
       </div>
     </main>
   );

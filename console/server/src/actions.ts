@@ -17,6 +17,7 @@ type Ctx,
 import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
+import { planeGetShellPrefs, planeSaveShellPrefs } from "./plane";
 
 type TaskRow = typeof schema.tasks.$inferSelect;
 type WaveRow = typeof schema.waves.$inferSelect;
@@ -7373,6 +7374,44 @@ const COMMISSION_HANDOFF_NOTE =
 const COMMISSION_PICKUP_MARKER = "Commission picked up by the main seat";
 
 export const Actions = {
+  // — Console Unit 1: shell preferences on the data plane ——————————————————
+  // The shell's own data (nav width, collapsed state, last view) lives in
+  // Databend and its lifecycle flows over JetStream (server/src/plane.ts).
+  // These actions never read or write the Space's SQLite store for prefs:
+  // a down plane returns plane: "down" and the client keeps its session
+  // state while saying so — honest degradation, no silent fallback.
+  getShellPrefs: defineAction({
+    description:
+      "Reads the console shell preferences (nav width, collapsed state, last view) from the Databend data plane. Returns plane: down when the plane does not answer; prefs is null when no row exists yet.",
+    request: z.object({}),
+    response: z.object({
+      plane: z.enum(["live", "down"]),
+      prefs: z
+        .object({ navWidth: z.number(), navCollapsed: z.boolean(), lastView: z.string() })
+        .nullable(),
+    }),
+    async handler() {
+      const r = await planeGetShellPrefs("owner");
+      if (r.plane === "down") return { plane: "down" as const, prefs: null };
+      return { plane: "live" as const, prefs: r.value };
+    },
+  }),
+
+  saveShellPrefs: defineAction({
+    description:
+      "Writes the console shell preferences to Databend (REPLACE INTO omega_console.shell_prefs) and publishes harness.events.console.shell.prefs.updated to JetStream. Returns plane: down when either plane write fails; nothing is stored anywhere else.",
+    request: z.object({
+      navWidth: z.number().min(180).max(420),
+      navCollapsed: z.boolean(),
+      lastView: z.string().min(1).max(64),
+    }),
+    response: z.object({ plane: z.enum(["live", "down"]) }),
+    async handler(_ctx, req) {
+      const r = await planeSaveShellPrefs("owner", req);
+      return { plane: r.plane };
+    },
+  }),
+
   listTasks: defineAction({
     description:
       "Lists every tracked task (programme) newest-activity first, with its status line and wave tick counts, so the agent can see what is running, blocked, waiting, or done.",
