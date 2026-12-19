@@ -356,21 +356,26 @@ jobs:
           # driver is one process that picks the leg at runtime, so the keys
           # cannot be scoped per-leg inside it; the step env is also where
           # MUSE_OAUTH_TOKEN already lives, and this exposure is unchanged
-          # from the previous caller (the same step carried all three keys
-          # before the template sync). QWEN_AUTH_JSON is consumed by its
-          # own install step above.
+          # from the previous caller: the step's secret set
+          # (MUSE_OAUTH_TOKEN, MUSE_BOT_APP_ID, MUSE_BOT_PRIVATE_KEY,
+          # ANTHROPIC_API_KEY, DEEPSEEK_API_KEY, OPENROUTER_API_KEY,
+          # SUBSTRATE_URL, SUBSTRATE_TOKEN, MUSE_PANEL_SECRET) is identical
+          # to the previous caller's, in the same single step, since
+          # PR #154 - this sync adds no key to it. QWEN_AUTH_JSON is
+          # consumed by its own install step above.
           ULTRATHINK_REVIEW_HIERARCHY: "on"
           MUSE_SECURITY_AI_HIERARCHY: "on"
-          # Operator overrides; when unset (empty) the driver applies its
-          # built-in defaults and logs the leg + model that served each
-          # round. Empty really does mean unset at the pinned driver:
-          # resolveModel (src/review/api-providers.ts at REVIEWER_REF)
-          # trims the env value and returns the documented default when
-          # nothing remains - claude-haiku-5-5 and
-          # deepseek-v4-flash-vision-exp, the same values the previous
-          # caller's forced fallbacks selected.
-          ULTRATHINK_CLAUDE_REVIEW_MODEL: ${{ vars.ULTRATHINK_CLAUDE_REVIEW_MODEL }}
-          ULTRATHINK_DEEPSEEK_REVIEW_MODEL: ${{ vars.ULTRATHINK_DEEPSEEK_REVIEW_MODEL }}
+          # Operator overrides with caller-side fallbacks: the fallback
+          # values name the pinned driver's documented defaults at
+          # REVIEWER_REF (resolveModel, src/review/api-providers.ts), so
+          # the models this caller selects are stated in this file rather
+          # than depending on the driver's empty-value handling; a
+          # REVIEWER_REF bump re-checks them against the new driver's
+          # defaults. (The template generation this syncs from passes
+          # both variables unforced; agent-substrate's working caller
+          # forces them, as here.)
+          ULTRATHINK_CLAUDE_REVIEW_MODEL: ${{ vars.ULTRATHINK_CLAUDE_REVIEW_MODEL || 'claude-haiku-5-5' }}
+          ULTRATHINK_DEEPSEEK_REVIEW_MODEL: ${{ vars.ULTRATHINK_DEEPSEEK_REVIEW_MODEL || 'deepseek-v4-flash-vision-exp' }}
           ULTRATHINK_OPENROUTER_MODEL: ${{ vars.ULTRATHINK_OPENROUTER_MODEL || 'meta/muse-ember-1.1:free' }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
