@@ -163,6 +163,25 @@ def test_on_with_stub_routes_under_policy(tmp_path, monkeypatch):
     assert records[0]["policy_sha256"] == digest_file(policy)
 
 
+def test_sandboxed_discovered_suite_keeps_running_interpreter(tmp_path, monkeypatch):
+    policy = _policy(tmp_path, monkeypatch)
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
+    exe = "/opt/venv/bin/python3.12"
+    monkeypatch.setattr(sys, "executable", exe)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    transport = StubSandboxTransport()
+    client = QualityClient(
+        _ctx(
+            tmp_path,
+            sandbox={"enabled": True, "policy": str(policy), "scope": "gates"},
+            sandbox_transport=transport,
+        )
+    )
+    result = client.gates_run()
+    assert result["gates"]["pytest"]["argv"] == [exe, "-m", "pytest", "-q"]
+    assert transport.wrapped == [[exe, "-m", "pytest", "-q"]]
+
+
 def test_gates_plus_execute_scope_sandboxes_gates(tmp_path, monkeypatch):
     policy = _policy(tmp_path, monkeypatch)
     transport = StubSandboxTransport()
