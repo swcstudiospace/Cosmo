@@ -99,9 +99,7 @@ def _suite_argv0(tmp_path) -> dict[str, str]:
     plain.mkdir(exist_ok=True)
     (plain / "pyproject.toml").write_text("", encoding="utf-8")
     argvs = {name: argv for name, argv, _ in _discover_suites(str(omega), None)}
-    argvs.update(
-        {name: argv for name, argv, _ in _discover_suites(str(plain), None)}
-    )
+    argvs.update({name: argv for name, argv, _ in _discover_suites(str(plain), None)})
     return {name: argvs[name][0] for name in ("suite", "evals", "pytest")}
 
 
@@ -120,9 +118,7 @@ def test_python_suites_use_running_interpreter(tmp_path, monkeypatch):
         assert set(_suite_argv0(tmp_path).values()) == {exe}
 
 
-def test_python_suites_fall_back_when_executable_is_not_python(
-    tmp_path, monkeypatch
-):
+def test_python_suites_fall_back_when_executable_is_not_python(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
     )
@@ -167,9 +163,7 @@ def test_python_suites_fall_back_without_pytest(tmp_path, monkeypatch):
     assert "PATH fallback interpreter /resolved/python3" in output
 
 
-def test_gates_run_warns_only_for_legs_on_fallback_interpreter(
-    tmp_path, monkeypatch
-):
+def test_gates_run_warns_only_for_legs_on_fallback_interpreter(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
     )

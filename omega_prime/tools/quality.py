@@ -374,11 +374,7 @@ class QualityClient:
         # The sandbox resolves bare python3 on its own PATH: the host
         # interpreter's path (venv, pyenv prefix) may not be mounted there.
         python = "python3" if sandbox_cfg is not None else _python()
-        fallback = (
-            python
-            if sandbox_cfg is None and _running_python() is None
-            else None
-        )
+        fallback = python if sandbox_cfg is None and _running_python() is None else None
         selected = _discover_suites(root, suites, python)
         gates: dict[str, Any] = {}
         for name, argv, timeout in selected:
