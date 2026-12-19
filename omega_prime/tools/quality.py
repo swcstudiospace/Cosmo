@@ -111,10 +111,19 @@ def _coerce_suites(suites: Any) -> list[tuple[str, list[str], int | float]]:
     return selected
 
 
+# The full Omega suite (~7,000 tests) needs ~19-20 min on a measured host;
+# 600 s cut it off every run, so the gate could never pass.
+_OMEGA_SUITE_TIMEOUT_S = 1800
+
+
 def _omega_suites() -> list[tuple[str, list[str], int | float]]:
     """The three Omega Prime commands today's tree already runs."""
     return [
-        ("suite", [sys.executable, "-m", "pytest", "omega_prime/tests", "-q"], 600),
+        (
+            "suite",
+            [sys.executable, "-m", "pytest", "omega_prime/tests", "-q"],
+            _OMEGA_SUITE_TIMEOUT_S,
+        ),
         (
             "evals",
             [
