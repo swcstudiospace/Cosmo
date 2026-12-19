@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 from omega_prime.receipts import append_execution
@@ -12,6 +13,7 @@ from omega_prime.tools.quality import (
     AckStore,
     QualityClient,
     QualityContext,
+    _discover_suites,
     register_quality_tools,
 )
 from omega_prime.tools.registry import ToolRegistry
@@ -84,6 +86,20 @@ def test_gates_run_failure(tmp_path):
     assert result["ok"] is False
     assert result["gates"]["evals"]["exit_code"] == 1
     assert result["gates"]["suite"]["exit_code"] == 0
+
+
+def test_python_suites_use_running_interpreter(tmp_path):
+    omega = tmp_path / "omega"
+    (omega / "omega_prime" / "tests").mkdir(parents=True)
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "pyproject.toml").write_text("", encoding="utf-8")
+    argvs = {name: argv for name, argv, _ in _discover_suites(str(omega), None)}
+    argvs.update(
+        {name: argv for name, argv, _ in _discover_suites(str(plain), None)}
+    )
+    for name in ("suite", "evals", "pytest"):
+        assert argvs[name][0] == sys.executable, name
 
 
 def test_greptile_actions(tmp_path):
