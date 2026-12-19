@@ -439,9 +439,9 @@ Run one index SQL query. Read-only.
 
 - Family: Systems
 - Approval: not required
-- Required params: sql
+- Required params: none
 
-Run one event SQL query. Read-only.
+Query the substrate event ledger with structured filters. Read-only.
 
 ## sys_cache
 

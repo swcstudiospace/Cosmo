@@ -1009,7 +1009,20 @@ def default_registry(
         policy=policy,
     )
     substrate_url, substrate_error = substrate_client._resolve_base()
-    hindsight = None
+    # W2 substrate bridge: when no direct substrate gateway resolves, the
+    # Substrate connector helper (subprocess transport, token stays on the
+    # VPS) serves the same duck-typed interface through one bridge client.
+    from omega_prime.substrate.bridge import (
+        SubstrateBridgeClient,
+        SubstrateHindsightRecall,
+    )
+
+    bridge_client = SubstrateBridgeClient.from_env(env)
+    direct_substrate_ready = bool(substrate_url and not substrate_error)
+    effective_substrate: Any = (
+        substrate_client if direct_substrate_ready else bridge_client
+    )
+    hindsight: Any = None
     hindsight_construction_error = None
     hindsight_url = str(env.get("HINDSIGHT_URL") or "").strip()
     if hindsight_url:
@@ -1022,18 +1035,23 @@ def default_registry(
             )
         except Exception:
             hindsight_construction_error = "configured Hindsight service is invalid"
+    if hindsight is None and bridge_client is not None:
+        # Ruling 2 (W2): the hindsight leg is served by the connector's
+        # memory_recall over substrate-mediated sub-<surface> banks; the
+        # adapter states that provenance on every hit.
+        hindsight = SubstrateHindsightRecall(bridge_client)
     memory_backends = resolve_memory_backends(
         local_store=memory_store,
         # Do not expose an unresolved binding-aware client as a configured
         # backend. It is attached immediately before memory operations when a
         # live binding resolves to a usable endpoint.
-        substrate=substrate_client if substrate_url and not substrate_error else None,
+        substrate=effective_substrate,
         hindsight=hindsight,
         substrate_url=substrate_url,
         hindsight_url=hindsight_url or None,
         environ=env,
     )
-    if substrate_error:
+    if substrate_error and bridge_client is None:
         memory_backends.errors["substrate"] = substrate_error
         memory_backends.states["substrate"] = (
             "not_configured" if "not configured" in substrate_error else "unreachable"
@@ -1047,6 +1065,10 @@ def default_registry(
         base, error = substrate_client._resolve_base()
         if base and error is None:
             memory_backends.substrate = substrate_client
+            memory_backends.errors.pop("substrate", None)
+            memory_backends.states["substrate"] = "empty"
+        elif bridge_client is not None:
+            memory_backends.substrate = bridge_client
             memory_backends.errors.pop("substrate", None)
             memory_backends.states["substrate"] = "empty"
         else:
@@ -1143,7 +1165,7 @@ def default_registry(
     substrate_saved = ready_gateway_url("substrate", env)
     substrate_blocked = gateway_block("substrate", env)
     desk_docs = (
-        _DeskDocsIndex(substrate_client)
+        _DeskDocsIndex(effective_substrate or substrate_client)
         if solo
         else (
             _DeskDocsIndex(
@@ -1213,8 +1235,9 @@ def default_registry(
                 events=EventStore(
                     _desk_store_path(work, state_value, "events.ndjson", desk_legacy)
                 ),
-                substrate=_DeskSubstrate(substrate_client),
-                substrate_configured=substrate_base is not None,
+                substrate=_DeskSubstrate(effective_substrate or substrate_client),
+                substrate_configured=substrate_base is not None
+                or bridge_client is not None,
                 substrate_error=substrate_error,
                 substrate_auth_configured=bool(substrate_token),
                 settings_status=settings_status,
@@ -1235,7 +1258,15 @@ def default_registry(
             )
         ),
     )
-    register_systems_tools(registry, SystemsClient(SystemsContext(root=root)))
+    register_systems_tools(
+        registry,
+        SystemsClient(
+            SystemsContext(
+                root=root,
+                events_query=bridge_client.events_query if bridge_client else None,
+            )
+        ),
+    )
     desk = clients_from_env(env)
     transport = DestinationTransport(policy)
     safe_fetch = SafeFetch(transport)
@@ -1253,9 +1284,31 @@ def default_registry(
         registry,
         MobileClient(MobileContext(root=root, play=desk["play"], asc=desk["asc"])),
     )
+    infra_health: dict[str, Any] = {}
+    if bridge_client is not None:
+        # W2: data-plane health over the bridge — gateway liveness plus
+        # the warehouse and migration health reads, injected into
+        # InfraContext.health (the seam infra_db_health already had).
+        infra_health = {
+            "substrate_bridge": lambda: bridge_client.health(),
+            "warehouse_status": lambda: {
+                "ok": True,
+                "status": bridge_client.warehouse_status(),
+            },
+            "migration_health": lambda: {
+                "ok": True,
+                "health": bridge_client.migration_health(),
+            },
+        }
     register_infra_tools(
         registry,
-        InfraClient(InfraContext(railway=desk["railway"], projects=desk["projects"])),
+        InfraClient(
+            InfraContext(
+                railway=desk["railway"],
+                projects=desk["projects"],
+                health=infra_health,
+            )
+        ),
     )
     register_quality_tools(
         registry,
@@ -1282,7 +1335,7 @@ def default_registry(
             UltrathinkContext(root=env.get("ULTRATHINK_ROOT", ""), env=env)
         ),
     )
-    register_substrate_tools(registry, substrate_client)
+    register_substrate_tools(registry, effective_substrate or substrate_client)
     from omega_prime.tools.cron_admin import register_cron_admin_tools
     from omega_prime.tools.durable_surface import register_durable_surface_tools
     from omega_prime.tools.learning_surface import register_learning_surface_tools
