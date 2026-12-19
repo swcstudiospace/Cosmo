@@ -36,7 +36,7 @@
   ],
   "claims": [
     {
-      "claim": "The review verdict artifact (F-1 wrong headSha, F-3 incomplete panel) is no longer tracked, so the PR no longer carries a verdict bound to another commit or one that reads as a completed review",
+      "claim": "The review verdict artifact .muse-review-artifacts/shadow-1.json (F-1 wrong headSha, F-3 incomplete panel) is absent from the git index at this head",
       "evidence_command_index": 0
     },
     {
@@ -54,6 +54,7 @@
   ],
   "unverified": [
     "rule adherence by future agents",
+    "that this PR removed .muse-review-artifacts/shadow-1.json from a prior commit: command 0 only shows the file is absent from the index at this head, not that an earlier commit on this branch tracked it",
     "test_docs.py and test_public_repo.py: pytest is not installed in this CI checkout and network is disallowed",
     "redteam bump to b5cbb469 (swcstudiospace/purple-team range 53152314..b5cbb469): not reviewed because the submodule is not initialized and network is disallowed; the bump was reverted rather than shipped unreviewed and needs a separate reviewed PR"
   ]
