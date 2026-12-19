@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -113,32 +114,47 @@ def _coerce_suites(suites: Any) -> list[tuple[str, list[str], int | float]]:
     return selected
 
 
-_PYTHON_NAMES = ("python", "pypy", "graalpy")
+_PYTHON_NAME = re.compile(
+    r"(?:python|pypy|graalpy)(?:[0-9]+(?:\.[0-9]+)*[dmt]*)?(?:\.exe)?"
+)
 
 
-def _python() -> str:
-    """The interpreter for Python suite legs.
+def _running_python() -> str | None:
+    """``sys.executable`` when it names a Python binary on a non-frozen host.
 
-    ``sys.executable`` when it names a Python binary (CPython, PyPy,
-    GraalPy); a frozen or embedded host (empty value, or some other program)
-    falls back to the ``python3`` on PATH, with a warning because that
-    interpreter may lack the project's dev dependencies.
+    The basename must be a whole interpreter name (``python``, ``python3.12``,
+    ``pypy3``, ``graalpy``, optionally versioned), so ``python-config`` or
+    ``pythonista`` do not count.
     """
     exe = sys.executable
     if (
         exe
         and not getattr(sys, "frozen", False)
-        and Path(exe).name.lower().startswith(_PYTHON_NAMES)
+        and _PYTHON_NAME.fullmatch(Path(exe).name.lower())
     ):
         return exe
-    fallback = shutil.which("python3") or "python3"
-    warnings.warn(
-        f"suite interpreter falls back to {fallback} on PATH; it may lack "
-        "pytest and the project's dev dependencies",
-        RuntimeWarning,
-        stacklevel=2,
-    )
-    return fallback
+    return None
+
+
+def _python() -> str:
+    """The interpreter for Python suite legs.
+
+    The running interpreter when it is a Python binary; a frozen or embedded
+    host (empty value, or some other program) falls back to the ``python3`` on
+    PATH. ``gates_run`` warns when a gate actually runs on that fallback.
+    """
+    return _running_python() or shutil.which("python3") or "python3"
+
+
+def _warn_if_fallback(argv: list[str]) -> None:
+    """Warn when a gate is about to run on the PATH fallback interpreter."""
+    if _running_python() is None and argv[0] == _python():
+        warnings.warn(
+            f"suite interpreter falls back to {argv[0]} on PATH; it may lack "
+            "pytest and the project's dev dependencies",
+            RuntimeWarning,
+            stacklevel=3,
+        )
 
 
 def _omega_suites() -> list[tuple[str, list[str], int | float]]:
@@ -303,6 +319,7 @@ class QualityClient:
         sandbox_cfg = _sandbox_cfg(self.ctx)
         gates: dict[str, Any] = {}
         for name, argv, timeout in selected:
+            _warn_if_fallback(argv)
             if sandbox_cfg is not None:
                 gates[name] = self._sandboxed_gate(
                     list(argv), timeout, root, sandbox_cfg

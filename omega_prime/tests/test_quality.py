@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import warnings
 from typing import Any
 
 import pytest
@@ -106,7 +107,11 @@ def _suite_argv0(tmp_path) -> dict[str, str]:
 
 def test_python_suites_use_running_interpreter(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "frozen", False, raising=False)
-    for exe in ("/opt/cpython/bin/python3.12", "/opt/pypy/bin/pypy3"):
+    for exe in (
+        "/opt/cpython/bin/python3.12",
+        "/opt/cpython/bin/python3.13t",
+        "/opt/pypy/bin/pypy3",
+    ):
         monkeypatch.setattr(sys, "executable", exe)
         assert set(_suite_argv0(tmp_path).values()) == {exe}
 
@@ -117,15 +122,38 @@ def test_python_suites_fall_back_when_executable_is_not_python(
     monkeypatch.setattr(
         "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
     )
-    cases = (("", False), ("/opt/app/bundle", False), (sys.executable, True))
+    cases = (
+        ("", False),
+        ("/opt/app/bundle", False),
+        ("/usr/bin/python-config", False),
+        ("/opt/app/pythonista", False),
+        (sys.executable, True),
+    )
     for exe, frozen in cases:
         monkeypatch.setattr(sys, "executable", exe)
         monkeypatch.setattr(sys, "frozen", frozen, raising=False)
-        with pytest.warns(RuntimeWarning, match="/resolved/python3"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
             argv0 = _suite_argv0(tmp_path)
-        assert set(argv0.values()) == {"/resolved/python3"}, (exe, frozen)
-        with pytest.warns(RuntimeWarning):
             assert _python() == "/resolved/python3", (exe, frozen)
+        assert set(argv0.values()) == {"/resolved/python3"}, (exe, frozen)
+
+
+def test_gates_run_warns_only_for_legs_on_fallback_interpreter(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
+    )
+    monkeypatch.setattr(sys, "executable", "/opt/app/bundle")
+    client = QualityClient(_ctx(tmp_path, run=FakeRunner({})))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        client.gates_run(suites=[{"name": "lint", "argv": ["ruff", "check"]}])
+    with pytest.warns(RuntimeWarning, match="/resolved/python3"):
+        client.gates_run(
+            suites=[{"name": "suite", "argv": ["/resolved/python3", "-m", "pytest"]}]
+        )
 
 
 def test_greptile_actions(tmp_path):
