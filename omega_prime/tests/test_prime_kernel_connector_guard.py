@@ -166,9 +166,7 @@ def test_provider_wrapper_converts_missing_bridge_to_provider_error(
     def _not_built() -> Any:
         raise ImportError("omega_prime_prime extension is not built")
 
-    monkeypatch.setattr(
-        "omega_prime.prime_kernel.native.load_extension", _not_built
-    )
+    monkeypatch.setattr("omega_prime.prime_kernel.native.load_extension", _not_built)
     with pytest.raises(ProviderError, match="unavailable"):
         prime_provider.load_extension()
 
@@ -279,8 +277,19 @@ def test_runtime_import_failure_leaves_no_path_entry(
     )
     for name in ("bash", "factory", "harness", "repl"):
         (package / f"{name}.py").write_text("VALUE = 1\n", encoding="utf-8")
-    assert str(src) not in sys.path
-    with pytest.raises(RuntimeError, match="broken runtime"):
-        checkout.ensure_runtime_imported()
-    assert str(src) not in sys.path
-    assert checkout._RUNTIME is None
+    # Hermetic against suite pollution: if an earlier test in the
+    # process already imported an rlm, `import rlm` would return the
+    # cached module and never execute this fixture's __init__.
+    saved = {
+        key: sys.modules.pop(key)
+        for key in list(sys.modules)
+        if key == "rlm" or key.startswith("rlm.")
+    }
+    try:
+        assert str(src) not in sys.path
+        with pytest.raises(RuntimeError, match="broken runtime"):
+            checkout.ensure_runtime_imported()
+        assert str(src) not in sys.path
+        assert checkout._RUNTIME is None
+    finally:
+        sys.modules.update(saved)

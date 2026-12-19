@@ -33,9 +33,7 @@ def load_extension() -> Any:
     try:
         return _load()
     except (ImportError, OSError) as exc:
-        raise ProviderError(
-            f"prime native bridge unavailable: {exc}"
-        ) from exc
+        raise ProviderError(f"prime native bridge unavailable: {exc}") from exc
 
 
 # Matches the pinned pa-ai env_api_keys.rs. The broker owns environment reads.

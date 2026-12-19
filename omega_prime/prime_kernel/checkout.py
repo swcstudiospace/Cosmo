@@ -44,8 +44,7 @@ def _runtime_package_complete(src: Path) -> bool:
     if not (package / "__init__.py").is_file():
         return False
     return all(
-        (package / f"{name}.py").is_file()
-        or (package / name / "__init__.py").is_file()
+        (package / f"{name}.py").is_file() or (package / name / "__init__.py").is_file()
         for name in _RUNTIME_SUBMODULES
     )
 
