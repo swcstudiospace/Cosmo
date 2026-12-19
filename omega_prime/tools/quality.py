@@ -207,11 +207,46 @@ def _interpreter_hint(
     )
 
 
+def _checkout_python(root: str) -> str:
+    """Interpreter for the built-in Python gates: the checkout's own venv.
+
+    A bare ``python3`` resolves through PATH and can land on a system
+    interpreter without the checkout's dependencies (the suite gate
+    failed with ``No module named pytest`` that way). Prefer
+    ``<root>/.venv/bin/python``; otherwise fall back to the interpreter
+    running this host, which the supported launch paths start from the
+    checkout's venv.
+    """
+    venv_python = Path(root) / ".venv" / "bin" / "python"
+    if venv_python.is_file():
+        return str(venv_python)
+    return sys.executable
+
+
+def _default_python(root: str) -> str:
+    """Default interpreter for built-in suite legs on ``root``.
+
+    The checkout's own venv when it exists (so a host launched by a
+    foreign interpreter still gates on the checkout's dependencies);
+    otherwise ``_python()`` — the running interpreter when it can run
+    pytest, else the ``python3`` on PATH.
+    """
+    venv_python = Path(root) / ".venv" / "bin" / "python"
+    if venv_python.is_file():
+        return str(venv_python)
+    return _python()
+
+
 def _omega_suites(
-    python: str | None = None,
+    root: str, python: str | None = None
 ) -> list[tuple[str, list[str], int | float]]:
-    """The three Omega Prime commands today's tree already runs."""
-    python = python or _python()
+    """The three Omega Prime commands today's tree already runs.
+
+    The interpreter is the caller's ``python`` when one is resolved
+    (``gates_run`` distinguishes the sandboxed and unsandboxed cases);
+    otherwise ``_default_python`` for the checkout.
+    """
+    python = python or _default_python(root)
     return [
         ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
@@ -237,7 +272,8 @@ def _discover_suites(
 ) -> list[tuple[str, list[str], int | float]]:
     """Pick suites: argument, desk file, Omega tree, then a pytest repo.
 
-    Built-in Python suites use ``python`` (default ``_python()``).
+    Built-in Python suites use ``python`` when the caller resolves one,
+    else the checkout default (``_default_python``).
     """
     if suites is not None:
         return _coerce_suites(suites)
@@ -246,9 +282,11 @@ def _discover_suites(
     if declared.is_file():
         return _coerce_suites(json.loads(declared.read_text(encoding="utf-8")))
     if (base / "omega_prime" / "tests").exists():
-        return _omega_suites(python or _python())
+        return _omega_suites(root, python)
     if (base / "pyproject.toml").is_file() or (base / "tests").exists():
-        return [("pytest", [python or _python(), "-m", "pytest", "-q"], 600)]
+        return [
+            ("pytest", [python or _default_python(root), "-m", "pytest", "-q"], 600)
+        ]
     raise ValueError("no suites configured for this repo")
 
 
@@ -373,8 +411,15 @@ class QualityClient:
         sandbox_cfg = _sandbox_cfg(self.ctx)
         # The sandbox resolves bare python3 on its own PATH: the host
         # interpreter's path (venv, pyenv prefix) may not be mounted there.
-        python = "python3" if sandbox_cfg is not None else _python()
-        fallback = python if sandbox_cfg is None and _running_python() is None else None
+        # Unsandboxed legs prefer the checkout's own venv, then the
+        # running interpreter, then the PATH python3 (warned on below).
+        if sandbox_cfg is not None:
+            python = "python3"
+            fallback = None
+        else:
+            python = _default_python(root)
+            on_path_fallback = python == (shutil.which("python3") or "python3")
+            fallback = python if on_path_fallback else None
         selected = _discover_suites(root, suites, python)
         gates: dict[str, Any] = {}
         for name, argv, timeout in selected:

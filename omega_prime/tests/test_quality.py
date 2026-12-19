@@ -208,6 +208,27 @@ def test_builtin_leg_missing_module_names_server_interpreter(tmp_path, monkeypat
     assert again["output"] == "No module named pytest"
 
 
+def test_gates_run_default_suites_use_checkout_venv(tmp_path):
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+    run = FakeRunner()
+    client = QualityClient(_ctx(tmp_path, run=run))
+    client.gates_run()
+    assert run.calls[0][0] == str(venv_python)
+    assert run.calls[1][0] == str(venv_python)
+    assert run.calls[2][0] == "bash"
+
+
+def test_gates_run_default_suites_never_bare_python3(tmp_path):
+    run = FakeRunner()
+    client = QualityClient(_ctx(tmp_path, run=run))
+    client.gates_run()
+    assert run.calls[0][0] == sys.executable
+    assert run.calls[1][0] == sys.executable
+    assert all(call[0] != "python3" for call in run.calls)
+
+
 def test_greptile_actions(tmp_path):
     greptile = FakeGreptile()
     client = QualityClient(_ctx(tmp_path, greptile=greptile))
