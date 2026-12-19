@@ -161,6 +161,26 @@ def _warn_if_fallback(argv: list[str], fallback: str | None) -> None:
         )
 
 
+def _interpreter_hint(
+    argv: list[str], python: str, exit_code: Any, output: str
+) -> str:
+    """Name the interpreter when a built-in leg fails on a missing module.
+
+    Built-in legs run on the server's own interpreter, which may be a
+    production venv without pytest or the project's dev dependencies.
+    """
+    if exit_code == 0 or not argv or argv[0] != python:
+        return ""
+    if "No module named" not in output:
+        return ""
+    return (
+        f"\n[omega-prime] this leg ran on the server interpreter {python}, which "
+        "lacks a module it needs; install the dev dependencies into that "
+        "interpreter, or declare the argv in omega-desk-gates.json (or pass "
+        'suites), for example ["python3", "-m", "pytest", "-q"]'
+    )
+
+
 def _omega_suites(
     python: str | None = None,
 ) -> list[tuple[str, list[str], int | float]]:
@@ -356,6 +376,9 @@ class QualityClient:
                     -2500:
                 ],
             }
+            gates[name]["output"] += _interpreter_hint(
+                argv, python, gates[name]["exit_code"], gates[name]["output"]
+            )
         return {"ok": all(g["exit_code"] == 0 for g in gates.values()), "gates": gates}
 
     def _sandboxed_gate(
