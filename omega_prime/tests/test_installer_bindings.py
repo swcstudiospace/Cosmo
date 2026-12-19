@@ -11,7 +11,7 @@ import os
 import stat
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -429,6 +429,27 @@ def test_submodule_path_blocked_by_a_file_is_named_corrupt(
     ok, detail = check_submodules(tmp_path)
     assert ok is True
     assert "prime-agent submodule path is a file" in detail
+
+
+def test_submodule_state_survives_an_unreadable_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F-11: listing an unreadable checkout directory must not crash
+    # the setup report — the state is reported as corrupt, with the
+    # OS error named.
+    checkout = tmp_path / "prime-agent"
+    checkout.mkdir()
+    real_iterdir = Path.iterdir
+
+    def _guarded(self: Path) -> Iterator[Path]:
+        if self == checkout:
+            raise PermissionError("Permission denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _guarded)
+    ok, detail = check_submodules(tmp_path)
+    assert ok is True
+    assert "prime-agent submodule directory cannot be listed" in detail
 
 
 def test_contract_names_are_in_the_template_doc() -> None:

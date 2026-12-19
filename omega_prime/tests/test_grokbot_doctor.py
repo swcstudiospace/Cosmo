@@ -62,7 +62,8 @@ def test_doctor_submodule_check_names_a_file_at_the_path_as_corrupt(
     # the prime-agent path is corrupt in both outputs — not "absent".
     (tmp_path / "prime-agent").write_text("not a directory", encoding="utf-8")
     check = GrokBotDoctor(root=tmp_path)._check_submodule()
-    assert check.status == "PASS"
+    # F-10: corrupt state surfaces as a warning, never a silent PASS.
+    assert check.status == "WARN"
     assert "prime-agent submodule path is a file" in check.message
 
 
@@ -73,7 +74,7 @@ def test_doctor_submodule_check_names_a_partial_checkout_as_partial(
     checkout.mkdir()
     (checkout / "stray.txt").write_text("junk", encoding="utf-8")
     check = GrokBotDoctor(root=tmp_path)._check_submodule()
-    assert check.status == "PASS"
+    assert check.status == "WARN"
     assert "prime-agent submodule partially populated" in check.message
     assert "marker Cargo.toml missing" in check.message
 

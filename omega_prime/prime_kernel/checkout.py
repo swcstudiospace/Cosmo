@@ -8,6 +8,7 @@ source tree on ``sys.path``. It does not copy the Prime runtime into Omega.
 
 from __future__ import annotations
 
+import importlib
 import sys
 import tomllib
 from pathlib import Path
@@ -75,10 +76,12 @@ def ensure_runtime_imported() -> ModuleType:
     if src not in sys.path:
         sys.path.insert(0, src)
     import rlm
-    import rlm.bash
-    import rlm.factory
-    import rlm.harness
-    import rlm.repl
+
+    # The submodule imports are driven by the same _RUNTIME_SUBMODULES
+    # tuple the completeness check verifies, so the list cannot drift
+    # from the imports actually performed.
+    for name in _RUNTIME_SUBMODULES:
+        importlib.import_module(f"rlm.{name}")
 
     _RUNTIME = rlm
     return rlm

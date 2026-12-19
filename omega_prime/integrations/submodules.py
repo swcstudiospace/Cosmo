@@ -29,36 +29,52 @@ EMPTY_PRIME = (
 )
 
 
-def submodule_state(root: Path, name: str, marker: str) -> str:
+def submodule_status(root: Path, name: str, marker: str) -> tuple[str, str]:
     """Classify one submodule checkout's on-disk state.
 
-    This is the single classifier for submodule state: the setup check
-    (``check_submodules``) and the grokbot doctor both report its
-    wording, so the two surfaces can never disagree about the same
-    on-disk state.
+    Returns ``(category, message)`` with category one of ``populated``,
+    ``partial``, ``corrupt`` or ``absent``. This is the single
+    classifier for submodule state: the setup check
+    (``check_submodules``) and the grokbot doctor both report from it,
+    so the two surfaces can never disagree about the same on-disk
+    state. Classification never raises: a checkout directory that
+    cannot be listed is reported as ``corrupt`` with the OS error
+    named, instead of crashing the report that is supposed to name
+    the observed state.
     """
     checkout = root / name
     if (checkout / marker).is_file():
-        return (
+        return "populated", (
             f"{name} submodule populated (legacy checkout; removal scheduled in Wave 7)"
         )
     if checkout.is_file():
-        return (
+        return "corrupt", (
             f"{name} submodule path is a file, not a checkout directory "
             "(corrupt legacy state; removal scheduled in Wave 7)"
         )
     if checkout.is_dir():
-        entries = sorted(entry.name for entry in checkout.iterdir())
+        try:
+            entries = sorted(entry.name for entry in checkout.iterdir())
+        except OSError as exc:
+            return "corrupt", (
+                f"{name} submodule directory cannot be listed ({exc}); "
+                "corrupt legacy state; removal scheduled in Wave 7"
+            )
         if entries:
             listed = ", ".join(entries[:5])
             if len(entries) > 5:
                 listed += f", +{len(entries) - 5} more"
-            return (
+            return "partial", (
                 f"{name} submodule partially populated "
                 f"(marker {marker} missing; {len(entries)} entries present: "
                 f"{listed}; legacy checkout; removal scheduled in Wave 7)"
             )
-    return f"{name} submodule absent (expected post-port state)"
+    return "absent", f"{name} submodule absent (expected post-port state)"
+
+
+def submodule_state(root: Path, name: str, marker: str) -> str:
+    """The message half of :func:`submodule_status`."""
+    return submodule_status(root, name, marker)[1]
 
 
 def check_submodules(root: Path) -> tuple[bool, str]:
