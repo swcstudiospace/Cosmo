@@ -10,7 +10,6 @@ the command runner, and VCS are injected seams; tests use fakes only.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import json
 import re
 import shutil
@@ -121,38 +120,44 @@ _PYTHON_NAME = re.compile(
 
 
 def _running_python() -> str | None:
-    """``sys.executable`` when it is a Python binary that can run pytest.
+    """``sys.executable`` when it is a Python binary.
 
     The basename must be a whole interpreter name (``python``, ``python3.12``,
     ``pypy3``, ``graalpy``, optionally versioned), so ``python-config`` or
-    ``pythonista`` do not count. A frozen host, or a production venv without
-    pytest installed, does not count either.
+    ``pythonista`` do not count. A frozen host does not count either.
     """
     exe = sys.executable
     if (
         exe
         and not getattr(sys, "frozen", False)
         and _PYTHON_NAME.fullmatch(Path(exe).name.lower())
-        and importlib.util.find_spec("pytest") is not None
     ):
         return exe
     return None
 
 
-def _python() -> str:
-    """The interpreter for unsandboxed Python suite legs.
+def _resolve_python(root: str) -> tuple[str, str | None]:
+    """The interpreter for unsandboxed built-in Python legs on ``root``.
 
-    The running interpreter when it is a Python binary with pytest installed,
-    for the Omega suites and the discovered ``pyproject.toml``/``tests``
-    pytest leg alike, so a PATH-activated venv or pyenv shim does not win
-    over a dev-capable server. A repo that needs its own environment
-    declares its argv (``omega-desk-gates.json`` or ``suites``), for example
-    ``["python3", "-m", "pytest", "-q"]``. A frozen or embedded host, or a
-    server running from a production venv without pytest, falls back to the
-    ``python3`` on PATH as before. ``gates_run`` warns when a gate actually
-    runs on that fallback.
+    Returns ``(python, fallback)``. ``python`` is the checkout's own
+    ``<root>/.venv/bin/python`` when it exists, so a host launched by a
+    foreign interpreter still gates on the checkout's dependencies; else the
+    server's own interpreter, so a PATH-activated venv or pyenv shim does not
+    win over it. A repo that needs its own environment declares its argv
+    (``omega-desk-gates.json`` or ``suites``), for example
+    ``["python3", "-m", "pytest", "-q"]``. Only a frozen or embedded host,
+    whose executable is not a Python binary, falls back to the ``python3`` on
+    PATH; ``fallback`` is that interpreter then (None otherwise), and
+    ``gates_run`` warns when a gate actually runs on it.
     """
-    return _running_python() or shutil.which("python3") or "python3"
+    venv_python = Path(root) / ".venv" / "bin" / "python"
+    if venv_python.is_file():
+        return str(venv_python), None
+    running = _running_python()
+    if running is not None:
+        return running, None
+    fallback = shutil.which("python3") or "python3"
+    return fallback, fallback
 
 
 def _runs_on(argv: list[str], interpreter: str) -> bool:
@@ -186,9 +191,8 @@ def _interpreter_hint(
     """Name the interpreter when a leg on ``python`` fails on a missing module.
 
     Built-in legs run on the server's own interpreter, which may lack the
-    project's dev dependencies. On a frozen or embedded host, or a server
-    without pytest, ``python`` is the PATH fallback (``fallback``), and the
-    hint names it as such.
+    project's dev dependencies. On a frozen or embedded host ``python`` is
+    the PATH fallback (``fallback``), and the hint names it as such.
     """
     if exit_code == 0 or "No module named" not in output:
         return ""
@@ -207,36 +211,6 @@ def _interpreter_hint(
     )
 
 
-def _checkout_python(root: str) -> str:
-    """Interpreter for the built-in Python gates: the checkout's own venv.
-
-    A bare ``python3`` resolves through PATH and can land on a system
-    interpreter without the checkout's dependencies (the suite gate
-    failed with ``No module named pytest`` that way). Prefer
-    ``<root>/.venv/bin/python``; otherwise fall back to the interpreter
-    running this host, which the supported launch paths start from the
-    checkout's venv.
-    """
-    venv_python = Path(root) / ".venv" / "bin" / "python"
-    if venv_python.is_file():
-        return str(venv_python)
-    return sys.executable
-
-
-def _default_python(root: str) -> str:
-    """Default interpreter for built-in suite legs on ``root``.
-
-    The checkout's own venv when it exists (so a host launched by a
-    foreign interpreter still gates on the checkout's dependencies);
-    otherwise ``_python()`` — the running interpreter when it can run
-    pytest, else the ``python3`` on PATH.
-    """
-    venv_python = Path(root) / ".venv" / "bin" / "python"
-    if venv_python.is_file():
-        return str(venv_python)
-    return _python()
-
-
 def _omega_suites(
     root: str, python: str | None = None
 ) -> list[tuple[str, list[str], int | float]]:
@@ -244,9 +218,9 @@ def _omega_suites(
 
     The interpreter is the caller's ``python`` when one is resolved
     (``gates_run`` distinguishes the sandboxed and unsandboxed cases);
-    otherwise ``_default_python`` for the checkout.
+    otherwise ``_resolve_python`` for the checkout.
     """
-    python = python or _default_python(root)
+    python = python or _resolve_python(root)[0]
     return [
         ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
@@ -273,7 +247,7 @@ def _discover_suites(
     """Pick suites: argument, desk file, Omega tree, then a pytest repo.
 
     Built-in Python suites use ``python`` when the caller resolves one,
-    else the checkout default (``_default_python``).
+    else the checkout default (``_resolve_python``).
     """
     if suites is not None:
         return _coerce_suites(suites)
@@ -285,7 +259,7 @@ def _discover_suites(
         return _omega_suites(root, python)
     if (base / "pyproject.toml").is_file() or (base / "tests").exists():
         return [
-            ("pytest", [python or _default_python(root), "-m", "pytest", "-q"], 600)
+            ("pytest", [python or _resolve_python(root)[0], "-m", "pytest", "-q"], 600)
         ]
     raise ValueError("no suites configured for this repo")
 
@@ -414,12 +388,9 @@ class QualityClient:
         # Unsandboxed legs prefer the checkout's own venv, then the
         # running interpreter, then the PATH python3 (warned on below).
         if sandbox_cfg is not None:
-            python = "python3"
-            fallback = None
+            python, fallback = "python3", None
         else:
-            python = _default_python(root)
-            on_path_fallback = python == (shutil.which("python3") or "python3")
-            fallback = python if on_path_fallback else None
+            python, fallback = _resolve_python(root)
         selected = _discover_suites(root, suites, python)
         gates: dict[str, Any] = {}
         for name, argv, timeout in selected:

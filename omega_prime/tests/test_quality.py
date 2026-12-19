@@ -17,7 +17,7 @@ from omega_prime.tools.quality import (
     QualityClient,
     QualityContext,
     _discover_suites,
-    _python,
+    _resolve_python,
     register_quality_tools,
 )
 from omega_prime.tools.registry import ToolRegistry
@@ -135,22 +135,19 @@ def test_python_suites_fall_back_when_executable_is_not_python(tmp_path, monkeyp
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             argv0 = _suite_argv0(tmp_path)
-            assert _python() == "/resolved/python3", (exe, frozen)
+            fallback = "/resolved/python3"
+            assert _resolve_python(str(tmp_path)) == (fallback, fallback)
         assert set(argv0.values()) == {"/resolved/python3"}, (exe, frozen)
 
 
-def test_python_suites_fall_back_without_pytest(tmp_path, monkeypatch):
-    # A production venv without pytest keeps the PATH python3 it used before,
-    # warns, and a missing-module failure names that fallback interpreter.
+def test_frozen_host_falls_back_to_path_python3_and_names_it(tmp_path, monkeypatch):
+    # A frozen host's executable cannot run -m pytest: legs run on the PATH
+    # python3, warn, and a missing-module failure names that fallback.
     monkeypatch.setattr(
         "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
     )
-    monkeypatch.setattr(
-        "omega_prime.tools.quality.importlib.util.find_spec", lambda name: None
-    )
-    monkeypatch.setattr(sys, "executable", "/srv/prod/bin/python3")
-    monkeypatch.setattr(sys, "frozen", False, raising=False)
-    assert set(_suite_argv0(tmp_path).values()) == {"/resolved/python3"}
+    monkeypatch.setattr(sys, "executable", "/opt/app/python3")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
     repo = tmp_path / "app"
     (repo / "tests").mkdir(parents=True)
 

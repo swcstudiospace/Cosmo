@@ -22,7 +22,7 @@ from omega_prime.tools.platform import register_platform_tools
 from omega_prime.tools.quality import (
     QualityClient,
     QualityContext,
-    _python,
+    _resolve_python,
     register_quality_tools,
 )
 from omega_prime.tools.registry import ToolRegistry
@@ -208,7 +208,8 @@ def test_gates_run_pytest_in_pyproject_repo(tmp_path):
     result = QualityClient(QualityContext(root=tmp_path / "other", run=run)).gates_run(
         repo=str(repo)
     )
-    assert seen == [([_python(), "-m", "pytest", "-q"], str(repo), 600)]
+    python, _ = _resolve_python(str(repo))
+    assert seen == [([python, "-m", "pytest", "-q"], str(repo), 600)]
     assert result["gates"]["pytest"]["exit_code"] == 4
     assert result["ok"] is False
 
@@ -216,7 +217,8 @@ def test_gates_run_pytest_in_pyproject_repo(tmp_path):
     (tests_only / "tests").mkdir(parents=True)
     seen.clear()
     again = QualityClient(QualityContext(root=tests_only, run=run)).gates_run()
-    assert seen == [([_python(), "-m", "pytest", "-q"], str(tests_only), 600)]
+    python, _ = _resolve_python(str(tests_only))
+    assert seen == [([python, "-m", "pytest", "-q"], str(tests_only), 600)]
     assert again["gates"]["pytest"]["exit_code"] == 4
 
 
@@ -234,9 +236,10 @@ def test_omega_tree_selects_three_suites(tmp_path):
         return {"exit_code": code, "stdout": "", "stderr": ""}
 
     result = QualityClient(QualityContext(root=repo, run=run)).gates_run()
+    python, _ = _resolve_python(str(repo))
     assert seen == [
-        [_python(), "-m", "pytest", "omega_prime/tests", "-q"],
-        [_python(), "-m", "omega_prime.evals.runner", "omega_prime/evals/cases"],
+        [python, "-m", "pytest", "omega_prime/tests", "-q"],
+        [python, "-m", "omega_prime.evals.runner", "omega_prime/evals/cases"],
         ["bash", "omega_prime/scripts/assemble-prompts.sh", "--check"],
     ]
     assert result["gates"]["suite"]["exit_code"] == 0
