@@ -875,6 +875,22 @@ Run/resume the Greptile review. Requires approval.
 
 Merge the reviewed PR when policy allows. Requires approval.
 
+## ult_sessions_list
+
+- Family: Ultrathink
+- Approval: not required
+- Required params: none
+
+List client-loop planning sessions from the loop state dir. Read-only.
+
+## ult_session_get
+
+- Family: Ultrathink
+- Approval: not required
+- Required params: session_id
+
+Read one client-loop session's status, plan, or graph. Read-only.
+
 ## substrate_docs_search
 
 - Family: Substrate

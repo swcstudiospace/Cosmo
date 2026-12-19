@@ -122,6 +122,7 @@ from omega_prime.tools.telegram import TelegramClient, register_telegram_tools
 from omega_prime.tools.ultrathink import (
     UltrathinkClient,
     UltrathinkContext,
+    UltrathinkLoopStateReader,
     register_ultrathink_tools,
 )
 from omega_prime.tools.webpack import WebClient, WebContext, register_web_tools
@@ -892,7 +893,8 @@ def default_registry(
     intake/roster/event stores under `OMEGA_PRIME_STATE_DIR` (default the
     work root's `omega_prime/state`), and the substrate client. Connector credentials come
     from `env` (`X_API_TOKEN`, `TELEGRAM_BOT_TOKEN`,
-    `DISCORD_BOT_TOKEN`, `ULTRATHINK_ROOT`, `ULTRATHINK_SHIP`,
+    `DISCORD_BOT_TOKEN`, `ULTRATHINK_ROOT`, `ULTRATHINK_LOOP_STATE_DIR`,
+    `ULTRATHINK_SHIP`,
     `OMEGA_PRIME_PACKS_JSON`, `OMEGA_PRIME_PACK_API_BASES_JSON`,
     `SUBSTRATE_URL`, `SUBSTRATE_TOKEN`, `SUBSTRATE_TOKEN_GROK_BOT`);
     `ULTRATHINK_SHIP` enables ship writes only for the exact values `1` and
@@ -1281,6 +1283,7 @@ def default_registry(
         UltrathinkClient(
             UltrathinkContext(root=env.get("ULTRATHINK_ROOT", ""), env=env)
         ),
+        UltrathinkLoopStateReader(env.get("ULTRATHINK_LOOP_STATE_DIR", "")),
     )
     register_substrate_tools(registry, substrate_client)
     from omega_prime.tools.cron_admin import register_cron_admin_tools
