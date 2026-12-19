@@ -69,3 +69,6 @@ omega_prime/memory/USER.md
 .DS_Store
 sidecar/reports/*
 !sidecar/reports/.gitkeep
+
+# Muse shadow-review output is per-run CI state, not a review record
+.muse-review-artifacts/

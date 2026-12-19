@@ -17,10 +17,10 @@
       "output_tail": "65:magic-filter==1.0.12"
     },
     {
-      "cmd": "test \"$(git diff --name-only cc085847)\" = \".receipts/bot-00-omega-prime/pr148-magic-filter-revert.json\"",
+      "cmd": "test \"$(git diff --name-only cc085847 | tr '\\n' ' ')\" = \".gitignore .receipts/bot-00-omega-prime/pr148-magic-filter-revert.json \"",
       "exit_code": 0,
       "duration_s": 0.01,
-      "output_tail": "the only file in the PR's net diff against base is this receipt"
+      "output_tail": "the PR's net diff against base is exactly .gitignore (ignores .muse-review-artifacts/) and this receipt; .muse-review-artifacts/shadow-1.json is deleted and absent from the diff"
     },
     {
       "cmd": "rg -n \"magic_filter|from magic\" --type py .",
@@ -69,7 +69,7 @@
       "evidence_command_index": 1
     },
     {
-      "claim": "The PR's net diff against base contains only this receipt; no review artifact is committed",
+      "claim": "The PR's net diff against base contains only this receipt and a .gitignore entry for .muse-review-artifacts/; the stale, non-gate-eligible shadow review artifact is deleted from the tree and no review artifact is committed",
       "evidence_command_index": 2
     },
     {
@@ -92,16 +92,16 @@
     }
   ],
   "unverified": [
-    "The PR title describes a magic-filter revert, but the net diff against base performs no revert and changes no dependency state (commands 2 and 8). The title should be changed to describe a receipt-only PR, or the PR closed; this CI session cannot edit PR metadata",
+    "F-4 is not resolved by any file in this PR: the PR title describes a magic-filter revert, but the net diff against base performs no revert and changes no dependency state (commands 2 and 8). The title should be changed to describe a receipt-only PR, or the PR closed; this CI session cannot edit PR metadata",
     "This receipt is not evidence that the lock is safe. The lock equals base, so its safety rests on base CI, not on this PR. Only one lock-reading test ran (command 7, called directly without pytest). The rest of test_zero_dep_metrics.py needs starlette, and test_grokbot_plugin_stdio.py needs pytest fixtures. Neither ran because pytest is not installed (command 4)",
     "pip install -r requirements-lock.txt and pip check were not run because there is no network access",
     "magic-filter 1.0.12 and 2.0.0 compatibility with aiogram 3.32.0 was not checked at runtime: neither aiogram nor magic-filter is installed (command 6)",
-    "No complete review of this PR exists. The last shadow review was capped at 4/5 and not gate-eligible (incumbent stage missing, ember and claude stages failed), so its artifact was removed rather than committed as a review record",
+    "No complete review of this PR exists. The last shadow review was capped at 4/5 and not gate-eligible (incumbent stage missing, ember and claude stages failed), so its artifact (.muse-review-artifacts/shadow-1.json) is deleted from the tree, and .muse-review-artifacts/ is now gitignored so later review rounds do not re-commit it",
     "rule adherence by future agents"
   ],
-  "files_changed": [".receipts/bot-00-omega-prime/pr148-magic-filter-revert.json"],
+  "files_changed": [".gitignore", ".muse-review-artifacts/shadow-1.json", ".receipts/bot-00-omega-prime/pr148-magic-filter-revert.json"],
   "contract_changes": [],
-  "rollback_plan": "Delete this receipt; the PR changes no dependency state. Re-apply the Dependabot bump only after confirming that aiogram accepts magic-filter 2.x and the lock tests pass against it",
+  "rollback_plan": "Delete this receipt and the .gitignore entry; the PR changes no dependency state. Re-apply the Dependabot bump only after confirming that aiogram accepts magic-filter 2.x and the lock tests pass against it",
   "approvals": [],
   "approved_by": null
 }
