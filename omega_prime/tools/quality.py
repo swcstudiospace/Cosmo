@@ -157,8 +157,11 @@ def _warn_if_fallback(argv: list[str], fallback: str | None) -> None:
         )
 
 
-def _omega_suites(python: str) -> list[tuple[str, list[str], int | float]]:
+def _omega_suites(
+    python: str | None = None,
+) -> list[tuple[str, list[str], int | float]]:
     """The three Omega Prime commands today's tree already runs."""
+    python = python or _python()
     return [
         ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
