@@ -113,6 +113,11 @@ from omega_prime.tools.substrate_tools import (
 from omega_prime.tools.substrate_tools import (
     register_substrate_tools,
 )
+from omega_prime.tools.swarm import (
+    SwarmClient,
+    SwarmContext,
+    register_swarm_tools,
+)
 from omega_prime.tools.systems import (
     SystemsClient,
     SystemsContext,
@@ -892,7 +897,7 @@ def default_registry(
     intake/roster/event stores under `OMEGA_PRIME_STATE_DIR` (default the
     work root's `omega_prime/state`), and the substrate client. Connector credentials come
     from `env` (`X_API_TOKEN`, `TELEGRAM_BOT_TOKEN`,
-    `DISCORD_BOT_TOKEN`, `ULTRATHINK_ROOT`, `ULTRATHINK_SHIP`,
+    `DISCORD_BOT_TOKEN`, `ULTRATHINK_ROOT`, `ULTRATHINK_SHIP`, `SWARM_ROOT`,
     `OMEGA_PRIME_PACKS_JSON`, `OMEGA_PRIME_PACK_API_BASES_JSON`,
     `SUBSTRATE_URL`, `SUBSTRATE_TOKEN`, `SUBSTRATE_TOKEN_GROK_BOT`);
     `ULTRATHINK_SHIP` enables ship writes only for the exact values `1` and
@@ -1283,6 +1288,10 @@ def default_registry(
         ),
     )
     register_substrate_tools(registry, substrate_client)
+    register_swarm_tools(
+        registry,
+        SwarmClient(SwarmContext(root=env.get("SWARM_ROOT", ""), env=env)),
+    )
     from omega_prime.tools.cron_admin import register_cron_admin_tools
     from omega_prime.tools.durable_surface import register_durable_surface_tools
     from omega_prime.tools.learning_surface import register_learning_surface_tools

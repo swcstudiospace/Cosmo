@@ -43,6 +43,7 @@ from omega_prime.tools.registry import ToolRegistry
 from omega_prime.tools.rlm import RLM_TOOL_NAMES
 from omega_prime.tools.sandbox_control import SANDBOX_TOOL_NAMES
 from omega_prime.tools.substrate_tools import SUBSTRATE_TOOL_NAMES
+from omega_prime.tools.swarm import SWARM_TOOL_NAMES
 from omega_prime.tools.systems import SYS_TOOL_NAMES
 from omega_prime.tools.telegram import TELEGRAM_TOOL_NAMES
 from omega_prime.tools.ultrathink import ULT_TOOL_NAMES
@@ -77,6 +78,7 @@ FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("App packs", PACKS_TOOL_NAMES),
     ("Ultrathink", ULT_TOOL_NAMES),
     ("Substrate", SUBSTRATE_TOOL_NAMES),
+    ("Swarm", SWARM_TOOL_NAMES),
     ("Cron", CRON_ADMIN_TOOL_NAMES),
     ("Learning", LEARNING_TOOL_NAMES),
     ("Durable", DURABLE_TOOL_NAMES),

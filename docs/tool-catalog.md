@@ -915,6 +915,54 @@ Mark a node completed and drop its claim. Requires approval.
 
 Refresh the lease TTL for an active claim using its lease_id.
 
+## swarm_decompose
+
+- Family: Swarm
+- Approval: required
+- Required params: brief, pattern, risk_class
+
+Decompose a brief into a Swarm task DAG (orch_plan pattern DAG, or one task per parallel slice), each task assigned to a registry identity under one correlation. Requires approval.
+
+## swarm_dispatch
+
+- Family: Swarm
+- Approval: required
+- Required params: correlation_id, task_suffix, prefix, capability, agent_id, title
+
+Open exactly one Swarm task under a correlation, assigned to a registry identity (A01..A30) that offers the capability. The task lands PLANNED. Requires approval.
+
+## swarm_transition
+
+- Family: Swarm
+- Approval: required
+- Required params: task_id, state, reason
+
+Move one Swarm task to a new lifecycle state (claim is the transition to CLAIMED). Swarm enforces legal transitions and audits the reason. Requires approval.
+
+## swarm_ingest
+
+- Family: Swarm
+- Approval: required
+- Required params: task_id, result
+
+Apply one task.result v1 for a task and reconcile its correlation (a task with no unsatisfied gates closes to DONE). Requires approval.
+
+## swarm_status
+
+- Family: Swarm
+- Approval: not required
+- Required params: none
+
+Per-task states, gates and verdicts for one correlation (default: latest). Read-only.
+
+## swarm_verify
+
+- Family: Swarm
+- Approval: not required
+- Required params: correlation_id
+
+The X6 proof verdict for one correlation. Read-only; never writes state.
+
 ## cron_jobs_list
 
 - Family: Cron

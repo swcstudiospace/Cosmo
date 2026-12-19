@@ -152,6 +152,12 @@ tools:
   - substrate_graph_release
   - substrate_graph_complete
   - substrate_graph_heartbeat
+  - swarm_decompose
+  - swarm_dispatch
+  - swarm_transition
+  - swarm_ingest
+  - swarm_status
+  - swarm_verify
   - cron_jobs_list
   - cron_job_create
   - cron_job_remove
