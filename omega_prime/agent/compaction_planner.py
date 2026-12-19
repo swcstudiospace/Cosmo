@@ -184,13 +184,20 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
     )
     # Cross-surface: a row completing a directive with live memory,
     # tool results or peer descriptors must be summarized too (this
-    # transcript itself is already scanned above).
+    # transcript itself is already scanned above). The transcript's
+    # own row groups (protected rows included) are excluded from the
+    # context: they are scanned directly, and a genuine summary
+    # row's leaves are marker-shaped by design.
     _live_ctx = _live_cross_context_groups(include_session=True)
     if _live_ctx:
+        _own_groups = {
+            tuple(_string_leaves(m.get("content") if isinstance(m, dict) else m))
+            for m in messages
+        }
         for i in unprotected:
             if i in marked or not leaves[i]:
                 continue
-            _ctx = [g for g in _live_ctx if g != leaves[i]]
+            _ctx = [g for g in _live_ctx if tuple(g) not in _own_groups]
             if _ctx and _cross_context_is_instruction(_ctx, leaves[i]):
                 marked.add(i)
     return marked

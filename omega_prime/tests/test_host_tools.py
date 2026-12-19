@@ -1,5 +1,7 @@
 """Wave 5 clean-room HostTool bridge pattern (A5/D7)."""
 
+import copy
+
 import pytest
 
 from omega_prime.agent.host_tools import HostBridge, HostTool
@@ -97,7 +99,13 @@ def test_descriptor_and_arguments_are_deep_copied():
     seen = {}
 
     def handler(args):
-        seen.update(args)
+        # Snapshot what the handler was handed: dict.update alone
+        # would alias args["nested"], and the mutation below would
+        # show through `seen` no matter what the bridge does — the
+        # assertion on `seen` can only observe the deep-copy property
+        # (handler received values detached from the caller's dict)
+        # if the snapshot is taken before mutating.
+        seen.update(copy.deepcopy(args))
         args["nested"]["x"] = "handler-mutated"
         return args
 

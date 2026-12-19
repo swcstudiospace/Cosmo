@@ -201,9 +201,19 @@ def _is_unguessable(value: Any) -> bool:
     _bigrams = [value[i : i + 2] for i in range(len(value) - 1)]
     if _bigrams and len(set(_bigrams)) < 0.75 * len(_bigrams):
         return False
-    for _sub in (
-        "".join(c for c in value if c.isalpha()),
-        "".join(c for c in value if c.isdigit()),
+    # Sequential runs are template-like only when they DOMINATE their
+    # scope: a monotonic run covering more than half of its class
+    # subsequence (or of the whole value) is a template backbone
+    # ("a1b9c2d8e3f7g4h5i6" — its alpha subsequence is one run), while
+    # a bounded sequential stretch inside a longer, diverse value
+    # (a Greek owner's Latin tail "abcdefghij", a chance run inside
+    # a sha256 hex digest) is not what makes the value guessable.
+    _class_max_run: dict[int, int] = {}
+    for _ci, _sub in enumerate(
+        (
+            "".join(c for c in value if c.isalpha()),
+            "".join(c for c in value if c.isdigit()),
+        )
     ):
         # A sequential run is MONOTONIC (all +1 or all -1 steps, like
         # "abcde" / "98765"). Counting direction-changing +-1 steps
@@ -211,6 +221,7 @@ def _is_unguessable(value: Any) -> bool:
         # alphabet a random walk steps +-1 most of the time, so a
         # zigzag like "dcbcd" is chance, not a template.
         _run = 1
+        _best = 1
         _delta = 0
         for _i in range(1, len(_sub)):
             _d = ord(_sub[_i]) - ord(_sub[_i - 1])
@@ -222,10 +233,15 @@ def _is_unguessable(value: Any) -> bool:
             else:
                 _run = 1
                 _delta = 0
-            if _run >= 5:
-                return False
-    # Long runs of one char or a sequential run are template-like.
+            _best = max(_best, _run)
+        _class_max_run[_ci] = _best
+        if _best >= 5 and _best * 2 > len(_sub):
+            return False
+    # Long runs of one char are template-like.
     run = 1
+    _seq_run = 1
+    _seq_best = 1
+    _seq_delta = 0
     for i in range(1, len(value)):
         a, b = value[i - 1], value[i]
         if a == b:
@@ -234,27 +250,18 @@ def _is_unguessable(value: Any) -> bool:
                 return False
         else:
             run = 1
-        if i >= 4:
-            seq = value[i - 4 : i + 1]
-            codes = [ord(c) for c in seq]
-            if all(codes[k + 1] - codes[k] == 1 for k in range(4)) or all(
-                codes[k + 1] - codes[k] == -1 for k in range(4)
-            ):
-                return False
-        if i >= 4:
-            # 5-runs within one class ("abcde", "12345") are
-            # template-like even when interleaved with the other
-            # class. (5, not 4: a 4-char monotonic run occurs by
-            # chance in ~10% of genuine sha256 hex digests — 61
-            # windows over a 6-letter alphabet — so a 4 threshold
-            # rejects legitimate random ids.)
-            seq5 = value[i - 4 : i + 1]
-            if seq5.isalpha() or seq5.isdigit():
-                codes5 = [ord(c) for c in seq5]
-                if all(codes5[k + 1] - codes5[k] == 1 for k in range(4)) or all(
-                    codes5[k + 1] - codes5[k] == -1 for k in range(4)
-                ):
-                    return False
+        _d = ord(b) - ord(a)
+        if _d in (1, -1) and _d == _seq_delta:
+            _seq_run += 1
+        elif _d in (1, -1):
+            _seq_run = 2
+            _seq_delta = _d
+        else:
+            _seq_run = 1
+            _seq_delta = 0
+        _seq_best = max(_seq_best, _seq_run)
+    if _seq_best >= 5 and _seq_best * 2 > len(value):
+        return False
     counts: dict[str, int] = {}
     for ch in value:
         counts[ch] = counts.get(ch, 0) + 1
@@ -450,10 +457,19 @@ def _sanitize_messages(
     # already scanned above; session titles/tags still enter here (F-4)).
     _live_ctx = _live_cross_context_groups(include_session=True)
     if _live_ctx:
+        # Exclude this transcript's OWN row groups (trusted rows
+        # included): they are already scanned directly above, and a
+        # genuine summary row's leaves are marker-shaped by design —
+        # as cross-context they would make every fragment row in its
+        # own transcript look like it completes a directive.
+        _own_groups = {
+            tuple(_string_leaves(m.get("content") if isinstance(m, dict) else m))
+            for m in out
+        }
         for _pos, _i in enumerate(untrusted_idx):
             if _i in drop or not scan_leaves[_pos]:
                 continue
-            _ctx = [g for g in _live_ctx if g != scan_leaves[_pos]]
+            _ctx = [g for g in _live_ctx if tuple(g) not in _own_groups]
             if _ctx and _cross_context_is_instruction(_ctx, scan_leaves[_pos]):
                 drop.add(_i)
     if drop:

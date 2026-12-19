@@ -33,15 +33,28 @@ class SessionIndex(_RealSessionIndex):
     """
 
     def add(self, record, *, owner=None, **kw):
+        label = record.session_id if isinstance(record.session_id, str) else None
         if isinstance(record.session_id, str):
             record = dataclasses.replace(record, session_id=_pid(record.session_id))
-        return super().add(record, owner=OWNER if owner is None else owner, **kw)
+        out = super().add(record, owner=OWNER if owner is None else owner, **kw)
+        if label is not None and record.session_id in self._anchors:
+            # plan_resume looks anchors up by the id on the record it
+            # got back — which get() below presents in label space —
+            # so mirror the add-time anchor under the label too.
+            self._anchors[label] = self._anchors[record.session_id]
+        return out
 
     def get(self, session_id, *, owner=None):
-        return super().get(
+        out = super().get(
             _pid(session_id) if isinstance(session_id, str) else session_id,
             owner=OWNER if owner is None else owner,
         )
+        if out is not None:
+            # Present label-space ids like search() does: callers of
+            # this shim assert on the label they added, not the
+            # padded stored id.
+            out = dataclasses.replace(out, session_id=_unpad(out.session_id))
+        return out
 
     def search(self, query, *, limit=10, owner=None):
         hits = super().search(
