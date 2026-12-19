@@ -155,6 +155,7 @@
     "TERM_FILE": "Forwarded file-name counterpart for the child-process terminal type.",
     "TMPDIR": "Selects the temporary directory inherited by child processes.",
     "TMPDIR_FILE": "Forwarded file-name counterpart for the child-process temporary directory.",
+    "ULTRATHINK_LOOP_STATE_DIR": "Selects the directory holding Ultrathink planning-loop state files read by the session read tools.",
     "ULTRATHINK_ROOT": "Selects the ultrathink integration root directory.",
     "ULTRATHINK_ROOT_FILE": "Names a protected file containing the ultrathink integration root.",
     "ULTRATHINK_SHIP": "Enables ultrathink ship writes only for the exact values 1 and true.",
@@ -533,7 +534,7 @@
       "reason": "Resolves the finite connector credential names declared in _CONNECTORS, including file selectors."
     },
     {
-      "site": "omega_prime/mcp_server.py:411:helper:omega_prime/mcp_server.py:_secret_present",
+      "site": "omega_prime/mcp_server.py:412:helper:omega_prime/mcp_server.py:_secret_present",
       "symbol": "_desk_child_model",
       "source_sha256": "b4f51ace92e35a2076320eaa6efa8a06dc345206998bc8a4ed33a94c06afa788",
       "names": [
@@ -546,7 +547,7 @@
       "reason": "Resolves only the finite provider credential names from the desk child provider declarations."
     },
     {
-      "site": "omega_prime/mcp_server.py:424:helper:omega_prime/integrations/binding.py:secret_value",
+      "site": "omega_prime/mcp_server.py:425:helper:omega_prime/integrations/binding.py:secret_value",
       "symbol": "_desk_child_model",
       "source_sha256": "b4f51ace92e35a2076320eaa6efa8a06dc345206998bc8a4ed33a94c06afa788",
       "names": [
@@ -830,7 +831,7 @@
   "metadata": {
     "token_selectors": [
       {
-        "site": "omega_prime/mcp_server.py:2202:args.token_env",
+        "site": "omega_prime/mcp_server.py:2205:args.token_env",
         "symbol": "_resolve_token",
         "source_sha256": "e04ec502c56de9c37869762a3519cac3470f599f455c9ec1b3343026091652d7",
         "reason": "The caller-selected environment key is an arbitrary MCP bearer-token selector, not a concrete setting name."
