@@ -123,7 +123,9 @@ def _scrub_entry(entry: MemoryEntry) -> MemoryEntry:
         content=_scrub_text(entry.content),
         context=_scrub_text(entry.context) if entry.context else entry.context,
         kind=_scrub_text(entry.kind) if isinstance(entry.kind, str) else entry.kind,
-        source=_scrub_text(entry.source) if isinstance(entry.source, str) and entry.source else entry.source,
+        source=_scrub_text(entry.source)
+        if isinstance(entry.source, str) and entry.source
+        else entry.source,
     )
 
 
@@ -161,7 +163,9 @@ class WorkingMemory:
             content=_scrub_text(content),
             kind=_scrub_text(kind) if isinstance(kind, str) else kind,
             context=_scrub_text(context) if context else context,
-            source=_scrub_text(source) if isinstance(source, str) and source else source,
+            source=_scrub_text(source)
+            if isinstance(source, str) and source
+            else source,
             importance=max(0.0, min(1.0, importance)),
             created_seq=self._seq,
             created_at=self.clock(),
@@ -230,9 +234,7 @@ class WorkingMemory:
                 continue
             recency = entry.created_seq / max_seq if max_seq else 0.0
             score = (
-                len(matched)
-                + min(entry.importance, RETAIN_IMPORTANCE)
-                + 0.1 * recency
+                len(matched) + min(entry.importance, RETAIN_IMPORTANCE) + 0.1 * recency
             )
             hits.append(RecallHit(entry=entry, score=score, matched_terms=matched))
         hits.sort(key=lambda h: (-h.score, -h.entry.created_seq))
@@ -322,7 +324,9 @@ class WorkingMemory:
             raise ValueError("memory_edit may not change an entry's importance")
         updated = replace(
             _scrub_entry(entry),
-            content=_scrub_entry(entry).content if content is None else _scrub_text(content),
+            content=_scrub_entry(entry).content
+            if content is None
+            else _scrub_text(content),
             importance=(
                 entry.importance
                 if importance is None

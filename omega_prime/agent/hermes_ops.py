@@ -146,7 +146,16 @@ class ApprovalGate:
     """Pending -> decided-exactly-once approval lifecycle with TTL expiry."""
 
     _SELF_NAMES = frozenset(
-        {"", "self", "agent", "assistant", "model", "bot", "bot-00-omega-prime", "omega-prime"}
+        {
+            "",
+            "self",
+            "agent",
+            "assistant",
+            "model",
+            "bot",
+            "bot-00-omega-prime",
+            "omega-prime",
+        }
     )
 
     def __init__(
@@ -160,7 +169,12 @@ class ApprovalGate:
         approver_tokens: dict[str, str] | None = None,
         **kwargs: Any,
     ):
-        for alias in ("authorized_deciders", "allowed_deciders", "deciders", "authorized_approvers"):
+        for alias in (
+            "authorized_deciders",
+            "allowed_deciders",
+            "deciders",
+            "authorized_approvers",
+        ):
             if approvers is None and kwargs.get(alias) is not None:
                 approvers = kwargs.pop(alias)
         if approver_tokens is None:
@@ -202,19 +216,32 @@ class ApprovalGate:
     ) -> ApprovalRequest:
         binding = binding or _kw.get("payload_digest", "") or ""
         detail_text = detail or ""
-        is_digest = lambda v: len(v) == 64 and all(c in "0123456789abcdef" for c in v.lower())  # noqa: E731
+
+        def is_digest(v):
+            return len(v) == 64 and all(c in "0123456789abcdef" for c in v.lower())
+
         # A binding must be tied to a describable payload the approver
         # can inspect: binding-only requests approve an opaque digest,
         # and a digest smuggled as the detail itself describes nothing.
         if binding and not detail_text:
             raise ValueError("approval binding requires a describable detail")
         if binding and detail_text.strip() == binding.strip():
-            raise ValueError("approval detail must describe the payload, not repeat its binding")
+            raise ValueError(
+                "approval detail must describe the payload, not repeat its binding"
+            )
         if not binding and is_digest(detail_text.strip()):
-            raise ValueError("approval detail must describe the payload, not be a bare digest")
-        if binding and detail_text:
-            if hashlib.sha256(detail_text.encode("utf-8")).hexdigest() != binding.lower():
-                raise ValueError("approval detail does not match binding")
+            raise ValueError(
+                "approval detail must describe the payload, not be a bare digest"
+            )
+        if (
+            binding
+            and detail_text
+            and (
+                hashlib.sha256(detail_text.encode("utf-8")).hexdigest()
+                != binding.lower()
+            )
+        ):
+            raise ValueError("approval detail does not match binding")
         with self._lock:
             self._counter += 1
             request = ApprovalRequest(
@@ -250,13 +277,15 @@ class ApprovalGate:
         with self._lock:
             for request in list(self._requests.values()):
                 self._expire_stale(request)
-                if request.state != ApprovalState.APPROVED or request.subject != subject:
+                if (
+                    request.state != ApprovalState.APPROVED
+                    or request.subject != subject
+                ):
                     continue
-                if binding:
-                    # Only an explicit binding counts; a detail string is
-                    # a description, never a smuggled digest.
-                    if (request.binding or "") != binding:
-                        continue
+                # Only an explicit binding counts; a detail string is
+                # a description, never a smuggled digest.
+                if binding and (request.binding or "") != binding:
+                    continue
                 return copy.deepcopy(request)
             return None
 
@@ -298,11 +327,14 @@ class ApprovalGate:
                 token, self._decider_token
             ):
                 authenticated = True
-        if (self._approver_tokens or self._decider_token is not None) and not authenticated:
+        if (
+            self._approver_tokens or self._decider_token is not None
+        ) and not authenticated:
             raise PermissionError("decide requires a valid approver or decider token")
-        if self._approvers is not None:
-            if decider.casefold() not in {a.casefold() for a in self._approvers}:
-                raise PermissionError(f"{decider!r} is not an authorized approver")
+        if self._approvers is not None and decider.casefold() not in {
+            a.casefold() for a in self._approvers
+        }:
+            raise PermissionError(f"{decider!r} is not an authorized approver")
         if not authenticated:
             raise PermissionError(
                 "ApprovalGate has no decider token configured; refusing "
@@ -342,9 +374,7 @@ class ApprovalGate:
                 raise
         return snapshot
 
-    def consume(
-        self, request_id: str, *, binding: str = ""
-    ) -> ApprovalRequest | None:
+    def consume(self, request_id: str, *, binding: str = "") -> ApprovalRequest | None:
         """Atomically spend an APPROVED request exactly once, if bound.
 
         Returns the request only when it is approved, unexpired, subject
@@ -365,7 +395,9 @@ class ApprovalGate:
             stored = bound
             if binding:
                 if not stored or stored != binding:
-                    raise PermissionError("approval binding does not match this payload")
+                    raise PermissionError(
+                        "approval binding does not match this payload"
+                    )
             elif stored:
                 raise PermissionError("approval requires a payload binding")
             request.state = ApprovalState.CONSUMED
@@ -389,7 +421,10 @@ class ApprovalGate:
             binding_error: PermissionError | None = None
             for candidate in list(self._requests.values()):
                 self._expire_stale(candidate)
-                if candidate.state == ApprovalState.APPROVED and candidate.subject == subject:
+                if (
+                    candidate.state == ApprovalState.APPROVED
+                    and candidate.subject == subject
+                ):
                     try:
                         consumed = self.consume(candidate.request_id, binding=binding)
                     except PermissionError as exc:

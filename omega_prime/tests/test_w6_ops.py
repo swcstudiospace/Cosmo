@@ -134,14 +134,24 @@ def test_process_registry_lifecycle_and_tail():
 def test_approval_gate_decide_once_and_expire():
     now = [1000.0]
     decided: list = []
-    gate = ApprovalGate(ttl_seconds=60.0, clock=lambda: now[0], sink=decided.append, approvers={"ove"}, decider_token="tok-ove")
+    gate = ApprovalGate(
+        ttl_seconds=60.0,
+        clock=lambda: now[0],
+        sink=decided.append,
+        approvers={"ove"},
+        decider_token="tok-ove",
+    )
     request = gate.create("deploy", "ship it")
     assert gate.list_pending() == [request]
-    done = gate.decide(request.request_id, approve=True, decided_by="ove", note="go", token="tok-ove")
+    done = gate.decide(
+        request.request_id, approve=True, decided_by="ove", note="go", token="tok-ove"
+    )
     assert done.state == ApprovalState.APPROVED
     assert decided == [done]
     with pytest.raises(ValueError, match="not pending"):
-        gate.decide(request.request_id, approve=False, decided_by="ove", token="tok-ove")
+        gate.decide(
+            request.request_id, approve=False, decided_by="ove", token="tok-ove"
+        )
     stale = gate.create("old")
     now[0] += 61.0
     expired = gate.get(stale.request_id)
@@ -158,13 +168,26 @@ def test_approval_gate_decide_once_and_expire():
 def test_cron_schedule_validation():
     assert validate_schedule("@daily") == "0 0 * * *"
     assert validate_schedule("*/15 9-17 * * 1-5") == "*/15 9-17 * * 1-5"
-    for bad in ("", "0 0 * *", "61 * * * *", "* * * * 8", "a b c d e", "@monthly", "*/ * * * *", "5/ * * * *"):
+    for bad in (
+        "",
+        "0 0 * *",
+        "61 * * * *",
+        "* * * * 8",
+        "a b c d e",
+        "@monthly",
+        "*/ * * * *",
+        "5/ * * * *",
+    ):
         with pytest.raises(ValueError):
             validate_schedule(bad)
 
 
 def _approve_cron(gate, spec, operation="create") -> str:
-    req = gate.create(spec.name, cron_approval_detail(spec, operation=operation), binding=cron_approval_binding(spec, operation=operation))
+    req = gate.create(
+        spec.name,
+        cron_approval_detail(spec, operation=operation),
+        binding=cron_approval_binding(spec, operation=operation),
+    )
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     return req.request_id
 
@@ -178,8 +201,19 @@ def test_cron_authoring_over_in_memory_port():
     dup = CronJobSpec(name="nightly", schedule="@daily", payload="x")
     with pytest.raises(ValueError, match="already exists"):
         authoring.create(dup, approval_request_id=_approve_cron(gate, dup))
-    disabled_spec = CronJobSpec(name="nightly", schedule="@daily", payload="run the thing", enabled=False)
-    assert authoring.set_enabled(job_id, False, approval_request_id=_approve_cron(gate, disabled_spec, operation="set_enabled")) is True
+    disabled_spec = CronJobSpec(
+        name="nightly", schedule="@daily", payload="run the thing", enabled=False
+    )
+    assert (
+        authoring.set_enabled(
+            job_id,
+            False,
+            approval_request_id=_approve_cron(
+                gate, disabled_spec, operation="set_enabled"
+            ),
+        )
+        is True
+    )
     assert authoring.list()[0].enabled is False
     req_id = _approve_cron(gate, authoring.list()[0], operation="remove")
     assert authoring.remove(job_id, approval_request_id=req_id) is True
@@ -192,7 +226,11 @@ def test_cron_authoring_over_in_memory_port():
 
 
 def _approve_rule(gate, rule):
-    req = gate.create(rule.name, session_rule_approval_detail(rule), binding=session_rule_approval_binding(rule))
+    req = gate.create(
+        rule.name,
+        session_rule_approval_detail(rule),
+        binding=session_rule_approval_binding(rule),
+    )
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     return req.request_id
 
@@ -227,7 +265,11 @@ def test_session_rules_json_store_round_trip(tmp_path):
     store = JsonRuleStore(tmp_path / "rules.json", approval_gate=gate)
     assert store.load() == []
     rules = [SessionRule(name="r1", pattern="a", pin_context=("p",))]
-    req = gate.create("session_rules", session_rules_approval_detail(rules), binding=session_rules_approval_binding(rules))
+    req = gate.create(
+        "session_rules",
+        session_rules_approval_detail(rules),
+        binding=session_rules_approval_binding(rules),
+    )
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     store.save(rules, approval_request_id=req.request_id)
     loaded = store.load()
@@ -266,9 +308,16 @@ def test_skills_manager_discover_search_state(tmp_path):
     assert [r.name for r in records] == ["alpha-skill", "beta-skill"]
     assert not any(r.enabled for r in records)  # F-7: not auto-enabled
     assert manager.search("demo") == []  # disabled/never-enabled skills excluded
-    req = gate.create("alpha-skill", skill_disable_detail("alpha-skill"), binding=skill_disable_binding("alpha-skill"))
+    req = gate.create(
+        "alpha-skill",
+        skill_disable_detail("alpha-skill"),
+        binding=skill_disable_binding("alpha-skill"),
+    )
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
-    assert manager.set_enabled("alpha-skill", False, approval_request_id=req.request_id) is True
+    assert (
+        manager.set_enabled("alpha-skill", False, approval_request_id=req.request_id)
+        is True
+    )
     assert manager.set_enabled("nope", False) is False
     assert manager.record_use("beta-skill") is True
     reloaded = SkillsManager([root], state_path=state)
@@ -323,11 +372,11 @@ def test_session_search_facade_validates():
 
 
 def test_session_rules_invalid_pattern_rejected_when_constructed_and_loaded(tmp_path):
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - any rejection of the invalid pattern is the contract
         SessionRules([SessionRule(name="bad", pattern="[unclosed")])
     path = tmp_path / "rules.json"
     path.write_text('[{"name": "bad", "pattern": "[unclosed"}]', encoding="utf-8")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - any rejection of the invalid pattern is the contract
         JsonRuleStore(path).load()
     with pytest.raises(ValueError, match="nested quantifier"):
         SessionRule(name="redos", pattern="(a+)+$")
@@ -354,12 +403,20 @@ def test_cron_command_job_requires_approval():
     authoring = CronAuthoring(InMemoryScheduler())
     with pytest.raises(PermissionError):
         authoring.create(
-            CronJobSpec(name="cmd", schedule="@daily", payload="rm -rf /", kind="command")
+            CronJobSpec(
+                name="cmd", schedule="@daily", payload="rm -rf /", kind="command"
+            )
         )
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
-    authoring2 = CronAuthoring(InMemoryScheduler(), approval_gate=gate, allowed_commands={"echo hi"})
-    cmd_spec = CronJobSpec(name="cmd", schedule="@daily", payload="echo hi", kind="command")
-    req = gate.create("cmd", cron_approval_detail(cmd_spec), binding=cron_approval_binding(cmd_spec))
+    authoring2 = CronAuthoring(
+        InMemoryScheduler(), approval_gate=gate, allowed_commands={"echo hi"}
+    )
+    cmd_spec = CronJobSpec(
+        name="cmd", schedule="@daily", payload="echo hi", kind="command"
+    )
+    req = gate.create(
+        "cmd", cron_approval_detail(cmd_spec), binding=cron_approval_binding(cmd_spec)
+    )
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     job_id = authoring2.create(cmd_spec)
     assert job_id.startswith("cron-")
@@ -370,7 +427,9 @@ def test_cron_prompt_job_needs_no_approval_and_name_is_not_an_id():
     with pytest.raises(PermissionError):
         authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi"))
     with pytest.raises(PermissionError):
-        authoring.create(CronJobSpec(name="p1", schedule="@daily", payload="hi", enabled=False))
+        authoring.create(
+            CronJobSpec(name="p1", schedule="@daily", payload="hi", enabled=False)
+        )
     with pytest.raises(PermissionError):
         authoring.remove("p1")
 
@@ -410,11 +469,22 @@ def test_session_rules_timeout_applies_deny_only():
 
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
     rules = SessionRules(approval_gate=gate)
-    timeout_rule = _TimeoutRule(name="t", pattern="prod", pin_context=("pin",), model_override="m", allow_tools=("read",), deny_tools=("shell",))
+    timeout_rule = _TimeoutRule(
+        name="t",
+        pattern="prod",
+        pin_context=("pin",),
+        model_override="m",
+        allow_tools=("read",),
+        deny_tools=("shell",),
+    )
     rules.add(timeout_rule, approval_request_id=_approve_rule(gate, timeout_rule))
     effects = rules.evaluate({"match": "dev"})
     assert effects.deny_tools == {"shell"}
-    assert effects.pins == [] and effects.model_override == "" and effects.allow_tools == set()
+    assert (
+        effects.pins == []
+        and effects.model_override == ""
+        and effects.allow_tools == set()
+    )
 
 
 def test_approval_gate_sink_failure_does_not_resurrect_consumed():
@@ -431,7 +501,9 @@ def test_approval_gate_sink_failure_does_not_resurrect_consumed():
     req = gate.create("deploy", detail, binding=digest)
     with pytest.raises(RuntimeError, match="sink boom"):
         gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
-    assert gate.get(req.request_id).state == ApprovalState.CONSUMED
+    stored_req = gate.get(req.request_id)
+    assert stored_req is not None
+    assert stored_req.state == ApprovalState.CONSUMED
 
 
 def _approve_skill(gate, name, detail, binding):
@@ -447,11 +519,21 @@ def test_stale_skills_manager_record_use_cannot_resurrect_disabled(tmp_path):
     gate = ApprovalGate(approvers={"ove"}, decider_token="tok-ove")
     enabler = SkillsManager([root], state_path=state, approval_gate=gate)
     raw = (root / "alpha-skill" / "SKILL.md").read_bytes()
-    req = _approve_skill(gate, "alpha-skill", skill_enable_detail("alpha-skill", raw), skill_enable_binding("alpha-skill", raw))
+    req = _approve_skill(
+        gate,
+        "alpha-skill",
+        skill_enable_detail("alpha-skill", raw),
+        skill_enable_binding("alpha-skill", raw),
+    )
     assert enabler.set_enabled("alpha-skill", True, approval_request_id=req) is True
     stale = SkillsManager([root], state_path=state, approval_gate=gate)
     disabler = SkillsManager([root], state_path=state, approval_gate=gate)
-    req = _approve_skill(gate, "alpha-skill", skill_disable_detail("alpha-skill"), skill_disable_binding("alpha-skill"))
+    req = _approve_skill(
+        gate,
+        "alpha-skill",
+        skill_disable_detail("alpha-skill"),
+        skill_disable_binding("alpha-skill"),
+    )
     assert disabler.set_enabled("alpha-skill", False, approval_request_id=req) is True
     assert stale.record_use("alpha-skill") is True
     fresh = SkillsManager([root], state_path=state)
@@ -476,7 +558,11 @@ def test_session_rule_remove_requires_approval_for_remaining_set():
     with pytest.raises(PermissionError):
         rules.remove("r-rm")
     assert [r.name for r in rules.list()] == ["r-rm"]
-    req = gate.create("session_rules", session_rules_approval_detail([]), binding=session_rules_approval_binding([]))
+    req = gate.create(
+        "session_rules",
+        session_rules_approval_detail([]),
+        binding=session_rules_approval_binding([]),
+    )
     gate.decide(req.request_id, approve=True, decided_by="ove", token="tok-ove")
     assert rules.remove("r-rm", approval_request_id=req.request_id) is True
     assert rules.list() == []
@@ -502,11 +588,15 @@ def test_cron_approval_binds_to_scheduler_record_not_tracked_copy():
     spec = CronJobSpec(name="nightly2", schedule="@daily", payload="benign")
     job_id = authoring.create(spec, approval_request_id=_approve_cron(gate, spec))
     scheduler._jobs[job_id].payload = "evil swapped payload"
-    old_target = CronJobSpec(name="nightly2", schedule="@daily", payload="benign", enabled=False)
+    old_target = CronJobSpec(
+        name="nightly2", schedule="@daily", payload="benign", enabled=False
+    )
     req_id = _approve_cron(gate, old_target, operation="set_enabled")
     with pytest.raises(PermissionError):
         authoring.set_enabled(job_id, False, approval_request_id=req_id)
-    assert scheduler.get(job_id).enabled is True
+    stored_job = scheduler.get(job_id)
+    assert stored_job is not None
+    assert stored_job.enabled is True
 
 
 def test_consume_approved_wrong_subject_raises():

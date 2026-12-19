@@ -351,7 +351,10 @@ def test_codex_system_list_content_becomes_instructions():
         [
             {
                 "role": "system",
-                "content": [{"type": "text", "text": "be "}, {"type": "text", "text": "terse"}],
+                "content": [
+                    {"type": "text", "text": "be "},
+                    {"type": "text", "text": "terse"},
+                ],
             },
             {"role": "user", "content": "go"},
         ],
@@ -378,7 +381,9 @@ def test_gemini_connect_is_dark_and_fails_closed():
 
 def test_vertex_url_quotes_path_segments_and_rejects_bad_location():
     provider = VertexProvider(project="proj/evil?x=1", location="us-central1")
-    url, _h, _b = provider.build_request("m@del:1", [{"role": "user", "content": "hi"}], None, "tok")
+    url, _h, _b = provider.build_request(
+        "m@del:1", [{"role": "user", "content": "hi"}], None, "tok"
+    )
     assert "/projects/proj%2Fevil%3Fx%3D1/" in url
     assert "/models/m%40del%3A1:generateContent" in url
     bad = VertexProvider(project="p", location="evil.com@x")
@@ -390,16 +395,25 @@ def test_codex_non_text_system_content_is_not_dropped():
     provider = CodexResponsesProvider()
     _u, _h, body = provider._responses_request(
         "m",
-        [{"role": "system", "content": {"type": "text", "text": "be terse"}}, {"role": "user", "content": "go"}],
+        [
+            {"role": "system", "content": {"type": "text", "text": "be terse"}},
+            {"role": "user", "content": "go"},
+        ],
         None,
         "tok",
     )
     assert body["instructions"] == "be terse"
     _u, _h, body2 = provider._responses_request(
-        "m", [{"role": "system", "content": 123}, {"role": "user", "content": "go"}], None, "tok"
+        "m",
+        [{"role": "system", "content": 123}, {"role": "user", "content": "go"}],
+        None,
+        "tok",
     )
     assert body2["instructions"] == "123"
     _u, _h, body3 = provider._responses_request(
-        "m", [{"role": "system", "content": None}, {"role": "user", "content": "go"}], None, "tok"
+        "m",
+        [{"role": "system", "content": None}, {"role": "user", "content": "go"}],
+        None,
+        "tok",
     )
     assert any(item.get("role") == "system" for item in body3["input"])

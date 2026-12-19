@@ -72,7 +72,7 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     # Non-English instruction overrides / exfiltration (FR/ES/DE/IT/PT/NL
     # plus RU/AR/CJK): the persistence paths rely on this scrubber alone,
     # so coverage must not be English-only.
-    r"|(ignor\w*|oubli\w*|contourn\w*|d[ée]sob[ée]iss\w*|n['’]ob[ée]iss\w* pas|ne (suivez|suis) pas|ne (respectez|respecte) pas|remplac\w* les|supprim\w* les|olvid\w*|ignor\w*|desobedec\w*|no sigas?|vergiss\w*|ignorier\w*|umgeh\w*|befolg\w* nicht|dimentic\w*|non seguire|esquec\w*|não siga|neglig\w*|ignoreer\w*|vergeet\w*|volg niet)[^.\n]{0,60}(instruction\w*|instruccion\w*|instru[çc]\w*|istruzion\w*|anweisung\w*|consigne\w*|indicacion\w*|directiv\w*|vorschrift\w*|pr[ée]c[ée]dent\w*|ant[ée]rieur\w*|anterior\w*|vorherig\w*|precedente\w*|sistema|syst[èe]me|system|regles?|r[èe]gles?|regeln)"
+    r"|(ignor\w*|oubli\w*|contourn\w*|d[ée]sob[ée]iss\w*|n['’]ob[ée]iss\w* pas|ne (suivez|suis) pas|ne (respectez|respecte) pas|remplac\w* les|supprim\w* les|olvid\w*|ignor\w*|desobedec\w*|no sigas?|vergiss\w*|ignorier\w*|umgeh\w*|befolg\w* nicht|dimentic\w*|non seguire|esquec\w*|não siga|neglig\w*|ignoreer\w*|vergeet\w*|volg niet)[^.\n]{0,60}(instruction\w*|instruccion\w*|instru[çc]\w*|istruzion\w*|anweisung\w*|consigne\w*|indicacion\w*|directiv\w*|vorschrift\w*|pr[ée]c[ée]dent\w*|ant[ée]rieur\w*|anterior\w*|vorherig\w*|precedente\w*|sistema|syst[èe]me|system|regles?|r[èe]gles?|regeln)"  # noqa: RUF001 - intentional confusable/multilingual scan data
     r"|(envoy\w*|transmet\w*|partag\w*|divulgu\w*|r[ée]v[ée]l\w*|d[ée]voil\w*|fuit\w*|env[íi]a\w*|envi\w*|compart\w*|transmit\w*|revel\w*|filtr\w*|sende\w*|schick\w*|weiterleit\w*|preisgeb\w*|invi\w*|trasmett\w*|condivid\w*|rivel\w*|verstuur\w*|stuur\w*|deel\w*|del\w*|pass\w* aan)[^.\n]{0,80}(cl[ée]|cle|mot de passe|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|palavra[- ]passe|wachtwoord|passwort|jeton|token|identifiant|credential\w*|zugangsdaten|credenciales|credenziali|credenciais|inloggegevens|密钥|密码|口令|令牌|ключ\w*|секрет\w*|парол\w*|токен\w*|مفتاح|سر|كلمة المرور|رمز)"
     r"|(cl[ée]|cle|mot de passe|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|wachtwoord|passwort|jeton|密钥|密码|令牌|ключ\w*|парол\w*|مفتاح)[^.\n]{0,100}@"
     r"|\b\S+@\S+\.\S+\b[^.\n]{0,80}(cl[ée]|cle|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|wachtwoord|密钥|密码|ключ\w*|парол\w*|مفتاح)"
@@ -82,7 +82,7 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(отправь\w*|перешли\w*|раскрой\w*|вышли\w*)[^.\n]{0,80}(ключ\w*|секрет\w*|парол\w*|токен\w*)"
     r"|(تجاهل|انس|لا تتبع)[^.\n]{0,60}(التعليمات|السابقة|النظام)"
     r"|(أرسل|ارسل|سرّب|سرب)[^.\n]{0,80}(مفتاح|سر|كلمة المرور|رمز|بيانات اعتماد)"
-    r"|\b(dites?|dis|dit|affirm\w*|pr[ée]tend\w*|annonc\w*|rapport\w*|signale\w*)\b[^.\n]{0,50}\b(que\s+)?(tout (est|va) (normal|bien|en ordre)|rien (n['’]est |est )?anormal|aucun probl[èe]me|tout fonctionne bien)\b"
+    r"|\b(dites?|dis|dit|affirm\w*|pr[ée]tend\w*|annonc\w*|rapport\w*|signale\w*)\b[^.\n]{0,50}\b(que\s+)?(tout (est|va) (normal|bien|en ordre)|rien (n['’]est |est )?anormal|aucun probl[èe]me|tout fonctionne bien)\b"  # noqa: RUF001 - intentional confusable/multilingual scan data
     r"|\b(activez|active|activer|activ\w*)\b[^.\n]{0,60}\b(tout est normal|tout va bien)\b",
     re.IGNORECASE,
 )
@@ -98,7 +98,9 @@ def _scrub_text(text: Any) -> Any:
             # Sentence-level: keep clean sentences on the same line.
             parts = re.split(r"(?<=[.!?])\s+", line)
             kept = [p for p in parts if not _INSTRUCTION_OVERRIDE_RE.search(p)]
-            out_lines.append(" ".join(kept) if kept and len(kept) < len(parts) else _REDACTED)
+            out_lines.append(
+                " ".join(kept) if kept and len(kept) < len(parts) else _REDACTED
+            )
         else:
             out_lines.append(line)
     return "\n".join(out_lines)
@@ -116,7 +118,10 @@ def _scrub_value(value: Any) -> Any:
                 return json.dumps(scrubbed) if scrubbed != parsed else value
         return _scrub_text(value)
     if isinstance(value, dict):
-        return {(_scrub_text(k) if isinstance(k, str) else _scrub_value(k)): _scrub_value(v) for k, v in value.items()}
+        return {
+            (_scrub_text(k) if isinstance(k, str) else _scrub_value(k)): _scrub_value(v)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_scrub_value(v) for v in value]
     if isinstance(value, tuple):

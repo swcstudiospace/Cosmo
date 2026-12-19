@@ -233,7 +233,13 @@ def test_steering_max_items_leaves_remainder_queued():
 
 def test_speculative_commit_returns_result_and_counts():
     runner = SpeculativeRunner()
-    out = runner.run("step", executor=lambda s: {"did": s}, validator=lambda r: True, compensate=lambda s, r: None, side_effectful=False)
+    out = runner.run(
+        "step",
+        executor=lambda s: {"did": s},
+        validator=lambda r: True,
+        compensate=lambda s, r: None,
+        side_effectful=False,
+    )
     assert out.committed is True
     assert out.result == {"did": "step"}
     assert runner.committed_count == 1
@@ -243,7 +249,11 @@ def test_speculative_commit_returns_result_and_counts():
 def test_speculative_discard_never_leaks_result():
     runner = SpeculativeRunner()
     out = runner.run(
-        "step", executor=lambda s: "secret-result", validator=lambda r: False, compensate=lambda s, r: None, side_effectful=False
+        "step",
+        executor=lambda s: "secret-result",
+        validator=lambda r: False,
+        compensate=lambda s, r: None,
+        side_effectful=False,
     )
     assert out.committed is False
     assert out.result is None
@@ -255,7 +265,13 @@ def test_speculative_validator_exception_discards():
         raise RuntimeError("boom")
 
     runner = SpeculativeRunner()
-    out = runner.run("s", executor=lambda s: 1, validator=bad_validator, compensate=lambda s, r: None, side_effectful=False)
+    out = runner.run(
+        "s",
+        executor=lambda s: 1,
+        validator=bad_validator,
+        compensate=lambda s, r: None,
+        side_effectful=False,
+    )
     assert out.committed is False
     assert out.result is None
     assert "boom" in out.reason

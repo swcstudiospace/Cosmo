@@ -45,7 +45,9 @@ class VertexProvider(GeminiProvider):
                 "with the broker; this adapter never reads key files)"
             )
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", self.location or ""):
-            raise ProviderError(f"{self.name} has an invalid location {self.location!r}")
+            raise ProviderError(
+                f"{self.name} has an invalid location {self.location!r}"
+            )
         return (
             f"https://{self.location}-aiplatform.googleapis.com/v1"
             f"/projects/{quote(self.project, safe='')}"

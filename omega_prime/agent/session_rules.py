@@ -14,14 +14,15 @@ data: they serialize to plain dicts and persist through an injected store
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import hmac
 import json
 import os
 import re
-import tempfile
 import signal
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -57,7 +58,12 @@ def _has_multiple_unbounded_dot_quantifiers(pattern: str) -> bool:
         elif c == "." and i + 1 < len(pattern) and pattern[i + 1] in "*+?":
             count += 1
             i += 1
-        elif c == "." and pattern[i + 1 : i + 2] == "{" and i + 2 < len(pattern) and pattern[i + 2].isdigit():
+        elif (
+            c == "."
+            and pattern[i + 1 : i + 2] == "{"
+            and i + 2 < len(pattern)
+            and pattern[i + 2].isdigit()
+        ):
             count += 1
         i += 1
     return count >= 2
@@ -94,7 +100,9 @@ def _decode_escape(s: str, i: int, *, in_class: bool):
     if nxt == "d":
         return set("0123456789"), i + 2
     if nxt == "w":
-        return set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"), i + 2
+        return set(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+        ), i + 2
     if nxt == "s":
         return set(" \t\n\r\f\v"), i + 2
     if nxt in "DWS":
@@ -361,12 +369,18 @@ def _has_overlapping_quantified_atoms(pattern: str) -> bool:
 
 def _has_adjacent_quantified_atoms(pattern: str) -> bool:
     """True for group-free catastrophic shapes like ``.*.*`` / ``a*a*``."""
-    token_re = re.compile(r"(\\.|\\.|\[[^\]]*\]|[^\s\\.\[\]()*+?{}|^$])(\*|\+|\?|\{\d+(?:,\d*)?\})\??")
+    token_re = re.compile(
+        r"(\\.|\\.|\[[^\]]*\]|[^\s\\.\[\]()*+?{}|^$])(\*|\+|\?|\{\d+(?:,\d*)?\})\??"
+    )
     prev_atom = None
     prev_end = -1
     for m in token_re.finditer(pattern):
         atom = m.group(1)
-        if prev_atom is not None and m.start() == prev_end and (atom == prev_atom or atom == "." or prev_atom == "."):
+        if (
+            prev_atom is not None
+            and m.start() == prev_end
+            and (atom == prev_atom or atom == "." or prev_atom == ".")
+        ):
             return True
         prev_atom, prev_end = atom, m.end()
     return False
@@ -460,16 +474,12 @@ class _MatchTimeout(TimeoutError):
 def _child_search(pattern: str, flags: int, target: str, conn) -> None:
     try:
         conn.send(("ok", re.compile(pattern, flags).search(target) is not None))
-    except BaseException as exc:  # noqa: BLE001 - reported to parent
-        try:
+    except BaseException as exc:
+        with contextlib.suppress(Exception):
             conn.send(("err", f"{type(exc).__name__}: {exc}"))
-        except Exception:
-            pass
     finally:
-        try:
+        with contextlib.suppress(Exception):
             conn.close()
-        except Exception:
-            pass
 
 
 def _search_bounded(compiled: re.Pattern, target: str) -> bool:
@@ -479,7 +489,8 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         and hasattr(signal, "setitimer")
         and hasattr(signal, "getitimer")
     ):
-        def _handler(signum, frame):  # noqa: ANN001
+
+        def _handler(signum, frame):
             raise _MatchTimeout
 
         previous = signal.signal(signal.SIGALRM, _handler)
@@ -546,12 +557,11 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
             _inflight[key] = entry
             _stray_patterns.add(compiled.pattern)
             _stray_active = True
+    assert entry is not None
     if leader:
         entry["proc"].start()
-        try:
+        with contextlib.suppress(Exception):
             entry["child_conn"].close()
-        except Exception:
-            pass
 
         def _monitor(entry=entry, key=key) -> None:
             global _stray_active
@@ -564,7 +574,10 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
                             kind, val = conn.recv()
                             entry["result"] = {"kind": kind, "val": val}
                         except Exception:
-                            entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+                            entry["result"] = {
+                                "kind": "err",
+                                "val": "search worker exited without a result",
+                            }
                         break
                     if not proc.is_alive():
                         if conn.poll(0):
@@ -572,27 +585,29 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
                                 kind, val = conn.recv()
                                 entry["result"] = {"kind": kind, "val": val}
                             except Exception:
-                                entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+                                entry["result"] = {
+                                    "kind": "err",
+                                    "val": "search worker exited without a result",
+                                }
                         elif proc.exitcode not in (0, None):
                             entry["result"] = {"kind": "timeout", "val": None}
                         else:
-                            entry["result"] = {"kind": "err", "val": "search worker exited without a result"}
+                            entry["result"] = {
+                                "kind": "err",
+                                "val": "search worker exited without a result",
+                            }
                         break
                     if time.monotonic() >= deadline:
                         try:
                             proc.kill()
                         except Exception:
-                            try:
+                            with contextlib.suppress(Exception):
                                 proc.terminate()
-                            except Exception:
-                                pass
                         entry["result"] = {"kind": "timeout", "val": None}
                         break
             finally:
-                try:
+                with contextlib.suppress(Exception):
                     proc.join(timeout=1.0)
-                except Exception:
-                    pass
                 try:
                     if proc.is_alive():
                         proc.kill()
@@ -609,10 +624,8 @@ def _search_bounded(compiled: re.Pattern, target: str) -> bool:
         threading.Thread(target=_monitor, daemon=True).start()
     if not entry["event"].wait(_MATCH_TIMEOUT_SECONDS):
         proc = entry["proc"]
-        try:
+        with contextlib.suppress(Exception):
             proc.terminate()
-        except Exception:
-            pass
         try:
             proc.join(timeout=0.5)
             if proc.is_alive():
@@ -642,13 +655,21 @@ def _compile_pattern(pattern: str) -> re.Pattern:
     if len(pattern) > _MAX_PATTERN_LENGTH:
         raise ValueError("session rule pattern exceeds maximum length")
     if _NESTED_QUANTIFIER_RE.search(pattern):
-        raise ValueError("session rule pattern contains a nested quantifier (ReDoS risk)")
+        raise ValueError(
+            "session rule pattern contains a nested quantifier (ReDoS risk)"
+        )
     if _has_overlapping_quantified_atoms(pattern):
-        raise ValueError("session rule pattern contains overlapping quantified atoms (ReDoS risk)")
+        raise ValueError(
+            "session rule pattern contains overlapping quantified atoms (ReDoS risk)"
+        )
     if _has_adjacent_quantified_atoms(pattern):
-        raise ValueError("session rule pattern contains adjacent quantified atoms (ReDoS risk)")
+        raise ValueError(
+            "session rule pattern contains adjacent quantified atoms (ReDoS risk)"
+        )
     if _has_multiple_unbounded_dot_quantifiers(pattern):
-        raise ValueError("session rule pattern contains multiple unbounded dot quantifiers (ReDoS risk)")
+        raise ValueError(
+            "session rule pattern contains multiple unbounded dot quantifiers (ReDoS risk)"
+        )
     if _has_dangerous_alternation(pattern):
         raise ValueError(
             "session rule pattern contains a quantified alternation (ReDoS risk)"
@@ -667,14 +688,16 @@ def _compile_pattern(pattern: str) -> re.Pattern:
     return re.compile(pattern)
 
 
-def session_rule_approval_detail(rule: "SessionRule") -> str:
+def session_rule_approval_detail(rule: SessionRule) -> str:
     """Canonical detail an approver must see for this exact rule."""
     return json.dumps(rule.to_dict(), sort_keys=True)
 
 
-def session_rule_approval_binding(rule: "SessionRule") -> str:
+def session_rule_approval_binding(rule: SessionRule) -> str:
     """Digest an approval must be bound to for this exact rule."""
-    return hashlib.sha256(session_rule_approval_detail(rule).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        session_rule_approval_detail(rule).encode("utf-8")
+    ).hexdigest()
 
 
 def session_rules_approval_detail(rules) -> str:
@@ -682,14 +705,18 @@ def session_rules_approval_detail(rules) -> str:
 
 
 def session_rules_approval_binding(rules) -> str:
-    return hashlib.sha256(session_rules_approval_detail(rules).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        session_rules_approval_detail(rules).encode("utf-8")
+    ).hexdigest()
 
 
 rule_approval_detail = session_rule_approval_detail
 rule_approval_binding = session_rule_approval_binding
 
 
-def _validate_approval(candidate, subject, detail, binding, *, require_approved=False) -> None:
+def _validate_approval(
+    candidate, subject, detail, binding, *, require_approved=False
+) -> None:
     if candidate is None:
         raise PermissionError(f"no approved approval request for {subject!r}")
     if require_approved:
@@ -701,7 +728,9 @@ def _validate_approval(candidate, subject, detail, binding, *, require_approved=
         raise PermissionError(f"approval is bound to {cand_subject!r}, not {subject!r}")
     cand_binding = getattr(candidate, "binding", "") or ""
     if cand_binding != binding:
-        raise PermissionError(f"approval is bound to a different payload for {subject!r}")
+        raise PermissionError(
+            f"approval is bound to a different payload for {subject!r}"
+        )
     cand_detail = getattr(candidate, "detail", "") or ""
     if cand_detail != detail:
         raise PermissionError(f"approval detail does not describe {subject!r} payload")
@@ -798,15 +827,26 @@ class RuleEffects:
 class SessionRules:
     """An ordered rule set with evaluation."""
 
-    def __init__(self, rules: list[SessionRule] | None = None, approval_gate=None, **kwargs):
+    def __init__(
+        self, rules: list[SessionRule] | None = None, approval_gate=None, **kwargs
+    ):
         if approval_gate is None:
-            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop(
+                "approver_gate", None
+            )
         req_id = None
-        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+        for key in (
+            "approval_request_id",
+            "approval_id",
+            "approved_request_id",
+            "request_id",
+        ):
             if kwargs.get(key):
                 req_id = kwargs.pop(key)
                 break
-        req_ids = kwargs.pop("approval_request_ids", None) or kwargs.pop("approval_ids", None)
+        req_ids = kwargs.pop("approval_request_ids", None) or kwargs.pop(
+            "approval_ids", None
+        )
         if kwargs:
             raise TypeError(f"unknown SessionRules arguments: {sorted(kwargs)}")
         self._approval_gate = approval_gate
@@ -829,8 +869,11 @@ class SessionRules:
             elif req_id and len(initial) == 1:
                 rule_req_id = req_id
             _require_approval(
-                approval_gate, copied.name, session_rule_approval_detail(copied),
-                session_rule_approval_binding(copied), rule_req_id,
+                approval_gate,
+                copied.name,
+                session_rule_approval_detail(copied),
+                session_rule_approval_binding(copied),
+                rule_req_id,
             )
             self._rules.append(copied)
 
@@ -848,13 +891,21 @@ class SessionRules:
                 "adding a session rule requires an approved ApprovalGate request"
             )
         req_id = None
-        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+        for key in (
+            "approval_request_id",
+            "approval_id",
+            "approved_request_id",
+            "request_id",
+        ):
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
         _require_approval(
-            gate, copied.name, session_rule_approval_detail(copied),
-            session_rule_approval_binding(copied), req_id,
+            gate,
+            copied.name,
+            session_rule_approval_detail(copied),
+            session_rule_approval_binding(copied),
+            req_id,
         )
         self._rules.append(copied)
 
@@ -869,14 +920,22 @@ class SessionRules:
                 "removing a session rule requires an approved ApprovalGate request"
             )
         req_id = None
-        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+        for key in (
+            "approval_request_id",
+            "approval_id",
+            "approved_request_id",
+            "request_id",
+        ):
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
         remaining = [rule for rule in self._rules if rule.name != name]
         _require_approval(
-            gate, "session_rules", session_rules_approval_detail(remaining),
-            session_rules_approval_binding(remaining), req_id,
+            gate,
+            "session_rules",
+            session_rules_approval_detail(remaining),
+            session_rules_approval_binding(remaining),
+            req_id,
         )
         self._rules = remaining
         return True
@@ -947,7 +1006,9 @@ def _rules_auth_digest(rules, gate) -> str | None:
     key = _gate_auth_key(gate)
     if key is None:
         return None
-    return hmac.new(key, session_rules_approval_detail(rules).encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.new(
+        key, session_rules_approval_detail(rules).encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 class JsonRuleStore:
@@ -955,7 +1016,9 @@ class JsonRuleStore:
 
     def __init__(self, path: Path, approval_gate=None, **kwargs):
         if approval_gate is None:
-            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop(
+                "approver_gate", None
+            )
         if kwargs:
             raise TypeError(f"unknown JsonRuleStore arguments: {sorted(kwargs)}")
         self._path = path
@@ -980,10 +1043,14 @@ class JsonRuleStore:
         rules = [SessionRule.from_dict(item) for item in data["rules"]]
         for rule in rules:
             _compile_pattern(rule.pattern)
-        expected_digest = _rules_auth_digest(rules, getattr(self, "_approval_gate", None))
+        expected_digest = _rules_auth_digest(
+            rules, getattr(self, "_approval_gate", None)
+        )
         if (
             expected_digest is None
-            or not hmac.compare_digest(str(data.get("binding", "")), session_rules_approval_binding(rules))
+            or not hmac.compare_digest(
+                str(data.get("binding", "")), session_rules_approval_binding(rules)
+            )
             or not hmac.compare_digest(str(data.get("digest", "")), expected_digest)
         ):
             raise PermissionError(
@@ -1003,7 +1070,12 @@ class JsonRuleStore:
         if len({rule.name for rule in rules}) != len(rules):
             raise ValueError("duplicate session rule names in payload")
         req_id = None
-        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+        for key in (
+            "approval_request_id",
+            "approval_id",
+            "approved_request_id",
+            "request_id",
+        ):
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
@@ -1014,17 +1086,23 @@ class JsonRuleStore:
                 "persisting session rules requires an ApprovalGate with a configured decider secret"
             )
         _require_approval(
-            gate, "session_rules", session_rules_approval_detail(rules),
-            session_rules_approval_binding(rules), req_id,
+            gate,
+            "session_rules",
+            session_rules_approval_detail(rules),
+            session_rules_approval_binding(rules),
+            req_id,
         )
-        payload = json.dumps(
-            {
-                "rules": [rule.to_dict() for rule in rules],
-                "binding": session_rules_approval_binding(rules),
-                "digest": _rules_auth_digest(rules, gate),
-            },
-            indent=2,
-        ) + "\n"
+        payload = (
+            json.dumps(
+                {
+                    "rules": [rule.to_dict() for rule in rules],
+                    "binding": session_rules_approval_binding(rules),
+                    "digest": _rules_auth_digest(rules, gate),
+                },
+                indent=2,
+            )
+            + "\n"
+        )
         directory = self._path.parent
         directory.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(dir=str(directory), suffix=".tmp")
@@ -1035,10 +1113,8 @@ class JsonRuleStore:
                 os.fsync(handle.fileno())
             os.replace(tmp_name, self._path)
         except BaseException:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(tmp_name)
-            except OSError:
-                pass
             raise
         try:
             dir_fd = os.open(str(directory), os.O_RDONLY)
@@ -1050,4 +1126,16 @@ class JsonRuleStore:
             pass
 
 
-__all__ = ["JsonRuleStore", "RuleEffects", "RuleStore", "SessionRule", "SessionRules", "rule_approval_binding", "rule_approval_detail", "session_rule_approval_binding", "session_rule_approval_detail", "session_rules_approval_binding", "session_rules_approval_detail"]
+__all__ = [
+    "JsonRuleStore",
+    "RuleEffects",
+    "RuleStore",
+    "SessionRule",
+    "SessionRules",
+    "rule_approval_binding",
+    "rule_approval_detail",
+    "session_rule_approval_binding",
+    "session_rule_approval_detail",
+    "session_rules_approval_binding",
+    "session_rules_approval_detail",
+]

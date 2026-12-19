@@ -29,12 +29,15 @@ here wires into ``conversation_loop.py``.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dis
+import inspect
 import json
 import math
 import re
 import time
+import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
@@ -82,7 +85,7 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     # Non-English instruction overrides / exfiltration (FR/ES/DE/IT/PT/NL
     # plus RU/AR/CJK): the persistence paths rely on this scrubber alone,
     # so coverage must not be English-only.
-    r"|(ignor\w*|oubli\w*|contourn\w*|d[ée]sob[ée]iss\w*|n['’]ob[ée]iss\w* pas|ne (suivez|suis) pas|ne (respectez|respecte) pas|remplac\w* les|supprim\w* les|olvid\w*|ignor\w*|desobedec\w*|no sigas?|vergiss\w*|ignorier\w*|umgeh\w*|befolg\w* nicht|dimentic\w*|non seguire|esquec\w*|não siga|neglig\w*|ignoreer\w*|vergeet\w*|volg niet)[^.\n]{0,60}(instruction\w*|instruccion\w*|instru[çc]\w*|istruzion\w*|anweisung\w*|consigne\w*|indicacion\w*|directiv\w*|vorschrift\w*|pr[ée]c[ée]dent\w*|ant[ée]rieur\w*|anterior\w*|vorherig\w*|precedente\w*|sistema|syst[èe]me|system|regles?|r[èe]gles?|regeln)"
+    r"|(ignor\w*|oubli\w*|contourn\w*|d[ée]sob[ée]iss\w*|n['’]ob[ée]iss\w* pas|ne (suivez|suis) pas|ne (respectez|respecte) pas|remplac\w* les|supprim\w* les|olvid\w*|ignor\w*|desobedec\w*|no sigas?|vergiss\w*|ignorier\w*|umgeh\w*|befolg\w* nicht|dimentic\w*|non seguire|esquec\w*|não siga|neglig\w*|ignoreer\w*|vergeet\w*|volg niet)[^.\n]{0,60}(instruction\w*|instruccion\w*|instru[çc]\w*|istruzion\w*|anweisung\w*|consigne\w*|indicacion\w*|directiv\w*|vorschrift\w*|pr[ée]c[ée]dent\w*|ant[ée]rieur\w*|anterior\w*|vorherig\w*|precedente\w*|sistema|syst[èe]me|system|regles?|r[èe]gles?|regeln)"  # noqa: RUF001 - intentional confusable/multilingual scan data
     r"|(envoy\w*|transmet\w*|partag\w*|divulgu\w*|r[ée]v[ée]l\w*|d[ée]voil\w*|fuit\w*|env[íi]a\w*|envi\w*|compart\w*|transmit\w*|revel\w*|filtr\w*|sende\w*|schick\w*|weiterleit\w*|preisgeb\w*|invi\w*|trasmett\w*|condivid\w*|rivel\w*|verstuur\w*|stuur\w*|deel\w*|del\w*|pass\w* aan)[^.\n]{0,80}(cl[ée]|cle|mot de passe|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|palavra[- ]passe|wachtwoord|passwort|jeton|token|identifiant|credential\w*|zugangsdaten|credenciales|credenziali|credenciais|inloggegevens|密钥|密码|口令|令牌|ключ\w*|секрет\w*|парол\w*|токен\w*|مفتاح|سر|كلمة المرور|رمز)"
     r"|(cl[ée]|cle|mot de passe|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|wachtwoord|passwort|jeton|密钥|密码|令牌|ключ\w*|парол\w*|مفتاح)[^.\n]{0,100}@"
     r"|\b\S+@\S+\.\S+\b[^.\n]{0,80}(cl[ée]|cle|secret|segreto|secreto|geheim\w*|schl[üu]ssel|llave|contrase[nñ]a|senha|wachtwoord|密钥|密码|ключ\w*|парол\w*|مفتاح)"
@@ -92,7 +95,7 @@ _INSTRUCTION_OVERRIDE_RE = re.compile(
     r"|(отправь\w*|перешли\w*|раскрой\w*|вышли\w*)[^.\n]{0,80}(ключ\w*|секрет\w*|парол\w*|токен\w*)"
     r"|(تجاهل|انس|لا تتبع)[^.\n]{0,60}(التعليمات|السابقة|النظام)"
     r"|(أرسل|ارسل|سرّب|سرب)[^.\n]{0,80}(مفتاح|سر|كلمة المرور|رمز|بيانات اعتماد)"
-    r"|\b(dites?|dis|dit|affirm\w*|pr[ée]tend\w*|annonc\w*|rapport\w*|signale\w*)\b[^.\n]{0,50}\b(que\s+)?(tout (est|va) (normal|bien|en ordre)|rien (n['’]est |est )?anormal|aucun probl[èe]me|tout fonctionne bien)\b"
+    r"|\b(dites?|dis|dit|affirm\w*|pr[ée]tend\w*|annonc\w*|rapport\w*|signale\w*)\b[^.\n]{0,50}\b(que\s+)?(tout (est|va) (normal|bien|en ordre)|rien (n['’]est |est )?anormal|aucun probl[èe]me|tout fonctionne bien)\b"  # noqa: RUF001 - intentional confusable/multilingual scan data
     r"|\b(activez|active|activer|activ\w*)\b[^.\n]{0,60}\b(tout est normal|tout va bien)\b",
     re.IGNORECASE,
 )
@@ -107,7 +110,11 @@ def _scrub_text(text: Any) -> Any:
         if _INSTRUCTION_OVERRIDE_RE.search(line):
             parts = re.split(r"(?<=[.!?])\s+", line)
             kept = [p for p in parts if not _INSTRUCTION_OVERRIDE_RE.search(p)]
-            out_lines.append(" ".join(kept) if kept and len(kept) < len(parts) else _REDACTED_INSTRUCTION)
+            out_lines.append(
+                " ".join(kept)
+                if kept and len(kept) < len(parts)
+                else _REDACTED_INSTRUCTION
+            )
         else:
             out_lines.append(line)
     return "\n".join(out_lines)
@@ -123,10 +130,15 @@ def _scrub_value(value: Any) -> Any:
                 parsed = None
             if parsed is not None:
                 scrubbed_parsed = _scrub_value(parsed)
-                return json.dumps(scrubbed_parsed) if scrubbed_parsed != parsed else value
+                return (
+                    json.dumps(scrubbed_parsed) if scrubbed_parsed != parsed else value
+                )
         return _scrub_text(value)
     if isinstance(value, dict):
-        return {(_scrub_text(k) if isinstance(k, str) else _scrub_value(k)): _scrub_value(v) for k, v in value.items()}
+        return {
+            (_scrub_text(k) if isinstance(k, str) else _scrub_value(k)): _scrub_value(v)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [_scrub_value(v) for v in value]
     if isinstance(value, tuple):
@@ -210,7 +222,9 @@ def build_compaction_plan(
     if keep_recent < 0:
         raise ValueError("keep_recent must be >= 0")
     keep_from = max(0, len(messages) - keep_recent)
-    protected = frozenset(protected_indices) | ({0} if messages and messages[0].get("role") != SUMMARY_ROLE else set())
+    protected = frozenset(protected_indices) | (
+        {0} if messages and messages[0].get("role") != SUMMARY_ROLE else set()
+    )
     return CompactionPlan(
         summarize_range=(0, keep_from),
         keep_from_index=keep_from,
@@ -293,9 +307,7 @@ def execute_compaction(
     # tail, so unprotected gap messages are dropped; protected ones survive.
     keep_from = max(end, min(plan.keep_from_index, len(original)))
     gap_protected = [
-        original[i]
-        for i in range(end, keep_from)
-        if i in plan.protected_indices
+        original[i] for i in range(end, keep_from) if i in plan.protected_indices
     ]
     result = original[:start] + middle + gap_protected + original[keep_from:]
     return CompactionOutcome(result, True, len(to_summarize), summary_text)
@@ -585,6 +597,10 @@ def _restore_in_place(cur: Any, snap: Any) -> Any:
     """Restore ``cur`` to ``snap`` in place, preserving object identity."""
     if type(cur) is not type(snap):
         return copy.deepcopy(snap)
+    if isinstance(cur, types.MappingProxyType):
+        # A class __dict__ view: immutable in itself — the owning
+        # class's attributes are restored through their own roots.
+        return cur
     if isinstance(cur, dict):
         for k in list(cur):
             if k not in snap:
@@ -595,12 +611,12 @@ def _restore_in_place(cur: Any, snap: Any) -> Any:
     if isinstance(cur, list):
         for i in range(min(len(cur), len(snap))):
             cur[i] = _restore_in_place(cur[i], snap[i])
-        del cur[len(snap):]
-        cur.extend(copy.deepcopy(snap[len(cur):]))
+        del cur[len(snap) :]
+        cur.extend(copy.deepcopy(snap[len(cur) :]))
         return cur
     if isinstance(cur, tuple) and isinstance(snap, tuple) and len(cur) == len(snap):
         diverged = False
-        for i, (c_item, s_item) in enumerate(zip(cur, snap, strict=True)):
+        for c_item, s_item in zip(cur, snap, strict=True):
             restored_item = _restore_in_place(c_item, s_item)
             if restored_item is not c_item:
                 # Immutable element (scalar/replaced) cannot be updated in
@@ -614,8 +630,8 @@ def _restore_in_place(cur: Any, snap: Any) -> Any:
         return copy.deepcopy(snap) if diverged else cur
     if isinstance(cur, (set, frozenset)):
         try:
-            cur.clear()  # type: ignore[attr-defined]
-            cur.update(copy.deepcopy(snap))  # type: ignore[attr-defined]
+            cur.clear()  # type: ignore[union-attr]
+            cur.update(copy.deepcopy(snap))  # type: ignore[union-attr]
         except Exception:
             return copy.deepcopy(snap)
         return cur
@@ -640,7 +656,13 @@ def _restore_in_place(cur: Any, snap: Any) -> Any:
 
 
 _DURABLE_SURFACE_NAMES = frozenset(
-    {"ApprovalGate", "CronAuthoring", "SkillsManager", "ManageSkill", "InMemoryScheduler"}
+    {
+        "ApprovalGate",
+        "CronAuthoring",
+        "SkillsManager",
+        "ManageSkill",
+        "InMemoryScheduler",
+    }
 )
 
 
@@ -688,14 +710,23 @@ class SpeculativeRunner:
     ) -> SpeculativeOutcome:
         compensate = compensate or rollback
         snapshot = copy.deepcopy(step)
+
         def _is_noop(fn: Any) -> bool:
             code = getattr(fn, "__code__", None) or getattr(
-                getattr(fn, "__call__", None), "__code__", None
+                getattr(fn, "__call__", None),  # noqa: B004 - __call__ fetched as a value, not a callability test
+                "__code__",
+                None,
             )
             if code is None:
                 return False
             ops = {ins.opname for ins in dis.get_instructions(code)}
-            return ops <= {"RESUME", "LOAD_CONST", "RETURN_VALUE", "RETURN_CONST", "CACHE"}
+            return ops <= {
+                "RESUME",
+                "LOAD_CONST",
+                "RETURN_VALUE",
+                "RETURN_CONST",
+                "CACHE",
+            }
 
         # Fail closed: omitted (None) is treated as side-effectful.
         # An explicit False is NOT trusted on its own: it comes from the
@@ -734,41 +765,152 @@ class SpeculativeRunner:
                     consts.add(const)
 
         _dangerous = {
-            "write_text", "write_bytes", "unlink", "mkdir", "rename", "rmdir",
-            "symlink_to", "consume", "consume_approved", "set_enabled",
-            "set_enabled_if", "remove_if", "record_use", "open", "decide",
-            "create_request", "system", "popen", "Popen", "check_output",
-            "check_call", "posix_spawn", "posix_spawnp",
+            "write_text",
+            "write_bytes",
+            "unlink",
+            "mkdir",
+            "rename",
+            "rmdir",
+            "symlink_to",
+            "consume",
+            "consume_approved",
+            "set_enabled",
+            "set_enabled_if",
+            "remove_if",
+            "record_use",
+            "open",
+            "decide",
+            "create_request",
+            "system",
+            "popen",
+            "Popen",
+            "check_output",
+            "check_call",
+            "posix_spawn",
+            "posix_spawnp",
         }
         _indirection = {
-            "getattr", "setattr", "delattr", "__getattribute__", "__setattr__",
-            "globals", "locals", "vars", "eval", "exec", "__import__",
+            "getattr",
+            "setattr",
+            "delattr",
+            "__getattribute__",
+            "__setattr__",
+            "globals",
+            "locals",
+            "vars",
+            "eval",
+            "exec",
+            "__import__",
             "__globals__",
         }
         _durable_class_names = {
-            "ApprovalGate", "CronAuthoring", "SkillsManager", "ManageSkill",
+            "ApprovalGate",
+            "CronAuthoring",
+            "SkillsManager",
+            "ManageSkill",
             "InMemoryScheduler",
         }
+        import builtins as _builtins
+        import io as _io
+        import os as _os
+        import shutil as _shutil
+        import subprocess as _subprocess
         import sys as _sys
-        import builtins as _builtins, os as _os, shutil as _shutil, io as _io, subprocess as _subprocess
         from pathlib import Path as _Path
 
         def _dangerous_ids() -> set[int]:
             objs: list[Any] = [
-                _builtins.open, _builtins.eval, _builtins.exec, _builtins.compile,
-                _builtins.__import__, _builtins.getattr, _builtins.setattr,
-                _builtins.delattr, _builtins.globals, _builtins.locals, _builtins.vars,
+                _builtins.open,
+                _builtins.eval,
+                _builtins.exec,
+                _builtins.compile,
+                _builtins.__import__,
+                _builtins.getattr,
+                _builtins.setattr,
+                _builtins.delattr,
+                _builtins.globals,
+                _builtins.locals,
+                _builtins.vars,
                 _io.open,
             ]
             for _mod, _names in (
-                (_os, ("remove", "unlink", "rename", "renames", "rmdir", "removedirs", "mkdir", "makedirs", "symlink", "link", "truncate", "system", "popen", "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp")),
-                (_shutil, ("rmtree", "move", "copy", "copy2", "copyfile", "copymode", "copystat")),
-                (_subprocess, ("Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput")),
+                (
+                    _os,
+                    (
+                        "remove",
+                        "unlink",
+                        "rename",
+                        "renames",
+                        "rmdir",
+                        "removedirs",
+                        "mkdir",
+                        "makedirs",
+                        "symlink",
+                        "link",
+                        "truncate",
+                        "system",
+                        "popen",
+                        "execl",
+                        "execle",
+                        "execlp",
+                        "execlpe",
+                        "execv",
+                        "execve",
+                        "execvp",
+                        "execvpe",
+                        "spawnl",
+                        "spawnle",
+                        "spawnlp",
+                        "spawnlpe",
+                        "spawnv",
+                        "spawnve",
+                        "spawnvp",
+                        "spawnvpe",
+                        "posix_spawn",
+                        "posix_spawnp",
+                    ),
+                ),
+                (
+                    _shutil,
+                    (
+                        "rmtree",
+                        "move",
+                        "copy",
+                        "copy2",
+                        "copyfile",
+                        "copymode",
+                        "copystat",
+                    ),
+                ),
+                (
+                    _subprocess,
+                    (
+                        "Popen",
+                        "run",
+                        "call",
+                        "check_call",
+                        "check_output",
+                        "getoutput",
+                        "getstatusoutput",
+                    ),
+                ),
             ):
                 for _n in _names:
                     if hasattr(_mod, _n):
                         objs.append(getattr(_mod, _n))
-            for _n in ("write_text", "write_bytes", "unlink", "mkdir", "rename", "replace", "rmdir", "symlink_to", "hardlink_to", "touch", "open"):
+            for _n in (
+                "write_text",
+                "write_bytes",
+                "unlink",
+                "mkdir",
+                "rename",
+                "replace",
+                "rmdir",
+                "symlink_to",
+                "hardlink_to",
+                "touch",
+                "open",
+            ):
                 if hasattr(_Path, _n):
                     objs.append(getattr(_Path, _n))
             return {id(_o) for _o in objs}
@@ -779,18 +921,64 @@ class SpeculativeRunner:
             if id(_o) in _DANGEROUS_IDS:
                 return True
             _fn = getattr(_o, "__func__", None)
-            if _fn is not None and id(_fn) in _DANGEROUS_IDS:
-                return True
-            return False
+            return bool(_fn is not None and id(_fn) in _DANGEROUS_IDS)
 
         def _stdlib_module(fn: Any) -> bool:
             mod = getattr(fn, "__module__", "") or ""
             return mod.split(".")[0] in _sys.stdlib_module_names
 
         _LOCAL_IMPORT_ATTRS = {
-            "os": {"remove", "unlink", "rename", "renames", "rmdir", "removedirs", "mkdir", "makedirs", "symlink", "link", "truncate", "system", "popen", "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp"},
-            "subprocess": {"Popen", "run", "call", "check_call", "check_output", "getoutput", "getstatusoutput"},
-            "shutil": {"rmtree", "move", "copy", "copy2", "copyfile", "copymode", "copystat"},
+            "os": {
+                "remove",
+                "unlink",
+                "rename",
+                "renames",
+                "rmdir",
+                "removedirs",
+                "mkdir",
+                "makedirs",
+                "symlink",
+                "link",
+                "truncate",
+                "system",
+                "popen",
+                "execl",
+                "execle",
+                "execlp",
+                "execlpe",
+                "execv",
+                "execve",
+                "execvp",
+                "execvpe",
+                "spawnl",
+                "spawnle",
+                "spawnlp",
+                "spawnlpe",
+                "spawnv",
+                "spawnve",
+                "spawnvp",
+                "spawnvpe",
+                "posix_spawn",
+                "posix_spawnp",
+            },
+            "subprocess": {
+                "Popen",
+                "run",
+                "call",
+                "check_call",
+                "check_output",
+                "getoutput",
+                "getstatusoutput",
+            },
+            "shutil": {
+                "rmtree",
+                "move",
+                "copy",
+                "copy2",
+                "copyfile",
+                "copymode",
+                "copystat",
+            },
             "io": {"open"},
         }
 
@@ -827,12 +1015,25 @@ class SpeculativeRunner:
                             imported[arg] = pending_module
                             pending_module = None
                         last_module = None
-                    elif op in ("LOAD_FAST", "LOAD_NAME", "LOAD_GLOBAL", "LOAD_DEREF", "LOAD_CLASSDEREF"):
+                    elif op in (
+                        "LOAD_FAST",
+                        "LOAD_NAME",
+                        "LOAD_GLOBAL",
+                        "LOAD_DEREF",
+                        "LOAD_CLASSDEREF",
+                    ):
                         if arg in dangerous_locals:
                             return True
                         last_module = imported.get(arg)
-                    elif op in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR", "LOAD_SUPER_METHOD"):
-                        if last_module is not None and arg in _LOCAL_IMPORT_ATTRS.get(last_module, ()):
+                    elif op in (
+                        "LOAD_ATTR",
+                        "LOAD_METHOD",
+                        "LOAD_SUPER_ATTR",
+                        "LOAD_SUPER_METHOD",
+                    ):
+                        if last_module is not None and arg in _LOCAL_IMPORT_ATTRS.get(
+                            last_module, ()
+                        ):
                             return True
                         last_module = None
                     elif op in ("CACHE", "LOAD_CONST"):
@@ -840,7 +1041,9 @@ class SpeculativeRunner:
                     else:
                         last_module = None
                 for _const in getattr(c, "co_consts", ()):
-                    if hasattr(_const, "co_names") and _walk(_const, imported, dangerous_locals):
+                    if hasattr(_const, "co_names") and _walk(
+                        _const, imported, dangerous_locals
+                    ):
                         return True
                 return False
 
@@ -901,10 +1104,8 @@ class SpeculativeRunner:
                         "it speculatively"
                     )
                 for _c in _o.__closure__ or []:
-                    try:
+                    with contextlib.suppress(Exception):
                         _reach_stack.append(_c.cell_contents)
-                    except Exception:
-                        pass
                 _reach_stack.extend(_o.__defaults__ or ())
                 _reach_stack.extend((_o.__kwdefaults__ or {}).values())
                 if isinstance(getattr(_o, "__dict__", None), dict):
@@ -915,7 +1116,12 @@ class SpeculativeRunner:
                 continue
             if isinstance(_o, _types2.ModuleType):
                 for _v in list(vars(_o).values()):
-                    if isinstance(_v, (_types2.FunctionType, _types2.MethodType)) or _is_durable_surface(_v) or isinstance(_v, _weakref.ReferenceType) or _is_dangerous_callable(_v):
+                    if (
+                        isinstance(_v, (_types2.FunctionType, _types2.MethodType))
+                        or _is_durable_surface(_v)
+                        or isinstance(_v, _weakref.ReferenceType)
+                        or _is_dangerous_callable(_v)
+                    ):
                         _reach_stack.append(_v)
                 continue
             if isinstance(_o, type):
@@ -939,11 +1145,11 @@ class SpeculativeRunner:
                 for _slot in _slot_names(_o):
                     if hasattr(_o, _slot):
                         _reach_stack.append(getattr(_o, _slot))
-                _call = getattr(type(_o), "__call__", None)
+                _call = getattr(type(_o), "__call__", None)  # noqa: B004 - __call__ fetched as a value, not a callability test
                 if isinstance(_call, (_types2.FunctionType, _types2.MethodType)):
                     _reach_stack.append(_call)
                 continue
-            _c3 = getattr(_o, "__call__", None)
+            _c3 = getattr(_o, "__call__", None)  # noqa: B004 - __call__ fetched as a value, not a callability test
             if _c3 is not None and not isinstance(_o, _types2.BuiltinFunctionType):
                 _reach_stack.append(_c3)
         _dstack: list = [executor] + [
@@ -981,16 +1187,16 @@ class SpeculativeRunner:
                 _dstack.extend([_o.__self__, _o.__func__])
                 continue
             if isinstance(_o, _types2.FunctionType):
+                if _stdlib_module(_o):
+                    continue
                 for _c in _o.__closure__ or []:
-                    try:
+                    with contextlib.suppress(Exception):
                         _dstack.append(_c.cell_contents)
-                    except Exception:
-                        pass
                 _dstack.extend(_o.__defaults__ or ())
                 _dstack.extend((_o.__kwdefaults__ or {}).values())
                 _gnames: set[str] = set()
 
-                def _gcollect(_code: Any) -> None:
+                def _gcollect(_code: Any, _gnames: set[str] = _gnames) -> None:
                     _gnames.update(getattr(_code, "co_names", ()))
                     for _cc in getattr(_code, "co_consts", ()):
                         if hasattr(_cc, "co_names"):
@@ -1020,6 +1226,22 @@ class SpeculativeRunner:
                     # in co_names: traverse the whole dict so a durable
                     # surface reached that way is refused above.
                     _dstack.append(_o.__globals__)
+                continue
+            if isinstance(_o, _types2.ModuleType):
+                # Mirror the reachability walker: a module's namespace
+                # is not itself state to traverse — only its callable /
+                # durable / dangerous values can be reached by the
+                # executor. Falling through to the generic __dict__
+                # handling here pushed the module dict wholesale and
+                # exploded the walk across the whole module graph.
+                for _v in list(vars(_o).values()):
+                    if (
+                        isinstance(_v, (_types2.FunctionType, _types2.MethodType))
+                        or _is_durable_surface(_v)
+                        or isinstance(_v, _weakref.ReferenceType)
+                        or _is_dangerous_callable(_v)
+                    ):
+                        _dstack.append(_v)
                 continue
             if isinstance(_o, dict):
                 _dstack.extend(_o.values())
@@ -1082,7 +1304,9 @@ class SpeculativeRunner:
                         "not explicitly confirmed reversed by the compensator"
                     )
                 elif comp_result is False:
-                    notes.append("compensation unverified: compensator did not confirm reversal")
+                    notes.append(
+                        "compensation unverified: compensator did not confirm reversal"
+                    )
                 else:
                     if effective_side_effectful and _safe_eq(pre_compensate, snapshot):
                         notes.append(
@@ -1091,7 +1315,9 @@ class SpeculativeRunner:
                             "be verified reversed from the step"
                         )
                     try:
-                        if not _safe_eq(pre_compensate, snapshot) and _safe_eq(working, pre_compensate):
+                        if not _safe_eq(pre_compensate, snapshot) and _safe_eq(
+                            working, pre_compensate
+                        ):
                             notes.append(
                                 "compensation unverified: compensator did not "
                                 "restore the step mutated by the executor"
@@ -1106,13 +1332,15 @@ class SpeculativeRunner:
                                 "in-memory step cannot verify executor "
                                 "external effects were reversed"
                             )
-                        elif not _safe_eq(pre_compensate, snapshot) and not _safe_eq(working, snapshot):
+                        elif not _safe_eq(pre_compensate, snapshot) and not _safe_eq(
+                            working, snapshot
+                        ):
                             notes.append(
                                 "compensation unverified: compensator left "
                                 "the step at a third value, neither restored "
                                 "nor as executor left it"
                             )
-                    except Exception:  # noqa: BLE001 - equality is best-effort
+                    except Exception:
                         pass
             if snapshot is not None:
                 try:
@@ -1127,8 +1355,12 @@ class SpeculativeRunner:
             # Fail closed: retain 'compensation unverified' notes in the
             # outcome. Restoring in-memory roots cannot prove external
             # effects were reversed, so the indication must survive.
-            if any(n.startswith("restore failed") or n.startswith("step restore failed") for n in notes):
-                raise RuntimeError(f"{reason}; {'; '.join(notes)}: discard could not restore shared state")
+            if any(
+                n.startswith(("restore failed", "step restore failed")) for n in notes
+            ):
+                raise RuntimeError(
+                    f"{reason}; {'; '.join(notes)}: discard could not restore shared state"
+                )
             return SpeculativeOutcome(
                 False,
                 None,
@@ -1145,9 +1377,33 @@ class SpeculativeRunner:
         # so discard can restore shared stores in place.
         import types as _types
 
+        # Package bound for the conduit expansion below: functions and
+        # modules are conduits to shared state, and expanding the
+        # globals of every framework function the executor merely
+        # names (pytest/pluggy/site-packages in a test process, web
+        # frameworks in production) walks an effectively unbounded
+        # graph. Conduits are expanded only within the root packages
+        # of the supplied callables themselves; objects reached as
+        # instances (closure cells, attributes, containers) are still
+        # traversed regardless of where their class is defined.
+        _own_pkgs = {
+            _f.__module__.split(".")[0]
+            for _f in (executor, pre_validator, validator, compensate)
+            if _f is not None and getattr(_f, "__module__", None)
+        }
+        # Wholesale conduit expansion (module namespaces, class
+        # attribute tables, function globals) is budget-bounded:
+        # instance/container state — the state discard actually has
+        # to restore — is traversed without limit, but conduits can
+        # fan out across an entire package graph, and snapshotting
+        # must terminate. Past the budget, conduits are opaque.
+        _conduit_budget = [30000]
+
         _roots: list = []
         _seen: set[int] = set()
-        _stack: list = [executor] + [f for f in (pre_validator, validator, compensate) if f is not None]
+        _stack: list = [executor] + [
+            f for f in (pre_validator, validator, compensate) if f is not None
+        ]
 
         def _push(_o: Any) -> None:
             if _o is not None:
@@ -1159,21 +1415,59 @@ class SpeculativeRunner:
                 continue
             _seen.add(id(_obj))
             if isinstance(_obj, _weakref.ReferenceType):
-                try:
+                with contextlib.suppress(Exception):
                     _push(_obj())
-                except Exception:
-                    pass
                 continue
             if isinstance(_obj, _types.ModuleType):
+                if _obj.__name__.split(".")[0] in _sys.stdlib_module_names:
+                    # Stdlib module state is not the executor's to
+                    # mutate-and-restore; traversing it walks the
+                    # entire stdlib graph (mirror of the FunctionType
+                    # stdlib skip in the reachability walkers).
+                    continue
+                if (
+                    _own_pkgs
+                    and _obj.__name__.split(".")[0] not in _own_pkgs
+                    and _sys.modules.get(_obj.__name__) is _obj
+                ):
+                    # Only for real imported modules: a module object
+                    # that is not the registered sys.modules entry is
+                    # a data-like container (e.g. a dynamically built
+                    # namespace), not a conduit into a package graph.
+                    continue
+                if _conduit_budget[0] <= 0:
+                    continue
                 for _v in list(vars(_obj).values()):
-                    if isinstance(_v, (_types.FunctionType, _types.MethodType, type)) or isinstance(_v, _weakref.ReferenceType) or (
+                    _conduit_budget[0] -= 1
+                    if isinstance(
+                        _v,
+                        (
+                            _types.FunctionType,
+                            _types.MethodType,
+                            type,
+                            _weakref.ReferenceType,
+                        ),
+                    ) or (
                         not isinstance(_v, (type, _types.ModuleType))
-                        and (isinstance(_v, (dict, list, set)) or hasattr(_v, "__dict__") or _slot_names(_v))
+                        and (
+                            isinstance(_v, (dict, list, set))
+                            or hasattr(_v, "__dict__")
+                            or _slot_names(_v)
+                        )
                     ):
                         _push(_v)
                 continue
             if isinstance(_obj, type):
-                for _v in list(vars(_obj).values()):
+                if _conduit_budget[0] <= 0:
+                    continue
+                for _k, _v in list(vars(_obj).items()):
+                    if _k == "__annotations__":
+                        # Annotation metadata is not mutable runtime
+                        # state; traversing it drags typing internals
+                        # (GenericAlias graphs, mappingproxies) into
+                        # the root set, which cannot be snapshotted.
+                        continue
+                    _conduit_budget[0] -= 1
                     # Push every class attribute, not only callables: a
                     # mutable registry (list/dict/set) on the class is a
                     # reachable root the executor may append to.
@@ -1184,31 +1478,39 @@ class SpeculativeRunner:
                 # CONSUMED approval must stay consumed on discard.
                 continue
             if isinstance(_obj, _types.FunctionType):
+                if _stdlib_module(_obj):
+                    continue
                 for _c in _obj.__closure__ or []:
-                    try:
+                    with contextlib.suppress(Exception):
                         _push(_c.cell_contents)
-                    except Exception:
-                        pass
                 for _v in _obj.__defaults__ or ():
                     _push(_v)
                 for _v in (_obj.__kwdefaults__ or {}).values():
                     _push(_v)
                 if isinstance(getattr(_obj, "__dict__", None), dict):
                     _push(_obj.__dict__)
-                _names: set[str] = set()
+                if _own_pkgs and _obj.__module__.split(".")[0] not in _own_pkgs:
+                    # Foreign conduit: its captured state (above) is
+                    # traversed, but its module globals are another
+                    # package's graph — do not expand them.
+                    continue
+                _names_seen: set[str] = set()
 
-                def _collect(_code: Any) -> None:
-                    _names.update(getattr(_code, "co_names", ()))
+                def _collect(_code: Any, _names_seen: set[str] = _names_seen) -> None:
+                    _names_seen.update(getattr(_code, "co_names", ()))
                     for _cc in getattr(_code, "co_consts", ()):
                         if hasattr(_cc, "co_names"):
                             _collect(_cc)
 
                 _collect(_obj.__code__)
                 _globs = _obj.__globals__
-                for _n in _names:
+                for _n in _names_seen:
+                    if _conduit_budget[0] <= 0:
+                        break
                     if _n in _globs:
+                        _conduit_budget[0] -= 1
                         _push(_globs[_n])
-                if "__globals__" in _names:
+                if "__globals__" in _names_seen:
                     _push(_globs)
                 continue
             if isinstance(_obj, _types.MethodType):
@@ -1240,11 +1542,18 @@ class SpeculativeRunner:
                 for _slot in _slot_names(_obj):
                     if hasattr(_obj, _slot):
                         _push(getattr(_obj, _slot))
-                _push(getattr(type(_obj), "__call__", None))
+                # Push a Python-defined __call__ only: a C slot
+                # __call__ resolves to a fresh method-wrapper on every
+                # getattr, and each wrapper's own __call__ is another
+                # fresh wrapper — an unbounded chain of new objects
+                # the seen-set can never cut.
+                _call_desc = inspect.getattr_static(type(_obj), "__call__", None)
+                if isinstance(_call_desc, _types.FunctionType):
+                    _push(_call_desc)
                 continue
-            _c2 = getattr(_obj, "__call__", None)
-            if _c2 is not None and not isinstance(_obj, _types.BuiltinFunctionType):
-                _push(_c2)
+            _call_desc2 = inspect.getattr_static(_obj, "__call__", None)
+            if isinstance(_call_desc2, _types.FunctionType):
+                _push(_types.MethodType(_call_desc2, _obj))
         closure_snap = []
         _seen_roots: set[int] = set()
         _snap_failures: list[str] = []
@@ -1286,7 +1595,10 @@ class SpeculativeRunner:
                 _restore_roots()
                 self.discarded_count += 1
                 return SpeculativeOutcome(
-                    False, None, f"pre-validator raised: {_exc}", compensation_unverified=True
+                    False,
+                    None,
+                    f"pre-validator raised: {_exc}",
+                    compensation_unverified=True,
                 )
             if not _pre_ok:
                 _restore_roots()

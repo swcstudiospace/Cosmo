@@ -153,7 +153,9 @@ def skill_approval_detail(name: str, description: str, body: str) -> str:
 
 def skill_approval_binding(name: str, description: str, body: str) -> str:
     """Digest an approval must be bound to for this exact skill write."""
-    return hashlib.sha256(skill_approval_detail(name, description, body).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        skill_approval_detail(name, description, body).encode("utf-8")
+    ).hexdigest()
 
 
 def skill_delete_detail(name: str) -> str:
@@ -257,7 +259,9 @@ class EditEngine:
                 "state changes require the approval-gated surface"
             )
         original = path.read_text(encoding="utf-8")
-        result = self.replace(original, old, new, replace_all=replace_all, path=resolved)
+        result = self.replace(
+            original, old, new, replace_all=replace_all, path=resolved
+        )
         path.write_text(result.text, encoding="utf-8")
         return result
 
@@ -365,7 +369,9 @@ class _Matcher:
             return isinstance(node_value, list) and self._match_list(
                 pattern_value, node_value, captures
             )
-        return type(pattern_value) is type(node_value) and bool(pattern_value == node_value)
+        return type(pattern_value) is type(node_value) and bool(
+            pattern_value == node_value
+        )
 
     def _bind_many(self, name: str, items: list, captures: dict) -> bool:
         if name == "_":
@@ -392,7 +398,9 @@ class _Matcher:
                 remaining = len(pattern_items) - pi - 1
                 for end in range(ni, len(node_items) - remaining + 1):
                     saved = dict(captures)
-                    if self._bind_many(meta[0], list(node_items[ni:end]), captures) and rec(pi + 1, end):
+                    if self._bind_many(
+                        meta[0], list(node_items[ni:end]), captures
+                    ) and rec(pi + 1, end):
                         return True
                     captures.clear()
                     captures.update(saved)
@@ -400,7 +408,9 @@ class _Matcher:
             if ni >= len(node_items):
                 return False
             saved = dict(captures)
-            if self._match_field(p_item, node_items[ni], captures) and rec(pi + 1, ni + 1):
+            if self._match_field(p_item, node_items[ni], captures) and rec(
+                pi + 1, ni + 1
+            ):
                 return True
             captures.clear()
             captures.update(saved)
@@ -575,7 +585,11 @@ def _reject_skill_edit(source: str, path=None) -> None:
     if path is not None:
         resolved = Path(path).resolve()
         default_skills = Path(__file__).resolve().parent.parent / "skills"
-        if resolved.name == "SKILL.md" or resolved == default_skills or default_skills in resolved.parents:
+        if (
+            resolved.name == "SKILL.md"
+            or resolved == default_skills
+            or default_skills in resolved.parents
+        ):
             raise PermissionError(
                 "refusing generic AST edit of a skill document; "
                 "use the approval-gated ManageSkill surface"
@@ -672,10 +686,14 @@ class AstEdit:
             return ""
         rendered = self._substitute(copy.deepcopy(template), captures)
         if isinstance(rendered, ast.Module):
-            raise ValueError("replacement metavar captured a node list used as a single node")
+            raise ValueError(
+                "replacement metavar captured a node list used as a single node"
+            )
         for node in ast.walk(rendered):
             if isinstance(node, ast.Module):
-                raise ValueError("replacement metavar captured a node list used as a single node")
+                raise ValueError(
+                    "replacement metavar captured a node list used as a single node"
+                )
             if isinstance(node, ast.Name) and _meta_name(node.id) is not None:
                 raise ValueError(
                     f"replacement metavar ${node.id.removeprefix('__omp_meta_')} was not captured by the pattern"
@@ -693,9 +711,13 @@ class AstEdit:
             captured = captures.get(meta[0])
             if captured is not None:
                 return copy.deepcopy(captured)
-            raise ValueError(f"replacement metavar ${meta[0]} was not captured by the pattern")
+            raise ValueError(
+                f"replacement metavar ${meta[0]} was not captured by the pattern"
+            )
         if meta is not None and meta[1]:
-            raise ValueError(f"replacement metavar ${meta[0]} (many) used outside a list field")
+            raise ValueError(
+                f"replacement metavar ${meta[0]} (many) used outside a list field"
+            )
         for field_name, value in ast.iter_fields(node):
             if isinstance(value, list):
                 new_items: list[object] = []
@@ -730,7 +752,9 @@ class AstEdit:
                             continue
                         sub_item = self._substitute(item, captures)
                         if isinstance(sub_item, ast.Module):
-                            raise ValueError("replacement metavar captured a node list used as a single node")
+                            raise ValueError(
+                                "replacement metavar captured a node list used as a single node"
+                            )
                         new_items.append(sub_item)
                     else:
                         new_items.append(item)
@@ -738,12 +762,16 @@ class AstEdit:
             elif isinstance(value, ast.AST):
                 sub_value = self._substitute(value, captures)
                 if isinstance(sub_value, ast.Module):
-                    raise ValueError("replacement metavar captured a node list used as a single node")
+                    raise ValueError(
+                        "replacement metavar captured a node list used as a single node"
+                    )
                 setattr(node, field_name, sub_value)
         return node
 
     @staticmethod
-    def replace_lines(text: str, pattern: str, replacement: str, *, path=None) -> tuple[str, int]:
+    def replace_lines(
+        text: str, pattern: str, replacement: str, *, path=None
+    ) -> tuple[str, int]:
         """Line-mode fallback: literal per-line replacement for non-Python text."""
         _reject_skill_edit(text, path)
         _reject_enforcement_edit(text, path)
@@ -832,7 +860,7 @@ def _is_state_store(resolved: Path, content: bytes | None) -> bool:
         import json
 
         data = json.loads(content.decode("utf-8"))
-    except Exception:  # noqa: BLE001 - non-JSON content is not a state store
+    except Exception:
         return False
     return isinstance(data, (dict, list))
 
@@ -871,12 +899,15 @@ class CheckpointManager:
                     "approval-gated surfaces must not rewrite their own checks"
                 )
             _resolved_cp = Path(path).resolve()
-            _protected_cp = [Path(p).resolve() for p in getattr(self, "_protected_roots", [])]
+            _protected_cp = [
+                Path(p).resolve() for p in getattr(self, "_protected_roots", [])
+            ]
             _default_skills_cp = Path(__file__).resolve().parent.parent / "skills"
             if _default_skills_cp not in _protected_cp:
                 _protected_cp.append(_default_skills_cp)
             if _resolved_cp.name == "SKILL.md" or any(
-                _resolved_cp == root or root in _resolved_cp.parents for root in _protected_cp
+                _resolved_cp == root or root in _resolved_cp.parents
+                for root in _protected_cp
             ):
                 raise PermissionError(
                     f"refusing checkpoint of protected skill path {_resolved_cp}; "
@@ -937,7 +968,9 @@ class CheckpointManager:
                     "use the approval-gated ManageSkill surface"
                 )
             current = Path(raw_path).read_bytes() if Path(raw_path).exists() else None
-            if _is_state_store(resolved, entry.files[raw_path]) or _is_state_store(resolved, current):
+            if _is_state_store(resolved, entry.files[raw_path]) or _is_state_store(
+                resolved, current
+            ):
                 raise PermissionError(
                     f"refusing checkpoint rewind of protected state store {resolved}; "
                     "state changes require the approval-gated surface"
@@ -961,6 +994,7 @@ class CheckpointManager:
 def _scrub_note_text(text: str) -> str:
     try:
         from omega_prime.agent.loop_mechanics import _scrub_text
+
         return _scrub_text(text)
     except Exception as exc:
         raise OmpToolError(
@@ -1024,9 +1058,14 @@ class ContextBundle:
         """Render the bundle as the text a fresh window would open with."""
         parts = [self.system_note]
         if self.summary:
-            parts.append(f"Summary of previous context:\n{_scrub_note_text(self.summary)}")
+            parts.append(
+                f"Summary of previous context:\n{_scrub_note_text(self.summary)}"
+            )
         if self.notes:
-            parts.append("Carried context notes:\n" + "\n".join(_scrub_note_text(n) for n in self.notes))
+            parts.append(
+                "Carried context notes:\n"
+                + "\n".join(_scrub_note_text(n) for n in self.notes)
+            )
         return "\n\n".join(part for part in parts if part)
 
 
@@ -1236,7 +1275,9 @@ class ManageSkill:
 
     def __init__(self, skills_root: Path, approval_gate=None, **kwargs) -> None:
         if approval_gate is None:
-            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop(
+                "approver_gate", None
+            )
         self._skills_manager = kwargs.pop("skills_manager", None)
         self._state_path = kwargs.pop("state_path", None)
         if kwargs:
@@ -1249,7 +1290,11 @@ class ManageSkill:
         if mgr is None and self._state_path is not None:
             from omega_prime.agent.skills_manager import SkillsManager
 
-            mgr = SkillsManager([self._root], state_path=Path(self._state_path), approval_gate=self._approval_gate)
+            mgr = SkillsManager(
+                [self._root],
+                state_path=Path(self._state_path),
+                approval_gate=self._approval_gate,
+            )
         if mgr is None:
             return
         state = getattr(mgr, "_state", None)
@@ -1271,7 +1316,12 @@ class ManageSkill:
             save()
 
     def _require_approval(
-        self, subject: str, kwargs: dict, binding: str = "", expected_detail: str = "", _consume: bool = True
+        self,
+        subject: str,
+        kwargs: dict,
+        binding: str = "",
+        expected_detail: str = "",
+        _consume: bool = True,
     ) -> None:
         gate = self._approval_gate
         if gate is None:
@@ -1280,18 +1330,30 @@ class ManageSkill:
                 "before writing agent-authored skills"
             )
         req_id = None
-        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+        for key in (
+            "approval_request_id",
+            "approval_id",
+            "approved_request_id",
+            "request_id",
+        ):
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
 
         def _check(candidate, *, require_approved: bool = False) -> None:
             if candidate is None:
-                raise PermissionError(f"no approved approval request for skill {subject!r}")
+                raise PermissionError(
+                    f"no approved approval request for skill {subject!r}"
+                )
             if require_approved:
                 state = getattr(candidate, "state", None)
-                if state is not None and getattr(state, "value", str(state)) != "approved":
-                    raise PermissionError(f"no approved approval request for skill {subject!r}")
+                if (
+                    state is not None
+                    and getattr(state, "value", str(state)) != "approved"
+                ):
+                    raise PermissionError(
+                        f"no approved approval request for skill {subject!r}"
+                    )
             approved_subject = getattr(candidate, "subject", None)
             if approved_subject is not None and approved_subject != subject:
                 raise PermissionError(
@@ -1299,8 +1361,13 @@ class ManageSkill:
                 )
             if binding and (getattr(candidate, "binding", "") or "") != binding:
                 raise PermissionError("approval is bound to a different skill payload")
-            if expected_detail and (getattr(candidate, "detail", "") or "") != expected_detail:
-                raise PermissionError("approval detail does not describe this skill payload")
+            if (
+                expected_detail
+                and (getattr(candidate, "detail", "") or "") != expected_detail
+            ):
+                raise PermissionError(
+                    "approval detail does not describe this skill payload"
+                )
 
         peeked = None
         peek_available = False
@@ -1315,13 +1382,17 @@ class ManageSkill:
             peek_available = True
         if peek_available:
             if peeked is None:
-                raise PermissionError(f"no approved approval request for skill {subject!r}")
+                raise PermissionError(
+                    f"no approved approval request for skill {subject!r}"
+                )
             _check(peeked, require_approved=True)
         if not _consume:
             return
         approved = None
         if hasattr(gate, "consume_approved"):
-            approved = gate.consume_approved(subject, binding=binding, request_id=req_id)
+            approved = gate.consume_approved(
+                subject, binding=binding, request_id=req_id
+            )
         elif req_id and hasattr(gate, "consume"):
             approved = gate.consume(req_id, binding=binding)
         _check(approved)
@@ -1340,7 +1411,9 @@ class ManageSkill:
             )
         return target
 
-    def _write_no_follow(self, path: Path, document: str, *, exclusive: bool = False) -> None:
+    def _write_no_follow(
+        self, path: Path, document: str, *, exclusive: bool = False
+    ) -> None:
         import os
 
         path = self._checked_skill_path(Path(path).parent.name)
@@ -1349,24 +1422,34 @@ class ManageSkill:
         try:
             fd = os.open(str(path), flags, 0o644)
         except FileExistsError as exc:
-            raise SkillValidationError(f'Skill "{path.parent.name}" already exists; use update instead.') from exc
+            raise SkillValidationError(
+                f'Skill "{path.parent.name}" already exists; use update instead.'
+            ) from exc
         except OSError as exc:
-            raise SkillValidationError(f"Skill path for {path.parent.name!r} is a symlink; refusing to follow it.") from exc
+            raise SkillValidationError(
+                f"Skill path for {path.parent.name!r} is a symlink; refusing to follow it."
+            ) from exc
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(document)
 
     def _checked_skill_path(self, name: str) -> Path:
         raw_dir = self._root / sanitize_skill_name(name)
         if raw_dir.is_symlink():
-            raise SkillValidationError(f"Skill path for {name!r} is a symlink; refusing to follow it outside the skills root.")
+            raise SkillValidationError(
+                f"Skill path for {name!r} is a symlink; refusing to follow it outside the skills root."
+            )
         skill_dir = self._skill_dir(name)
         path = skill_dir / "SKILL.md"
         if path.is_symlink():
-            raise SkillValidationError(f"Skill path for {name!r} is a symlink; refusing to follow it outside the skills root.")
+            raise SkillValidationError(
+                f"Skill path for {name!r} is a symlink; refusing to follow it outside the skills root."
+            )
         if path.exists():
             resolved = path.resolve()
             if resolved.parent != skill_dir or resolved.name != "SKILL.md":
-                raise SkillValidationError(f"Skill path for {name!r} escapes the skills root.")
+                raise SkillValidationError(
+                    f"Skill path for {name!r} escapes the skills root."
+                )
         return path
 
     def _render(self, name: str, description: str, body: str) -> str:
@@ -1401,18 +1484,27 @@ class ManageSkill:
             )
         document = self._render(safe, description, body)
         self._require_approval(
-            safe, kwargs, binding=skill_approval_binding(safe, description, body),
-            expected_detail=skill_approval_detail(safe, description, body), _consume=False,
+            safe,
+            kwargs,
+            binding=skill_approval_binding(safe, description, body),
+            expected_detail=skill_approval_detail(safe, description, body),
+            _consume=False,
         )
         if self._checked_skill_path(safe).exists():
-            raise SkillValidationError(f'Skill "{safe}" already exists; use update instead.')
+            raise SkillValidationError(
+                f'Skill "{safe}" already exists; use update instead.'
+            )
         self._require_approval(
-            safe, kwargs, binding=skill_approval_binding(safe, description, body),
+            safe,
+            kwargs,
+            binding=skill_approval_binding(safe, description, body),
             expected_detail=skill_approval_detail(safe, description, body),
         )
         # Recheck at write time: a skill created during approval must not be overwritten.
         if self._checked_skill_path(safe).exists():
-            raise SkillValidationError(f'Skill "{safe}" already exists; use update instead.')
+            raise SkillValidationError(
+                f'Skill "{safe}" already exists; use update instead.'
+            )
         skill_dir.mkdir(parents=True, exist_ok=True)
         path = self._checked_skill_path(safe)
         self._write_no_follow(path, document, exclusive=True)
@@ -1426,13 +1518,18 @@ class ManageSkill:
             raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
         document = self._render(safe, description, body)
         self._require_approval(
-            safe, kwargs, binding=skill_approval_binding(safe, description, body),
-            expected_detail=skill_approval_detail(safe, description, body), _consume=False,
+            safe,
+            kwargs,
+            binding=skill_approval_binding(safe, description, body),
+            expected_detail=skill_approval_detail(safe, description, body),
+            _consume=False,
         )
         if not self._checked_skill_path(safe).exists():
             raise SkillValidationError(f'Skill "{safe}" does not exist; use create.')
         self._require_approval(
-            safe, kwargs, binding=skill_approval_binding(safe, description, body),
+            safe,
+            kwargs,
+            binding=skill_approval_binding(safe, description, body),
             expected_detail=skill_approval_detail(safe, description, body),
         )
         # Recheck at write time: a skill deleted during approval must not be recreated.
@@ -1463,7 +1560,12 @@ class ManageSkill:
             raise SkillValidationError(
                 f'Skill directory for "{safe}" contains other files; refusing delete.'
             )
-        self._require_approval(safe, kwargs, binding=skill_delete_binding(safe), expected_detail=skill_delete_detail(safe))
+        self._require_approval(
+            safe,
+            kwargs,
+            binding=skill_delete_binding(safe),
+            expected_detail=skill_delete_detail(safe),
+        )
         self._purge_skill_enable_state(safe)
         path.unlink()
         skill_dir.rmdir()

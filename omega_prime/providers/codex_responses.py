@@ -71,6 +71,7 @@ def codex_account_headers(access_token: str) -> dict[str, str]:
         return headers
     if not isinstance(auth, dict):
         return headers
+
     def _safe_header(value: object) -> str | None:
         # JWT claims are unverified: only emit header-safe values (no
         # controls/CRLF/quotes/separators) so a crafted token cannot

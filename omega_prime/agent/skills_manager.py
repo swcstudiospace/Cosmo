@@ -23,12 +23,13 @@ import copy
 import hashlib
 import hmac
 import json
-import secrets
 import os
 import re
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
 
 _STATE_LOCKS: dict[str, threading.RLock] = {}
 _STATE_LOCKS_GUARD = threading.Lock()
@@ -38,8 +39,7 @@ def _state_lock_for(path) -> threading.RLock:
     key = str(Path(path).resolve())
     with _STATE_LOCKS_GUARD:
         return _STATE_LOCKS.setdefault(key, threading.RLock())
-from dataclasses import dataclass
-from pathlib import Path
+
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 _SKILL_TAG = re.compile(r"<skill\s+name=\"([^\"]+)\"")
@@ -88,7 +88,11 @@ def skill_enable_binding(name: str, content: bytes | str) -> str:
 
 def skill_enable_detail(name: str, content: bytes | str) -> str:
     """Describable payload an enable approval's detail must match."""
-    text = content.decode("utf-8") if isinstance(content, (bytes, bytearray)) else str(content)
+    text = (
+        content.decode("utf-8")
+        if isinstance(content, (bytes, bytearray))
+        else str(content)
+    )
     return f"enable\0{name}\0{text}"
 
 
@@ -135,7 +139,11 @@ class SkillsManager:
     """Catalogue + state over one or more OP skills roots."""
 
     def __init__(
-        self, roots: list[Path], state_path: Path | None = None, approval_gate=None, **kwargs
+        self,
+        roots: list[Path],
+        state_path: Path | None = None,
+        approval_gate=None,
+        **kwargs,
     ):
         if approval_gate is None:
             approval_gate = kwargs.pop("gate", None)
@@ -144,7 +152,12 @@ class SkillsManager:
         self._roots = [Path(root) for root in roots]
         self._state_path = state_path
         self._approval_gate = approval_gate
-        self._state: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+        self._state: dict = {
+            "disabled": [],
+            "uses": {},
+            "enabled": [],
+            "enabled_bindings": {},
+        }
         self._base_state = copy.deepcopy(self._state)
         self._loaded_digest = None
         if state_path is not None and state_path.exists():
@@ -178,7 +191,9 @@ class SkillsManager:
             return None
         return hashlib.sha256("\0".join(parts).encode("utf-8")).digest()
 
-    def _enable_auth(self, name: str, data: bytes | str, *, create: bool = False, path=None) -> str | None:
+    def _enable_auth(
+        self, name: str, data: bytes | str, *, create: bool = False, path=None
+    ) -> str | None:
         key = self._auth_key(create=create)
         if not key:
             return None
@@ -193,10 +208,14 @@ class SkillsManager:
             # does not resurrect a stale binding.
             try:
                 st = Path(path).stat()
-                extra = f"\0{st.st_dev}:{st.st_ino}".encode("utf-8")
+                extra = f"\0{st.st_dev}:{st.st_ino}".encode()
             except OSError:
                 return None
-        return hmac.new(key, b"enable\0" + name.encode("utf-8") + b"\0" + raw + extra, hashlib.sha256).hexdigest()
+        return hmac.new(
+            key,
+            b"enable\0" + name.encode("utf-8") + b"\0" + raw + extra,
+            hashlib.sha256,
+        ).hexdigest()
 
     def _strip_unverifiable_bindings(self, state: dict) -> None:
         # Fail closed on load: enabled_bindings that cannot be validated
@@ -219,14 +238,24 @@ class SkillsManager:
         if self._state_path is None:
             return
         if not self._state_path.exists():
-            self._state = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+            self._state = {
+                "disabled": [],
+                "uses": {},
+                "enabled": [],
+                "enabled_bindings": {},
+            }
             self._base_state = copy.deepcopy(self._state)
             self._loaded_digest = None
             return
         raw = self._state_path.read_bytes()
         loaded = json.loads(raw.decode("utf-8"))
         if isinstance(loaded, dict):
-            fresh: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+            fresh: dict = {
+                "disabled": [],
+                "uses": {},
+                "enabled": [],
+                "enabled_bindings": {},
+            }
             fresh.update(loaded)
             self._strip_unverifiable_bindings(fresh)
             self._state = fresh
@@ -257,9 +286,11 @@ class SkillsManager:
                     import msvcrt
 
                     os.lseek(fd, 0, os.SEEK_SET)
-                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # type: ignore[attr-defined]
                 except ImportError as exc:
-                    raise OSError("cross-process state lock unavailable on this platform") from exc
+                    raise OSError(
+                        "cross-process state lock unavailable on this platform"
+                    ) from exc
             yield
         finally:
             try:
@@ -272,7 +303,7 @@ class SkillsManager:
                         import msvcrt
 
                         os.lseek(fd, 0, os.SEEK_SET)
-                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # type: ignore[attr-defined]
                     except Exception:
                         pass
             except Exception:
@@ -342,16 +373,20 @@ class SkillsManager:
         if self._state_path is None:
             return
         lock = _state_lock_for(self._state_path)
-        with lock:
-            with self._cross_process_lock():
-                self._merge_disk_changes()
-                self._validate_merged_bindings()
-                self._write_state_locked()
+        with lock, self._cross_process_lock():
+            self._merge_disk_changes()
+            self._validate_merged_bindings()
+            self._write_state_locked()
 
     def _merge_disk_changes(self) -> None:
         if self._state_path is None or not self._state_path.exists():
             if getattr(self, "_loaded_digest", None) is not None:
-                fresh: dict = {"disabled": [], "uses": {}, "enabled": [], "enabled_bindings": {}}
+                fresh: dict = {
+                    "disabled": [],
+                    "uses": {},
+                    "enabled": [],
+                    "enabled_bindings": {},
+                }
                 self._apply_diff(fresh)
                 self._state = fresh
             return
@@ -374,26 +409,42 @@ class SkillsManager:
                 if not isinstance(target, dict):
                     target = {}
                     fresh[key] = target
-                for k in list(base.get(key, {})) if isinstance(base.get(key), dict) else []:
+                for k in (
+                    list(base.get(key, {})) if isinstance(base.get(key), dict) else []
+                ):
                     if k not in value:
                         target.pop(k, None)
                 for k, v in value.items():
                     if not isinstance(base.get(key), dict) or base[key].get(k) != v:
                         # uses are counters: apply delta, not overwrite
-                        if key == "uses" and k in target and isinstance(base.get(key), dict):
-                            target[k] = int(target.get(k, 0)) + int(v) - int(base[key].get(k, 0))
+                        if (
+                            key == "uses"
+                            and k in target
+                            and isinstance(base.get(key), dict)
+                        ):
+                            target[k] = (
+                                int(target.get(k, 0))
+                                + int(v)
+                                - int(base[key].get(k, 0))
+                            )
                         else:
                             target[k] = copy.deepcopy(v)
             elif isinstance(value, list):
                 base_list = base.get(key, []) if isinstance(base.get(key), list) else []
                 removed = [x for x in base_list if x not in value]
                 added = [x for x in value if x not in base_list]
-                cur = [x for x in fresh.get(key, []) if x not in removed] if isinstance(fresh.get(key), list) else []
+                cur = (
+                    [x for x in fresh.get(key, []) if x not in removed]
+                    if isinstance(fresh.get(key), list)
+                    else []
+                )
                 for x in added:
                     if x not in cur:
                         cur.append(x)
                 # deterministic order for the known list keys
-                fresh[key] = sorted(cur, key=str) if key in ("disabled", "enabled") else cur
+                fresh[key] = (
+                    sorted(cur, key=str) if key in ("disabled", "enabled") else cur
+                )
             else:
                 fresh[key] = copy.deepcopy(value)
         for key in base:
@@ -404,6 +455,7 @@ class SkillsManager:
         # Atomic, durable replace: a crash must never leave a torn
         # state file losing an already-consumed enable approval.
         payload = json.dumps(self._state, indent=2) + "\n"
+        assert self._state_path is not None
         directory = self._state_path.parent
         fd, tmp_name = tempfile.mkstemp(dir=str(directory), suffix=".tmp")
         try:
@@ -413,10 +465,8 @@ class SkillsManager:
                 os.fsync(handle.fileno())
             os.replace(tmp_name, self._state_path)
         except BaseException:
-            try:
+            with suppress(OSError):
                 os.unlink(tmp_name)
-            except OSError:
-                pass
             raise
         try:
             dir_fd = os.open(str(directory), os.O_RDONLY)
@@ -463,10 +513,12 @@ class SkillsManager:
                         root=root,
                         enabled=(
                             not problems
-                            and self._enable_auth(name, data, path=skill_md.resolve()) is not None
+                            and self._enable_auth(name, data, path=skill_md.resolve())
+                            is not None
                             and hmac.compare_digest(
                                 str(bindings.get(str(skill_md.resolve()), "")),
-                                self._enable_auth(name, data, path=skill_md.resolve()) or "",
+                                self._enable_auth(name, data, path=skill_md.resolve())
+                                or "",
                             )
                             and name not in disabled
                         ),
@@ -505,24 +557,29 @@ class SkillsManager:
                 "changing skill enable state requires an approved ApprovalGate request"
             )
         req_id = None
-        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+        for key in (
+            "approval_request_id",
+            "approval_id",
+            "approved_request_id",
+            "request_id",
+        ):
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
-        enable_binding = ""
         if enabled:
             try:
                 raw = records[name].path.read_bytes()
                 text = raw.decode("utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                raise PermissionError(f"cannot read skill {name!r} to bind approval") from exc
+                raise PermissionError(
+                    f"cannot read skill {name!r} to bind approval"
+                ) from exc
             problems = _validate_skill_text(text, records[name].path)
             if problems:
                 raise PermissionError(
                     f"cannot enable invalid skill {name!r}: {'; '.join(problems)}"
                 )
             binding = skill_enable_binding(name, raw)
-            enable_binding = binding
             expected_detail = skill_enable_detail(name, raw)
         else:
             binding = skill_disable_binding(name)
@@ -535,13 +592,22 @@ class SkillsManager:
                 )
             if require_approved:
                 state = getattr(candidate, "state", None)
-                if state is not None and getattr(state, "value", str(state)) != "approved":
-                    raise PermissionError(f"no approved approval request for skill {name!r}")
+                if (
+                    state is not None
+                    and getattr(state, "value", str(state)) != "approved"
+                ):
+                    raise PermissionError(
+                        f"no approved approval request for skill {name!r}"
+                    )
             subject = getattr(candidate, "subject", None)
             if subject is not None and subject != name:
-                raise PermissionError(f"approval is bound to another skill, not {name!r}")
+                raise PermissionError(
+                    f"approval is bound to another skill, not {name!r}"
+                )
             if (getattr(candidate, "detail", "") or "") != expected_detail:
-                raise PermissionError("approval detail does not describe this skill change")
+                raise PermissionError(
+                    "approval detail does not describe this skill change"
+                )
             if (getattr(candidate, "binding", "") or "") != binding:
                 raise PermissionError("approval is bound to a different skill change")
 
@@ -558,9 +624,17 @@ class SkillsManager:
             peek_available = True
         if peek_available:
             if peeked is None:
-                raise PermissionError(f"no approved approval request for skill {name!r}")
+                raise PermissionError(
+                    f"no approved approval request for skill {name!r}"
+                )
             _check(peeked, require_approved=True)
-        if enabled and self._enable_auth(name, raw, create=True, path=records[name].path.resolve()) is None:
+        if (
+            enabled
+            and self._enable_auth(
+                name, raw, create=True, path=records[name].path.resolve()
+            )
+            is None
+        ):
             # Refuse before consuming the one-time approval: without a
             # gate secret no durable binding can be recorded, so
             # enabling would burn the approval and never take effect.
@@ -574,7 +648,9 @@ class SkillsManager:
             try:
                 pre_raw = records[name].path.read_bytes()
             except (OSError, UnicodeDecodeError) as exc:
-                raise PermissionError(f"cannot read skill {name!r} before approval consumption") from exc
+                raise PermissionError(
+                    f"cannot read skill {name!r} before approval consumption"
+                ) from exc
             if pre_raw != raw:
                 raise PermissionError(
                     f"skill {name!r} changed between approval and enable; refusing"
@@ -584,7 +660,9 @@ class SkillsManager:
         except PermissionError:
             raise
         except Exception as exc:
-            raise PermissionError(f"no approved approval request for skill {name!r}") from exc
+            raise PermissionError(
+                f"no approved approval request for skill {name!r}"
+            ) from exc
         _check(approved)
         # Refresh from disk after approval: a concurrent manager may
         # have committed between discover() and here; apply this
@@ -604,7 +682,9 @@ class SkillsManager:
             try:
                 current_raw = record.path.read_bytes()
             except (OSError, UnicodeDecodeError) as exc:
-                raise PermissionError(f"cannot read skill {name!r} after approval") from exc
+                raise PermissionError(
+                    f"cannot read skill {name!r} after approval"
+                ) from exc
             if current_raw != raw:
                 raise PermissionError(
                     f"skill {name!r} changed between approval and enable; refusing"
@@ -652,4 +732,13 @@ class SkillsManager:
         return [record.name for record in records if int(uses.get(record.name, 0)) == 0]
 
 
-__all__ = ["SkillRecord", "SkillsManager", "parse_frontmatter", "skill_disable_binding", "skill_disable_detail", "skill_enable_binding", "skill_enable_detail", "validate_skill"]
+__all__ = [
+    "SkillRecord",
+    "SkillsManager",
+    "parse_frontmatter",
+    "skill_disable_binding",
+    "skill_disable_detail",
+    "skill_enable_binding",
+    "skill_enable_detail",
+    "validate_skill",
+]

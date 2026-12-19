@@ -28,10 +28,16 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
-def cron_approval_detail(spec: "CronJobSpec", operation: str = "create", **kwargs) -> str:
+def cron_approval_detail(spec: CronJobSpec, operation: str = "create", **kwargs) -> str:
     """Canonical detail an approver must see for this exact cron payload+operation."""
-    operation = operation or kwargs.pop("op", "") or kwargs.pop("action", "") or "create"
-    operation = {"enable": "set_enabled", "enabled": "set_enabled", "delete": "remove"}.get(operation, operation)
+    operation = (
+        operation or kwargs.pop("op", "") or kwargs.pop("action", "") or "create"
+    )
+    operation = {
+        "enable": "set_enabled",
+        "enabled": "set_enabled",
+        "delete": "remove",
+    }.get(operation, operation)
     return json.dumps(
         {
             "name": spec.name,
@@ -48,9 +54,14 @@ def cron_approval_detail(spec: "CronJobSpec", operation: str = "create", **kwarg
     )
 
 
-def cron_approval_binding(spec: "CronJobSpec", operation: str = "create", **kwargs) -> str:
+def cron_approval_binding(
+    spec: CronJobSpec, operation: str = "create", **kwargs
+) -> str:
     """Digest an approval must be bound to for this exact cron payload+operation."""
-    return hashlib.sha256(cron_approval_detail(spec, operation=operation, **kwargs).encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        cron_approval_detail(spec, operation=operation, **kwargs).encode("utf-8")
+    ).hexdigest()
+
 
 _NAMED_SCHEDULES = {
     "@hourly": "0 * * * *",
@@ -138,7 +149,9 @@ class SchedulerPort(Protocol):
 
     def get(self, job_id: str) -> CronJobSpec | None: ...
 
-    def set_enabled_if(self, job_id: str, enabled: bool, expected: CronJobSpec) -> bool: ...
+    def set_enabled_if(
+        self, job_id: str, enabled: bool, expected: CronJobSpec
+    ) -> bool: ...
 
     def remove_if(self, job_id: str, expected: CronJobSpec) -> bool: ...
 
@@ -194,7 +207,9 @@ class InMemoryScheduler:
     def set_enabled_if(self, job_id: str, enabled: bool, expected) -> bool:
         with self._lock:
             stored = self._jobs.get(job_id)
-            if not self._matches(stored, expected, ignore_enabled=True):
+            if stored is None or not self._matches(
+                stored, expected, ignore_enabled=True
+            ):
                 return False
             stored.enabled = bool(enabled)
             return True
@@ -219,7 +234,9 @@ class CronAuthoring:
         **kwargs: Any,
     ):
         if approval_gate is None:
-            approval_gate = kwargs.pop("gate", None) or kwargs.pop("approver_gate", None)
+            approval_gate = kwargs.pop("gate", None) or kwargs.pop(
+                "approver_gate", None
+            )
         if allowed_commands is None:
             allowed_commands = kwargs.pop("command_allowlist", None)
         if kwargs:
@@ -232,7 +249,14 @@ class CronAuthoring:
         self._specs: dict[str, CronJobSpec] = {}
 
     def _require_approval(
-        self, spec: CronJobSpec, kwargs: dict, *, check_allowlist: bool = False, extra_bindings=(), operation: str = "create", _consume: bool = True
+        self,
+        spec: CronJobSpec,
+        kwargs: dict,
+        *,
+        check_allowlist: bool = False,
+        extra_bindings=(),
+        operation: str = "create",
+        _consume: bool = True,
     ) -> None:
         kwargs.pop("_extra_bindings", None)
         if check_allowlist:
@@ -241,16 +265,22 @@ class CronAuthoring:
                     "command cron jobs require a configured command allowlist"
                 )
             if spec.payload.strip() not in self._allowed_commands:
-                raise PermissionError(f"command payload {spec.payload!r} is not allowlisted")
+                raise PermissionError(
+                    f"command payload {spec.payload!r} is not allowlisted"
+                )
         gate = self._approval_gate
         if gate is None:
             raise PermissionError(
                 "cron jobs require an ApprovalGate with an approved request"
             )
-        from omega_prime.agent.hermes_ops import ApprovalState
 
         req_id = None
-        for key in ("approval_request_id", "approval_id", "approved_request_id", "request_id"):
+        for key in (
+            "approval_request_id",
+            "approval_id",
+            "approved_request_id",
+            "request_id",
+        ):
             if kwargs.get(key):
                 req_id = kwargs[key]
                 break
@@ -268,7 +298,10 @@ class CronAuthoring:
                 )
             if require_approved:
                 state = getattr(candidate, "state", None)
-                if state is not None and getattr(state, "value", str(state)) != "approved":
+                if (
+                    state is not None
+                    and getattr(state, "value", str(state)) != "approved"
+                ):
                     raise PermissionError(
                         f"no approved approval request for cron job {spec.name!r}"
                     )
@@ -335,9 +368,12 @@ class CronAuthoring:
                     else:
                         try:
                             found = CronJobSpec(
-                                name=str(found["name"]), schedule=str(found["schedule"]),
-                                payload=str(found["payload"]), kind=str(found.get("kind", "prompt")),
-                                delivery=str(found.get("delivery", "")), enabled=bool(found.get("enabled", True)),
+                                name=str(found["name"]),
+                                schedule=str(found["schedule"]),
+                                payload=str(found["payload"]),
+                                kind=str(found.get("kind", "prompt")),
+                                delivery=str(found.get("delivery", "")),
+                                enabled=bool(found.get("enabled", True)),
                                 metadata=dict(found.get("metadata") or {}),
                                 job_id=job_id,
                             )
@@ -357,12 +393,19 @@ class CronAuthoring:
                 isinstance(item, tuple) and len(item) == 2 and str(item[0]) == job_id
             )
             if isinstance(spec, dict):
-                if tuple_match or job_id in {str(spec.get(k)) for k in ("job_id", "id") if spec.get(k) is not None}:
+                if tuple_match or job_id in {
+                    str(spec.get(k))
+                    for k in ("job_id", "id")
+                    if spec.get(k) is not None
+                }:
                     try:
                         return CronJobSpec(
-                            name=str(spec["name"]), schedule=str(spec["schedule"]),
-                            payload=str(spec["payload"]), kind=str(spec.get("kind", "prompt")),
-                            delivery=str(spec.get("delivery", "")), enabled=bool(spec.get("enabled", True)),
+                            name=str(spec["name"]),
+                            schedule=str(spec["schedule"]),
+                            payload=str(spec["payload"]),
+                            kind=str(spec.get("kind", "prompt")),
+                            delivery=str(spec.get("delivery", "")),
+                            enabled=bool(spec.get("enabled", True)),
                             metadata=dict(spec.get("metadata") or {}),
                             job_id=job_id,
                         )
@@ -451,7 +494,9 @@ class CronAuthoring:
                         _set_if_rb = getattr(self._scheduler, "set_enabled_if", None)
                         if callable(_set_if_rb):
                             try:
-                                if bool(_set_if_rb(job_id, False, copy.deepcopy(_fresh))):
+                                if bool(
+                                    _set_if_rb(job_id, False, copy.deepcopy(_fresh))
+                                ):
                                     notes.append("rollback CAS-disabled swapped job")
                             except Exception as exc:
                                 notes.append(f"set_enabled_if(fresh) failed: {exc}")
@@ -463,13 +508,14 @@ class CronAuthoring:
                     remaining = get(job_id) if callable(get) else None
                     if remaining is None and callable(get):
                         return "; ".join(notes) or "rollback unverified"
-                    if remaining is not None and not getattr(remaining, "enabled", True):
+                    if remaining is not None and not getattr(
+                        remaining, "enabled", True
+                    ):
                         return "; ".join(notes) or "job left disabled"
                 except Exception as exc:
                     notes.append(f"verify failed: {exc}")
-                return (
-                    "rollback unverified: job may remain persisted"
-                    + (f" ({'; '.join(notes)})" if notes else "")
+                return "rollback unverified: job may remain persisted" + (
+                    f" ({'; '.join(notes)})" if notes else ""
                 )
             return ""
 
@@ -529,20 +575,30 @@ class CronAuthoring:
     def list(self) -> list[CronJobSpec]:
         return [copy.deepcopy(spec) for spec in self._scheduler.list()]
 
-    def _reverify(self, job_id: str, spec: CronJobSpec, operation: str, target_enabled=None) -> None:
+    def _reverify(
+        self, job_id: str, spec: CronJobSpec, operation: str, target_enabled=None
+    ) -> None:
         fresh = self._find_spec(job_id)
         if fresh is None:
-            raise PermissionError(f"cron job {job_id!r} changed before {operation} could be verified")
+            raise PermissionError(
+                f"cron job {job_id!r} changed before {operation} could be verified"
+            )
         expected = copy.deepcopy(spec)
         if target_enabled is not None:
             expected.enabled = fresh.enabled
-        if cron_approval_detail(fresh, operation=operation) != cron_approval_detail(expected, operation=operation):
-            raise PermissionError(f"cron job {job_id!r} changed between approval and {operation}; refusing")
+        if cron_approval_detail(fresh, operation=operation) != cron_approval_detail(
+            expected, operation=operation
+        ):
+            raise PermissionError(
+                f"cron job {job_id!r} changed between approval and {operation}; refusing"
+            )
 
     def remove(self, job_id: str, **kwargs: Any) -> bool:
         spec = self._find_spec(job_id)
         if spec is None:
-            raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
+            raise PermissionError(
+                f"cannot verify approval for unknown cron job {job_id!r}"
+            )
         kwargs.pop("_extra_bindings", None)
         # Peek-validate, reverify and capability-check BEFORE consuming,
         # so a changed job / unsupported scheduler does not burn approval.
@@ -562,7 +618,9 @@ class CronAuthoring:
                 "scheduler remove_if rejected the expected payload; refusing by-id removal"
             ) from exc
         if not removed:
-            raise PermissionError(f"cron job {job_id!r} changed between approval and remove; refusing")
+            raise PermissionError(
+                f"cron job {job_id!r} changed between approval and remove; refusing"
+            )
         if removed:
             self._specs.pop(job_id, None)
         return bool(removed)
@@ -570,7 +628,9 @@ class CronAuthoring:
     def set_enabled(self, job_id: str, enabled: bool, **kwargs: Any) -> bool:
         spec = self._find_spec(job_id)
         if spec is None:
-            raise PermissionError(f"cannot verify approval for unknown cron job {job_id!r}")
+            raise PermissionError(
+                f"cannot verify approval for unknown cron job {job_id!r}"
+            )
         target = copy.deepcopy(spec)
         target.enabled = bool(enabled)
         self._require_approval(
@@ -600,15 +660,21 @@ class CronAuthoring:
                 "scheduler set_enabled_if rejected the expected payload; refusing by-id enablement"
             ) from exc
         if not ok:
-            raise PermissionError(f"cron job {job_id!r} changed between approval and set_enabled; refusing")
+            raise PermissionError(
+                f"cron job {job_id!r} changed between approval and set_enabled; refusing"
+            )
         if ok:
             fresh = self._find_spec(job_id)
-            if fresh is None or cron_approval_detail(fresh, operation="set_enabled") != cron_approval_detail(target, operation="set_enabled"):
+            if fresh is None or cron_approval_detail(
+                fresh, operation="set_enabled"
+            ) != cron_approval_detail(target, operation="set_enabled"):
                 # Missing or swapped record: never report success.
                 rollback_note = ""
                 rolled = False
                 try:
-                    rolled = bool(set_if(job_id, bool(spec.enabled), copy.deepcopy(target)))
+                    rolled = bool(
+                        set_if(job_id, bool(spec.enabled), copy.deepcopy(target))
+                    )
                 except Exception as exc:
                     rollback_note = f"rollback failed: {exc}"
                 if not rolled:
@@ -621,14 +687,18 @@ class CronAuthoring:
                         fresh_now = None
                     if fresh_now is not None:
                         try:
-                            rolled = bool(set_if(job_id, False, copy.deepcopy(fresh_now)))
+                            rolled = bool(
+                                set_if(job_id, False, copy.deepcopy(fresh_now))
+                            )
                         except Exception as exc:
                             rollback_note = f"rollback failed: {exc}"
                         if not rolled:
                             remove_if_rb = getattr(self._scheduler, "remove_if", None)
                             if callable(remove_if_rb):
                                 try:
-                                    rolled = bool(remove_if_rb(job_id, copy.deepcopy(fresh_now)))
+                                    rolled = bool(
+                                        remove_if_rb(job_id, copy.deepcopy(fresh_now))
+                                    )
                                 except Exception as exc:
                                     rollback_note = f"rollback failed: {exc}"
                 if not rolled:
@@ -649,9 +719,18 @@ class CronAuthoring:
                             except Exception as exc:
                                 rollback_note = f"rollback failed: {exc}"
                     if not rolled:
-                        rollback_note = rollback_note or "rollback unverified: record changed again before rollback"
-                suffix = f"; {rollback_note}" if rollback_note else "; rolled back enablement"
-                raise PermissionError(f"cron job {job_id!r} changed during set_enabled{suffix}")
+                        rollback_note = (
+                            rollback_note
+                            or "rollback unverified: record changed again before rollback"
+                        )
+                suffix = (
+                    f"; {rollback_note}"
+                    if rollback_note
+                    else "; rolled back enablement"
+                )
+                raise PermissionError(
+                    f"cron job {job_id!r} changed during set_enabled{suffix}"
+                )
             if job_id in self._specs:
                 self._specs[job_id].enabled = bool(enabled)
         return ok

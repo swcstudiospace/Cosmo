@@ -120,9 +120,7 @@ class TestAst:
         assert "assertEqual(second, first)" in out
 
     def test_edit_after_non_ascii_same_line(self) -> None:
-        out, count = AstEdit().replace(
-            "x = 'café'; print(1)\n", "print($X)", "run($X)"
-        )
+        out, count = AstEdit().replace("x = 'café'; print(1)\n", "print($X)", "run($X)")
         assert count == 1
         assert out == "x = 'café'; run(1)\n"
 
@@ -261,7 +259,16 @@ def _approve(gate, subject: str, binding: str = "", detail: str = "") -> str:  #
 class TestManageSkill:
     def test_create_writes_op_format(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         manager, gate = _approved_manager(tmp_path)
-        _approve(gate, "my-skill", binding=skill_approval_binding("my-skill", "Use when testing.", "# My Skill\n\nBody text."), detail=skill_approval_detail("my-skill", "Use when testing.", "# My Skill\n\nBody text."))
+        _approve(
+            gate,
+            "my-skill",
+            binding=skill_approval_binding(
+                "my-skill", "Use when testing.", "# My Skill\n\nBody text."
+            ),
+            detail=skill_approval_detail(
+                "my-skill", "Use when testing.", "# My Skill\n\nBody text."
+            ),
+        )
         path = manager.create(
             "my-skill", "Use when testing.", "# My Skill\n\nBody text."
         )
@@ -274,21 +281,51 @@ class TestManageSkill:
 
     def test_update_and_delete(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         manager, gate = _approved_manager(tmp_path)
-        _approve(gate, "skill-one", binding=skill_approval_binding("skill-one", "desc", "body"), detail=skill_approval_detail("skill-one", "desc", "body"))
+        _approve(
+            gate,
+            "skill-one",
+            binding=skill_approval_binding("skill-one", "desc", "body"),
+            detail=skill_approval_detail("skill-one", "desc", "body"),
+        )
         manager.create("skill-one", "desc", "body")
-        _approve(gate, "skill-one", binding=skill_approval_binding("skill-one", "desc v2", "body v2"), detail=skill_approval_detail("skill-one", "desc v2", "body v2"))
+        _approve(
+            gate,
+            "skill-one",
+            binding=skill_approval_binding("skill-one", "desc v2", "body v2"),
+            detail=skill_approval_detail("skill-one", "desc v2", "body v2"),
+        )
         manager.update("skill-one", "desc v2", "body v2")
         assert "body v2" in manager.read("skill-one")
-        _approve(gate, "skill-one", binding=skill_delete_binding("skill-one"), detail=skill_delete_detail("skill-one"))
+        _approve(
+            gate,
+            "skill-one",
+            binding=skill_delete_binding("skill-one"),
+            detail=skill_delete_detail("skill-one"),
+        )
         manager.delete("skill-one")
         assert manager.list_skills() == []
 
     def test_create_existing_and_update_missing_refused(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         manager, gate = _approved_manager(tmp_path)
-        _approve(gate, "dup", binding=skill_approval_binding("dup", "desc", "body"), detail=skill_approval_detail("dup", "desc", "body"))
-        _approve(gate, "ghost", binding=skill_approval_binding("ghost", "desc", "body"), detail=skill_approval_detail("ghost", "desc", "body"))
+        _approve(
+            gate,
+            "dup",
+            binding=skill_approval_binding("dup", "desc", "body"),
+            detail=skill_approval_detail("dup", "desc", "body"),
+        )
+        _approve(
+            gate,
+            "ghost",
+            binding=skill_approval_binding("ghost", "desc", "body"),
+            detail=skill_approval_detail("ghost", "desc", "body"),
+        )
         manager.create("dup", "desc", "body")
-        _approve(gate, "dup", binding=skill_approval_binding("dup", "desc", "body"), detail=skill_approval_detail("dup", "desc", "body"))
+        _approve(
+            gate,
+            "dup",
+            binding=skill_approval_binding("dup", "desc", "body"),
+            detail=skill_approval_detail("dup", "desc", "body"),
+        )
         with pytest.raises(SkillValidationError):
             manager.create("dup", "desc", "body")
         with pytest.raises(SkillValidationError):
@@ -297,7 +334,12 @@ class TestManageSkill:
     def test_path_escapes_refused(self, tmp_path) -> None:  # type: ignore[no-untyped-def]
         manager, gate = _approved_manager(tmp_path)
         for bad in ("../escape", "a/b", "..", "", "UPPER case", "-leading"):
-            _approve(gate, bad, binding=skill_approval_binding(bad, "desc", "body"), detail=skill_approval_detail(bad, "desc", "body"))
+            _approve(
+                gate,
+                bad,
+                binding=skill_approval_binding(bad, "desc", "body"),
+                detail=skill_approval_detail(bad, "desc", "body"),
+            )
         for bad in ("../escape", "a/b", "..", "", "UPPER case", "-leading"):
             with pytest.raises(SkillValidationError):
                 manager.create(bad, "desc", "body")

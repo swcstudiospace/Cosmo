@@ -630,9 +630,9 @@
       "reason": "Copies the reviewed Ultrathink readiness keys (READINESS_ENV_KEYS) from the supplied environment for the setup check."
     },
     {
-      "site": "omega_prime/providers/registry.py:228:mapping.get",
+      "site": "omega_prime/providers/registry.py:248:mapping.get",
       "symbol": "provider_available",
-      "source_sha256": "8dee51d2d23af8b68434a5bcd725619138157af8d7ae81f6595df5cf7da4fd92",
+      "source_sha256": "ba1d59b586f104b472b9bb98e1b8fe7f9f318c680c9ba96b1cd6b57cc53fcb6e",
       "names": [
         "AI_GATEWAY_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN",
         "AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_SECRET_ACCESS_KEY",

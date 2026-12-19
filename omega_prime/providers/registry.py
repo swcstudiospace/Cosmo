@@ -94,7 +94,11 @@ class ProviderRegistry:
             self._scoped_generations[scope] = self._scoped_generations.get(scope, 0) + 1
 
     def register(
-        self, provider: Provider, *, scope: str | None = None, _allow_builtin: bool = False
+        self,
+        provider: Provider,
+        *,
+        scope: str | None = None,
+        _allow_builtin: bool = False,
     ) -> None:
         """Register a provider; same-name re-registration overwrites."""
         if not isinstance(provider, Provider):

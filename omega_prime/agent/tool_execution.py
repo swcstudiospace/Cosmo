@@ -236,12 +236,18 @@ def _raw_identity(call: Any) -> tuple[str, str | None]:
     if isinstance(call, ToolCall):
         return call.name, call.call_id
     if isinstance(call, dict):
-        function = call.get("function") if isinstance(call.get("function"), dict) else call
+        function = (
+            call.get("function") if isinstance(call.get("function"), dict) else call
+        )
         call_id = call.get("id") or call.get("tool_call_id")
     else:
         function = getattr(call, "function", None) or call
         call_id = getattr(call, "id", None) or getattr(call, "tool_call_id", None)
-    name = function.get("name") if isinstance(function, dict) else getattr(function, "name", None)
+    name = (
+        function.get("name")
+        if isinstance(function, dict)
+        else getattr(function, "name", None)
+    )
     if not isinstance(name, str):
         name = ""
     return name, call_id if isinstance(call_id, str) else None
