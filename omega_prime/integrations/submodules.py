@@ -72,10 +72,6 @@ def submodule_status(root: Path, name: str, marker: str) -> tuple[str, str]:
     return "absent", f"{name} submodule absent (expected post-port state)"
 
 
-def submodule_state(root: Path, name: str, marker: str) -> str:
-    """The message half of :func:`submodule_status`."""
-    return submodule_status(root, name, marker)[1]
-
 
 def check_submodules(root: Path) -> tuple[bool | None, str]:
     """Report submodule state; absence is expected and never fails.

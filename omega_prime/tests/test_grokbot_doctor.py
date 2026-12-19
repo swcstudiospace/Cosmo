@@ -58,7 +58,7 @@ def test_doctor_submodule_check_names_a_file_at_the_path_as_corrupt(
     tmp_path: Path,
 ) -> None:
     # F-6/F-7: the doctor shares the setup check's classifier
-    # (integrations.submodules.submodule_state), so a regular file at
+    # (integrations.submodules.submodule_status), so a regular file at
     # the prime-agent path is corrupt in both outputs — not "absent".
     (tmp_path / "prime-agent").write_text("not a directory", encoding="utf-8")
     check = GrokBotDoctor(root=tmp_path)._check_submodule()
