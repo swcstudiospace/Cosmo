@@ -27,6 +27,7 @@
 - [CI runner fleet](ci-runners.md)
 - [CI runner repository setup](ci-runners-repo-setup.md)
 - [Substrate surface](substrate.md)
+- [Substrate leverage census](substrate-leverage/census.md)
 - [FAQ](faq.md)
 - [Marketing](marketing.md)
 
