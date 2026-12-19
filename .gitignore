@@ -9,9 +9,6 @@
 openhands
 openhands-stable.tgz
 
-# Review-bot verdict artifacts. Run output, bound to one head SHA; never PR content.
-/.muse-review-artifacts/
-
 # Secrets
 .env
 .env.*
