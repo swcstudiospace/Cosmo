@@ -1,0 +1,48 @@
+{
+  "task_id": "pr148-magic-filter-revert",
+  "bot": "bot-00-omega-prime",
+  "started_at": "2026-12-19T12:30:00Z",
+  "completed_at": "2026-12-19T12:36:00Z",
+  "commands": [
+    {
+      "cmd": "git diff --exit-code cc085847 -- requirements-lock.txt",
+      "exit_code": 0,
+      "duration_s": 0.01,
+      "output_tail": "no output: requirements-lock.txt matches the pre-bump base commit"
+    },
+    {
+      "cmd": "rg -n \"magic_filter|from magic\" --type py .",
+      "exit_code": 1,
+      "duration_s": 0.05,
+      "output_tail": "no matches: no first-party Python imports magic_filter; it is only a transitive dependency of aiogram"
+    },
+    {
+      "cmd": "python3 -m pytest omega_prime/tests/test_zero_dep_metrics.py omega_prime/tests/test_grokbot_plugin_stdio.py -q -p no:cacheprovider",
+      "exit_code": 1,
+      "duration_s": 0.02,
+      "output_tail": "No module named pytest"
+    }
+  ],
+  "claims": [
+    {
+      "claim": "The magic-filter pin is back at 1.0.12, so the lock matches the base commit",
+      "evidence_command_index": 0
+    },
+    {
+      "claim": "No repository code imports magic_filter directly",
+      "evidence_command_index": 1,
+      "expects_failure": true
+    }
+  ],
+  "unverified": [
+    "magic-filter 2.0.0 compatibility with aiogram 3.32.0 was not checked. Neither aiogram nor magic-filter is installed here, and there is no network access. The pin was reverted instead of being confirmed",
+    "The lock tests (test_zero_dep_metrics.py, test_grokbot_plugin_stdio.py) did not run because pytest is not installed in this environment (command 2)",
+    "pip install -r requirements-lock.txt and pip check were not run because there is no network access",
+    "rule adherence by future agents"
+  ],
+  "files_changed": ["requirements-lock.txt"],
+  "contract_changes": [],
+  "rollback_plan": "Re-apply the Dependabot bump after confirming that aiogram accepts magic-filter 2.x and the suite passes against it",
+  "approvals": [],
+  "approved_by": null
+}
