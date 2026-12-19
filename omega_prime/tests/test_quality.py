@@ -160,6 +160,35 @@ def test_gates_run_warns_only_for_legs_on_fallback_interpreter(
         )
 
 
+def test_builtin_leg_missing_module_names_server_interpreter(tmp_path, monkeypatch):
+    # A production venv without pytest fails the discovered leg; the output
+    # names that interpreter, and a declared argv runs unchanged without it.
+    monkeypatch.setattr(sys, "executable", "/srv/prod/bin/python3")
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    repo = tmp_path / "app"
+    (repo / "tests").mkdir(parents=True)
+    seen: list[list[str]] = []
+
+    def run(argv, timeout=120, cwd=None):
+        seen.append(list(argv))
+        return {"exit_code": 1, "stdout": "", "stderr": "No module named pytest"}
+
+    client = QualityClient(QualityContext(root=str(repo), run=run))
+    output = client.gates_run()["gates"]["pytest"]["output"]
+    assert seen == [["/srv/prod/bin/python3", "-m", "pytest", "-q"]]
+    assert "server interpreter /srv/prod/bin/python3" in output
+    assert "omega-desk-gates.json" in output
+
+    declared = ["python3", "-m", "pytest", "-q"]
+    (repo / "omega-desk-gates.json").write_text(
+        json.dumps([{"name": "pytest", "argv": declared}]), encoding="utf-8"
+    )
+    seen.clear()
+    again = client.gates_run()["gates"]["pytest"]
+    assert seen == [declared]
+    assert again["output"] == "No module named pytest"
+
+
 def test_greptile_actions(tmp_path):
     greptile = FakeGreptile()
     client = QualityClient(_ctx(tmp_path, greptile=greptile))

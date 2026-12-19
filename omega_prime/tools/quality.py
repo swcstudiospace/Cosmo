@@ -370,15 +370,17 @@ class QualityClient:
                 result = run(argv, timeout)
             if not isinstance(result, dict):
                 result = {"exit_code": 127, "stdout": "", "stderr": "no object"}
+            exit_code = result.get("exit_code", 127)
+            output = ((result.get("stdout") or "") + (result.get("stderr") or ""))[
+                -2500:
+            ]
+            # Only unsandboxed legs ran on the server interpreter; sandboxed
+            # gates returned above with their own record.
             gates[name] = {
-                "exit_code": result.get("exit_code", 127),
-                "output": ((result.get("stdout") or "") + (result.get("stderr") or ""))[
-                    -2500:
-                ],
+                "exit_code": exit_code,
+                "output": output
+                + _interpreter_hint(argv, python, exit_code, output),
             }
-            gates[name]["output"] += _interpreter_hint(
-                argv, python, gates[name]["exit_code"], gates[name]["output"]
-            )
         return {"ok": all(g["exit_code"] == 0 for g in gates.values()), "gates": gates}
 
     def _sandboxed_gate(
