@@ -40,7 +40,7 @@
       "evidence_command_index": 0
     },
     {
-      "claim": "Review artifacts under .muse-review-artifacts/ are ignored and cannot be re-added by a plain git add",
+      "claim": "Review artifacts under .muse-review-artifacts/ are ignored by default (git check-ignore matches them); a forced git add -f can still stage them",
       "evidence_command_index": 1
     },
     {
