@@ -10,12 +10,23 @@ EXPECTED state, not a setup failure — this supersedes the shipped v19
 behaviour, under which an empty ``prime-agent`` checkout failed setup
 (conflict C2; the v19 milestone record is revised accordingly).
 
-This check only reports the observed state; it never fails setup.
+This check only reports the observed state; it never fails setup. The
+report names exactly what was observed — which marker is missing, what
+entries a partial checkout actually holds, or a non-directory path in
+the way — so a partial or corrupt legacy checkout stays inspectable in
+the setup output instead of passing silently.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+
+INIT_COMMAND = "git submodule update --init --recursive"
+EMPTY_PRIME = (
+    "prime-agent submodule is empty (expected post-port state; the "
+    "submodule is retired by the three-agent port). A legacy checkout "
+    f"can be restored with: {INIT_COMMAND}"
+)
 
 
 def _state(root: Path, name: str, marker: str) -> str:
@@ -24,11 +35,22 @@ def _state(root: Path, name: str, marker: str) -> str:
         return (
             f"{name} submodule populated (legacy checkout; removal scheduled in Wave 7)"
         )
-    if checkout.is_dir() and any(checkout.iterdir()):
+    if checkout.is_file():
         return (
-            f"{name} submodule partially populated "
-            "(legacy checkout; removal scheduled in Wave 7)"
+            f"{name} submodule path is a file, not a checkout directory "
+            "(corrupt legacy state; removal scheduled in Wave 7)"
         )
+    if checkout.is_dir():
+        entries = sorted(entry.name for entry in checkout.iterdir())
+        if entries:
+            listed = ", ".join(entries[:5])
+            if len(entries) > 5:
+                listed += f", +{len(entries) - 5} more"
+            return (
+                f"{name} submodule partially populated "
+                f"(marker {marker} missing; {len(entries)} entries present: "
+                f"{listed}; legacy checkout; removal scheduled in Wave 7)"
+            )
     return f"{name} submodule absent (expected post-port state)"
 
 
@@ -37,7 +59,8 @@ def check_submodules(root: Path) -> tuple[bool, str]:
 
     ``prime-agent`` (marker ``Cargo.toml``) and ``redteam`` (marker
     ``package.json``) are both retired submodules: populated, partial
-    and absent checkouts all pass, with the state named in the detail.
+    and absent checkouts all pass, with the observed state — including
+    what a partial checkout actually contains — named in the detail.
     """
     prime = _state(root, "prime-agent", "Cargo.toml")
     redteam = _state(root, "redteam", "package.json")

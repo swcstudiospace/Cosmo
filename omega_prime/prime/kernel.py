@@ -205,19 +205,28 @@ class KernelConnector:
         return self._kernel_for(self._base, self._run_child)
 
     @staticmethod
-    def _guarded(call: Callable[[], Any]) -> Any:
-        """Degrade cleanly when the kernel/native bridge is absent.
+    def _load_bridge(entry: Callable[[], Any]) -> Any:
+        """Run one bridge-entry step and return what it loaded.
 
         Post-port (three-agent port Wave 4): the prime-agent checkout and
         its native bridge are retired (deleted in Wave 7), so a missing
-        bridge is an expected state. Bridge entry failures
-        (``ImportError``/``OSError`` from the pinned runtime or the
-        native extension) surface as one explicit typed unavailable
-        result instead of leaking loader errors to the host. Genuine
-        connector errors (``PrimeError``) pass through unchanged.
+        bridge is an expected state. Failures *while entering* the bridge
+        — ``ImportError``/``OSError`` from importing the pinned runtime,
+        loading the native extension or constructing the kernel — surface
+        as one explicit typed unavailable result instead of leaking
+        loader errors to the host.
+
+        Only the entry step is converted. Each method loads its bridge
+        pieces through here first, then invokes the loaded operation
+        *outside* the guard: an ``OSError`` raised while the operation
+        actually runs (a filesystem failure writing goal state, a
+        subprocess failure inside a bash cell) is a genuine runtime
+        error and propagates unchanged, never disguised as an absent
+        bridge. Genuine connector errors (``PrimeError``) pass through
+        unchanged.
         """
         try:
-            return call()
+            return entry()
         except (ImportError, OSError) as exc:
             raise PrimeError(
                 "unavailable",
@@ -225,86 +234,120 @@ class KernelConnector:
             ) from exc
 
     def cell(self, request: CellRequest) -> dict:
-        return self._guarded(lambda: _run(self._kernel().execute(request.code)))
+        kernel = self._load_bridge(self._kernel)
+        return _run(kernel.execute(request.code))
 
     def factory_run(self, request: FactoryRunRequest) -> dict:
-        def _call() -> dict:
-            _enable_factory(self._base)
+        def _entry() -> Any:
+            from omega_prime.prime_kernel.checkout import ensure_runtime_imported
             from omega_prime.prime_kernel.factory_api import factory_run
 
-            return _run(factory_run(request.spec_id, name=request.name))
+            ensure_runtime_imported()
+            return factory_run
 
-        return self._guarded(_call)
+        run = self._load_bridge(_entry)
+        _enable_factory(self._base)
+        return _run(run(request.spec_id, name=request.name))
 
     def factory_status(self, request: RunRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
+            from omega_prime.prime_kernel.checkout import ensure_runtime_imported
             from omega_prime.prime_kernel.factory_api import factory_status
 
-            return _run(factory_status(request.run_id))
+            ensure_runtime_imported()
+            return factory_status
 
-        return self._guarded(_call)
+        status = self._load_bridge(_entry)
+        return _run(status(request.run_id))
 
     def factory_stop(self, request: RunRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
+            from omega_prime.prime_kernel.checkout import ensure_runtime_imported
             from omega_prime.prime_kernel.factory_api import factory_stop
 
-            return _run(factory_stop(request.run_id))
+            ensure_runtime_imported()
+            return factory_stop
 
-        return self._guarded(_call)
+        stop = self._load_bridge(_entry)
+        return _run(stop(request.run_id))
 
     def factory_resume(self, request: RunRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
+            from omega_prime.prime_kernel.checkout import ensure_runtime_imported
             from omega_prime.prime_kernel.factory_api import factory_resume
 
-            return _run(factory_resume(request.run_id))
+            ensure_runtime_imported()
+            return factory_resume
 
-        return self._guarded(_call)
+        resume = self._load_bridge(_entry)
+        return _run(resume(request.run_id))
 
     def factory_graph(self, request: FactoryGraphRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
+            from omega_prime.prime_kernel.checkout import ensure_runtime_imported
             from omega_prime.prime_kernel.factory_api import factory_graph
 
-            return factory_graph(request.ref)
+            ensure_runtime_imported()
+            return factory_graph
 
-        return self._guarded(_call)
+        graph = self._load_bridge(_entry)
+        return graph(request.ref)
 
     def bash(self, request: BashRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
             from omega_prime.prime_kernel.bash_api import run_bash
 
             self._kernel()
-            return _run(run_bash(request.command))
+            return run_bash
 
-        return self._guarded(_call)
+        run_bash = self._load_bridge(_entry)
+        return _run(run_bash(request.command))
 
     def skill_list(self, request: SkillListRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
             from omega_prime.prime_kernel.skills import list_skills
 
-            return {"skills": list_skills()}
+            return list_skills
 
-        return self._guarded(_call)
+        list_skills = self._load_bridge(_entry)
+        return {"skills": list_skills()}
 
     def crates(self, request: CratesRequest) -> dict:
-        from omega_prime.prime_kernel.native import native_status
+        def _probe() -> dict:
+            from omega_prime.prime_kernel.native import native_status
 
-        return native_status()
+            return native_status()
+
+        # crates *is* the bridge probe: importing and probing the native
+        # extension is its whole operation, and it has no host-side
+        # effects whose errors could be masked, so the entry guard
+        # covers the probe call itself.
+        return self._load_bridge(_probe)
 
     def goal(self, request: GoalCommandRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
             from omega_prime.prime_kernel.bound import apply_goal
+            from omega_prime.prime_kernel.native import load_extension
 
-            return apply_goal(self._base, request.args)
+            # Pre-load the extension here, at bridge entry; the call
+            # inside apply_goal then reuses the cached module, so the
+            # operation's own filesystem errors stay unmasked.
+            load_extension()
+            return apply_goal
 
-        return self._guarded(_call)
+        apply_goal = self._load_bridge(_entry)
+        return apply_goal(self._base, request.args)
 
     def autonomous(self, request: AutonomousCommandRequest) -> dict:
-        def _call() -> dict:
+        def _entry() -> Any:
             from omega_prime.prime_kernel.bound import apply_autonomous
+            from omega_prime.prime_kernel.native import load_extension
 
-            return apply_autonomous(self._base, request.args)
+            load_extension()
+            return apply_autonomous
 
-        return self._guarded(_call)
+        apply_autonomous = self._load_bridge(_entry)
+        return apply_autonomous(self._base, request.args)
 
 
 def _enable_factory(root: Path) -> None:
