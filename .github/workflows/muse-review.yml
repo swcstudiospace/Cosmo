@@ -23,13 +23,18 @@
 # Base-governed resolution (review-hardening, 2026-12-19): the pin that
 # grades a PR is read from the PR's BASE branch at run time (see the
 # "Resolve reviewer from the PR base branch" step), never from the
-# executing caller file. A branch cut before a reviewer upgrade reviews
-# under current law on its next run - the console train sat scoreless
-# until main was merged into every branch precisely because each
-# branch's own caller pinned the pre-legs reviewer - and a PR can never
-# choose its own judge by editing its branch's caller. The local
-# REVIEWER_REF below remains as the executing caller's declaration,
-# used only for drift comparison; drift is printed on the verdict.
+# pin value in the executing caller file. A branch cut before a reviewer
+# upgrade reviews under current law on its next run - the console train
+# sat scoreless until main was merged into every branch precisely
+# because each branch's own caller pinned the pre-legs reviewer - and
+# editing the pin in a branch's caller cannot choose that PR's judge,
+# because the value is never read from the executing file. The boundary
+# is stated in full at the resolution step: the workflow file itself
+# executes from the PR's merge ref, so wholesale workflow rewrites are
+# bounded by diff visibility and the verdict's declared pin, not by
+# this step. The local REVIEWER_REF below remains as the executing
+# caller's declaration, used only for drift comparison; drift is
+# printed on the verdict.
 name: Muse Review
 
 on:
