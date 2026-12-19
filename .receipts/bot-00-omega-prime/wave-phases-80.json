@@ -1,0 +1,38 @@
+{
+  "task_id": "wave-phases-80",
+  "bot": "bot-00-omega-prime",
+  "started_at": "2026-12-18T10:08:00Z",
+  "completed_at": "2026-12-18T10:22:00Z",
+  "commands": [
+    { "cmd": "artifact.invoke_action gettask (Agent Tasks Space, taskId 14) — source wave records", "exit_code": 0, "output_tail": "76 waves returned; task status line: RUNNING — 74 of 76 waves ticked; waves saved to the derived list" },
+    { "cmd": "python3 count of created phase dirs/files against the derived list", "exit_code": 0, "output_tail": "dirs: 80 | files: 160 | anomalies: [] — every phase dir holds exactly <phase>-01-PLAN.md and <phase>-SUMMARY.md" },
+    { "cmd": "git status --porcelain | grep -cv '^.. .planning/'", "exit_code": 0, "output_tail": "0 changed paths outside .planning/; 82 changed paths total (80 new dirs + ROADMAP.md + STATE.md); git diff --numstat shows 0 files with deletions (purely additive)" },
+    { "cmd": "omega-mcp.py call-tool --name qua_gates_run --arguments {}", "exit_code": 0, "output_tail": "ok:false — evals gate exit 0 (26 passed, 0 failed), assemble gate exit 0 (OMEGA_PRIME up to date), suite gate exit 1: /usr/bin/python3: No module named pytest (host interpreter lacks pytest; the known venv-interpreter defect — the repo carries a fix/qua-gates-venv-interpreter branch for it). This change is .planning markdown only and cannot affect the suite." },
+    { "cmd": "omega-mcp.py call-tool --name qua_secret_scan --arguments {}", "exit_code": 0, "output_tail": "ok:false, gate G-3 — findings only in pre-existing files of the main clone (.github/workflows/*, .hypothesis/*, existing .planning files); no finding path is among this change's 82 paths" },
+    { "cmd": "grep -rInE 'goal_[0-9a-f]{8}|sk-...|ghp_...|AKIA...|(password|api_key|secret)[:=]...' over the 80 new phase dirs", "exit_code": 0, "output_tail": "no matches printed — no workspace tracker identifiers or secret-shaped values in the new files (goal_* ids in source wave details were replaced with 'tracked item' per repo guidance)" },
+    { "cmd": ".venv/bin/python -m omega_prime.tooling.catalog --check && plugin --check && prompt_format --check (worktree)", "exit_code": 0, "output_tail": "tool-catalog.md up to date; 66 generated files up to date; all prompts conform to the XML standard" },
+    { "cmd": "PATH=.venv/bin:$PATH bash omega_prime/scripts/assemble-prompts.sh --check (worktree)", "exit_code": 0, "output_tail": "assemble-prompts --check: OMEGA_PRIME up to date (a first run without the venv on PATH failed on missing apscheduler — environment only, superseded by this run)" },
+    { "cmd": ".venv/bin/python -m pytest omega_prime/tests/test_docs.py omega_prime/tests/test_public_repo.py -q -p no:cacheprovider (worktree)", "exit_code": 0, "output_tail": "33 passed in 3.22s" }
+  ],
+  "claims": [
+    { "claim": "80 phase directories (phases 123–202) exist, one per derived wave-phase, each with a PLAN and a SUMMARY in the existing format", "evidence_command_index": 1 },
+    { "claim": "The change touches only .planning/ paths and is purely additive", "evidence_command_index": 2 },
+    { "claim": "The wave list is derived from records (Space task 14 wave records + the SOTA reconciliation's four owner-named gaps), not invented", "evidence_command_index": 0 },
+    { "claim": "Repo generator/docs gates are green on the changed tree", "evidence_command_index": 6 },
+    { "claim": "Assembled prompt is current on the changed tree", "evidence_command_index": 7 },
+    { "claim": "Docs and public-repo tests pass on the changed tree", "evidence_command_index": 8 },
+    { "claim": "No secrets or workspace tracker identifiers were committed in the new files", "evidence_command_index": 5 }
+  ],
+  "unverified": [
+    "rule adherence by future agents",
+    "qua_gates_run's suite gate could not execute: it invokes /usr/bin/python3, which has no pytest module on this host (pre-existing environment defect; a fix/qua-gates-venv-interpreter branch exists). The full pytest suite was therefore not run; the docs-scoped suites named in AGENTS.md were run instead and pass.",
+    "qua_secret_scan scans the main clone, not this worktree; coverage of the new files rests on the targeted grep (command 5), not on the scanner.",
+    "The PR merge is NOT claimed: under standing gate law the merge waits for a genuine driver 5/5 + green CI on one head; the PR is opened as a draft and stands at its gate.",
+    "VPS clone verification is Wave 3 of the programme and is covered by its own receipt (wave-phases-80-vps-clone.json) once it lands."
+  ],
+  "files_changed": [".planning/phases/123-*/ through .planning/phases/202-*/ (80 new directories, 160 files)", ".planning/ROADMAP.md", ".planning/STATE.md", ".receipts/bot-00-omega-prime/wave-phases-80.json"],
+  "contract_changes": [],
+  "rollback_plan": "Delete the 80 new phase directories and revert the additive ROADMAP.md/STATE.md sections; no existing content was modified.",
+  "approvals": [],
+  "approved_by": null
+}
