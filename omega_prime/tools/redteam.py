@@ -46,6 +46,7 @@ REMOVED_REDTEAM_TOOL_NAMES = (
     "tempest_black_workflow",
     "tempest_black_cover",
     "tempest_black_noise",
+    "tempest_black_exfil",
     "tempest_blue_gaps",
     "tempest_blue_rules",
     "tempest_blue_hardening",
@@ -54,7 +55,6 @@ REMOVED_REDTEAM_TOOL_NAMES = (
     "tempest_white_evidence",
     "tempest_white_report",
     "tempest_white_roe",
-    "tempest_purple_cycle",
 )
 
 
