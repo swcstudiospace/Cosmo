@@ -29,7 +29,14 @@ EMPTY_PRIME = (
 )
 
 
-def _state(root: Path, name: str, marker: str) -> str:
+def submodule_state(root: Path, name: str, marker: str) -> str:
+    """Classify one submodule checkout's on-disk state.
+
+    This is the single classifier for submodule state: the setup check
+    (``check_submodules``) and the grokbot doctor both report its
+    wording, so the two surfaces can never disagree about the same
+    on-disk state.
+    """
     checkout = root / name
     if (checkout / marker).is_file():
         return (
@@ -62,6 +69,6 @@ def check_submodules(root: Path) -> tuple[bool, str]:
     and absent checkouts all pass, with the observed state — including
     what a partial checkout actually contains — named in the detail.
     """
-    prime = _state(root, "prime-agent", "Cargo.toml")
-    redteam = _state(root, "redteam", "package.json")
+    prime = submodule_state(root, "prime-agent", "Cargo.toml")
+    redteam = submodule_state(root, "redteam", "package.json")
     return True, f"{prime}; {redteam}"

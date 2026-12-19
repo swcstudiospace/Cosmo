@@ -54,6 +54,36 @@ def _contracts_tree(tmp_path: Path) -> Path:
     return tmp_path
 
 
+def test_doctor_submodule_check_names_a_file_at_the_path_as_corrupt(
+    tmp_path: Path,
+) -> None:
+    # F-6/F-7: the doctor shares the setup check's classifier
+    # (integrations.submodules.submodule_state), so a regular file at
+    # the prime-agent path is corrupt in both outputs — not "absent".
+    (tmp_path / "prime-agent").write_text("not a directory", encoding="utf-8")
+    check = GrokBotDoctor(root=tmp_path)._check_submodule()
+    assert check.status == "PASS"
+    assert "prime-agent submodule path is a file" in check.message
+
+
+def test_doctor_submodule_check_names_a_partial_checkout_as_partial(
+    tmp_path: Path,
+) -> None:
+    checkout = tmp_path / "prime-agent"
+    checkout.mkdir()
+    (checkout / "stray.txt").write_text("junk", encoding="utf-8")
+    check = GrokBotDoctor(root=tmp_path)._check_submodule()
+    assert check.status == "PASS"
+    assert "prime-agent submodule partially populated" in check.message
+    assert "marker Cargo.toml missing" in check.message
+
+
+def test_doctor_submodule_check_absent_state(tmp_path: Path) -> None:
+    check = GrokBotDoctor(root=tmp_path)._check_submodule()
+    assert check.status == "PASS"
+    assert "prime-agent submodule absent (expected post-port state)" in check.message
+
+
 def test_doctor_run_all_checks():
     doctor = GrokBotDoctor()
     checks = doctor.run_all_checks(check_port=59123)

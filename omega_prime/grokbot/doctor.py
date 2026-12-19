@@ -32,6 +32,7 @@ from omega_prime.grokbot.manifest import (
     lint_template,
 )
 from omega_prime.grokbot.security import is_loopback_host
+from omega_prime.integrations.submodules import submodule_state
 from omega_prime.integrations.ultrathink import ultrathink_readiness
 
 TOKEN_ENV = "MCP_AUTH_TOKEN"
@@ -450,22 +451,18 @@ class GrokBotDoctor:
         # is the expected state and passes; a populated checkout is a
         # legacy state that also passes. This check never fails or
         # warns on submodule state (supersedes the v19 FAIL behaviour,
-        # conflict C2).
-        submodule_path = self.root / "prime-agent"
-        has_checkout = submodule_path.is_dir() and any(submodule_path.iterdir())
-        if has_checkout:
-            message = (
-                "prime-agent submodule is populated "
-                "(legacy checkout; removal scheduled in Wave 7)"
-            )
-        else:
-            message = "prime-agent submodule absent (expected post-port state)"
+        # conflict C2). The state wording itself is owned by
+        # omega_prime.integrations.submodules (submodule_state), the
+        # same classifier the setup check reports, so the doctor and
+        # setup outputs cannot disagree about the same on-disk state —
+        # a regular file at the path is corrupt in both, and a partial
+        # marker-less checkout is partial in both.
         return DiagnosticCheck(
             id="submodule_prime_agent",
             category="Repository",
             title="prime-agent Submodule",
             status="PASS",
-            message=message,
+            message=submodule_state(self.root, "prime-agent", "Cargo.toml"),
         )
 
     def _check_prompt(self) -> DiagnosticCheck:

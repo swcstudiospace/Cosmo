@@ -152,3 +152,109 @@ def test_factory_runtime_absent_is_unavailable(
     with pytest.raises(PrimeError) as excinfo:
         connector.factory_status(RunRequest.from_dict(_versioned(run_id="run-1")))
     assert excinfo.value.code == "unavailable"
+
+
+# --- F-5: the Prime provider wrapper converts bridge absence -------------
+
+
+def test_provider_wrapper_converts_missing_bridge_to_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omega_prime.providers import prime as prime_provider
+    from omega_prime.providers.base import ProviderError
+
+    def _not_built() -> Any:
+        raise ImportError("omega_prime_prime extension is not built")
+
+    monkeypatch.setattr(
+        "omega_prime.prime_kernel.native.load_extension", _not_built
+    )
+    with pytest.raises(ProviderError, match="unavailable"):
+        prime_provider.load_extension()
+
+
+def test_provider_wrapper_passes_the_extension_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from omega_prime.providers import prime as prime_provider
+
+    sentinel = object()
+    monkeypatch.setattr(
+        "omega_prime.prime_kernel.native.load_extension", lambda: sentinel
+    )
+    assert prime_provider.load_extension() is sentinel
+
+
+# --- F-8: ensure_runtime_imported fails closed on a partial checkout -----
+
+
+def _fake_runtime_src(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from omega_prime.prime_kernel import checkout
+
+    src = tmp_path / "prime-agent-runtime" / "src"
+    monkeypatch.setattr(checkout, "runtime_src", lambda: src)
+    monkeypatch.setattr(checkout, "_RUNTIME", None)
+    return src
+
+
+def test_runtime_import_absent_checkout_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from omega_prime.prime_kernel import checkout
+
+    src = _fake_runtime_src(tmp_path, monkeypatch)
+    with pytest.raises(ImportError, match="prime runtime unavailable"):
+        checkout.ensure_runtime_imported()
+    assert str(src) not in sys.path
+
+
+def test_runtime_import_partial_checkout_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from omega_prime.prime_kernel import checkout
+
+    src = _fake_runtime_src(tmp_path, monkeypatch)
+    package = src / "rlm"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    # bash/factory/harness/repl are missing: a partial checkout must not
+    # be put on sys.path, where the import could fall through to a
+    # shadowing rlm module elsewhere.
+    with pytest.raises(ImportError, match="prime runtime unavailable"):
+        checkout.ensure_runtime_imported()
+    assert str(src) not in sys.path
+
+
+def test_runtime_import_complete_checkout_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from omega_prime.prime_kernel import checkout
+
+    src = _fake_runtime_src(tmp_path, monkeypatch)
+    package = src / "rlm"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    for name in ("bash", "factory", "harness", "repl"):
+        (package / f"{name}.py").write_text("VALUE = 1\n", encoding="utf-8")
+    saved = {
+        key: sys.modules.get(key)
+        for key in ("rlm", "rlm.bash", "rlm.factory", "rlm.harness", "rlm.repl")
+    }
+    try:
+        runtime = checkout.ensure_runtime_imported()
+        assert runtime is sys.modules["rlm"]
+        assert str(src) in sys.path
+    finally:
+        for key, prior in saved.items():
+            if prior is None:
+                sys.modules.pop(key, None)
+            else:
+                sys.modules[key] = prior
+        if str(src) in sys.path:
+            sys.path.remove(str(src))
