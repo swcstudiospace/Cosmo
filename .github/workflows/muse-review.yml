@@ -186,13 +186,15 @@ jobs:
           fi
           rm -f "$err_file"
           # Anchor to the live env line (a commented-out REVIEWER_REF must
-          # never win) and tolerate quoting/spacing: take the first
-          # non-comment REVIEWER_REF line, then its first 40-hex value.
-          base_pin="$(printf '%s' "$caller_b64" | base64 -d | grep -E '^[[:space:]]*REVIEWER_REF:' | head -1 | grep -oE '[0-9a-f]{40}' | head -1 || true)"
-          if ! printf '%s' "$base_pin" | grep -qE '^[0-9a-f]{40}$'; then
+          # never win), strip the key and any surrounding quotes, then
+          # require the WHOLE token to be exactly 40 hex - a longer hex
+          # run is rejected, never truncated into a pin (PR #156, F-12).
+          pin_token="$(printf '%s' "$caller_b64" | base64 -d | grep -E '^[[:space:]]*REVIEWER_REF:' | head -1 | sed -E 's/^[[:space:]]*REVIEWER_REF:[[:space:]]*//; s/^["'\'']//; s/["'\''][[:space:]]*$//' || true)"
+          if ! printf '%s' "$pin_token" | grep -qE '^[0-9a-f]{40}$'; then
             echo "::error::no 40-hex REVIEWER_REF pin on the base branch muse-review.yml's REVIEWER_REF line; refusing to review" >&2
             exit 1
           fi
+          base_pin="$pin_token"
           # The local pin is PR-controlled text: only a clean 40-hex value
           # is ever echoed into an output; anything else is reported as
           # "invalid" so it cannot inject extra GITHUB_OUTPUT lines.
