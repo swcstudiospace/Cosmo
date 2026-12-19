@@ -128,6 +128,7 @@
     "pip install -r requirements-lock.txt and pip check were not run because there is no network access",
     "magic-filter 1.0.12 and 2.0.0 compatibility with aiogram 3.32.0 was not checked at runtime: neither aiogram nor magic-filter is installed (command 6)",
     "No complete review of this PR exists. The last shadow review was capped at 4/5 and not gate-eligible",
+    "The resolutions entries are self-attested, not verified: their evidence (PR title correction, disposition comment, PyPI metadata check, later review rounds) is not reproducible from this diff, cites no command in this receipt, is dated after completed_at, and approved_by is null. unverified[0], unverified[3], and unverified[4] remain open",
     "rule adherence by future agents"
   ],
   "files_changed": [
@@ -141,21 +142,21 @@
   "resolutions": [
     {
       "item": "unverified[0] PR title describes the Dependabot bump",
-      "status": "resolved",
+      "status": "self_attested",
       "evidence": "PR title corrected 2026-12-20 by the PR fix-up lane to 'chore: ignore .muse-review-artifacts/ shadow-review output (magic-filter 2.0.0 bump not viable: aiogram 3.32 requires <1.1)'; disposition comment https://github.com/swcstudiospace/Omega-Prime/pull/148#issuecomment-7871713321",
-      "resolved_at": "2026-12-20"
+      "attested_at": "2026-12-20"
     },
     {
       "item": "unverified[3] magic-filter compatibility with aiogram 3.32.0 not checked",
-      "status": "resolved",
+      "status": "self_attested",
       "evidence": "PyPI metadata for aiogram 3.32.0 declares requires_dist magic-filter<1.1,>=1.0.12 (checked 2026-12-20). The current pin 1.0.12 is in range; 2.0.0 is outside it, so the Dependabot bump would make requirements-lock.txt inconsistent. The fix loop's revert was correct.",
-      "resolved_at": "2026-12-20"
+      "attested_at": "2026-12-20"
     },
     {
       "item": "unverified[4] no complete review of this PR exists",
-      "status": "resolved",
+      "status": "self_attested",
       "evidence": "Two full Muse Code Review driver rounds have since run on this PR (round 1 verdict 2026-12-19T13:03Z; round 2 on head 86c4230 after the main merge and title correction, reviewer self-assessment 5/5).",
-      "resolved_at": "2026-12-20"
+      "attested_at": "2026-12-20"
     }
   ]
 }
