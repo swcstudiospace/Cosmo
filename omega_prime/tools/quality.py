@@ -351,7 +351,11 @@ class QualityClient:
         log. Enabled-but-absent entries carry ``degraded`` naming
         ``sandbox_unavailable: <cause>``, report ``ok False`` upstream via
         exit 127, and never execute the argv.
+        The host interpreter path from ``_python()`` is swapped for
+        ``python3`` so the sandbox resolves its own interpreter on PATH.
         """
+        if argv and argv[0] == _python():
+            argv = ["python3", *argv[1:]]
         record = list(argv)
         argv_sha256 = command_digest(record)
         try:
