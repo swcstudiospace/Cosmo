@@ -143,6 +143,30 @@ def test_python_suites_fall_back_when_executable_is_not_python(
         assert set(argv0.values()) == {"/resolved/python3"}, (exe, frozen)
 
 
+def test_python_suites_fall_back_without_pytest(tmp_path, monkeypatch):
+    # A production venv without pytest keeps the PATH python3 it used before,
+    # warns, and a missing-module failure names that fallback interpreter.
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
+    )
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.importlib.util.find_spec", lambda name: None
+    )
+    monkeypatch.setattr(sys, "executable", "/srv/prod/bin/python3")
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    assert set(_suite_argv0(tmp_path).values()) == {"/resolved/python3"}
+    repo = tmp_path / "app"
+    (repo / "tests").mkdir(parents=True)
+
+    def run(argv, timeout=120, cwd=None):
+        return {"exit_code": 1, "stdout": "", "stderr": "No module named yaml"}
+
+    client = QualityClient(QualityContext(root=str(repo), run=run))
+    with pytest.warns(RuntimeWarning, match="/resolved/python3"):
+        output = client.gates_run()["gates"]["pytest"]["output"]
+    assert "PATH fallback interpreter /resolved/python3" in output
+
+
 def test_gates_run_warns_only_for_legs_on_fallback_interpreter(
     tmp_path, monkeypatch
 ):
@@ -161,8 +185,9 @@ def test_gates_run_warns_only_for_legs_on_fallback_interpreter(
 
 
 def test_builtin_leg_missing_module_names_server_interpreter(tmp_path, monkeypatch):
-    # A production venv without pytest fails the discovered leg; the output
-    # names that interpreter, and a declared argv runs unchanged without it.
+    # A server venv that has pytest but lacks a dev dependency fails the
+    # discovered leg; the output names that interpreter, and a declared argv
+    # runs unchanged without it.
     monkeypatch.setattr(sys, "executable", "/srv/prod/bin/python3")
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     repo = tmp_path / "app"

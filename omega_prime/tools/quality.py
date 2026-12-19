@@ -10,6 +10,7 @@ the command runner, and VCS are injected seams; tests use fakes only.
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import json
 import re
 import shutil
@@ -120,17 +121,19 @@ _PYTHON_NAME = re.compile(
 
 
 def _running_python() -> str | None:
-    """``sys.executable`` when it names a Python binary on a non-frozen host.
+    """``sys.executable`` when it is a Python binary that can run pytest.
 
     The basename must be a whole interpreter name (``python``, ``python3.12``,
     ``pypy3``, ``graalpy``, optionally versioned), so ``python-config`` or
-    ``pythonista`` do not count.
+    ``pythonista`` do not count. A frozen host, or a production venv without
+    pytest installed, does not count either.
     """
     exe = sys.executable
     if (
         exe
         and not getattr(sys, "frozen", False)
         and _PYTHON_NAME.fullmatch(Path(exe).name.lower())
+        and importlib.util.find_spec("pytest") is not None
     ):
         return exe
     return None
@@ -139,13 +142,15 @@ def _running_python() -> str | None:
 def _python() -> str:
     """The interpreter for unsandboxed Python suite legs.
 
-    The running interpreter when it is a Python binary, for the Omega suites
-    and the discovered ``pyproject.toml``/``tests`` pytest leg alike: a target
-    repo's PATH-activated venv or pyenv shim is no longer picked up. Such a
-    repo declares its own argv (``omega-desk-gates.json`` or ``suites``), for
-    example ``["python3", "-m", "pytest", "-q"]``. A frozen or embedded host
-    (empty value, or some other program) falls back to the ``python3`` on
-    PATH. ``gates_run`` warns when a gate actually runs on that fallback.
+    The running interpreter when it is a Python binary with pytest installed,
+    for the Omega suites and the discovered ``pyproject.toml``/``tests``
+    pytest leg alike, so a PATH-activated venv or pyenv shim does not win
+    over a dev-capable server. A repo that needs its own environment
+    declares its argv (``omega-desk-gates.json`` or ``suites``), for example
+    ``["python3", "-m", "pytest", "-q"]``. A frozen or embedded host, or a
+    server running from a production venv without pytest, falls back to the
+    ``python3`` on PATH as before. ``gates_run`` warns when a gate actually
+    runs on that fallback.
     """
     return _running_python() or shutil.which("python3") or "python3"
 
@@ -180,10 +185,10 @@ def _interpreter_hint(
 ) -> str:
     """Name the interpreter when a leg on ``python`` fails on a missing module.
 
-    Built-in legs run on the server's own interpreter, which may be a
-    production venv without pytest or the project's dev dependencies. On a
-    frozen or embedded host ``python`` is the PATH fallback (``fallback``),
-    and the hint names it as such.
+    Built-in legs run on the server's own interpreter, which may lack the
+    project's dev dependencies. On a frozen or embedded host, or a server
+    without pytest, ``python`` is the PATH fallback (``fallback``), and the
+    hint names it as such.
     """
     if exit_code == 0 or "No module named" not in output:
         return ""
