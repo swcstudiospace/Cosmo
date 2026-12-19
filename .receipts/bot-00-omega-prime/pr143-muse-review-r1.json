@@ -20,6 +20,18 @@
       "exit_code": 1,
       "duration_s": 0.0,
       "output_tail": "No module named pytest"
+    },
+    {
+      "cmd": "git update-index --cacheinfo 160000,53152314ba4e2305770c81252657dfe72d912884,redteam && git ls-files -s redteam",
+      "exit_code": 0,
+      "duration_s": 0.0,
+      "output_tail": "160000 53152314ba4e2305770c81252657dfe72d912884 0\tredteam"
+    },
+    {
+      "cmd": "git diff origin/main --cached --stat -- redteam",
+      "exit_code": 0,
+      "duration_s": 0.0,
+      "output_tail": ""
     }
   ],
   "claims": [
@@ -30,11 +42,19 @@
     {
       "claim": "Review artifacts under .muse-review-artifacts/ are ignored and cannot be re-added by a plain git add",
       "evidence_command_index": 1
+    },
+    {
+      "claim": "Round 2 F-1: the redteam submodule pointer is restored to 53152314, the commit main already pins, so the PR no longer carries the unreviewed 53152314 -> b5cbb469 upstream range",
+      "evidence_command_index": 3
+    },
+    {
+      "claim": "The redteam gitlink matches origin/main exactly",
+      "evidence_command_index": 4
     }
   ],
   "unverified": [
     "rule adherence by future agents",
     "test_docs.py and test_public_repo.py: pytest is not installed in this CI checkout and network is disallowed",
-    "F-2 redteam submodule pointer 53152314 -> b5cbb469: submodule is not initialized and network is disallowed, so the upstream commit range was not reviewed; pointer left unchanged and must be checked against swcstudiospace/purple-team before merge"
+    "redteam bump to b5cbb469 (swcstudiospace/purple-team range 53152314..b5cbb469): not reviewed because the submodule is not initialized and network is disallowed; the bump was reverted rather than shipped unreviewed and needs a separate reviewed PR"
   ]
 }
