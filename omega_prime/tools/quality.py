@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -112,21 +113,32 @@ def _coerce_suites(suites: Any) -> list[tuple[str, list[str], int | float]]:
     return selected
 
 
+_PYTHON_NAMES = ("python", "pypy", "graalpy")
+
+
 def _python() -> str:
     """The interpreter for Python suite legs.
 
-    ``sys.executable`` when it names a real Python binary; a frozen or
-    embedded host (empty value, or some other program) falls back to the
-    ``python3`` on PATH.
+    ``sys.executable`` when it names a Python binary (CPython, PyPy,
+    GraalPy); a frozen or embedded host (empty value, or some other program)
+    falls back to the ``python3`` on PATH, with a warning because that
+    interpreter may lack the project's dev dependencies.
     """
     exe = sys.executable
     if (
         exe
         and not getattr(sys, "frozen", False)
-        and Path(exe).name.lower().startswith("python")
+        and Path(exe).name.lower().startswith(_PYTHON_NAMES)
     ):
         return exe
-    return shutil.which("python3") or "python3"
+    fallback = shutil.which("python3") or "python3"
+    warnings.warn(
+        f"suite interpreter falls back to {fallback} on PATH; it may lack "
+        "pytest and the project's dev dependencies",
+        RuntimeWarning,
+        stacklevel=2,
+    )
+    return fallback
 
 
 def _omega_suites() -> list[tuple[str, list[str], int | float]]:

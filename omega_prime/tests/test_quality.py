@@ -6,6 +6,8 @@ import json
 import sys
 from typing import Any
 
+import pytest
+
 from omega_prime.receipts import append_execution
 from omega_prime.tools.approvals import ApprovalLog
 from omega_prime.tools.quality import (
@@ -89,21 +91,29 @@ def test_gates_run_failure(tmp_path):
     assert result["gates"]["suite"]["exit_code"] == 0
 
 
-def test_python_suites_use_running_interpreter(tmp_path):
+def _suite_argv0(tmp_path) -> dict[str, str]:
     omega = tmp_path / "omega"
-    (omega / "omega_prime" / "tests").mkdir(parents=True)
+    (omega / "omega_prime" / "tests").mkdir(parents=True, exist_ok=True)
     plain = tmp_path / "plain"
-    plain.mkdir()
+    plain.mkdir(exist_ok=True)
     (plain / "pyproject.toml").write_text("", encoding="utf-8")
     argvs = {name: argv for name, argv, _ in _discover_suites(str(omega), None)}
     argvs.update(
         {name: argv for name, argv, _ in _discover_suites(str(plain), None)}
     )
-    for name in ("suite", "evals", "pytest"):
-        assert argvs[name][0] == sys.executable, name
+    return {name: argvs[name][0] for name in ("suite", "evals", "pytest")}
 
 
-def test_python_falls_back_when_executable_is_not_python(monkeypatch):
+def test_python_suites_use_running_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    for exe in ("/opt/cpython/bin/python3.12", "/opt/pypy/bin/pypy3"):
+        monkeypatch.setattr(sys, "executable", exe)
+        assert set(_suite_argv0(tmp_path).values()) == {exe}
+
+
+def test_python_suites_fall_back_when_executable_is_not_python(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr(
         "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
     )
@@ -111,7 +121,11 @@ def test_python_falls_back_when_executable_is_not_python(monkeypatch):
     for exe, frozen in cases:
         monkeypatch.setattr(sys, "executable", exe)
         monkeypatch.setattr(sys, "frozen", frozen, raising=False)
-        assert _python() == "/resolved/python3", (exe, frozen)
+        with pytest.warns(RuntimeWarning, match="/resolved/python3"):
+            argv0 = _suite_argv0(tmp_path)
+        assert set(argv0.values()) == {"/resolved/python3"}, (exe, frozen)
+        with pytest.warns(RuntimeWarning):
+            assert _python() == "/resolved/python3", (exe, frozen)
 
 
 def test_greptile_actions(tmp_path):
