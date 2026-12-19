@@ -69,6 +69,3 @@ omega_prime/memory/USER.md
 .DS_Store
 sidecar/reports/*
 !sidecar/reports/.gitkeep
-
-# Review-bot scratch artifacts; never commit them.
-.muse-review-artifacts/
