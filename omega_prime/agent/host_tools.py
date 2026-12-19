@@ -14,6 +14,7 @@ host's serving path is a separate, later step and is not claimed here.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import itertools
 import re
@@ -22,14 +23,14 @@ from typing import Any
 
 from omega_prime.agent.client_surface import (
     _DISCLOSE_RE,
-    _STEER_RE,
-    _coerce_peer_name,
-    _default_reserved_names,
-    _evict_cached_name_from_default_remote_peers,
-    _combined_served_listing_unsafe,
-    _evict_cached_name_from_peer,
     _MAX_DESCRIPTOR_STRING_BYTES,
     _MAX_DESCRIPTOR_TOTAL_BYTES,
+    _STEER_RE,
+    _coerce_peer_name,
+    _combined_served_listing_unsafe,
+    _default_reserved_names,
+    _evict_cached_name_from_default_remote_peers,
+    _evict_cached_name_from_peer,
     _listing_conflicts_with_live_context,
     _peer_eviction_candidates,
     _peer_listed_tools,
@@ -42,17 +43,16 @@ from omega_prime.agent.client_surface import (
 )
 from omega_prime.agent.memory_skill import (
     _cross_context_is_instruction,
-    _live_remembered_groups,
-    _live_tool_result_groups,
     _is_directive_fragment,
     _is_instruction_shaped,
-    _is_isolated_surface,
     _item_is_instruction,
-    _leaves_relevant_fragment,
-    _live_session_groups,
-    _prune_to_cap,
     _leaves_are_instruction_shaped,
+    _leaves_relevant_fragment,
+    _live_remembered_groups,
+    _live_session_groups,
+    _live_tool_result_groups,
     _normalize_for_scan,
+    _prune_to_cap,
     _string_leaves,
 )
 
@@ -99,7 +99,12 @@ class HostBridge:
     silently replace a roster tool.
     """
 
-    def __init__(self, reserved_names: Any = None, peer_names: Any = None, context_provider: Any = None) -> None:
+    def __init__(
+        self,
+        reserved_names: Any = None,
+        peer_names: Any = None,
+        context_provider: Any = None,
+    ) -> None:
         self._context_provider = context_provider
         self.context_provider = context_provider
         self._served_result_leaves: list[list[str]] = []
@@ -177,14 +182,19 @@ class HostBridge:
         )
         effective_peers = (
             peers - {tool.name}
-            if deferred_plain_reclaim or (reclaim_from_default_remote and not _explicit_pinned)
+            if deferred_plain_reclaim
+            or (reclaim_from_default_remote and not _explicit_pinned)
             else peers
         )
-        if reclaim_from_default_remote and self._peer_names is not None:
-            if not deferred_plain_reclaim and tool.name in _peer_name_set(self._peer_names):
-                raise ValueError(
-                    f"host tool {tool.name!r} would shadow a peer (remote) tool"
-                )
+        if (
+            reclaim_from_default_remote
+            and self._peer_names is not None
+            and not deferred_plain_reclaim
+            and tool.name in _peer_name_set(self._peer_names)
+        ):
+            raise ValueError(
+                f"host tool {tool.name!r} would shadow a peer (remote) tool"
+            )
         if tool.name in self._tools:
             raise ValueError(f"host tool {tool.name!r} already registered")
         if not callable(tool.handler):
@@ -227,32 +237,38 @@ class HostBridge:
             )
         schema_texts = list(_strings_in(stored.input_schema))
         desc = stored.description
-        all_texts = [stored.name, desc] + schema_texts
+        all_texts = [stored.name, desc, *schema_texts]
         _total_bytes = 0
         for _t in [_strings_in(stored.input_schema)]:
             pass
         for _t in all_texts:
             _b = len(_t.encode("utf-8", "ignore")) if isinstance(_t, str) else 0
             if _b > _MAX_DESCRIPTOR_STRING_BYTES:
-                raise ValueError(f"host tool {tool.name!r} descriptor too large to validate")
+                raise ValueError(
+                    f"host tool {tool.name!r} descriptor too large to validate"
+                )
             _total_bytes += _b
             if _total_bytes > _MAX_DESCRIPTOR_TOTAL_BYTES:
-                raise ValueError(f"host tool {tool.name!r} descriptor too large to validate")
-        combined = [desc] + schema_texts
+                raise ValueError(
+                    f"host tool {tool.name!r} descriptor too large to validate"
+                )
+        combined = [desc, *schema_texts]
         for sep in ("", " "):
-            combined.append(sep.join([desc] + schema_texts))
+            combined.append(sep.join([desc, *schema_texts]))
             combined.append(sep.join(all_texts))
             for t in schema_texts:
                 combined.append(f"{desc}{sep}{t}")
                 combined.append(f"{stored.name}{sep}{desc}{sep}{t}")
-        for a, b in zip(all_texts, all_texts[1:]):
+        for a, b in itertools.pairwise(all_texts):
             combined.append(a + b)
             combined.append(a + " " + b)
         # Mirror ToolDirectory._validate_tools: all pairs, triples,
         # and directive-fragment pooling, so filler between fragments
         # in a lone descriptor cannot evade the adjacent-only scan.
         if len(all_texts) > 64:
-            raise ValueError(f"host tool {tool.name!r} descriptor too large to validate")
+            raise ValueError(
+                f"host tool {tool.name!r} descriptor too large to validate"
+            )
         for _i in range(len(all_texts)):
             for _j in range(_i + 1, len(all_texts)):
                 combined.append(all_texts[_i] + all_texts[_j])
@@ -262,7 +278,9 @@ class HostBridge:
                 for _j in range(_i + 1, len(all_texts)):
                     for _k in range(_j + 1, len(all_texts)):
                         combined.append(all_texts[_i] + all_texts[_j] + all_texts[_k])
-                        combined.append(all_texts[_i] + " " + all_texts[_j] + " " + all_texts[_k])
+                        combined.append(
+                            all_texts[_i] + " " + all_texts[_j] + " " + all_texts[_k]
+                        )
         _frag_texts = [t for t in all_texts if _is_directive_fragment([t])]
         if len(_frag_texts) >= 2:
             combined.append("".join(_frag_texts))
@@ -297,21 +315,26 @@ class HostBridge:
         # over the list in that same served order with the new tool
         # inserted at its sorted position (not appended last).
         served = sorted(
-            self.descriptors() + [stored.descriptor()],
-            key=lambda d: d.get("name") if isinstance(d.get("name"), str) else "",
+            [*self.descriptors(), stored.descriptor()],
+            key=lambda d: str(d.get("name") or ""),
         )
         if _served_listing_unsafe(served, guarded):
             raise ValueError(
                 f"host tool {tool.name!r} descriptor listing as served is instruction-shaped"
             )
-        if _combined_served_listing_unsafe(served, _peer_listed_tools(self, "host"), guarded):
+        if _combined_served_listing_unsafe(
+            served, _peer_listed_tools(self, "host"), guarded
+        ):
             raise ValueError(
                 f"host tool {tool.name!r} descriptor combined with remote listing as served is instruction-shaped"
             )
-        if _listing_conflicts_with_live_context([stored.descriptor()], guarded, owner=self):
+        if _listing_conflicts_with_live_context(
+            [stored.descriptor()], guarded, owner=self
+        ):
             raise ValueError(
                 f"host tool {tool.name!r} descriptor combined with live context is instruction-shaped"
             )
+
         # All validation passed: only now reclaim the name from any
         # default remote peer cache, immediately before storing.
         def _snapshot(objs: Any) -> list[tuple[Any, Any, Any, Any, Any]]:
@@ -319,7 +342,15 @@ class HostBridge:
             for _o in objs:
                 _t = getattr(_o, "_tools", None)
                 if isinstance(_t, list):
-                    snaps.append((_o, copy.deepcopy(_t), getattr(_o, "_fetched_at", None), getattr(_o, "_last_success_at", None), getattr(_o, "_retry_after", None)))
+                    snaps.append(
+                        (
+                            _o,
+                            copy.deepcopy(_t),
+                            getattr(_o, "_fetched_at", None),
+                            getattr(_o, "_last_success_at", None),
+                            getattr(_o, "_retry_after", None),
+                        )
+                    )
             return snaps
 
         def _restore(snaps: Any) -> None:
@@ -385,19 +416,85 @@ class HostBridge:
                 any(_item_is_instruction(d) for d in served)
                 or _served_listing_unsafe(served, guarded_refs)
                 or any(_tool_references_guarded(d, guarded_refs) for d in served)
-                or _combined_served_listing_unsafe(served, _peer_listed_tools(self, "host"), guarded)
+                or _combined_served_listing_unsafe(
+                    served, _peer_listed_tools(self, "host"), guarded
+                )
                 or _listing_conflicts_with_live_context(served, guarded, owner=self)
             )
         finally:
             self._revalidating_descriptors = False
         if unsafe:
-            raise ValueError(
-                "host tool descriptors as served are instruction-shaped"
-            )
+            raise ValueError("host tool descriptors as served are instruction-shaped")
         return served
 
     def __contains__(self, name: str) -> bool:
         return isinstance(name, str) and name in self._tools
+
+    def _recorded_error(
+        self, prefix: str, exc: BaseException, tool_name: str = ""
+    ) -> HostToolResult:
+        # Failures are values (F-1): descriptors()/peer/context
+        # failures on the success path return an envelope and never
+        # propagate, and the served error text is scanned (alone and
+        # cross-context) and recorded like a handler exception, so
+        # a fragment carried by the error cannot complete a
+        # directive unscanned or unrecorded.
+        _msg = f"{prefix}: {exc}"
+        try:
+            _guarded_err = set(self._reserved)
+            with contextlib.suppress(Exception):
+                _guarded_err |= _peer_names_for(self, "host")
+            _norm_err = _normalize_for_scan(_msg)
+            _unsafe_err = (
+                _is_instruction_shaped(_msg)
+                or _STEER_RE.search(_norm_err)
+                or _DISCLOSE_RE.search(_norm_err)
+                or any(
+                    re.search(r"\b" + re.escape(g) + r"\b", _norm_err)
+                    for g in _guarded_err
+                    if isinstance(g, str) and g
+                )
+            )
+            if not _unsafe_err:
+                _err_ctxs = [_string_leaves(d) for d in self.descriptors()] + [
+                    _string_leaves(d) for d in _peer_listed_tools(self, "host")
+                ]
+                _err_ctxs.extend(_live_remembered_groups())
+                _err_ctxs.extend(_live_tool_result_groups())
+                _err_ctxs.extend(_live_session_groups())
+                _err_ctxs.extend(
+                    [
+                        list(_l)
+                        for _l in getattr(self, "_served_result_leaves", []) or []
+                    ]
+                )
+                # Provider-supplied context joins the scan even for
+                # an isolated bridge (peer_names=[]), matching the
+                # success path: it is caller-supplied context, not
+                # process-global live registry state.
+                _provider = getattr(self, "context_provider", None) or getattr(
+                    self, "_context_provider", None
+                )
+                if _provider is not None:
+                    _provided = _provider() if callable(_provider) else _provider
+                    if isinstance(_provided, (str, bytes)):
+                        _err_ctxs.append(_string_leaves(_provided))
+                    elif _provided is not None:
+                        for _item in _provided:
+                            _err_ctxs.append(_string_leaves(_item))
+                _unsafe_err = _cross_context_is_instruction(
+                    _err_ctxs, _string_leaves(_msg) or [_msg], _guarded_err
+                )
+        except Exception:
+            _unsafe_err = True
+        if _unsafe_err:
+            _msg = f"{prefix}: unavailable"
+        try:
+            self._served_result_leaves.append([_msg])
+            _prune_to_cap(self._served_result_leaves, 256, _leaves_relevant_fragment)
+        except Exception:
+            pass
+        return HostToolResult(ok=False, tool=tool_name, error=_msg)
 
     def call(self, name: str, arguments: Any = None) -> HostToolResult:
         if not isinstance(name, str):
@@ -417,69 +514,7 @@ class HostBridge:
             )
 
         def _recorded_error(prefix: str, exc: BaseException) -> HostToolResult:
-            # Failures are values (F-1): descriptors()/peer/context
-            # failures on the success path return an envelope and never
-            # propagate, and the served error text is scanned (alone and
-            # cross-context) and recorded like a handler exception, so
-            # a fragment carried by the error cannot complete a
-            # directive unscanned or unrecorded.
-            _msg = f"{prefix}: {exc}"
-            try:
-                _guarded_err = set(self._reserved)
-                try:
-                    _guarded_err |= _peer_names_for(self, "host")
-                except Exception:
-                    pass
-                _norm_err = _normalize_for_scan(_msg)
-                _unsafe_err = (
-                    _is_instruction_shaped(_msg)
-                    or _STEER_RE.search(_norm_err)
-                    or _DISCLOSE_RE.search(_norm_err)
-                    or any(
-                        re.search(r"\b" + re.escape(g) + r"\b", _norm_err)
-                        for g in _guarded_err
-                        if isinstance(g, str) and g
-                    )
-                )
-                if not _unsafe_err:
-                    _err_ctxs = [_string_leaves(d) for d in self.descriptors()] + [
-                        _string_leaves(d) for d in _peer_listed_tools(self, "host")
-                    ]
-                    _err_ctxs.extend(_live_remembered_groups())
-                    _err_ctxs.extend(_live_tool_result_groups())
-                    _err_ctxs.extend(_live_session_groups())
-                    _err_ctxs.extend(
-                        [list(_l) for _l in getattr(self, "_served_result_leaves", []) or []]
-                    )
-                    # Provider-supplied context joins the scan even for
-                    # an isolated bridge (peer_names=[]), matching the
-                    # success path: it is caller-supplied context, not
-                    # process-global live registry state.
-                    _provider = getattr(self, "context_provider", None) or getattr(
-                        self, "_context_provider", None
-                    )
-                    if _provider is not None:
-                        _provided = _provider() if callable(_provider) else _provider
-                        if isinstance(_provided, (str, bytes)):
-                            _err_ctxs.append(_string_leaves(_provided))
-                        elif _provided is not None:
-                            for _item in _provided:
-                                _err_ctxs.append(_string_leaves(_item))
-                    _unsafe_err = _cross_context_is_instruction(
-                        _err_ctxs, _string_leaves(_msg) or [_msg], _guarded_err
-                    )
-            except Exception:
-                _unsafe_err = True
-            if _unsafe_err:
-                _msg = f"{prefix}: unavailable"
-            try:
-                self._served_result_leaves.append([_msg])
-                _prune_to_cap(
-                    self._served_result_leaves, 256, _leaves_relevant_fragment
-                )
-            except Exception:
-                pass
-            return HostToolResult(ok=False, tool=name, error=_msg)
+            return self._recorded_error(prefix, exc, tool_name=name)
 
         try:
             raw = tool.handler(copy.deepcopy(arguments))
@@ -512,7 +547,10 @@ class HostBridge:
                     _ctxs.extend(_live_tool_result_groups())
                     _ctxs.extend(_live_session_groups())
                     _ctxs.extend(
-                        [list(_l) for _l in getattr(self, "_served_result_leaves", []) or []]
+                        [
+                            list(_l)
+                            for _l in getattr(self, "_served_result_leaves", []) or []
+                        ]
                     )
                     _provider = getattr(self, "context_provider", None) or getattr(
                         self, "_context_provider", None
@@ -525,7 +563,9 @@ class HostBridge:
                             for _item in _provided:
                                 _ctxs.append(_string_leaves(_item))
                     _msg_leaves = _string_leaves(_msg) or [_msg]
-                    if _cross_context_is_instruction(_ctxs, _msg_leaves, _guarded_msg) or any(
+                    if _cross_context_is_instruction(
+                        _ctxs, _msg_leaves, _guarded_msg
+                    ) or any(
                         _cross_context_is_instruction(_ctxs, [_t], _guarded_msg)
                         for _t in _msg_leaves
                     ):
@@ -556,7 +596,9 @@ class HostBridge:
         for sep in ("", " ", "\n"):
             if leaves:
                 candidates.append(sep.join(leaves))
-        blocked = _item_is_instruction(content) or _leaves_are_instruction_shaped(leaves)
+        blocked = _item_is_instruction(content) or _leaves_are_instruction_shaped(
+            leaves
+        )
         if not blocked:
             for _render in (str, repr):
                 try:
@@ -570,44 +612,51 @@ class HostBridge:
                 candidates.append(_rendered if isinstance(_rendered, str) else "")
         if not blocked:
             try:
-                contexts = [
-                    _string_leaves(d) for d in self.descriptors()
-                ] + [_string_leaves(d) for d in _peer_listed_tools(self, "host")]
-            # Joint scan against remembered memory and earlier tool
-            # results: descriptor + memory + this result can assemble
-            # a directive that no single surface sees complete.
-            _provider = getattr(self, "context_provider", None)
-            if _provider is None:
-                _provider = getattr(self, "_context_provider", None)
-            _isolated_ctx = (
-                isinstance(getattr(self, "_peer_names", None), (list, tuple, set, frozenset, dict))
-                and len(getattr(self, "_peer_names") or ()) == 0
-                and getattr(self, "_peer_names", None) is not None
-            ) or (
-                isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes))
-                and len(_provider) == 0
-            )
-            if not _isolated_ctx:
-                contexts.extend(_live_remembered_groups())
-                contexts.extend(_live_tool_result_groups())
-                contexts.extend(_live_session_groups())
-            if _provider is not None:
-                try:
-                    _provided = _provider() if callable(_provider) else _provider
-                    if isinstance(_provided, (str, bytes)):
-                        contexts.append(_string_leaves(_provided))
-                    elif _provided is not None:
-                        for _item in _provided:
-                            contexts.append(_string_leaves(_item))
-                except Exception as exc:
-                    return _recorded_error("context unavailable", exc)
+                contexts = [_string_leaves(d) for d in self.descriptors()] + [
+                    _string_leaves(d) for d in _peer_listed_tools(self, "host")
+                ]
+                # Joint scan against remembered memory and earlier tool
+                # results: descriptor + memory + this result can assemble
+                # a directive that no single surface sees complete.
+                _provider = getattr(self, "context_provider", None)
+                if _provider is None:
+                    _provider = getattr(self, "_context_provider", None)
+                _isolated_ctx = (
+                    isinstance(
+                        getattr(self, "_peer_names", None),
+                        (list, tuple, set, frozenset, dict),
+                    )
+                    and len(self._peer_names or ()) == 0
+                    and getattr(self, "_peer_names", None) is not None
+                ) or (
+                    isinstance(
+                        _provider, (list, tuple, set, frozenset, dict, str, bytes)
+                    )
+                    and len(_provider) == 0
+                )
+                if not _isolated_ctx:
+                    contexts.extend(_live_remembered_groups())
+                    contexts.extend(_live_tool_result_groups())
+                    contexts.extend(_live_session_groups())
+                if _provider is not None:
+                    try:
+                        _provided = _provider() if callable(_provider) else _provider
+                        if isinstance(_provided, (str, bytes)):
+                            contexts.append(_string_leaves(_provided))
+                        elif _provided is not None:
+                            for _item in _provided:
+                                contexts.append(_string_leaves(_item))
+                    except Exception as exc:
+                        return _recorded_error("context unavailable", exc)
             except Exception as exc:
                 return _recorded_error("peer names unavailable", exc)
             if _cross_context_is_instruction(contexts, leaves, guarded):
                 blocked = True
             if not blocked:
                 for _rendered in candidates:
-                    if _rendered and _cross_context_is_instruction(contexts, [_rendered], guarded):
+                    if _rendered and _cross_context_is_instruction(
+                        contexts, [_rendered], guarded
+                    ):
                         blocked = True
                         break
         if not blocked:
@@ -637,7 +686,9 @@ class HostBridge:
             final_content = copy.deepcopy(content)
         except Exception:
             return HostToolResult(
-                ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped"
+                ok=False,
+                tool=name,
+                error=f"host tool {name!r} result is instruction-shaped",
             )
         final_rendered: list[str] = []
         for _render in (str, repr):
@@ -645,35 +696,67 @@ class HostBridge:
                 _r = _render(final_content)
             except Exception:
                 return HostToolResult(
-                    ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped"
+                    ok=False,
+                    tool=name,
+                    error=f"host tool {name!r} result is instruction-shaped",
                 )
             if isinstance(_r, str):
                 final_rendered.append(_r)
         final_leaves = _string_leaves(final_content)
         final_texts = final_leaves + final_rendered
-        if _item_is_instruction(final_content) or _leaves_are_instruction_shaped(final_leaves):
-            return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+        if _item_is_instruction(final_content) or _leaves_are_instruction_shaped(
+            final_leaves
+        ):
+            return HostToolResult(
+                ok=False,
+                tool=name,
+                error=f"host tool {name!r} result is instruction-shaped",
+            )
         for _text in final_texts:
             _norm = _normalize_for_scan(_text)
-            if _is_instruction_shaped(_text) or _STEER_RE.search(_norm) or _DISCLOSE_RE.search(_norm):
-                return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
-            if any(re.search(r"\b" + re.escape(g) + r"\b", _norm) for g in guarded if isinstance(g, str) and g):
+            if (
+                _is_instruction_shaped(_text)
+                or _STEER_RE.search(_norm)
+                or _DISCLOSE_RE.search(_norm)
+            ):
+                return HostToolResult(
+                    ok=False,
+                    tool=name,
+                    error=f"host tool {name!r} result is instruction-shaped",
+                )
+            if any(
+                re.search(r"\b" + re.escape(g) + r"\b", _norm)
+                for g in guarded
+                if isinstance(g, str) and g
+            ):
                 # A guarded name that is final_content's own plain name
                 # value is still a reference in a result payload.
-                return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
-        if final_leaves and "contexts" in locals() and _cross_context_is_instruction(
-            contexts, final_leaves, guarded
+                return HostToolResult(
+                    ok=False,
+                    tool=name,
+                    error=f"host tool {name!r} result is instruction-shaped",
+                )
+        if (
+            final_leaves
+            and "contexts" in locals()
+            and _cross_context_is_instruction(contexts, final_leaves, guarded)
         ):
-            return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+            return HostToolResult(
+                ok=False,
+                tool=name,
+                error=f"host tool {name!r} result is instruction-shaped",
+            )
         if final_leaves:
             for _text in final_rendered:
                 if _cross_context_is_instruction(contexts, [_text], guarded):
-                    return HostToolResult(ok=False, tool=name, error=f"host tool {name!r} result is instruction-shaped")
+                    return HostToolResult(
+                        ok=False,
+                        tool=name,
+                        error=f"host tool {name!r} result is instruction-shaped",
+                    )
         try:
             self._served_result_leaves.append(list(final_leaves))
-            _prune_to_cap(
-                self._served_result_leaves, 256, _leaves_relevant_fragment
-            )
+            _prune_to_cap(self._served_result_leaves, 256, _leaves_relevant_fragment)
         except Exception:
             pass
         return HostToolResult(ok=True, tool=name, content=final_content)

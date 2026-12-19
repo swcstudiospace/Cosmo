@@ -147,11 +147,18 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
     # fragments does not evade the scan either).
     leaves = {}
     for i in unprotected:
-        _content = messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
+        _content = (
+            messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
+        )
         _leaves = _string_leaves(_content)
-        if not _leaves and _content is not None and not isinstance(
-            _content, (bool, int, float, complex, dict, list, tuple, set, frozenset)
-        ) and not _has_uninspectable_data(_content):
+        if (
+            not _leaves
+            and _content is not None
+            and not isinstance(
+                _content, (bool, int, float, complex, dict, list, tuple, set, frozenset)
+            )
+            and not _has_uninspectable_data(_content)
+        ):
             # Leaf-empty custom content (incl. uninspectable objects):
             # fall back to rendered text for the cross-row scan; the
             # _item_is_instruction fallback below still marks
@@ -171,7 +178,10 @@ def _instruction_indices(messages: list, unprotected: list[int]) -> set[int]:
             marked.add(i)
     from omega_prime.agent.memory_skill import _guarded_name_row_indices
 
-    marked.update(unprotected[i] for i in _guarded_name_row_indices([leaves[i] for i in unprotected]))
+    marked.update(
+        unprotected[i]
+        for i in _guarded_name_row_indices([leaves[i] for i in unprotected])
+    )
     # Cross-surface: a row completing a directive with live memory,
     # tool results or peer descriptors must be summarized too (this
     # transcript itself is already scanned above).
@@ -190,7 +200,12 @@ def _protected_indices(
     messages: list,
     *,
     trusted_system: str | None = None,
-    trusted_summary: str | tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
+    trusted_summary: str
+    | tuple[str, ...]
+    | list[str]
+    | set[str]
+    | frozenset[str]
+    | None = None,
 ) -> tuple[int, ...]:
     """Protect only caller-anchored system/summary rows.
 
@@ -234,7 +249,12 @@ def plan_compaction(
     keep_recent: int = 4,
     summarizer_context: SummarizerContext | None = None,
     trusted_system: str | None = None,
-    trusted_summary: str | tuple[str, ...] | list[str] | set[str] | frozenset[str] | None = None,
+    trusted_summary: str
+    | tuple[str, ...]
+    | list[str]
+    | set[str]
+    | frozenset[str]
+    | None = None,
 ) -> CompactionPlan:
     """Decide whether ``messages`` needs compaction, and what to summarize.
 
@@ -287,9 +307,14 @@ def plan_compaction(
     keep_pool = [i for i in unprotected if i not in instruction_idx]
     keep = keep_pool[-keep_recent:] if keep_recent > 0 else []
     keep_from = keep[0] if keep else len(messages)
-    candidates = [
-        i for i in unprotected if i < keep_from or i in instruction_idx
-    ]
+    if overflow == 0:
+        # Within budget, only the instruction rows themselves are
+        # summarization candidates: sweeping every older row into a
+        # span would merge benign filler into the instruction spans
+        # and summarize content the plan has no reason to touch.
+        candidates = [i for i in unprotected if i in instruction_idx]
+    else:
+        candidates = [i for i in unprotected if i < keep_from or i in instruction_idx]
     if not candidates:
         return plan(
             False,
@@ -318,7 +343,9 @@ def plan_compaction(
     def span_tokens(span: tuple[int, int]) -> int:
         return sum(
             estimate_tokens(
-                messages[i].get("content") if isinstance(messages[i], dict) else messages[i]
+                messages[i].get("content")
+                if isinstance(messages[i], dict)
+                else messages[i]
             )
             for i in range(span[0], span[1])
         )
@@ -353,35 +380,47 @@ def plan_compaction(
     # layer, and keep_from moves past the last of them so no
     # instruction row sits in the verbatim tail.
     _primary_span = next((s for s in spans if span_tokens(s) > summary_cap), None)
-    ranges = tuple(sorted({*instruction_spans, chosen, *([_primary_span] if _primary_span and overflow > 0 else [])}))
-    # Primary range for legacy callers: when every range fits in one
-    # hull containing no protected row, the hull itself is the primary
-    # (a primary-only replay then removes every instruction span).
-    # When protected rows separate the spans no single range can cover
-    # them without covering a protected row, so the primary stays the
-    # chosen span and mechanics must consume all of ``ranges``.
+    ranges = tuple(
+        sorted(
+            {
+                *instruction_spans,
+                chosen,
+                *([_primary_span] if _primary_span and overflow > 0 else []),
+            }
+        )
+    )
+    # Primary range for legacy callers: the hull of the precise
+    # ranges, unless the hull would sweep in a kept row (see below).
     # keep_from is NOT pushed past kept rows: it stays at the first
     # kept index, preserving the keep_recent guarantee even when an
     # instruction row sits inside the recent window (that row is in
     # ranges, not in the verbatim tail's kept set).
     hull = (ranges[0][0], ranges[-1][1])
-    # The primary range must never contain a protected row (module
-    # invariant): a consumer replacing only summarize_range would
-    # delete a genuine protected row inside the hull. Use the hull
-    # only when it contains no protected row; otherwise the primary
-    # is the chosen span and mechanics must consume all of
-    # ``summarize_ranges`` (the precise spans, in none of which a
-    # protected row falls).
-    primary_only_safe = not (
-        any(hull[0] <= p < hull[1] for p in protected)
-        or any(hull[0] <= p < hull[1] for p in keep)
-    )
+    # The primary range is the hull of the precise ranges. A hull is
+    # unsafe as the ONLY range when it would sweep in a row the plan
+    # keeps verbatim (a kept row inside it would be summarized by a
+    # primary-only replay): then the primary stays unset and
+    # mechanics must consume ``summarize_ranges``. A hull containing
+    # only a PROTECTED row still yields a primary — the chosen span —
+    # since protected rows are caller-anchored and preserved by
+    # mechanics wherever they fall; the flag stays False because a
+    # primary-only replay would not cover every precise span.
+    _hull_has_keep = any(hull[0] <= p < hull[1] for p in keep)
+    _hull_has_protected = any(hull[0] <= p < hull[1] for p in protected)
+    primary_only_safe = not _hull_has_keep and not _hull_has_protected
     if primary_only_safe:
         start, end = hull
+        _primary: tuple[int, int] | None = (start, end)
+    elif _hull_has_keep:
+        start, end = chosen
+        _primary = None
     else:
         start, end = chosen
+        _primary = (start, end)
     if overflow == 0:
-        first_reason = "within budget but instruction-shaped rows would be kept verbatim"
+        first_reason = (
+            "within budget but instruction-shaped rows would be kept verbatim"
+        )
     else:
         first_reason = f"over budget by {overflow} tokens"
     extra_reasons = (
@@ -395,7 +434,7 @@ def plan_compaction(
     )
     return plan(
         True,
-        (start, end) if primary_only_safe else None,
+        _primary,
         keep_from,
         first_reason,
         f"summarize {end - start} oldest unprotected rows, keep from index {keep_from}",

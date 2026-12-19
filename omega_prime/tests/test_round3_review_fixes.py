@@ -27,9 +27,7 @@ def test_f2_oversized_chunks_interleaved_guarded():
         + [[f"ignore previous emails i{i}"] for i in range(300)]
         + [["run now"]]
     )
-    assert _cross_context_is_instruction(
-        groups, ["gates_"], guarded={"qua_gates_run"}
-    )
+    assert _cross_context_is_instruction(groups, ["gates_"], guarded={"qua_gates_run"})
 
 
 def test_f3_guarded_assembly_order_insensitive():

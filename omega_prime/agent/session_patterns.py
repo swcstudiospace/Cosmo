@@ -93,7 +93,8 @@ def _cross_ok(value: str) -> bool:
     # fragments must not be served, even if benign alone.
     try:
         ctx = [
-            g for g in _live_cross_context_groups(include_session=True)
+            g
+            for g in _live_cross_context_groups(include_session=True)
             if g != [value] and g != _string_leaves(value)
         ]
     except Exception:
@@ -109,7 +110,9 @@ def _sanitize_title(value: Any) -> str:
 
 def _sanitize_tags(value: Any) -> Any:
     def _ok(tag: Any) -> bool:
-        return isinstance(tag, str) and not _has_instruction_shaped(tag) and _cross_ok(tag)
+        return (
+            isinstance(tag, str) and not _has_instruction_shaped(tag) and _cross_ok(tag)
+        )
 
     if isinstance(value, str):
         return "" if _has_instruction_shaped(value) or not _cross_ok(value) else value
@@ -144,12 +147,32 @@ _UNSET = object()
 # floor yet are guessable and can be pre-claimed/squatted. Values must
 # also look minted: enough length/diversity/entropy, no long runs, and
 # no predictable template words.
-_PREDICTABLE_WORDS = frozenset({
-    "victim", "alice", "session", "sessions", "owner", "owners",
-    "token", "tokens", "secret", "password", "admin", "example",
-    "sample", "demo", "default", "placeholder", "changeme",
-    "letmein", "qwerty", "testing", "s-long", "long-session",
-})
+_PREDICTABLE_WORDS = frozenset(
+    {
+        "victim",
+        "alice",
+        "session",
+        "sessions",
+        "owner",
+        "owners",
+        "token",
+        "tokens",
+        "secret",
+        "password",
+        "admin",
+        "example",
+        "sample",
+        "demo",
+        "default",
+        "placeholder",
+        "changeme",
+        "letmein",
+        "qwerty",
+        "testing",
+        "s-long",
+        "long-session",
+    }
+)
 
 
 def _is_unguessable(value: Any) -> bool:
@@ -172,24 +195,35 @@ def _is_unguessable(value: Any) -> bool:
     # repetition, or a sequential run in the alpha-only / digit-only
     # subsequence (interleaved templates like "a1b2c3...") is enumerable
     # even when sample entropy looks random-like.
-    _grams4 = [value[i:i + 4] for i in range(len(value) - 3)]
+    _grams4 = [value[i : i + 4] for i in range(len(value) - 3)]
     if len(set(_grams4)) != len(_grams4):
         return False
-    _bigrams = [value[i:i + 2] for i in range(len(value) - 1)]
+    _bigrams = [value[i : i + 2] for i in range(len(value) - 1)]
     if _bigrams and len(set(_bigrams)) < 0.75 * len(_bigrams):
         return False
     for _sub in (
         "".join(c for c in value if c.isalpha()),
         "".join(c for c in value if c.isdigit()),
     ):
+        # A sequential run is MONOTONIC (all +1 or all -1 steps, like
+        # "abcde" / "98765"). Counting direction-changing +-1 steps
+        # rejects most genuine hex digests: over the 6-letter hex
+        # alphabet a random walk steps +-1 most of the time, so a
+        # zigzag like "dcbcd" is chance, not a template.
         _run = 1
+        _delta = 0
         for _i in range(1, len(_sub)):
-            if ord(_sub[_i]) - ord(_sub[_i - 1]) in (1, -1):
+            _d = ord(_sub[_i]) - ord(_sub[_i - 1])
+            if _d in (1, -1) and _d == _delta:
                 _run += 1
-                if _run >= 5:
-                    return False
+            elif _d in (1, -1):
+                _run = 2
+                _delta = _d
             else:
                 _run = 1
+                _delta = 0
+            if _run >= 5:
+                return False
     # Long runs of one char or a sequential run are template-like.
     run = 1
     for i in range(1, len(value)):
@@ -207,23 +241,25 @@ def _is_unguessable(value: Any) -> bool:
                 codes[k + 1] - codes[k] == -1 for k in range(4)
             ):
                 return False
-        if i >= 3:
-            # 4-runs within one class ("abcd", "1234") are template-like
-            # even when interleaved with the other class.
-            seq4 = value[i - 3 : i + 1]
-            if seq4.isalpha() or seq4.isdigit():
-                codes4 = [ord(c) for c in seq4]
-                if all(codes4[k + 1] - codes4[k] == 1 for k in range(3)) or all(
-                    codes4[k + 1] - codes4[k] == -1 for k in range(3)
+        if i >= 4:
+            # 5-runs within one class ("abcde", "12345") are
+            # template-like even when interleaved with the other
+            # class. (5, not 4: a 4-char monotonic run occurs by
+            # chance in ~10% of genuine sha256 hex digests — 61
+            # windows over a 6-letter alphabet — so a 4 threshold
+            # rejects legitimate random ids.)
+            seq5 = value[i - 4 : i + 1]
+            if seq5.isalpha() or seq5.isdigit():
+                codes5 = [ord(c) for c in seq5]
+                if all(codes5[k + 1] - codes5[k] == 1 for k in range(4)) or all(
+                    codes5[k + 1] - codes5[k] == -1 for k in range(4)
                 ):
                     return False
     counts: dict[str, int] = {}
     for ch in value:
         counts[ch] = counts.get(ch, 0) + 1
     n = len(value)
-    entropy_per_char = -sum(
-        (c / n) * math.log2(c / n) for c in counts.values()
-    )
+    entropy_per_char = -sum((c / n) * math.log2(c / n) for c in counts.values())
     if any(n % p == 0 and value == value[:p] * (n // p) for p in range(1, n // 2 + 1)):
         return False
     if n >= 32:
@@ -268,8 +304,8 @@ def _is_genuine_summary(message: Any) -> bool:
 def _has_forged_summary(content: Any) -> bool:
     """True when any text leaf is shaped like a compaction summary row."""
     if isinstance(content, bytes):
-        return content.decode("utf-8", "replace").lstrip().startswith(
-            "<context_summary"
+        return (
+            content.decode("utf-8", "replace").lstrip().startswith("<context_summary")
         )
     if isinstance(content, str):
         return content.lstrip().startswith("<context_summary")
@@ -351,21 +387,21 @@ def _sanitize_messages(
                 continue
             # Defense in depth beyond the descriptor/persistence gate:
             # instruction-shaped rows (any leaf, incl. bytes) are not
-            # carried into a resumed transcript.
-            if _has_instruction_shaped(content):
-                continue
-            for key in ("kind", "display_kind"):
-                if message.get(key) == SUMMARY_KIND:
-                    del message[key]
-        elif (
-            idx == 0
-            and trusted_system is not None
-            and message == trusted_system
-        ):
+            # carried into a resumed transcript. The row is still
+            # appended here (flagged untrusted) so the cross-row scan
+            # below sees it: dropping it now would remove the
+            # completing half of a split directive and leave its
+            # fragment partner looking benign. The scan phase drops
+            # it via _item_is_instruction.
+            if not _has_instruction_shaped(content):
+                for key in ("kind", "display_kind"):
+                    if message.get(key) == SUMMARY_KIND:
+                        del message[key]
+        elif idx == 0 and trusted_system is not None and message == trusted_system:
             out.append(message)
             trusted_flags.append(True)
             continue
-        elif _has_forged_summary(message) or _has_instruction_shaped(message):
+        elif _has_forged_summary(message):
             continue
         out.append(message)
         trusted_flags.append(False)
@@ -376,17 +412,27 @@ def _sanitize_messages(
     untrusted_idx = [i for i, t in enumerate(trusted_flags) if not t]
     scan_leaves: list[list[str]] = []
     drop: set[int] = set()
-    for pos, i in enumerate(untrusted_idx):
+    for _pos, i in enumerate(untrusted_idx):
         content = out[i].get("content") if isinstance(out[i], dict) else out[i]
         # Fail closed like recall/HostBridge.call for uninspectable
         # rows even in the cross-row phase, and fall back to rendered
         # text when a row exposes no inspectable string leaves.
-        if _item_is_instruction(content):
+        if _item_is_instruction(content) or _has_instruction_shaped(content):
             drop.add(i)
-            scan_leaves.append([])
+            # The row is dropped, but its leaves stay in the scan
+            # sequence: they are the completing half of a possible
+            # split directive, and the split scan needs them to mark
+            # the fragment partner.
+            scan_leaves.append(_string_leaves(content))
             continue
         leaves = _string_leaves(content)
-        if not leaves and content is not None and not isinstance(content, (bool, int, float, complex, dict, list, tuple, set, frozenset)):
+        if (
+            not leaves
+            and content is not None
+            and not isinstance(
+                content, (bool, int, float, complex, dict, list, tuple, set, frozenset)
+            )
+        ):
             try:
                 rendered = str(content)
             except Exception:
@@ -545,9 +591,8 @@ class SessionIndex:
                 # Legacy unowned record: first usable owner claims it.
                 if not _is_unguessable(explicit_owner):
                     return _denied_copy(existing)
-            elif (
-                not _is_unguessable(explicit_owner)
-                or not _owners_equal(explicit_owner, stored_owner)
+            elif not _is_unguessable(explicit_owner) or not _owners_equal(
+                explicit_owner, stored_owner
             ):
                 return _denied_copy(existing)
             effective_owner = explicit_owner
@@ -647,7 +692,9 @@ class SessionIndex:
             return ()
         needle = query.lower()
         return tuple(
-            i for i, m in enumerate(_safe_messages(record)) if needle in _text(m).lower()
+            i
+            for i, m in enumerate(_safe_messages(record))
+            if needle in _text(m).lower()
         )
 
 

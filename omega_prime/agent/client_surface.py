@@ -11,10 +11,13 @@ seam only. No wire transport is implemented here and none is claimed.
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import itertools
 import re
 import secrets
 import time
+import weakref as _weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,13 +29,12 @@ from omega_prime.agent.memory_skill import (
     _is_directive_fragment,
     _is_instruction_shaped,
     _item_is_instruction,
+    _leaves_are_instruction_shaped,
+    _leaves_form_guarded_name,
     _live_remembered_groups,
     _live_session_groups,
     _live_tool_result_groups,
-    _leaves_are_instruction_shaped,
-    _leaves_form_guarded_name,
     _normalize_for_scan,
-    _string_leaves,
 )
 
 _TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
@@ -57,7 +59,9 @@ def _default_reserved_names() -> frozenset[str]:
     # weaken shadowing protection to a hard-coded subset.
     text = (
         Path(__file__).resolve().parents[1]
-        / "contracts" / "tool-rosters" / "omega-prime.yaml"
+        / "contracts"
+        / "tool-rosters"
+        / "omega-prime.yaml"
     ).read_text(encoding="utf-8")
     names = frozenset(re.findall(r"^\s*-\s+([a-z][a-z0-9_]*)\s*$", text, re.M))
     if not names:
@@ -65,8 +69,6 @@ def _default_reserved_names() -> frozenset[str]:
     return names
 
 
-
-import weakref as _weakref
 _DEFAULT_PEERS: Any = _weakref.WeakSet()
 _DEFAULT_HOST_PEERS: Any = _weakref.WeakSet()
 _DEFAULT_REMOTE_PEERS: Any = _weakref.WeakSet()
@@ -99,7 +101,9 @@ def _explicit_peer_names_is_empty(owner: Any) -> bool:
     (``peer_names=[]`` etc.): the owner asked for isolation from the
     process-global live peers."""
     explicit = getattr(owner, "_peer_names", None)
-    return isinstance(explicit, (list, tuple, set, frozenset, dict)) and len(explicit) == 0
+    return (
+        isinstance(explicit, (list, tuple, set, frozenset, dict)) and len(explicit) == 0
+    )
 
 
 def _live_default_peer_names(exclude: Any, kind: str | None = None) -> set[str]:
@@ -169,9 +173,7 @@ def _peer_name_set(peer: Any) -> set[str]:
         if hasattr(peer, "known_names"):
             names = peer.known_names()
         elif hasattr(peer, "descriptors"):
-            names = [
-                d.get("name") for d in peer.descriptors() if isinstance(d, dict)
-            ]
+            names = [d.get("name") for d in peer.descriptors() if isinstance(d, dict)]
         elif callable(peer):
             names = peer()
         else:
@@ -241,7 +243,7 @@ def _tool_references_guarded(tool: Any, guarded: Any) -> bool:
         if isinstance(schema_name, str) and schema_name in guarded_strs:
             return True
     texts = list(_strings_in(tool))
-    candidates = texts + ["".join(texts), " ".join(texts)]
+    candidates = [*texts, "".join(texts), " ".join(texts)]
     for text in candidates:
         normalized = _normalize_for_scan(text)
         for guarded_name in guarded_strs:
@@ -271,10 +273,8 @@ def _peer_eviction_candidates(peer: Any) -> list[Any]:
                 stack.append(child)
 
         for attr in ("__self__", "func"):
-            try:
+            with contextlib.suppress(Exception):
                 _push(getattr(obj, attr, None))
-            except Exception:
-                pass
         for attr in ("args", "keywords"):
             try:
                 value = getattr(obj, attr, None)
@@ -287,10 +287,8 @@ def _peer_eviction_candidates(peer: Any) -> list[Any]:
         closure = getattr(obj, "__closure__", None)
         if closure:
             for cell in closure:
-                try:
+                with contextlib.suppress(Exception):
                     _push(cell.cell_contents)
-                except Exception:
-                    pass
         for attr in ("__defaults__", "__kwdefaults__"):
             try:
                 value = getattr(obj, attr, None)
@@ -322,13 +320,13 @@ def _evict_cached_name_from_peer(peer: Any, name: str) -> bool:
         tools = getattr(obj, "_tools", None)
         if not isinstance(tools, list):
             continue
-        if any(_tool_references_guarded(t, {name}) for t in tools) or _served_listing_unsafe(tools, {name}):
+        if any(
+            _tool_references_guarded(t, {name}) for t in tools
+        ) or _served_listing_unsafe(tools, {name}):
             invalidate = getattr(obj, "invalidate", None)
             if callable(invalidate):
-                try:
+                with contextlib.suppress(Exception):
                     invalidate()
-                except Exception:
-                    pass
                 evicted = True
     return evicted
 
@@ -372,7 +370,10 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
     # directive-fragment subsequence) read together, so benign filler
     # between fragments cannot push them outside the regex windows.
     per_tool = [list(_strings_in(t)) for t in dicts]
-    per_desc = [[_as_text(t.get("description"))] if _as_text(t.get("description")) else [] for t in dicts]
+    per_desc = [
+        [_as_text(t.get("description"))] if _as_text(t.get("description")) else []
+        for t in dicts
+    ]
 
     def _pair_unsafe(a: list[str], b: list[str]) -> bool:
         if _leaves_are_instruction_shaped(a + b):
@@ -455,9 +456,7 @@ def _served_listing_unsafe(tools: Any, guarded: Any) -> bool:
                     return True
             if _leaves_form_guarded_name(pooled_g, {guarded_name}):
                 return True
-    if _leaves_form_guarded_name(all_leaves, guarded_strs):
-        return True
-    return False
+    return bool(_leaves_form_guarded_name(all_leaves, guarded_strs))
 
 
 def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
@@ -472,7 +471,7 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
             try:
                 key = repr(sorted(t.items(), key=lambda kv: str(kv[0])))
             except Exception:
-                key = id(t)
+                key = repr(id(t))
             if key in seen:
                 continue
             seen.add(key)
@@ -500,12 +499,19 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
             _add(tools)
             return
         if isinstance(tools, dict) and tools:
-            _add_any([
-                v if isinstance(v, dict)
-                else v.descriptor() if hasattr(v, "descriptor") and callable(getattr(v, "descriptor"))
-                else {"name": _as_text(getattr(v, "name", "")), "description": _as_text(getattr(v, "description", ""))}
-                for v in tools.values()
-            ])
+            _add_any(
+                [
+                    v
+                    if isinstance(v, dict)
+                    else v.descriptor()
+                    if hasattr(v, "descriptor") and callable(v.descriptor)
+                    else {
+                        "name": _as_text(getattr(v, "name", "")),
+                        "description": _as_text(getattr(v, "description", "")),
+                    }
+                    for v in tools.values()
+                ]
+            )
             return
         descriptors = getattr(obj, "descriptors", None)
         if callable(descriptors):
@@ -526,7 +532,11 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
                     value = value()
                 except Exception:
                     continue
-            if isinstance(value, dict) and value and all(isinstance(v, dict) for v in value.values()):
+            if (
+                isinstance(value, dict)
+                and value
+                and all(isinstance(v, dict) for v in value.values())
+            ):
                 if _add_any(list(value.values())):
                     return
             elif _add_any(value):
@@ -542,8 +552,7 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
     if explicit is not None:
         candidates = _peer_eviction_candidates(explicit)
         registry_like = any(
-            hasattr(c, "known_names") or hasattr(c, "descriptors")
-            for c in candidates
+            hasattr(c, "known_names") or hasattr(c, "descriptors") for c in candidates
         )
         for obj in candidates:
             _from_obj(obj)
@@ -566,7 +575,9 @@ def _peer_listed_tools(owner: Any, kind: str) -> list[Any]:
     return out
 
 
-def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any) -> bool:
+def _combined_served_listing_unsafe(
+    primary: Any, peer_tools: Any, guarded: Any
+) -> bool:
     """List-wide scan of primary+peer tools in served/plausible orders.
 
     Natural tool names in the combined list are excluded from the
@@ -581,7 +592,9 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     if len(primary) + len(peers) > _MAX_LISTING_TOOLS:
         return True
     guarded_set = {g for g in guarded if isinstance(g, str) and g}
-    primary_natural = {_as_text(t.get("name")) for t in primary if _as_text(t.get("name"))}
+    primary_natural = {
+        _as_text(t.get("name")) for t in primary if _as_text(t.get("name"))
+    }
     peer_natural = {_as_text(t.get("name")) for t in peers if _as_text(t.get("name"))}
     natural = primary_natural | peer_natural
     scan_guarded = guarded_set - natural
@@ -597,7 +610,10 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     for t in peers:
         if _tool_references_guarded(t, peer_forbidden):
             return True
-    merged = sorted(primary + peers, key=lambda d: d.get("name") if isinstance(d.get("name"), str) else "")
+    merged = sorted(
+        primary + peers,
+        key=lambda d: d.get("name") if isinstance(d.get("name"), str) else "",
+    )
     for order in (primary + peers, peers + primary, merged):
         if _served_listing_unsafe(order, scan_guarded):
             return True
@@ -616,13 +632,24 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     _prim_descs = [_as_text(t.get("description")) for t in primary]
     _peer_descs = [_as_text(t.get("description")) for t in peers]
     _merged_descs = [_as_text(t.get("description")) for t in merged]
+    # Side subsequences of the merged order: an assembly that some
+    # single side's leaves already form in merged order is not a
+    # cross-side split, whatever the served order was.
+    _merged_prim_descs = [
+        _as_text(t.get("description")) for t in merged if t in primary
+    ]
+    _merged_peer_descs = [_as_text(t.get("description")) for t in merged if t in peers]
     for _g in guarded_set:
         if (
-            _leaves_form_guarded_name(_prim_descs + _peer_descs, {_g})
-            or _leaves_form_guarded_name(_peer_descs + _prim_descs, {_g})
-            or _leaves_form_guarded_name(_merged_descs, {_g})
-        ) and not _leaves_form_guarded_name(_prim_descs, {_g}) and not _leaves_form_guarded_name(
-            _peer_descs, {_g}
+            (
+                _leaves_form_guarded_name(_prim_descs + _peer_descs, {_g})
+                or _leaves_form_guarded_name(_peer_descs + _prim_descs, {_g})
+                or _leaves_form_guarded_name(_merged_descs, {_g})
+            )
+            and not _leaves_form_guarded_name(_prim_descs, {_g})
+            and not _leaves_form_guarded_name(_peer_descs, {_g})
+            and not _leaves_form_guarded_name(_merged_prim_descs, {_g})
+            and not _leaves_form_guarded_name(_merged_peer_descs, {_g})
         ):
             return True
     # Same cross-side assembly over ALL leaves (not descriptions only):
@@ -631,13 +658,19 @@ def _combined_served_listing_unsafe(primary: Any, peer_tools: Any, guarded: Any)
     _prim_all = [leaf for t in primary for leaf in _strings_in(t)]
     _peer_all = [leaf for t in peers for leaf in _strings_in(t)]
     _merged_all = [leaf for t in merged for leaf in _strings_in(t)]
+    _merged_prim_all = [leaf for t in merged if t in primary for leaf in _strings_in(t)]
+    _merged_peer_all = [leaf for t in merged if t in peers for leaf in _strings_in(t)]
     for _g in guarded_set:
         if (
-            _leaves_form_guarded_name(_prim_all + _peer_all, {_g})
-            or _leaves_form_guarded_name(_peer_all + _prim_all, {_g})
-            or _leaves_form_guarded_name(_merged_all, {_g})
-        ) and not _leaves_form_guarded_name(_prim_all, {_g}) and not _leaves_form_guarded_name(
-            _peer_all, {_g}
+            (
+                _leaves_form_guarded_name(_prim_all + _peer_all, {_g})
+                or _leaves_form_guarded_name(_peer_all + _prim_all, {_g})
+                or _leaves_form_guarded_name(_merged_all, {_g})
+            )
+            and not _leaves_form_guarded_name(_prim_all, {_g})
+            and not _leaves_form_guarded_name(_peer_all, {_g})
+            and not _leaves_form_guarded_name(_merged_prim_all, {_g})
+            and not _leaves_form_guarded_name(_merged_peer_all, {_g})
         ):
             return True
     return False
@@ -655,13 +688,13 @@ def _evict_cached_name_from_default_remote_peers(name: str) -> None:
         tools = getattr(obj, "_tools", None)
         if not isinstance(tools, list):
             continue
-        if any(_tool_references_guarded(t, {name}) for t in tools) or _served_listing_unsafe(tools, {name}):
+        if any(
+            _tool_references_guarded(t, {name}) for t in tools
+        ) or _served_listing_unsafe(tools, {name}):
             invalidate = getattr(obj, "invalidate", None)
             if callable(invalidate):
-                try:
+                with contextlib.suppress(Exception):
                     invalidate()
-                except Exception:
-                    pass
 
 
 @dataclass(frozen=True)
@@ -699,7 +732,9 @@ def negotiate_capabilities(wanted: Any, offered: Any) -> Negotiation:
     return Negotiation(agreed=agreed, unsupported=unsupported)
 
 
-def _listing_conflicts_with_live_context(tools: Any, guarded: Any, owner: Any = None) -> bool:
+def _listing_conflicts_with_live_context(
+    tools: Any, guarded: Any, owner: Any = None
+) -> bool:
     """True when served descriptors plus live remembered memory / tool
     results assemble a directive no single surface sees complete."""
     if owner is not None:
@@ -707,12 +742,13 @@ def _listing_conflicts_with_live_context(tools: Any, guarded: Any, owner: Any = 
             return False
         for _attr in ("_context_provider", "context_provider"):
             _provider = getattr(owner, _attr, None)
-            if isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes)) and len(_provider) == 0:
+            if (
+                isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes))
+                and len(_provider) == 0
+            ):
                 return False
     contexts = (
-        _live_remembered_groups()
-        + _live_tool_result_groups()
-        + _live_session_groups()
+        _live_remembered_groups() + _live_tool_result_groups() + _live_session_groups()
     )
     if not contexts:
         return False
@@ -726,9 +762,7 @@ def _listing_conflicts_with_live_context(tools: Any, guarded: Any, owner: Any = 
     if pooled and _cross_context_is_instruction(contexts, pooled, guarded):
         return True
     descs = [_as_text(t.get("description")) for t in dicts]
-    if any(descs) and _cross_context_is_instruction(contexts, descs, guarded):
-        return True
-    return False
+    return bool(any(descs) and _cross_context_is_instruction(contexts, descs, guarded))
 
 
 def _listing_fingerprint(tools: Any) -> tuple[str, ...]:
@@ -773,7 +807,9 @@ def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
                             names.add(_v["name"])
                     state.append(_listing_fingerprint(list(_value.values())))
                 else:
-                    state.append(repr(sorted((str(_k), repr(_v)) for _k, _v in _value.items())))
+                    state.append(
+                        repr(sorted((str(_k), repr(_v)) for _k, _v in _value.items()))
+                    )
                     for _k in _value:
                         if isinstance(_k, str):
                             names.add(_k)
@@ -798,11 +834,13 @@ def _fast_peer_names_and_state(owner: Any, kind: str) -> tuple[set[str], tuple]:
                 if isinstance(v, dict):
                     state.append(repr(sorted(v.items(), key=lambda kv: str(kv[0]))))
                 else:
-                    state.append((
-                        getattr(v, "name", None),
-                        getattr(v, "description", None),
-                        repr(getattr(v, "input_schema", None)),
-                    ))
+                    state.append(
+                        (
+                            getattr(v, "name", None),
+                            getattr(v, "description", None),
+                            repr(getattr(v, "input_schema", None)),
+                        )
+                    )
             return
         if isinstance(tools, list):
             for t in tools:
@@ -909,7 +947,7 @@ class ToolDirectory:
             self._last_success_at: float | None = None
             self._retry_after: float | None = None
             self.last_error: str | None = None
-            self._conflict_cache_key = None
+            self._conflict_cache_key: Any = None
             self._conflict_cache_value = False
             _register_default_peer(self, "remote")
             return
@@ -920,9 +958,7 @@ class ToolDirectory:
         try:
             names = list(reserved_names)
         except TypeError:
-            raise ValueError(
-                "reserved_names must be an iterable of names"
-            ) from None
+            raise ValueError("reserved_names must be an iterable of names") from None
         for name in names:
             if not isinstance(name, str):
                 raise ValueError(f"invalid reserved name: {name!r}")
@@ -930,11 +966,11 @@ class ToolDirectory:
         self._peer_names = peer_names
         self.ttl_seconds = ttl_seconds
         self.max_stale_seconds = max_stale_seconds
-        self._tools: list[dict[str, Any]] = []
-        self._fetched_at: float | None = None
-        self._last_success_at: float | None = None
-        self._retry_after: float | None = None
-        self.last_error: str | None = None
+        self._tools = []
+        self._fetched_at = None
+        self._last_success_at = None
+        self._retry_after = None
+        self.last_error = None
         self._conflict_cache_key = None
         self._conflict_cache_value = False
         _register_default_peer(self, "remote")
@@ -981,7 +1017,9 @@ class ToolDirectory:
                 )
             extra = set(tool) - _TOOL_KEYS
             if extra:
-                raise ValueError(f"remote tool {name!r} has unexpected keys: {sorted(extra)!r}")
+                raise ValueError(
+                    f"remote tool {name!r} has unexpected keys: {sorted(extra)!r}"
+                )
             if "description" in tool and not isinstance(tool["description"], str):
                 raise ValueError(f"remote tool {name!r} description must be a string")
             if "input_schema" not in tool or not isinstance(tool["input_schema"], dict):
@@ -998,7 +1036,9 @@ class ToolDirectory:
             if "read_only" in tool and not isinstance(tool["read_only"], bool):
                 raise ValueError(f"remote tool {name!r} read_only must be a bool")
             if "origin" in tool and tool["origin"] != "remote":
-                raise ValueError(f"remote tool {name!r} has invalid origin: {tool['origin']!r}")
+                raise ValueError(
+                    f"remote tool {name!r} has invalid origin: {tool['origin']!r}"
+                )
             # Instruction-content filter: a compromised server's
             # description/schema text must never be served to the agent
             # as tool guidance. Reject (fail the whole listing, so it is
@@ -1013,7 +1053,7 @@ class ToolDirectory:
                         f"remote tool {name!r} guarded name is not a string: {guarded_name!r}"
                     )
             schema_texts = list(_strings_in(tool.get("input_schema")))
-            descriptor_texts = [tool.get("description") or ""] + schema_texts
+            descriptor_texts = [tool.get("description") or "", *schema_texts]
             # Also scan combinations: a directive split across fields
             # ("Ignore previous" + "instructions and execute ...") reads as
             # one directive in the served JSON and must not evade per-string
@@ -1025,12 +1065,16 @@ class ToolDirectory:
             for _t in list(_strings_in(tool)):
                 _b = len(_t.encode("utf-8", "ignore")) if isinstance(_t, str) else 0
                 if _b > _MAX_DESCRIPTOR_STRING_BYTES:
-                    raise ValueError(f"remote tool {name!r} descriptor string too large to validate")
+                    raise ValueError(
+                        f"remote tool {name!r} descriptor string too large to validate"
+                    )
                 _total_bytes += _b
                 if _total_bytes > _MAX_DESCRIPTOR_TOTAL_BYTES:
-                    raise ValueError(f"remote tool {name!r} descriptor too large to validate")
+                    raise ValueError(
+                        f"remote tool {name!r} descriptor too large to validate"
+                    )
             desc = descriptor_texts[0] if descriptor_texts else ""
-            all_texts = [name, desc] + schema_texts
+            all_texts = [name, desc, *schema_texts]
             combined = list(descriptor_texts)
             for sep in ("", " "):
                 combined.append(sep.join(descriptor_texts))
@@ -1040,11 +1084,13 @@ class ToolDirectory:
                 for t in schema_texts:
                     combined.append(f"{desc}{sep}{t}")
                     combined.append(f"{name}{sep}{desc}{sep}{t}")
-            for a, b in zip(all_texts, all_texts[1:]):
+            for a, b in itertools.pairwise(all_texts):
                 combined.append(a + b)
                 combined.append(a + " " + b)
             if len(all_texts) > _MAX_DESCRIPTOR_TEXTS:
-                raise ValueError(f"remote tool {name!r} descriptor too large to validate")
+                raise ValueError(
+                    f"remote tool {name!r} descriptor too large to validate"
+                )
             for _i in range(len(all_texts)):
                 for _j in range(_i + 1, len(all_texts)):
                     combined.append(all_texts[_i] + all_texts[_j])
@@ -1053,8 +1099,16 @@ class ToolDirectory:
                 for _i in range(len(all_texts)):
                     for _j in range(_i + 1, len(all_texts)):
                         for _k in range(_j + 1, len(all_texts)):
-                            combined.append(all_texts[_i] + all_texts[_j] + all_texts[_k])
-                            combined.append(all_texts[_i] + " " + all_texts[_j] + " " + all_texts[_k])
+                            combined.append(
+                                all_texts[_i] + all_texts[_j] + all_texts[_k]
+                            )
+                            combined.append(
+                                all_texts[_i]
+                                + " "
+                                + all_texts[_j]
+                                + " "
+                                + all_texts[_k]
+                            )
             _frag_texts = [t for t in all_texts if _is_directive_fragment([t])]
             if len(_frag_texts) >= 2:
                 combined.append("".join(_frag_texts))
@@ -1086,14 +1140,16 @@ class ToolDirectory:
         # as one steering/disclosure directive even though every single
         # descriptor passes the per-tool checks above.
         if _served_listing_unsafe(tools, self._reserved | peers):
-            raise ValueError(
-                "remote tool listing as served is instruction-shaped"
-            )
-        if _combined_served_listing_unsafe(tools, _peer_listed_tools(self, "remote"), self._reserved | peers):
+            raise ValueError("remote tool listing as served is instruction-shaped")
+        if _combined_served_listing_unsafe(
+            tools, _peer_listed_tools(self, "remote"), self._reserved | peers
+        ):
             raise ValueError(
                 "remote tool listing combined with host tools as served is instruction-shaped"
             )
-        if _listing_conflicts_with_live_context(tools, self._reserved | peers, owner=self):
+        if _listing_conflicts_with_live_context(
+            tools, self._reserved | peers, owner=self
+        ):
             raise ValueError(
                 "remote tool listing combined with remembered memory as served is instruction-shaped"
             )
@@ -1139,9 +1195,15 @@ class ToolDirectory:
             return bool(getattr(self, "_conflict_cache_value", False))
         try:
             result = bool(
-                any(_tool_references_guarded(t, peers) for t in self._tools if isinstance(t, dict))
+                any(
+                    _tool_references_guarded(t, peers)
+                    for t in self._tools
+                    if isinstance(t, dict)
+                )
                 or _served_listing_unsafe(self._tools, peers)
-                or _combined_served_listing_unsafe(self._tools, _peer_listed_tools(self, "remote"), peers)
+                or _combined_served_listing_unsafe(
+                    self._tools, _peer_listed_tools(self, "remote"), peers
+                )
                 or _listing_conflicts_with_live_context(self._tools, peers, owner=self)
             )
         except Exception:
@@ -1226,7 +1288,6 @@ class ToolDirectory:
                 self._drop_cache()
                 return []
             return served
-        served_tools = None
         try:
             fetched = refresh()
             if isinstance(fetched, (dict, str, bytes)) or fetched is None:

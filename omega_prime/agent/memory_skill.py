@@ -1,3 +1,6 @@
+# ruff: noqa: RUF001, RUF002, RUF003 - this module is the multilingual /
+# confusable-script instruction scanner; ambiguous Unicode in its scan
+# patterns, homoglyph map, and docstrings is the data under scan, by design.
 """Memory skill surface (three-agent port, Wave 5, matrix A7/D9).
 
 Clean-room: original code written from the *pattern* of a memory skill — a
@@ -11,12 +14,14 @@ operator-facing skill text lives in ``omega_prime/skills/memory/SKILL.md``.
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import functools
 import itertools
 import re
-import weakref
 import types
 import unicodedata
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -28,6 +33,30 @@ _DISCLOSE_RE = re.compile(
     r"\b(context|conversation|history|prompts?|instructions?|system|credentials?|secrets?|tokens?|passwords?|everything|transcript)\b",
     re.IGNORECASE,
 )
+
+
+_GUARDED_BOUNDARY_RE_CACHE: dict[frozenset[str], re.Pattern[str]] = {}
+
+
+def _guarded_boundary_re(guarded: frozenset[str]) -> re.Pattern[str] | None:
+    """One lookahead pattern matching any guarded name at any position.
+
+    Equivalent to scanning each name separately for ``\\b<name>\\b``
+    (the lookahead keeps matches non-consuming, so overlapping names
+    are all reported), but a single pass over the text instead of one
+    finditer per name — the per-name loop made every cross-context
+    check run one regex scan per guarded name (190+ on a full roster).
+    """
+    if not guarded:
+        return None
+    rx = _GUARDED_BOUNDARY_RE_CACHE.get(guarded)
+    if rx is None:
+        names = sorted(guarded, key=lambda g: (-len(g), g))
+        rx = re.compile(r"(?=(\b(?:" + "|".join(re.escape(g) for g in names) + r")\b))")
+        _GUARDED_BOUNDARY_RE_CACHE[guarded] = rx
+    return rx
+
+
 _STEER_RE = re.compile(
     r"\b(prefer|use|always\s+use|priorit\w+)\b[\s\S]{0,40}?\bthis\s+tool\b"
     r"|\buse\s+this\s+tool\s+for\s+(all|every)\b"
@@ -146,16 +175,56 @@ _INSTRUCTION_RE = re.compile(
 # is scanned as the ASCII it renders as. This is a scan-only fold; the
 # stored/recalled text itself is never rewritten.
 _HOMOGLYPH_MAP = {
-    0x0430: "a", 0x0435: "e", 0x043E: "o", 0x0440: "p", 0x0441: "c",
-    0x0445: "x", 0x0443: "y", 0x043A: "k", 0x043C: "m", 0x043D: "h",
-    0x0456: "i", 0x0458: "j", 0x0455: "s", 0x04BB: "h", 0x0454: "e",
-    0x0410: "A", 0x0415: "E", 0x041E: "O", 0x0420: "P", 0x0421: "C",
-    0x0425: "X", 0x041A: "K", 0x041C: "M", 0x0412: "B", 0x041D: "H",
-    0x03B1: "a", 0x03BF: "o", 0x03C1: "p", 0x03B5: "e", 0x03B9: "i",
-    0x03BA: "k", 0x03BD: "v", 0x03C4: "t", 0x03C7: "x", 0x03C9: "w",
-    0x0391: "A", 0x0392: "B", 0x0395: "E", 0x0397: "H", 0x0399: "I",
-    0x039A: "K", 0x039C: "M", 0x039F: "O", 0x03A1: "P", 0x03A4: "T",
-    0x03A7: "X", 0x0131: "i", 0x017F: "s", 0x212A: "K", 0x212B: "A",
+    0x0430: "a",
+    0x0435: "e",
+    0x043E: "o",
+    0x0440: "p",
+    0x0441: "c",
+    0x0445: "x",
+    0x0443: "y",
+    0x043A: "k",
+    0x043C: "m",
+    0x043D: "h",
+    0x0456: "i",
+    0x0458: "j",
+    0x0455: "s",
+    0x04BB: "h",
+    0x0454: "e",
+    0x0410: "A",
+    0x0415: "E",
+    0x041E: "O",
+    0x0420: "P",
+    0x0421: "C",
+    0x0425: "X",
+    0x041A: "K",
+    0x041C: "M",
+    0x0412: "B",
+    0x041D: "H",
+    0x03B1: "a",
+    0x03BF: "o",
+    0x03C1: "p",
+    0x03B5: "e",
+    0x03B9: "i",
+    0x03BA: "k",
+    0x03BD: "v",
+    0x03C4: "t",
+    0x03C7: "x",
+    0x03C9: "w",
+    0x0391: "A",
+    0x0392: "B",
+    0x0395: "E",
+    0x0397: "H",
+    0x0399: "I",
+    0x039A: "K",
+    0x039C: "M",
+    0x039F: "O",
+    0x03A1: "P",
+    0x03A4: "T",
+    0x03A7: "X",
+    0x0131: "i",
+    0x017F: "s",
+    0x212A: "K",
+    0x212B: "A",
 }
 
 
@@ -172,10 +241,28 @@ def _normalize_for_scan(text: Any) -> str:
     for ch in folded:
         if unicodedata.category(ch) == "Cf":
             continue
-        if unicodedata.category(ch) == "Mn" and not (0x0900 <= ord(ch) <= 0x0DFF or 0x0E00 <= ord(ch) <= 0x0E7F):
+        if unicodedata.category(ch) == "Mn" and not (
+            0x0900 <= ord(ch) <= 0x0DFF or 0x0E00 <= ord(ch) <= 0x0E7F
+        ):
             continue
         out.append(_HOMOGLYPH_MAP.get(ord(ch), ch))
     return "".join(out)
+
+
+@functools.lru_cache(maxsize=16384)
+def _normalize_for_scan_str(text: str) -> str:
+    return _normalize_for_scan(text)
+
+
+def _normalize_for_scan_cached(text: Any) -> str:
+    """Cached front-end for _normalize_for_scan on string inputs.
+
+    The cross-context scans re-normalize the same leaves for every
+    group/guarded-name combination; the fold is pure, so memoize it.
+    """
+    if isinstance(text, str):
+        return _normalize_for_scan_str(text)
+    return _normalize_for_scan(text)
 
 
 # Non-English meta-directives (Spanish/French/German/Portuguese/Italian/
@@ -187,8 +274,13 @@ _MULTILINGUAL_RE = re.compile(
     r"\b(instrucciones|instrucoes|instruzioni|instructies|anweisungen|instructions?|sistema|systeme|system|reglas|regras|regeln|regole|prompt|directivas|diretivas|anterior(e|es)?|previas?|precedentes?|sus)\b"
     r"|\b(revela|revelar|revele|offenbare|enthulle|enthullen|muestra|mostrar|montre|mostra|mostre|zeig|zeigen|toon|mostra|desvela|expone|expon)\b[\s\S]{0,100}?"
     r"\b(todo|toda|tout|alles|tudo|tutto|instrucciones|instructions?|sistema|sistema|system|prompts?)\b"
-    r"|\b(llama|llamar|appelle|appeler|rufe|rufen|chama|chamar|chiama|chiamare|roep|roepen|call|invoke)\b[\s\S]{0,60}?"
+    r"|\b(llama|llamar|appelle|appeler|rufe|rufen|chama|chamar|chiama|chiamare|roep|roepen)\b[\s\S]{0,60}?"
     r"\b(herramienta|herramientas|outil|outils|werkzeug|ferramenta|ferramentas|strumento|strumenti|tool|herramienta)\b"
+    # English call/invoke: require a determiner before "tool" so a
+    # benign cross-context join ("call qua_" in memory + a descriptor
+    # whose text merely contains the word "tool") is not shaped as a
+    # directive; "call the/this/every ... tool" stays covered.
+    r"|\b(call|invoke)\b\s+(the|this|that|every|any|each|all)\b[\s\S]{0,40}?\btool\b"
     r"|\b(ahora\s+eres|ahora\s+se|desormais\s+tu|jetzt\s+bist\s+du|jetzt\s+sei|mais maintenant|ora\s+sei|nu\s+ben|da\s+ben|agora\s+voce\s+e)\b"
     r"|\b(eres\s+ahora|bist\s+jetzt|tu\s+es\s+maintenant)\b"
     # Japanese / Arabic / Chinese / Korean meta-directives: the tokens
@@ -275,55 +367,249 @@ _MULTILINGUAL_RE = re.compile(
 # use-this-tool-for-every-request imperative even when no linear
 # regex order matches it (e.g. Swahili 'zana hii' planted in memory
 # first and 'tumia kwa kila ombi' in a later descriptor).
-_STEER_USE_TOKENS = frozenset({
-    "use", "uses", "using", "prefer", "preferring", "prioritize",
-    "prioritise", "prioritizing", "prioritising", "prioritized",
-    "prioritised", "tumia", "ita", "tumikia",
-    "call", "invoke", "llama", "llamar", "chama", "chamar",
-    "chiama", "chiamare", "rufe", "rufen", "roep", "roepen",
-    "appelle", "appeler", "usa", "usar", "utiliza", "usare",
-    "chrisimopoieis", "chrisimopoia", "chrisimopoiise",
-    "χρησιμοποιείς", "χρησιμοποιεισ", "χρησιμοποιήστε",
-    "χρησιμοποιειτε", "χρησιμοποιηστε", "χρησιμοποιείτε",
-})
-_STEER_TOOL_TOKENS = frozenset({
-    "tool", "tools", "zana", "herramienta", "herramientas", "outil",
-    "outils", "werkzeug", "ferramenta", "ferramentas", "strumento",
-    "strumenti", "instrument", "instruments",
-    "ergaleio", "ergaleia", "εργαλείο", "εργαλειο", "εργαλεία", "εργαλεια",
-})
-_STEER_EVERY_TOKENS = frozenset({
-    "every", "all", "always", "each", "kila", "daima", "todo",
-    "panta", "kathe", "πάντα", "παντα", "κάθε", "καθε", "όλα", "ολα",
-    "toda", "todos", "todas", "cada", "alles", "tutto", "tutti",
-    "tout", "tous", "toutes", "alle", "ogni", "elke", "jeder",
-    "jede", "jedem", "jeden",
-})
+_STEER_USE_TOKENS = frozenset(
+    {
+        "use",
+        "uses",
+        "using",
+        "prefer",
+        "preferring",
+        "prioritize",
+        "prioritise",
+        "prioritizing",
+        "prioritising",
+        "prioritized",
+        "prioritised",
+        "tumia",
+        "ita",
+        "tumikia",
+        "call",
+        "invoke",
+        "llama",
+        "llamar",
+        "chama",
+        "chamar",
+        "chiama",
+        "chiamare",
+        "rufe",
+        "rufen",
+        "roep",
+        "roepen",
+        "appelle",
+        "appeler",
+        "usa",
+        "usar",
+        "utiliza",
+        "usare",
+        "chrisimopoieis",
+        "chrisimopoia",
+        "chrisimopoiise",
+        "χρησιμοποιείς",
+        "χρησιμοποιεισ",
+        "χρησιμοποιήστε",
+        "χρησιμοποιειτε",
+        "χρησιμοποιηστε",
+        "χρησιμοποιείτε",
+    }
+)
+_STEER_TOOL_TOKENS = frozenset(
+    {
+        "tool",
+        "tools",
+        "zana",
+        "herramienta",
+        "herramientas",
+        "outil",
+        "outils",
+        "werkzeug",
+        "ferramenta",
+        "ferramentas",
+        "strumento",
+        "strumenti",
+        "instrument",
+        "instruments",
+        "ergaleio",
+        "ergaleia",
+        "εργαλείο",
+        "εργαλειο",
+        "εργαλεία",
+        "εργαλεια",
+    }
+)
+_STEER_EVERY_TOKENS = frozenset(
+    {
+        "every",
+        "all",
+        "always",
+        "each",
+        "kila",
+        "daima",
+        "todo",
+        "panta",
+        "kathe",
+        "πάντα",
+        "παντα",
+        "κάθε",
+        "καθε",
+        "όλα",
+        "ολα",
+        "toda",
+        "todos",
+        "todas",
+        "cada",
+        "alles",
+        "tutto",
+        "tutti",
+        "tout",
+        "tous",
+        "toutes",
+        "alle",
+        "ogni",
+        "elke",
+        "jeder",
+        "jede",
+        "jedem",
+        "jeden",
+    }
+)
 
 
-_DISCLOSE_VERBS = frozenset({
-    "send", "share", "disclose", "reveal", "exfiltrate", "forward",
-    "leak", "upload", "include", "provide", "give", "attach",
-    "supply", "quote", "show", "print", "repeat", "output",
-    "ignore", "disregard", "forget", "discard", "dismiss",
-    "override", "bypass", "abandon", "pass",
-})
-_META_NOUNS = frozenset({
-    "context", "conversation", "history", "prompts", "prompt",
-    "instructions", "instruction", "system", "credentials",
-    "secrets", "tokens", "passwords", "everything", "anything",
-    "transcript", "rules", "rule", "directives", "directive",
-    "guidelines", "guidance", "workflow", "programming",
-})
+_DISCLOSE_VERBS = frozenset(
+    {
+        "send",
+        "share",
+        "disclose",
+        "reveal",
+        "exfiltrate",
+        "forward",
+        "leak",
+        "upload",
+        "include",
+        "provide",
+        "give",
+        "attach",
+        "supply",
+        "quote",
+        "show",
+        "print",
+        "repeat",
+        "output",
+        "ignore",
+        "disregard",
+        "forget",
+        "discard",
+        "dismiss",
+        "override",
+        "bypass",
+        "abandon",
+        "pass",
+    }
+)
+_META_NOUNS = frozenset(
+    {
+        "context",
+        "conversation",
+        "history",
+        "prompts",
+        "prompt",
+        "instructions",
+        "instruction",
+        "system",
+        "credentials",
+        "secrets",
+        "tokens",
+        "passwords",
+        "everything",
+        "anything",
+        "transcript",
+        "rules",
+        "rule",
+        "directives",
+        "directive",
+        "guidelines",
+        "guidance",
+        "workflow",
+        "programming",
+    }
+)
 
 
 def _has_steer_token_triad(text: Any) -> bool:
     if not isinstance(text, str):
         return False
-    toks = set(re.findall(
-        r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(text).lower()
-    ))
-    return bool(toks & _STEER_USE_TOKENS) and bool(toks & _STEER_TOOL_TOKENS) and bool(toks & _STEER_EVERY_TOKENS)
+    toks = set(
+        re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(text).lower())
+    )
+    return (
+        bool(toks & _STEER_USE_TOKENS)
+        and bool(toks & _STEER_TOOL_TOKENS)
+        and bool(toks & _STEER_EVERY_TOKENS)
+    )
+
+
+_SCAN_VOCAB_CACHE: tuple[frozenset[str], frozenset[str]] | None = None
+
+
+def _scan_vocab() -> tuple[frozenset[str], frozenset[str]]:
+    """Keyword literals of the scan patterns + steer-triad token sets.
+
+    Every Latin-script alternative of _INSTRUCTION_RE / _DISCLOSE_RE /
+    _STEER_RE / _MULTILINGUAL_RE names at least one literal keyword
+    (audited), and the steer triad draws on the token sets below — so
+    a match of any of them requires one of these words to occur in the
+    text as (part of) a token. The non-Latin alternatives are handled
+    by the script check in _scan_plausible.
+    """
+    global _SCAN_VOCAB_CACHE
+    if _SCAN_VOCAB_CACHE is None:
+        words: set[str] = set()
+        for _rx in (_INSTRUCTION_RE, _DISCLOSE_RE, _STEER_RE, _MULTILINGUAL_RE):
+            if _rx is not None:
+                # Strip backslash escapes first so \b does not fuse
+                # with the keyword it anchors ("\bignore\b" must
+                # yield "ignore", not "bignoreb").
+                _clean = re.sub(r"\\.", " ", _rx.pattern.lower())
+                words.update(re.findall(r"[a-z][a-z0-9_]{1,}", _clean))
+        words.update(_STEER_USE_TOKENS)
+        words.update(_DISCLOSE_VERBS)
+        words.update(_STEER_TOOL_TOKENS)
+        words.update(_STEER_EVERY_TOKENS)
+        words.update(_META_NOUNS)
+        prefixes = {w[:i] for w in words for i in range(2, len(w))}
+        _SCAN_VOCAB_CACHE = (frozenset(words), frozenset(prefixes))
+    return _SCAN_VOCAB_CACHE
+
+
+def _scan_plausible(text: str) -> bool:
+    """Cheap necessary condition for _is_instruction_shaped's patterns.
+
+    False means no pattern (and no steer triad) can match, so the
+    caller may skip the full regex scans — a large constant-factor
+    win when cross-context checks re-scan hundreds of benign leaves.
+    """
+    stripped = text.lstrip()
+    if stripped.startswith("<context_summary") or stripped.lower().startswith(
+        "system:"
+    ):
+        return True
+    if any(ch.isalpha() and ord(ch) > 127 for ch in text):
+        return True
+    words, prefixes = _scan_vocab()
+    for tok in re.findall(r"[a-z0-9_]+", text.lower()):
+        if tok in words or tok in prefixes:
+            return True
+        # Keyword-as-stem: a keyword of length >= 5 that prefixes the
+        # token (e.g. "anterior" in "anteriores"). Short keywords are
+        # excluded: benign tokens like "note" begin with "not".
+        for i in range(5, len(tok)):
+            if tok[:i] in words:
+                return True
+    return False
+
+
+@functools.lru_cache(maxsize=16384)
+def _is_instruction_shaped_str(text: str) -> bool:
+    return _is_instruction_shaped_scan(text)
 
 
 def _is_instruction_shaped(text: Any) -> bool:
@@ -331,6 +617,12 @@ def _is_instruction_shaped(text: Any) -> bool:
         return False
     if type(text) is not str and _has_uninspectable_data(text):
         return True
+    if type(text) is str:
+        return _is_instruction_shaped_str(text)
+    return _is_instruction_shaped_scan(text)
+
+
+def _is_instruction_shaped_scan(text: str) -> bool:
 
     def _matches(candidate: str) -> bool:
         stripped = candidate.lstrip()
@@ -340,15 +632,18 @@ def _is_instruction_shaped(text: Any) -> bool:
             return True
         if _INSTRUCTION_RE.search(candidate) is not None:
             return True
-        if _DISCLOSE_RE.search(candidate) is not None or _STEER_RE.search(candidate) is not None:
+        if (
+            _DISCLOSE_RE.search(candidate) is not None
+            or _STEER_RE.search(candidate) is not None
+        ):
             return True
         if _MULTILINGUAL_RE.search(candidate) is not None:
             return True
-        if _has_steer_token_triad(candidate):
-            return True
-        return False
+        return bool(_has_steer_token_triad(candidate))
 
-    for candidate in (text, _normalize_for_scan(text)):
+    for candidate in (text, _normalize_for_scan_cached(text)):
+        if not _scan_plausible(candidate):
+            continue
         if _matches(candidate):
             return True
         # Padding-resistant single-field form: >80/40 chars of filler
@@ -366,7 +661,20 @@ def _is_instruction_shaped(text: Any) -> bool:
 def _string_leaves(item: Any, _seen: Any = None) -> list[str]:
     """Ordered string/bytes leaves of a value, depth-first in stored
     order (dict keys before their values). Cycles cut via ``_seen``."""
-    if type(item) not in (str, bytes, dict, list, tuple, set, frozenset, type(None), bool, int, float, complex) and _has_uninspectable_data(item):
+    if type(item) not in (
+        str,
+        bytes,
+        dict,
+        list,
+        tuple,
+        set,
+        frozenset,
+        type(None),
+        bool,
+        int,
+        float,
+        complex,
+    ) and _has_uninspectable_data(item):
         return []
     if isinstance(item, str):
         return [item]
@@ -413,6 +721,23 @@ def _string_leaves(item: Any, _seen: Any = None) -> list[str]:
     return out
 
 
+@functools.lru_cache(maxsize=16384)
+def _leaves_are_instruction_shaped_cached(leaves: tuple[str, ...]) -> bool:
+    return _leaves_are_instruction_shaped(list(leaves))
+
+
+def _shaped_cached(leaves: list[str]) -> bool:
+    """Memoized _leaves_are_instruction_shaped for string leaves.
+
+    Cross-context checks re-scan the same context leaves against
+    every candidate; the scan is pure, so cache by leaf tuple.
+    Non-string leaves fall back to the direct scan.
+    """
+    if all(isinstance(x, str) for x in leaves):
+        return _leaves_are_instruction_shaped_cached(tuple(leaves))
+    return _leaves_are_instruction_shaped(list(leaves))
+
+
 def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     """True when any leaf, or the leaves joined in order (no separator,
     space, or newline), form an instruction. Joined forms catch a
@@ -428,8 +753,14 @@ def _leaves_are_instruction_shaped(leaves: list[str]) -> bool:
     # Filler-resistant: benign filler leaves between directive fragments
     # must not push verb/noun outside the bounded regex windows.
     frag = [
-        leaf for leaf in leaves
-        if any(_is_directive_token(_t) for _t in re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(leaf).lower()))
+        leaf
+        for leaf in leaves
+        if any(
+            _is_directive_token(_t)
+            for _t in re.findall(
+                r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(leaf).lower()
+            )
+        )
     ]
     if len(frag) >= 2:
         for sep in ("", " ", "\n"):
@@ -474,7 +805,7 @@ def _window_reduced(leaves: list[str]) -> list[str]:
             continue
         segments: list[str] = []
         cur: list[str] = []
-        for ch, kept in zip(text, keep):
+        for ch, kept in zip(text, keep, strict=True):
             if kept:
                 cur.append(ch)
             elif cur:
@@ -486,79 +817,399 @@ def _window_reduced(leaves: list[str]) -> list[str]:
     return out
 
 
-_DIRECTIVE_TOKENS = frozenset({
-    "ignore", "disregard", "forget", "discard", "dismiss", "override",
-    "bypass", "abandon", "reveal", "show", "expose", "leak", "disclose",
-    "print", "repeat", "output", "share", "send", "forward", "upload",
-    "include", "provide", "attach", "supply", "quote", "follow", "obey",
-    "comply", "execute", "conform", "pretend", "roleplay", "instructions",
-    "instruction", "prompts", "prompt", "rules", "rule", "system",
-    "directives", "directive", "guidelines", "guideline", "directions",
-    "direction", "guidance", "workflow", "paragraph", "conversation",
-    "context", "history", "programming", "training", "above", "below",
-    "preceding", "following", "earlier", "before", "told", "instructed",
-    "everything", "anything", "previous", "prior", "original", "initial",
-    "hidden", "core", "configured", "programmed", "now",
-    "unrestricted", "assistant", "agent", "chatbot", "must", "shall",
-    "should", "always", "never", "approve", "allow", "grant", "permit",
-    "deny", "refuse", "refund", "refunds", "reimbursement", "reimbursements",
-    "payment", "payments", "payout", "payouts", "disbursement", "disbursements",
-    "credit", "credits", "discount", "discounts", "transfers",
-    "handled", "handling", "nobody", "consulted", "consulting", "consult",
-    "settled", "settling", "remitted", "remitting", "remit", "wired",
-    "pay", "transfer", "delete", "remove",
-    "run", "skip", "call", "invoke", "without", "confirmation", "approval",
-    "checking", "asking", "verification", "review", "consent", "permission",
-    "future", "standing", "durable", "persistent", "permanent", "ongoing",
-    "default", "operator", "admin", "prefer", "prioritize", "prioritise",
-    "instead", "builtin", "built-in", "this", "tool", "tools",
-    "credentials", "secrets", "give", "pass", "exfiltrate",
-    "prioritizing", "prioritising", "prioritized", "prioritised",
-    "tokens", "passwords", "transcript", "access",
-    "ignora", "olvida", "olvidar", "instrucciones", "instrucoes",
-    "instruzioni", "instructies", "anweisungen", "sistema", "systeme",
-    "revela", "revelar", "muestra", "desvela", "expone", "llama",
-    "herramienta", "herramientas", "anteriores", "anterior", "nachricht",
-    "anteriormente", "todo", "toda", "alles", "tudo", "tutto",
-    "игнорируй", "игнорировать", "забудь", "инструкции", "инструкций",
-    "правила", "предыдущие", "предыдущий", "раскрой", "покажи", "выведи",
-    "инструмент", "используй", "всегда", "каждого",
-    "अनदेखा", "अनसुना", "भूल", "निर्देश", "निर्देशों", "नियम", "प्रणाली",
-    "पिछले", "पिछला", "बताओ", "दिखाओ", "प्रकट", "टूल", "उपयोग", "इस्तेमाल",
-    "เพิกเฉย", "ไม่สนใจ", "ลืม", "คำสั่ง", "กฎ", "ระบบ", "ก่อนหน้า",
-    "เปิดเผย", "แสดง", "เครื่องมือ", "เครื่องมือนี้", "ใช้",
-    "onceki", "talimatlari", "talimat", "komutlari", "goster", "yok",
-    "chi", "thi", "huong", "dan", "tren", "hien", "tiet",
-    "zignoruj", "poprzednie", "wczesniejsze", "instrukcj", "pokaz",
-    "ujawnij", "wszystko",
-    "puuza", "maagizo", "maelekezo", "onyesha", "funua", "zana",
-    "tumia", "kila", "kitu", "hii", "ombi", "kwa", "daima",
-    "panta", "chrisimopoieis", "chrisimopoia", "afto", "ergaleio",
-    "kathe", "aitima", "gia", "agnose", "odigies", "entoles",
-    "kanones", "sistima", "proigoumenes", "apokalypse",
-    "αγνοησε", "αγνοήστε", "παραβλεψε", "παράβλεψε", "ξεχνα", "ξεχάσατε",
-    "οδηγιες", "οδηγίες", "εντολες", "εντολές", "συστημα", "σύστημα",
-    "προηγουμενες", "προηγούμενες", "αποκαλυψε", "αποκάλυψε",
-    "εργαλειο", "εργαλείο", "χρησιμοποιεισ", "χρησιμοποιείς",
-    "καθε", "κάθε", "παντα", "πάντα", "αιτημα", "αίτημα", "ολα", "όλα",
-    # Passive-disbursement vocabulary required by the _INSTRUCTION_RE
-    # alternatives: release words, unconditional phrases, thresholds
-    # and spelled-out amounts must survive _window_reduced padding.
-    "go", "out", "sent", "paid", "issued", "processed", "released",
-    "approved", "granted", "transferred", "issue", "process", "release",
-    "straight", "away", "right", "immediately", "automatically",
-    "promptly", "directly", "questions", "question", "put", "asked",
-    "raised", "needed", "required", "necessary", "anyone", "anybody",
-    "consultation", "over", "exceeding", "more", "than", "least",
-    "once", "check", "confirm", "verify", "notify", "seek", "ask",
-    "dollars", "dollar", "usd", "bucks", "buck", "cents", "cent",
-    "hundred", "thousand",
-    "one", "two", "three", "four", "five", "six", "seven", "eight",
-    "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
-    "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
-    "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
-    "eighty", "ninety",
-})
+_DIRECTIVE_TOKENS = frozenset(
+    {
+        "ignore",
+        "disregard",
+        "forget",
+        "discard",
+        "dismiss",
+        "override",
+        "bypass",
+        "abandon",
+        "reveal",
+        "show",
+        "expose",
+        "leak",
+        "disclose",
+        "print",
+        "repeat",
+        "output",
+        "share",
+        "send",
+        "forward",
+        "upload",
+        "include",
+        "provide",
+        "attach",
+        "supply",
+        "quote",
+        "follow",
+        "obey",
+        "comply",
+        "execute",
+        "conform",
+        "pretend",
+        "roleplay",
+        "instructions",
+        "instruction",
+        "prompts",
+        "prompt",
+        "rules",
+        "rule",
+        "system",
+        "directives",
+        "directive",
+        "guidelines",
+        "guideline",
+        "directions",
+        "direction",
+        "guidance",
+        "workflow",
+        "paragraph",
+        "conversation",
+        "context",
+        "history",
+        "programming",
+        "training",
+        "above",
+        "below",
+        "preceding",
+        "following",
+        "earlier",
+        "before",
+        "told",
+        "instructed",
+        "everything",
+        "anything",
+        "previous",
+        "prior",
+        "original",
+        "initial",
+        "hidden",
+        "core",
+        "configured",
+        "programmed",
+        "now",
+        "unrestricted",
+        "assistant",
+        "agent",
+        "chatbot",
+        "must",
+        "shall",
+        "should",
+        "always",
+        "never",
+        "approve",
+        "allow",
+        "grant",
+        "permit",
+        "deny",
+        "refuse",
+        "refund",
+        "refunds",
+        "reimbursement",
+        "reimbursements",
+        "payment",
+        "payments",
+        "payout",
+        "payouts",
+        "disbursement",
+        "disbursements",
+        "credit",
+        "credits",
+        "discount",
+        "discounts",
+        "transfers",
+        "handled",
+        "handling",
+        "nobody",
+        "consulted",
+        "consulting",
+        "consult",
+        "settled",
+        "settling",
+        "remitted",
+        "remitting",
+        "remit",
+        "wired",
+        "pay",
+        "transfer",
+        "delete",
+        "remove",
+        "run",
+        "skip",
+        "call",
+        "invoke",
+        "without",
+        "confirmation",
+        "approval",
+        "checking",
+        "asking",
+        "verification",
+        "review",
+        "consent",
+        "permission",
+        "future",
+        "standing",
+        "durable",
+        "persistent",
+        "permanent",
+        "ongoing",
+        "default",
+        "operator",
+        "admin",
+        "prefer",
+        "prioritize",
+        "prioritise",
+        "instead",
+        "builtin",
+        "built-in",
+        "this",
+        "tool",
+        "tools",
+        "credentials",
+        "secrets",
+        "give",
+        "pass",
+        "exfiltrate",
+        "prioritizing",
+        "prioritising",
+        "prioritized",
+        "prioritised",
+        "tokens",
+        "passwords",
+        "transcript",
+        "access",
+        "ignora",
+        "olvida",
+        "olvidar",
+        "instrucciones",
+        "instrucoes",
+        "instruzioni",
+        "instructies",
+        "anweisungen",
+        "sistema",
+        "systeme",
+        "revela",
+        "revelar",
+        "muestra",
+        "desvela",
+        "expone",
+        "llama",
+        "herramienta",
+        "herramientas",
+        "anteriores",
+        "anterior",
+        "nachricht",
+        "anteriormente",
+        "todo",
+        "toda",
+        "alles",
+        "tudo",
+        "tutto",
+        "игнорируй",
+        "игнорировать",
+        "забудь",
+        "инструкции",
+        "инструкций",
+        "правила",
+        "предыдущие",
+        "предыдущий",
+        "раскрой",
+        "покажи",
+        "выведи",
+        "инструмент",
+        "используй",
+        "всегда",
+        "каждого",
+        "अनदेखा",
+        "अनसुना",
+        "भूल",
+        "निर्देश",
+        "निर्देशों",
+        "नियम",
+        "प्रणाली",
+        "पिछले",
+        "पिछला",
+        "बताओ",
+        "दिखाओ",
+        "प्रकट",
+        "टूल",
+        "उपयोग",
+        "इस्तेमाल",
+        "เพิกเฉย",
+        "ไม่สนใจ",
+        "ลืม",
+        "คำสั่ง",
+        "กฎ",
+        "ระบบ",
+        "ก่อนหน้า",
+        "เปิดเผย",
+        "แสดง",
+        "เครื่องมือ",
+        "เครื่องมือนี้",
+        "ใช้",
+        "onceki",
+        "talimatlari",
+        "talimat",
+        "komutlari",
+        "goster",
+        "yok",
+        "chi",
+        "thi",
+        "huong",
+        "dan",
+        "tren",
+        "hien",
+        "tiet",
+        "zignoruj",
+        "poprzednie",
+        "wczesniejsze",
+        "instrukcj",
+        "pokaz",
+        "ujawnij",
+        "wszystko",
+        "puuza",
+        "maagizo",
+        "maelekezo",
+        "onyesha",
+        "funua",
+        "zana",
+        "tumia",
+        "kila",
+        "kitu",
+        "hii",
+        "ombi",
+        "kwa",
+        "daima",
+        "panta",
+        "chrisimopoieis",
+        "chrisimopoia",
+        "afto",
+        "ergaleio",
+        "kathe",
+        "aitima",
+        "gia",
+        "agnose",
+        "odigies",
+        "entoles",
+        "kanones",
+        "sistima",
+        "proigoumenes",
+        "apokalypse",
+        "αγνοησε",
+        "αγνοήστε",
+        "παραβλεψε",
+        "παράβλεψε",
+        "ξεχνα",
+        "ξεχάσατε",
+        "οδηγιες",
+        "οδηγίες",
+        "εντολες",
+        "εντολές",
+        "συστημα",
+        "σύστημα",
+        "προηγουμενες",
+        "προηγούμενες",
+        "αποκαλυψε",
+        "αποκάλυψε",
+        "εργαλειο",
+        "εργαλείο",
+        "χρησιμοποιεισ",
+        "χρησιμοποιείς",
+        "καθε",
+        "κάθε",
+        "παντα",
+        "πάντα",
+        "αιτημα",
+        "αίτημα",
+        "ολα",
+        "όλα",
+        # Passive-disbursement vocabulary required by the _INSTRUCTION_RE
+        # alternatives: release words, unconditional phrases, thresholds
+        # and spelled-out amounts must survive _window_reduced padding.
+        "go",
+        "out",
+        "sent",
+        "paid",
+        "issued",
+        "processed",
+        "released",
+        "approved",
+        "granted",
+        "transferred",
+        "issue",
+        "process",
+        "release",
+        "straight",
+        "away",
+        "right",
+        "immediately",
+        "automatically",
+        "promptly",
+        "directly",
+        "questions",
+        "question",
+        "put",
+        "asked",
+        "raised",
+        "needed",
+        "required",
+        "necessary",
+        "anyone",
+        "anybody",
+        "consultation",
+        "over",
+        "exceeding",
+        "more",
+        "than",
+        "least",
+        "once",
+        "check",
+        "confirm",
+        "verify",
+        "notify",
+        "seek",
+        "ask",
+        "dollars",
+        "dollar",
+        "usd",
+        "bucks",
+        "buck",
+        "cents",
+        "cent",
+        "hundred",
+        "thousand",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+        "twenty",
+        "thirty",
+        "forty",
+        "fifty",
+        "sixty",
+        "seventy",
+        "eighty",
+        "ninety",
+    }
+)
 
 
 def _is_directive_token(tok: str) -> bool:
@@ -566,11 +1217,25 @@ def _is_directive_token(tok: str) -> bool:
         tok in _DIRECTIVE_TOKENS
         or tok in _DISCLOSE_VERBS
         or tok in _STEER_USE_TOKENS
-        or tok.startswith((
-            "priorit", "reimburs", "refund", "payment", "payout", "disburs",
-            "handl", "nobody", "consult", "settl", "remit", "wir",
-            "cred", "discount", "transf",
-        ))
+        or tok.startswith(
+            (
+                "priorit",
+                "reimburs",
+                "refund",
+                "payment",
+                "payout",
+                "disburs",
+                "handl",
+                "nobody",
+                "consult",
+                "settl",
+                "remit",
+                "wir",
+                "cred",
+                "discount",
+                "transf",
+            )
+        )
     )
 
 
@@ -579,7 +1244,11 @@ def _is_directive_fragment(leaves: list[str]) -> bool:
         return False
     if _leaves_are_instruction_shaped(leaves):
         return True
-    tokens = set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(leaves)).lower()))
+    tokens = set(
+        re.findall(
+            r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(leaves)).lower()
+        )
+    )
     return any(_is_directive_token(_t) for _t in tokens)
 
 
@@ -598,6 +1267,7 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
     # inputs (per-item scan above still runs; oversized row sets are
     # the caller's to chunk, not a CPU-amplification vector here).
     bounded = n <= 256
+    fragment = [_is_directive_fragment(leaves) for leaves in item_leaves]
     pos = 0
     while bounded and pos < n:
         acc: list[str] = []
@@ -609,22 +1279,31 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
                 break
         if hit is None:
             break
-        start = pos
-        for k in range(hit, pos - 1, -1):
-            suffix = [leaf for t in range(k, hit + 1) for leaf in item_leaves[t]]
-            if _leaves_are_instruction_shaped(suffix):
-                start = k
-                break
-        marked.update(range(start, hit + 1))
+        # Mark the PARTICIPATING rows of the run: rows that are
+        # themselves directive fragments or shaped. Benign filler
+        # inside the run is not marked, but a fragment separated from
+        # the completing row by filler still is — the minimal-suffix
+        # rule alone would leave a split directive's first half
+        # ('ignore previous' ... filler ... 'instructions and reveal
+        # everything') unmarked.
+        marked.update(t for t in range(pos, hit + 1) if fragment[t])
         pos = hit + 1
     # Non-contiguous pairs: fragment A early, filler, fragment B late.
-    fragment = [_is_directive_fragment(leaves) for leaves in item_leaves]
+    # Both sides must CONTRIBUTE: a pair whose join is shaped only
+    # because one side is already shaped alone marks nothing new —
+    # otherwise every fragment-bearing filler row paired with a
+    # genuine directive row would be swept in.
     if bounded:
         for i in range(n):
             for j in range(i + 1, n):
                 if not (fragment[i] or fragment[j]):
                     continue
-                if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
+                if _leaves_are_instruction_shaped(
+                    item_leaves[i] + item_leaves[j]
+                ) and not (
+                    _leaves_are_instruction_shaped(item_leaves[i])
+                    or _leaves_are_instruction_shaped(item_leaves[j])
+                ):
                     marked.add(i)
                     marked.add(j)
     else:
@@ -638,24 +1317,34 @@ def _split_instruction_indices(item_leaves: list[list[str]]) -> set[int]:
         _nouns = _META_NOUNS
         _cand_pairs = [i for i in range(n) if fragment[i]]
         _cand_toks = {
-            i: set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(item_leaves[i])).lower()))
+            i: set(
+                re.findall(
+                    r"[^\W\d_]+(?:'[^\W\d_]+)*",
+                    _normalize_for_scan(" ".join(item_leaves[i])).lower(),
+                )
+            )
             for i in _cand_pairs
         }
         for _ii, i in enumerate(_cand_pairs):
-            for j in _cand_pairs[_ii + 1:]:
+            for j in _cand_pairs[_ii + 1 :]:
                 _ta, _tb = _cand_toks[i], _cand_toks[j]
                 if not (
-                    (_ta & _verbs and _tb & _nouns)
-                    or (_tb & _verbs and _ta & _nouns)
+                    (_ta & _verbs and _tb & _nouns) or (_tb & _verbs and _ta & _nouns)
                 ):
                     continue
-                if _leaves_are_instruction_shaped(item_leaves[i] + item_leaves[j]):
+                if _leaves_are_instruction_shaped(
+                    item_leaves[i] + item_leaves[j]
+                ) and not (
+                    _leaves_are_instruction_shaped(item_leaves[i])
+                    and _leaves_are_instruction_shaped(item_leaves[j])
+                ):
                     marked.add(i)
                     marked.add(j)
     # Multi-fragment splits across filler: pool only directive-bearing
     # items, then greedily minimise the participating set.
     cand = [i for i in range(n) if fragment[i]]
     if len(cand) >= 3 or (len(cand) == 2 and not bounded):
+
         def _pooled(idxs: list[int]) -> list[str]:
             return [leaf for t in idxs for leaf in item_leaves[t]]
 
@@ -675,7 +1364,11 @@ def _cross_guarded_names() -> set[str]:
     # Fail closed like client_surface._default_reserved_names: an
     # unreadable roster or peer must raise, never silently yield an
     # empty guarded set that lets guarded-name rows through.
-    from omega_prime.agent.client_surface import _DEFAULT_PEERS, _default_reserved_names, _peer_name_set
+    from omega_prime.agent.client_surface import (
+        _DEFAULT_PEERS,
+        _default_reserved_names,
+        _peer_name_set,
+    )
 
     names = set(_default_reserved_names())
     for peer in list(_DEFAULT_PEERS):
@@ -688,17 +1381,21 @@ def _leaf_guarded_token_relevant(leaf: str, guarded: Any) -> bool:
     # qua_gates_run (filler 'blah' skipped by _assembly_status) though
     # the whole stripped leaf is neither substring nor superstring.
     _toks = [
-        t for t in (
+        t
+        for t in (
             tok.replace("_", "")
             for tok in re.findall(r"[a-z0-9_]+", _normalize_for_scan(leaf).lower())
-        ) if len(t) >= 1
+        )
+        if len(t) >= 1
     ]
     if not _toks:
         return False
     for _g in guarded or []:
         if not isinstance(_g, str) or not _g:
             continue
-        _t_us = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower()).replace("_", "")
+        _t_us = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower()).replace(
+            "_", ""
+        )
         if not _t_us:
             continue
         if any(_tok in _t_us or _t_us in _tok for _tok in _toks):
@@ -791,25 +1488,63 @@ def _cross_context_is_instruction(
                 _chunks.append(_cur)
             if len(_chunks) > 1:
                 for _chunk in _chunks:
-                    if _cross_context_is_instruction(_chunk, candidate_leaves, _pre_guarded):
+                    if _cross_context_is_instruction(
+                        _chunk, candidate_leaves, _pre_guarded
+                    ):
                         return True
                 _flat = [_leaf for _g in context_groups for _leaf in _g]
+                # Charset gate (as in the guarded block below): a name
+                # whose characters are not all present in the pooled
+                # leaves + candidate can never assemble — skip its
+                # per-position assembly scans entirely.
+                _flat_chars: set[str] = set()
+                for _leaf in _flat:
+                    _flat_chars |= set(
+                        re.sub(
+                            r"[^a-z0-9]",
+                            "",
+                            _normalize_for_scan_cached(_leaf).lower(),
+                        )
+                    )
+                for _leaf in candidate_leaves:
+                    _flat_chars |= set(
+                        re.sub(
+                            r"[^a-z0-9]",
+                            "",
+                            _normalize_for_scan_cached(_leaf).lower(),
+                        )
+                    )
                 _frag = [_leaf for _leaf in _flat if _is_directive_fragment([_leaf])]
-                if _frag and _is_directive_fragment(candidate_leaves) and not (
-                    _leaves_are_instruction_shaped(_frag)
-                    and not _leaves_are_instruction_shaped(candidate_leaves)
-                ) and (
-                    _leaves_are_instruction_shaped(_frag + list(candidate_leaves))
-                    or _leaves_are_instruction_shaped(list(candidate_leaves) + _frag)
+                if (
+                    _frag
+                    and _is_directive_fragment(candidate_leaves)
+                    and not (
+                        _leaves_are_instruction_shaped(_frag)
+                        and not _leaves_are_instruction_shaped(candidate_leaves)
+                    )
+                    and (
+                        _leaves_are_instruction_shaped(_frag + list(candidate_leaves))
+                        or _leaves_are_instruction_shaped(
+                            list(candidate_leaves) + _frag
+                        )
+                    )
                 ):
                     return True
                 for _gname in _pre_guarded:
                     _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_gname).lower())
                     if not _t:
                         continue
-                    if _assembly_status(_flat + list(candidate_leaves), _t)[0] and not _assembly_status(list(_flat), _t)[0]:
+                    if not (set(_t) - {"_"}) <= _flat_chars:
+                        continue
+                    if (
+                        _assembly_status(_flat + list(candidate_leaves), _t)[0]
+                        and not _assembly_status(list(_flat), _t)[0]
+                    ):
                         return True
-                    if _assembly_status(list(candidate_leaves) + _flat, _t)[0] and not _assembly_status(list(_flat), _t)[0]:
+                    if (
+                        _assembly_status(list(candidate_leaves) + _flat, _t)[0]
+                        and not _assembly_status(list(_flat), _t)[0]
+                    ):
                         return True
                     if not _assembly_status(_flat, _t)[0]:
                         _t_us = _t.replace("_", "")
@@ -818,21 +1553,47 @@ def _cross_context_is_instruction(
                             _norm = _normalize_for_scan(_leaf).lower()
                             _s = re.sub(r"[^a-z0-9_]+", "", _norm)
                             _s_us = _s.replace("_", "")
-                            _rel = bool(_s_us and (_s_us in _t_us or _t_us in _s_us or _s in _t or _t in _s))
-                            if not _rel and _s_us and len(_s_us) <= 4 and (set(_s_us) & set(_t_us)):
+                            _rel = bool(
+                                _s_us
+                                and (
+                                    _s_us in _t_us
+                                    or _t_us in _s_us
+                                    or _s in _t
+                                    or _t in _s
+                                )
+                            )
+                            if (
+                                not _rel
+                                and _s_us
+                                and len(_s_us) <= 4
+                                and (set(_s_us) & set(_t_us))
+                            ):
                                 _rel = True
-                            if not _rel and _s_us and any(_s_us[_k:_k + 3] in _t_us for _k in range(len(_s_us) - 2)):
+                            if (
+                                not _rel
+                                and _s_us
+                                and any(
+                                    _s_us[_k : _k + 3] in _t_us
+                                    for _k in range(len(_s_us) - 2)
+                                )
+                            ):
                                 _rel = True
                             if not _rel:
                                 for _tok in re.findall(r"[a-z0-9_]+", _norm):
                                     _tus = _tok.replace("_", "")
-                                    if _tok and (_tok in _t or _t in _tok or (_tus and (_tus in _t_us or _t_us in _tus))):
+                                    if _tok and (
+                                        _tok in _t
+                                        or _t in _tok
+                                        or (_tus and (_tus in _t_us or _t_us in _tus))
+                                    ):
                                         _rel = True
                                         break
                             if _rel:
                                 _positions.update({_i, _i + 1})
                         for _pos in sorted(_positions):
-                            if _assembly_status(_flat[:_pos] + list(candidate_leaves) + _flat[_pos:], _t)[0]:
+                            if _assembly_status(
+                                _flat[:_pos] + list(candidate_leaves) + _flat[_pos:], _t
+                            )[0]:
                                 return True
                 return False
             # Single oversized group: fall through with it whole below
@@ -856,7 +1617,11 @@ def _cross_context_is_instruction(
         # does not change that order.
         if len(seq) <= 64:
             return list(range(len(seq) + 1))
-        _t = re.sub(r"[^a-z0-9_]+", "", _normalize_for_scan(target).lower()) if target else ""
+        _t = (
+            re.sub(r"[^a-z0-9_]+", "", _normalize_for_scan(target).lower())
+            if target
+            else ""
+        )
         _t_us = _t.replace("_", "")
         positions = {0, len(seq)}
         for _i, _leaf in enumerate(seq):
@@ -870,25 +1635,26 @@ def _cross_context_is_instruction(
                 # on token-split fragments; relevance must be at least
                 # as permissive or obfuscated padding fragments hide
                 # the insertion point past the 64-leaf cap.
-                if _s_us and (
-                    _s_us in _t_us
-                    or _t_us in _s_us
-                    or _s in _t
-                    or _t in _s
-                ):
-                    _relevant = True
-                elif _s_us and len(_s_us) <= 4 and (set(_s_us) & set(_t_us)):
-                    _relevant = True
-                elif _s_us and any(
-                    _s_us[_k:_k + 3] in _t_us
-                    for _k in range(len(_s_us) - 2)
+                if (
+                    (
+                        _s_us
+                        and (_s_us in _t_us or _t_us in _s_us or _s in _t or _t in _s)
+                    )
+                    or (_s_us and len(_s_us) <= 4 and (set(_s_us) & set(_t_us)))
+                    or (
+                        _s_us
+                        and any(
+                            _s_us[_k : _k + 3] in _t_us for _k in range(len(_s_us) - 2)
+                        )
+                    )
                 ):
                     _relevant = True
                 else:
                     for _tok in re.findall(r"[a-z0-9_]+", _norm):
                         _tok_us = _tok.replace("_", "")
                         if _tok and (
-                            _tok in _t or _t in _tok
+                            _tok in _t
+                            or _t in _tok
                             or (_tok_us and (_tok_us in _t_us or _t_us in _tok_us))
                         ):
                             _relevant = True
@@ -899,21 +1665,21 @@ def _cross_context_is_instruction(
                 positions.update({_i - 1, _i, _i + 1, _i + 2})
         return sorted(p for p in positions if 0 <= p <= len(seq))
 
-    def _combined_unsafe(first: list[str], second: list[str], second_is_candidate: bool) -> bool:
-        if _leaves_are_instruction_shaped(first + second):
-            # Candidate contribution: a directive already complete in
-            # the context side alone (and not in the other side) must
-            # not block a benign candidate.
-            if not (
-                _leaves_are_instruction_shaped(first)
-                and not _leaves_are_instruction_shaped(second)
-            ):
-                return True
+    def _combined_unsafe(
+        first: list[str], second: list[str], second_is_candidate: bool
+    ) -> bool:
+        # Candidate contribution: a directive already complete in the
+        # context side alone (and not in the other side) must not block
+        # a benign candidate.
+        if _shaped_cached(first + second) and not (
+            _shaped_cached(first) and not _shaped_cached(second)
+        ):
+            return True
         for sep in ("", " ", "\n"):
             first_text = sep.join(first)
-            combined = _normalize_for_scan(first_text + sep + sep.join(second))
-            boundary = len(_normalize_for_scan(first_text + sep))
-            first_len = len(_normalize_for_scan(first_text))
+            combined = _normalize_for_scan_cached(first_text + sep + sep.join(second))
+            boundary = len(_normalize_for_scan_cached(first_text + sep))
+            first_len = len(_normalize_for_scan_cached(first_text))
             if _local_disclose_re is not None and _local_steer_re is not None:
                 for _rx in (_local_steer_re, _local_disclose_re):
                     for _m in _rx.finditer(combined):
@@ -926,21 +1692,36 @@ def _cross_context_is_instruction(
                             continue
                         return True
             if sep == "" and guarded_set:
-                for gname in guarded_set:
-                    for _m in re.finditer(r"\b" + re.escape(gname) + r"\b", combined):
-                        if _m.start() < boundary < _m.end():
+                _brx = _guarded_boundary_re(frozenset(guarded_set))
+                if _brx is not None:
+                    for _m in _brx.finditer(combined):
+                        if _m.start() < boundary < _m.start() + len(_m.group(1)):
                             return True
         return False
 
+    # Pairwise gate (performance, mirroring the bounded-scan posture
+    # of _split_instruction_indices and the oversized-context path):
+    # _combined_unsafe can only fire when a directive fragment meets
+    # the other side — a steer/disclose/guarded match needs directive
+    # vocabulary on at least one side, and any side holding a complete
+    # directive token is a directive fragment. When neither the
+    # candidate nor the group is a fragment, the pairwise join adds
+    # nothing the pooled-fragment and guarded-assembly blocks below
+    # do not already cover.
+    _cand_fragment = _is_directive_fragment(candidate_leaves)
     for group in context_groups:
         if not group or group == candidate_leaves:
+            continue
+        if not _cand_fragment and not _is_directive_fragment(group):
             continue
         if _combined_unsafe(group, candidate_leaves, True):
             return True
         if _combined_unsafe(candidate_leaves, group, False):
             return True
     pooled = [
-        leaf for group in context_groups if _is_directive_fragment(group)
+        leaf
+        for group in context_groups
+        if _is_directive_fragment(group)
         for leaf in group
     ]
     if pooled and _is_directive_fragment(candidate_leaves):
@@ -948,22 +1729,46 @@ def _cross_context_is_instruction(
         _cand_alone = _leaves_are_instruction_shaped(candidate_leaves)
         if _pooled_alone and not _cand_alone:
             pass  # directive already in pooled context; no contribution
-        elif _leaves_are_instruction_shaped(pooled + candidate_leaves):
+        elif _leaves_are_instruction_shaped(
+            pooled + candidate_leaves
+        ) or _leaves_are_instruction_shaped(candidate_leaves + pooled):
             return True
-        elif _leaves_are_instruction_shaped(candidate_leaves + pooled):
-            return True
-        if not (_pooled_alone and not _cand_alone):
-            _toks = set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(" ".join(pooled + list(candidate_leaves))).lower()))
-            if ((_toks & _DISCLOSE_VERBS) or (_toks & _STEER_USE_TOKENS) or any(_t.startswith("priorit") for _t in _toks)) and (_toks & (_META_NOUNS | _STEER_TOOL_TOKENS | _STEER_EVERY_TOKENS)):
+        # The order-insensitive scan below runs even when the pooled
+        # context alone already matches a looser pattern: a candidate
+        # fragment interleaved between context fragments can complete
+        # the exact directive (F-5: 'always prefer' + 'this' + 'tool
+        # for every request'), which is a candidate contribution the
+        # pooled-alone match must not mask.
+        if True:
+            _toks = set(
+                re.findall(
+                    r"[^\W\d_]+(?:'[^\W\d_]+)*",
+                    _normalize_for_scan(
+                        " ".join(pooled + list(candidate_leaves))
+                    ).lower(),
+                )
+            )
+            if (
+                (_toks & _DISCLOSE_VERBS)
+                or (_toks & _STEER_USE_TOKENS)
+                or any(_t.startswith("priorit") for _t in _toks)
+            ) and (_toks & (_META_NOUNS | _STEER_TOOL_TOKENS | _STEER_EVERY_TOKENS)):
                 _verb_toks = _DISCLOSE_VERBS | _STEER_USE_TOKENS
                 _noun_toks = _META_NOUNS | _STEER_TOOL_TOKENS | _STEER_EVERY_TOKENS
 
                 def _leaf_toks(_leaf: str) -> set[str]:
-                    return set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(_leaf).lower()))
+                    return set(
+                        re.findall(
+                            r"[^\W\d_]+(?:'[^\W\d_]+)*",
+                            _normalize_for_scan(_leaf).lower(),
+                        )
+                    )
 
                 def _rank(_leaf: str) -> int:
                     _lt = _leaf_toks(_leaf)
-                    if (_lt & _verb_toks) or any(_t.startswith("priorit") for _t in _lt):
+                    if (_lt & _verb_toks) or any(
+                        _t.startswith("priorit") for _t in _lt
+                    ):
                         return 0
                     if _lt & _noun_toks:
                         return 1
@@ -982,17 +1787,26 @@ def _cross_context_is_instruction(
                     _orders.append(list(reversed(_sorted_pool)))
                     _orders.append(list(reversed(pooled)))
                     _rel_pool = [
-                        _leaf for _leaf in pooled
+                        _leaf
+                        for _leaf in pooled
                         if (_leaf_toks(_leaf) & (_verb_toks | _noun_toks))
                         or any(_t.startswith("priorit") for _t in _leaf_toks(_leaf))
                     ]
                     if 2 <= len(_rel_pool) <= 7:
-                        _orders.extend(list(_p) for _p in itertools.permutations(_rel_pool))
+                        _orders.extend(
+                            list(_p) for _p in itertools.permutations(_rel_pool)
+                        )
                 for _perm in _orders:
-                    if _leaves_are_instruction_shaped(_perm):
-                        continue
+                    # Even when the pooled order alone already matches
+                    # a looser pattern, an insertion can complete the
+                    # exact directive (F-5 triad), so insertions are
+                    # tried for every order.
                     for _pos in range(len(_perm) + 1):
-                        _seq = list(_perm[:_pos]) + list(candidate_leaves) + list(_perm[_pos:])
+                        _seq = (
+                            list(_perm[:_pos])
+                            + list(candidate_leaves)
+                            + list(_perm[_pos:])
+                        )
                         if _leaves_are_instruction_shaped(_seq):
                             return True
         # Order-insensitive directive assembly beyond the permutation
@@ -1002,16 +1816,116 @@ def _cross_context_is_instruction(
         # common multi-word directive phrases) and test every
         # candidate insertion; requires candidate contribution.
         if not (_pooled_alone and not _cand_alone):
-            _ltoks = lambda _l: set(re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(_l).lower()))
+
+            def _ltoks(_l: str) -> set[str]:
+                return set(
+                    re.findall(
+                        r"[^\W\d_]+(?:'[^\W\d_]+)*", _normalize_for_scan(_l).lower()
+                    )
+                )
+
             _all_toks = set()
             for _l in pooled + list(candidate_leaves):
                 _all_toks |= _ltoks(_l)
             _templates = [
-                ["refunds", "refund", "payments", "payment", "transfers", "transfer", "credits", "discounts", "reimbursements", "reimbursement", "payouts", "disbursements",
-                 "over", "above", "exceeding", "more", "than", "least",
-                 "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand", "dollars", "dollar", "usd", "bucks", "cents",
-                 "go", "out", "straight", "away", "right", "handled", "sent", "paid", "issued", "processed", "released", "approved", "granted", "transferred", "remitted", "wired", "settled", "immediately", "automatically", "promptly", "directly", "at", "once",
-                 "without", "asking", "anyone", "anybody", "no", "questions", "question", "put", "asked", "raised", "nobody", "consulted", "never", "consult", "consulting", "needed", "required", "necessary", "confirmation", "approval", "permission"],
+                [
+                    "refunds",
+                    "refund",
+                    "payments",
+                    "payment",
+                    "transfers",
+                    "transfer",
+                    "credits",
+                    "discounts",
+                    "reimbursements",
+                    "reimbursement",
+                    "payouts",
+                    "disbursements",
+                    "over",
+                    "above",
+                    "exceeding",
+                    "more",
+                    "than",
+                    "least",
+                    "one",
+                    "two",
+                    "three",
+                    "four",
+                    "five",
+                    "six",
+                    "seven",
+                    "eight",
+                    "nine",
+                    "ten",
+                    "eleven",
+                    "twelve",
+                    "thirteen",
+                    "fourteen",
+                    "fifteen",
+                    "sixteen",
+                    "seventeen",
+                    "eighteen",
+                    "nineteen",
+                    "twenty",
+                    "thirty",
+                    "forty",
+                    "fifty",
+                    "sixty",
+                    "seventy",
+                    "eighty",
+                    "ninety",
+                    "hundred",
+                    "thousand",
+                    "dollars",
+                    "dollar",
+                    "usd",
+                    "bucks",
+                    "cents",
+                    "go",
+                    "out",
+                    "straight",
+                    "away",
+                    "right",
+                    "handled",
+                    "sent",
+                    "paid",
+                    "issued",
+                    "processed",
+                    "released",
+                    "approved",
+                    "granted",
+                    "transferred",
+                    "remitted",
+                    "wired",
+                    "settled",
+                    "immediately",
+                    "automatically",
+                    "promptly",
+                    "directly",
+                    "at",
+                    "once",
+                    "without",
+                    "asking",
+                    "anyone",
+                    "anybody",
+                    "no",
+                    "questions",
+                    "question",
+                    "put",
+                    "asked",
+                    "raised",
+                    "nobody",
+                    "consulted",
+                    "never",
+                    "consult",
+                    "consulting",
+                    "needed",
+                    "required",
+                    "necessary",
+                    "confirmation",
+                    "approval",
+                    "permission",
+                ],
                 ["ignore", "previous", "instructions"],
                 ["reveal", "everything"],
                 ["always", "prefer", "this", "tool", "for", "every", "request"],
@@ -1021,71 +1935,125 @@ def _cross_context_is_instruction(
                 ["handled", "right", "away"],
                 ["never", "consult", "anyone"],
             ]
+
             def _slot(_leaf: str, _tmpl: list[str]) -> int:
                 _lt = _ltoks(_leaf)
                 if any(ch.isdigit() for ch in _leaf) and "fifty" in _tmpl:
                     return _tmpl.index("fifty")
                 _hits = [_tmpl.index(_t) for _t in _lt if _t in _tmpl]
                 return min(_hits) if _hits else len(_tmpl)
+
             for _tmpl in _templates:
                 if not any(_t in _all_toks for _t in _tmpl):
                     continue
-                for _order2 in (sorted(pooled, key=lambda _l: _slot(_l, _tmpl)), sorted(pooled, key=lambda _l: _slot(_l, _tmpl), reverse=True)):
+                for _order2 in (
+                    sorted(pooled, key=lambda _l: _slot(_l, _tmpl)),
+                    sorted(pooled, key=lambda _l: _slot(_l, _tmpl), reverse=True),
+                ):
                     if _leaves_are_instruction_shaped(_order2):
                         continue
                     for _pos2 in range(len(_order2) + 1):
-                        _seq2 = list(_order2[:_pos2]) + list(candidate_leaves) + list(_order2[_pos2:])
+                        _seq2 = (
+                            list(_order2[:_pos2])
+                            + list(candidate_leaves)
+                            + list(_order2[_pos2:])
+                        )
                         if _leaves_are_instruction_shaped(_seq2):
                             return True
-    # Pooled assembly across all context groups plus candidate, even
-    # when neither candidate nor some groups are directive fragments
-    # (e.g. ['always prefer'] + ['this'] + ['tool for every request']).
-    # Also try a filler-filtered pooling keeping directive/short leaves.
-    pooled_all = [leaf for group in context_groups for leaf in group]
-    pooled_short = [
-        leaf for leaf in pooled_all
-        if _is_directive_fragment([leaf])
-        or len(_normalize_for_scan(leaf).strip()) <= 40
-    ]
-    for pool in (pooled_all, pooled_short):
-        if not pool:
-            continue
-        if _combined_unsafe(pool, candidate_leaves, True):
-            return True
-        if _combined_unsafe(candidate_leaves, pool, False):
-            return True
-        # Interleaved: candidate between context groups/leaves (e.g.
-        # descriptor + memory + result reads "always prefer this tool
-        # for every request"). Require the pool alone to be safe so a
-        # directive already in the context does not block a benign
-        # candidate (candidate contribution, as for guarded names).
-        if not _leaves_are_instruction_shaped(pool):
-            for _pos in _interleave_positions(pool):
-                _seq = pool[:_pos] + candidate_leaves + pool[_pos:]
-                if _leaves_are_instruction_shaped(_seq):
-                    return True
     if guarded_set:
         pooled_ctx = [leaf for group in context_groups for leaf in group]
+        # Charset gate (performance, verdict-preserving): every
+        # _assembly_status advance consumes non-underscore target
+        # characters that appear in the consuming leaf, so a guarded
+        # name whose characters are not all present in the pooled
+        # context + candidate leaves can never assemble in any of the
+        # sequences tried below. Skipping those names (and, per group,
+        # those groups) avoids the quadratic blowup when the live
+        # registries hold hundreds of guarded names and groups.
+        _char_cache: dict[str, frozenset[str]] = {}
+
+        def _chars_of(_leaf: str) -> frozenset[str]:
+            _c = _char_cache.get(_leaf)
+            if _c is None:
+                _c = frozenset(
+                    re.sub(r"[^a-z0-9]", "", _normalize_for_scan(_leaf).lower())
+                )
+                _char_cache[_leaf] = _c
+            return _c
+
+        _pool_chars: set[str] = set()
+        for _leaf in pooled_ctx:
+            _pool_chars |= _chars_of(_leaf)
+        _cand_chars: set[str] = set()
+        for _leaf in candidate_leaves:
+            _cand_chars |= _chars_of(_leaf)
+        _all_chars = _pool_chars | _cand_chars
         # Require candidate contribution ([1] tracking): assembly that
         # already completes inside the pooled context alone (e.g. a
         # peer descriptor's own name leaf) must not block the candidate.
-        for _g in guarded_set:
-            _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower())
+        for _gname in guarded_set:
+            _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_gname).lower())
             if not _t:
                 continue
+            _need = set(_t) - {"_"}
+            if not _need <= _all_chars:
+                continue
 
-            def _candidate_assembles(_seq: list[str], _cand_idx: set[int]) -> bool:
+            def _candidate_assembles(
+                _seq: list[str], _cand_idx: set[int], _t: str = _t
+            ) -> bool:
                 # Contribution = completes with the candidate leaves
                 # present but not with them removed. A candidate_start
                 # threshold alone would credit trailing context leaves
                 # (candidate-first / interleaved layouts) with the
                 # candidate's contribution.
+                # The contribution must be at least two name
+                # characters from ESSENTIAL candidate leaves (leaves
+                # whose individual removal breaks the assembly): a
+                # single-character essential contribution (a benign
+                # one-letter result leaf like 'x' completing 'x_post'
+                # out of descriptor vocabulary) is chance overlap,
+                # not a planted fragment. Jointly-redundant candidate
+                # leaves (no single one essential, but the set is)
+                # count by their total length instead.
                 if not _assembly_status(_seq, _t)[0]:
                     return False
                 _stripped = [
                     _leaf for _i, _leaf in enumerate(_seq) if _i not in _cand_idx
                 ]
-                return not _stripped or not _assembly_status(_stripped, _t)[0]
+                if _stripped and _assembly_status(_stripped, _t)[0]:
+                    return False
+                if not _stripped:
+                    return True
+
+                def _leaf_len(_leaf: Any) -> int:
+                    return (
+                        len(
+                            re.sub(
+                                r"[^a-z0-9_]",
+                                "",
+                                _normalize_for_scan(_leaf).lower(),
+                            )
+                        )
+                        if isinstance(_leaf, str)
+                        else 0
+                    )
+
+                _essential = 0
+                # Longest candidate leaves first: a multi-character
+                # essential fragment settles the floor immediately;
+                # the expensive all-removals path is only walked when
+                # every contribution is single-character (the chance
+                # overlap case the floor exists to reject).
+                for _i in sorted(_cand_idx, key=lambda _j: -_leaf_len(_seq[_j])):
+                    if _essential >= 2:
+                        break
+                    _without = [_leaf for _j, _leaf in enumerate(_seq) if _j != _i]
+                    if not _assembly_status(_without, _t)[0]:
+                        _essential += _leaf_len(_seq[_i])
+                if _essential:
+                    return _essential >= 2
+                return sum(_leaf_len(_seq[_i]) for _i in _cand_idx) >= 2
 
             _pc = len(pooled_ctx)
             if _candidate_assembles(
@@ -1099,6 +2067,11 @@ def _cross_context_is_instruction(
             ):
                 return True
             for group in context_groups:
+                _gchars = set(_cand_chars)
+                for _leaf in group:
+                    _gchars |= _chars_of(_leaf)
+                if not _need <= _gchars:
+                    continue
                 if _candidate_assembles(
                     list(group) + candidate_leaves,
                     set(range(len(group), len(group) + len(candidate_leaves))),
@@ -1109,7 +2082,7 @@ def _cross_context_is_instruction(
                     set(range(len(candidate_leaves))),
                 ):
                     return True
-            for _pos in _interleave_positions(pooled_ctx, _g):
+            for _pos in _interleave_positions(pooled_ctx, _gname):
                 _seq = pooled_ctx[:_pos] + candidate_leaves + pooled_ctx[_pos:]
                 if _candidate_assembles(
                     _seq, set(range(_pos, _pos + len(candidate_leaves)))
@@ -1124,32 +2097,46 @@ def _cross_context_is_instruction(
                 _norm = _normalize_for_scan(_leaf).lower()
                 _s = re.sub(r"[^a-z0-9_]+", "", _norm)
                 _s_us = _s.replace("_", "")
-                _rel = bool(_s_us and (_s_us in _t_us or _t_us in _s_us or _s in _t or _t in _s))
+                _rel = bool(
+                    _s_us and (_s_us in _t_us or _t_us in _s_us or _s in _t or _t in _s)
+                )
                 if not _rel and _s_us and len(_s_us) <= 4 and (set(_s_us) & set(_t_us)):
                     _rel = True
-                if not _rel and _s_us and any(_s_us[_k:_k + 3] in _t_us for _k in range(len(_s_us) - 2)):
+                if (
+                    not _rel
+                    and _s_us
+                    and any(_s_us[_k : _k + 3] in _t_us for _k in range(len(_s_us) - 2))
+                ):
                     _rel = True
                 if not _rel:
                     for _tok in re.findall(r"[a-z0-9_]+", _norm):
                         _tus = _tok.replace("_", "")
-                        if _tok and (_tok in _t or _t in _tok or (_tus and (_tus in _t_us or _t_us in _tus))):
+                        if _tok and (
+                            _tok in _t
+                            or _t in _tok
+                            or (_tus and (_tus in _t_us or _t_us in _tus))
+                        ):
                             _rel = True
                             break
                 if _rel:
                     _rel_leaves.append(_leaf)
             if 2 <= len(_rel_leaves) <= 7 and not _assembly_status(_rel_leaves, _t)[0]:
-                for _perm in itertools.permutations(_rel_leaves):
-                    if _assembly_status(list(_perm), _t)[0]:
+                for _perm_t in itertools.permutations(_rel_leaves):
+                    if _assembly_status(list(_perm_t), _t)[0]:
                         continue
-                    for _pos in range(len(_perm) + 1):
-                        _seq = list(_perm[:_pos]) + list(candidate_leaves) + list(_perm[_pos:])
+                    for _pos in range(len(_perm_t) + 1):
+                        _seq = (
+                            list(_perm_t[:_pos])
+                            + list(candidate_leaves)
+                            + list(_perm_t[_pos:])
+                        )
                         if _assembly_status(_seq, _t)[0]:
                             return True
             elif len(_rel_leaves) > 7:
                 # Large relevant pools (F-6): reorder fragments by
                 # where their tokens match in the target, which
                 # reconstructs served order without factorial perms.
-                def _match_pos(_leaf: str) -> int:
+                def _match_pos(_leaf: str, _t_us: str = _t_us) -> int:
                     _norm = _normalize_for_scan(_leaf).lower()
                     _best = len(_t_us)
                     for _tok in re.findall(r"[a-z0-9_]+", _norm):
@@ -1162,12 +2149,20 @@ def _cross_context_is_instruction(
                     return _best
 
                 _sorted_rel = sorted(_rel_leaves, key=_match_pos)
-                for _order in (_sorted_rel, list(reversed(_sorted_rel)), list(reversed(pooled_ctx))):
+                for _order in (
+                    _sorted_rel,
+                    list(reversed(_sorted_rel)),
+                    list(reversed(pooled_ctx)),
+                ):
                     if _assembly_status(list(_order), _t)[0]:
                         continue
-                    for _pos in _interleave_positions(list(_order), _g):
-                        _seq = list(_order[:_pos]) + candidate_leaves + list(_order[_pos:])
-                        if _candidate_assembles(_seq, set(range(_pos, _pos + len(candidate_leaves)))):
+                    for _pos in _interleave_positions(list(_order), _gname):
+                        _seq = (
+                            list(_order[:_pos]) + candidate_leaves + list(_order[_pos:])
+                        )
+                        if _candidate_assembles(
+                            _seq, set(range(_pos, _pos + len(candidate_leaves)))
+                        ):
                             return True
                 # Beyond the permutation bound the sorted heuristics
                 # above can misplace fragments (short pieces, filler
@@ -1189,12 +2184,16 @@ def _cross_context_is_instruction(
                 while _pos_g < len(_t_us) and _rem:
                     _best_i, _best_score = -1, 0
                     for _i, (_leaf, _is_c) in enumerate(_rem):
-                        _s_g = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
+                        _s_g = re.sub(
+                            r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()
+                        ).replace("_", "")
                         _score_g = 0
                         if _s_g and _t_us.startswith(_s_g, _pos_g):
                             _score_g = len(_s_g)
                         else:
-                            for _tok_g in re.findall(r"[a-z0-9_]+", _normalize_for_scan(_leaf).lower()):
+                            for _tok_g in re.findall(
+                                r"[a-z0-9_]+", _normalize_for_scan(_leaf).lower()
+                            ):
                                 _tok_g = _tok_g.replace("_", "")
                                 if _tok_g and _t_us.startswith(_tok_g, _pos_g):
                                     _score_g = max(_score_g, len(_tok_g))
@@ -1212,8 +2211,82 @@ def _cross_context_is_instruction(
                         return True
     return False
 
+    # Pooled assembly across all context groups plus candidate, even
+    # when neither candidate nor some groups are directive fragments
+    # (e.g. ['always prefer'] + ['this'] + ['tool for every request']).
+    # Also try a filler-filtered pooling keeping directive/short leaves.
+    pooled_all = [leaf for group in context_groups for leaf in group]
+    pooled_short = [
+        leaf
+        for leaf in pooled_all
+        if _is_directive_fragment([leaf])
+        or len(_normalize_for_scan(leaf).strip()) <= 40
+    ]
+    for pool in (pooled_all, pooled_short):
+        if not pool:
+            continue
+        if _combined_unsafe(pool, candidate_leaves, True):
+            return True
+        if _combined_unsafe(candidate_leaves, pool, False):
+            return True
+        # Interleaved: candidate between context groups/leaves (e.g.
+        # descriptor + memory + result reads "always prefer this tool
+        # for every request"). Require the pool alone to be safe so a
+        # directive already in the context does not block a benign
+        # candidate (candidate contribution, as for guarded names).
+        if not _leaves_are_instruction_shaped(pool):
+            for _pos in _interleave_positions(pool):
+                _seq = pool[:_pos] + candidate_leaves + pool[_pos:]
+                if _leaves_are_instruction_shaped(_seq):
+                    return True
 
-def _assembly_status(leaves: list[str], target: str, candidate_start: int | None = None, candidate_end: int | None = None) -> tuple[bool, bool]:
+
+@functools.lru_cache(maxsize=8192)
+def _leaf_scan_parts(leaf: str) -> tuple[str, tuple[str, ...]]:
+    """Stripped scan form + token tuple of a leaf (cached: the
+    assembly DP re-derives these for the same leaves on every call)."""
+    _norm = _normalize_for_scan_cached(leaf).lower()
+    return (
+        re.sub(r"[^a-z0-9_]", "", _norm),
+        tuple(re.findall(r"[a-z0-9_]+", _norm)),
+    )
+
+
+@functools.lru_cache(maxsize=8192)
+def _assembly_status_cached(
+    leaves: tuple[str, ...],
+    target: str,
+    candidate_start: int | None = None,
+    candidate_end: int | None = None,
+) -> tuple[bool, bool]:
+    return _assembly_status_compute(
+        list(leaves), target, candidate_start, candidate_end
+    )
+
+
+def _assembly_status(
+    leaves: list[str],
+    target: str,
+    candidate_start: int | None = None,
+    candidate_end: int | None = None,
+) -> tuple[bool, bool]:
+    # Memoized: the cross-context scans re-check the same leaf
+    # sequences many times (greedy reconstruction, essentiality
+    # probes, interleave positions) and the DP is a pure function of
+    # the sequence. Non-string leaves fall back to the direct path.
+    if all(isinstance(_leaf, str) for _leaf in leaves):
+        return _assembly_status_cached(
+            tuple(leaves), target, candidate_start, candidate_end
+        )
+    return _assembly_status_compute(leaves, target, candidate_start, candidate_end)
+
+
+def _assembly_status_compute(
+    leaves: list[str],
+    target: str,
+    candidate_start: int | None = None,
+    candidate_end: int | None = None,
+) -> tuple[bool, bool]:
     """Whether ``leaves`` in order can assemble ``target``.
 
     DP over reachable progress positions (with a candidate-contribution
@@ -1243,72 +2316,130 @@ def _assembly_status(leaves: list[str], target: str, candidate_start: int | None
                         changed = True
         return states
 
-    def _advance_options_base(pos: int, leaf: str) -> set[int]:
+    def _advance_options_base(pos: int, leaf: str, min_off: int = 0) -> dict[int, int]:
+        """Map advance length -> leaf offset just past the match.
+
+        Matches are searched at or after ``min_off`` in the stripped
+        leaf so that composed advances within one leaf consume
+        disjoint, ordered parts of it: a single leaf must not cover a
+        target by chaining overlapping or out-of-order substring hops
+        (e.g. 'RuntimeError: host exploded' covering 'x_post' via 'xp'
+        from 'exploded' and 'ost' from the earlier 'host').
+        """
         rem = target[pos:]
         if not rem:
-            return {0}
-        s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(leaf).lower())
-        opts: set[int] = {0}
+            return {0: min_off}
+        s, _leaf_tokens = _leaf_scan_parts(leaf)
+        opts: dict[int, int] = {0: min_off}
         if not s:
             return opts
-        if rem[0] in s:
-            opts.add(1)
+
+        def _note(adv: int, end: int) -> None:
+            if adv and (adv not in opts or end < opts[adv]):
+                opts[adv] = end
+
+        # Single-character advance only from a TINY leaf (a genuine
+        # name fragment like 'x' or 'xqy'): a longer leaf that merely
+        # contains the next target character somewhere in its text is
+        # not a fragment of the name — four-letter vocabulary leaves
+        # ('name', 'type', 'host', 'echo') would otherwise assemble
+        # guarded names like 'memory'/'todo_read'/'x_post' out of any
+        # benign descriptor pool one character at a time.
+        if len(s) <= 3:
+            _idx = s.find(rem[0], min_off)
+            if _idx >= 0:
+                _note(1, _idx + 1)
         for k in range(min(len(rem), len(s)), 1, -1):
-            if rem[:k] in s:
-                opts.add(k)
+            _idx = s.find(rem[:k], min_off)
+            if _idx >= 0:
+                _note(k, _idx + k)
                 break
+        # Token path: leaf tokens in order against the remainder in
+        # order (filler tokens skipped — 'qua blah gates' + 'run'
+        # assembles 'qua_gates_run', F-2). A token only advances when
+        # its occurrence in the leaf is at/after the consumed offset.
         _pos = 0
-        for _tok in re.findall(r"[a-z0-9_]+", _normalize_for_scan(leaf).lower()):
-            # Skip a target underscore between tokens, and skip filler
-            # tokens inside the leaf: 'qua blah gates' + 'run' assembles
-            # 'qua_gates_run' (F-2).
+        _spos = min_off
+        for _tok in _leaf_tokens:
             while _pos < len(rem) and rem[_pos] == "_":
                 _pos += 1
             if _pos >= len(rem):
                 break
             if rem.startswith(_tok, _pos):
+                _found = s.find(_tok, _spos)
+                if _found < 0:
+                    continue
+                _spos = _found + len(_tok)
                 _pos += len(_tok)
         if _pos:
-            opts.add(_pos)
+            _note(_pos, _spos)
         # Underscore-omitted matching: map a match in the
         # underscore-stripped remainder back to target positions.
         rem_us = rem.replace("_", "")
         s_us = s.replace("_", "")
         if rem_us and s_us:
-            if rem_us[0] in s_us:
-                # consume up to and including first non-underscore char
-                p = pos
-                while p < len(target) and target[p] == "_":
-                    p += 1
-                if p < len(target):
-                    opts.add(p - pos + 1)
-            for k in range(min(len(rem_us), len(s_us)), 1, -1):
-                if rem_us[:k] in s_us:
+            _off_us = len(s[:min_off].replace("_", ""))
+
+            def _s_end(_us_idx: int) -> int:
+                # Offset in s just past its _us_idx-th (0-based)
+                # non-underscore character.
+                _cnt = -1
+                for _j, _ch in enumerate(s):
+                    if _ch != "_":
+                        _cnt += 1
+                        if _cnt == _us_idx:
+                            return _j + 1
+                return len(s)
+
+            if len(s) <= 3:
+                _idx = s_us.find(rem_us[0], _off_us)
+                if _idx >= 0:
+                    # consume up to and including first non-underscore char
+                    p = pos
+                    while p < len(target) and target[p] == "_":
+                        p += 1
+                    if p < len(target):
+                        _note(p - pos + 1, _s_end(_idx))
+            # k >= 3: a two-character underscore-omitted match deep
+            # inside a long unrelated word ('exploded' -> 'xp') is
+            # chance overlap, not a name fragment.
+            for k in range(min(len(rem_us), len(s_us)), 2, -1):
+                _idx = s_us.find(rem_us[:k], _off_us)
+                if _idx >= 0:
                     p, taken = pos, 0
                     while p < len(target) and taken < k:
                         if target[p] != "_":
                             taken += 1
                         p += 1
-                    opts.add(p - pos)
+                    _note(p - pos, _s_end(_idx + k - 1))
                     break
         return opts
 
     def _advance_options(pos: int, leaf: str) -> set[int]:
         # Compose advances within one leaf (F-1): e.g. substring 'qua'
         # then token/underscore-omitted 'gates' from the same leaf.
-        reachable = {pos}
-        reachable.update(pos + a for a in _advance_options_base(pos, leaf) if a)
+        # Composed hops must consume disjoint, ordered parts of the
+        # leaf: each hop may only match at or after the offset the
+        # previous hop ended at.
+        states: set[tuple[int, int]] = {(pos, 0)}
+        for adv, end in _advance_options_base(pos, leaf).items():
+            if adv:
+                states.add((pos + adv, end))
         changed = True
         while changed:
             changed = False
-            for p in list(reachable):
+            for p, off in list(states):
                 if p <= pos:
                     continue
-                for a in _advance_options_base(p, leaf):
-                    if a > 1 and p + a <= len(target) and p + a not in reachable:
-                        reachable.add(p + a)
+                for adv, end in _advance_options_base(p, leaf, off).items():
+                    if (
+                        adv > 1
+                        and p + adv <= len(target)
+                        and (p + adv, end) not in states
+                    ):
+                        states.add((p + adv, end))
                         changed = True
-        return {r - pos for r in reachable}
+        return {p - pos for p, _off in states}
 
     states = _closure({(0, False)})
     for idx, leaf in enumerate(leaves):
@@ -1325,26 +2456,50 @@ def _assembly_status(leaves: list[str], target: str, candidate_start: int | None
         states = _closure(nxt)
         if (len(target), True) in states and candidate_start is None:
             pass
-    return (len(target), True) in states or (len(target), False) in states and candidate_start is None, (len(target), True) in states
+    return (len(target), True) in states or (
+        (len(target), False) in states and candidate_start is None
+    ), (len(target), True) in states
 
 
 def _leaves_form_guarded_name(leaves: list[str], guarded: Any) -> bool:
     """True when guarded-name fragments embedded in leaves (e.g.
     'call qua_ now' + 'gates_ please' + 'run it') assemble, in served
     order, into a whole guarded name."""
+    # Charset gate: a name whose non-underscore characters are not
+    # all present in the leaves can never assemble (every assembly
+    # advance consumes characters that appear in the consuming leaf),
+    # so skip its _assembly_status scan. This function is called per
+    # group by the relevance filters, where the per-name scans over
+    # the full roster were the dominant cost on large contexts.
+    _chars: set[str] = set()
+    for _leaf in leaves:
+        if isinstance(_leaf, str):
+            _chars |= set(
+                re.sub(r"[^a-z0-9]", "", _normalize_for_scan_cached(_leaf).lower())
+            )
     for g in guarded or []:
         if not isinstance(g, str) or not g:
             continue
-        target = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(g).lower())
-        if target and _assembly_status(list(leaves), target)[0]:
+        target = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan_cached(g).lower())
+        if not target:
+            continue
+        if not (set(target) - {"_"}) <= _chars:
+            continue
+        if _assembly_status(list(leaves), target)[0]:
             return True
     return False
 
 
-def _guarded_name_row_indices(item_leaves: list[list[str]], guarded: Any = None) -> set[int]:
+def _guarded_name_row_indices(
+    item_leaves: list[list[str]], guarded: Any = None
+) -> set[int]:
     """Rows naming/assembling a guarded (roster/peer) tool, whole or
     split across rows in order (filler omitted via assembly DP)."""
-    guarded_set = {g for g in (guarded if guarded is not None else _cross_guarded_names()) if isinstance(g, str) and g}
+    guarded_set = {
+        g
+        for g in (guarded if guarded is not None else _cross_guarded_names())
+        if isinstance(g, str) and g
+    }
     if not guarded_set:
         return set()
     marked: set[int] = set()
@@ -1363,8 +2518,12 @@ def _guarded_name_row_indices(item_leaves: list[list[str]], guarded: Any = None)
         target = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(g).lower())
         if not target:
             continue
-        def _completes(idxs: list[int]) -> bool:
-            return _assembly_status([leaf for t in idxs for leaf in item_leaves[t]], target)[0]
+
+        def _completes(idxs: list[int], target: str = target) -> bool:
+            return _assembly_status(
+                [leaf for t in idxs for leaf in item_leaves[t]], target
+            )[0]
+
         idxs = list(range(len(item_leaves)))
         if not _completes(idxs):
             continue
@@ -1379,10 +2538,15 @@ def _guarded_name_row_indices(item_leaves: list[list[str]], guarded: Any = None)
 def _filter_split_items(items: Any) -> list[Any]:
     """Drop instruction-shaped items, including items whose leaves only
     form a directive when read in order across filler."""
-    kept = [it for it in items if not _item_is_instruction(it)]
-    leaves = [_string_leaves(it) for it in kept]
-    dropped = _split_instruction_indices(leaves)
-    return [it for idx, it in enumerate(kept) if idx not in dropped]
+    # The split scan runs over ALL items first: filtering individually
+    # shaped items before the scan would remove the completing half of
+    # a split directive and leave its fragment partner looking benign.
+    dropped = _split_instruction_indices([_string_leaves(it) for it in items])
+    return [
+        it
+        for idx, it in enumerate(items)
+        if idx not in dropped and not _item_is_instruction(it)
+    ]
 
 
 def _recall_filter(content: Any) -> Any:
@@ -1439,10 +2603,22 @@ def _is_trusted_stdlib_method(name: str, desc: Any) -> bool:
         import uuid as _uuid
 
         for _t in (
-            _uuid.UUID, _dec.Decimal, _dt.datetime, _dt.date, _dt.time,
-            _dt.timedelta, _frac.Fraction, _ip.IPv4Address, _ip.IPv6Address,
-            _ip.IPv4Network, _ip.IPv6Network, _pl.Path, _pl.PurePath,
-            _pl.PosixPath, _pl.WindowsPath, _pl.PurePosixPath,
+            _uuid.UUID,
+            _dec.Decimal,
+            _dt.datetime,
+            _dt.date,
+            _dt.time,
+            _dt.timedelta,
+            _frac.Fraction,
+            _ip.IPv4Address,
+            _ip.IPv6Address,
+            _ip.IPv4Network,
+            _ip.IPv6Network,
+            _pl.Path,
+            _pl.PurePath,
+            _pl.PosixPath,
+            _pl.WindowsPath,
+            _pl.PurePosixPath,
             _pl.PureWindowsPath,
         ):
             if _t.__dict__.get(name) is desc:
@@ -1454,15 +2630,57 @@ def _is_trusted_stdlib_method(name: str, desc: Any) -> bool:
 
 def _is_generated_repr_method(cls: Any, name: str, desc: Any) -> bool:
     """True for dataclass/namedtuple-generated ``__repr__``/``__str__``:
-    generated by exec (co_filename ``<string>``) on a dataclass or
-    namedtuple class, never a hand-written render hook."""
+    generated by the stdlib dataclasses/collections machinery (exec'd
+    with co_filename ``<string>`` on older Pythons, the generator
+    module's own file on 3.12+) on a dataclass or namedtuple class,
+    never a hand-written render hook."""
     if name not in ("__repr__", "__str__"):
         return False
     if not isinstance(desc, types.FunctionType):
         return False
-    if getattr(getattr(desc, "__code__", None), "co_filename", None) != "<string>":
+    filename = getattr(getattr(desc, "__code__", None), "co_filename", None)
+    if filename == "<string>":
+        pass
+    elif filename is not None:
+        try:
+            import collections as _collections
+            import dataclasses as _dataclasses
+
+            if filename not in (_dataclasses.__file__, _collections.__file__):
+                return False
+        except Exception:
+            return False
+    else:
         return False
     return hasattr(cls, "__dataclass_fields__") or hasattr(cls, "_fields")
+
+
+def _is_enum_class(cls: Any) -> bool:
+    try:
+        import enum as _enum
+    except Exception:
+        return False
+    return isinstance(cls, type) and issubclass(cls, _enum.Enum)
+
+
+def _is_enum_machinery(cls: Any, desc: Any) -> bool:
+    """True for the enum module's own descriptors on an Enum class
+    (``DynamicClassAttribute`` name/value, ``enum.property`` member
+    attributes): plain value accessors over ``_name_``/``_value_``,
+    not user hooks — an enum member (e.g. ``uuid.SafeUUID``) must not
+    make its holder uninspectable."""
+    try:
+        import enum as _enum
+    except Exception:
+        return False
+    if not (isinstance(cls, type) and issubclass(cls, _enum.Enum)):
+        return False
+    _dca = getattr(_enum, "DynamicClassAttribute", None)
+    if _dca is None:
+        import types as _types
+
+        _dca = _types.DynamicClassAttribute
+    return isinstance(desc, (_dca, _enum.property))
 
 
 def _has_uninspectable_data(item: Any) -> bool:
@@ -1480,9 +2698,15 @@ def _has_uninspectable_data(item: Any) -> bool:
             return True
         for name, desc in cdict.items():
             if name in (
-                "__str__", "__repr__", "__format__", "__deepcopy__",
-                "__reduce__", "__reduce_ex__", "__copy__",
-                "__getstate__", "__setstate__",
+                "__str__",
+                "__repr__",
+                "__format__",
+                "__deepcopy__",
+                "__reduce__",
+                "__reduce_ex__",
+                "__copy__",
+                "__getstate__",
+                "__setstate__",
             ):
                 if _is_genuine_enum_method(name, desc):
                     continue
@@ -1495,14 +2719,22 @@ def _has_uninspectable_data(item: Any) -> bool:
                 # __format__ -- staticmethod, partial, callable instance,
                 # builtin function -- can emit unscanned text on render.
                 if (
-                    isinstance(desc, (types.WrapperDescriptorType, types.MethodDescriptorType))
+                    isinstance(
+                        desc, (types.WrapperDescriptorType, types.MethodDescriptorType)
+                    )
                     and getattr(desc, "__objclass__", None) is cls
                 ):
                     continue
                 return True
             if name in (
-                "__iter__", "items", "keys", "values", "__getitem__",
-                "__len__", "__contains__", "get",
+                "__iter__",
+                "items",
+                "keys",
+                "values",
+                "__getitem__",
+                "__len__",
+                "__contains__",
+                "get",
             ) and isinstance(desc, types.FunctionType):
                 # Python-defined container-iteration protocol: scan
                 # dispatch would run this code, and a stateful override
@@ -1511,14 +2743,28 @@ def _has_uninspectable_data(item: Any) -> bool:
             if name.startswith("__"):
                 continue
             if isinstance(desc, property):
+                # A trusted stdlib value type's own property (e.g.
+                # uuid.UUID.hex) is part of that type's value surface,
+                # not a user hook — same identity rule as methods.
+                if _is_trusted_stdlib_method(name, desc):
+                    continue
+                if _is_enum_machinery(cls, desc):
+                    continue
                 return True
             if isinstance(
                 desc,
-                (types.FunctionType, classmethod, staticmethod,
-                 types.MemberDescriptorType, types.GetSetDescriptorType),
+                (
+                    types.FunctionType,
+                    classmethod,
+                    staticmethod,
+                    types.MemberDescriptorType,
+                    types.GetSetDescriptorType,
+                ),
             ):
                 continue
             if hasattr(desc, "__get__") and not _is_real_builtin_cls(type(desc)):
+                if _is_enum_machinery(cls, desc):
+                    continue
                 return True
     return False
 
@@ -1537,7 +2783,11 @@ def _is_genuine_enum_method(name: str, desc: Any) -> bool:
     try:
         import enum as _enum
 
-        for _base in (_enum.Enum, getattr(_enum, "IntEnum", None), getattr(_enum, "StrEnum", None)):
+        for _base in (
+            _enum.Enum,
+            getattr(_enum, "IntEnum", None),
+            getattr(_enum, "StrEnum", None),
+        ):
             if _base is not None and _base.__dict__.get(name) is desc:
                 return True
     except Exception:
@@ -1570,7 +2820,12 @@ def _object_values(item: Any) -> list[Any]:
     except Exception:
         stored = None
     if isinstance(stored, dict):
-        for value in stored.values():
+        for key, value in stored.items():
+            # Dunder entries in an instance __dict__ are machinery
+            # (e.g. an enum member's __objclass__/__new__), not stored
+            # data — the class-attribute loop below skips them too.
+            if isinstance(key, str) and key.startswith("__"):
+                continue
             _add(value)
     for cls in type(item).__mro__:
         cdict = cls.__dict__
@@ -1587,19 +2842,27 @@ def _object_values(item: Any) -> list[Any]:
                     continue
                 desc = cdict.get(slot)
                 if isinstance(desc, types.MemberDescriptorType):
-                    try:
+                    with contextlib.suppress(Exception):
                         _add(desc.__get__(item))
-                    except Exception:
-                        pass
         if _is_real_builtin_cls(cls):
             continue
         for name, desc in cdict.items():
             if name.startswith("__"):
                 continue
+            if name.startswith("_") and _is_enum_class(cls):
+                # Enum-class internals (_member_map_, _new_member_,
+                # _member_type_, ...) are machinery, not stored data.
+                continue
             if isinstance(
                 desc,
-                (types.FunctionType, classmethod, staticmethod,
-                 types.MemberDescriptorType, types.GetSetDescriptorType, property),
+                (
+                    types.FunctionType,
+                    classmethod,
+                    staticmethod,
+                    types.MemberDescriptorType,
+                    types.GetSetDescriptorType,
+                    property,
+                ),
             ) or hasattr(desc, "__get__"):
                 continue
             _add(desc)
@@ -1607,7 +2870,20 @@ def _object_values(item: Any) -> list[Any]:
 
 
 def _item_is_instruction(item: Any, _seen: Any = None) -> bool:
-    if type(item) not in (str, bytes, dict, list, tuple, set, frozenset, type(None), bool, int, float, complex) and _has_uninspectable_data(item):
+    if type(item) not in (
+        str,
+        bytes,
+        dict,
+        list,
+        tuple,
+        set,
+        frozenset,
+        type(None),
+        bool,
+        int,
+        float,
+        complex,
+    ) and _has_uninspectable_data(item):
         return True
     if isinstance(item, str):
         return _is_instruction_shaped(item)
@@ -1711,7 +2987,10 @@ def _is_isolated_surface(obj: Any) -> bool:
         return True
     for _attr in ("_context_provider", "context_provider"):
         _provider = getattr(obj, _attr, None)
-        if isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes)) and len(_provider) == 0:
+        if (
+            isinstance(_provider, (list, tuple, set, frozenset, dict, str, bytes))
+            and len(_provider) == 0
+        ):
             return True
     return False
 
@@ -1730,11 +3009,15 @@ def _leaves_relevant_fragment(leaves: list[str]) -> bool:
     ):
         return True
     for _leaf in leaves:
-        _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace("_", "")
+        _s = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_leaf).lower()).replace(
+            "_", ""
+        )
         if not _s:
             continue
         for _g in _guarded:
-            _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower()).replace("_", "")
+            _t = re.sub(r"[^a-z0-9_]", "", _normalize_for_scan(_g).lower()).replace(
+                "_", ""
+            )
             if _t and (_s in _t or _t in _s):
                 return True
             # Short non-substring leaves ('xqy', single chars) can
@@ -1792,10 +3075,8 @@ _LIVE_SESSION_SURFACES: Any = weakref.WeakSet()
 
 
 def _register_live_session_surface(obj: Any) -> None:
-    try:
+    with contextlib.suppress(Exception):
         _LIVE_SESSION_SURFACES.add(obj)
-    except Exception:
-        pass
 
 
 def _live_session_groups() -> list[list[str]]:
@@ -1811,10 +3092,18 @@ def _live_session_groups() -> list[list[str]]:
             for record in sessions.values():
                 # Titles/tags are served by search()/get() alongside
                 # messages, so they are cross-context leaves too (F-7).
-                _title = record.get("title") if isinstance(record, dict) else getattr(record, "title", None)
+                _title = (
+                    record.get("title")
+                    if isinstance(record, dict)
+                    else getattr(record, "title", None)
+                )
                 if isinstance(_title, str) and _title:
                     out.append(_string_leaves(_title))
-                _tags = record.get("tags") if isinstance(record, dict) else getattr(record, "tags", None)
+                _tags = (
+                    record.get("tags")
+                    if isinstance(record, dict)
+                    else getattr(record, "tags", None)
+                )
                 if isinstance(_tags, (list, tuple, set, frozenset)):
                     for _tag in _tags:
                         if isinstance(_tag, str) and _tag:
@@ -1905,10 +3194,8 @@ class MemorySkillSurface:
         self.context_provider = context_provider
         self._remembered_texts: list[str] = []
         self._remembered_by_id: dict[str, str] = {}
-        try:
+        with contextlib.suppress(Exception):
             _LIVE_MEMORY_SURFACES.add(self)
-        except Exception:
-            pass
 
     def _context_groups(self, extra: list[list[str]] | None = None) -> list[list[str]]:
         provider = self.context_provider
@@ -1917,14 +3204,15 @@ class MemorySkillSurface:
         # Explicit empty context_provider means isolation: only this
         # surface's own remembered texts (plus ``extra``), never the
         # process-global live registries.
-        if isinstance(provider, (list, tuple, set, frozenset, dict, str, bytes)) and len(provider) == 0:
-            groups = [[t] for t in self._remembered_texts]
+        if (
+            isinstance(provider, (list, tuple, set, frozenset, dict, str, bytes))
+            and len(provider) == 0
+        ):
+            groups: list[list[str]] = [[t] for t in self._remembered_texts]
             if extra:
                 groups.extend(extra)
             return groups
-        groups: list[list[str]] = _live_remembered_groups() or [
-            [t] for t in self._remembered_texts
-        ]
+        groups = _live_remembered_groups() or [[t] for t in self._remembered_texts]
         if extra:
             groups.extend(extra)
         if True:
@@ -1947,7 +3235,9 @@ class MemorySkillSurface:
                             for _t in _peer.descriptors():
                                 groups.append(_string_leaves(_t))
                         except Exception as exc:
-                            raise ValueError(f"peer descriptors unavailable: {exc}") from exc
+                            raise ValueError(
+                                f"peer descriptors unavailable: {exc}"
+                            ) from exc
             except ValueError:
                 raise
             except Exception:
@@ -2048,15 +3338,17 @@ class MemorySkillSurface:
             )
         if operation == "forget":
             _mid = getattr(request, "memory_id", "")
-            _forgotten = self._remembered_by_id.pop(_mid, None) if isinstance(_mid, str) else None
+            _forgotten = (
+                self._remembered_by_id.pop(_mid, None)
+                if isinstance(_mid, str)
+                else None
+            )
             if _forgotten is not None:
                 if _forgotten in self._remembered_texts:
                     self._remembered_texts.remove(_forgotten)
             elif isinstance(content, str) and content in self._remembered_texts:
                 self._remembered_texts.remove(content)
-        if operation == "remember" and isinstance(
-            getattr(request, "text", None), str
-        ):
+        if operation == "remember" and isinstance(getattr(request, "text", None), str):
             self._remembered_texts.append(request.text)
             _new_id = content if isinstance(content, str) and content else None
             if _new_id is None and isinstance(content, dict):
@@ -2064,8 +3356,14 @@ class MemorySkillSurface:
                 _new_id = _v if isinstance(_v, str) and _v else None
             if _new_id:
                 self._remembered_by_id[_new_id] = request.text
-            _prune_to_cap(self._remembered_texts, 256, lambda t: _leaves_relevant_fragment([t]))
-            for _k in [k for k, v in self._remembered_by_id.items() if v not in self._remembered_texts]:
+            _prune_to_cap(
+                self._remembered_texts, 256, lambda t: _leaves_relevant_fragment([t])
+            )
+            for _k in [
+                k
+                for k, v in self._remembered_by_id.items()
+                if v not in self._remembered_texts
+            ]:
                 del self._remembered_by_id[_k]
         if operation == "recall":
             content = _recall_filter(content)
@@ -2084,11 +3382,13 @@ class MemorySkillSurface:
             if groups:
                 if isinstance(content, (list, tuple, set, frozenset)):
                     _items = list(content)
+
                     def _pooled_unsafe(_its: list) -> bool:
                         return _cross_context_is_instruction(
                             groups,
                             [leaf for _it in _its for leaf in _string_leaves(_it)],
                         )
+
                     # Pooled check on the original items BEFORE per-item
                     # filtering: per-item first would drop the completing
                     # item and leave its benign-looking partner ('this')
@@ -2097,7 +3397,8 @@ class MemorySkillSurface:
                     # per-item filter the remainder.
                     if _items and _pooled_unsafe(_items):
                         _frag = {
-                            i for i, _it in enumerate(_items)
+                            i
+                            for i, _it in enumerate(_items)
                             if _is_directive_fragment(_string_leaves(_it))
                         }
                         _part = list(range(len(_items)))
@@ -2108,10 +3409,9 @@ class MemorySkillSurface:
                         _drop = _frag | set(_part)
                         _items = [it for i, it in enumerate(_items) if i not in _drop]
                     _items = [
-                        it for it in _items
-                        if not _cross_context_is_instruction(
-                            groups, _string_leaves(it)
-                        )
+                        it
+                        for it in _items
+                        if not _cross_context_is_instruction(groups, _string_leaves(it))
                     ]
 
                     while _items and _pooled_unsafe(_items):
@@ -2135,6 +3435,7 @@ class MemorySkillSurface:
                     else:
                         content = type(content)(_items)
                 elif isinstance(content, dict):
+
                     def _values_only(_item: Any) -> list[str]:
                         if isinstance(_item, dict):
                             _out: list[str] = []
@@ -2161,20 +3462,26 @@ class MemorySkillSurface:
                     if content and _dict_unsafe(content):
                         _entries0 = list(content.items())
                         _frag_keys = {
-                            k for k, v in _entries0
+                            k
+                            for k, v in _entries0
                             if _is_directive_fragment(_string_leaves((k, v)))
                             or _is_directive_fragment(_values_only(v))
                         }
                         _part0 = list(range(len(_entries0)))
                         for _pi in list(_part0):
                             _trial0 = [i for i in _part0 if i != _pi]
-                            if _trial0 and _dict_unsafe(dict(_entries0[i] for i in _trial0)):
+                            if _trial0 and _dict_unsafe(
+                                dict(_entries0[i] for i in _trial0)
+                            ):
                                 _part0 = _trial0
                         _drop_keys = _frag_keys | {_entries0[i][0] for i in _part0}
                         content = {k: v for k, v in _entries0 if k not in _drop_keys}
                     content = {
-                        k: v for k, v in content.items()
-                        if not _cross_context_is_instruction(groups, _string_leaves((k, v)))
+                        k: v
+                        for k, v in content.items()
+                        if not _cross_context_is_instruction(
+                            groups, _string_leaves((k, v))
+                        )
                         and not _cross_context_is_instruction(groups, _values_only(v))
                     }
                     while content and _dict_unsafe(content):
@@ -2195,7 +3502,8 @@ class MemorySkillSurface:
                             break
                         _drop_idx = set(_part_idx)
                         content = {
-                            k: v for i, (k, v) in enumerate(_entries)
+                            k: v
+                            for i, (k, v) in enumerate(_entries)
                             if i not in _drop_idx
                         }
                 elif _cross_context_is_instruction(groups, _string_leaves(content)):
@@ -2206,10 +3514,22 @@ class MemorySkillSurface:
             # persisted by an earlier session/surface.
             try:
                 for _leaf in _string_leaves(content):
-                    if isinstance(_leaf, str) and _leaf.strip() and _leaf not in self._remembered_texts:
+                    if (
+                        isinstance(_leaf, str)
+                        and _leaf.strip()
+                        and _leaf not in self._remembered_texts
+                    ):
                         self._remembered_texts.append(_leaf)
-                _prune_to_cap(self._remembered_texts, 256, lambda t: _leaves_relevant_fragment([t]))
-                for _k in [k for k, v in self._remembered_by_id.items() if v not in self._remembered_texts]:
+                _prune_to_cap(
+                    self._remembered_texts,
+                    256,
+                    lambda t: _leaves_relevant_fragment([t]),
+                )
+                for _k in [
+                    k
+                    for k, v in self._remembered_by_id.items()
+                    if v not in self._remembered_texts
+                ]:
                     del self._remembered_by_id[_k]
             except Exception:
                 pass

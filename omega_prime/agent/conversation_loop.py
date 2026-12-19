@@ -1108,7 +1108,9 @@ class PromptQueue:
         # stop a holder rewriting the queued payload or status. Queue
         # decisions (pop/cancel/pending) read the snapshot, never the live
         # item a caller may have mutated after submission.
-        self._items: deque[tuple[PromptItem, str, str, str, PromptStatus, Any, Any, float, str]] = deque()
+        self._items: deque[
+            tuple[PromptItem, str, str, str, PromptStatus, Any, Any, float, str]
+        ] = deque()
         self.max_consecutive_steers = max_consecutive_steers
         self._consecutive_steers = 0
         # item_ids popped (active) but not yet terminal/requeued: a second
@@ -1141,13 +1143,24 @@ class PromptQueue:
         text: str,
         *,
         kind: str = "prompt",
-        origin: str = "untrusted",
+        origin: str | None = None,
         steer_token: str | None = None,
     ) -> PromptItem:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("prompt text must be a non-empty string")
         if kind not in ("prompt", "steer"):
             raise ValueError(f"unknown prompt kind: {kind!r}")
+        if origin is None:
+            # Mirror RunHandle.submit_steer: an omitted label on a
+            # steer submission means the credential-bound channel
+            # label; the token remains the authorization, never the
+            # label. Prompts default to "untrusted".
+            if kind == "steer" and "operator" in self.allowed_steer_origins:
+                origin = "operator"
+            elif kind == "steer" and self.allowed_steer_origins:
+                origin = sorted(self.allowed_steer_origins)[0]
+            else:
+                origin = "untrusted"
         if not isinstance(origin, str) or not origin:
             raise ValueError("origin must be a non-empty string")
         return self.submit_item(
@@ -1171,22 +1184,15 @@ class PromptQueue:
         if not isinstance(item.text, str) or not item.text.strip():
             raise ValueError("prompt text must be a non-empty string")
         if item.status is not PromptStatus.QUEUED:
-            raise ValueError(
-                f"cannot queue item with status {item.status!r}"
-            )
+            raise ValueError(f"cannot queue item with status {item.status!r}")
         if any(existing is item for existing, *_snap in self._items):
             raise ValueError("item is already queued")
-        self._submitted_refs = [
-            r for r in self._submitted_refs if r() is not None
-        ]
+        self._submitted_refs = [r for r in self._submitted_refs if r() is not None]
         if any(r() is item for r in self._submitted_refs):
             raise ValueError("item was already submitted")
         if not isinstance(item.item_id, str) or not item.item_id:
             raise ValueError("item_id must be a non-empty string")
-        if any(
-            snap_id == item.item_id
-            for _e, _k, _t, snap_id, *_rest in self._items
-        ):
+        if any(snap_id == item.item_id for _e, _k, _t, snap_id, *_rest in self._items):
             raise ValueError(f"duplicate item_id: {item.item_id!r}")
         active_existing = self._active_ids.get(item.item_id)
         if active_existing is not None and active_existing.status not in (
@@ -1234,13 +1240,25 @@ class PromptQueue:
         self._items.rotate(index)
         return entry
 
-    def _enqueue(self, item: PromptItem, kind: str | None = None, origin: str | None = None) -> None:
+    def _enqueue(
+        self, item: PromptItem, kind: str | None = None, origin: str | None = None
+    ) -> None:
         # Snapshot every field on the wrapper: callers can mutate the live
         # item (including nested result objects) after submitting;
         # ordering, execution and cancellation keep the queued values.
         effective_kind = item.kind if kind is None else kind
         effective_origin = item.origin if origin is None else origin
-        entry = (item, effective_kind, item.text, item.item_id, item.status, copy.deepcopy(item.result), copy.deepcopy(item.error), item.submitted_at, effective_origin)
+        entry = (
+            item,
+            effective_kind,
+            item.text,
+            item.item_id,
+            item.status,
+            copy.deepcopy(item.result),
+            copy.deepcopy(item.error),
+            item.submitted_at,
+            effective_origin,
+        )
         if effective_kind == "steer":
             # Steer jumps the queue but stays behind earlier steer items.
             self._insert_after_steer_prefix(entry)
@@ -1286,7 +1304,17 @@ class PromptQueue:
         if kind == "steer":
             self._consecutive_steers = max(0, self._consecutive_steers - 1)
         self._active_ids.pop(item_id, None)
-        entry = (item, kind, text, item_id, status, copy.deepcopy(result), copy.deepcopy(error), submitted_at, origin)
+        entry = (
+            item,
+            kind,
+            text,
+            item_id,
+            status,
+            copy.deepcopy(result),
+            copy.deepcopy(error),
+            submitted_at,
+            origin,
+        )
         if kind == "steer":
             self._items.appendleft(entry)
             return
@@ -1342,7 +1370,17 @@ class PromptQueue:
         # Every entry still in the deque was queued (snapshot status);
         # count/mark each regardless of live mutations by holders.
         count = 0
-        for item, kind, text, item_id, snap_status, snap_result, _err, submitted_at, origin in list(self._items):
+        for (
+            item,
+            kind,
+            text,
+            item_id,
+            snap_status,
+            snap_result,
+            _err,
+            submitted_at,
+            origin,
+        ) in list(self._items):
             if snap_status is PromptStatus.QUEUED:
                 item.kind = kind
                 item.text = text
@@ -1548,7 +1586,9 @@ class RunHandle:
                 effective = "untrusted"
         # No authorization pre-check here either: submit() validates
         # text/kind/origin in the queue before the credential check.
-        return self.submit(text, kind="steer", origin=effective, steer_token=steer_token)
+        return self.submit(
+            text, kind="steer", origin=effective, steer_token=steer_token
+        )
 
     # -- lifecycle ------------------------------------------------------
     def pause(self) -> None:
@@ -1596,8 +1636,7 @@ class RunHandle:
             for entry_item, _k, _t, entry_id, snap_status, *_rest in list(
                 self.queue._items
             )
-            if snap_status is PromptStatus.QUEUED
-            and self._was_started(entry_item)
+            if snap_status is PromptStatus.QUEUED and self._was_started(entry_item)
         ]
         cancelled = self.queue.cancel_all(reason=f"run finished: {reason}")
         self.state = RunState.FINISHED
@@ -1677,9 +1716,7 @@ class RunHandle:
             self._started_item_id = popped_id
             if not self._was_started(item):
                 self._mark_started(item)
-                self._emit(
-                    "prompt_started", item_id=popped_id, prompt_kind=popped_kind
-                )
+                self._emit("prompt_started", item_id=popped_id, prompt_kind=popped_kind)
             # A subscriber may pause()/finish() during prompt_started;
             # honour that before the runner runs. Paused work is requeued
             # behind any steer submitted during the emit (steer-ahead
@@ -1724,9 +1761,7 @@ class RunHandle:
                         if self.finish_reason
                         else "run finished before item ran"
                     )
-                    self._emit(
-                        "prompt_cancelled", item_id=popped_id, error=item.error
-                    )
+                    self._emit("prompt_cancelled", item_id=popped_id, error=item.error)
                 self._started_ids.discard(id(item))
                 return None
             # Undo any mutation made during the prompt_started emit, then
@@ -1765,9 +1800,7 @@ class RunHandle:
                     self.queue.cancel_all(reason=f"run failed: {item.error}")
                     self.state = RunState.FAILED
                 self._started_ids.discard(id(item))
-                self._emit(
-                    "prompt_failed", item_id=popped_id, error=item.error
-                )
+                self._emit("prompt_failed", item_id=popped_id, error=item.error)
                 return item
             self._active_item = None
             if item.status is PromptStatus.CANCELLED:

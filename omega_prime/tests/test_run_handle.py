@@ -1,12 +1,18 @@
 """Wave 5 clean-room core contract: RunHandle + PromptQueue semantics."""
 
+from typing import Any
+
 import pytest
 
 from omega_prime.agent.conversation_loop import (
     PromptQueue as _PromptQueue,
+)
+from omega_prime.agent.conversation_loop import (
     PromptStatus,
-    RunHandle as _RunHandle,
     RunState,
+)
+from omega_prime.agent.conversation_loop import (
+    RunHandle as _RunHandle,
 )
 
 # Out-of-band provisioning: the production classes deliberately expose no
@@ -36,9 +42,11 @@ class RunHandle(_RunHandle):
 
 
 def test_steer_token_is_not_readable_from_production_objects():
-    assert not hasattr(_PromptQueue(), "steer_token") or isinstance(
-        type(_PromptQueue()).steer_token, property
-    ) is False
+    assert (
+        not hasattr(_PromptQueue(), "steer_token")
+        or isinstance(getattr(type(_PromptQueue()), "steer_token", None), property)
+        is False
+    )
     assert _PromptQueue.__dict__.get("steer_token") is None
     assert _RunHandle.__dict__.get("steer_token") is None
 
@@ -60,7 +68,9 @@ def test_steer_jumps_ahead_of_queued_prompts_but_not_earlier_steer():
     s2 = q.submit("also this", kind="steer", steer_token=q.steer_token)
     assert q.next() is s1
     assert q.next() is s2
-    assert q.next().text == "work one"
+    nxt = q.next()
+    assert nxt is not None
+    assert nxt.text == "work one"
 
 
 def test_steer_snapshot_survives_kind_mutation_and_id_reuse_shape():
@@ -86,7 +96,7 @@ def test_queue_rejects_empty_text_and_unknown_kind():
 
 def test_handle_drains_queue_through_runner_and_emits_events():
     seen = []
-    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text.upper())
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text.upper())  # type: ignore[func-returns-value]
     handle.submit_text("alpha")
     handle.submit_text("beta")
     done = handle.resume()
@@ -124,8 +134,9 @@ def test_runner_failure_fails_item_and_run_with_error_recorded():
     handle = RunHandle(runner=boom)
     handle.submit_text("do it")
     item = handle.run_next()
+    assert item is not None
     assert item.status is PromptStatus.FAILED
-    assert "engine gone" in item.error
+    assert "engine gone" in (item.error or "")
     assert handle.state is RunState.FAILED
 
 
@@ -136,6 +147,7 @@ def test_active_ids_released_on_all_terminal_paths():
     handle.submit_text("two")
     handle.drain()
     assert handle.queue._active_ids == {}
+
     # Failure: the failed item's entry is released too.
     def boom(item):
         raise RuntimeError("engine gone")
@@ -146,7 +158,7 @@ def test_active_ids_released_on_all_terminal_paths():
     assert failing.queue._active_ids == {}
     # finish() during the runner releases the entry immediately and
     # it stays released after the late runner result lands.
-    finishing = None
+    finishing: Any = None
 
     def finish_runner(item):
         finishing.finish("stop")
@@ -192,7 +204,7 @@ def test_double_submit_of_same_item_is_refused():
 
 def test_resume_from_inside_runner_is_a_noop_not_reentrant():
     seen = []
-    handle = None
+    handle: Any = None
 
     def runner(item):
         seen.append(item.text)
@@ -209,7 +221,7 @@ def test_resume_from_inside_runner_is_a_noop_not_reentrant():
 
 
 def test_runner_pause_mid_run_still_emits_prompt_done_and_stops_drain():
-    handle = None
+    handle: Any = None
 
     def runner(item):
         handle.pause()
@@ -225,7 +237,7 @@ def test_runner_pause_mid_run_still_emits_prompt_done_and_stops_drain():
 
 
 def test_steer_submitted_by_runner_jumps_queued_prompts():
-    handle = None
+    handle: Any = None
 
     def runner(item):
         if item.text == "work":
@@ -241,7 +253,7 @@ def test_steer_submitted_by_runner_jumps_queued_prompts():
 
 def test_subscriber_run_next_during_prompt_started_and_done_is_not_reentrant():
     seen, nested = [], []
-    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)  # type: ignore[func-returns-value]
     fired = set()
 
     def listener(event):
@@ -260,8 +272,8 @@ def test_subscriber_run_next_during_prompt_started_and_done_is_not_reentrant():
 
 def test_subscriber_pause_during_prompt_started_prevents_runner_until_resume():
     seen = []
-    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
-    paused_once = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)  # type: ignore[func-returns-value]
+    paused_once: list[bool] = []
 
     def listener(event):
         if event.kind == "prompt_started" and not paused_once:
@@ -279,8 +291,8 @@ def test_subscriber_pause_during_prompt_started_prevents_runner_until_resume():
 
 def test_pause_during_prompt_started_steer_first_and_single_start():
     seen = []
-    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
-    fired = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)  # type: ignore[func-returns-value]
+    fired: list[bool] = []
 
     def listener(event):
         if event.kind == "prompt_started" and not fired:
@@ -295,7 +307,8 @@ def test_pause_during_prompt_started_steer_first_and_single_start():
     assert seen == []
     assert [d.text for d in handle.resume()] == ["correct course", "one", "two"]
     starts = [
-        e for e in handle.events
+        e
+        for e in handle.events
         if e.kind == "prompt_started" and e.detail.get("item_id") == first.item_id
     ]
     assert len(starts) == 1
@@ -303,7 +316,7 @@ def test_pause_during_prompt_started_steer_first_and_single_start():
 
 def test_subscriber_finish_during_prompt_started_prevents_runner():
     seen = []
-    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)  # type: ignore[func-returns-value]
 
     def listener(event):
         if event.kind == "prompt_started":
@@ -320,7 +333,7 @@ def test_subscriber_finish_during_prompt_started_prevents_runner():
 
 def test_runner_pause_then_resume_inside_runner_honours_resume():
     seen = []
-    handle = None
+    handle: Any = None
 
     def runner(item):
         seen.append(item.text)
@@ -340,11 +353,13 @@ def test_runner_pause_then_resume_inside_runner_honours_resume():
 
 def test_resume_between_manual_run_next_calls_drains_remaining():
     seen = []
-    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)  # type: ignore[func-returns-value]
     handle.submit_text("one")
     handle.submit_text("two")
     handle.submit_text("three")
-    assert handle.run_next().text == "one"
+    first_run = handle.run_next()
+    assert first_run is not None
+    assert first_run.text == "one"
     assert handle.state is RunState.RUNNING
     assert [d.text for d in handle.resume()] == ["two", "three"]
     assert seen == ["one", "two", "three"]
@@ -354,8 +369,8 @@ def test_mutated_steer_reports_and_requeues_as_steer():
     from omega_prime.agent.conversation_loop import PromptItem
 
     seen = []
-    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)
-    fired = []
+    handle = RunHandle(runner=lambda item: seen.append(item.text) or item.text)  # type: ignore[func-returns-value]
+    fired: list[bool] = []
 
     def listener(event):
         if event.kind == "prompt_started" and not fired:
@@ -372,12 +387,15 @@ def test_mutated_steer_reports_and_requeues_as_steer():
     handle.submit_text("work")
     assert handle.drain() == []
     starts = [
-        e for e in handle.events
+        e
+        for e in handle.events
         if e.kind == "prompt_started" and e.detail.get("item_id") == steer.item_id
     ]
     assert [e.detail.get("prompt_kind") for e in starts] == ["steer"]
     assert [d.text for d in handle.resume()] == [
-        "correct course", "later steer", "work",
+        "correct course",
+        "later steer",
+        "work",
     ]
 
 
@@ -387,7 +405,7 @@ def test_subscribers_receive_events_and_bad_listeners_do_not_break_the_run():
     def bad(event):
         raise ValueError("listener bug")
 
-    got = []
+    got: list[Any] = []
     handle.subscribe(bad)
     handle.subscribe(got.append)
     handle.submit_text("x")
@@ -416,7 +434,7 @@ def test_finish_during_prompt_started_emits_prompt_cancelled_and_counts_it():
 
 def test_finish_after_pause_during_prompt_started_emits_prompt_cancelled():
     handle = RunHandle(runner=lambda item: item.text)
-    fired = []
+    fired: list[bool] = []
 
     def listener(event):
         if event.kind == "prompt_started" and not fired:
@@ -442,11 +460,11 @@ def test_prompt_started_inplace_result_mutation_does_not_forge_paused_resume():
 
     seen = []
     handle = RunHandle(
-        runner=lambda item: seen.append(dict(item.result)) or item.result
+        runner=lambda item: seen.append(dict(item.result)) or item.result  # type: ignore[func-returns-value]
     )
     item = PromptItem(text="work", result={"x": "original"})
     handle.submit(item)
-    fired = []
+    fired: list[bool] = []
 
     def listener(event):
         if event.kind == "prompt_started" and not fired:
@@ -464,7 +482,9 @@ def test_prompt_started_inplace_result_mutation_does_not_forge_paused_resume():
 
 def test_post_submit_text_and_id_mutation_do_not_change_executed_payload():
     seen = []
-    handle = RunHandle(runner=lambda item: seen.append((item.item_id, item.text)) or item.text)
+    handle = RunHandle(
+        runner=lambda item: seen.append((item.item_id, item.text)) or item.text  # type: ignore[func-returns-value]
+    )
     item = handle.submit_text("original")
     queued_id = item.item_id
     item.text = "swapped"
@@ -491,7 +511,7 @@ def test_post_submit_status_mutation_cannot_drop_or_uncount_items():
 
 
 def test_runner_exception_after_pause_resume_inside_runner_fails_run():
-    handle = None
+    handle: Any = None
 
     def runner(item):
         handle.pause()
@@ -508,7 +528,7 @@ def test_runner_exception_after_pause_resume_inside_runner_fails_run():
 
 
 def test_finish_during_runner_cancels_before_run_finished_no_prompt_done():
-    handle = None
+    handle: Any = None
 
     def runner(item):
         handle.finish("stop now")
@@ -555,6 +575,7 @@ def test_requeue_snapshots_explicit_fields_not_live_item():
     text, item_id = item.text, item.item_id
     orig_at, orig_origin = item.submitted_at, item.origin
     popped = q.next()
+    assert popped is not None
     popped.submitted_at = 0.0
     popped.origin = "remote"
     popped.result = "forged"
@@ -581,12 +602,12 @@ def test_requeue_snapshots_explicit_fields_not_live_item():
 def test_pause_requeue_preserves_submitted_at_and_origin_snapshot():
     seen = []
     handle = RunHandle(
-        runner=lambda item: seen.append(
-            (item.text, item.submitted_at, item.origin)
-        ) or item.text
+        runner=lambda item: (
+            seen.append((item.text, item.submitted_at, item.origin)) or item.text  # type: ignore[func-returns-value]
+        )
     )
-    fired = []
-    holder = {}
+    fired: list[bool] = []
+    holder: dict[str, Any] = {}
 
     def listener(event):
         if event.kind == "prompt_started" and not fired:
@@ -627,6 +648,7 @@ def test_repop_after_requeue_does_not_inflate_consecutive_steers():
     q = PromptQueue(max_consecutive_steers=3)
     steer = q.submit("correct course", kind="steer", steer_token=q.steer_token)
     popped = q.next()
+    assert popped is not None
     assert q._consecutive_steers == 1
     q._requeue(
         popped,
@@ -705,7 +727,7 @@ def test_handle_validation_precedes_steer_authorization():
 def test_runner_inplace_result_mutation_does_not_forge_cancelled_result():
     from omega_prime.agent.conversation_loop import PromptItem
 
-    handle = None
+    handle: Any = None
 
     def runner(item):
         item.result["x"] = "forged"

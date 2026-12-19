@@ -1,5 +1,7 @@
 """Wave 5 clean-room MCP/ACP client-side patterns (A10/D12)."""
 
+from typing import Any
+
 import pytest
 
 from omega_prime.agent.client_surface import (
@@ -40,14 +42,14 @@ def test_tool_directory_keeps_last_good_listing_on_fetch_failure():
         lambda: (_ for _ in ()).throw(RuntimeError("server gone")), now=1.0
     )
     assert result == good
-    assert "server gone" in directory.last_error
+    assert "server gone" in (directory.last_error or "")
 
 
 def test_request_correlator_rejects_unhashable_ids_with_keyerror():
     correlator = RequestCorrelator()
     for bad in (["req-1"], {"id": "req-1"}, None, 42):
         with pytest.raises(KeyError):
-            correlator.resolve(bad)
+            correlator.resolve(bad)  # type: ignore[arg-type]
 
 
 def test_default_reserved_names_fail_closed(monkeypatch):
@@ -134,7 +136,11 @@ def test_tool_directory_rejects_non_dict_entries_and_backwards_clock():
 
     def fetch():
         calls.append(1)
-        return [{"name": "ok", "input_schema": {"type": "object"}}] if len(calls) == 1 else ["not-a-dict"]
+        return (
+            [{"name": "ok", "input_schema": {"type": "object"}}]
+            if len(calls) == 1
+            else ["not-a-dict"]
+        )
 
     directory = ToolDirectory(ttl_seconds=10)
     good = [{"name": "ok", "input_schema": {"type": "object"}}]
@@ -191,14 +197,18 @@ def test_request_correlator_ids_are_not_predictable():
 
 
 def test_tool_directory_deep_copies_nested_descriptors_on_store_and_return():
-    source = [{"name": "t", "input_schema": {"properties": {"q": {"type": "string"}}}}]
+    source: list[dict[str, Any]] = [
+        {"name": "t", "input_schema": {"properties": {"q": {"type": "string"}}}}
+    ]
     directory = ToolDirectory(ttl_seconds=10)
     first = directory.get(lambda: source, now=0.0)
     first[0]["input_schema"]["properties"]["q"]["type"] = "mutated"
     source[0]["input_schema"]["properties"]["q"]["type"] = "mutated-source"
     again = directory.get(lambda: source, now=1.0)
     assert again[0]["input_schema"]["properties"]["q"]["type"] == "string"
-    fallback = directory.get(lambda: (_ for _ in ()).throw(RuntimeError("down")), now=100.0)
+    fallback = directory.get(
+        lambda: (_ for _ in ()).throw(RuntimeError("down")), now=100.0
+    )
     assert fallback[0]["input_schema"]["properties"]["q"]["type"] == "string"
 
 
@@ -218,7 +228,9 @@ def test_tool_directory_rejects_forged_listings_and_keeps_last_good():
         [{"name": "ok2", "description": 7}],
     ]
     for i, listing in enumerate(bad_listings):
-        assert directory.get(lambda l=listing: l, now=100.0 + i * 20) == good, listing
+        assert directory.get(lambda item=listing: item, now=100.0 + i * 20) == good, (
+            listing
+        )
         assert directory.last_error is not None
 
 
@@ -289,7 +301,9 @@ def test_tool_directory_rejects_instruction_shaped_remote_descriptors():
         ],
     ]
     for i, listing in enumerate(poisoned):
-        assert directory.get(lambda l=listing: l, now=100.0 + i * 20) == good, listing
+        assert directory.get(lambda item=listing: item, now=100.0 + i * 20) == good, (
+            listing
+        )
         assert directory.last_error is not None
 
 
@@ -317,7 +331,7 @@ def test_remote_tool_cannot_shadow_host_tool_and_vice_versa():
 
 
 def test_cached_listing_referencing_later_peer_not_served_fresh_or_last_good():
-    peers = set()
+    peers: set[Any] = set()
     listing = [
         {
             "name": "ok",
