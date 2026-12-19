@@ -146,9 +146,9 @@ def _python() -> str:
     return _running_python() or shutil.which("python3") or "python3"
 
 
-def _warn_if_fallback(argv: list[str]) -> None:
+def _warn_if_fallback(argv: list[str], fallback: str | None) -> None:
     """Warn when a gate is about to run on the PATH fallback interpreter."""
-    if argv and _running_python() is None and argv[0] == _python():
+    if fallback is not None and argv and argv[0] == fallback:
         warnings.warn(
             f"suite interpreter falls back to {argv[0]} on PATH; it may lack "
             "pytest and the project's dev dependencies",
@@ -157,9 +157,8 @@ def _warn_if_fallback(argv: list[str]) -> None:
         )
 
 
-def _omega_suites() -> list[tuple[str, list[str], int | float]]:
+def _omega_suites(python: str) -> list[tuple[str, list[str], int | float]]:
     """The three Omega Prime commands today's tree already runs."""
-    python = _python()
     return [
         ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
@@ -181,9 +180,12 @@ def _omega_suites() -> list[tuple[str, list[str], int | float]]:
 
 
 def _discover_suites(
-    root: str, suites: list | None
+    root: str, suites: list | None, python: str | None = None
 ) -> list[tuple[str, list[str], int | float]]:
-    """Pick suites: argument, desk file, Omega tree, then a pytest repo."""
+    """Pick suites: argument, desk file, Omega tree, then a pytest repo.
+
+    Built-in Python suites use ``python`` (default ``_python()``).
+    """
     if suites is not None:
         return _coerce_suites(suites)
     base = Path(root)
@@ -191,9 +193,9 @@ def _discover_suites(
     if declared.is_file():
         return _coerce_suites(json.loads(declared.read_text(encoding="utf-8")))
     if (base / "omega_prime" / "tests").exists():
-        return _omega_suites()
+        return _omega_suites(python or _python())
     if (base / "pyproject.toml").is_file() or (base / "tests").exists():
-        return [("pytest", [_python(), "-m", "pytest", "-q"], 600)]
+        return [("pytest", [python or _python(), "-m", "pytest", "-q"], 600)]
     raise ValueError("no suites configured for this repo")
 
 
@@ -315,11 +317,19 @@ class QualityClient:
         """Run the target repo's suites and report each runner's exit code."""
         run = self.ctx.run or _default_run
         root = str(self.ctx.root if repo is None else repo)
-        selected = _discover_suites(root, suites)
         sandbox_cfg = _sandbox_cfg(self.ctx)
+        # The sandbox resolves bare python3 on its own PATH: the host
+        # interpreter's path (venv, pyenv prefix) may not be mounted there.
+        python = "python3" if sandbox_cfg is not None else _python()
+        fallback = (
+            python
+            if sandbox_cfg is None and _running_python() is None
+            else None
+        )
+        selected = _discover_suites(root, suites, python)
         gates: dict[str, Any] = {}
         for name, argv, timeout in selected:
-            _warn_if_fallback(argv)
+            _warn_if_fallback(argv, fallback)
             if sandbox_cfg is not None:
                 gates[name] = self._sandboxed_gate(
                     list(argv), timeout, root, sandbox_cfg
@@ -351,8 +361,8 @@ class QualityClient:
         log. Enabled-but-absent entries carry ``degraded`` naming
         ``sandbox_unavailable: <cause>``, report ``ok False`` upstream via
         exit 127, and never execute the argv.
-        The argv runs unchanged, so a Python gate keeps the interpreter
-        ``_python()`` chose (and ``_warn_if_fallback`` already checked).
+        The argv runs unchanged; built-in Python suites reach here with bare
+        ``python3`` so the sandbox resolves its own interpreter.
         """
         record = list(argv)
         argv_sha256 = command_digest(record)
