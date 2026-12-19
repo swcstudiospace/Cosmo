@@ -319,12 +319,21 @@ jobs:
       # the PR branch, verdict check run, then GitHub auto-merge. Exit 0 only
       # when the PR merged or auto-merge is armed on a passing gate.
       - name: Run Muse review + fix loop
-        # Secrets reach this step only for same-repository heads: the job `if:`
-        # admits a pull_request only when head.repo.full_name == repository
-        # (no pull_request_target anywhere), so fork PRs never run here. The
-        # step executes the pinned reviewer source at REVIEWER_REF only, never
-        # target-tree code; the driver parses model output as data (never
-        # shell) and redacts credentials from errors.
+        # Secrets reach this step only for same-repository heads: the
+        # muse-review job's `if:` (top of this file) and this step's identical
+        # `if:` below both admit a pull_request only when
+        # head.repo.full_name == repository, and there is no
+        # pull_request_target anywhere in this workflow, so a fork PR's head
+        # never runs this step and never sees these secrets. What the guard
+        # does NOT do: on pull_request the workflow definition comes from
+        # the PR's merge ref, which a same-repository branch pusher
+        # controls, so the guard is not a defence against a same-repository
+        # pusher editing this step - that boundary is the pull_request
+        # trigger model itself, and closing it needs a base-branch reusable
+        # workflow or a pull_request_target model (the follow-up recorded
+        # on PR #156). The step's command runs the pinned reviewer source
+        # at REVIEWER_REF, never target-tree code; the driver parses model
+        # output as data (never shell) and redacts credentials from errors.
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           MUSE_OAUTH_TOKEN: ${{ secrets.MUSE_OAUTH_TOKEN }}
@@ -344,12 +353,22 @@ jobs:
           # OpenRouter; ordered fallback, sticky per run. Claude and DeepSeek
           # call their APIs; a leg whose secret is absent skips cleanly. All
           # provider keys are scoped to this single step because the pinned
-          # driver picks the leg at runtime. QWEN_AUTH_JSON is consumed by its
+          # driver is one process that picks the leg at runtime, so the keys
+          # cannot be scoped per-leg inside it; the step env is also where
+          # MUSE_OAUTH_TOKEN already lives, and this exposure is unchanged
+          # from the previous caller (the same step carried all three keys
+          # before the template sync). QWEN_AUTH_JSON is consumed by its
           # own install step above.
           ULTRATHINK_REVIEW_HIERARCHY: "on"
           MUSE_SECURITY_AI_HIERARCHY: "on"
           # Operator overrides; when unset (empty) the driver applies its
-          # built-in defaults and logs the leg + model that served each round.
+          # built-in defaults and logs the leg + model that served each
+          # round. Empty really does mean unset at the pinned driver:
+          # resolveModel (src/review/api-providers.ts at REVIEWER_REF)
+          # trims the env value and returns the documented default when
+          # nothing remains - claude-haiku-5-5 and
+          # deepseek-v4-flash-vision-exp, the same values the previous
+          # caller's forced fallbacks selected.
           ULTRATHINK_CLAUDE_REVIEW_MODEL: ${{ vars.ULTRATHINK_CLAUDE_REVIEW_MODEL }}
           ULTRATHINK_DEEPSEEK_REVIEW_MODEL: ${{ vars.ULTRATHINK_DEEPSEEK_REVIEW_MODEL }}
           ULTRATHINK_OPENROUTER_MODEL: ${{ vars.ULTRATHINK_OPENROUTER_MODEL || 'meta/muse-ember-1.1:free' }}
