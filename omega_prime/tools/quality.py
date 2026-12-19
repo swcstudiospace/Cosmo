@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -113,11 +114,11 @@ def _coerce_suites(suites: Any) -> list[tuple[str, list[str], int | float]]:
 def _omega_suites() -> list[tuple[str, list[str], int | float]]:
     """The three Omega Prime commands today's tree already runs."""
     return [
-        ("suite", ["python3", "-m", "pytest", "omega_prime/tests", "-q"], 600),
+        ("suite", [sys.executable, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
             "evals",
             [
-                "python3",
+                sys.executable,
                 "-m",
                 "omega_prime.evals.runner",
                 "omega_prime/evals/cases",
@@ -145,7 +146,7 @@ def _discover_suites(
     if (base / "omega_prime" / "tests").exists():
         return _omega_suites()
     if (base / "pyproject.toml").is_file() or (base / "tests").exists():
-        return [("pytest", ["python3", "-m", "pytest", "-q"], 600)]
+        return [("pytest", [sys.executable, "-m", "pytest", "-q"], 600)]
     raise ValueError("no suites configured for this repo")
 
 
