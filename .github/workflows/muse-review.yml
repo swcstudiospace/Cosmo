@@ -127,12 +127,30 @@ jobs:
       # Base-governed reviewer resolution (review-hardening, 2026-12-19):
       # the reviewer that grades this PR is the pin recorded on the PR's
       # BASE branch, read through the API at the base SHA - never the pin
-      # in the executing caller file. A stale branch reviews under current
-      # law on its next run, and a PR cannot choose its own judge by
-      # editing its branch's caller. Resolution failure stops the job
-      # before any review runs; there is no fallback to the local pin.
-      # Drift between the local and base pins is declared to the driver
+      # value written in the executing caller file. A stale branch reviews
+      # under current law on its next run, and editing the pin in the
+      # branch's caller has no effect, because the value is never read
+      # from the executing file. Resolution failure stops the job before
+      # any review runs; there is no fallback to the local pin. Drift
+      # between the local and base pins is declared to the driver
       # (MUSE_REVIEW_CONFIG_DRIFT) and printed on the verdict.
+      #
+      # The boundary, stated precisely: on pull_request events GitHub
+      # executes the workflow file from the PR's merge ref, so this file -
+      # including this step - is itself PR-controlled text. A PR that
+      # rewrites this workflow wholesale is visible in its own diff (this
+      # is the most scrutinised file in the repo), and every verdict
+      # declares the pin that actually graded the PR. Complete closure -
+      # a caller the PR cannot edit at all - requires moving execution to
+      # a base-branch reusable workflow or a pull_request_target model;
+      # that trigger change is a separate, recorded follow-up and is NOT
+      # claimed here.
+      #
+      # Behaviour change, called out: a PR whose base branch has no
+      # muse-review.yml, or whose base caller carries no 40-hex pin, now
+      # fails closed instead of reviewing under the branch pin. The
+      # census legs PRs are the migration path for bases that predate
+      # the caller or the pin.
       - name: Resolve reviewer from the PR base branch
         id: reviewer
         env:
@@ -150,15 +168,25 @@ jobs:
             echo "::error::could not resolve the PR base SHA; refusing to review under the executing caller's pin" >&2
             exit 1
           fi
-          caller_b64="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/muse-review.yml?ref=$base_sha" --jq .content)"
+          if ! caller_b64="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/muse-review.yml?ref=$base_sha" --jq .content 2>/dev/null)"; then
+            echo "::error::no .github/workflows/muse-review.yml on the PR base branch at $base_sha; cannot resolve the reviewer pin. Land the caller on the base branch first (pattern: docs/examples/muse-review-caller.yml in swcstudiospace/ultrathink)." >&2
+            exit 1
+          fi
           base_pin="$(printf '%s' "$caller_b64" | base64 -d | grep -oE 'REVIEWER_REF: "[0-9a-f]{40}"' | head -1 | grep -oE '[0-9a-f]{40}' || true)"
           if ! printf '%s' "$base_pin" | grep -qE '^[0-9a-f]{40}$'; then
             echo "::error::no 40-hex REVIEWER_REF in the base branch's muse-review.yml; refusing to review" >&2
             exit 1
           fi
+          # The local pin is PR-controlled text: only a clean 40-hex value
+          # is ever echoed into an output; anything else is reported as
+          # "invalid" so it cannot inject extra GITHUB_OUTPUT lines.
+          local_pin="invalid"
+          if printf '%s' "$LOCAL_PIN" | grep -qE '^[0-9a-f]{40}$'; then
+            local_pin="$LOCAL_PIN"
+          fi
           echo "ref=$base_pin" >> "$GITHUB_OUTPUT"
-          if [ "$base_pin" != "$LOCAL_PIN" ]; then
-            drift="reviewer resolved from the PR base branch (pin ${base_pin}) because the executing caller's pin (${LOCAL_PIN}) is stale"
+          if [ "$base_pin" != "$local_pin" ]; then
+            drift="reviewer resolved from the PR base branch (pin ${base_pin}) because the executing caller's pin (${local_pin}) is stale"
             echo "drift=$drift" >> "$GITHUB_OUTPUT"
             echo "::notice::review-configuration drift: $drift"
           fi
