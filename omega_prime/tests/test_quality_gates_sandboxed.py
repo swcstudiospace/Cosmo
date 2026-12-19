@@ -188,6 +188,26 @@ def test_sandboxed_discovered_suite_uses_sandbox_interpreter(tmp_path, monkeypat
     assert transport.wrapped == [["python3", "-m", "pytest", "-q"]]
 
 
+def test_sandboxed_discovered_suite_keeps_checkout_venv(tmp_path, monkeypatch):
+    policy = _policy(tmp_path, monkeypatch)
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+    transport = StubSandboxTransport()
+    client = QualityClient(
+        _ctx(
+            tmp_path,
+            sandbox={"enabled": True, "policy": str(policy), "scope": "gates"},
+            sandbox_transport=transport,
+        )
+    )
+    result = client.gates_run()
+    argv = [str(venv_python), "-m", "pytest", "-q"]
+    assert result["gates"]["pytest"]["argv"] == argv
+    assert transport.wrapped == [argv]
+
+
 def test_gates_plus_execute_scope_sandboxes_gates(tmp_path, monkeypatch):
     policy = _policy(tmp_path, monkeypatch)
     transport = StubSandboxTransport()

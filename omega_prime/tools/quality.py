@@ -136,6 +136,12 @@ def _running_python() -> str | None:
     return None
 
 
+def _checkout_venv_python(root: str) -> str | None:
+    """The checkout's own ``<root>/.venv/bin/python`` when it exists."""
+    venv_python = Path(root) / ".venv" / "bin" / "python"
+    return str(venv_python) if venv_python.is_file() else None
+
+
 def _resolve_python(root: str) -> tuple[str, str | None]:
     """The interpreter for unsandboxed built-in Python legs on ``root``.
 
@@ -150,9 +156,9 @@ def _resolve_python(root: str) -> tuple[str, str | None]:
     PATH; ``fallback`` is that interpreter then (None otherwise), and
     ``gates_run`` warns when a gate actually runs on it.
     """
-    venv_python = Path(root) / ".venv" / "bin" / "python"
-    if venv_python.is_file():
-        return str(venv_python), None
+    venv_python = _checkout_venv_python(root)
+    if venv_python is not None:
+        return venv_python, None
     running = _running_python()
     if running is not None:
         return running, None
@@ -383,12 +389,14 @@ class QualityClient:
         run = self.ctx.run or _default_run
         root = str(self.ctx.root if repo is None else repo)
         sandbox_cfg = _sandbox_cfg(self.ctx)
-        # The sandbox resolves bare python3 on its own PATH: the host
-        # interpreter's path (venv, pyenv prefix) may not be mounted there.
-        # Unsandboxed legs prefer the checkout's own venv, then the
-        # running interpreter, then the PATH python3 (warned on below).
+        # Sandboxed legs keep the checkout's own venv (it lives in the
+        # mounted repo); otherwise the sandbox resolves bare python3 on its
+        # own PATH, since the host interpreter's path (venv, pyenv prefix)
+        # may not be mounted there. Unsandboxed legs prefer the checkout's
+        # own venv, then the running interpreter, then the PATH python3
+        # (warned on below).
         if sandbox_cfg is not None:
-            python, fallback = "python3", None
+            python, fallback = _checkout_venv_python(root) or "python3", None
         else:
             python, fallback = _resolve_python(root)
         selected = _discover_suites(root, suites, python)
@@ -431,8 +439,9 @@ class QualityClient:
         log. Enabled-but-absent entries carry ``degraded`` naming
         ``sandbox_unavailable: <cause>``, report ``ok False`` upstream via
         exit 127, and never execute the argv.
-        The argv runs unchanged; built-in Python suites reach here with bare
-        ``python3`` so the sandbox resolves its own interpreter.
+        The argv runs unchanged; built-in Python suites reach here with the
+        checkout's ``.venv`` interpreter when it exists, else bare ``python3``
+        so the sandbox resolves its own interpreter.
         """
         record = list(argv)
         argv_sha256 = command_digest(record)
