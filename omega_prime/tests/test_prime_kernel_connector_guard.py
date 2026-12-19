@@ -258,3 +258,29 @@ def test_runtime_import_complete_checkout_imports(
                 sys.modules[key] = prior
         if str(src) in sys.path:
             sys.path.remove(str(src))
+
+
+def test_runtime_import_failure_leaves_no_path_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F-15: a complete-looking checkout whose rlm package raises on
+    # import must not leave the inserted sys.path entry behind —
+    # _RUNTIME stays unset, so a later import of rlm would otherwise
+    # resolve through the stale entry instead of failing closed.
+    import sys
+
+    from omega_prime.prime_kernel import checkout
+
+    src = _fake_runtime_src(tmp_path, monkeypatch)
+    package = src / "rlm"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        "raise RuntimeError('broken runtime')\n", encoding="utf-8"
+    )
+    for name in ("bash", "factory", "harness", "repl"):
+        (package / f"{name}.py").write_text("VALUE = 1\n", encoding="utf-8")
+    assert str(src) not in sys.path
+    with pytest.raises(RuntimeError, match="broken runtime"):
+        checkout.ensure_runtime_imported()
+    assert str(src) not in sys.path
+    assert checkout._RUNTIME is None

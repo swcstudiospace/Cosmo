@@ -415,7 +415,9 @@ def test_partial_submodule_state_is_inspectable(tmp_path: Path) -> None:
     (checkout / "stray.txt").write_text("junk", encoding="utf-8")
     (checkout / "notes.md").write_text("junk", encoding="utf-8")
     ok, detail = check_submodules(tmp_path)
-    assert ok is True
+    # F-14: a partial checkout is not a clean ok — it returns the
+    # runner's non-failing None state, though setup still passes.
+    assert ok is None
     assert "prime-agent submodule partially populated" in detail
     assert "marker Cargo.toml missing" in detail
     assert "2 entries present" in detail
@@ -427,7 +429,7 @@ def test_submodule_path_blocked_by_a_file_is_named_corrupt(
 ) -> None:
     (tmp_path / "prime-agent").write_text("not a directory", encoding="utf-8")
     ok, detail = check_submodules(tmp_path)
-    assert ok is True
+    assert ok is None
     assert "prime-agent submodule path is a file" in detail
 
 
@@ -448,7 +450,7 @@ def test_submodule_state_survives_an_unreadable_checkout(
 
     monkeypatch.setattr(Path, "iterdir", _guarded)
     ok, detail = check_submodules(tmp_path)
-    assert ok is True
+    assert ok is None
     assert "prime-agent submodule directory cannot be listed" in detail
 
 

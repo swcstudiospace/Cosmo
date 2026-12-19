@@ -77,14 +77,22 @@ def submodule_state(root: Path, name: str, marker: str) -> str:
     return submodule_status(root, name, marker)[1]
 
 
-def check_submodules(root: Path) -> tuple[bool, str]:
+def check_submodules(root: Path) -> tuple[bool | None, str]:
     """Report submodule state; absence is expected and never fails.
 
     ``prime-agent`` (marker ``Cargo.toml``) and ``redteam`` (marker
-    ``package.json``) are both retired submodules: populated, partial
-    and absent checkouts all pass, with the observed state — including
-    what a partial checkout actually contains — named in the detail.
+    ``package.json``) are both retired submodules. Populated and absent
+    checkouts return ``True``. A partial or corrupt legacy checkout
+    returns ``None`` — the setup runner's non-ok, non-failing state
+    (rendered ``skip``): setup still passes overall (conflict C2: this
+    check never fails), but the state is no longer reported as a clean
+    ok, matching the WARN the grokbot doctor raises for the same
+    categories. Both surfaces classify and word the state through
+    :func:`submodule_status`, and both refuse to call a partial or
+    corrupt checkout clean. The observed state — including what a
+    partial checkout actually contains — is named in the detail.
     """
-    prime = submodule_state(root, "prime-agent", "Cargo.toml")
-    redteam = submodule_state(root, "redteam", "package.json")
-    return True, f"{prime}; {redteam}"
+    prime_category, prime = submodule_status(root, "prime-agent", "Cargo.toml")
+    redteam_category, redteam = submodule_status(root, "redteam", "package.json")
+    degraded = {prime_category, redteam_category} & {"partial", "corrupt"}
+    return (None if degraded else True), f"{prime}; {redteam}"

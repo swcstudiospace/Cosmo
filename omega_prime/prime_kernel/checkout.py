@@ -73,15 +73,25 @@ def ensure_runtime_imported() -> ModuleType:
             "prime/rlm families retire in Wave 7)"
         )
     src = str(runtime_src())
-    if src not in sys.path:
+    inserted = src not in sys.path
+    if inserted:
         sys.path.insert(0, src)
-    import rlm
+    try:
+        import rlm
 
-    # The submodule imports are driven by the same _RUNTIME_SUBMODULES
-    # tuple the completeness check verifies, so the list cannot drift
-    # from the imports actually performed.
-    for name in _RUNTIME_SUBMODULES:
-        importlib.import_module(f"rlm.{name}")
+        # The submodule imports are driven by the same
+        # _RUNTIME_SUBMODULES tuple the completeness check verifies,
+        # so the list cannot drift from the imports actually performed.
+        for name in _RUNTIME_SUBMODULES:
+            importlib.import_module(f"rlm.{name}")
+    except BaseException:
+        # A complete-looking checkout whose imports still fail must not
+        # leave the path entry behind: _RUNTIME stays unset, so a later
+        # import of rlm would otherwise resolve through the stale
+        # entry instead of failing closed (F-15).
+        if inserted:
+            sys.path.remove(src)
+        raise
 
     _RUNTIME = rlm
     return rlm
