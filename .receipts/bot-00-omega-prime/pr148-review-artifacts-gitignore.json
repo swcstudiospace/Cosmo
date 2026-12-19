@@ -130,9 +130,32 @@
     "No complete review of this PR exists. The last shadow review was capped at 4/5 and not gate-eligible",
     "rule adherence by future agents"
   ],
-  "files_changed": [".gitignore", ".receipts/bot-00-omega-prime/pr148-review-artifacts-gitignore.json"],
+  "files_changed": [
+    ".gitignore",
+    ".receipts/bot-00-omega-prime/pr148-review-artifacts-gitignore.json"
+  ],
   "contract_changes": [],
   "rollback_plan": "Delete this receipt and the .gitignore entry; the PR changes no dependency state. Re-apply the Dependabot bump only after confirming that aiogram accepts magic-filter 2.x and the lock tests pass against it under pytest",
   "approvals": [],
-  "approved_by": null
+  "approved_by": null,
+  "resolutions": [
+    {
+      "item": "unverified[0] PR title describes the Dependabot bump",
+      "status": "resolved",
+      "evidence": "PR title corrected 2026-12-20 by the PR fix-up lane to 'chore: ignore .muse-review-artifacts/ shadow-review output (magic-filter 2.0.0 bump not viable: aiogram 3.32 requires <1.1)'; disposition comment https://github.com/swcstudiospace/Omega-Prime/pull/148#issuecomment-7871713321",
+      "resolved_at": "2026-12-20"
+    },
+    {
+      "item": "unverified[3] magic-filter compatibility with aiogram 3.32.0 not checked",
+      "status": "resolved",
+      "evidence": "PyPI metadata for aiogram 3.32.0 declares requires_dist magic-filter<1.1,>=1.0.12 (checked 2026-12-20). The current pin 1.0.12 is in range; 2.0.0 is outside it, so the Dependabot bump would make requirements-lock.txt inconsistent. The fix loop's revert was correct.",
+      "resolved_at": "2026-12-20"
+    },
+    {
+      "item": "unverified[4] no complete review of this PR exists",
+      "status": "resolved",
+      "evidence": "Two full Muse Code Review driver rounds have since run on this PR (round 1 verdict 2026-12-19T13:03Z; round 2 on head 86c4230 after the main merge and title correction, reviewer self-assessment 5/5).",
+      "resolved_at": "2026-12-20"
+    }
+  ]
 }
