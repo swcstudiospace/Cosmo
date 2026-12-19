@@ -210,6 +210,30 @@ jobs:
           path: .muse-reviewer
           persist-credentials: false
 
+      # The caller's model fallbacks (in the review step's env below) name
+      # the pinned driver's documented defaults; enforce that match on
+      # every run so a REVIEWER_REF bump cannot drift from them silently.
+      # Fail-closed: an extraction failure is a mismatch.
+      - name: Verify caller model fallbacks match the pinned driver defaults
+        shell: bash
+        run: |
+          set -euo pipefail
+          driver=.muse-reviewer/src/review/api-providers.ts
+          caller=.github/workflows/muse-review.yml
+          d_claude=$(grep -oP 'CLAUDE_REVIEW_API_DEFAULT_MODEL\s*=\s*"\K[^"]+' "$driver" | head -1)
+          d_deepseek=$(grep -oP 'DEEPSEEK_REVIEW_API_DEFAULT_MODEL\s*=\s*"\K[^"]+' "$driver" | head -1)
+          c_claude=$(grep -oP "ULTRATHINK_CLAUDE_REVIEW_MODEL\s*\|\|\s*'\K[^']+" "$caller" | head -1)
+          c_deepseek=$(grep -oP "ULTRATHINK_DEEPSEEK_REVIEW_MODEL\s*\|\|\s*'\K[^']+" "$caller" | head -1)
+          if [ -z "$d_claude" ] || [ -z "$d_deepseek" ] || [ -z "$c_claude" ] || [ -z "$c_deepseek" ]; then
+            echo "::error::could not extract the driver defaults or the caller fallbacks; refusing to review on an unverified model match" >&2
+            exit 1
+          fi
+          if [ "$d_claude" != "$c_claude" ] || [ "$d_deepseek" != "$c_deepseek" ]; then
+            echo "::error::caller model fallbacks drifted from the pinned driver defaults (driver: claude=$d_claude deepseek=$d_deepseek; caller: claude=$c_claude deepseek=$c_deepseek) - update the fallbacks with the REVIEWER_REF bump" >&2
+            exit 1
+          fi
+          echo "caller model fallbacks match the pinned driver defaults (claude=$d_claude, deepseek=$d_deepseek)"
+
       # The fix loop stages with `git add -A`: the reviewer checkout and the
       # driver's verdict file must never be swept into a fix commit or counted
       # as fixer changes, so both are excluded from this clone's git status.
@@ -319,13 +343,16 @@ jobs:
       # the PR branch, verdict check run, then GitHub auto-merge. Exit 0 only
       # when the PR merged or auto-merge is armed on a passing gate.
       - name: Run Muse review + fix loop
-        # Secrets reach this step only for same-repository heads: the
-        # muse-review job's `if:` (top of this file) and this step's identical
-        # `if:` below both admit a pull_request only when
+        # Admission is enforced once, at the job level: the muse-review
+        # job's `if:` (top of this file) admits a pull_request only when
         # head.repo.full_name == repository, and there is no
-        # pull_request_target anywhere in this workflow, so a fork PR's head
-        # never runs this step and never sees these secrets. What the guard
-        # does NOT do: on pull_request the workflow definition comes from
+        # pull_request_target anywhere in this workflow, so a fork PR's
+        # head never runs this job and never sees these secrets; a job
+        # skipped by its `if:` reports a skipped conclusion rather than
+        # hanging pending. (The template generation this syncs from also
+        # repeats the guard on this step; under the job guard it would be
+        # dead code here, so it is not repeated.) What the job guard does
+        # NOT do: on pull_request the workflow definition comes from
         # the PR's merge ref, which a same-repository branch pusher
         # controls, so the guard is not a defence against a same-repository
         # pusher editing this step - that boundary is the pull_request
@@ -334,7 +361,6 @@ jobs:
         # on PR #156). The step's command runs the pinned reviewer source
         # at REVIEWER_REF, never target-tree code; the driver parses model
         # output as data (never shell) and redacts credentials from errors.
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           MUSE_OAUTH_TOKEN: ${{ secrets.MUSE_OAUTH_TOKEN }}
           GH_TOKEN: ${{ github.token }}
