@@ -106,10 +106,12 @@ def test_goal_missing_extension_is_unavailable_and_never_runs(
 
     monkeypatch.setattr("omega_prime.prime_kernel.native.load_extension", _not_built)
     called: list[str] = []
-    monkeypatch.setattr(
-        "omega_prime.prime_kernel.bound.apply_goal",
-        lambda root, args: called.append(args) or {},
-    )
+
+    def _apply_goal(root: Any, args: str) -> dict:
+        called.append(args)
+        return {}
+
+    monkeypatch.setattr("omega_prime.prime_kernel.bound.apply_goal", _apply_goal)
     connector = _connector(tmp_path)
     with pytest.raises(PrimeError) as excinfo:
         connector.goal(GoalCommandRequest.from_dict(_versioned(args="status")))
