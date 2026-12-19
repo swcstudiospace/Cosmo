@@ -8860,7 +8860,7 @@ export const Actions = {
 
   seedProgrammes: defineAction({
     description:
-      "Removed for the public repo (Agent Tasks Harness Wave 74 scrub): the original one-time import embedded live programme records — prompts, thread entries and rulings from real programmes — in the source. The console ships without operational data: a fresh deployment starts empty and programmes are commissioned through the Harness. On any database that already has tasks this action was already a no-op; it remains one.",
+      "Removed for the public repo (Agent Tasks Harness Wave 74 scrub): the original one-time import embedded live programme records — prompts, thread entries and rulings from real programmes — in the source. The console ships without operational data: a fresh deployment starts empty and programmes are commissioned through the Harness. The stub imports nothing and writes nothing on any database: it keeps the action's contract by reporting seeded: false with the current task count.",
     request: z.object({}),
     response: z.object({ seeded: z.boolean(), tasks: z.number() }),
     async handler(ctx) {
@@ -13640,17 +13640,35 @@ export const Actions = {
         }
         const newTitle = payload.newTitle?.trim();
         if (!newTitle) throw new Error("Split needs the new wave's title in the payload.");
+        // Verify the original wave still exists on fresh rows before
+        // the rename batch runs (PR #135 review F-1): the rows read at
+        // the top of the handler can be stale by now, and the batch
+        // below renames the original, shifts every later wave and then
+        // inserts the new wave — applied against a wave deleted in the
+        // meantime, the rename would silently miss while the shifts
+        // and the insert still landed, splitting a wave that is gone.
+        // Fail cleanly instead, and run the split on the fresh rows.
+        const freshRows = await db
+          .select()
+          .from(schema.waves)
+          .where(eq(schema.waves.taskId, args.taskId))
+          .orderBy(asc(schema.waves.position));
+        const freshWave = freshRows.find((w) => w.id === args.waveId);
+        if (!freshWave) throw new Error("That wave no longer exists on this task.");
+        if (freshWave.status === "done") {
+          throw new Error("A done wave cannot be split — its work is already recorded as landed.");
+        }
         const now = new Date();
-        const originalTitle = wave.title;
+        const originalTitle = freshWave.title;
         const markedTitle = /\(part 1\)$/i.test(originalTitle)
           ? originalTitle
           : `${originalTitle} (part 1)`;
         // Shift every later wave down one slot, then insert the new wave
         // immediately after the original. Updates run in descending
         // position order so no two rows ever share a position mid-write.
-        const later = waveRows.filter((w) => w.position > wave.position).sort((a, b) => b.position - a.position);
+        const later = freshRows.filter((w) => w.position > freshWave.position).sort((a, b) => b.position - a.position);
         const statements: BatchItem<"sqlite">[] = [
-          db.update(schema.waves).set({ title: markedTitle, updatedAt: now }).where(eq(schema.waves.id, wave.id)),
+          db.update(schema.waves).set({ title: markedTitle, updatedAt: now }).where(eq(schema.waves.id, freshWave.id)),
         ];
         for (const w of later) {
           statements.push(
@@ -13663,7 +13681,7 @@ export const Actions = {
           .insert(schema.waves)
           .values({
             taskId: args.taskId,
-            position: wave.position + 1,
+            position: freshWave.position + 1,
             title: newTitle,
             detail: payload.newDetail?.trim() ?? "",
             status: "pending",
@@ -13674,11 +13692,11 @@ export const Actions = {
           taskId: args.taskId,
           kind: "status",
           author: "user",
-          body: `Planner: wave ${wave.position} — ${originalTitle} split. Original continues as "${markedTitle}"; new pending wave ${newWave.position} — ${newTitle} created after it. Plan changes are recorded here and mirrored into the programme's state file by the owning session from the bus event.`,
+          body: `Planner: wave ${freshWave.position} — ${originalTitle} split. Original continues as "${markedTitle}"; new pending wave ${newWave.position} — ${newTitle} created after it. Plan changes are recorded here and mirrored into the programme's state file by the owning session from the bus event.`,
         });
         await emitEvent(ctx, args.taskId, "planner.action", {
           taskId: args.taskId,
-          waveId: wave.id,
+          waveId: freshWave.id,
           action: "split",
           entryId,
           detail: `${originalTitle} split — new wave ${newWave.position}: ${newTitle}`,

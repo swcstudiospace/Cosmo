@@ -1,0 +1,57 @@
+name: console-sdk-anchor
+
+# PR #135 review F-3: the vendored @hatch/space-sdk tarball is a
+# binary whose code executes during console-ci's install/build, and
+# every pin that verified it lived in the same PR as the tarball —
+# a PR swapping the tarball could regenerate all of them and pass.
+# This workflow is the merge-gate half of the fix, and it is built
+# to sit outside the PR's control:
+#
+#   * pull_request_target runs the workflow file — and therefore the
+#     verification script — from the BASE branch, not the PR.
+#   * The pins it checks against are read from the base branch.
+#   * The PR's tree is checked out as DATA ONLY, into ./pr: nothing
+#     from it is installed, built or executed; its tarball is hashed
+#     as bytes. Never add a step that runs code from ./pr.
+#
+# console-ci.yml runs the same script before install with pin values
+# extracted from the base commit (that copy of the script is the
+# PR's own — this base-controlled run is the one a PR cannot edit).
+# The check binds every PR after the workflow and the first pin land
+# on main; the landing change itself is anchored by its review and
+# the deploy-time comparison in console/README.md.
+on:
+  pull_request_target:
+    paths:
+      - "console/vendor/**"
+      - "console/bun.lock"
+      - "console/scripts/verify-sdk-anchor.mjs"
+      - ".github/workflows/console-sdk-anchor.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  anchor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the base branch (workflow + script + pins come from here)
+        uses: actions/checkout@v4
+        with:
+          path: base
+      - name: Check out the PR's vendored SDK files as data only
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          sparse-checkout: |
+            console/vendor
+          sparse-checkout-cone-mode: false
+      - name: Verify the PR tarball against the base-branch pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          node base/console/scripts/verify-sdk-anchor.mjs \
+            pr/console/vendor/space-sdk.tgz \
+            base/console/vendor/space-sdk.sha512 \
+            base/console/vendor/space-sdk.pending.sha512
