@@ -189,7 +189,9 @@ jobs:
           # never win), strip the key and any surrounding quotes, then
           # require the WHOLE token to be exactly 40 hex - a longer hex
           # run is rejected, never truncated into a pin (PR #156, F-12).
-          pin_token="$(printf '%s' "$caller_b64" | base64 -d | grep -E '^[[:space:]]*REVIEWER_REF:' | head -1 | sed -E 's/^[[:space:]]*REVIEWER_REF:[[:space:]]*//; s/^["'\'']//; s/["'\''][[:space:]]*$//' || true)"
+          # A trailing YAML comment after the value is stripped first
+          # (F-14); hex cannot contain '#', so the strip is unambiguous.
+          pin_token="$(printf '%s' "$caller_b64" | base64 -d | grep -E '^[[:space:]]*REVIEWER_REF:' | head -1 | sed -E 's/^[[:space:]]*REVIEWER_REF:[[:space:]]*//; s/[[:space:]]+#.*$//; s/^["'\'']//; s/["'\''][[:space:]]*$//' || true)"
           if ! printf '%s' "$pin_token" | grep -qE '^[0-9a-f]{40}$'; then
             echo "::error::no 40-hex REVIEWER_REF pin on the base branch muse-review.yml's REVIEWER_REF line; refusing to review" >&2
             exit 1
