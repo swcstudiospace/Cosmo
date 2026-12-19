@@ -148,7 +148,7 @@ def _python() -> str:
 
 def _warn_if_fallback(argv: list[str]) -> None:
     """Warn when a gate is about to run on the PATH fallback interpreter."""
-    if _running_python() is None and argv[0] == _python():
+    if argv and _running_python() is None and argv[0] == _python():
         warnings.warn(
             f"suite interpreter falls back to {argv[0]} on PATH; it may lack "
             "pytest and the project's dev dependencies",
