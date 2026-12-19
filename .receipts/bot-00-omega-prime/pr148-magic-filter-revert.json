@@ -8,7 +8,19 @@
       "cmd": "git diff --exit-code cc085847 -- requirements-lock.txt",
       "exit_code": 0,
       "duration_s": 0.01,
-      "output_tail": "no output: requirements-lock.txt matches the pre-bump base commit"
+      "output_tail": "no output: the PR's net diff against its base cc085847 does not touch requirements-lock.txt (the bump commit and its revert cancel out)"
+    },
+    {
+      "cmd": "grep -nx 'magic-filter==1.0.12' requirements-lock.txt",
+      "exit_code": 0,
+      "duration_s": 0.01,
+      "output_tail": "65:magic-filter==1.0.12"
+    },
+    {
+      "cmd": "test \"$(git diff --name-only cc085847)\" = \".receipts/bot-00-omega-prime/pr148-magic-filter-revert.json\"",
+      "exit_code": 0,
+      "duration_s": 0.01,
+      "output_tail": "the only file in the PR's net diff against base is this receipt"
     },
     {
       "cmd": "rg -n \"magic_filter|from magic\" --type py .",
@@ -23,40 +35,10 @@
       "output_tail": "No module named pytest"
     },
     {
-      "cmd": "jq -r '.verdict.headSha' .muse-review-artifacts/shadow-1.json && git rev-parse HEAD",
-      "exit_code": 0,
-      "duration_s": 0.01,
-      "output_tail": "both print 8d80e6f188f47ec862f2ba5b258bc1c8f2a095d2: the regenerated shadow artifact describes the PR head under review"
-    },
-    {
-      "cmd": "git show 53254533:requirements-lock.txt | grep -n '^magic-filter=='",
-      "exit_code": 0,
-      "duration_s": 0.01,
-      "output_tail": "65:magic-filter==2.0.0: the earlier shadow artifact (headSha 53254533) reviewed the Dependabot bump commit itself"
-    },
-    {
-      "cmd": "git diff --exit-code 53254533 8d80e6f1 -- requirements-lock.txt",
-      "exit_code": 1,
-      "duration_s": 0.01,
-      "output_tail": "-magic-filter==2.0.0 / +magic-filter==1.0.12: head 8d80e6f1 reverts the bump flagged at 53254533"
-    },
-    {
-      "cmd": "jq -e '[.diff.incumbentOnly[] | select(startswith(\"requirements-lock.txt|\"))] | length == 0' .muse-review-artifacts/shadow-1.json",
-      "exit_code": 0,
-      "duration_s": 0.01,
-      "output_tail": "true: the regenerated artifact no longer carries the requirements-lock.txt magic-filter finding"
-    },
-    {
-      "cmd": "jq -c '{score:.verdict.score.score, gateEligible:.verdict.gateEligible, panelComplete:.verdict.panelComplete, missing:.verdict.score.missingStages, failed:[.verdict.stageRuns[]|select(.status!=\"ran\")|.stage]}' .muse-review-artifacts/shadow-1.json",
-      "exit_code": 0,
-      "duration_s": 0.01,
-      "output_tail": "{\"score\":4,\"gateEligible\":false,\"panelComplete\":false,\"missing\":[\"incumbent\"],\"failed\":[\"ember\",\"claude\"]}"
-    },
-    {
       "cmd": "python3 -c 'import omega_prime.tests.test_zero_dep_metrics'",
       "exit_code": 1,
       "duration_s": 0.05,
-      "output_tail": "ModuleNotFoundError: No module named 'tomllib' (Python 3.10.22): the lock test cannot run without pytest either"
+      "output_tail": "ModuleNotFoundError: No module named 'tomllib' (Python 3.10.22)"
     },
     {
       "cmd": "python3 -c 'import aiogram'",
@@ -67,43 +49,38 @@
   ],
   "claims": [
     {
-      "claim": "The magic-filter pin is back at 1.0.12, so the lock matches the base commit",
+      "claim": "The PR's net diff against base cc085847 leaves requirements-lock.txt unchanged",
       "evidence_command_index": 0
     },
     {
+      "claim": "requirements-lock.txt pins magic-filter==1.0.12",
+      "evidence_command_index": 1
+    },
+    {
+      "claim": "The PR's net diff against base contains only this receipt; no review artifact is committed",
+      "evidence_command_index": 2
+    },
+    {
       "claim": "No repository code imports magic_filter directly",
-      "evidence_command_index": 1,
+      "evidence_command_index": 3,
       "expects_failure": true
     },
     {
-      "claim": "The shadow review artifact records the PR head under review (8d80e6f1), not the earlier bump commit",
-      "evidence_command_index": 3
-    },
-    {
-      "claim": "The magic-filter 2.0.0 lock finding was raised against head 53254533, which carries the bump, and is stale at 8d80e6f1, which reverts it",
-      "evidence_command_index": 5,
+      "claim": "The lock test suite could not run here: pytest is not installed",
+      "evidence_command_index": 4,
       "expects_failure": true
-    },
-    {
-      "claim": "The regenerated shadow artifact no longer flags requirements-lock.txt",
-      "evidence_command_index": 6
-    },
-    {
-      "claim": "The shadow review is incomplete: capped at 4/5, gateEligible false, incumbent stage missing, ember and claude stages failed",
-      "evidence_command_index": 7
     }
   ],
   "unverified": [
-    "magic-filter 2.0.0 compatibility with aiogram 3.32.0 was not checked. Neither aiogram nor magic-filter is installed here (command 9), and there is no network access. The pin was reverted instead of being confirmed",
-    "The reverted lock (magic-filter 1.0.12 with aiogram 3.32.0) has no runtime check in this environment: the revert is verified only by git diff against the base commit (command 0)",
-    "The lock tests (test_zero_dep_metrics.py, test_grokbot_plugin_stdio.py) did not run: pytest is not installed (command 2) and Python 3.10 lacks tomllib (command 8)",
+    "The lock-related tests (test_zero_dep_metrics.py, test_grokbot_plugin_stdio.py) did not run: pytest is not installed (command 4) and Python 3.10 lacks tomllib (command 5). This receipt claims no test coverage for the lock",
     "pip install -r requirements-lock.txt and pip check were not run because there is no network access",
-    "The shadow review is not a clean pass. The incumbent stage did not run and the ember and claude stages failed (command 7), so its score is capped at 4/5 and it is not gate-eligible",
+    "magic-filter 1.0.12 and 2.0.0 compatibility with aiogram 3.32.0 was not checked at runtime: neither aiogram nor magic-filter is installed (command 6)",
+    "No complete review of this PR exists. The last shadow review was capped at 4/5 and not gate-eligible (incumbent stage missing, ember and claude stages failed), so its artifact was removed rather than committed as a review record",
     "rule adherence by future agents"
   ],
-  "files_changed": ["requirements-lock.txt"],
+  "files_changed": [".receipts/bot-00-omega-prime/pr148-magic-filter-revert.json"],
   "contract_changes": [],
-  "rollback_plan": "Re-apply the Dependabot bump after confirming that aiogram accepts magic-filter 2.x and the suite passes against it",
+  "rollback_plan": "Re-apply the Dependabot bump after confirming that aiogram accepts magic-filter 2.x and the lock tests pass against it",
   "approvals": [],
   "approved_by": null
 }
