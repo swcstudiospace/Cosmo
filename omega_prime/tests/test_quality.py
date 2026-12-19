@@ -106,6 +106,10 @@ def _suite_argv0(tmp_path) -> dict[str, str]:
 
 
 def test_python_suites_use_running_interpreter(tmp_path, monkeypatch):
+    # A PATH-activated venv or pyenv shim must not win over the running one.
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/venv/bin/{name}"
+    )
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     for exe in (
         "/opt/cpython/bin/python3.12",
