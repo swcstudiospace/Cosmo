@@ -1,0 +1,267 @@
+{
+  "briefHash": "77d1a8d6f56ad57f9cb8b88b3f74f533478de7b421cf48078ccedd320adf3fe3",
+  "verdict": {
+    "briefHash": "77d1a8d6f56ad57f9cb8b88b3f74f533478de7b421cf48078ccedd320adf3fe3",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 143,
+    "headSha": "d470bf137d0a08eff3d504e9e700d4d0f9547249",
+    "round": 2,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 0,
+      "openNits": 0,
+      "minorDeduction": 0,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "1 parts across 2 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "0 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (2 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+      },
+      {
+        "stage": "adversary",
+        "status": "ran",
+        "detail": "0 refutation runs"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797704121233,
+    "signature": "e27fc6ab768bbafa04ec9ce3100089ddacd3076908df2e193ce7070a96fb47e5"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (2 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [],
+    "incumbentOnly": [
+      ".receipts/bot-00-omega-prime/pr143-gitignore-rule-removal.json|correctness|The receipt pr143-gitignore-rule-removal.json lists .gitignore in files_changed and claims the /.muse-review-artifacts/ ",
+      ".receipts/bot-00-omega-prime/pr143-gitignore-rule-removal.json|security|Removing the .muse-review-artifacts/ ignore rule weakens protection against accidentally committing review artifacts. Th",
+      ".receipts/bot-00-omega-prime/pr143-muse-review-r1.json|correctness|The r1 receipt claims the redteam gitlink was restored to 53152314 and matches origin/main, but no gitlink change appear"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-143-d470bf137d0a",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

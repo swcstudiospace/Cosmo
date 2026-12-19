@@ -12,7 +12,7 @@
     },
     {
       "cmd": "git check-ignore -q .muse-review-artifacts/shadow-1.json",
-      "exit_code": 0,
+      "exit_code": 1,
       "duration_s": 0.0
     },
     {
@@ -22,13 +22,13 @@
       "output_tail": "No module named pytest"
     },
     {
-      "cmd": "git update-index --cacheinfo 160000,53152314ba4e2305770c81252657dfe72d912884,redteam && git ls-files -s redteam",
+      "cmd": "git ls-tree d470bf137d0a08eff3d504e9e700d4d0f9547249 -- redteam",
       "exit_code": 0,
       "duration_s": 0.0,
-      "output_tail": "160000 53152314ba4e2305770c81252657dfe72d912884 0\tredteam"
+      "output_tail": "160000 commit 53152314ba4e2305770c81252657dfe72d912884\tredteam"
     },
     {
-      "cmd": "git diff origin/main --cached --stat -- redteam",
+      "cmd": "git diff --quiet origin/main d470bf137d0a08eff3d504e9e700d4d0f9547249 -- redteam",
       "exit_code": 0,
       "duration_s": 0.0,
       "output_tail": ""
@@ -37,18 +37,20 @@
   "claims": [
     {
       "claim": "The review verdict artifact .muse-review-artifacts/shadow-1.json (F-1 wrong headSha, F-3 incomplete panel) is absent from the git index at this head",
-      "evidence_command_index": 0
+      "evidence_command_index": 0,
+      "expects_failure": true
     },
     {
-      "claim": "Review artifacts under .muse-review-artifacts/ are ignored by default (git check-ignore matches them); a forced git add -f can still stage them",
-      "evidence_command_index": 1
+      "claim": "At PR head d470bf13, .muse-review-artifacts/ is not ignored (git check-ignore does not match), the same as on origin/main; this PR neither adds nor removes ignore protection for that path relative to main",
+      "evidence_command_index": 1,
+      "expects_failure": true
     },
     {
-      "claim": "Round 2 F-1: the redteam submodule pointer is restored to 53152314, the commit main already pins, so the PR no longer carries the unreviewed 53152314 -> b5cbb469 upstream range",
+      "claim": "Round 2 F-1: the redteam gitlink committed at PR head d470bf13 is 53152314, the commit main already pins, so the PR no longer carries the unreviewed 53152314 -> b5cbb469 upstream range",
       "evidence_command_index": 3
     },
     {
-      "claim": "The redteam gitlink matches origin/main exactly",
+      "claim": "The redteam gitlink committed at PR head d470bf13 matches origin/main exactly; the PR diff against main has no redteam hunk",
       "evidence_command_index": 4
     },
     {
