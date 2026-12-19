@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -111,14 +112,32 @@ def _coerce_suites(suites: Any) -> list[tuple[str, list[str], int | float]]:
     return selected
 
 
+def _python() -> str:
+    """The interpreter for Python suite legs.
+
+    ``sys.executable`` when it names a real Python binary; a frozen or
+    embedded host (empty value, or some other program) falls back to the
+    ``python3`` on PATH.
+    """
+    exe = sys.executable
+    if (
+        exe
+        and not getattr(sys, "frozen", False)
+        and Path(exe).name.lower().startswith("python")
+    ):
+        return exe
+    return shutil.which("python3") or "python3"
+
+
 def _omega_suites() -> list[tuple[str, list[str], int | float]]:
     """The three Omega Prime commands today's tree already runs."""
+    python = _python()
     return [
-        ("suite", [sys.executable, "-m", "pytest", "omega_prime/tests", "-q"], 600),
+        ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
             "evals",
             [
-                sys.executable,
+                python,
                 "-m",
                 "omega_prime.evals.runner",
                 "omega_prime/evals/cases",
@@ -146,7 +165,7 @@ def _discover_suites(
     if (base / "omega_prime" / "tests").exists():
         return _omega_suites()
     if (base / "pyproject.toml").is_file() or (base / "tests").exists():
-        return [("pytest", [sys.executable, "-m", "pytest", "-q"], 600)]
+        return [("pytest", [_python(), "-m", "pytest", "-q"], 600)]
     raise ValueError("no suites configured for this repo")
 
 

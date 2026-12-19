@@ -14,6 +14,7 @@ from omega_prime.tools.quality import (
     QualityClient,
     QualityContext,
     _discover_suites,
+    _python,
     register_quality_tools,
 )
 from omega_prime.tools.registry import ToolRegistry
@@ -100,6 +101,17 @@ def test_python_suites_use_running_interpreter(tmp_path):
     )
     for name in ("suite", "evals", "pytest"):
         assert argvs[name][0] == sys.executable, name
+
+
+def test_python_falls_back_when_executable_is_not_python(monkeypatch):
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
+    )
+    cases = (("", False), ("/opt/app/bundle", False), (sys.executable, True))
+    for exe, frozen in cases:
+        monkeypatch.setattr(sys, "executable", exe)
+        monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+        assert _python() == "/resolved/python3", (exe, frozen)
 
 
 def test_greptile_actions(tmp_path):
