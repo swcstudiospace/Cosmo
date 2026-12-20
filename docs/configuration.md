@@ -303,6 +303,7 @@ The table records names and purposes only.
 | `RAILWAY_TOKEN` | Authenticates Railway project status and log operations. |
 | `RAILWAY_TOKEN_FILE` | Names a protected file containing the Railway credential. |
 | `RUNNER_TEMP` | Directory for ephemeral eventstream IT ownership and TLS material. |
+| `SUBSTRATE_BRIDGE_HELPER` | Names the Substrate connector helper the bridge client shells out to; "1"/"default" select the installed default location. |
 | `SUBSTRATE_TOKEN` | Authenticates requests to the Substrate service. |
 | `SUBSTRATE_TOKEN_FILE` | Names a protected file containing the Substrate credential. |
 | `SUBSTRATE_TOKEN_GROK_BOT` | Authenticates Grokbot requests to the Substrate service. |
