@@ -106,7 +106,7 @@ python-dotenv==1.2.4
 python-multipart==0.0.32
 PyYAML==6.0.3
 referencing==0.37.0
-regex==2026.9.29
+regex==2026.12.10
 reportlab==5.0.1
 requests-oauthlib==2.0.0
 requests==2.34.2
