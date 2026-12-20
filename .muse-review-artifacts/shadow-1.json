@@ -1,0 +1,333 @@
+{
+  "briefHash": "c040a9dd0500f5bb19fdc5c0b17e080f5a221c2195f907e7beb6bc852b913587",
+  "verdict": {
+    "briefHash": "c040a9dd0500f5bb19fdc5c0b17e080f5a221c2195f907e7beb6bc852b913587",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 138,
+    "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+    "round": 1,
+    "score": {
+      "score": 2.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 2,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 138,
+        "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+        "kind": "security",
+        "severity": "major",
+        "provenance": "panel:security",
+        "location": {
+          "path": "console/bun.lock"
+        },
+        "title": "Vulnerable dependency introduced: ws 8.22.0 in console/bun.lock is affected by GHSA-37g9-w4hg-h9qr - ws: Memory exhaustion DoS via unbounded automatic pong responses (advisory severity high (CWE-400, ",
+        "body": "Vulnerable dependency introduced: ws 8.22.0 in console/bun.lock is affected by GHSA-37g9-w4hg-h9qr - ws: Memory exhaustion DoS via unbounded automatic pong responses (advisory severity high (CWE-400, CWE-770)). Vulnerable versions: >=8.0.0 <8.23.0. Upgrade ws out of the vulnerable range or record an accepted risk.",
+        "evidence": "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 138,
+        "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+        "kind": "security",
+        "severity": "major",
+        "provenance": "panel:security",
+        "location": {
+          "path": "console/bun.lock"
+        },
+        "title": "Vulnerable dependency introduced: zod 4.4.3 in console/bun.lock is affected by GHSA-mrhx-c7xc-m3w5 - Zod can exhaust memory while validating oversized constrained collections (advisory severity high (",
+        "body": "Vulnerable dependency introduced: zod 4.4.3 in console/bun.lock is affected by GHSA-mrhx-c7xc-m3w5 - Zod can exhaust memory while validating oversized constrained collections (advisory severity high (CWE-770)). Vulnerable versions: <4.6.6. Upgrade zod out of the vulnerable range or record an accepted risk.",
+        "evidence": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 138,
+        "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "console/server/src/actions.ts"
+        },
+        "title": "Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: vulnerable ws 8.22.0 (D1, unbounded automatic pong responses) and vulnerable zod 4.4.3 (D2, memory exhaust",
+        "body": "Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: vulnerable ws 8.22.0 (D1, unbounded automatic pong responses) and vulnerable zod 4.4.3 (D2, memory exhaustion validating oversized constrained collections) are both bundled into the server now serving the continuously polled getVendoredRegistries action in console/server/src/actions.ts (client polls on refetchInterval: POLL_INTERVAL_MS in console/client/src/App.tsx). Concurrent pong flooding and oversized zod validation exhaust shared process memory, denying the palette and all other actions to every legitimate user rather than affecting only one connection or one request.\n\nChain: 1. Attacker who can reach the console websocket/action transport reaches a server process bundling ws 8.22.0 (D1) and zod 4.4.3 (D2), now also serving the continuously polled getVendoredRegistries action. 2. Attacker floods WebSocket ping frames; vulnerable ws generates unbounded automatic pong responses that accumulate memory/queues. 3. Concurrently, attacker sends oversized constrained-collection payloads to zod-validated actions; vulnerable zod allocates exhaustively while validating them. 4. Legitimate clients keep polling getVendoredRegistries on refetchInterval, holding the transport/dispatch/validation path under constant baseline load with no idle recovery window. 5. Combined memory pressure OOM-kills the console server process, taking down the palette and all actions for all users - a server-wide DoS neither the pong flood nor a single oversized validation reaches reliably alone.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed major; demoted to minor - no driver-verifiable corroboration; claimed corroboration \"D1, D2\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "7 parts across 17 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 5 confidence 0.8"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "2 introduced advisories (2 at head across 1 lockfile(s))"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement (0 capped to major, 1 demoted to minor by the ceiling)"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797507197385,
+    "signature": "d9657817bc819ce650e09ad555df159ecc4bf62fd88a91a4458046c07d3dc9f0"
+  },
+  "panelScore": {
+    "score": 2.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "2 introduced advisories (2 at head across 1 lockfile(s))"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [
+      "console/bun.lock|security|Vulnerable dependency introduced: ws 8.22.0 in console/bun.lock is affected by GHSA-37g9-w4hg-h9qr - ws: Memory exhausti",
+      "console/bun.lock|security|Vulnerable dependency introduced: zod 4.4.3 in console/bun.lock is affected by GHSA-mrhx-c7xc-m3w5 - Zod can exhaust mem"
+    ],
+    "panelOnly": [
+      "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: vulnerable ws 8.22.0 (D1, "
+    ],
+    "incumbentOnly": [
+      "console/scripts/vendor-registries.mjs|correctness|In the success branch the manifest is written and indexRows.push() runs before console.log interpolates pin.pinnedCommit",
+      "console/scripts/vendor-registries.mjs|correctness|extractGhTree reads contents via repos/${repo}/contents/${p}?ref=${pin.pinnedCommit} without URL-encoding the tree path ",
+      "console/server/src/actions.ts|correctness|VENDORED_REGISTRIES parses only status against the enum; every other field is taken from a type-cast of the imported ind",
+      "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain in the single console server process: ws 8.22.0 (D1, unbounded automatic pong re"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 2,
+      "precision": 0.6666666666666666,
+      "recall": 0.3333333333333333
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-138-e75038382c8c",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

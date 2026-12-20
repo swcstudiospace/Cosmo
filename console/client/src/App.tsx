@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -49,6 +49,8 @@ type SlashLibraryRecordItem = Extract<
   { recorded: true }
 >["library"];
 type SlashLibrarySourceItem = SlashLibraryRecordItem["sources"][number];
+type VendoredRegistriesData = ApiResponse<typeof api, "getVendoredRegistries">;
+type VendoredRegistryItem = VendoredRegistriesData["registries"][number];
 type ToolStatusData = ApiResponse<typeof api, "getToolStatus">;
 type ToolStatusItem = ToolStatusData["tools"][number];
 type ToolStatusKind = ToolStatusItem["effectiveStatus"];
@@ -224,9 +226,6 @@ function formatRelativeTime(iso: string): string {
   const then = new Date(iso).getTime();
   const diffMs = Date.now() - then;
   if (Number.isNaN(then)) return formatTime(iso);
-  // A far-future timestamp is clock skew, not "just now" (PR #135
-  // review F-72): show the absolute time so the skew is visible.
-  if (diffMs < -45_000) return formatTime(iso);
   if (diffMs < 45_000) return "just now";
   const minutes = Math.floor(diffMs / 60_000);
   if (minutes < 60) return `${Math.max(1, minutes)}m ago`;
@@ -1921,18 +1920,9 @@ function waveAtTimeColor(status: string): string {
 function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) {
   const sorted = [...entries].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
   const [index, setIndex] = useState<number>(() => Math.max(0, sorted.length - 1));
-  const [following, setFollowing] = useState(true);
   const [customAt, setCustomAt] = useState("");
-  // Keep the scrubber at the latest entry until the user moves it
-  // (PR #135 review F-8): while following, the position tracks the newest
-  // entry as polling appends; scrubbing away pins the position, and
-  // scrubbing back to the end resumes following.
-  const clampedIndex =
-    sorted.length === 0
-      ? 0
-      : following
-        ? sorted.length - 1
-        : Math.min(index, sorted.length - 1);
+  // Keep the scrubber at the latest entry until the user moves it.
+  const clampedIndex = sorted.length === 0 ? 0 : Math.min(index, sorted.length - 1);
   const scrubAt = sorted[clampedIndex]?.createdAt ?? null;
   const effectiveAt = customAt ? new Date(customAt).toISOString() : scrubAt;
 
@@ -1974,12 +1964,7 @@ function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) 
           max={Math.max(0, sorted.length - 1)}
           step={1}
           value={clampedIndex}
-          onChange={(e) => {
-            const next = Number(e.target.value);
-            setCustomAt("");
-            setIndex(next);
-            setFollowing(next >= sorted.length - 1);
-          }}
+          onChange={(e) => { setCustomAt(""); setIndex(Number(e.target.value)); }}
           className="w-full"
           style={{ minHeight: "2rem" }}
         />
@@ -2008,7 +1993,7 @@ function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) 
         )}
         <button
           type="button"
-          onClick={() => { setCustomAt(""); setIndex(sorted.length - 1); setFollowing(true); }}
+          onClick={() => { setCustomAt(""); setIndex(sorted.length - 1); }}
           className="rounded-full border px-3 py-1.5 text-[13px]"
           style={{ borderColor: "var(--border)", minHeight: "2.25rem" }}
           aria-label="Jump replay to the latest entry"
@@ -2644,16 +2629,11 @@ function useLiveUpdates(scope: { taskId?: number }): {
 
   // Called by the view whenever its rendered data actually changes. While
   // live, a change no push announced counts as a missed push; enough
-  // consecutive misses demote the view back to polling. The callback is
-  // stable (PR #135 review F-43): callers depend on it in effects, and
-  // only the FIRST sighting of each stamp is recorded — re-recording the
-  // same stamp on every render (the views rerender every second) moved
-  // its timestamp past lastPushAt and manufactured missed pushes.
-  const noteDataStamp = useCallback((stamp: string) => {
+  // consecutive misses demote the view back to polling.
+  const noteDataStamp = (stamp: string) => {
     const prev = stampRef.current;
-    if (prev && prev.stamp === stamp) return;
     stampRef.current = { stamp, at: Date.now() };
-    if (!prev) return;
+    if (!prev || prev.stamp === stamp) return;
     if (transportRef.current !== "live") return;
     if (lastPushAtRef.current >= prev.at) {
       missesRef.current = 0;
@@ -2662,10 +2642,9 @@ function useLiveUpdates(scope: { taskId?: number }): {
     missesRef.current += 1;
     if (missesRef.current >= MISSES_BEFORE_DEMOTE) {
       missesRef.current = 0;
-      transportRef.current = "polling";
-      setTransport("polling");
+      applyTransport("polling");
     }
-  }, []);
+  };
 
   useEffect(() => {
     const viewKeys: unknown[][] =
@@ -2686,30 +2665,8 @@ function useLiveUpdates(scope: { taskId?: number }): {
     // performs the invalidation; this listener adds the per-view targeting
     // and drives the transport indicator.
     const onMessage = (event: MessageEvent) => {
-      // Whether this push may promote the view to "live". Framed
-      // pushes must come from the framing page's origin (PR #135
-      // review F-52/F-70): being window.parent is not an identity —
-      // any embedding site is its child's parent. When the referrer
-      // is stripped there is no origin to verify, so the push may
-      // still invalidate (the SDK refetches its own queries anyway)
-      // but must NOT promote the transport or reset miss accounting:
-      // unverifiable pushes never make the view claim "Live".
-      let mayPromote = true;
       if (window.parent !== window) {
         if (event.source !== window.parent) return;
-        if (document.referrer) {
-          try {
-            if (event.origin !== new URL(document.referrer).origin) return;
-          } catch {
-            return;
-          }
-        } else {
-          // Unverifiable origin: this listener does nothing at all
-          // with the push (PR #135 review F-100) — no promotion and
-          // no invalidation; the SDK's own listener handles its own
-          // queries under its own checks.
-          return;
-        }
       } else if (event.origin !== window.location.origin) {
         return;
       }
@@ -2729,13 +2686,11 @@ function useLiveUpdates(scope: { taskId?: number }): {
             ),
         );
         if (!overlaps) {
-          // A push targeted only at other views says nothing about this
-          // view's freshness (PR #135 review F-7): it must not promote
-          // this view to "live" or touch its miss accounting.
+          notePush();
           return;
         }
       }
-      if (mayPromote) notePush();
+      notePush();
       invalidateView();
     };
     window.addEventListener("message", onMessage);
@@ -3546,39 +3501,26 @@ function HoverCard({
 }) {
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const [hovering, setHovering] = useState(false);
   const show = open && !dismissed;
   useEffect(() => {
-    // While the pointer hovers the card's layer (shown or just
-    // dismissed), Escape belongs to the card (PR #135 review F-44 +
-    // F-71): it is captured ahead of the App-level handler and kept,
-    // so a second Esc right after dismissing still does not unwind
-    // the view underneath.
-    if (!show && !hovering) return;
+    if (!show) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        e.stopPropagation();
-        if (show) {
-          setDismissed(true);
-          setOpen(false);
-        }
+        setDismissed(true);
+        setOpen(false);
       }
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [show, hovering]);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [show]);
   return (
     <span
       className="relative inline-block max-w-full"
       onMouseEnter={() => {
         setDismissed(false);
-        setHovering(true);
         setOpen(true);
       }}
-      onMouseLeave={() => {
-        setHovering(false);
-        setOpen(false);
-      }}
+      onMouseLeave={() => setOpen(false)}
       onFocus={() => {
         setDismissed(false);
         setOpen(true);
@@ -3751,14 +3693,9 @@ function SparklinePair({ spark }: { spark: SparklineRow | undefined }) {
 // boundary — calls before the first boundary sit under Pre-wave, and each
 // later call sits under the wave named by the most recent boundary. Within
 // a wave, calls group by their W19 sessionId (or "unattributed session").
-function parseWaveBoundary(body: string): { position: number; waveId: number | null } | null {
+function parseWaveBoundary(body: string): { position: number } | null {
   const m = body.match(/Wave\s+(\d+)\s+—/);
-  if (!m) return null;
-  // Group by the stable wave id when the entry records one (PR #135
-  // review F-45), exactly as the server replay does; position is the
-  // fallback for entries written before ids were recorded.
-  const idm = body.match(/\[#(\d+)\]/);
-  return { position: Number(m[1]), waveId: idm ? Number(idm[1]) : null };
+  return m ? { position: Number(m[1]) } : null;
 }
 
 type SessionGroup = { key: string; label: string; calls: Entry[]; errors: number };
@@ -3782,15 +3719,15 @@ function buildCallGroups(entries: Entry[], waves: Wave[]): CallGroup[] {
       seenOrder.push(key);
     }
   };
-  let currentKey: string | null = null;
+  let currentPos: number | null = null;
   for (const e of entries) {
     if (e.kind === "status") {
       const b = parseWaveBoundary(e.body);
-      if (b) currentKey = b.waveId !== null ? `wave-id-${b.waveId}` : `wave-${b.position}`;
+      if (b) currentPos = b.position;
       continue;
     }
     if (e.kind !== "tool_call") continue;
-    assign(currentKey === null ? "pre" : currentKey, e);
+    assign(currentPos === null ? "pre" : `wave-${currentPos}`, e);
   }
   const makeGroup = (key: string, label: string, sub: string): CallGroup => {
     const calls = byKey.get(key) ?? [];
@@ -3819,17 +3756,11 @@ function buildCallGroups(entries: Entry[], waves: Wave[]): CallGroup[] {
   const groups: CallGroup[] = [];
   if (byKey.has("pre"))
     groups.push(makeGroup("pre", "Pre-wave", "Calls before the first wave status change"));
-  for (const w of waves) {
-    const idKey = `wave-id-${w.id}`;
-    const key = byKey.has(idKey) ? idKey : `wave-${w.position}`;
-    groups.push(makeGroup(key, `Wave ${w.position} — ${w.title}`, `Wave status: ${w.status}`));
-  }
+  for (const w of waves)
+    groups.push(makeGroup(`wave-${w.position}`, `Wave ${w.position} — ${w.title}`, `Wave status: ${w.status}`));
   for (const key of seenOrder) {
     if (key !== "pre" && !groups.some((g) => g.key === key)) {
-      const label = key.startsWith("wave-id-")
-        ? `Wave #${key.slice("wave-id-".length)}`
-        : `Wave ${key.replace("wave-", "")}`;
-      groups.push(makeGroup(key, label, "Named by a status entry; no longer on the wave TODO"));
+      groups.push(makeGroup(key, `Wave ${key.replace("wave-", "")}`, "Named by a status entry; no longer on the wave TODO"));
     }
   }
   return groups;
@@ -5617,6 +5548,90 @@ function IdeView() {
   );
 }
 
+// — Vendored registry pins (Wave 75) ————————————————————————————————————————
+// The pinned-version display for the command library: every project whose
+// registry the palette draws on is vendored into the console repo as a
+// commands.manifest.json extracted from its registry of record at a pinned
+// commit (console/registries/, mechanism console/scripts/vendor-registries
+// .mjs). This panel renders the bundled index served by
+// getVendoredRegistries — repo, pin, entry count, extraction time — and
+// labels it for what it is: the vendored copy this console build ships
+// with, never the live deployed version of any project's registry.
+function VendoredPinsPanel({
+  data,
+  isPending,
+  isError,
+}: {
+  data: VendoredRegistriesData | undefined;
+  isPending: boolean;
+  isError: boolean;
+}) {
+  const registries: VendoredRegistryItem[] = data?.registries ?? [];
+  return (
+    <div
+      className="mt-4 rounded-[var(--radius)] border px-3.5 py-3"
+      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+      aria-label="Vendored registry pins"
+    >
+      <h2 className="text-sm font-semibold">
+        Vendored registry pins{" "}
+        <span className="font-normal text-[var(--dim)]">
+          — the pinned copies this console build ships with. A pin is not the
+          live deployed version of a registry.
+        </span>
+      </h2>
+      {isPending && (
+        <p className="mt-2 text-sm text-[var(--dim)]">Loading the vendored pins…</p>
+      )}
+      {isError && (
+        <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
+          Couldn&apos;t load the vendored registry pins.
+        </p>
+      )}
+      {data && (
+        <>
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {registries.map((r) => (
+              <li key={r.project} className="text-[13px] leading-relaxed">
+                <span className="font-medium">{r.title}</span>{" "}
+                <span className="ath-data text-[var(--dim)]">
+                  {r.sourceRepo}@{r.pinnedCommit.slice(0, 12)}
+                </span>{" "}
+                ·{" "}
+                {r.status === "gap" ? (
+                  <span style={{ color: "var(--danger)" }}>
+                    no vendored manifest — extraction gap recorded
+                  </span>
+                ) : (
+                  <>{r.entryCount} entries</>
+                )}{" "}
+                · vendored {formatTime(r.extractedAt)}
+                {r.note ? (
+                  <span className="text-[var(--dim)]"> · {r.note}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-[var(--dim)]">
+            Index generated {formatTime(data.generatedAt)} by the vendoring
+            script from the pins of record (console/registries/pins.json). A
+            refresh is a pin bump plus a re-run of the script — the entries
+            shown elsewhere in this library are a separately recorded
+            snapshot and may be newer or older than these pins.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function vendoredPinFor(
+  registries: VendoredRegistryItem[],
+  project: string,
+): VendoredRegistryItem | null {
+  return registries.find((r) => r.project === project) ?? null;
+}
+
 // — Slash command library (Wave 29) ————————————————————————————————————————
 // The browsable library of slash commands / tools from the four real
 // registries. The registries live host-side, so this view renders the
@@ -5631,6 +5646,13 @@ function CommandsView() {
     queryFn: () => api.getSlashLibrary({}),
     refetchInterval: POLL_INTERVAL_MS,
   });
+  const pinsQuery = useQuery({
+    queryKey: ["vendored-registries"],
+    queryFn: () => api.getVendoredRegistries({}),
+    refetchInterval: POLL_INTERVAL_MS,
+  });
+  const vendoredRegistries: VendoredRegistryItem[] =
+    pinsQuery.data?.registries ?? [];
   const [search, setSearch] = useState("");
   const [activeKey, setActiveKey] = useState<string>("all");
   const data: SlashLibraryData | undefined = query.data;
@@ -5671,6 +5693,12 @@ function CommandsView() {
           {library.sourceNote ? <> · {library.sourceNote}</> : null}
         </p>
       )}
+
+      <VendoredPinsPanel
+        data={pinsQuery.data}
+        isPending={pinsQuery.isPending}
+        isError={!!pinsQuery.error}
+      />
 
       {query.isPending && (
         <p className="mt-4 text-sm text-[var(--dim)]">Loading the library…</p>
@@ -5772,6 +5800,60 @@ function CommandsView() {
               <p className="mt-0.5 text-[13px] text-[var(--dim)]">
                 Source: {source.sourceDetail}
               </p>
+              {(() => {
+                // While the pins query is pending — or has errored before
+                // its first success — there is no data to miss against:
+                // say loading/unavailable (as VendoredPinsPanel does)
+                // instead of falsely reporting no vendored pin.
+                if (pinsQuery.isPending)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      Loading the vendored pin for source “{source.key}”…
+                    </p>
+                  );
+                if (!pinsQuery.data)
+                  return (
+                    <p
+                      className="mt-0.5 text-[13px]"
+                      style={{ color: "var(--danger)" }}
+                      role="alert"
+                    >
+                      Couldn&apos;t load the vendored pin for source “{source.key}”.
+                    </p>
+                  );
+                const pin = vendoredPinFor(vendoredRegistries, source.key);
+                // Recorded source keys are enum-constrained server-side to
+                // pin keys (omega-prime/realm/core/ultrathink), so a miss
+                // means a future/legacy key — say so instead of rendering
+                // nothing.
+                if (!pin)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      No vendored pin for source “{source.key}” in this build.
+                    </p>
+                  );
+                return (
+                  <p className="mt-0.5 text-[13px] text-[var(--dim)]">
+                    Vendored pin (Wave 75):{" "}
+                    <span className="ath-data">
+                      {pin.sourceRepo}@{pin.pinnedCommit.slice(0, 12)}
+                    </span>{" "}
+                    ·{" "}
+                    {pin.status === "gap" ? (
+                      <span style={{ color: "var(--danger)" }}>
+                        no vendored manifest — extraction gap recorded
+                      </span>
+                    ) : (
+                      <>{pin.entryCount} entries vendored</>
+                    )}{" "}
+                    {formatTime(pin.extractedAt)} — a pinned copy, not the
+                    live deployed version.
+                    {pin.note ? (
+                      <span className="text-[var(--dim)]"> · {pin.note}</span>
+                    ) : null}
+                  </p>
+                );
+              })()}
               {source.generatedNote && (
                 <p className="mt-0.5 text-[13px] text-[var(--dim)]">
                   {source.generatedNote}
@@ -9012,10 +9094,10 @@ function VerifyView({ onOpen }: { onOpen: (id: number, entryId?: number) => void
               <span className="inline-flex flex-wrap items-center gap-1">
                 · Evidence:{" "}
                 {c.supportingEvidence.map((ev) =>
-                  safeHttpHref(ev.url) ? (
+                  ev.url ? (
                     <a
                       key={ev.id}
-                      href={safeHttpHref(ev.url)}
+                      href={ev.url}
                       target="_blank"
                       rel="noreferrer"
                       className="font-mono underline"
@@ -13121,23 +13203,6 @@ function BudgetsView({ onOpen }: { onOpen: (id: number) => void }) {
   );
 }
 
-// Only http(s) URLs may become hrefs at render sinks (PR #135 review
-// F-91): the server filters evidence URLs on read, and the sink
-// re-checks so no producer of the evidence shape can hand a view a
-// javascript: href. Returns "" for anything not http(s).
-function safeHttpHref(url: string | null | undefined): string {
-  if (!url) return "";
-  // Parse, don't pattern-match (PR #135 review F-96): the regex let
-  // control-character tricks through; URL parsing canonicalises and
-  // the protocol check is exact. The canonical href is returned.
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
-  } catch {
-    return "";
-  }
-}
-
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -13181,16 +13246,9 @@ function buildPackHtml(pack: ProgrammePackData): string {
       ? "<p>No evidence attached.</p>"
       : `<ul>${pack.evidence
           .map((ev) => {
-            // The scheme is validated at this sink (PR #135 review
-            // F-58), not just trusted from the server: only http(s)
-            // URLs become hrefs in the downloaded file; anything else
-            // renders as inert text.
-            const safeUrl = safeHttpHref(ev.url) || null;
-            const link = safeUrl
-              ? ` · <a href="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</a>`
-              : ev.url
-                ? ` · ${escapeHtml(ev.url)}`
-                : "";
+            const link = ev.url
+              ? ` · <a href="${escapeHtml(ev.url)}">${escapeHtml(ev.url)}</a>`
+              : "";
             const text = ev.textValue ? `<br>${escapeHtml(ev.textValue)}` : "";
             return `<li>[${escapeHtml(ev.kind)}] ${escapeHtml(ev.label)}${link}${text}<br><small>Attached ${escapeHtml(formatTime(ev.createdAt))} · entry #${ev.entryId}</small></li>`;
           })
@@ -13413,11 +13471,11 @@ function PackPanel({ taskId }: { taskId: number }) {
                     <span className="font-medium">
                       [{EVIDENCE_KIND_LABELS[ev.kind]}] {ev.label}
                     </span>
-                    {safeHttpHref(ev.url) ? (
+                    {ev.url ? (
                       <>
                         {" · "}
                         <a
-                          href={safeHttpHref(ev.url)}
+                          href={ev.url}
                           target="_blank"
                           rel="noreferrer"
                           className="underline"
@@ -13426,8 +13484,6 @@ function PackPanel({ taskId }: { taskId: number }) {
                           {ev.url}
                         </a>
                       </>
-                    ) : ev.url ? (
-                      <>{" · "}{ev.url}</>
                     ) : null}
                     {ev.textValue ? <span className="block text-[13px] text-[var(--dim)]">{ev.textValue}</span> : null}
                     <span className="block text-xs text-[var(--dim)]">
@@ -14338,22 +14394,15 @@ function IssueTreeNodes({ nodes, depth }: { nodes: IssueTreeNodeItem[]; depth: n
             style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
           >
             <span className="ath-data text-xs font-bold">{node.key}</span>
-            {node.url ? (
-              <a
-                href={node.url}
-                target="_blank"
-                rel="noreferrer"
-                className="text-sm font-medium underline decoration-dotted underline-offset-2"
-                aria-label={`Open ${node.key} in Linear: ${node.title}`}
-              >
-                {node.title}
-              </a>
-            ) : (
-              // The read-side sanitiser drops non-http(s) URLs to ""
-              // (PR #135 review F-82): render the title as inert text
-              // — an empty href would reload the Space and lose state.
-              <span className="text-sm font-medium">{node.title}</span>
-            )}
+            <a
+              href={node.url}
+              target="_blank"
+              rel="noreferrer"
+              className="text-sm font-medium underline decoration-dotted underline-offset-2"
+              aria-label={`Open ${node.key} in Linear: ${node.title}`}
+            >
+              {node.title}
+            </a>
             {node.notionUrl && (
               <a
                 href={node.notionUrl}
@@ -14467,10 +14516,7 @@ function PlannerWaveRow({
 
   const setWave = useMutation({
     mutationFn: async (status: WaveStatus) => await api.setWaveStatus({ waveId: wave.id, status }),
-    // A rejected status change must be visible (PR #135 review
-    // F-83): silently reverting reads as a successful tick.
-    onError: (e) =>
-      onNotify(e instanceof Error ? e.message : "The wave status change was rejected.", "block"),
+    onError: () => {},
     onSettled: onDone,
   });
   const planner = useMutation({
@@ -15009,15 +15055,13 @@ function TaskDetail({
   const completeCall = useMutation({
     mutationFn: async (args: { callId: number; body: string; toolStatus: "ok" | "error" }) =>
       await api.completeToolCall({ taskId, ...args }),
-    onError: (e) =>
-      onNotify(e instanceof Error ? e.message : "The tool-call completion was rejected.", "block"),
+    onError: () => {},
     onSettled: invalidate,
   });
 
   const setTaskStatus = useMutation({
     mutationFn: async (status: TaskStatus | null) => await api.setTaskStatus({ taskId, status }),
-    onError: (e) =>
-      onNotify(e instanceof Error ? e.message : "The task status change was rejected.", "block"),
+    onError: () => {},
     onSettled: invalidate,
   });
   // Wave 24: setting Done from the status control takes the same confirm
@@ -15238,10 +15282,7 @@ function TaskDetail({
                     onChange={(e) => setTitleDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") { e.preventDefault(); saveTitle(); }
-                      // Escape only cancels the rename (PR #135 review
-                      // F-19): stop it reaching the App-level Escape
-                      // handler, which would also navigate back.
-                      if (e.key === "Escape") { e.stopPropagation(); setEditingTitle(false); setTitleError(""); }
+                      if (e.key === "Escape") { setEditingTitle(false); setTitleError(""); }
                     }}
                   />
                   <button
@@ -16050,9 +16091,9 @@ function EvidenceBar({ entry, onAttached }: { entry: Entry; onAttached: () => vo
                 {EVIDENCE_KIND_LABELS[ev.kind]}
               </span>
               <span className="font-medium">{ev.label}</span>
-              {safeHttpHref(ev.url) ? (
+              {ev.url && (
                 <a
-                  href={safeHttpHref(ev.url)}
+                  href={ev.url}
                   target="_blank"
                   rel="noreferrer"
                   className="break-all underline"
@@ -16060,9 +16101,7 @@ function EvidenceBar({ entry, onAttached }: { entry: Entry; onAttached: () => vo
                 >
                   {ev.url}
                 </a>
-              ) : ev.url ? (
-                <span className="break-all">{ev.url}</span>
-              ) : null}
+              )}
               {ev.textValue && <span className="break-words text-[var(--dim)]">{ev.textValue}</span>}
             </li>
           ))}

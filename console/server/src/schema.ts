@@ -1,4 +1,4 @@
-import { integer, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { integer, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 // External tracker sync state (Wave 5): the last recorded Linear + Notion
 // state for a task, so drift between this Space and the external trackers
@@ -74,13 +74,6 @@ export const waves = sqliteTable("waves", {
     .notNull()
     .$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-  // The last time the wave's STATUS changed (PR #135 review F-53/F-55).
-  // updatedAt is rewritten by Planner moves (resequence/split) that do
-  // not change status, so replay and milestone fallbacks must read this
-  // column, never updatedAt. Only setWaveStatus (and creation) move it.
-  statusChangedAt: integer("status_changed_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
 });
@@ -305,10 +298,7 @@ export type TemplateShape = "takeover" | "fix-forward" | "migration" | "custom";
 
 export const templates = sqliteTable("templates", {
   id: integer("id").primaryKey({ autoIncrement: true }),
-  // Unique (migration 0030, PR #135 review F-41): template names are
-  // the library's lookup key, and the constraint makes first-run
-  // seeding conflict-tolerant under concurrent reads.
-  name: text("name").notNull().unique(),
+  name: text("name").notNull(),
   shape: text("shape", {
     enum: ["takeover", "fix-forward", "migration", "custom"],
   }).notNull(),
@@ -318,29 +308,6 @@ export const templates = sqliteTable("templates", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-});
-
-// Deletion tombstones (PR #135 review F-61): the ids of tasks deleted
-// through deleteTask. restoreBackup refuses to resurrect a tombstoned
-// id no matter what any snapshot payload contains, so the F-21 erasure
-// guarantee does not depend on scrub timing or backup races.
-export const deletedTasks = sqliteTable("deleted_tasks", {
-  taskId: integer("task_id").primaryKey(),
-  deletedAt: integer("deleted_at", { mode: "timestamp_ms" })
-    .notNull()
-    .$defaultFn(() => new Date()),
-});
-
-// One-row library bookkeeping (PR #135 review F-27): whether the
-// built-in templates have ever been seeded. The marker outlives the
-// templates themselves, so an owner who deletes every template has
-// emptied the library for good — seeding is a first-run event, not a
-// refill whenever the table happens to be empty.
-export const libraryState = sqliteTable("library_state", {
-  id: integer("id").primaryKey(),
-  templatesSeeded: integer("templates_seeded", { mode: "boolean" })
-    .notNull()
-    .default(false),
 });
 
 // Harness event bus (Wave 25): an append-only event log living in the
@@ -400,15 +367,7 @@ export const busEvents = sqliteTable("bus_events", {
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
-}, (t) => [
-  // Sequence numbers are the bus's ordering guarantee (PR #135 review
-  // F-1): global_seq is unique across the log and (task_id, task_seq) is
-  // unique per task, so a duplicate sequence can never be stored — a
-  // racing append fails and dead-letters instead of silently corrupting
-  // the exactly-once cursors consumers rely on.
-  uniqueIndex("bus_events_global_seq_unique").on(t.globalSeq),
-  uniqueIndex("bus_events_task_seq_unique").on(t.taskId, t.taskSeq),
-]);
+});
 
 // Dead-letter queue (Wave 25): an emission that fails (or an event a
 // consumer rejects later) lands here with the error and the intended
@@ -671,20 +630,14 @@ export const swarmSnapshots = sqliteTable("swarm_snapshots", {
 // snapshot. Links are data (created/removed via linkTaskSwarm /
 // unlinkTaskSwarm) — never a hard-coded mapping in code. At most one row
 // per (taskId, correlationId) pair; linkTaskSwarm is idempotent.
-export const swarmLinks = sqliteTable(
-  "swarm_links",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    taskId: integer("task_id").notNull(),
-    correlationId: text("correlation_id").notNull(),
-    createdAt: integer("created_at", { mode: "timestamp_ms" })
-      .notNull()
-      .$defaultFn(() => new Date()),
-  },
-  // One link per (task, correlation) pair (PR #135 review F-90):
-  // linkTaskSwarm's idempotence is structural, not check-then-insert.
-  (t) => [uniqueIndex("swarm_links_task_correlation_unique").on(t.taskId, t.correlationId)],
-);
+export const swarmLinks = sqliteTable("swarm_links", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  taskId: integer("task_id").notNull(),
+  correlationId: text("correlation_id").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .$defaultFn(() => new Date()),
+});
 
 // Substrate links (Wave 31): a stored link between a Space task and the
 // Substrate surface it works against. At most one link per task (taskId
