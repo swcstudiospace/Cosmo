@@ -7,6 +7,19 @@ workspace is the source of record for the Space from Wave 74 of the Harness
 programme onward: changes are developed here, land through pull requests
 (driver-computed 5/5 + green CI), and are then deployed to the Space.
 
+## Vendored SDK pin
+
+`@hatch/space-sdk` is vendored as `vendor/space-sdk.tgz`, a binary build
+artifact whose bytes cannot be reviewed in a diff. Its expected sha512
+is recorded as reviewed text in `vendor/space-sdk.sha512`, and every
+file inside it is hashed in `vendor/space-sdk.contents.json` — also
+reviewed text. console-ci runs `scripts/verify-vendor-sdk.mjs` before
+install: the build fails unless the tarball, the pin file, the
+`bun.lock` integrity hash and all 283 per-file manifest hashes agree.
+Updating the SDK therefore requires updating the pin and the manifest
+in the same change, so every changed file's new hash is visible in the
+PR diff like any other reviewed value.
+
 ## Layout
 
 - `client/` — React client (`src/main.tsx`, `src/App.tsx`, theme, api layer).
@@ -35,12 +48,21 @@ are untouched).
 ## Deploy (repo → Space)
 
 1. Merge the PR (5/5 + green CI).
-2. Sync the merged `console/` tree over the Space source tree
+2. **SDK anchor check (required, enforced in code):** run
+   `bun scripts/verify-deploy-anchor.mjs <target-space-tree-dir>`
+   (the tree step 3 syncs over). The script fails closed unless the
+   target tree's platform-issued `vendor/space-sdk.tgz` sha512 equals
+   the merged tree's reviewed pin in `vendor/space-sdk.sha512`. If
+   they differ, **stop**: the binary changed outside a platform
+   re-export, which `vendor/PROVENANCE.md` forbids — the deploy does
+   not proceed on a PR-authored tarball, however consistent its
+   in-repo pins are.
+3. Sync the merged `console/` tree over the Space source tree
    (`~/workspace/ts-spaces/agent-tasks/` on the Muse VM) — source files
    only; the Space's data files (`app.db*`) are never part of the sync.
-3. Trigger the platform rebuild with an `artifact.edit` deploy request
+4. Trigger the platform rebuild with an `artifact.edit` deploy request
    naming the merge SHA; the platform rebuilds and re-publishes the Space.
-4. Verify live through the Space's own actions and record the deployed SHA
+5. Verify live through the Space's own actions and record the deployed SHA
    on the programme thread (Space task 14).
 
 Proven on Wave 74 itself — see the wave's completion entry in the Space.

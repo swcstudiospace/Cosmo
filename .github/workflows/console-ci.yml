@@ -1,5 +1,11 @@
 name: console-ci
 
+# The job only reads the repo (PR #135 review F-74): the token gets no
+# write scope, so code executed during install/build has nothing to
+# push or publish with.
+permissions:
+  contents: read
+
 # Path-filtered CI for the Omega Prime Console (Wave 74): console/** changes
 # run the TypeScript checks; the repo's Python gates are untouched.
 on:
@@ -24,6 +30,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      - run: bun scripts/verify-vendor-sdk.mjs
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run build:server
+      # Wave 74.1: the console regression suite (server/src/logic.test.ts)
+      # pins the PR #135 follow-up fixes (F-69/F-104/F-105/F-107/F-110).
+      # Scoped to the server tree (Wave 74.1 round 2, F-11): a bare
+      # `bun test` discovers *.test.* repo-wide from this directory, so
+      # a future client/DOM or vendored test would run in the wrong
+      # environment and fail (or worse, pass) here.
+      - run: bun test server/src

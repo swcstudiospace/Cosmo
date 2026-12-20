@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
@@ -226,6 +226,9 @@ function formatRelativeTime(iso: string): string {
   const then = new Date(iso).getTime();
   const diffMs = Date.now() - then;
   if (Number.isNaN(then)) return formatTime(iso);
+  // A far-future timestamp is clock skew, not "just now" (PR #135
+  // review F-72): show the absolute time so the skew is visible.
+  if (diffMs < -45_000) return formatTime(iso);
   if (diffMs < 45_000) return "just now";
   const minutes = Math.floor(diffMs / 60_000);
   if (minutes < 60) return `${Math.max(1, minutes)}m ago`;
@@ -1920,9 +1923,18 @@ function waveAtTimeColor(status: string): string {
 function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) {
   const sorted = [...entries].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
   const [index, setIndex] = useState<number>(() => Math.max(0, sorted.length - 1));
+  const [following, setFollowing] = useState(true);
   const [customAt, setCustomAt] = useState("");
-  // Keep the scrubber at the latest entry until the user moves it.
-  const clampedIndex = sorted.length === 0 ? 0 : Math.min(index, sorted.length - 1);
+  // Keep the scrubber at the latest entry until the user moves it
+  // (PR #135 review F-8): while following, the position tracks the newest
+  // entry as polling appends; scrubbing away pins the position, and
+  // scrubbing back to the end resumes following.
+  const clampedIndex =
+    sorted.length === 0
+      ? 0
+      : following
+        ? sorted.length - 1
+        : Math.min(index, sorted.length - 1);
   const scrubAt = sorted[clampedIndex]?.createdAt ?? null;
   const effectiveAt = customAt ? new Date(customAt).toISOString() : scrubAt;
 
@@ -1964,7 +1976,12 @@ function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) 
           max={Math.max(0, sorted.length - 1)}
           step={1}
           value={clampedIndex}
-          onChange={(e) => { setCustomAt(""); setIndex(Number(e.target.value)); }}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            setCustomAt("");
+            setIndex(next);
+            setFollowing(next >= sorted.length - 1);
+          }}
           className="w-full"
           style={{ minHeight: "2rem" }}
         />
@@ -1993,7 +2010,7 @@ function ReplayPanel({ taskId, entries }: { taskId: number; entries: Entry[] }) 
         )}
         <button
           type="button"
-          onClick={() => { setCustomAt(""); setIndex(sorted.length - 1); }}
+          onClick={() => { setCustomAt(""); setIndex(sorted.length - 1); setFollowing(true); }}
           className="rounded-full border px-3 py-1.5 text-[13px]"
           style={{ borderColor: "var(--border)", minHeight: "2.25rem" }}
           aria-label="Jump replay to the latest entry"
@@ -2629,11 +2646,16 @@ function useLiveUpdates(scope: { taskId?: number }): {
 
   // Called by the view whenever its rendered data actually changes. While
   // live, a change no push announced counts as a missed push; enough
-  // consecutive misses demote the view back to polling.
-  const noteDataStamp = (stamp: string) => {
+  // consecutive misses demote the view back to polling. The callback is
+  // stable (PR #135 review F-43): callers depend on it in effects, and
+  // only the FIRST sighting of each stamp is recorded — re-recording the
+  // same stamp on every render (the views rerender every second) moved
+  // its timestamp past lastPushAt and manufactured missed pushes.
+  const noteDataStamp = useCallback((stamp: string) => {
     const prev = stampRef.current;
+    if (prev && prev.stamp === stamp) return;
     stampRef.current = { stamp, at: Date.now() };
-    if (!prev || prev.stamp === stamp) return;
+    if (!prev) return;
     if (transportRef.current !== "live") return;
     if (lastPushAtRef.current >= prev.at) {
       missesRef.current = 0;
@@ -2642,9 +2664,10 @@ function useLiveUpdates(scope: { taskId?: number }): {
     missesRef.current += 1;
     if (missesRef.current >= MISSES_BEFORE_DEMOTE) {
       missesRef.current = 0;
-      applyTransport("polling");
+      transportRef.current = "polling";
+      setTransport("polling");
     }
-  };
+  }, []);
 
   useEffect(() => {
     const viewKeys: unknown[][] =
@@ -2665,8 +2688,30 @@ function useLiveUpdates(scope: { taskId?: number }): {
     // performs the invalidation; this listener adds the per-view targeting
     // and drives the transport indicator.
     const onMessage = (event: MessageEvent) => {
+      // Whether this push may promote the view to "live". Framed
+      // pushes must come from the framing page's origin (PR #135
+      // review F-52/F-70): being window.parent is not an identity —
+      // any embedding site is its child's parent. When the referrer
+      // is stripped there is no origin to verify, so the push may
+      // still invalidate (the SDK refetches its own queries anyway)
+      // but must NOT promote the transport or reset miss accounting:
+      // unverifiable pushes never make the view claim "Live".
+      let mayPromote = true;
       if (window.parent !== window) {
         if (event.source !== window.parent) return;
+        if (document.referrer) {
+          try {
+            if (event.origin !== new URL(document.referrer).origin) return;
+          } catch {
+            return;
+          }
+        } else {
+          // Unverifiable origin: this listener does nothing at all
+          // with the push (PR #135 review F-100) — no promotion and
+          // no invalidation; the SDK's own listener handles its own
+          // queries under its own checks.
+          return;
+        }
       } else if (event.origin !== window.location.origin) {
         return;
       }
@@ -2686,11 +2731,13 @@ function useLiveUpdates(scope: { taskId?: number }): {
             ),
         );
         if (!overlaps) {
-          notePush();
+          // A push targeted only at other views says nothing about this
+          // view's freshness (PR #135 review F-7): it must not promote
+          // this view to "live" or touch its miss accounting.
           return;
         }
       }
-      notePush();
+      if (mayPromote) notePush();
       invalidateView();
     };
     window.addEventListener("message", onMessage);
@@ -3501,26 +3548,39 @@ function HoverCard({
 }) {
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [hovering, setHovering] = useState(false);
   const show = open && !dismissed;
   useEffect(() => {
-    if (!show) return;
+    // While the pointer hovers the card's layer (shown or just
+    // dismissed), Escape belongs to the card (PR #135 review F-44 +
+    // F-71): it is captured ahead of the App-level handler and kept,
+    // so a second Esc right after dismissing still does not unwind
+    // the view underneath.
+    if (!show && !hovering) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setDismissed(true);
-        setOpen(false);
+        e.stopPropagation();
+        if (show) {
+          setDismissed(true);
+          setOpen(false);
+        }
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [show]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [show, hovering]);
   return (
     <span
       className="relative inline-block max-w-full"
       onMouseEnter={() => {
         setDismissed(false);
+        setHovering(true);
         setOpen(true);
       }}
-      onMouseLeave={() => setOpen(false)}
+      onMouseLeave={() => {
+        setHovering(false);
+        setOpen(false);
+      }}
       onFocus={() => {
         setDismissed(false);
         setOpen(true);
@@ -3693,9 +3753,14 @@ function SparklinePair({ spark }: { spark: SparklineRow | undefined }) {
 // boundary — calls before the first boundary sit under Pre-wave, and each
 // later call sits under the wave named by the most recent boundary. Within
 // a wave, calls group by their W19 sessionId (or "unattributed session").
-function parseWaveBoundary(body: string): { position: number } | null {
+function parseWaveBoundary(body: string): { position: number; waveId: number | null } | null {
   const m = body.match(/Wave\s+(\d+)\s+—/);
-  return m ? { position: Number(m[1]) } : null;
+  if (!m) return null;
+  // Group by the stable wave id when the entry records one (PR #135
+  // review F-45), exactly as the server replay does; position is the
+  // fallback for entries written before ids were recorded.
+  const idm = body.match(/\[#(\d+)\]/);
+  return { position: Number(m[1]), waveId: idm ? Number(idm[1]) : null };
 }
 
 type SessionGroup = { key: string; label: string; calls: Entry[]; errors: number };
@@ -3719,15 +3784,15 @@ function buildCallGroups(entries: Entry[], waves: Wave[]): CallGroup[] {
       seenOrder.push(key);
     }
   };
-  let currentPos: number | null = null;
+  let currentKey: string | null = null;
   for (const e of entries) {
     if (e.kind === "status") {
       const b = parseWaveBoundary(e.body);
-      if (b) currentPos = b.position;
+      if (b) currentKey = b.waveId !== null ? `wave-id-${b.waveId}` : `wave-${b.position}`;
       continue;
     }
     if (e.kind !== "tool_call") continue;
-    assign(currentPos === null ? "pre" : `wave-${currentPos}`, e);
+    assign(currentKey === null ? "pre" : currentKey, e);
   }
   const makeGroup = (key: string, label: string, sub: string): CallGroup => {
     const calls = byKey.get(key) ?? [];
@@ -3756,11 +3821,17 @@ function buildCallGroups(entries: Entry[], waves: Wave[]): CallGroup[] {
   const groups: CallGroup[] = [];
   if (byKey.has("pre"))
     groups.push(makeGroup("pre", "Pre-wave", "Calls before the first wave status change"));
-  for (const w of waves)
-    groups.push(makeGroup(`wave-${w.position}`, `Wave ${w.position} — ${w.title}`, `Wave status: ${w.status}`));
+  for (const w of waves) {
+    const idKey = `wave-id-${w.id}`;
+    const key = byKey.has(idKey) ? idKey : `wave-${w.position}`;
+    groups.push(makeGroup(key, `Wave ${w.position} — ${w.title}`, `Wave status: ${w.status}`));
+  }
   for (const key of seenOrder) {
     if (key !== "pre" && !groups.some((g) => g.key === key)) {
-      groups.push(makeGroup(key, `Wave ${key.replace("wave-", "")}`, "Named by a status entry; no longer on the wave TODO"));
+      const label = key.startsWith("wave-id-")
+        ? `Wave #${key.slice("wave-id-".length)}`
+        : `Wave ${key.replace("wave-", "")}`;
+      groups.push(makeGroup(key, label, "Named by a status entry; no longer on the wave TODO"));
     }
   }
   return groups;
@@ -4174,13 +4245,27 @@ export function App() {
     }
   };
 
-  const pushToast = (message: string, kind: ToastKind = "info") => {
+  // Stable across renders (PR #135 follow-up F-102): pushToast is the
+  // onNotify prop for TaskDetail/TaskList, whose notify effects list it
+  // as a dependency — recreating it every render re-ran those effects
+  // and cleared the completion banner's dismiss timer before it fired.
+  const pushToast = useCallback((message: string, kind: ToastKind = "info") => {
     toastIdRef.current += 1;
     const id = toastIdRef.current;
     setToasts((prev) => [...prev.slice(-3), { id, message, kind }]);
-  };
+  }, []);
   const dismissToast = (id: number) => setToasts((prev) => prev.filter((t) => t.id !== id));
   const showToast = (message: string) => pushToast(message, "info");
+
+  // Stable consume callbacks for TaskDetail's focus effects (Wave 74.1
+  // round 2, F-1): inline arrows here recreated the callbacks on every
+  // App render, so TaskDetail could not key its focus effects on them —
+  // the effects depended on the data/fetch cycle instead, and the panel
+  // effect's cleanup could cancel its 80ms scroll before it fired while
+  // the entry effect could refire on later polls. useCallback-stable
+  // identities let TaskDetail fire each focus request exactly once.
+  const handleFocusEntryConsumed = useCallback(() => setFocusEntryId(null), []);
+  const handleFocusPanelConsumed = useCallback(() => setFocusPanel(null), []);
 
   const openTask = (id: number, entryId?: number) => {
     setFocusEntryId(entryId ?? null);
@@ -4294,11 +4379,13 @@ export function App() {
     >
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       {selectedId !== null ? (
-        <div key={`detail-${selectedId}-${focusPanel ?? "top"}`} className="ath-view-enter">
+        <div key={`detail-${selectedId}`} className="ath-view-enter">
           <TaskDetail
             taskId={selectedId}
             focusEntryId={focusEntryId}
             focusPanel={focusPanel}
+            onFocusEntryConsumed={handleFocusEntryConsumed}
+            onFocusPanelConsumed={handleFocusPanelConsumed}
             onOpenPalette={() => setPaletteOpen(true)}
             onNotify={pushToast}
             focusMode={focusMode}
@@ -9094,10 +9181,10 @@ function VerifyView({ onOpen }: { onOpen: (id: number, entryId?: number) => void
               <span className="inline-flex flex-wrap items-center gap-1">
                 · Evidence:{" "}
                 {c.supportingEvidence.map((ev) =>
-                  ev.url ? (
+                  safeHttpHref(ev.url) ? (
                     <a
                       key={ev.id}
-                      href={ev.url}
+                      href={safeHttpHref(ev.url)}
                       target="_blank"
                       rel="noreferrer"
                       className="font-mono underline"
@@ -9781,6 +9868,7 @@ const PALETTE_VIEWS: { view: ListView; label: string }[] = [
   { view: "verify", label: "Verify" },
   { view: "decisions", label: "Decisions" },
   { view: "health", label: "Health" },
+  { view: "bushealth", label: "Bus & Health" },
   { view: "bridges", label: "Bridges" },
   { view: "subscriptions", label: "Subscriptions" },
   { view: "patterns", label: "Patterns" },
@@ -9788,6 +9876,7 @@ const PALETTE_VIEWS: { view: ListView; label: string }[] = [
   { view: "templates", label: "Templates" },
   { view: "commands", label: "Commands" },
   { view: "uplift", label: "Uplift" },
+  { view: "ide", label: "IDE" },
   { view: "api", label: "API surface" },
 ];
 
@@ -13203,6 +13292,23 @@ function BudgetsView({ onOpen }: { onOpen: (id: number) => void }) {
   );
 }
 
+// Only http(s) URLs may become hrefs at render sinks (PR #135 review
+// F-91): the server filters evidence URLs on read, and the sink
+// re-checks so no producer of the evidence shape can hand a view a
+// javascript: href. Returns "" for anything not http(s).
+function safeHttpHref(url: string | null | undefined): string {
+  if (!url) return "";
+  // Parse, don't pattern-match (PR #135 review F-96): the regex let
+  // control-character tricks through; URL parsing canonicalises and
+  // the protocol check is exact. The canonical href is returned.
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -13246,9 +13352,16 @@ function buildPackHtml(pack: ProgrammePackData): string {
       ? "<p>No evidence attached.</p>"
       : `<ul>${pack.evidence
           .map((ev) => {
-            const link = ev.url
-              ? ` · <a href="${escapeHtml(ev.url)}">${escapeHtml(ev.url)}</a>`
-              : "";
+            // The scheme is validated at this sink (PR #135 review
+            // F-58), not just trusted from the server: only http(s)
+            // URLs become hrefs in the downloaded file; anything else
+            // renders as inert text.
+            const safeUrl = safeHttpHref(ev.url) || null;
+            const link = safeUrl
+              ? ` · <a href="${escapeHtml(safeUrl)}">${escapeHtml(safeUrl)}</a>`
+              : ev.url
+                ? ` · ${escapeHtml(ev.url)}`
+                : "";
             const text = ev.textValue ? `<br>${escapeHtml(ev.textValue)}` : "";
             return `<li>[${escapeHtml(ev.kind)}] ${escapeHtml(ev.label)}${link}${text}<br><small>Attached ${escapeHtml(formatTime(ev.createdAt))} · entry #${ev.entryId}</small></li>`;
           })
@@ -13471,11 +13584,11 @@ function PackPanel({ taskId }: { taskId: number }) {
                     <span className="font-medium">
                       [{EVIDENCE_KIND_LABELS[ev.kind]}] {ev.label}
                     </span>
-                    {ev.url ? (
+                    {safeHttpHref(ev.url) ? (
                       <>
                         {" · "}
                         <a
-                          href={ev.url}
+                          href={safeHttpHref(ev.url)}
                           target="_blank"
                           rel="noreferrer"
                           className="underline"
@@ -13484,6 +13597,8 @@ function PackPanel({ taskId }: { taskId: number }) {
                           {ev.url}
                         </a>
                       </>
+                    ) : ev.url ? (
+                      <>{" · "}{ev.url}</>
                     ) : null}
                     {ev.textValue ? <span className="block text-[13px] text-[var(--dim)]">{ev.textValue}</span> : null}
                     <span className="block text-xs text-[var(--dim)]">
@@ -14394,15 +14509,22 @@ function IssueTreeNodes({ nodes, depth }: { nodes: IssueTreeNodeItem[]; depth: n
             style={{ borderColor: "var(--border)", background: "var(--surface-2)" }}
           >
             <span className="ath-data text-xs font-bold">{node.key}</span>
-            <a
-              href={node.url}
-              target="_blank"
-              rel="noreferrer"
-              className="text-sm font-medium underline decoration-dotted underline-offset-2"
-              aria-label={`Open ${node.key} in Linear: ${node.title}`}
-            >
-              {node.title}
-            </a>
+            {node.url ? (
+              <a
+                href={node.url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-sm font-medium underline decoration-dotted underline-offset-2"
+                aria-label={`Open ${node.key} in Linear: ${node.title}`}
+              >
+                {node.title}
+              </a>
+            ) : (
+              // The read-side sanitiser drops non-http(s) URLs to ""
+              // (PR #135 review F-82): render the title as inert text
+              // — an empty href would reload the Space and lose state.
+              <span className="text-sm font-medium">{node.title}</span>
+            )}
             {node.notionUrl && (
               <a
                 href={node.notionUrl}
@@ -14516,7 +14638,10 @@ function PlannerWaveRow({
 
   const setWave = useMutation({
     mutationFn: async (status: WaveStatus) => await api.setWaveStatus({ waveId: wave.id, status }),
-    onError: () => {},
+    // A rejected status change must be visible (PR #135 review
+    // F-83): silently reverting reads as a successful tick.
+    onError: (e) =>
+      onNotify(e instanceof Error ? e.message : "The wave status change was rejected.", "block"),
     onSettled: onDone,
   });
   const planner = useMutation({
@@ -14869,6 +14994,8 @@ function TaskDetail({
   onBack,
   focusEntryId,
   focusPanel,
+  onFocusEntryConsumed,
+  onFocusPanelConsumed,
   onOpenPalette,
   onNotify,
   focusMode,
@@ -14882,6 +15009,8 @@ function TaskDetail({
   onBack: () => void;
   focusEntryId?: number | null;
   focusPanel?: string | null;
+  onFocusEntryConsumed?: () => void;
+  onFocusPanelConsumed?: () => void;
   onOpenPalette: () => void;
   onNotify: (message: string, kind: ToastKind) => void;
   focusMode: boolean;
@@ -14922,6 +15051,15 @@ function TaskDetail({
   // seeds the snapshot — a task that was already done stays quiet.
   const prevDetailRef = useRef<{ wavesDone: number; status: TaskStatus } | null>(null);
   const [celebrate, setCelebrate] = useState(false);
+  // The banner's dismiss timer lives in its own effect keyed only on
+  // `celebrate` (PR #135 follow-up F-102): arming it inside the notify
+  // effect above meant every data refresh cleaned the timer up before
+  // it could fire, so the banner never auto-dismissed.
+  useEffect(() => {
+    if (!celebrate) return;
+    const t = setTimeout(() => setCelebrate(false), 7000);
+    return () => clearTimeout(t);
+  }, [celebrate]);
   useEffect(() => {
     if (!data) return;
     const wavesDone = data.waves.filter((w) => w.status === "done").length;
@@ -14931,8 +15069,6 @@ function TaskDetail({
     if (data.task.status === "done" && prev.status !== "done") {
       setCelebrate(true);
       onNotify(`Programme complete — "${data.task.title}" has ticked every wave.`, "success");
-      const t = setTimeout(() => setCelebrate(false), 7000);
-      return () => clearTimeout(t);
     }
     if (data.task.status === "blocked" && prev.status !== "blocked") {
       onNotify(`Blocked — "${data.task.title}": ${data.task.statusLine}`, "block");
@@ -14956,6 +15092,16 @@ function TaskDetail({
   const positionedRef = useRef(false);
   const pinnedRef = useRef(false);
   const prependAnchorRef = useRef<{ height: number; y: number } | null>(null);
+  // Focus requests already acted on (Wave 74.1 round 2, F-1): each
+  // focusEntryId / focusPanel value is honoured exactly once. The refs
+  // remember the consumed request so a later data refresh cannot
+  // refire the scroll while the parent's state clear is in flight —
+  // and so the panel jump's 80ms timer, once armed, is never cancelled
+  // by an unrelated fetch cycle. A ref resets when its focus value
+  // clears, so a later identical request is honoured again.
+  const handledEntryFocusRef = useRef<number | null>(null);
+  const handledPanelFocusRef = useRef<string | null>(null);
+  const panelFocusTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     saveThreadMemory(taskId, { windowSize: threadWindowSize });
@@ -14992,8 +15138,17 @@ function TaskDetail({
   useEffect(() => {
     if (!data || entryCount === 0) return;
     // A deep link (e.g. from the Verify report) lands on its entry,
-    // growing the window first when the entry sits above it.
-    if (focusEntryId != null) {
+    // growing the window first when the entry sits above it. Once the
+    // positioning has acted, the focus is CONSUMED (PR #135 follow-up
+    // F-103): clearing it in the parent stops every later poll/push
+    // refresh from snapping the reader back to the linked entry. The
+    // request is also marked handled HERE (Wave 74.1 round 2, F-1) so
+    // this effect — which necessarily re-runs on every data refresh —
+    // can never act on the same focus request twice, even before the
+    // parent's clear lands.
+    if (focusEntryId == null) {
+      handledEntryFocusRef.current = null;
+    } else if (handledEntryFocusRef.current !== focusEntryId) {
       const idx = data.entries.findIndex((e) => e.id === focusEntryId);
       if (idx >= 0 && entryCount - idx > threadWindowSize) {
         setThreadWindowSize(entryCount - idx + 10);
@@ -15003,7 +15158,15 @@ function TaskDetail({
       if (el) {
         el.scrollIntoView({ block: "center" });
         positionedRef.current = true;
+        handledEntryFocusRef.current = focusEntryId;
+        onFocusEntryConsumed?.();
         return;
+      }
+      if (idx < 0) {
+        // The linked entry is not in this thread (stale link): consume
+        // the focus so it is not retried on every refresh.
+        handledEntryFocusRef.current = focusEntryId;
+        onFocusEntryConsumed?.();
       }
     }
     // First positioning for this visit: restore the remembered offset for
@@ -15023,7 +15186,7 @@ function TaskDetail({
     if (pinnedRef.current) {
       threadEndRef.current?.scrollIntoView({ block: "end" });
     }
-  }, [data, entryCount, focusEntryId, taskId, threadWindowSize]);
+  }, [data, entryCount, focusEntryId, taskId, threadWindowSize, onFocusEntryConsumed]);
 
   const showEarlierEntries = () => {
     prependAnchorRef.current = {
@@ -15035,15 +15198,47 @@ function TaskDetail({
 
   // Command-palette panel jumps land on the named panel once the task has
   // loaded (panels are anchored by id: waves, panels, telemetry, thread).
+  // The focus is consumed once the jump has fired (PR #135 follow-up
+  // F-103), so later refreshes do not re-scroll to the panel.
+  //
+  // Round 2 (F-1): the timer is armed exactly once per focus request
+  // and is NOT owned by this effect's cleanup. The previous form
+  // returned clearTimeout as the cleanup of an effect that depended on
+  // `data`, so any fetch landing within the 80ms window cancelled the
+  // scroll — and the re-run armed a fresh timer whose fate depended on
+  // the next poll. Now the armed timer lives in a ref, the effect only
+  // arms it when this request has not been handled yet, and it is
+  // cleared only on unmount or when a different panel is requested.
   useEffect(() => {
-    if (!focusPanel || !data) return;
-    const t = setTimeout(() => {
+    if (!focusPanel) {
+      handledPanelFocusRef.current = null;
+      return;
+    }
+    if (!data) return;
+    if (handledPanelFocusRef.current === focusPanel) return;
+    handledPanelFocusRef.current = focusPanel;
+    const panel = focusPanel;
+    if (panelFocusTimerRef.current != null) {
+      window.clearTimeout(panelFocusTimerRef.current);
+    }
+    panelFocusTimerRef.current = window.setTimeout(() => {
+      panelFocusTimerRef.current = null;
       document
-        .getElementById(`task-panel-${focusPanel}`)
+        .getElementById(`task-panel-${panel}`)
         ?.scrollIntoView({ block: "start" });
+      onFocusPanelConsumed?.();
     }, 80);
-    return () => clearTimeout(t);
-  }, [focusPanel, data]);
+  }, [focusPanel, data, onFocusPanelConsumed]);
+
+  useEffect(
+    () => () => {
+      if (panelFocusTimerRef.current != null) {
+        window.clearTimeout(panelFocusTimerRef.current);
+        panelFocusTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["task", taskId] });
@@ -15055,13 +15250,15 @@ function TaskDetail({
   const completeCall = useMutation({
     mutationFn: async (args: { callId: number; body: string; toolStatus: "ok" | "error" }) =>
       await api.completeToolCall({ taskId, ...args }),
-    onError: () => {},
+    onError: (e) =>
+      onNotify(e instanceof Error ? e.message : "The tool-call completion was rejected.", "block"),
     onSettled: invalidate,
   });
 
   const setTaskStatus = useMutation({
     mutationFn: async (status: TaskStatus | null) => await api.setTaskStatus({ taskId, status }),
-    onError: () => {},
+    onError: (e) =>
+      onNotify(e instanceof Error ? e.message : "The task status change was rejected.", "block"),
     onSettled: invalidate,
   });
   // Wave 24: setting Done from the status control takes the same confirm
@@ -15282,7 +15479,10 @@ function TaskDetail({
                     onChange={(e) => setTitleDraft(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") { e.preventDefault(); saveTitle(); }
-                      if (e.key === "Escape") { setEditingTitle(false); setTitleError(""); }
+                      // Escape only cancels the rename (PR #135 review
+                      // F-19): stop it reaching the App-level Escape
+                      // handler, which would also navigate back.
+                      if (e.key === "Escape") { e.stopPropagation(); setEditingTitle(false); setTitleError(""); }
                     }}
                   />
                   <button
@@ -16091,9 +16291,9 @@ function EvidenceBar({ entry, onAttached }: { entry: Entry; onAttached: () => vo
                 {EVIDENCE_KIND_LABELS[ev.kind]}
               </span>
               <span className="font-medium">{ev.label}</span>
-              {ev.url && (
+              {safeHttpHref(ev.url) ? (
                 <a
-                  href={ev.url}
+                  href={safeHttpHref(ev.url)}
                   target="_blank"
                   rel="noreferrer"
                   className="break-all underline"
@@ -16101,7 +16301,9 @@ function EvidenceBar({ entry, onAttached }: { entry: Entry; onAttached: () => vo
                 >
                   {ev.url}
                 </a>
-              )}
+              ) : ev.url ? (
+                <span className="break-all">{ev.url}</span>
+              ) : null}
               {ev.textValue && <span className="break-words text-[var(--dim)]">{ev.textValue}</span>}
             </li>
           ))}

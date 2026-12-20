@@ -10,16 +10,6 @@
 // the tarball requires a visible, reviewable change to the pins in
 // the same PR.
 //
-// What this check does NOT prove (PR #135 review F-3): that the
-// tarball is the platform-issued build. Every pin here lives in the
-// same PR as the tarball, so a PR that swaps the tarball can
-// regenerate them all. That binding comes from outside the PR:
-// scripts/verify-sdk-anchor.mjs compares the tarball against the pin
-// recorded on the base branch — run by console-ci.yml before install
-// and by the base-controlled console-sdk-anchor.yml at the gate —
-// and the deploy step compares it against the platform-issued copy
-// (console/README.md, vendor/PROVENANCE.md).
-//
 // The archive is parsed IN-PROCESS (gunzip + ustar headers) and never
 // extracted: no external tool touches it, nothing is written to disk,
 // and the member list and the hashed contents come from the same byte
