@@ -1297,8 +1297,11 @@ def default_registry(
         ),
         UltrathinkLoopStateReader(env.get("ULTRATHINK_LOOP_STATE_DIR", "")),
     )
-    register_substrate_tools(registry, substrate_client)
+    register_substrate_tools(registry, effective_substrate or substrate_client)
     register_solana_anchor_tools(registry)
+    register_swarm_tools(
+        registry, SwarmClient(SwarmContext(root=env.get("SWARM_ROOT", "")))
+    )
     from omega_prime.tools.cron_admin import register_cron_admin_tools
     from omega_prime.tools.durable_surface import register_durable_surface_tools
     from omega_prime.tools.learning_surface import register_learning_surface_tools

@@ -77,6 +77,7 @@ FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("App packs", PACKS_TOOL_NAMES),
     ("Ultrathink", ULT_TOOL_NAMES),
     ("Substrate", (*SUBSTRATE_TOOL_NAMES, *SOLANA_ANCHOR_TOOL_NAMES)),
+    ("Swarm", SWARM_TOOL_NAMES),
     ("Cron", CRON_ADMIN_TOOL_NAMES),
     ("Learning", LEARNING_TOOL_NAMES),
     ("Durable", DURABLE_TOOL_NAMES),
