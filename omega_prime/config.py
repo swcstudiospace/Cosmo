@@ -14,7 +14,7 @@ Sources, in precedence order (later wins):
 2. An optional ``omega-prime.json`` at the repository root (stdlib json, the
    ``SeatPolicy.load`` precedent). Missing file ⇒ defaults.
 3. ``OMEGA_PRIME_*`` environment overrides, e.g.
-   ``OMEGA_PRIME_PRIME_RLM_ENABLED=1`` sets ``prime.rlm.enabled``.
+   ``OMEGA_PRIME_PRIME_HARNESS_ENABLED=1`` sets ``prime.harness.enabled``.
 
 All flags default off: with every family disabled, Omega Prime behaves
 exactly as it did pre-v10 (LOOP-07).
@@ -33,13 +33,11 @@ from typing import Any
 # family or loop hook; a disabled family is not registered and is absent from
 # the prompt (LOOP-05).
 PRIME_FAMILIES: tuple[str, ...] = (
-    "rlm",
     "harness",
     "goals",
     "heartbeat",
     "autonomous",
     "messaging",
-    "kernel",
 )
 
 _ENV_PREFIX = "OMEGA_PRIME_"

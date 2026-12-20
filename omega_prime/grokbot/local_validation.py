@@ -914,20 +914,9 @@ TARGETED_LOCAL_APPROVALS: tuple[tuple[str, str], ...] = (
     ("autonomous_start", "readiness-local"),
     ("autonomous_stop", "readiness-local"),
     ("agent_message_send", "readiness-local"),
-    ("prime_cell", "readiness-local"),
-    ("prime_bash", "readiness-local"),
-    ("prime_goal", "readiness-local"),
-    ("prime_autonomous", "readiness-local"),
-    ("prime_factory_run", "readiness-local"),
-    ("prime_factory_stop", "readiness-local"),
-    ("prime_factory_resume", "readiness-local"),
     ("cron_job_create", "readiness-local"),
     ("cron_job_remove", "readiness-local"),
     ("autolearn_turn", "readiness-local"),
-    ("rlm_spawn", "readiness-local"),
-    ("rlm_create_session", "readiness-local"),
-    ("rlm_delete_subagent", "readiness-local"),
-    ("rlm_rename", "readiness-local"),
     ("omega_dispatch", "readiness-local"),
     ("omega_jobs_cancel", "readiness-local"),
 )
@@ -936,12 +925,7 @@ TARGETED_LOCAL_APPROVALS: tuple[tuple[str, str], ...] = (
 Every entry is an approval-gated local operation actually used by the frozen
 workflow/Prime scenarios, verified against the registry ``requires_approval``
 sets: in-memory systems/quality decisions, local lead/harness/goal/heartbeat/
-autonomous/messaging/cron/learning writes, RLM writes (which name the
-unconfigured provider truthfully), local Prime cell/bash/goal/controller
-operations per prime/kernel.py local semantics, and fixture-local factory
-verbs whose genuine safe limit is the absent run_child in the fresh owned
-runtime (a grant producing spurious ok surfaces as failure; approval refusal
-would mask the real prerequisite). ``omega_dispatch`` and
+autonomous/messaging/cron/learning writes. ``omega_dispatch`` and
 ``omega_jobs_cancel`` are granted so the probe can see the handler's own
 refusal (confirm token unset, fleet coordinator unset). That grant does not
 authorize a coordinator call. Never external-service authorization (no
@@ -1072,17 +1056,13 @@ def _prime_gated_names() -> dict[str, tuple[str, ...]]:
     from omega_prime.tools.goals import GOAL_TOOL_NAMES
     from omega_prime.tools.harness import HARNESS_TOOL_NAMES
     from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
-    from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
-    from omega_prime.tools.rlm import RLM_TOOL_NAMES
 
     return {
-        "rlm": tuple(RLM_TOOL_NAMES),
         "harness": tuple(HARNESS_TOOL_NAMES),
         "goals": tuple(GOAL_TOOL_NAMES),
         "heartbeat": tuple(HEARTBEAT_TOOL_NAMES),
         "autonomous": tuple(AUTONOMOUS_TOOL_NAMES),
         "messaging": tuple(MESSAGING_TOOL_NAMES),
-        "kernel": tuple(KERNEL_TOOL_NAMES),
     }
 
 

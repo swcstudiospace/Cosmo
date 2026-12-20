@@ -1,14 +1,13 @@
 # Shared slash-command grammar
 
-Applies to every skill in this directory, including the seven hat skills
-(`black-specter`, `black-wraith`, `blue-sentinel`, `blue-warden`,
-`white-arbiter`, `white-auditor`, `dark-purple`). Per-skill files set the
+Applies to every skill in this directory, including the hat skill
+(`dark-purple`). Per-skill files set the
 order of operations; this file sets the language rules. When the two
 conflict, the skill file wins for its own command.
 
 ## Quoted-argument parsing
 
-Double quotes group words into one argument (`/blue-warden "missing
+Double quotes group words into one argument (`/dark-purple "missing
 security headers" --target example.com` parses as scope `missing security
 headers`, target `example.com`). Single quotes group the same way. An
 unterminated quote is an error: quote the text back and ask for a retype
@@ -28,8 +27,8 @@ instead of guessing.
 ## Unknown-command fallback
 
 If the first word after `/` matches no known slash, run nothing. Reply
-with the three closest matches by name (for example, `/black-spectre`
-suggests `/black-specter`, `/black-wraith`, `/blue-sentinel`) plus the
+with the three closest matches by name (for example, `/dark-purpel`
+suggests `/dark-purple`) plus the
 full `/tempest-help` list.
 
 ## Ack, progress, completion lifecycle

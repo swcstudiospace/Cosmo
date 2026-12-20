@@ -12,7 +12,6 @@ import pytest
 from omega_prime.agent.conversation_loop import Agent, run_conversation
 from omega_prime.agent.curator import review_turn
 from omega_prime.agent.model import ScriptedModel
-from omega_prime.agent.runtime import OmegaPrimeAgent
 from omega_prime.memory.backends import (
     LocalRecord,
     decode_local_record,
@@ -96,10 +95,6 @@ from omega_prime.tools.packs import (
     register_packs_tools,
 )
 from omega_prime.tools.platform import PLATFORM_TOOL_NAMES, register_platform_tools
-from omega_prime.tools.prime_runtime import (
-    KERNEL_TOOL_NAMES,
-    register_prime_kernel_tools,
-)
 from omega_prime.tools.quality import (
     QUALITY_TOOL_NAMES,
     QualityClient,
@@ -113,7 +108,6 @@ from omega_prime.tools.redteam import (
     register_redteam_tools,
 )
 from omega_prime.tools.registry import ToolRegistry
-from omega_prime.tools.rlm import RLM_TOOL_NAMES, register_rlm_tools
 from omega_prime.tools.sandbox_control import (
     SANDBOX_TOOL_NAMES,
     register_sandbox_control_tools,
@@ -654,21 +648,11 @@ def test_offered_schemas_include_growth_names_and_omit_an_extra_tool(tmp_path: P
     register_capacity_tools(registry)
     register_dispatch_tools(registry)
     register_sandbox_control_tools(registry)
-    register_rlm_tools(
-        registry,
-        OmegaPrimeAgent(
-            ScriptedModel([]), registry=ToolRegistry(), session_dir=tmp_path / "rlm"
-        ),
-        run_child=lambda prompt, model=None, thinking=None: "ok",
-    )
     register_harness_tools(registry, tmp_path)
     register_goal_tools(registry, tmp_path)
     register_heartbeat_tools(registry, tmp_path)
     register_autonomous_tools(registry, tmp_path)
     register_messaging_tools(registry, "test-session")
-    register_prime_kernel_tools(
-        registry, tmp_path, run_child=lambda prompt, model=None, thinking=None: "ok"
-    )
     register_redteam_tools(registry, RedteamClient(RedteamContext()))
     registry.register(
         "not_on_roster",
@@ -703,13 +687,11 @@ def test_offered_schemas_include_growth_names_and_omit_an_extra_tool(tmp_path: P
         + CAPACITY_TOOL_NAMES
         + DISPATCH_TOOL_NAMES
         + SANDBOX_TOOL_NAMES
-        + RLM_TOOL_NAMES
         + HARNESS_TOOL_NAMES
         + GOAL_TOOL_NAMES
         + HEARTBEAT_TOOL_NAMES
         + AUTONOMOUS_TOOL_NAMES
         + MESSAGING_TOOL_NAMES
-        + KERNEL_TOOL_NAMES
         + REDTEAM_TOOL_NAMES
     )
     offered = offered_schemas(registry, roster)

@@ -36,11 +36,9 @@ from omega_prime.tools.mobile import MOBILE_TOOL_NAMES
 from omega_prime.tools.omega_command import OMEGA_COMMAND_TOOL_NAMES
 from omega_prime.tools.packs import PACKS_TOOL_NAMES
 from omega_prime.tools.platform import PLATFORM_TOOL_NAMES
-from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
 from omega_prime.tools.quality import QUALITY_TOOL_NAMES
 from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
 from omega_prime.tools.registry import ToolRegistry
-from omega_prime.tools.rlm import RLM_TOOL_NAMES
 from omega_prime.tools.sandbox_control import SANDBOX_TOOL_NAMES
 from omega_prime.tools.substrate_tools import SUBSTRATE_TOOL_NAMES
 from omega_prime.tools.systems import SYS_TOOL_NAMES
@@ -82,13 +80,11 @@ FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Durable", DURABLE_TOOL_NAMES),
     ("Engine", (*CAPACITY_TOOL_NAMES, *DISPATCH_TOOL_NAMES)),
     ("Sandbox", SANDBOX_TOOL_NAMES),
-    ("RLM", RLM_TOOL_NAMES),
     ("Harness", HARNESS_TOOL_NAMES),
     ("Goals", GOAL_TOOL_NAMES),
     ("Heartbeat", HEARTBEAT_TOOL_NAMES),
     ("Autonomous", AUTONOMOUS_TOOL_NAMES),
     ("Messaging", MESSAGING_TOOL_NAMES),
-    ("Kernel", KERNEL_TOOL_NAMES),
     ("Red Team", REDTEAM_TOOL_NAMES),
 )
 
@@ -107,7 +103,7 @@ def full_inventory_registry(root: Path, home: Path) -> ToolRegistry:
     live-parent families, so asking it for absent tools would invent
     default-false/empty metadata (WARN-03). The catalog instead registers the
     actual family definitions: real ``register_*`` calls against the real
-    root, a throwaway session registry for messaging, an unbound RLM parent —
+    root, a throwaway session registry for messaging —
     and ``delegate_task`` comes from the default registry itself, which
     registers it on the in-process desk parent (DESK-03). Handlers are never
     dispatched here, so no capability operation executes during generation.
@@ -118,13 +114,11 @@ def full_inventory_registry(root: Path, home: Path) -> ToolRegistry:
     from omega_prime.tools.goals import register_goal_tools
     from omega_prime.tools.harness import register_harness_tools
     from omega_prime.tools.heartbeat import register_heartbeat_tools
-    from omega_prime.tools.prime_runtime import register_prime_kernel_tools
     from omega_prime.tools.redteam import (
         RedteamClient,
         RedteamContext,
         register_redteam_tools,
     )
-    from omega_prime.tools.rlm import register_rlm_tools
 
     registry = default_registry(root, home)
     register_harness_tools(registry, root, enabled=True)
@@ -132,8 +126,6 @@ def full_inventory_registry(root: Path, home: Path) -> ToolRegistry:
     register_heartbeat_tools(registry, root, enabled=True)
     register_autonomous_tools(registry, root, enabled=True)
     register_messaging_tools(registry, "catalog", session_registry=SessionRegistry())
-    register_rlm_tools(registry, None)
-    register_prime_kernel_tools(registry, root)
     register_redteam_tools(registry, RedteamClient(RedteamContext()))
     return registry
 
