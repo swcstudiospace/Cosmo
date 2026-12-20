@@ -652,7 +652,7 @@ def test_loop_sessions_list_enumerates_newest_first(tmp_path):
     with pytest.raises(ValueError):
         reader.sessions_list(limit=0)
     with pytest.raises(ValueError):
-        reader.sessions_list(limit="5")
+        reader.sessions_list(limit="5")  # type: ignore[arg-type]  # deliberate: runtime validation probe
 
 
 def test_loop_session_get_status_plan_graph(tmp_path):

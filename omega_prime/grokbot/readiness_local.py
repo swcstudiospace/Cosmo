@@ -1668,6 +1668,35 @@ def _service_blocks(probe: ReadinessProbe) -> None:
         ),
         "checkout root is owned but empty; nothing shelled out",
     )
+    listed = probe.emulator.execute_tool("ult_sessions_list", {})
+    probe.check(
+        listed.get("status") == "error" and "not_configured" in str(listed),
+        f"ult_sessions_list must report the loop state dir unset, got {listed}",
+    )
+    fetched = probe.emulator.execute_tool(
+        "ult_session_get",
+        {"session_id": "00000000-0000-0000-0000-000000000000"},
+    )
+    probe.check(
+        fetched.get("status") == "error" and "not_configured" in str(fetched),
+        f"ult_session_get must report the loop state dir unset, got {fetched}",
+    )
+    probe.record(
+        "ultrathink session-read unconfigured shape",
+        ("ult_sessions_list", "ult_session_get"),
+        "negative coverage only: both read verbs returned the "
+        "not_configured envelope before any file read",
+    )
+    probe.blocked(
+        "ultrathink session reads need the loop state dir",
+        ("ult_sessions_list", "ult_session_get"),
+        (
+            "client-loop session state files (ULTRATHINK_LOOP_STATE_DIR; "
+            "unset in the local profile, verified by the not_configured "
+            "envelope)",
+        ),
+        "no state dir injected; nothing read",
+    )
     probe.blocked(
         "ultrathink tracker verbs need CLI and state",
         ("ult_track_complete", "ult_session_mark"),
