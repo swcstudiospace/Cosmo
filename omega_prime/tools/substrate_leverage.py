@@ -178,13 +178,32 @@ def _argument_envelope(argument: str, resource: str, surface: str) -> dict:
     )
 
 
+# Collection fields whose per-item entries are shaped by these tools
+# (warehouse tables/hits, memory entries, corpus chunks, fabric
+# resources). Degraded detection scans exactly one level into these
+# collections — the payload shapes the leverage tools consume — and
+# never recurses into arbitrary nested user data.
+_NESTED_COLLECTION_FIELDS = ("tables", "hits", "entries", "chunks", "resources")
+
+
+def _unavailable_block(unavailable: Any, source_field: str) -> dict | None:
+    if isinstance(unavailable, list) and unavailable:
+        reason = "; ".join(str(item) for item in unavailable if item)
+        return _degraded_block(True, reason or None, source_field)
+    return None
+
+
 def _detect_degraded(payload: Any) -> dict:
     """Find an upstream degraded marker in a payload (section 4 rule 1).
 
     Recognised shapes: ``degraded: true`` (reason in ``reason``), a
-    ``degraded`` count above zero inside a ``detail`` block, and a
+    ``degraded`` count above zero inside a ``detail`` block, a
     non-empty ``unavailable`` list inside an otherwise successful
-    payload. Returns a degraded block; never guesses a reason.
+    payload, and a non-empty ``unavailable`` list nested inside an
+    entry of one of the shaped collections in
+    ``_NESTED_COLLECTION_FIELDS`` (for example ``tables[].unavailable``,
+    the per-table shape of the ``migration_health`` marker). Returns a
+    degraded block; never guesses a reason.
     """
     if not isinstance(payload, dict):
         return _degraded_block(False)
@@ -200,10 +219,21 @@ def _detect_degraded(payload: Any) -> dict:
         ):
             return _degraded_block(True, detail.get("reason"), "detail.degraded")
     for container in (payload, detail if isinstance(detail, dict) else {}):
-        unavailable = container.get("unavailable")
-        if isinstance(unavailable, list) and unavailable:
-            reason = "; ".join(str(item) for item in unavailable if item)
-            return _degraded_block(True, reason or None, "unavailable")
+        block = _unavailable_block(container.get("unavailable"), "unavailable")
+        if block is not None:
+            return block
+    for field in _NESTED_COLLECTION_FIELDS:
+        entries = payload.get(field)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            block = _unavailable_block(
+                entry.get("unavailable"), f"{field}[].unavailable"
+            )
+            if block is not None:
+                return block
     return _degraded_block(False)
 
 
@@ -585,16 +615,22 @@ def _warehouse_timestamp(payload: dict) -> str | None:
 
 
 # --------------------------------------------------------------------------
-# Fabric status: one envelope per reported resource
+# Fabric status: one envelope per resource in the known leverage set
 # --------------------------------------------------------------------------
 
 
 def leverage_fabric_status(client: Any) -> list:
-    """One envelope per leverage resource reported by ``fabric_status``.
+    """One envelope per leverage resource in the known fabric set.
 
     Health-level depth only: TimescaleDB, GreptimeDB, DragonflyDB and
     Anda are reported at health depth through this surface, and their
     envelopes name ``fabric_status`` as the surface that answered.
+
+    A known resource that is entirely absent from the payload still
+    gets an envelope (architecture section 3: one envelope per
+    resource): ``status: unknown``, ``data: null``, an error naming
+    the absence, and degraded inactive. Silence about a missing
+    resource would be indistinguishable from "not a resource".
     """
     try:
         payload = client.fabric_status()
@@ -616,6 +652,7 @@ def leverage_fabric_status(client: Any) -> list:
     )
     resources = payload.get("resources")
     envelopes: list[dict] = []
+    seen: set[str] = set()
     if isinstance(resources, list):
         for entry in resources:
             if not isinstance(entry, dict):
@@ -628,7 +665,21 @@ def leverage_fabric_status(client: Any) -> list:
             )
             if instance is None:
                 continue
+            seen.add(instance)
             envelopes.append(_fabric_envelope(instance, entry, checked_at))
+    for instance in _FABRIC_INSTANCES.values():
+        if instance not in seen:
+            envelopes.append(
+                _envelope(
+                    "unknown",
+                    instance,
+                    "fabric_status",
+                    error=_cap_error(
+                        "unknown: resource absent from fabric payload"
+                    ),
+                    timestamp=checked_at,
+                )
+            )
     return envelopes
 
 

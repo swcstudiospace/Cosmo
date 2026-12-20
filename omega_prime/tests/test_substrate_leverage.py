@@ -335,6 +335,76 @@ def test_degraded_marker_without_reason_still_active() -> None:
     assert "schema_migrations" in envelope["degraded"]["reason"]
 
 
+def test_warehouse_nested_unavailable_in_table_entry_is_degraded() -> None:
+    # Wave 4 verification case (c2) / defect D2: the migration_health
+    # unavailable marker (evidence 13/30) nested inside a warehouse
+    # table entry must still trip the degraded rule; the fail-soft
+    # table data is not presented as answering data.
+    client = FakeClient(
+        {
+            "warehouse_status": {
+                "state": "ok",
+                "configured": True,
+                "database": "substrate_warehouse",
+                "tables": [
+                    {
+                        "table": "wh_sync_runs",
+                        "rows": 220,
+                        "newestIngestedAt": "2026-12-19 23:02:15.547000",
+                        "unavailable": [
+                            "index: schema_migrations could not be read"
+                        ],
+                    }
+                ],
+            }
+        }
+    )
+    envelope = leverage_warehouse(client)
+    _assert_envelope(envelope, "warehouse_status")
+    assert envelope["status"] == "unknown"
+    assert envelope["data"] is None
+    assert envelope["error"] is None
+    assert envelope["degraded"] == {
+        "active": True,
+        "reason": "index: schema_migrations could not be read",
+        "source_field": "tables[].unavailable",
+    }
+    assert envelope["provenance"]["state"] == "ok"
+    assert envelope["provenance"]["freshness"] == "mirror"
+
+
+def test_warehouse_empty_unavailable_list_in_table_entry_is_not_a_marker() -> None:
+    # Control: an empty unavailable list is the field present but
+    # carrying no marker (the migration_health shape with nothing
+    # unreadable); it must not trip the degraded rule.
+    client = FakeClient(
+        {
+            "warehouse_status": {
+                "state": "ok",
+                "configured": True,
+                "database": "substrate_warehouse",
+                "tables": [
+                    {
+                        "table": "wh_sync_runs",
+                        "rows": 220,
+                        "newestIngestedAt": "2026-12-19 23:02:15.547000",
+                        "unavailable": [],
+                    }
+                ],
+            }
+        }
+    )
+    envelope = leverage_warehouse(client)
+    _assert_envelope(envelope, "warehouse_status")
+    assert envelope["status"] == "reachable-and-answering"
+    assert envelope["degraded"] == {
+        "active": False,
+        "reason": None,
+        "source_field": None,
+    }
+    assert envelope["data"]["tables"][0]["table"] == "wh_sync_runs"
+
+
 # ---------------------------------------------------------------------------
 # Fabric status: one envelope per resource, health-level depth
 # ---------------------------------------------------------------------------
@@ -386,17 +456,27 @@ def test_fabric_status_one_envelope_per_leverage_resource() -> None:
     envelopes = leverage_fabric_status(client)
     instances = [envelope["provenance"]["instance"] for envelope in envelopes]
     # tei is not one of the eight leverage resources: no envelope for it.
+    # The four reported resources come first, in payload order; the
+    # three known resources the payload omits (lightrag, hindsight,
+    # databend) follow as absence envelopes (defect D1).
     assert instances == [
         "substrate-dragonflydb",
         "substrate-timescaledb",
         "substrate-greptimedb",
         "substrate-anda",
+        "substrate-lightrag",
+        "substrate-hindsight",
+        "substrate-databend",
     ]
-    for envelope in envelopes:
+    for envelope in envelopes[:4]:
         _assert_envelope(envelope, "fabric_status")
         assert envelope["status"] == "reachable-and-answering"
         assert envelope["provenance"]["state"] == "ok"
         assert envelope["provenance"]["timestamp"] == "2026-12-19T23:05:07.263Z"
+    for envelope in envelopes[4:]:
+        _assert_envelope(envelope, "fabric_status")
+        assert envelope["status"] == "unknown"
+        assert envelope["data"] is None
     assert client.count("fabric_status") == 1
 
 
@@ -420,7 +500,9 @@ def test_fabric_unavailable_probe_is_unknown_and_degraded() -> None:
     }
     client = FakeClient({"fabric_status": payload})
     envelopes = leverage_fabric_status(client)
-    greptime, databend = envelopes
+    by_instance = {e["provenance"]["instance"]: e for e in envelopes}
+    greptime = by_instance["substrate-greptimedb"]
+    databend = by_instance["substrate-databend"]
     assert greptime["status"] == "unknown"
     assert greptime["data"] is None
     assert greptime["degraded"]["active"] is True
@@ -429,6 +511,109 @@ def test_fabric_unavailable_probe_is_unknown_and_degraded() -> None:
     # Sibling envelopes are unaffected by one resource's degradation.
     assert databend["status"] == "reachable-and-answering"
     assert databend["degraded"]["active"] is False
+
+
+# Full fabric payload shaped from evidence 24 (2026-12-20 probe): all
+# seven leverage resources present and ok, plus the non-leverage tei.
+_FABRIC_FULL_PAYLOAD = {
+    "checkedAt": "2026-12-20T00:36:13.746Z",
+    "resources": [
+        {
+            "resource": "dragonfly",
+            "state": "ok",
+            "source": "health().dragonflyReadiness",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+        },
+        {
+            "resource": "timescaledb-index",
+            "state": "ok",
+            "source": "health().index",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+        },
+        {
+            "resource": "greptime",
+            "state": "ok",
+            "source": "health().greptime",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+        },
+        {
+            "resource": "lightrag",
+            "state": "ok",
+            "source": "health().planes.lightrag",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+        },
+        {
+            "resource": "hindsight",
+            "state": "ok",
+            "source": "health().planes.hindsight",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+        },
+        {
+            "resource": "anda",
+            "state": "ok",
+            "source": "probe().anda",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+            "detail": {
+                "version": "0.14.2",
+                "lifecycle": "ready",
+                "operations": {"success": 134, "degraded": 0},
+            },
+        },
+        {
+            "resource": "tei",
+            "state": "unavailable",
+            "source": "probe().tei: timeout",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+        },
+        {
+            "resource": "databend",
+            "state": "ok",
+            "source": "probe().databend",
+            "checkedAt": "2026-12-20T00:36:13.746Z",
+        },
+    ],
+}
+
+
+def test_fabric_missing_resource_gets_unknown_absence_envelope() -> None:
+    # Wave 4 verification case (b) / defect D1: evidence 24 payload
+    # with the anda entry removed entirely. Absence must be
+    # representable: one envelope per known resource, anda's naming
+    # its own absence.
+    payload = {
+        "checkedAt": _FABRIC_FULL_PAYLOAD["checkedAt"],
+        "resources": [
+            entry
+            for entry in _FABRIC_FULL_PAYLOAD["resources"]
+            if entry["resource"] != "anda"
+        ],
+    }
+    client = FakeClient({"fabric_status": payload})
+    envelopes = leverage_fabric_status(client)
+    assert len(envelopes) == 7
+    by_instance = {e["provenance"]["instance"]: e for e in envelopes}
+    assert set(by_instance) == {
+        "substrate-dragonflydb",
+        "substrate-timescaledb",
+        "substrate-greptimedb",
+        "substrate-lightrag",
+        "substrate-hindsight",
+        "substrate-anda",
+        "substrate-databend",
+    }
+    anda = by_instance["substrate-anda"]
+    _assert_envelope(anda, "fabric_status")
+    assert anda["status"] == "unknown"
+    assert anda["data"] is None
+    assert anda["error"] == "unknown: resource absent from fabric payload"
+    assert anda["degraded"] == {"active": False, "reason": None, "source_field": None}
+    assert anda["provenance"]["timestamp"] == "2026-12-20T00:36:13.746Z"
+    assert anda["provenance"]["state"] is None
+    # Present resources are unaffected by the sibling's absence.
+    for instance, envelope in by_instance.items():
+        if instance != "substrate-anda":
+            assert envelope["status"] == "reachable-and-answering"
+    assert client.count("fabric_status") == 1
 
 
 def test_fabric_status_error_maps_to_single_envelope() -> None:
