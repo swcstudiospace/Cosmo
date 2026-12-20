@@ -653,6 +653,7 @@ def test_offered_schemas_include_growth_names_and_omit_an_extra_tool(tmp_path: P
     register_ultrathink_tools(registry, UltrathinkClient(UltrathinkContext()))
     register_substrate_tools(registry, SubstrateClient())
     register_solana_anchor_tools(registry)
+    register_swarm_tools(registry, SwarmClient(SwarmContext()))
     register_cron_admin_tools(registry, tmp_path)
     register_learning_surface_tools(registry, tmp_path)
     register_durable_surface_tools(registry, tmp_path)
@@ -693,6 +694,7 @@ def test_offered_schemas_include_growth_names_and_omit_an_extra_tool(tmp_path: P
         + ULT_TOOL_NAMES
         + SUBSTRATE_TOOL_NAMES
         + SOLANA_ANCHOR_TOOL_NAMES
+        + SWARM_TOOL_NAMES
         + CRON_ADMIN_TOOL_NAMES
         + LEARNING_TOOL_NAMES
         + DURABLE_TOOL_NAMES
