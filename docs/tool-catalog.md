@@ -915,6 +915,30 @@ Mark a node completed and drop its claim. Requires approval.
 
 Refresh the lease TTL for an active claim using its lease_id.
 
+## substrate_solana_anchor_construct
+
+- Family: Substrate
+- Approval: not required
+- Required params: content_hash, timestamp, correlation_id, task_id, programme_id
+
+Build a canonical Solana devnet anchor payload and its SHA-256 anchor hash (local, pure). Devnet state can reset; an anchor is evidence of submission, not permanence.
+
+## substrate_solana_anchor_verify
+
+- Family: Substrate
+- Approval: not required
+- Required params: record
+
+Verify a Solana devnet anchor record by re-deriving its canonical form and hash and comparing them. Records read from the wh_anchors warehouse mirror must pass freshness mirror or stale, never live. Devnet state can reset; an anchor is evidence of submission, not permanence.
+
+## substrate_solana_anchor_submit
+
+- Family: Substrate
+- Approval: not required
+- Required params: none
+
+Submit a Solana devnet anchor. NOT CONFIGURED by design: always returns the not_configured envelope naming the owner activation switch (W64) and performs no network call. Takes an opaque signer reference only; this tool cannot hold key material. Devnet state can reset; an anchor is evidence of submission, not permanence.
+
 ## cron_jobs_list
 
 - Family: Cron

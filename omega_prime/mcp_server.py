@@ -107,6 +107,7 @@ from omega_prime.tools.quality import (
     register_quality_tools,
 )
 from omega_prime.tools.registry import ToolRegistry
+from omega_prime.tools.solana_anchor import register_solana_anchor_tools
 from omega_prime.tools.substrate_tools import (
     docs_search as _shape_substrate_docs,
 )
@@ -1283,6 +1284,7 @@ def default_registry(
         ),
     )
     register_substrate_tools(registry, substrate_client)
+    register_solana_anchor_tools(registry)
     from omega_prime.tools.cron_admin import register_cron_admin_tools
     from omega_prime.tools.durable_surface import register_durable_surface_tools
     from omega_prime.tools.learning_surface import register_learning_surface_tools
