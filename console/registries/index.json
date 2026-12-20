@@ -1,0 +1,78 @@
+{
+  "schema": "omega-prime-console/vendored-registries/v1",
+  "generatedAt": "2026-12-17T10:06:53.914Z",
+  "generatedBy": "console/scripts/vendor-registries.mjs",
+  "note": "Vendored pins: each registry below is a copy of that project's registry of record at the pinned commit, vendored into this repo. A pin is NOT the live deployed version — it is the version this console build ships with, and the palette labels it as such.",
+  "registries": [
+    {
+      "project": "omega-prime",
+      "title": "Omega Prime",
+      "sourceRepo": "swcstudiospace/Omega-Prime",
+      "pinnedCommit": "ab02701235d98d9e8fe4acae2a3330900a80348a",
+      "status": "extracted",
+      "entryCount": 62,
+      "extractedAt": "2026-12-17T10:06:53.914Z",
+      "manifest": "registries/omega-prime/commands.manifest.json"
+    },
+    {
+      "project": "core",
+      "title": "Core (gsd-pstack)",
+      "sourceRepo": "swcstudiospace/gsd-pstack",
+      "pinnedCommit": "2833fc8ca1d806464de94512a1ab423d61609683",
+      "status": "extracted",
+      "entryCount": 79,
+      "extractedAt": "2026-12-17T10:06:53.914Z",
+      "manifest": "registries/core/commands.manifest.json"
+    },
+    {
+      "project": "ultrathink",
+      "title": "Ultrathink",
+      "sourceRepo": "swcstudiospace/claude-ultrathink",
+      "pinnedCommit": "028e4807007720851f3faa328c0a0fc2e23d566d",
+      "status": "extracted",
+      "entryCount": 8,
+      "extractedAt": "2026-12-17T10:06:53.914Z",
+      "manifest": "registries/ultrathink/commands.manifest.json"
+    },
+    {
+      "project": "realm",
+      "title": "Agent Realm",
+      "sourceRepo": "swcstudiospace/realm",
+      "pinnedCommit": "259f454bd697ecdc290cdd4682304df7e50a3445",
+      "status": "extracted",
+      "entryCount": 37,
+      "extractedAt": "2026-12-17T10:06:53.914Z",
+      "manifest": "registries/realm/commands.manifest.json"
+    },
+    {
+      "project": "substrate",
+      "title": "Agent Substrate",
+      "sourceRepo": "swcstudiospace/agent-substrate",
+      "pinnedCommit": "3611fb09a86b0c7583b1d39fc512d379098a1dbd",
+      "status": "extracted",
+      "entryCount": 94,
+      "extractedAt": "2026-12-17T10:06:53.914Z",
+      "manifest": "registries/substrate/commands.manifest.json"
+    },
+    {
+      "project": "swarm",
+      "title": "Agent Swarm",
+      "sourceRepo": "swcstudiospace/swarm",
+      "pinnedCommit": "a575bd024372d130129757407746501836788f6a",
+      "status": "extracted",
+      "entryCount": 12,
+      "extractedAt": "2026-12-17T10:06:53.914Z",
+      "manifest": "registries/swarm/commands.manifest.json"
+    },
+    {
+      "project": "code-actions",
+      "title": "Code Actions",
+      "sourceRepo": "swcstudiospace/.github",
+      "pinnedCommit": "a2bc5659a1e5d757fb7c0c6c39994a1be3b2e649",
+      "status": "extracted",
+      "entryCount": 49,
+      "extractedAt": "2026-12-17T10:06:53.914Z",
+      "manifest": "registries/code-actions/commands.manifest.json"
+    }
+  ]
+}

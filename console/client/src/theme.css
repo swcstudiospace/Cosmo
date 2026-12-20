@@ -1,0 +1,278 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+/* Agent Tasks Harness — terminal treatment (Wave 23): near-black neutral
+   ground, hairline borders, and a low-chroma discipline in both colour
+   schemes: neutrals carry the UI and colour appears only where it encodes
+   status, presence or diff state (signal green, amber, red). Data — ids,
+   hashes, timestamps, tool names, status lines — renders in the mono face
+   (Tailwind's font-mono stack) via the .ath-data class and targeted
+   font-mono utilities in the components. */
+:root {
+  color-scheme: dark;
+  --bg: #0b0c0f;
+  --surface: #14161b;
+  --surface-2: #1a1d24;
+  --text: #eceef1;
+  --dim: #9aa1ad;
+  --border: #23262e;
+  --accent: #4ade80;
+  --on-accent: #06281a;
+  --warn: #f5b83d;
+  --danger: #f87171;
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+/* Light parity (Wave 23): the same terminal treatment on a light ground.
+   Status colours move to their 700-shade equivalents so they keep at
+   least 4.5:1 contrast as text on the light surfaces; the dark values
+   above are unchanged. Code and diff blocks keep their dark ground in
+   both schemes — they are terminal panes, not chrome. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #f3f4f5;
+    --surface: #ffffff;
+    --surface-2: #e9ebee;
+    --text: #16181d;
+    --dim: #57606c;
+    --border: #d7dae0;
+    --accent: #15803d;
+    --on-accent: #ffffff;
+    --warn: #b45309;
+    --danger: #dc2626;
+  }
+}
+
+/* — Wave 23 view preferences: density + text size ————————————————————————
+   The App root carries data-density / data-font attributes. Density works
+   by tightening Tailwind's --spacing base, so every padding, margin and
+   gap in the app scales together; text size works by overriding the
+   --text-* scale the utilities read. Dense is the default density (the
+   App initialises to it); comfortable restores the stock spacing. */
+[data-density="dense"] {
+  --spacing: 0.21875rem;
+}
+[data-density="comfortable"] {
+  --spacing: 0.25rem;
+}
+[data-font="s"] {
+  --text-xs: 11px;
+  --text-xs--line-height: 15px;
+  --text-sm: 13px;
+  --text-sm--line-height: 19px;
+  --text-base: 15px;
+  --text-base--line-height: 23px;
+  --text-lg: 17px;
+  --text-lg--line-height: 26px;
+  --text-xl: 19px;
+  --text-xl--line-height: 27px;
+  --text-2xl: 22px;
+  --text-2xl--line-height: 30px;
+  --text-3xl: 28px;
+  --text-3xl--line-height: 34px;
+}
+[data-font="l"] {
+  --text-xs: 13px;
+  --text-xs--line-height: 18px;
+  --text-sm: 15px;
+  --text-sm--line-height: 22px;
+  --text-base: 17px;
+  --text-base--line-height: 26px;
+  --text-lg: 19px;
+  --text-lg--line-height: 30px;
+  --text-xl: 21px;
+  --text-xl--line-height: 30px;
+  --text-2xl: 26px;
+  --text-2xl--line-height: 34px;
+  --text-3xl: 32px;
+  --text-3xl--line-height: 38px;
+}
+
+/* Mono face for data (Wave 23): ids, hashes, timestamps, tool names and
+   status lines. Same stack as Tailwind's font-mono utility. */
+.ath-data {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyboard cursor in the programmes list (Wave 23): j/k move it, Enter
+   opens. Outline only — no transform — so it is reduced-motion safe. */
+.ath-kbd-cursor {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* — Wave 21 motion core ————————————————————————————————————————————————————
+   Every animation below moves transform and opacity only (the wave check
+   draw is the one requested exception: an SVG stroke reveal). Under
+   prefers-reduced-motion all of it collapses to instant, final states. */
+@keyframes ath-view-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes ath-pulse-soft {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.78); }
+}
+@keyframes ath-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+@keyframes ath-toast-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes ath-ticker-in {
+  from { opacity: 0; transform: translateX(10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes ath-glow-ring {
+  from { opacity: 0.55; transform: scale(1); }
+  to { opacity: 0; transform: scale(2); }
+}
+@keyframes ath-check-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes ath-celebrate-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+/* Uplift graph nodes (Wave 32): each node fades/slides in with a small
+   per-node delay set inline; transform + opacity only. */
+@keyframes ath-node-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.ath-view-enter { animation: ath-view-in 0.3s ease-out both; }
+.ath-presence-live { animation: ath-pulse-soft 2.2s ease-in-out infinite; }
+.ath-presence-feed-dark { animation: ath-breathe 4s ease-in-out infinite; }
+.ath-presence-stalled { animation: ath-pulse-soft 1.1s ease-in-out infinite; }
+.ath-toast { animation: ath-toast-in 0.25s ease-out both; }
+.ath-ticker-item { animation: ath-ticker-in 0.3s ease-out both; }
+.ath-wave-bar { transition: transform 0.6s ease; }
+.ath-wave-glow { animation: ath-glow-ring 1.1s ease-out both; }
+.ath-check-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+  animation: ath-check-draw 0.45s ease-out both;
+}
+.ath-celebrate { animation: ath-celebrate-in 0.45s ease-out both; }
+.ath-node-in { animation: ath-node-in 0.35s ease-out both; }
+
+/* — Wave 22 data display ———————————————————————————————————————————————————
+   Call-tree groups collapse with an animated height (grid-rows 0fr → 1fr)
+   while the inner content only fades/slides (transform + opacity). Hover
+   cards pop with transform + opacity only. */
+@keyframes ath-pop-in {
+  from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.ath-hover-card { animation: ath-pop-in 0.16s ease-out both; }
+.ath-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 0.35s ease, opacity 0.3s ease;
+}
+.ath-collapse-open { grid-template-rows: 1fr; opacity: 1; }
+.ath-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+  transform: translateY(-4px);
+  transition: transform 0.35s ease;
+}
+.ath-collapse-open .ath-collapse-inner { transform: translateY(0); }
+
+/* — Wave 24 skeletons ———————————————————————————————————————————————————————
+   Placeholder blocks shaped like the content they stand in for. The
+   shimmer is a highlight band swept across with transform only; under
+   prefers-reduced-motion the band is gone and the blocks sit static. */
+:root {
+  --shimmer: rgba(255, 255, 255, 0.07);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --shimmer: rgba(0, 0, 0, 0.06);
+  }
+}
+@keyframes ath-shimmer {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+.ath-skeleton {
+  position: relative;
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.ath-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, var(--shimmer), transparent);
+  animation: ath-shimmer 1.7s ease-in-out infinite;
+}
+
+/* Kanban drop target (Wave 24): the lane under the dragged card fills
+   with the surface-2 tone and its status rule thickens via box-shadow —
+   no transform, so reduced-motion needs no exception. */
+.ath-board-over {
+  background: var(--surface-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ath-skeleton::after { animation: none; transform: none; opacity: 0; }
+  .ath-view-enter,
+  .ath-presence-live,
+  .ath-presence-feed-dark,
+  .ath-presence-stalled,
+  .ath-toast,
+  .ath-ticker-item,
+  .ath-wave-glow,
+  .ath-celebrate,
+  .ath-node-in,
+  .ath-hover-card {
+    animation: none;
+  }
+  .ath-collapse, .ath-collapse-inner { transition: none; }
+  .ath-check-path { animation: none; stroke-dashoffset: 0; }
+  .ath-wave-bar { transition: none; }
+  .animate-ping { animation: none; }
+}

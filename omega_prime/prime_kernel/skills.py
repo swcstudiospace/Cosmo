@@ -45,6 +45,10 @@ def list_skills() -> list[dict]:
     (the package directory under ``src/``, or ``None``).
     """
     root = skills_root()
+    if not root.is_dir():
+        # Post-port (Wave 4): an absent prime-agent checkout is the
+        # expected state; listing skills degrades to an empty list.
+        return []
     rows: list[dict] = []
     for child in sorted(root.iterdir(), key=lambda path: path.name):
         if not child.is_dir() or child.name.startswith("."):
