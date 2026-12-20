@@ -248,6 +248,92 @@ class SubstrateClient:
             raise ValueError("query must be a non-empty string")
         return self._call_tool("docs_search", {"question": query})
 
+    def memory_search_result(
+        self,
+        query: str,
+        scope: str | None = None,
+        limit: int | None = None,
+        *,
+        repo: str | None = None,
+    ) -> dict:
+        """Call ``memory_search`` and return the full result payload.
+
+        Unlike :meth:`memory_search`, which returns only the entry list,
+        this keeps the payload's ``degraded`` / ``reason`` / ``derived``
+        fields so callers (the substrate leverage tools) can apply the
+        degraded rule instead of reading a fail-soft empty list as "no
+        memories exist". Failures raise ``SubstrateError``.
+        """
+        if not isinstance(query, str) or query == "":
+            raise ValueError("query must be a non-empty string")
+        arguments: dict[str, Any] = {"query": query}
+        if scope is not None:
+            arguments["scope"] = scope
+        if limit is not None:
+            arguments["limit"] = limit
+        if repo is not None:
+            arguments["repo"] = repo
+        result = self._call_tool("memory_search", arguments, allow_list=True)
+        if isinstance(result, list):
+            return {"entries": result}
+        entries = result.get("entries")
+        if entries is not None and not isinstance(entries, list):
+            raise SubstrateProtocolError(
+                "substrate memory_search returned malformed entries"
+            )
+        return result
+
+    def memory_brief(
+        self,
+        repo: str | None = None,
+        branch: str | None = None,
+        graph_id: str | None = None,
+    ) -> dict:
+        """Call ``memory_brief`` over MCP. Fail-closed: failures raise.
+
+        This is the MCP tool surface, distinct from :meth:`brief` (the
+        fail-open POST /brief path kept for its existing callers). The
+        leverage memory tool uses this path because a fail-open empty
+        return is indistinguishable from an outage.
+        """
+        arguments: dict[str, Any] = {}
+        if repo is not None:
+            arguments["repo"] = repo
+        if branch is not None:
+            arguments["branch"] = branch
+        if graph_id is not None:
+            arguments["graph_id"] = graph_id
+        text = self._call_tool_text("memory_brief", arguments)
+        return {"text": text}
+
+    def warehouse_status(self) -> dict:
+        """Call ``warehouse_status`` (Substrate Databend). Failures raise."""
+        return self._call_tool("warehouse_status", {})
+
+    def warehouse_search(self, query: str) -> dict:
+        """Call ``warehouse_search`` (Substrate Databend). Failures raise."""
+        if not isinstance(query, str) or query == "":
+            raise ValueError("query must be a non-empty string")
+        return self._call_tool("warehouse_search", {"query": query})
+
+    def warehouse_coverage(self) -> dict:
+        """Call ``warehouse_coverage`` (Substrate Databend). Failures raise."""
+        return self._call_tool("warehouse_coverage", {})
+
+    def fabric_status(self) -> dict:
+        """Call ``fabric_status`` (fabric health plane). Failures raise."""
+        return self._call_tool("fabric_status", {})
+
+    def docs_lightrag_query(self, question: str) -> dict:
+        """Call ``docs_lightrag_query`` (LightRAG). Failures raise."""
+        if not isinstance(question, str) or question == "":
+            raise ValueError("question must be a non-empty string")
+        return self._call_tool("docs_lightrag_query", {"question": question})
+
+    def docs_rag_state(self) -> dict:
+        """Call ``docs_rag_state`` (LightRAG state). Failures raise."""
+        return self._call_tool("docs_rag_state", {})
+
     def graph_claim(
         self, graph_id: str, node_id: str, session_id: str, ttl_seconds: int = 3600
     ) -> dict:

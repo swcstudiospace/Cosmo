@@ -915,6 +915,38 @@ Mark a node completed and drop its claim. Requires approval.
 
 Refresh the lease TTL for an active claim using its lease_id.
 
+## substrate_leverage_memory
+
+- Family: Substrate
+- Approval: not required
+- Required params: query
+
+Recall Substrate shared memory (Hindsight) with the leverage envelope: verdict status, degraded block, and provenance. A degraded recall never reads as empty; it returns unknown unless the brief path answered in the same call.
+
+## substrate_leverage_corpus
+
+- Family: Substrate
+- Approval: not required
+- Required params: question
+
+Query Substrate's LightRAG corpus with the leverage envelope. A served query whose graph holds no entities or relations is reachable-but-empty, a first-class result, not an error.
+
+## substrate_leverage_warehouse
+
+- Family: Substrate
+- Approval: not required
+- Required params: none
+
+Read Substrate's Databend warehouse (database substrate_warehouse) through the warehouse_status, warehouse_search, or warehouse_coverage surface, with the leverage envelope. Mirror reads report freshness mirror. This is the VPS warehouse, never Omega Prime's local Databend.
+
+## substrate_leverage_fabric_status
+
+- Family: Substrate
+- Approval: not required
+- Required params: none
+
+Report Substrate fabric health as one leverage envelope per resource (Databend, TimescaleDB, GreptimeDB, DragonflyDB, LightRAG, Hindsight, Anda). Health-level depth only: DragonflyDB is a health bit with no raw access, and Anda is awareness-only.
+
 ## cron_jobs_list
 
 - Family: Cron
