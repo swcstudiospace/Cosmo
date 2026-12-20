@@ -122,8 +122,8 @@ def check_registry(root: Path) -> tuple[bool, str]:
     listed = asyncio.run(list_tools_handler(registry, roster)(None, None))
     served = [tool.name for tool in listed.tools]
     missing = [name for name in roster if name not in served]
-    # Prime families are config-gated (default off), including rlm and
-    # messaging. With a flag on, default_registry serves that family. This
+    # Prime families are config-gated (default off), including messaging.
+    # With a flag on, default_registry serves that family. This
     # check still treats a disabled family as an expected absence. The Red
     # Team family joins them through its top-level redteam.enabled gate.
     from omega_prime.tools.agent_message import MESSAGING_TOOL_NAMES
@@ -131,18 +131,14 @@ def check_registry(root: Path) -> tuple[bool, str]:
     from omega_prime.tools.goals import GOAL_TOOL_NAMES
     from omega_prime.tools.harness import HARNESS_TOOL_NAMES
     from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
-    from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
     from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
-    from omega_prime.tools.rlm import RLM_TOOL_NAMES
 
     gated = (
-        set(RLM_TOOL_NAMES)
-        | set(HARNESS_TOOL_NAMES)
+        set(HARNESS_TOOL_NAMES)
         | set(GOAL_TOOL_NAMES)
         | set(HEARTBEAT_TOOL_NAMES)
         | set(AUTONOMOUS_TOOL_NAMES)
         | set(MESSAGING_TOOL_NAMES)
-        | set(KERNEL_TOOL_NAMES)
         | set(REDTEAM_TOOL_NAMES)
     )
     missing = [name for name in missing if name not in gated]
