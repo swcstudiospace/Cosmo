@@ -426,6 +426,7 @@ def test_real_desk_parent_routes_a_staged_delegate_to_the_execute_engine(
         "gpt-6-luna",
     )
     assert child.call_count == 0
+
     # A parent that keeps the desk child model (engine_full_tools off)
     # keeps it even when staged.
     class _PythonChildParent(_DeskParent):

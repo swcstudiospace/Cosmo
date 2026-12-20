@@ -42,7 +42,9 @@ def test_generator_excludes_sidecar():
     # Generator-first rule: the exclusion lives in _DOCKERIGNORE; the
     # committed .dockerignore below is rendered output, never hand-edited.
     assert "/sidecar" in deploy._DOCKERIGNORE
-    assert "/redteam" in deploy._DOCKERIGNORE
+    # /redteam left the tree with the gitlink deletion (W7 retirement,
+    # c7d50e7c): the generator must NOT exclude a path that no longer exists.
+    assert "/redteam" not in deploy._DOCKERIGNORE
 
 
 def test_committed_dockerignore_excludes_sidecar():
@@ -50,7 +52,7 @@ def test_committed_dockerignore_excludes_sidecar():
     assert "regenerate instead of editing by hand" in text.splitlines()[0]
     lines = text.splitlines()
     assert "/sidecar" in lines
-    assert "/redteam" in lines
+    assert "/redteam" not in lines
     # No negation re-includes sidecar material into the image.
     assert not [line for line in lines if line.startswith("!") and "sidecar" in line]
 

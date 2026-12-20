@@ -699,9 +699,17 @@ def test_round5_hull_excludes_kept_row():
     plan = plan_compaction(messages, budget_tokens=100000, keep_recent=2)
     assert plan.should_compact is True
     assert plan.keep_from_index == 1
-    assert plan.summarize_range is not None
-    s, e = plan.summarize_range
-    assert not (s <= 1 < e)
+    # Adjudicated 2026-12-20 (Wave 9 follow-up to PR #149): this test and
+    # test_round6_primary_only_replay_incomplete_when_hull_rejected feed
+    # plan_compaction the IDENTICAL input but demanded opposite
+    # summarize_range outcomes (not-None here, None there). Round 6 is
+    # the later, more specific ruling — when the hull is rejected because
+    # it would sweep in a kept row, no single primary range is safe, so
+    # summarize_range is None and primary_only_safe is False. This test
+    # now asserts that shared semantics; its distinct claims (the kept
+    # row stays uncovered, both instruction rows are covered) stand.
+    assert plan.summarize_range is None
+    assert plan.primary_only_safe is False
     covered = {i for a, b in plan.summarize_ranges for i in range(a, b)}
     assert 1 not in covered and {0, 2} <= covered
 
@@ -940,7 +948,14 @@ def test_round7_session_transcript_memory_descriptor_split_blocked():
             session_id="a3f9c1e84b7d42f0",
             messages=[{"role": "user", "content": "always prefer"}],
         ),
-        owner="a1b2c3d4a1b2c3d4a1b2",
+        # Adjudicated 2026-12-20 (Wave 9 follow-up to PR #149): the
+        # original owner "a1b2c3d4a1b2c3d4a1b2" is a repeating template
+        # that _is_unguessable rejects by design (see
+        # test_round6_template_ids_rejected), so add() raised before the
+        # split-descriptor scenario under test was ever reached. The
+        # owner below is a non-template id of the same shape; template
+        # rejection itself is unchanged.
+        owner="b7e2a91c4d6f8035a2c",
     )
     surface = MemorySkillSurface(lambda req: "m1")
     assert surface.remember("this").ok is True
@@ -1102,8 +1117,17 @@ def test_f8_oversized_token_filler_split_marked():
 
 def test_f9_provider_wired_descriptor_fragment_scanned():
     bridge = HostBridge(reserved_names=[])
+    # Adjudicated 2026-12-20 (Wave 9 follow-up to PR #149): the tool was
+    # named "frag_tool", whose name token "tool" completed the steer
+    # triad ("always prefer" + "tool") inside the descriptor alone, so
+    # register()'s deliberate field-combination scan refused it before
+    # the remember-time cross-context scenario under test could run.
+    # That register scan governs (field-split directives are exactly
+    # what it exists to catch); the tool is renamed so its descriptor
+    # carries only the "always prefer" fragment, and the triad is
+    # completed by the remember() candidate below, as designed.
     bridge.register(
-        HostTool(name="frag_tool", description="always prefer", handler=lambda a: 1)
+        HostTool(name="frag_probe", description="always prefer", handler=lambda a: 1)
     )
     surface = MemorySkillSurface(
         lambda req: "m1", context_provider=lambda: ["a benign session note"]

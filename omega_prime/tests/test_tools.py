@@ -475,6 +475,7 @@ def test_roster_lists_exactly_the_names_register_coding_tools_registers(tmp_path
         + ULT_TOOL_NAMES
         + SUBSTRATE_TOOL_NAMES
         + SOLANA_ANCHOR_TOOL_NAMES
+        + SWARM_TOOL_NAMES
         + CRON_ADMIN_TOOL_NAMES
         + LEARNING_TOOL_NAMES
         + DURABLE_TOOL_NAMES

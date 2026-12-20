@@ -148,6 +148,7 @@
     "PYTHONPATH_FILE": "Forwarded file-name counterpart for the child-process Python import path.",
     "RAILWAY_TOKEN": "Authenticates Railway project status and log operations.",
     "RAILWAY_TOKEN_FILE": "Names a protected file containing the Railway credential.",
+    "SUBSTRATE_BRIDGE_HELPER": "Names the Substrate connector helper the bridge client shells out to; \"1\"/\"default\" select the installed default location.",
     "SUBSTRATE_TOKEN": "Authenticates requests to the Substrate service.",
     "SUBSTRATE_TOKEN_FILE": "Names a protected file containing the Substrate credential.",
     "SUBSTRATE_TOKEN_GROK_BOT": "Authenticates Grokbot requests to the Substrate service.",
@@ -447,14 +448,14 @@
   },
   "dynamic": [
     {
-      "site": "omega_prime/config.py:275:environment.items",
+      "site": "omega_prime/config.py:273:environment.items",
       "symbol": "_env_overrides",
       "source_sha256": "af58ce1a14bdd12b51ea2a30734f445fb6f62415c78d9f86f33f3a689888bb07",
       "names": [
-        "OMEGA_PRIME_PRIME_RLM_ENABLED", "OMEGA_PRIME_PRIME_HARNESS_ENABLED",
+        "OMEGA_PRIME_PRIME_HARNESS_ENABLED",
         "OMEGA_PRIME_PRIME_GOALS_ENABLED", "OMEGA_PRIME_PRIME_HEARTBEAT_ENABLED",
         "OMEGA_PRIME_PRIME_AUTONOMOUS_ENABLED", "OMEGA_PRIME_PRIME_MESSAGING_ENABLED",
-        "OMEGA_PRIME_PRIME_KERNEL_ENABLED", "OMEGA_PRIME_REDTEAM_ENABLED",
+        "OMEGA_PRIME_REDTEAM_ENABLED",
         "OMEGA_PRIME_REDTEAM_GATEWAY_URL", "OMEGA_PRIME_REDTEAM_KILL",
         "OMEGA_PRIME_REDTEAM_ROE_REQUIRED", "OMEGA_PRIME_REDTEAM_ROE_FILE",
         "OMEGA_PRIME_REDTEAM_ROE_FILES", "OMEGA_PRIME_REDTEAM_ROE_KEY",
@@ -542,7 +543,7 @@
       "reason": "Resolves the finite connector credential names declared in _CONNECTORS, including file selectors."
     },
     {
-      "site": "omega_prime/mcp_server.py:412:helper:omega_prime/mcp_server.py:_secret_present",
+      "site": "omega_prime/mcp_server.py:371:helper:omega_prime/mcp_server.py:_secret_present",
       "symbol": "_desk_child_model",
       "source_sha256": "b4f51ace92e35a2076320eaa6efa8a06dc345206998bc8a4ed33a94c06afa788",
       "names": [
@@ -555,7 +556,7 @@
       "reason": "Resolves only the finite provider credential names from the desk child provider declarations."
     },
     {
-      "site": "omega_prime/mcp_server.py:425:helper:omega_prime/integrations/binding.py:secret_value",
+      "site": "omega_prime/mcp_server.py:384:helper:omega_prime/integrations/binding.py:secret_value",
       "symbol": "_desk_child_model",
       "source_sha256": "b4f51ace92e35a2076320eaa6efa8a06dc345206998bc8a4ed33a94c06afa788",
       "names": [
@@ -621,7 +622,7 @@
       "reason": "Enumerates the reviewed connector credential names checked by the doctor."
     },
     {
-      "site": "omega_prime/setup_check.py:160:mapping.subscription",
+      "site": "omega_prime/setup_check.py:156:mapping.subscription",
       "symbol": "check_ultrathink",
       "source_sha256": "5312217b06a100ddaedda1ceda4798eb1869d44ed62868fc9d03405424c82c05",
       "names": [
@@ -632,7 +633,7 @@
       "reason": "Copies the reviewed Ultrathink readiness keys (READINESS_ENV_KEYS) from the supplied environment for the setup check."
     },
     {
-      "site": "omega_prime/providers/registry.py:248:mapping.get",
+      "site": "omega_prime/providers/registry.py:296:mapping.get",
       "symbol": "provider_available",
       "source_sha256": "ba1d59b586f104b472b9bb98e1b8fe7f9f318c680c9ba96b1cd6b57cc53fcb6e",
       "names": [
@@ -786,70 +787,70 @@
       "reason": "Reads GUARD_NAME only to select the named CI JUnit testcase."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1516:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1496:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_INSTALL"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1517:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1497:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_INCLUDE_PRIME"],
       "reason": "Fixture-only toggle for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1518:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1498:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_PRIME_MISSING"],
       "reason": "Fixture-only input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1520:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1500:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_SOURCE"],
       "reason": "Fixture-only checkout path for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1521:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1501:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_BASE"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1523:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1503:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_HOME"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1524:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1504:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_WORK"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1525:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1505:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_STATE"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1526:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1506:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_AUDIT"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1527:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1507:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_COMMAND_LOG"],
@@ -859,7 +860,7 @@
   "metadata": {
     "token_selectors": [
       {
-        "site": "omega_prime/mcp_server.py:2204:args.token_env",
+        "site": "omega_prime/mcp_server.py:2203:args.token_env",
         "symbol": "_resolve_token",
         "source_sha256": "e04ec502c56de9c37869762a3519cac3470f599f455c9ec1b3343026091652d7",
         "reason": "The caller-selected environment key is an arbitrary MCP bearer-token selector, not a concrete setting name."

@@ -9,24 +9,21 @@ code is a bug — file it.
 Python `>=3.11` (the formal floor in `pyproject.toml`), 3.12 recommended
 and exercised, and git. `pip install -e '.[dev]'` inside a venv, then the
 four gates in CONTRIBUTING.md. CI additionally runs 3.12–3.14. Optional
-lanes need their own toolchains: Rust/cargo for the native extension, Node
-`>= 22.19.0` for the Red Team backend, and provider keys / device
-executables / browser backends for the tools that use them — those tools
-report `blocked` with the gap named until the prerequisite exists. There is
-no single "no other toolchain" rule; the default Python-only path needs
-none of the optional ones.
+lanes need provider keys / device executables / browser backends for the
+tools that use them — those tools report `blocked` with the gap named
+until the prerequisite exists. (The native extension and the Red Team
+backend that once needed Rust/cargo and Node were retired by the
+three-agent port, 2026-12-20.) There is no single "no other toolchain"
+rule; the default Python-only path needs none of the optional ones.
 
 **Which repository do I clone?**
-`https://github.com/swcstudiospace/Omega-Prime.git`, recursively — an ordinary
-clone leaves the `prime-agent/` and `redteam/` submodule checkouts empty:
+`https://github.com/swcstudiospace/Omega-Prime.git` — an ordinary clone is
+complete; the repository has no git submodules (the `prime-agent/` and
+`redteam/` submodules were retired by the three-agent port, 2026-12-20):
 
 ```bash
-git clone --recurse-submodules https://github.com/swcstudiospace/Omega-Prime.git omega-prime
+git clone https://github.com/swcstudiospace/Omega-Prime.git omega-prime
 ```
-
-or `git submodule update --init --recursive` inside an existing checkout
-(`--init prime-agent` alone suffices when the Red Team backend is not
-needed).
 
 **The setup check skips ultrathink/substrate. Is that a failure?**
 No. Skips mean "unwired" — those planes stay local until you configure

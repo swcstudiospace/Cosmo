@@ -13,9 +13,10 @@ from omega_prime.grokbot.sync import check_prompt_sync, get_active_family_flags,
 
 def test_get_active_family_flags():
     flags = get_active_family_flags()
-    assert "rlm" in flags
-    assert "kernel" in flags
-    assert isinstance(flags["rlm"], bool)
+    # rlm/kernel families were retired with the Prime kernel (W7,
+    # c99bdfe6); the flags map carries exactly the retained families.
+    assert set(flags) == set(PRIME_FAMILIES)
+    assert isinstance(flags["harness"], bool)
 
 
 def test_check_prompt_sync_baseline():
@@ -250,4 +251,4 @@ def test_cwd_does_not_matter(
     monkeypatch.chdir(elsewhere)
     assert check_prompt_sync(saved, root=tree, home=tmp_path).in_sync is True
     assert check_prompt_sync().in_sync is True
-    assert get_active_family_flags()["rlm"] in (True, False)
+    assert get_active_family_flags()["harness"] in (True, False)

@@ -153,6 +153,12 @@ tools:
   - substrate_solana_anchor_construct
   - substrate_solana_anchor_verify
   - substrate_solana_anchor_submit
+  - swarm_decompose
+  - swarm_dispatch
+  - swarm_transition
+  - swarm_ingest
+  - swarm_status
+  - swarm_verify
   - cron_jobs_list
   - cron_job_create
   - cron_job_remove

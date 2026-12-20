@@ -955,6 +955,54 @@ Verify a Solana devnet anchor record by re-deriving its canonical form and hash 
 
 Submit a Solana devnet anchor. NOT CONFIGURED by design: always returns the not_configured envelope naming the owner activation switch (W64) and performs no network call. Takes an opaque signer reference only; this tool cannot hold key material. Devnet state can reset; an anchor is evidence of submission, not permanence.
 
+## swarm_decompose
+
+- Family: Swarm
+- Approval: required
+- Required params: brief, pattern, risk_class
+
+Decompose a brief into a Swarm task DAG (orch_plan pattern DAG, or one task per parallel slice), each task assigned to a registry identity under one correlation. Requires approval.
+
+## swarm_dispatch
+
+- Family: Swarm
+- Approval: required
+- Required params: correlation_id, task_suffix, prefix, capability, agent_id, title
+
+Open exactly one Swarm task under a correlation, assigned to a registry identity (A01..A30) that offers the capability. The task lands PLANNED. Requires approval.
+
+## swarm_transition
+
+- Family: Swarm
+- Approval: required
+- Required params: task_id, state, reason
+
+Move one Swarm task to a new lifecycle state (claim is the transition to CLAIMED). Swarm enforces legal transitions and audits the reason. Requires approval.
+
+## swarm_ingest
+
+- Family: Swarm
+- Approval: required
+- Required params: task_id, result
+
+Apply one task.result v1 for a task and reconcile its correlation (a task with no unsatisfied gates closes to DONE). Requires approval.
+
+## swarm_status
+
+- Family: Swarm
+- Approval: not required
+- Required params: none
+
+Per-task states, gates and verdicts for one correlation (default: latest). Read-only.
+
+## swarm_verify
+
+- Family: Swarm
+- Approval: not required
+- Required params: correlation_id
+
+The X6 proof verdict for one correlation. Read-only; never writes state.
+
 ## cron_jobs_list
 
 - Family: Cron
