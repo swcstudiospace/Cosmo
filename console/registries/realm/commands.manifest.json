@@ -1,0 +1,167 @@
+{
+  "schema": "omega-prime-console/commands.manifest/v1",
+  "project": "realm",
+  "title": "Agent Realm",
+  "sourceRepo": "swcstudiospace/realm",
+  "pinnedCommit": "259f454bd697ecdc290cdd4682304df7e50a3445",
+  "registryPath": "custom.realm connector tool list",
+  "status": "extracted",
+  "extractedAt": "2026-12-17T10:06:53.914Z",
+  "extraction": {
+    "method": "connector-list-tools",
+    "detail": "Runs the custom.realm connector helper's list-tools: the 37-tool connector surface wired into Muse (the same surface the Wave 29 library snapshot recorded). The catalogue is read live through the connector at extraction time; the pin is the agent-realm repo HEAD observed at extraction. The separate in-sandbox MCP catalogue (19 tools) is a different surface and is not vendored here. The realm attach/detach slash command is published by the Ultrathink plugin and appears in the ultrathink manifest.",
+    "extractedBy": "console/scripts/vendor-registries.mjs",
+    "observedHead": "259f454bd697ecdc290cdd4682304df7e50a3445"
+  },
+  "entryCount": 37,
+  "entries": [
+    {
+      "name": "realm_status",
+      "description": "Sandbox snapshot for a workspace (default: the realm checkout itself). Read-only."
+    },
+    {
+      "name": "realm_doctor",
+      "description": "Realm diagnostics without --fix. Read-only."
+    },
+    {
+      "name": "realm_metrics",
+      "description": "Session metrics for a workspace. Read-only."
+    },
+    {
+      "name": "realm_host_list",
+      "description": "Known agent hosts, tiers and recipe state. Read-only."
+    },
+    {
+      "name": "realm_host_status",
+      "description": "Integration status for one host (or all). Read-only."
+    },
+    {
+      "name": "realm_host_detect",
+      "description": "Detect installed agent hosts. Read-only."
+    },
+    {
+      "name": "realm_mcp_list_tools",
+      "description": "The realm MCP server's tool catalogue (initialize + tools/list only). Read-only."
+    },
+    {
+      "name": "realm_audit_verify",
+      "description": "Verify an audit log chain by session id or file. Read-only."
+    },
+    {
+      "name": "realm_init",
+      "description": "Write realm config/policy templates for a workspace (no overwrite; existing targets refused). Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_up",
+      "description": "Start/attach the sandbox for a workspace under fail-closed policy. Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_down",
+      "description": "Disconnect/stop the sandbox for a workspace (idempotent; workspace files are kept). Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_checkpoint_create",
+      "description": "Snapshot a workspace into a named checkpoint record. Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_mcp_exec",
+      "description": "MCP tools/call: exec (argv form, or shell form when policy allows). Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_mcp_read",
+      "description": "MCP tools/call: read a workspace file. Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_mcp_write",
+      "description": "MCP tools/call: atomically write a workspace file. Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_mcp_list",
+      "description": "MCP tools/call: list a workspace directory. Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_mcp_status",
+      "description": "MCP tools/call: realm lifecycle status. Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_mcp_retry",
+      "description": "MCP tools/call: retry session start from error state. Admitted 2026-12-08 (Wave B WS1)."
+    },
+    {
+      "name": "realm_mcp_git",
+      "description": "MCP tools/call: daemon-side git on the bound workspace (ops: status, diff, log, branch_list, branch_create, checkout, add, commit, fetch, pull, push — no branch_delete; argv built daemon-side, no shell, no flag passthrough). Admitted 2026-12-17 (Ove's ruling, git admission)."
+    },
+    {
+      "name": "realm_checkpoint_restore",
+      "description": "Restore a checkpoint's tree over the workspace (sandbox must be stopped; destroys post-checkpoint work by design). Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_checkpoint_pairs",
+      "description": "List checkpoint pairs recorded for a graph id. Read-only. Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_checkpoint_record_pair",
+      "description": "Record a realm/substrate checkpoint pairing (append-only record). Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_anchor",
+      "description": "Anchor dry run: print one session's audit-log Merkle record. No network call. Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_anchor_publish",
+      "description": "Publish one session's anchor record to Solana devnet. ADMITTED 2026-12-08 (Omp-parity directive) but NOT exercised: the first real anchor submission stays behind the owner's first-submit gate."
+    },
+    {
+      "name": "realm_host_token_status",
+      "description": "Capability keyring status: kids, ages, counts, mode names. Never key material. Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_host_token_rotate",
+      "description": "Rotate the capability keyring (optionally revoking the previous key). ADMITTED 2026-12-08 (Omp-parity directive) but NOT exercised against the live keyring."
+    },
+    {
+      "name": "realm_doctor_fix",
+      "description": "realm doctor --fix [--dry-run]; dry_run must be stated explicitly. The fix set is chmod-to-0700 on state-dir paths. Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_host_install",
+      "description": "Install a host recipe [--dry-run] [--config-home <abs path>]. Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_host_uninstall",
+      "description": "Uninstall a host recipe [--dry-run] [--config-home <abs path>]. Admitted 2026-12-08 (Omp-parity directive)."
+    },
+    {
+      "name": "realm_host_setup",
+      "description": "Set up detected hosts' recipes in their real config homes (takes no flags). ADMITTED 2026-12-08 (Omp-parity directive) but NOT exercised: no dry-run form exists."
+    },
+    {
+      "name": "realm_acp_initialize",
+      "description": "ACP v1 handshake with the realm ACP agent (initialize only: protocolVersion, agentCapabilities, agentInfo). Read-only. Admitted 2026-12-08 (ACP directive)."
+    },
+    {
+      "name": "realm_acp_exec",
+      "description": "ACP _realm/tool call: exec (argv form, or shell form when policy allows). Admitted 2026-12-08 (ACP directive)."
+    },
+    {
+      "name": "realm_acp_read",
+      "description": "ACP _realm/tool call: read a workspace file. Admitted 2026-12-08 (ACP directive)."
+    },
+    {
+      "name": "realm_acp_write",
+      "description": "ACP _realm/tool call: atomically write a workspace file. Admitted 2026-12-08 (ACP directive)."
+    },
+    {
+      "name": "realm_acp_list",
+      "description": "ACP _realm/tool call: list a workspace directory. Admitted 2026-12-08 (ACP directive)."
+    },
+    {
+      "name": "realm_acp_status",
+      "description": "ACP _realm/tool call: realm lifecycle status. Admitted 2026-12-08 (ACP directive)."
+    },
+    {
+      "name": "realm_acp_retry",
+      "description": "ACP _realm/tool call: retry session start from error state. Admitted 2026-12-08 (ACP directive)."
+    }
+  ]
+}

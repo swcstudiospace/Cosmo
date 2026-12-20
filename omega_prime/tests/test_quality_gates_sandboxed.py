@@ -71,6 +71,12 @@ class StubSandboxTransport:
             }
         if self.behavior == "gate-fails":
             return {"exit_code": 3, "stdout": "FAIL", "stderr": ""}
+        if self.behavior == "missing-module":
+            return {
+                "exit_code": 1,
+                "stdout": "",
+                "stderr": "/usr/bin/python3: No module named pytest",
+            }
         return {"exit_code": 0, "stdout": "gate-ok", "stderr": ""}
 
 
@@ -163,6 +169,45 @@ def test_on_with_stub_routes_under_policy(tmp_path, monkeypatch):
     assert records[0]["policy_sha256"] == digest_file(policy)
 
 
+def test_sandboxed_discovered_suite_uses_sandbox_interpreter(tmp_path, monkeypatch):
+    policy = _policy(tmp_path, monkeypatch)
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
+    exe = "/opt/venv/bin/python3.12"
+    monkeypatch.setattr(sys, "executable", exe)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    transport = StubSandboxTransport()
+    client = QualityClient(
+        _ctx(
+            tmp_path,
+            sandbox={"enabled": True, "policy": str(policy), "scope": "gates"},
+            sandbox_transport=transport,
+        )
+    )
+    result = client.gates_run()
+    assert result["gates"]["pytest"]["argv"] == ["python3", "-m", "pytest", "-q"]
+    assert transport.wrapped == [["python3", "-m", "pytest", "-q"]]
+
+
+def test_sandboxed_discovered_suite_keeps_checkout_venv(tmp_path, monkeypatch):
+    policy = _policy(tmp_path, monkeypatch)
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
+    venv_python = tmp_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("", encoding="utf-8")
+    transport = StubSandboxTransport()
+    client = QualityClient(
+        _ctx(
+            tmp_path,
+            sandbox={"enabled": True, "policy": str(policy), "scope": "gates"},
+            sandbox_transport=transport,
+        )
+    )
+    result = client.gates_run()
+    argv = [str(venv_python), "-m", "pytest", "-q"]
+    assert result["gates"]["pytest"]["argv"] == argv
+    assert transport.wrapped == [argv]
+
+
 def test_gates_plus_execute_scope_sandboxes_gates(tmp_path, monkeypatch):
     policy = _policy(tmp_path, monkeypatch)
     transport = StubSandboxTransport()
@@ -198,6 +243,24 @@ def test_gate_failure_binds_exit_and_output(tmp_path, monkeypatch):
     assert entry["exit_code"] == 3
     assert "FAIL" in entry["output"]
     assert entry["sandbox"]["degraded"] is None
+
+
+def test_sandboxed_missing_module_gets_no_server_interpreter_hint(
+    tmp_path, monkeypatch
+):
+    policy = _policy(tmp_path, monkeypatch)
+    client = QualityClient(
+        _ctx(
+            tmp_path,
+            sandbox={"enabled": True, "policy": str(policy), "scope": "gates"},
+            sandbox_transport=StubSandboxTransport("missing-module"),
+        )
+    )
+    result = client.gates_run(suites=_suites(["python3", "-m", "pytest", "-q"]))
+    entry = result["gates"]["unit"]
+    assert entry["exit_code"] == 1
+    assert "No module named pytest" in entry["output"]
+    assert "server interpreter" not in entry["output"]
 
 
 def test_network_denial_observable_in_gate_output(tmp_path, monkeypatch):
@@ -260,6 +323,7 @@ def test_absent_binary_degrades_with_cause(tmp_path, monkeypatch):
     assert result["ok"] is False
     entry = result["gates"]["unit"]
     assert entry["exit_code"] == 127
+    assert entry["output"] == ""
     assert "sandbox_unavailable" in entry["sandbox"]["degraded"]
     assert "binary-missing" in entry["sandbox"]["degraded"]
     assert entry["argv"] == argv
@@ -284,6 +348,7 @@ def test_create_failure_degrades_with_cause(tmp_path, monkeypatch):
     assert result["ok"] is False
     assert "sandbox_unavailable" in result["gates"]["unit"]["sandbox"]["degraded"]
     assert "create-failed" in result["gates"]["unit"]["sandbox"]["degraded"]
+    assert result["gates"]["unit"]["output"] == ""
     assert not marker.exists()
 
 

@@ -1,0 +1,47 @@
+{
+  "task": "pilot-u1-shell-chrome",
+  "bot": "bot-00-omega-prime",
+  "commands": [
+    {
+      "cmd": "bun install (console/)",
+      "exit": 0
+    },
+    {
+      "cmd": "bun run typecheck (console/)",
+      "exit": 0
+    },
+    {
+      "cmd": "bun run build:server (console/)",
+      "exit": 0
+    },
+    {
+      "cmd": "planePublish via server/src/plane.ts against local JetStream (NATS_TOKEN from harness auth file)",
+      "exit": 0,
+      "evidence": "planePublish returned {plane: live}; raw-protocol check: publish ack {stream: HARNESS, seq: 11}, MSG.GET last_by_subj returned the exact payload"
+    },
+    {
+      "cmd": "bun run scripts/plane-smoke.ts (after Databend deployment landed, NATS_TOKEN from harness auth file)",
+      "exit": 0,
+      "evidence": "bendsql write live, read returned {navWidth:232, navCollapsed:false, lastView:programmes} value-exact, jetstream publish live \u2014 PLANE SMOKE PASS. Earlier run exit 1 (ECONNREFUSED) before the engine was up; Databend REPLACE INTO syntax and smoke DDL parsing fixed against the live engine (DELETE+INSERT form verified)."
+    }
+  ],
+  "claims": [
+    {
+      "claim": "Console typechecks and server bundle builds with the Unit 1 shell + plane actions",
+      "proof": "bun run typecheck exit 0; bun run build:server exit 0"
+    },
+    {
+      "claim": "JetStream leg of the data plane is live and stores Unit 1 shell events on the HARNESS stream",
+      "proof": "publish ack seq 11 + MSG.GET round-trip via raw protocol; plane.ts planePublish exit 0"
+    },
+    {
+      "claim": "Databend leg verified against the live local engine through the same plane.ts the server actions use",
+      "proof": "plane-smoke exit 0 with value-exact read-back; deployment receipt ~/workspace/harness/databend/RESTORE.md (coordinator's)"
+    }
+  ],
+  "unverified": [
+    "rule adherence by future agents",
+    "Live Space rendering of the new shell (deploy is merge + sync + platform rebuild per console/README.md; no merge in this run)",
+    "Source-of-truth: console/ is NOT proven as what the Space currently serves \u2014 live tree ~/workspace/ts-spaces/agent-tasks differs from the train export in App.tsx/theme.css/actions.ts/schema.ts (post-export Space-side umbrella/SOTA edits)"
+  ]
+}

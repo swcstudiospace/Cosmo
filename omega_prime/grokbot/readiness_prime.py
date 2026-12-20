@@ -3,7 +3,7 @@
 
 Scenario module owned by Native75Prime. Called by the readiness core only
 when ``--include-prime`` is requested, with the enabled (ON) main probe:
-the core first proves genuine OFF absence/refusal, then writes the seven
+the core first proves genuine OFF absence/refusal, then writes the five
 enabled fixture flags into the owned disposable config and constructs the
 main ON runtime. This module validates that actual ON state through
 ``config.load_config``/``prime_enabled`` plus the offered roster names, then
@@ -37,28 +37,22 @@ def run(probe: ReadinessProbe) -> None:
     _messaging_lifecycle(probe)
     _heartbeat_lifecycle(probe)
     _autonomous_lifecycle(probe)
-    _rlm_lifecycle(probe)
-    _kernel_lifecycle(probe)
 
 
 def _prime_tool_names() -> tuple[str, ...]:
-    """The canonical 37 rostered Prime tool names from their source tuples."""
+    """The canonical 19 rostered Prime tool names from their source tuples."""
     from omega_prime.tools.agent_message import MESSAGING_TOOL_NAMES
     from omega_prime.tools.autonomous import AUTONOMOUS_TOOL_NAMES
     from omega_prime.tools.goals import GOAL_TOOL_NAMES
     from omega_prime.tools.harness import HARNESS_TOOL_NAMES
     from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
-    from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
-    from omega_prime.tools.rlm import RLM_TOOL_NAMES
 
     return (
-        *RLM_TOOL_NAMES,
         *HARNESS_TOOL_NAMES,
         *GOAL_TOOL_NAMES,
         *HEARTBEAT_TOOL_NAMES,
         *AUTONOMOUS_TOOL_NAMES,
         *MESSAGING_TOOL_NAMES,
-        *KERNEL_TOOL_NAMES,
     )
 
 
@@ -133,14 +127,14 @@ def _flag_truth(probe: ReadinessProbe) -> None:
             f"prime family {family!r} is actually enabled in the fixture config",
         )
     names = _prime_tool_names()
-    probe.check(len(names) == 37, "prime roster universe is the 37 canonical names")
+    probe.check(len(names) == 19, "prime roster universe is the 19 canonical names")
     offered = set(probe.emulator.runtime.tool_names)
     missing = [name for name in names if name not in offered]
-    probe.check(not missing, f"all 37 prime tools offered, missing={missing!r}")
+    probe.check(not missing, f"all 19 prime tools offered, missing={missing!r}")
     probe.record(
         "prime_enabled_config",
         (),
-        "actual load_config shows all seven families enabled and all 37 "
+        "actual load_config shows all five families enabled and all 19 "
         "canonical prime tools offered; no tool dispatched yet",
     )
 
@@ -495,266 +489,6 @@ def _autonomous_lifecycle(probe: ReadinessProbe) -> None:
     )
 
 
-def _rlm_lifecycle(probe: ReadinessProbe) -> None:
-    """Roster accounting plus a real persisted lifecycle on a configured host.
-
-    The rostered host in this child has no provider child model, so roster
-    spawn/create stay honestly blocked on the unconfigured provider/runner.
-    The full persisted lifecycle runs through a real ``RlmHost`` plus the
-    real ``RlmConnector`` with a configured runner backed by the existing
-    ``ScriptedModel`` seam. That composition is a labeled model-double: it
-    proves local persistence and handler wiring, never provider/Grok proof,
-    and is recorded control-only so it never credits the refused roster names.
-    """
-    from omega_prime.prime.rlm import (
-        CollectRequest,
-        CreateSessionRequest,
-        DeleteRequest,
-        ProgressNoteRequest,
-        RenameRequest,
-        RlmConnector,
-        SpawnRequest,
-    )
-
-    listed = _result(probe, "rlm_list_subagents", {})
-    probe.check(isinstance(listed, list), "roster list_subagents reads the live host")
-    collected = _result(probe, "rlm_collect", {"targets": [], "timeout_ms": 0})
-    probe.check(collected == [], "roster collect over no targets returns no results")
-    probe.record(
-        "prime_rlm_roster_reads",
-        ("rlm_list_subagents", "rlm_collect"),
-        "effect-free roster reads against the genuine unconfigured host",
-    )
-
-    spawn_text = _expect_refusal(
-        probe,
-        "prime_rlm_spawn_unconfigured",
-        "rlm_spawn",
-        {"prompt": f"{_MARK} spawn", "name": f"{_MARK}-child"},
-        ("not_configured",),
-    )
-    empty_after_spawn = _direct(probe, "rlm_list_subagents", {})
-    probe.check(
-        empty_after_spawn.get("status") == "ok"
-        and empty_after_spawn.get("result") == [],
-        "refused spawn creates no child effect",
-    )
-    probe.blocked(
-        "rlm_spawn",
-        ("rlm_spawn",),
-        ("configured prime provider/run_child",),
-        f"roster host refusal names the gap: {spawn_text}; desk model "
-        "alone never supplies child wiring",
-    )
-    create_text = _expect_refusal(
-        probe,
-        "prime_rlm_create_session_unconfigured",
-        "rlm_create_session",
-        {"prompt": f"{_MARK} session", "name": f"{_MARK}-session"},
-        ("not_configured",),
-    )
-    probe.blocked(
-        "rlm_create_session",
-        ("rlm_create_session",),
-        ("configured prime provider/run_child",),
-        f"roster host refusal names the gap: {create_text}",
-    )
-    for tool, args in (
-        (
-            "rlm_progress_note",
-            {"child_id": f"{_MARK}-no-such-child", "message": "ping"},
-        ),
-        ("rlm_rename", {"target": f"{_MARK}-no-such-child", "name": "renamed"}),
-        ("rlm_delete_subagent", {"target": f"{_MARK}-no-such-child"}),
-    ):
-        refusal = _expect_refusal(
-            probe,
-            f"prime_rlm_{tool}_missing_child",
-            tool,
-            dict(args),
-            ("No direct RLM subagent", f"{_MARK}-no-such-child"),
-        )
-        probe.blocked(
-            tool,
-            (tool,),
-            ("existing rlm child id (requires configured run_child)",),
-            f"no child exists on the unconfigured host: {refusal}",
-        )
-
-    _rlm_direct_lifecycle(
-        probe,
-        RlmConnector,
-        SpawnRequest,
-        CollectRequest,
-        ProgressNoteRequest,
-        RenameRequest,
-        DeleteRequest,
-        CreateSessionRequest,
-    )
-
-
-def _rlm_direct_lifecycle(
-    probe: ReadinessProbe,
-    connector_cls: Any,
-    spawn_request: Any,
-    collect_request: Any,
-    progress_request: Any,
-    rename_request: Any,
-    delete_request: Any,
-    create_request: Any,
-) -> None:
-    """Full spawn/collect/create/progress/list/rename/delete, persisted."""
-    from types import SimpleNamespace
-
-    from omega_prime.agent.model import ScriptedModel
-    from omega_prime.agent.rlm import RlmHost
-
-    durable = probe.layout.state / "rlm-direct"
-    durable.mkdir(parents=True, exist_ok=True)
-    parent = SimpleNamespace(
-        session_dir=str(durable),
-        session_name=f"{_MARK}-probe",
-        delegate_depth=0,
-        max_depth=2,
-        max_children=4,
-    )
-    scripted = ScriptedModel(
-        [
-            {"role": "assistant", "content": f"{_MARK} child answer one"},
-            {"role": "assistant", "content": f"{_MARK} child answer two"},
-        ]
-    )
-
-    def _run_child(prompt: str, model: Any = None, thinking: Any = None) -> str:
-        message = scripted.complete([{"role": "user", "content": str(prompt)}])
-        content = message.get("content", "")
-        return content if isinstance(content, str) else str(content)
-
-    host = RlmHost(parent, run_child=_run_child)
-    try:
-        connector = connector_cls(host)
-        handle = connector.spawn(
-            spawn_request.from_dict(
-                {"prompt": f"{_MARK} direct work", "name": f"{_MARK}-direct"}
-            )
-        )
-        child_id = handle.get("rlm_child_id")
-        probe.check(
-            isinstance(child_id, str) and bool(child_id), "direct spawn mints a child"
-        )
-        probe.check(
-            any(
-                f"{_MARK} direct work" in str(message.get("content", ""))
-                for snapshot in scripted.seen
-                if isinstance(snapshot, list)
-                for message in snapshot
-                if isinstance(message, dict)
-            ),
-            "configured runner actually executed with the spawn prompt",
-        )
-
-        results = connector.collect(
-            collect_request.from_dict({"targets": [child_id], "timeout_ms": 15000})
-        )["results"]
-        probe.check(len(results) == 1, "direct collect returns the settled child")
-        probe.check(
-            results[0].get("rlm_child_id") == child_id,
-            "collect result addresses the spawned child",
-        )
-        probe.check(
-            results[0].get("settled") is True,
-            "collect result shows genuine settlement, not listing alone",
-        )
-
-        noted = connector.progress_note(
-            progress_request.from_dict(
-                {"child_id": child_id, "message": f"{_MARK} progress"}
-            )
-        )
-        probe.check(noted.get("accepted") is True, "progress note is accepted")
-
-        created = connector.create_session(
-            create_request.from_dict(
-                {"prompt": f"{_MARK} session work", "name": f"{_MARK}-sess"}
-            ),
-            session_store=_RecordingStore(),
-        )
-        probe.check(
-            isinstance(created.get("session_id"), str) and created["session_id"],
-            "create_session persists a session child with a session id",
-        )
-
-        subs = connector.list_subagents()["subagents"]
-        probe.check(
-            any(row.get("rlm_child_id") == child_id for row in subs),
-            "list shows the live child",
-        )
-        renamed = connector.rename(
-            rename_request.from_dict({"target": child_id, "name": f"{_MARK}-renamed"})
-        )
-        probe.check(renamed.get("renamed") == child_id, "rename addresses the child")
-        probe.check(
-            renamed.get("name") == f"{_MARK}-renamed",
-            "rename response carries the new name",
-        )
-        # The list view carries no display-name key (prime/rlm.py
-        # _subagent_view), so the rename effect is proven through the real
-        # name-selector path instead: resolving the NEW name must hit the
-        # same child id, which fails unless the stored name actually changed.
-        relabeled = connector.rename(
-            rename_request.from_dict(
-                {"target": f"{_MARK}-renamed", "name": f"{_MARK}-final"}
-            )
-        )
-        probe.check(
-            relabeled.get("renamed") == child_id,
-            "name selector resolves the renamed child by its new name",
-        )
-        subs_after = connector.list_subagents()["subagents"]
-        probe.check(
-            any(row.get("rlm_child_id") == child_id for row in subs_after),
-            "fresh list keeps the renamed child under its stable id",
-        )
-    finally:
-        host.shutdown()
-
-    reopened = RlmHost(parent, run_child=_run_child)
-    try:
-        rows = reopened.list_subagents()
-        probe.check(
-            any(getattr(row, "rlm_child_id", None) == child_id for row in rows),
-            "reopened host recovers the persisted child metadata",
-        )
-        removed = connector_cls(reopened).delete_subagent(
-            delete_request.from_dict({"target": child_id})
-        )
-        probe.check(
-            removed.get("deleted") == child_id,
-            "delete removes the persisted child",
-        )
-        probe.check(
-            all(
-                getattr(row, "rlm_child_id", None) != child_id
-                for row in reopened.list_subagents()
-            ),
-            "fresh list after delete no longer shows the child",
-        )
-    finally:
-        reopened.shutdown()
-    # Control-only: this direct RlmHost/RlmConnector composition never
-    # dispatched the registered roster handlers, which refused above on the
-    # missing provider/child. Crediting their names here would let roster
-    # accounting hide those blocked prerequisites.
-    probe.record(
-        "prime_rlm_lifecycle",
-        (),
-        "real RlmHost+RlmConnector spawn/collect/create/progress/list/rename/"
-        "delete with a ScriptedModel-backed runner (labeled model-double, not "
-        "provider); metadata reopened from disposable STATE/rlm-direct after "
-        "shutdown, then deleted; registered rlm_* handlers not credited",
-    )
-
-
 class _RecordingStore:
     """Minimal duck-typed session roster for create_session persistence."""
 
@@ -765,17 +499,6 @@ class _RecordingStore:
         self.rows.append((session_id, name, prompt))
 
 
-def _kernel_lifecycle(probe: ReadinessProbe) -> None:
-    """Cells, bash, skills, crates, goal/autonomous locals, honest factory."""
-    _prime_cell_namespace(probe)
-    _prime_bash_local(probe)
-    _prime_skill_list(probe)
-    _prime_crates_native(probe)
-    _prime_goal_local(probe)
-    _prime_autonomous_local(probe)
-    _prime_factory_blocked(probe)
-
-
 _NATIVE_MARKERS = (
     "extension",
     "not built",
@@ -784,276 +507,6 @@ _NATIVE_MARKERS = (
     "No module named",
     "cannot load",
 )
-
-
-def _blocked_or_raise(
-    probe: ReadinessProbe,
-    name: str,
-    tools: tuple[str, ...],
-    exc: Exception,
-    markers: tuple[str, ...],
-    prerequisite: str,
-) -> None:
-    text = f"{type(exc).__name__}: {exc}"
-    if any(marker in text for marker in markers):
-        probe.blocked(name, tools, (prerequisite,), f"genuine missing resource: {text}")
-        return
-    raise exc
-
-
-def _prime_cell_namespace(probe: ReadinessProbe) -> None:
-    # _MARK contains hyphens (fine for ids/text, fatal for code): cells use
-    # an identifier-safe derivation so the kernel executes real arithmetic.
-    var = f"{_MARK}_x".replace("-", "_")
-    try:
-        first = _result(probe, "prime_cell", {"code": f"{var} = 6 * 7"})
-        probe.check(first.get("ok") is True, "prime_cell executes the arithmetic cell")
-        second = _result(probe, "prime_cell", {"code": var})
-    except Exception as exc:  # classified, never swallowed
-        _blocked_or_raise(
-            probe,
-            "prime_cell",
-            ("prime_cell",),
-            exc,
-            _NATIVE_MARKERS,
-            "pinned prime-agent runtime + prebuilt libomega_prime_prime",
-        )
-        return
-    probe.check(second.get("ok") is True, "second cell reads the same namespace")
-    probe.check(
-        second.get("value") == "42",
-        "persistent namespace evaluates to 42 across calls",
-    )
-    probe.record(
-        "prime_cell",
-        ("prime_cell",),
-        "cell arithmetic retained namespace across calls with value 42",
-    )
-
-
-def _prime_bash_local(probe: ReadinessProbe) -> None:
-    try:
-        out = _result(probe, "prime_bash", {"command": f"printf '{_MARK}-bash-ok'"})
-    except Exception as exc:  # classified, never swallowed
-        _blocked_or_raise(
-            probe,
-            "prime_bash",
-            ("prime_bash",),
-            exc,
-            (*_NATIVE_MARKERS, "No such file", "rlm.bash"),
-            "pinned prime-agent rlm.bash runtime",
-        )
-        return
-    probe.check(out.get("exit_code") == 0, "harmless bash exits zero")
-    probe.check(
-        _MARK in str(out.get("stdout", "")),
-        "bash stdout carries the fixed owned-workspace marker",
-    )
-    probe.record(
-        "prime_bash",
-        ("prime_bash",),
-        "fixed harmless printf effect with real exit_code/stdout; no invented "
-        "run_child prerequisite per prime/kernel.py local bash path",
-    )
-
-
-def _prime_skill_list(probe: ReadinessProbe) -> None:
-    try:
-        out = _result(probe, "prime_skill_list", {})
-    except Exception as exc:  # classified, never swallowed
-        _blocked_or_raise(
-            probe,
-            "prime_skill_list",
-            ("prime_skill_list",),
-            exc,
-            ("No such file", "skills", "prime-agent"),
-            "pinned prime-agent/skills checkout",
-        )
-        return
-    skills = out.get("skills", out)
-    probe.check(isinstance(skills, list), "skill_list returns the real skill rows")
-    probe.check(
-        all(isinstance(row, dict) and row.get("name") for row in skills),
-        "every skill row carries its directory name evidence",
-    )
-    probe.record(
-        "prime_skill_list",
-        ("prime_skill_list",),
-        f"{len(skills)} owned skill resources listed without importing packages",
-    )
-
-
-def _prime_crates_native(probe: ReadinessProbe) -> None:
-    try:
-        from omega_prime.prime_kernel.checkout import workspace_members
-
-        expected = workspace_members()
-        out = _result(probe, "prime_crates", {})
-    except Exception as exc:  # classified, never swallowed
-        _blocked_or_raise(
-            probe,
-            "prime_crates",
-            ("prime_crates",),
-            exc,
-            (*_NATIVE_MARKERS, "No such file", "Cargo.toml", "prime-agent"),
-            "prebuilt libomega_prime_prime binary + pinned Cargo workspace",
-        )
-        return
-    if out.get("loaded") is not True:
-        probe.blocked(
-            "prime_crates",
-            ("prime_crates",),
-            ("prebuilt libomega_prime_prime binary",),
-            f"native status names the gap: {out.get('error')!r}",
-        )
-        return
-    probe.check(
-        set(expected) <= set(out.get("crates", [])),
-        "loaded crates cover the pinned workspace members",
-    )
-    probe.check(
-        set(expected) <= set(out.get("callable", [])),
-        "all pinned crates expose actual callable probes",
-    )
-    probe.record(
-        "prime_crates",
-        ("prime_crates",),
-        f"native loaded with callable probes for {sorted(out['callable'])}",
-    )
-
-
-def _prime_goal_local(probe: ReadinessProbe) -> None:
-    objective = f"{_MARK} kernel objective"
-    try:
-        started = _result(probe, "prime_goal", {"args": objective})
-        probe.check(
-            started.get("state", {}).get("objective") == objective,
-            "prime_goal stores the objective in the disposable kernel dir",
-        )
-        again = _result(probe, "prime_goal", {"args": "status"})
-    except Exception as exc:  # classified, never swallowed
-        _blocked_or_raise(
-            probe,
-            "prime_goal",
-            ("prime_goal",),
-            exc,
-            _NATIVE_MARKERS,
-            "prebuilt libomega_prime_prime binary",
-        )
-        return
-    probe.check(again.get("command") == "status", "prime_goal status parses")
-    probe.check(
-        again.get("state", {}).get("goalId") == started.get("state", {}).get("goalId"),
-        "status rereads the same persisted goal",
-    )
-    probe.check(isinstance(again.get("text"), str), "status renders honest text")
-    probe.record(
-        "prime_goal",
-        ("prime_goal",),
-        "local goal set/status with stable goalId under disposable prime-kernel; "
-        "no invented run_child prerequisite per prime/kernel.py local goal path",
-    )
-
-
-def _prime_autonomous_local(probe: ReadinessProbe) -> None:
-    try:
-        status = _result(probe, "prime_autonomous", {"args": "status"})
-    except Exception as exc:  # classified, never swallowed
-        _blocked_or_raise(
-            probe,
-            "prime_autonomous",
-            ("prime_autonomous",),
-            exc,
-            _NATIVE_MARKERS,
-            "prebuilt libomega_prime_prime binary",
-        )
-        return
-    probe.check(status.get("command") == "status", "prime_autonomous status parses")
-    probe.check("status" in status, "status carries the live Rust run status")
-    probe.check(isinstance(status.get("text"), str), "status renders honest text")
-    probe.record(
-        "prime_autonomous",
-        ("prime_autonomous",),
-        "local autonomous status read from the live in-process run; no invented "
-        "run_child prerequisite per prime/kernel.py local autonomous path",
-    )
-
-
-_FACTORY_MARKERS = (
-    "run_child",
-    "child runner",
-    "factory",
-    "spec",
-    "not configured",
-    "not_configured",
-    "disabled",
-    "enabled",
-    "no run",
-    "unknown",
-    "not found",
-    "No such",
-)
-
-
-def _prime_factory_blocked(probe: ReadinessProbe) -> None:
-    """Factory verbs stay blocked without a genuine configured run_child.
-
-    The kernel registration in this child wires ``run_child=None`` (no
-    provider child model), so execution claims would be false. Status/graph
-    additionally require genuine run/spec identifiers, which no fixture
-    provides. Every verb is attempted for real and classified: expected
-    missing-runner/spec errors become named blocks; anything else fails.
-    """
-    for tool, args in (
-        ("prime_factory_run", {"spec_id": f"{_MARK}-spec", "name": f"{_MARK}-run"}),
-        ("prime_factory_status", {"run_id": f"{_MARK}-no-such-run"}),
-        ("prime_factory_stop", {"run_id": f"{_MARK}-no-such-run"}),
-        ("prime_factory_resume", {"run_id": f"{_MARK}-no-such-run"}),
-        ("prime_factory_graph", {"ref": f"{_MARK}-no-such-ref"}),
-    ):
-        try:
-            outcome = probe.emulator.execute_tool(tool, dict(args))
-        except Exception as exc:  # classified, never swallowed
-            probe.record(
-                f"prime_{tool}_no_wiring",
-                (),
-                f"factory verb raises without child wiring: {exc}",
-            )
-            probe.blocked(
-                tool,
-                (tool,),
-                ("genuine configured run_child + real factory spec/run id",),
-                f"factory verb raises without child wiring: {exc}",
-            )
-            continue
-        text = str(outcome)
-        # Complete handler/exception text reaches the shared full-input gate
-        # before any clip (T-75-04-03). Never window raw text here.
-        if "approval required" in text or "policy forbids" in text:
-            probe.check(
-                False,
-                f"{tool} blocked on authorization, not the genuine gap: {text}",
-            )
-        if outcome.get("status") == "error" and any(
-            marker in text for marker in _FACTORY_MARKERS
-        ):
-            probe.record(
-                f"prime_{tool}_no_wiring",
-                (),
-                f"factory verb names the gap, no fake execution: {text}",
-            )
-            probe.blocked(
-                tool,
-                (tool,),
-                ("genuine configured run_child + real factory spec/run id",),
-                f"factory verb names the gap, no fake execution: {text}",
-            )
-        elif outcome.get("status") == "ok":
-            probe.check(False, f"{tool} must not claim execution without child wiring")
-        else:
-            probe.check(
-                False, f"{tool} unexpected outcome without child wiring: {text}"
-            )
 
 
 __all__ = ["run"]

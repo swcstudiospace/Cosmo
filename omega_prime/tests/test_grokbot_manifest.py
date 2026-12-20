@@ -147,7 +147,7 @@ def test_prime_agent_follows_config(tree: Path, tmp_path: Path):
     )["capabilities"]
     assert on["prime_agent"] is True
     assert on["prime_families"]["goals"] is True
-    assert on["prime_families"]["rlm"] is False
+    assert on["prime_families"]["harness"] is False
 
 
 def test_prime_flag_in_process_env_adds_tools(

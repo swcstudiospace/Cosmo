@@ -1,7 +1,7 @@
-# pip and Actions updates are automatic. Cargo's pinned Prime path dependencies
-# live in the ignored prime-agent/ checkout, so Cargo Dependabot cannot fetch
-# their manifests. rust-parity.yml builds and license-checks both actual graphs;
-# Cargo update automation is an explicit open REPO-04 audit gate.
+# pip and Actions updates are automatic. There are no git submodules
+# left to watch: the prime-agent and redteam gitlinks were deleted by
+# the three-agent port (Wave 7), and with them the Cargo pin graphs
+# and the gitsubmodule watch.
 version: 2
 updates:
   - package-ecosystem: pip
@@ -31,11 +31,3 @@ updates:
       # lock, deploy.py and the Dockerfile together.
       - dependency-name: python
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
-  # The redteam sidecar backend is a tracked gitlink (VENDOR.md pin). Watching
-  # the gitsubmodule ecosystem opens a PR when upstream purple-team moves, and
-  # the redteam-provenance CI job proves the bump before merge.
-  - package-ecosystem: gitsubmodule
-    directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5

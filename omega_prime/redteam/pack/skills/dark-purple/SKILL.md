@@ -21,7 +21,11 @@ Dark purple composes the hats without replacing them: specter pressure
 arbiter rulings ("ROE adjudication") stay attributed to their hats. The
 per-color projections the loop reads are the backend's own color routes
 (`/api/teams/black/*`, `/api/teams/blue/*`, `/api/teams/white/*`) — never
-a seat's improvisation.
+a seat's improvisation. Since the three-agent port Wave 3 slice
+(SPE-51565) the black/blue/white hat skills and their per-colour MCP
+tools are gone from the surface: hat work dispatches through
+`tempest_hat_dispatch`, and the colour projections are read from the
+backend colour routes directly.
 
 ## Grammar
 
@@ -51,8 +55,8 @@ Relay the finding count before moving on, quoting the mission id.
 
 Dispatch the tradecraft critique and the exfil check with
 `tempest_hat_dispatch` (hats `specter`, then `wraith`), then read the
-cover review the backend computes over the active red plan — the
-`tempest_black_cover` MCP tool, or:
+cover review the backend computes over the active red plan, from the
+backend colour route directly:
 
 ```bash
 curl -s http://127.0.0.1:3333/api/teams/black/cover
@@ -66,7 +70,7 @@ doctrine phase with its matched technique ids and checklist items
 
 Dispatch the coverage work with `tempest_hat_dispatch` (hats `sentinel`,
 then `warden`), then read the detection-coverage report over the whole
-findings ledger — the `tempest_blue_gaps` MCP tool, or:
+findings ledger, from the backend colour route directly:
 
 ```bash
 curl -s http://127.0.0.1:3333/api/teams/blue/gaps
@@ -79,7 +83,8 @@ Relay the `gaps` array as the backend returned it — per finding
 ## 5. White verdict
 
 Dispatch hats `arbiter`, then `auditor`, with `tempest_hat_dispatch`,
-then read the ROE state on record — the `tempest_white_roe` MCP tool, or:
+then read the ROE state on record, from the backend colour route
+directly:
 
 ```bash
 curl -s http://127.0.0.1:3333/api/teams/white/roe

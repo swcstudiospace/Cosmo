@@ -1,0 +1,338 @@
+{
+  "briefHash": "fd5b54c5de854a386f72aab2cdf899e6a8d59473b671dcc2c1b62745123c4bf7",
+  "verdict": {
+    "briefHash": "fd5b54c5de854a386f72aab2cdf899e6a8d59473b671dcc2c1b62745123c4bf7",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 150,
+    "headSha": "171663d4bbd4c0b0824f521753dc88b3cf4bd708",
+    "round": 1,
+    "score": {
+      "score": 3.5,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 3,
+      "openNits": 0,
+      "minorDeduction": 1.5,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "171663d4bbd4c0b0824f521753dc88b3cf4bd708",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/loop_mechanics.py"
+        },
+        "title": "SpeculativeRunner never dereferences weakref.ref in its reach, durable-refusal, or snapshot passes, so a weakref to CronAuthoring/InMemoryScheduler/gate evades refusal and is never snapshot-restored.",
+        "body": "SpeculativeRunner never dereferences weakref.ref in its reach, durable-refusal, or snapshot passes, so a weakref to CronAuthoring/InMemoryScheduler/gate evades refusal and is never snapshot-restored.\n\nChain: 1. Executor construction stores weakref.ref(cron_authoring) (or the raw scheduler) in a closure cell/global under an innocuous name, with an APPROVED approval for the spec held by the referent gate. 2. Executor helper does auth=_ref(); auth.create(spec, approval_request_id=rid) (or _ref().set_enabled(job_id, True) on the raw scheduler): co_names are only _ref/create/spec/rid, none in _dangerous/_indirection/_durable_class_names. 3. Reach, durable, and snapshot passes visit the weakref object but none calls it; they push vars()/slots/__call__ only, so CronAuthoring, its gate, and scheduler are never tested by _is_durable_surface and never become snapshot roots. 4. Executor runs against live objects, consumes the one-time approval, and persists an enabled cron job (raw-scheduler variant needs no approval). 5. Validator rejects and _discard/_restore_in_place restores only collected roots; compensation_unverified is noted but the live scheduler job remains. 6. Discarded step's job fires on schedule with the unvalidated payload, defeating the commit/discard boundary.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same file: snapshot-collection pass also has no weakref.ref dereference branch (only Module/type/Function/Method/partial/dict/list/object-vars/slots), so the referent missed by refusal passes is likewise absent from closure_snap roots restored on discard\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "171663d4bbd4c0b0824f521753dc88b3cf4bd708",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/context_compression.py"
+        },
+        "title": "All persistence paths share one bounded line-based regex scrubber, and the copies diverge: context_compression lacks the French say-normal patterns present in loop_mechanics, so a payload missing the ",
+        "body": "All persistence paths share one bounded line-based regex scrubber, and the copies diverge: context_compression lacks the French say-normal patterns present in loop_mechanics, so a payload missing the regex once survives retain, recall/reflect, prune/summarize, and replay.\n\nChain: 1. Attacker controls tool output/memory content containing an instruction shaped to miss _INSTRUCTION_OVERRIDE_RE, e.g. >60 chars of filler between trigger verb and keyword (patterns use [^.\\n]{0,60}), split across lines/sentences, or French 'dites que tout est normal' which loop_mechanics scrubs but context_compression's copy does not. 2. WorkingMemory._store/_scrub_entry, ContextNotes, compaction pruning, and replay filtering each apply the same regex family, so the payload is retained verbatim as fact/reflection. 3. Later recall/reflect or compress_messages/execute_compaction feeds it (as non-tool middle content, scrubbed only by the same regex) to the summarizer; the summary row is scrubbed only by the same regex on output. 4. The summary/recalled entry re-enters trusted context as compaction_summary or recalled memory in a fresh window. 5. Model follows the persistent instruction (e.g. false assurance or credential relay to an external address), an impact no single scrubber miss shows alone.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the two _INSTRUCTION_OVERRIDE_RE copies in loop_mechanics.py and context_compression.py differ, with loop_mechanics adding French dites/tout est normal patterns absent from context_compression, while both are relied on as sole scrubbers on their paths\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 150,
+        "headSha": "171663d4bbd4c0b0824f521753dc88b3cf4bd708",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_prime/agent/loop_mechanics.py"
+        },
+        "title": "SpeculativeRunner's dangerous-callable blocklist enumerates only builtins/os/shutil/subprocess/Path ids, so a pre-resolved ctypes C function held in a closure/default/holder evades both co_names and i",
+        "body": "SpeculativeRunner's dangerous-callable blocklist enumerates only builtins/os/shutil/subprocess/Path ids, so a pre-resolved ctypes C function held in a closure/default/holder evades both co_names and id checks and its native effect survives discard.\n\nChain: 1. Attacker constructs executor outside run(): libc_system = ctypes.CDLL('libc').system (or equivalent C file/process function) stored in a closure cell, default arg, or plain holder dict under an innocuous name. 2. Executor body is only return _alias(cmd): co_names contain no _dangerous/_indirection names, and _alias's id is not in _DANGEROUS_IDS (which contains os.system builtin, not the ctypes CFunction pointer for the same libc symbol). 3. Reach/durable/snapshot traversal pushes the alias but only follows __dict__/slots/__call__; ctypes function objects are never flagged _is_dangerous_callable and never become durable surfaces. 4. Executor invokes the native call (shell command/file write) on live OS state before validator runs. 5. Validator rejects; _discard restores only snapshotted Python roots and notes compensation_unverified, but the native side effect is already committed externally. 6. Discarded speculative step has produced a real-world effect the runner claimed to gate.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same file: _dangerous_ids() builds its set only from builtins, os, shutil, subprocess, io and pathlib.Path names, with no ctypes or other native-call surface, and _is_dangerous_callable matches by id() against that set only\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 51 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review: diff is 593557 bytes, over 524288"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "3 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (51 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "3 AI finding(s) after ceiling enforcement"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1797583701576,
+    "signature": "31e8c9253ada6615158536a2cd50885a2d1e0fe988660575a23927fa72597f25"
+  },
+  "panelScore": {
+    "score": 3.5,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 0,
+    "minorDeduction": 1.5,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 7,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (51 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "5 AI finding(s) after ceiling enforcement"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_prime/agent/context_compression.py|security|All persistence paths share one bounded line-based regex scrubber, and the copies diverge: context_compression lacks the",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner never dereferences weakref.ref in its reach, durable-refusal, or snapshot passes, so a weakref to Cron",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's dangerous-callable blocklist enumerates only builtins/os/shutil/subprocess/Path ids, so a pre-resolv"
+    ],
+    "incumbentOnly": [
+      "omega_prime/agent/context_compression.py|security|The two copies of the instruction-override scrubber diverge: omega_prime/agent/loop_mechanics.py ends its regex with Fre",
+      "omega_prime/agent/context_compression.py|security|context_compression.py carries a divergent copy of loop_mechanics' instruction-override regex and lacks the French say-e",
+      "omega_prime/agent/cron_authoring.py|security|CronAuthoring.create _rollback has no CAS fresh-record fallback, unlike set_enabled. For a scheduler implementing only s",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner never dereferences weakref.ref objects in its reach, durable-refusal, or snapshot traversals: a closur",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner traversal does not descend into collections.deque (or other C containers without __dict__/slots such a",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner traversal does not descend into generator/coroutine objects. A pre-created generator whose frame local",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner type traversal pushes vars(type).values() (including property objects) but never follows property.fget",
+      "omega_prime/agent/loop_mechanics.py|security|SpeculativeRunner's reach, durable-refusal and snapshot passes never call a weakref.ref held in a closure cell, default ",
+      "omega_prime/agent/loop_mechanics.py|security|The name-based refusal misses dangerous attribute calls reached only through a function-local import when the module nam",
+      "omega_prime/agent/loop_mechanics.py|security|The snapshot pass excludes type objects reached through a module: its ModuleType branch only pushes Function/Method valu"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 3,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Omega-Prime-150-171663d4bbd4",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

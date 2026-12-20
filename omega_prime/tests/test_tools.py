@@ -36,11 +36,9 @@ from omega_prime.tools.offer import offered_schemas
 from omega_prime.tools.omega_command import OMEGA_COMMAND_TOOL_NAMES
 from omega_prime.tools.packs import PACKS_TOOL_NAMES
 from omega_prime.tools.platform import PLATFORM_TOOL_NAMES
-from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
 from omega_prime.tools.quality import QUALITY_TOOL_NAMES
 from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
 from omega_prime.tools.registry import ToolRegistry
-from omega_prime.tools.rlm import RLM_TOOL_NAMES
 from omega_prime.tools.sandbox_control import SANDBOX_TOOL_NAMES
 from omega_prime.tools.substrate_tools import SUBSTRATE_TOOL_NAMES
 from omega_prime.tools.systems import SYS_TOOL_NAMES
@@ -480,13 +478,11 @@ def test_roster_lists_exactly_the_names_register_coding_tools_registers(tmp_path
         + CAPACITY_TOOL_NAMES
         + DISPATCH_TOOL_NAMES
         + SANDBOX_TOOL_NAMES
-        + RLM_TOOL_NAMES
         + HARNESS_TOOL_NAMES
         + GOAL_TOOL_NAMES
         + HEARTBEAT_TOOL_NAMES
         + AUTONOMOUS_TOOL_NAMES
         + MESSAGING_TOOL_NAMES
-        + KERNEL_TOOL_NAMES
         + REDTEAM_TOOL_NAMES
     )
 

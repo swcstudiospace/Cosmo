@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import sys
+import warnings
 from typing import Any
+
+import pytest
 
 from omega_prime.receipts import append_execution
 from omega_prime.tools.approvals import ApprovalLog
@@ -13,6 +16,8 @@ from omega_prime.tools.quality import (
     AckStore,
     QualityClient,
     QualityContext,
+    _discover_suites,
+    _resolve_python,
     register_quality_tools,
 )
 from omega_prime.tools.registry import ToolRegistry
@@ -85,6 +90,119 @@ def test_gates_run_failure(tmp_path):
     assert result["ok"] is False
     assert result["gates"]["evals"]["exit_code"] == 1
     assert result["gates"]["suite"]["exit_code"] == 0
+
+
+def _suite_argv0(tmp_path) -> dict[str, str]:
+    omega = tmp_path / "omega"
+    (omega / "omega_prime" / "tests").mkdir(parents=True, exist_ok=True)
+    plain = tmp_path / "plain"
+    plain.mkdir(exist_ok=True)
+    (plain / "pyproject.toml").write_text("", encoding="utf-8")
+    argvs = {name: argv for name, argv, _ in _discover_suites(str(omega), None)}
+    argvs.update({name: argv for name, argv, _ in _discover_suites(str(plain), None)})
+    return {name: argvs[name][0] for name in ("suite", "evals", "pytest")}
+
+
+def test_python_suites_use_running_interpreter(tmp_path, monkeypatch):
+    # A PATH-activated venv or pyenv shim must not win over the running one.
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/venv/bin/{name}"
+    )
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    for exe in (
+        "/opt/cpython/bin/python3.12",
+        "/opt/cpython/bin/python3.13t",
+        "/opt/pypy/bin/pypy3",
+    ):
+        monkeypatch.setattr(sys, "executable", exe)
+        assert set(_suite_argv0(tmp_path).values()) == {exe}
+
+
+def test_python_suites_fall_back_when_executable_is_not_python(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
+    )
+    cases = (
+        ("", False),
+        ("/opt/app/bundle", False),
+        ("/usr/bin/python-config", False),
+        ("/opt/app/pythonista", False),
+        (sys.executable, True),
+    )
+    for exe, frozen in cases:
+        monkeypatch.setattr(sys, "executable", exe)
+        monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            argv0 = _suite_argv0(tmp_path)
+            fallback = "/resolved/python3"
+            assert _resolve_python(str(tmp_path)) == (fallback, fallback)
+        assert set(argv0.values()) == {"/resolved/python3"}, (exe, frozen)
+
+
+def test_frozen_host_falls_back_to_path_python3_and_names_it(tmp_path, monkeypatch):
+    # A frozen host's executable cannot run -m pytest: legs run on the PATH
+    # python3, warn, and a missing-module failure names that fallback.
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
+    )
+    monkeypatch.setattr(sys, "executable", "/opt/app/python3")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    repo = tmp_path / "app"
+    (repo / "tests").mkdir(parents=True)
+
+    def run(argv, timeout=120, cwd=None):
+        return {"exit_code": 1, "stdout": "", "stderr": "No module named yaml"}
+
+    client = QualityClient(QualityContext(root=str(repo), run=run))
+    with pytest.warns(RuntimeWarning, match="/resolved/python3"):
+        output = client.gates_run()["gates"]["pytest"]["output"]
+    assert "PATH fallback interpreter /resolved/python3" in output
+
+
+def test_gates_run_warns_only_for_legs_on_fallback_interpreter(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "omega_prime.tools.quality.shutil.which", lambda name: f"/resolved/{name}"
+    )
+    monkeypatch.setattr(sys, "executable", "/opt/app/bundle")
+    client = QualityClient(_ctx(tmp_path, run=FakeRunner({})))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        client.gates_run(suites=[{"name": "lint", "argv": ["ruff", "check"]}])
+    with pytest.warns(RuntimeWarning, match="/resolved/python3"):
+        client.gates_run(
+            suites=[{"name": "suite", "argv": ["/resolved/python3", "-m", "pytest"]}]
+        )
+
+
+def test_builtin_leg_missing_module_names_server_interpreter(tmp_path, monkeypatch):
+    # A server venv that has pytest but lacks a dev dependency fails the
+    # discovered leg; the output names that interpreter, and a declared argv
+    # runs unchanged without it.
+    monkeypatch.setattr(sys, "executable", "/srv/prod/bin/python3")
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    repo = tmp_path / "app"
+    (repo / "tests").mkdir(parents=True)
+    seen: list[list[str]] = []
+
+    def run(argv, timeout=120, cwd=None):
+        seen.append(list(argv))
+        return {"exit_code": 1, "stdout": "", "stderr": "No module named pytest"}
+
+    client = QualityClient(QualityContext(root=str(repo), run=run))
+    output = client.gates_run()["gates"]["pytest"]["output"]
+    assert seen == [["/srv/prod/bin/python3", "-m", "pytest", "-q"]]
+    assert "server interpreter /srv/prod/bin/python3" in output
+    assert "omega-desk-gates.json" in output
+
+    declared = ["python3", "-m", "pytest", "-q"]
+    (repo / "omega-desk-gates.json").write_text(
+        json.dumps([{"name": "pytest", "argv": declared}]), encoding="utf-8"
+    )
+    seen.clear()
+    again = client.gates_run()["gates"]["pytest"]
+    assert seen == [declared]
+    assert again["output"] == "No module named pytest"
 
 
 def test_gates_run_default_suites_use_checkout_venv(tmp_path):

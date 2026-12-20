@@ -32,6 +32,7 @@ from omega_prime.grokbot.manifest import (
     lint_template,
 )
 from omega_prime.grokbot.security import is_loopback_host
+from omega_prime.integrations.submodules import submodule_status
 from omega_prime.integrations.ultrathink import ultrathink_readiness
 
 TOKEN_ENV = "MCP_AUTH_TOKEN"
@@ -444,40 +445,27 @@ class GrokBotDoctor:
     # -- repository -------------------------------------------------------
 
     def _check_submodule(self) -> DiagnosticCheck:
-        submodule_path = self.root / "prime-agent"
-        gitmodules_file = self.root / ".gitmodules"
-        has_submodule_def = (
-            gitmodules_file.is_file()
-            and "prime-agent" in gitmodules_file.read_text(encoding="utf-8")
-        )
-        has_checkout = submodule_path.is_dir() and any(submodule_path.iterdir())
-        if has_submodule_def and has_checkout:
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="PASS",
-                message="prime-agent submodule is registered and populated",
-            )
-        if has_submodule_def:
-            return DiagnosticCheck(
-                id="submodule_prime_agent",
-                category="Repository",
-                title="prime-agent Submodule",
-                status="FAIL",
-                message="prime-agent directory is empty or uninitialized",
-                remediation="Run: git submodule update --init --recursive",
-            )
+        # Post-port (three-agent port Wave 4, matrix A16/A17): the
+        # prime-agent submodule is retired — consumers are decoupled and
+        # the gitlink is deleted in Wave 7. An absent or empty checkout
+        # is the expected state and passes; a populated checkout is a
+        # legacy state that also passes. This check never FAILs on
+        # submodule state (supersedes the v19 FAIL behaviour, conflict
+        # C2), but a partial or corrupt legacy checkout — a regular
+        # file at the path, an unreadable directory, a marker-less
+        # partial tree — surfaces as a WARN: retirement makes absence
+        # normal, it does not make corruption invisible. The state
+        # classification and wording are owned by
+        # omega_prime.integrations.submodules (submodule_status), the
+        # same classifier the setup check reports, so the doctor and
+        # setup outputs cannot disagree about the same on-disk state.
+        category, message = submodule_status(self.root, "prime-agent", "Cargo.toml")
         return DiagnosticCheck(
             id="submodule_prime_agent",
             category="Repository",
             title="prime-agent Submodule",
-            status="WARN",
-            message="prime-agent is not tracked in .gitmodules",
-            remediation=(
-                "Run: git submodule add "
-                "https://github.com/PrimeIntellect-ai/prime-agent.git prime-agent"
-            ),
+            status="WARN" if category in {"partial", "corrupt"} else "PASS",
+            message=message,
         )
 
     def _check_prompt(self) -> DiagnosticCheck:
