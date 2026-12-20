@@ -1,0 +1,67 @@
+{
+  "schema": "omega-prime-console/commands.manifest/v1",
+  "project": "swarm",
+  "title": "Agent Swarm",
+  "sourceRepo": "swcstudiospace/swarm",
+  "pinnedCommit": "a575bd024372d130129757407746501836788f6a",
+  "registryPath": "custom.swarm connector tool list",
+  "status": "extracted",
+  "extractedAt": "2026-12-17T10:06:53.914Z",
+  "extraction": {
+    "method": "connector-list-tools",
+    "detail": "Runs the custom.swarm connector helper's list-tools: the 12-tool connector surface wired into Muse. Read live at extraction time; the pin is the agent-swarm repo HEAD observed at extraction. Partial gap, recorded honestly: the swarm repo's internal contract-generated tool registry (394 tools at the last conformance count) is not published as a single machine-readable commands manifest, so it is not vendored — only the wired connector surface is.",
+    "extractedBy": "console/scripts/vendor-registries.mjs",
+    "observedHead": "a575bd024372d130129757407746501836788f6a"
+  },
+  "entryCount": 12,
+  "entries": [
+    {
+      "name": "swarm_live",
+      "description": "Live view of every swarm run (swarm.live.v1): swarm state, counts by state, per-run state/elapsed/activity. Read-only."
+    },
+    {
+      "name": "swarm_status",
+      "description": "Per-task status table for one correlation (default: the latest) from the Task Store. Read-only."
+    },
+    {
+      "name": "swarm_verify",
+      "description": "X6 proof verdict for a correlation_id. Read-only; never writes state."
+    },
+    {
+      "name": "swarm_state",
+      "description": "The .swarm/swarm-state.json scheduler summary (wave, swarm_state, updated_at). Read-only."
+    },
+    {
+      "name": "swarm_catalog",
+      "description": "List the registry tools a swarm agent may call with swarm_tool_call (name, purpose, side-effect tier, timeout) and its skills (own plus shared), via swarm_tool.py catalog. Args: caller (agent id A05 or slug a05-backend; default a01-orchestrator), kind (tools|skills|all), query. Read-only."
+    },
+    {
+      "name": "swarm_dispatch",
+      "description": "Record a Muse dispatch in the Task Store: create exactly one task under correlation_id via orch_plan custom-plan mode (gates []), assigned to agent_id. Args: correlation_id, task_suffix, prefix, capability, agent_id, title; optional risk_class (default low), priority, acceptance[], dry_run. The created task_id is <prefix>-<task_suffix>. Write."
+    },
+    {
+      "name": "swarm_transition",
+      "description": "Move one Task Store task along the legal state machine via orch_status --transition. Args: task_id, state (14-state enum), reason; optional dry_run. Write."
+    },
+    {
+      "name": "swarm_ingest",
+      "description": "Ingest a task.result v1 object for a task via orch_status --ingest (bridge-file under .swarm/results/). Args: task_id, result{task_id,state,summary_md?,outputs?,metrics?,error?,needs?}. Write."
+    },
+    {
+      "name": "swarm_plan",
+      "description": "Plan a swarm run from a brief, exactly as the Omp extension's swarm_plan: orch_plan --brief-text with one of the patterns feature|hotfix|dependency|cloud-native|cluster|web3|parallel (parallel takes slices[]). Creates the pattern's task DAG (PLANNED, gates from risk_class) under one correlation; re-running the identical plan reuses it. Args: brief, pattern, risk_class; optional prefix, correlation_id, priority, acceptance[], slices[]{id,paths[],agent?,capability?,title?,acceptance?}, dry_run. Write."
+    },
+    {
+      "name": "swarm_assignment",
+      "description": "Obtain the canonical verified signed task.assign envelope and exact specialist prompt for an existing IN_PROGRESS leased task, via orch_assign (the extension's A01-only tool). Args: task_id, correlation_id (no other keys accepted). Read-only on the Task Store, but grants dispatch authority. The response is validated against the extension's validAssignment contract before it is returned."
+    },
+    {
+      "name": "swarm_gate",
+      "description": "Run one gate script for a leased (IN_PROGRESS) gate task, exactly as the Omp extension's swarm_gate: quality->qa_gate (A08), review->rev_gate (A09), security->sec_gate (A10), release->rel_plan (A12). The script derives the verdict from findings, signs it and records one verdict row per target. Args: gate, task_id, correlation_id; optional per_target_findings{target_id:[finding{severity,summary,...}]} (not for release), timeout_s (quality only, 1..7200), dry_run. Write."
+    },
+    {
+      "name": "swarm_tool_call",
+      "description": "Call one registry tool as a swarm agent via swarm_tool.py call; Python validates the input against the tool's schema and enforces the caller's permissions and side-effect tier. Args: caller (agent id or slug; default a01-orchestrator), name (registered tool name), input (JSON object). May write when the registry tool's tier is WRITE."
+    }
+  ]
+}

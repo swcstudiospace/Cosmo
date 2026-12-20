@@ -598,7 +598,7 @@
       "reason": "Enumerates finite provider.env_vars credentials consumed by the approved credential broker, including protected-file selectors."
     },
     {
-      "site": "omega_prime/grokbot/doctor.py:1151:mapping.get",
+      "site": "omega_prime/grokbot/doctor.py:1139:mapping.get",
       "symbol": "_check_connector_secrets",
       "source_sha256": "da9adca5c1daa73671631474854e3d6ba5d0f29547adfe97bc64e7c398dea84e",
       "names": [
@@ -612,7 +612,7 @@
       "reason": "Enumerates the reviewed connector credential names checked by the doctor."
     },
     {
-      "site": "omega_prime/setup_check.py:159:mapping.subscription",
+      "site": "omega_prime/setup_check.py:160:mapping.subscription",
       "symbol": "check_ultrathink",
       "source_sha256": "5312217b06a100ddaedda1ceda4798eb1869d44ed62868fc9d03405424c82c05",
       "names": [

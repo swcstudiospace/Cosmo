@@ -68,9 +68,12 @@ jobs:
     env:
       # Pinned reviewer source: a 40-hex commit of swcstudiospace/ultrathink
       # whose src/ship/muse-ci.ts grades this repository. Never a branch.
-      REVIEWER_REF: "4e517f8350c2adf4e7ded41e87c5b751a6c77b96"
-      # Three-bot hierarchy driver (ultrathink PRs #499+#500, merged 2026-12-10,
-      # live-proven on PR #500): Muse > Qwen > OpenRouter on any failure.
+      # Five-bot hierarchy driver (ultrathink d88edb35: #551 five-bot review
+      # chain + #556 ai-security through the same hierarchy):
+      # Muse > Claude > DeepSeek > Qwen > OpenRouter on any failure. Claude and
+      # DeepSeek call their APIs; a leg whose secret is absent is skipped
+      # ("<leg>: skipped (no <KEY>)", covered by review-hierarchy.test.ts).
+      REVIEWER_REF: "d88edb35086d20a50f5220ab277cd56d753d76ef"
     steps:
       - name: Resolve pull request
         id: pr
@@ -207,6 +210,30 @@ jobs:
           path: .muse-reviewer
           persist-credentials: false
 
+      # The caller's model fallbacks (in the review step's env below) name
+      # the pinned driver's documented defaults; enforce that match on
+      # every run so a REVIEWER_REF bump cannot drift from them silently.
+      # Fail-closed: an extraction failure is a mismatch.
+      - name: Verify caller model fallbacks match the pinned driver defaults
+        shell: bash
+        run: |
+          set -euo pipefail
+          driver=.muse-reviewer/src/review/api-providers.ts
+          caller=.github/workflows/muse-review.yml
+          d_claude=$(grep -oP 'CLAUDE_REVIEW_API_DEFAULT_MODEL\s*=\s*"\K[^"]+' "$driver" | head -1)
+          d_deepseek=$(grep -oP 'DEEPSEEK_REVIEW_API_DEFAULT_MODEL\s*=\s*"\K[^"]+' "$driver" | head -1)
+          c_claude=$(grep -oP "ULTRATHINK_CLAUDE_REVIEW_MODEL\s*\|\|\s*'\K[^']+" "$caller" | head -1)
+          c_deepseek=$(grep -oP "ULTRATHINK_DEEPSEEK_REVIEW_MODEL\s*\|\|\s*'\K[^']+" "$caller" | head -1)
+          if [ -z "$d_claude" ] || [ -z "$d_deepseek" ] || [ -z "$c_claude" ] || [ -z "$c_deepseek" ]; then
+            echo "::error::could not extract the driver defaults or the caller fallbacks; refusing to review on an unverified model match" >&2
+            exit 1
+          fi
+          if [ "$d_claude" != "$c_claude" ] || [ "$d_deepseek" != "$c_deepseek" ]; then
+            echo "::error::caller model fallbacks drifted from the pinned driver defaults (driver: claude=$d_claude deepseek=$d_deepseek; caller: claude=$c_claude deepseek=$c_deepseek) - update the fallbacks with the REVIEWER_REF bump" >&2
+            exit 1
+          fi
+          echo "caller model fallbacks match the pinned driver defaults (claude=$d_claude, deepseek=$d_deepseek)"
+
       # The fix loop stages with `git add -A`: the reviewer checkout and the
       # driver's verdict file must never be swept into a fix commit or counted
       # as fixer changes, so both are excluded from this clone's git status.
@@ -218,12 +245,14 @@ jobs:
         working-directory: .muse-reviewer
         run: bun install --frozen-lockfile
 
-      # Fallback review bots (three-bot hierarchy: Muse > Qwen > OpenRouter;
-      # docs/three-bot-review.md). This template inlines its installs, as the
-      # Muse binary step above does; the same logic ships as the composites
-      # actions/install-qwen-cli, actions/install-omp-cli and actions/qwen-auth
-      # for org workflows that check out ./.org-ci. Nothing these steps write
-      # lands in the workspace, so the exclude list above needs no additions.
+      # Fallback review bots (five-bot hierarchy: Muse > Claude > DeepSeek >
+      # Qwen > OpenRouter). Claude and DeepSeek are API-key providers called
+      # directly by the driver (no CLI install). This template inlines its
+      # installs, as the Muse binary step above does; the same logic ships as
+      # the composites actions/install-qwen-cli, actions/install-omp-cli and
+      # actions/qwen-auth for org workflows that check out ./.org-ci. Nothing
+      # these steps write lands in the workspace, so the exclude list above
+      # needs no additions.
       - name: Install Qwen CLI
         env:
           QWEN_VERSION: "0.28.6"
@@ -314,6 +343,24 @@ jobs:
       # the PR branch, verdict check run, then GitHub auto-merge. Exit 0 only
       # when the PR merged or auto-merge is armed on a passing gate.
       - name: Run Muse review + fix loop
+        # Admission is enforced once, at the job level: the muse-review
+        # job's `if:` (top of this file) admits a pull_request only when
+        # head.repo.full_name == repository, and there is no
+        # pull_request_target anywhere in this workflow, so a fork PR's
+        # head never runs this job and never sees these secrets; a job
+        # skipped by its `if:` reports a skipped conclusion rather than
+        # hanging pending. (The template generation this syncs from also
+        # repeats the guard on this step; under the job guard it would be
+        # dead code here, so it is not repeated.) What the job guard does
+        # NOT do: on pull_request the workflow definition comes from
+        # the PR's merge ref, which a same-repository branch pusher
+        # controls, so the guard is not a defence against a same-repository
+        # pusher editing this step - that boundary is the pull_request
+        # trigger model itself, and closing it needs a base-branch reusable
+        # workflow or a pull_request_target model (the follow-up recorded
+        # on PR #156). The step's command runs the pinned reviewer source
+        # at REVIEWER_REF, never target-tree code; the driver parses model
+        # output as data (never shell) and redacts credentials from errors.
         env:
           MUSE_OAUTH_TOKEN: ${{ secrets.MUSE_OAUTH_TOKEN }}
           GH_TOKEN: ${{ github.token }}
@@ -328,13 +375,36 @@ jobs:
           # can land before the secrets do.
           MUSE_BOT_APP_ID: ${{ secrets.MUSE_BOT_APP_ID }}
           MUSE_BOT_PRIVATE_KEY: ${{ secrets.MUSE_BOT_PRIVATE_KEY }}
-          # Three-bot review hierarchy (swcstudiospace/.github
-          # docs/three-bot-review.md): Muse > Qwen > OpenRouter; any
-          # transport failure falls through, sticky per run. Inert until
-          # REVIEWER_REF points at a driver commit that reads these.
-          # QWEN_AUTH_JSON is consumed by its own install step above.
+          # Five-bot review hierarchy: Muse > Claude > DeepSeek > Qwen >
+          # OpenRouter; ordered fallback, sticky per run. Claude and DeepSeek
+          # call their APIs; a leg whose secret is absent skips cleanly. All
+          # provider keys are scoped to this single step because the pinned
+          # driver is one process that picks the leg at runtime, so the keys
+          # cannot be scoped per-leg inside it; the step env is also where
+          # MUSE_OAUTH_TOKEN already lives, and this exposure is unchanged
+          # from the previous caller: the step's secret set
+          # (MUSE_OAUTH_TOKEN, MUSE_BOT_APP_ID, MUSE_BOT_PRIVATE_KEY,
+          # ANTHROPIC_API_KEY, DEEPSEEK_API_KEY, OPENROUTER_API_KEY,
+          # SUBSTRATE_URL, SUBSTRATE_TOKEN, MUSE_PANEL_SECRET) is identical
+          # to the previous caller's, in the same single step, since
+          # PR #154 - this sync adds no key to it. QWEN_AUTH_JSON is
+          # consumed by its own install step above.
           ULTRATHINK_REVIEW_HIERARCHY: "on"
+          MUSE_SECURITY_AI_HIERARCHY: "on"
+          # Operator overrides with caller-side fallbacks: the fallback
+          # values name the pinned driver's documented defaults at
+          # REVIEWER_REF (resolveModel, src/review/api-providers.ts), so
+          # the models this caller selects are stated in this file rather
+          # than depending on the driver's empty-value handling; a
+          # REVIEWER_REF bump re-checks them against the new driver's
+          # defaults. (The template generation this syncs from passes
+          # both variables unforced; agent-substrate's working caller
+          # forces them, as here.)
+          ULTRATHINK_CLAUDE_REVIEW_MODEL: ${{ vars.ULTRATHINK_CLAUDE_REVIEW_MODEL || 'claude-haiku-5-5' }}
+          ULTRATHINK_DEEPSEEK_REVIEW_MODEL: ${{ vars.ULTRATHINK_DEEPSEEK_REVIEW_MODEL || 'deepseek-v4-flash-vision-exp' }}
           ULTRATHINK_OPENROUTER_MODEL: ${{ vars.ULTRATHINK_OPENROUTER_MODEL || 'meta/muse-ember-1.1:free' }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           SUBSTRATE_URL: ${{ secrets.SUBSTRATE_URL }}
           SUBSTRATE_TOKEN: ${{ secrets.SUBSTRATE_TOKEN }}
