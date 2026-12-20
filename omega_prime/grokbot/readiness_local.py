@@ -474,7 +474,7 @@ def _comparison_reads(probe: ReadinessProbe) -> None:
     probe.blocked(
         "systems events query needs its store",
         ("sys_events_query",),
-        ("greptime event store (SystemsContext.greptime is None)",),
+        ("structured events store (SystemsContext.events_query is None)",),
         "no event service is wired in the isolated fixture",
     )
     _contract_propose(probe)
@@ -1668,6 +1668,50 @@ def _service_blocks(probe: ReadinessProbe) -> None:
             "approvals for graph_claim/release/complete",
         ),
         "no live plane; docs/graph/leverage verbs never sent",
+    )
+    swarm = env.get("SWARM_ROOT", "")
+    probe.check(
+        swarm == str(Path(probe.layout.base) / "swarm"),
+        f"SWARM_ROOT must be the owned fixture root, got {swarm!r}",
+    )
+    swarm_scripts = Path(swarm) / "scripts" if swarm else None
+    probe.check(
+        swarm_scripts is not None and not (swarm_scripts / "orch_plan.py").exists(),
+        "owned swarm root must carry no checkout orch_plan script",
+    )
+    probe.check(
+        swarm_scripts is not None and not (swarm_scripts / "orch_status.py").exists(),
+        "owned swarm root must carry no checkout orch_status script",
+    )
+    refused_swarm = probe.emulator.execute_tool("swarm_status", {})
+    probe.check(
+        "orch_status.py exited 2" in str(refused_swarm.get("error", "")),
+        f"swarm_status must report the missing-script spawn failure, "
+        f"got {refused_swarm}",
+    )
+    probe.record(
+        "swarm unconfigured shape",
+        (),
+        "negative coverage only: status fails at the missing checkout "
+        "scripts before any Task Store contact",
+    )
+    probe.blocked(
+        "swarm needs its checkout",
+        (
+            "swarm_decompose",
+            "swarm_dispatch",
+            "swarm_transition",
+            "swarm_ingest",
+            "swarm_status",
+            "swarm_verify",
+        ),
+        (
+            "agent-swarm checkout (scripts/orch_plan.py + "
+            "scripts/orch_status.py under SWARM_ROOT; absent, verified "
+            "by existence lookup)",
+            "swarm_decompose/swarm_dispatch/swarm_transition/swarm_ingest approvals",
+        ),
+        "checkout root is owned but empty; nothing shelled out",
     )
 
 

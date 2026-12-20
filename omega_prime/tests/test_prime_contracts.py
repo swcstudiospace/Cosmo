@@ -11,7 +11,6 @@ from __future__ import annotations
 import pytest
 
 from omega_prime.agent.messaging import SessionRegistry
-from omega_prime.agent.rlm import RlmHost
 from omega_prime.prime import SCHEMA_VERSION, PrimeError
 from omega_prime.prime.autonomous import (
     AutonomousConnector,
@@ -55,35 +54,6 @@ from omega_prime.prime.messaging import (
     ObserveRequest,
     SendRequest,
 )
-from omega_prime.prime.rlm import (
-    ChildResultView,
-    CollectRequest,
-    CreateSessionRequest,
-    DeleteRequest,
-    ListSubagentsRequest,
-    ProgressNoteRequest,
-    RenameRequest,
-    RlmConnector,
-    SpawnRequest,
-)
-
-
-class _Parent:
-    def __init__(self, tmp_path):
-        self.delegate_depth = 0
-        self.max_depth = 2
-        self.max_children = 4
-        self.session_dir = str(tmp_path)
-        self.session_name = None
-
-
-def _rlm_connector(tmp_path):
-    host = RlmHost(
-        _Parent(tmp_path),
-        run_child=lambda prompt, model=None, thinking=None: f"done: {prompt}",
-    )
-    return RlmConnector(host)
-
 
 # --- schema version guard ----------------------------------------------------
 
@@ -91,13 +61,6 @@ def _rlm_connector(tmp_path):
 @pytest.mark.parametrize(
     "cls,payload",
     [
-        (SpawnRequest, {"prompt": "p", "name": "n"}),
-        (CollectRequest, {}),
-        (ProgressNoteRequest, {"child_id": "c", "message": "m"}),
-        (CreateSessionRequest, {"prompt": "p"}),
-        (DeleteRequest, {"target": "kid"}),
-        (RenameRequest, {"target": "kid", "name": "new"}),
-        (ListSubagentsRequest, {}),
         (UpsertRequest, {"kind": "prompt", "id": "i", "title": "t", "body": "b"}),
         (GetRequest, {"kind": "prompt", "id": "i"}),
         (ListRequest, {}),
@@ -126,120 +89,15 @@ def test_future_schema_version_rejected_everywhere(cls, payload):
 
 
 def test_current_schema_version_accepted():
-    request = SpawnRequest.from_dict(
-        {"prompt": "p", "name": "n", "schema_version": SCHEMA_VERSION}
+    request = SetGoalRequest.from_dict(
+        {"objective": "o", "schema_version": SCHEMA_VERSION}
     )
     assert request.to_dict()["schema_version"] == SCHEMA_VERSION
 
 
 def test_non_int_schema_version_rejected():
     with pytest.raises(PrimeError, match="schema_version must be int"):
-        SpawnRequest.from_dict({"prompt": "p", "name": "n", "schema_version": "1"})
-
-
-# --- rlm ----------------------------------------------------------------------
-
-
-def test_spawn_request_round_trip():
-    request = SpawnRequest.from_dict({"prompt": "do it", "name": "kid", "model": "m"})
-    assert SpawnRequest.from_dict(request.to_dict()) == request
-
-
-def test_spawn_request_rejects_unknown_field():
-    with pytest.raises(PrimeError, match="unknown_field"):
-        SpawnRequest.from_dict({"prompt": "p", "name": "n", "surprise": 1})
-
-
-def test_spawn_request_rejects_bool_model():
-    with pytest.raises(PrimeError, match="bad_type"):
-        SpawnRequest.from_dict({"prompt": "p", "name": "n", "model": True})
-
-
-def test_collect_request_validates_targets():
-    with pytest.raises(PrimeError, match="targets must be"):
-        CollectRequest.from_dict({"targets": 42})
-    with pytest.raises(PrimeError, match="entries must be strings"):
-        CollectRequest.from_dict({"targets": ["ok", 7]})
-    with pytest.raises(PrimeError, match="non-empty string"):
-        CollectRequest.from_dict({"targets": "  "})
-    with pytest.raises(PrimeError, match="handle row"):
-        CollectRequest.from_dict({"targets": {"name": "kid"}})
-    assert CollectRequest.from_dict({"targets": ["a"], "timeout_ms": 5}).timeout_ms == 5
-
-
-def test_collect_request_accepts_handle_rows_and_mixed_lists():
-    single = CollectRequest.from_dict({"targets": {"rlm_child_id": "rlm-abc"}})
-    assert single.targets == {"rlm_child_id": "rlm-abc"}
-    mixed = CollectRequest.from_dict({"targets": ["kid", {"rlm_child_id": "rlm-abc"}]})
-    assert mixed.targets == ["kid", {"rlm_child_id": "rlm-abc"}]
-    assert CollectRequest.from_dict({"targets": []}).targets == []
-    assert CollectRequest.from_dict({}).targets is None
-
-
-def test_collect_request_rejects_bool_timeout():
-    with pytest.raises(PrimeError, match="bad_type"):
-        CollectRequest.from_dict({"timeout_ms": True})
-
-
-def test_session_delete_rename_requests_round_trip():
-    create = CreateSessionRequest.from_dict({"prompt": "p", "cwd": None})
-    assert "cwd" not in create.to_dict()
-    assert CreateSessionRequest.from_dict(create.to_dict()) == create
-    with pytest.raises(PrimeError, match="bad_value"):
-        CreateSessionRequest.from_dict({"prompt": "p", "cwd": "/tmp"})
-    with pytest.raises(PrimeError, match="bad_type"):
-        CreateSessionRequest.from_dict({"prompt": "p", "model": True})
-    delete = DeleteRequest.from_dict({"target": "kid"})
-    assert DeleteRequest.from_dict(delete.to_dict()) == delete
-    with pytest.raises(PrimeError, match="required"):
-        DeleteRequest.from_dict({})
-    rename = RenameRequest.from_dict({"target": None, "name": "parent"})
-    assert RenameRequest.from_dict(rename.to_dict()) == rename
-    with pytest.raises(PrimeError, match="non-empty string"):
-        RenameRequest.from_dict({"target": "kid", "name": ""})
-
-
-def test_rlm_connector_spawn_collect_round_trip(tmp_path):
-    connector = _rlm_connector(tmp_path)
-    spawned = connector.spawn(SpawnRequest(prompt="work", name="kid"))
-    assert spawned["rlm_child_id"].startswith("rlm-")
-    out = connector.collect(CollectRequest(targets=["kid"], timeout_ms=5000))
-    assert out["results"][0]["status"] == "done"
-    assert out["results"][0]["settled"] is True
-    # The tool-surface dict decodes back into the typed view losslessly.
-    view = ChildResultView.from_dict(out["results"][0])
-    assert view.to_dict() == out["results"][0]
-
-
-def test_rlm_connector_session_delete_rename_lifecycle(tmp_path):
-    connector = _rlm_connector(tmp_path)
-    created = connector.create_session(
-        CreateSessionRequest(prompt="durable work", name="sess"),
-    )
-    rows = connector.list_subagents()["subagents"]
-    assert {r["session_name"] for r in rows} == {"sess"}
-    assert rows[0]["session_id"] == created["session_id"]
-    # The typed list channel carries session identity, never answer text.
-    assert "session_id" in rows[0] and "active_session_id" in rows[0]
-    assert "answer_preview" not in rows[0]
-    child_id = rows[0]["rlm_child_id"]
-    # Dict-row selectors work wherever the host accepts them.
-    collected = connector.collect(
-        CollectRequest(targets={"rlm_child_id": child_id}, timeout_ms=5000)
-    )
-    assert collected["results"][0]["status"] == "done"
-    renamed = connector.rename(RenameRequest(target="sess", name="sess2"))
-    assert renamed == {"renamed": child_id, "name": "sess2"}
-    deleted = connector.delete_subagent(DeleteRequest(target="sess2"))
-    assert deleted == {"deleted": child_id, "name": "sess2"}
-    assert connector.list_subagents()["subagents"] == []
-
-
-def test_child_result_view_rejects_unknown_status():
-    with pytest.raises(PrimeError, match="not in COLLECT_STATUSES"):
-        ChildResultView.from_dict(
-            {"rlm_child_id": "x", "status": "teleported", "settled": True}
-        )
+        SetGoalRequest.from_dict({"objective": "o", "schema_version": "1"})
 
 
 # --- harness --------------------------------------------------------------------

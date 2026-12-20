@@ -67,7 +67,7 @@ def _ctx(tmp_path, **overrides):
     base = {
         "root": tmp_path,
         "timescale": lambda sql, limit: {"rows": [{"sql": sql, "limit": limit}]},
-        "greptime": lambda sql, limit: {"rows": []},
+        "events_query": lambda **filters: [{"kind": "note", "filters": filters}],
         "vcs_show": lambda ref, path: f"{ref}:{path}:content",
     }
     base.update(overrides)
@@ -79,7 +79,6 @@ def test_sql_queries_pass_through_and_fail_open(tmp_path):
     assert client.index_query("select 1", limit=5) == {
         "rows": [{"sql": "select 1", "limit": 5}]
     }
-    assert client.events_query("select 2") == {"rows": []}
     failing = SystemsClient(
         _ctx(tmp_path, timescale=lambda sql, limit: {"error": "db_down", "reason": "x"})
     )
@@ -90,7 +89,42 @@ def test_sql_queries_pass_through_and_fail_open(tmp_path):
     }
     bare = SystemsClient(SystemsContext(root=tmp_path))
     assert bare.index_query("select 1")["error"].startswith("not_configured")
-    assert bare.events_query("select 1")["error"].startswith("not_configured")
+    # DOCUMENT-DARK: sys_index_query carries the finished reason string.
+    assert "TimescaleDB index-store client" in bare.index_query("select 1")["error"]
+    assert bare.events_query()["error"].startswith("not_configured")
+
+
+def test_events_query_is_structured_not_sql(tmp_path):
+    seen = {}
+
+    def fake_events(**filters):
+        seen.update(filters)
+        return {"events": [{"id": "evt_1"}], "total": 1}
+
+    client = SystemsClient(_ctx(tmp_path, events_query=fake_events))
+    result = client.events_query(
+        limit=5, surface="muse", kind="note", session_id="s1", since="2026-01-01"
+    )
+    assert result == {"rows": [{"id": "evt_1"}], "total": 1}
+    # The structured filters are forwarded verbatim (the bridge drops
+    # `since`; the client seam passes it through for the bridge to ignore).
+    assert seen == {
+        "limit": 5,
+        "surface": "muse",
+        "kind": "note",
+        "session_id": "s1",
+        "since": "2026-01-01",
+    }
+    # There is no SQL argument any more: a positional SQL string is a
+    # limit and fails validation instead of reaching a SQL backend.
+    import pytest
+
+    with pytest.raises(ValueError):
+        client.events_query("select 2")  # type: ignore[arg-type]
+    failing = SystemsClient(
+        _ctx(tmp_path, events_query=lambda **f: {"error": "ledger_down"})
+    )
+    assert failing.events_query() == {"rows": [], "error": "ledger_down"}
 
 
 def test_sql_queries_stay_read_only(tmp_path):
@@ -98,7 +132,6 @@ def test_sql_queries_stay_read_only(tmp_path):
 
     client = SystemsClient(_ctx(tmp_path))
     assert client.index_query("WITH recent AS (SELECT 1) SELECT * FROM recent;")["rows"]
-    assert client.events_query("-- nightly\nselect 2") == {"rows": []}
     for bad in (
         "DELETE FROM events",
         "update rows set x = 1",

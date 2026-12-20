@@ -11,7 +11,7 @@ import os
 import stat
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -373,11 +373,85 @@ def test_bindings_do_not_cross_state_dirs(tmp_path: Path) -> None:
     assert load_binding(_env(right))["linear"]["team_id"] == ""
 
 
-def test_empty_submodule_names_the_init_command(tmp_path: Path) -> None:
+def test_empty_submodules_are_the_expected_post_port_state(
+    tmp_path: Path,
+) -> None:
+    # Three-agent port Wave 4 (matrix A16/A17, conflict C2): the
+    # prime-agent and redteam submodules are retired, so an absent or
+    # empty checkout passes setup and is reported as the expected
+    # state — superseding the v19 hard-fail on an empty prime-agent.
     ok, detail = check_submodules(tmp_path)
-    assert ok is False
-    assert detail == EMPTY_PRIME
-    assert INIT_COMMAND in detail
+    assert ok is True
+    assert "prime-agent submodule absent (expected post-port state)" in detail
+    assert "redteam submodule absent (expected post-port state)" in detail
+
+
+def test_populated_submodules_pass_as_legacy_checkouts(tmp_path: Path) -> None:
+    (tmp_path / "prime-agent").mkdir()
+    (tmp_path / "prime-agent" / "Cargo.toml").write_text("", encoding="utf-8")
+    (tmp_path / "redteam").mkdir()
+    (tmp_path / "redteam" / "package.json").write_text("{}", encoding="utf-8")
+    ok, detail = check_submodules(tmp_path)
+    assert ok is True
+    assert "prime-agent submodule populated" in detail
+    assert "redteam submodule populated" in detail
+
+
+def test_submodule_public_symbols_survive_the_port() -> None:
+    # F-3: EMPTY_PRIME and INIT_COMMAND are public API of this module;
+    # removing them broke importers with ImportError. They stay
+    # importable, with post-port-accurate text.
+    assert INIT_COMMAND == "git submodule update --init --recursive"
+    assert "prime-agent submodule is empty" in EMPTY_PRIME
+    assert INIT_COMMAND in EMPTY_PRIME
+
+
+def test_partial_submodule_state_is_inspectable(tmp_path: Path) -> None:
+    # F-4: a non-empty checkout without its marker must say what is
+    # actually there — the missing marker and the entries present —
+    # instead of a bare 'partially populated' label.
+    checkout = tmp_path / "prime-agent"
+    checkout.mkdir()
+    (checkout / "stray.txt").write_text("junk", encoding="utf-8")
+    (checkout / "notes.md").write_text("junk", encoding="utf-8")
+    ok, detail = check_submodules(tmp_path)
+    # F-14: a partial checkout is not a clean ok — it returns the
+    # runner's non-failing None state, though setup still passes.
+    assert ok is None
+    assert "prime-agent submodule partially populated" in detail
+    assert "marker Cargo.toml missing" in detail
+    assert "2 entries present" in detail
+    assert "stray.txt" in detail
+
+
+def test_submodule_path_blocked_by_a_file_is_named_corrupt(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "prime-agent").write_text("not a directory", encoding="utf-8")
+    ok, detail = check_submodules(tmp_path)
+    assert ok is None
+    assert "prime-agent submodule path is a file" in detail
+
+
+def test_submodule_state_survives_an_unreadable_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F-11: listing an unreadable checkout directory must not crash
+    # the setup report — the state is reported as corrupt, with the
+    # OS error named.
+    checkout = tmp_path / "prime-agent"
+    checkout.mkdir()
+    real_iterdir = Path.iterdir
+
+    def _guarded(self: Path) -> Iterator[Path]:
+        if self == checkout:
+            raise PermissionError("Permission denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _guarded)
+    ok, detail = check_submodules(tmp_path)
+    assert ok is None
+    assert "prime-agent submodule directory cannot be listed" in detail
 
 
 def test_contract_names_are_in_the_template_doc() -> None:

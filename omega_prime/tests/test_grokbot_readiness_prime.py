@@ -60,7 +60,7 @@ def _prime_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> lv.Readines
         approvals=tuple(lv.TARGETED_LOCAL_APPROVALS),
         env={},
     )
-    assert "rlm_rename" in emulator.runtime.tool_names
+    assert "agent_message_send" in emulator.runtime.tool_names
     probe.attach(emulator)
     return probe
 
@@ -68,18 +68,18 @@ def _prime_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> lv.Readines
 def test_prime_refusal_withholds_low_entropy_prefix_candidate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Real rlm_rename refusal echoes the full candidate but publishes withheld."""
+    """Real agent_message_send refusal echoes the candidate but withholds it."""
     probe = _prime_probe(tmp_path, monkeypatch)
     text = prime._expect_refusal(
         probe,
         "owned-prime-refusal",
-        "rlm_rename",
-        {"target": _CANDIDATE, "name": "owned-negative-name"},
-        ("No direct RLM subagent",),
+        "agent_message_send",
+        {"recipient": _CANDIDATE, "body": "owned-negative-body"},
+        ("unknown recipient session",),
     )
     # Real negative dispatch, not a forwarded mock: the handler echoes.
     assert _CANDIDATE in text
-    assert "No direct RLM subagent" in text
+    assert "unknown recipient session" in text
     # Genuine gap, not authorization; no false success path taken.
     assert "approval required" not in text
     assert "policy forbids" not in text
@@ -120,9 +120,9 @@ def test_prime_trailing_secret_preserves_prior_and_withholds(
         assert_no_secrets(trailing, "probe")
     probe.blocked(
         "owned-trailing",
-        ("rlm_rename",),
-        ("existing rlm child id (requires configured run_child)",),
-        f"no child exists on the unconfigured host: {trailing}",
+        ("agent_message_send",),
+        ("existing recipient session with that name",),
+        f"no session exists with that name on the host: {trailing}",
     )
     # Prior artifact preserved byte-for-byte; new row withholds.
     assert probe.checks[0]["detail"] == prior
@@ -133,55 +133,3 @@ def test_prime_trailing_secret_preserves_prior_and_withholds(
     assert token[-12:] not in detail
     assert token not in json.dumps(probe.checks)
     assert_no_secrets(json.dumps(probe.checks), "readiness-report")
-
-
-def test_prime_rlm_refused_tools_stay_blocked_with_prerequisites(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The model-double composition never credits refused roster RLM tools."""
-    from omega_prime.tools.rlm import RLM_TOOL_NAMES
-
-    probe = _prime_probe(tmp_path, monkeypatch)
-    prime._rlm_lifecycle(probe)
-
-    checks = {row["name"]: row for row in probe.checks}
-    composition = checks["prime_rlm_lifecycle"]
-    assert composition["status"] == "passed"
-    assert composition["tools"] == []
-
-    refused = {
-        "rlm_spawn",
-        "rlm_create_session",
-        "rlm_progress_note",
-        "rlm_rename",
-        "rlm_delete_subagent",
-    }
-    assert refused.isdisjoint(probe.exercised)
-
-    blocked: dict[str, tuple[list[str], list[str]]] = {}
-    for check in probe.checks:
-        if check["status"] != "blocked":
-            continue
-        for tool in check["tools"]:
-            entry = blocked.setdefault(tool, ([], []))
-            entry[0].append(f"check:{check['name']}")
-            entry[1].extend(check["prerequisites"])
-    rows, problems = lv.account_roster(
-        canonical=list(RLM_TOOL_NAMES),
-        offered=list(RLM_TOOL_NAMES),
-        evidence={
-            tool: [f"check:{name}" for name in names]
-            for tool, names in probe.exercised.items()
-        },
-        disabled={},
-        blocked=blocked,
-        family_of=lambda _name: "RLM",
-    )
-    assert problems == []
-    by_name = {row["name"]: row for row in rows}
-    for tool in refused:
-        assert by_name[tool]["status"] == "blocked", tool
-        assert by_name[tool]["prerequisites"], tool
-    # Effect-free reads that genuinely ran on the registered host stay credited.
-    for tool in set(RLM_TOOL_NAMES) - refused:
-        assert by_name[tool]["status"] == "exercised", tool

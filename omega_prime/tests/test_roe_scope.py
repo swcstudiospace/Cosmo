@@ -13,23 +13,23 @@ from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
 ALLOWLIST = set(REDTEAM_TOOL_NAMES)
 
 
-def test_allowlist_fixture_is_the_twenty_three_registered_tools():
-    assert len(ALLOWLIST) == 23
+def test_allowlist_fixture_is_the_eleven_registered_tools():
+    assert len(ALLOWLIST) == 11
 
 
-def test_scope_coverage_keeps_only_cover_tools():
+def test_scope_mission_keeps_only_mission_tools():
     assert (
-        grant_scope_filter(ALLOWLIST, "coverage")
-        == {tool for tool in ALLOWLIST if "cover" in tool}
-        == {"tempest_black_cover", "tempest_blue_coverage"}
+        grant_scope_filter(ALLOWLIST, "mission")
+        == {tool for tool in ALLOWLIST if "mission" in tool}
+        == {"tempest_mission_start", "tempest_mission_stop"}
     )
 
 
-def test_scope_gaps_keeps_only_gaps_tools():
+def test_scope_hat_keeps_only_hat_tools():
     assert (
-        grant_scope_filter(ALLOWLIST, "gaps")
-        == {tool for tool in ALLOWLIST if "gaps" in tool}
-        == {"tempest_blue_gaps"}
+        grant_scope_filter(ALLOWLIST, "hat")
+        == {tool for tool in ALLOWLIST if "hat" in tool}
+        == {"tempest_hats_list", "tempest_hat_dispatch"}
     )
 
 
@@ -38,7 +38,7 @@ def test_scope_without_match_returns_empty_set():
 
 
 def test_unrestricted_allowlist_passes_through_as_none():
-    assert grant_scope_filter(None, "coverage") is None
+    assert grant_scope_filter(None, "mission") is None
 
 
 def test_blank_scope_fails_closed_to_empty():
@@ -46,7 +46,7 @@ def test_blank_scope_fails_closed_to_empty():
 
 
 def test_matching_is_case_insensitive():
-    assert grant_scope_filter(ALLOWLIST, "Coverage") == {
-        "tempest_black_cover",
-        "tempest_blue_coverage",
+    assert grant_scope_filter(ALLOWLIST, "Mission") == {
+        "tempest_mission_start",
+        "tempest_mission_stop",
     }
