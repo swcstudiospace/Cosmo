@@ -118,6 +118,10 @@ from omega_prime.tools.sandbox_control import (
     SANDBOX_TOOL_NAMES,
     register_sandbox_control_tools,
 )
+from omega_prime.tools.solana_anchor import (
+    SOLANA_ANCHOR_TOOL_NAMES,
+    register_solana_anchor_tools,
+)
 from omega_prime.tools.substrate_tools import (
     SUBSTRATE_TOOL_NAMES,
     register_substrate_tools,
@@ -648,6 +652,7 @@ def test_offered_schemas_include_growth_names_and_omit_an_extra_tool(tmp_path: P
     register_packs_tools(registry, PacksClient(PacksContext()))
     register_ultrathink_tools(registry, UltrathinkClient(UltrathinkContext()))
     register_substrate_tools(registry, SubstrateClient())
+    register_solana_anchor_tools(registry)
     register_cron_admin_tools(registry, tmp_path)
     register_learning_surface_tools(registry, tmp_path)
     register_durable_surface_tools(registry, tmp_path)
@@ -697,6 +702,7 @@ def test_offered_schemas_include_growth_names_and_omit_an_extra_tool(tmp_path: P
         + PACKS_TOOL_NAMES
         + ULT_TOOL_NAMES
         + SUBSTRATE_TOOL_NAMES
+        + SOLANA_ANCHOR_TOOL_NAMES
         + CRON_ADMIN_TOOL_NAMES
         + LEARNING_TOOL_NAMES
         + DURABLE_TOOL_NAMES

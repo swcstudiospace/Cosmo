@@ -212,9 +212,7 @@ def submit_anchor(
     )
 
 
-def register_solana_anchor_tools(
-    registry: Any, transport: Any = None
-) -> list[str]:
+def register_solana_anchor_tools(registry: Any, transport: Any = None) -> list[str]:
     """Register the three solana anchor tools. No client, no network."""
 
     def construct_tool(
@@ -263,13 +261,23 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
         {
             "type": "object",
             "properties": {
-                "content_hash": _string("SHA-256 (64 lowercase hex) of the content being anchored."),
-                "timestamp": _string("Anchor timestamp (ISO-8601), supplied by the caller."),
+                "content_hash": _string(
+                    "SHA-256 (64 lowercase hex) of the content being anchored."
+                ),
+                "timestamp": _string(
+                    "Anchor timestamp (ISO-8601), supplied by the caller."
+                ),
                 "correlation_id": _string("Correlation identity for this anchor."),
                 "task_id": _string("Task identity for this anchor."),
                 "programme_id": _string("Programme identity for this anchor."),
             },
-            "required": ["content_hash", "timestamp", "correlation_id", "task_id", "programme_id"],
+            "required": [
+                "content_hash",
+                "timestamp",
+                "correlation_id",
+                "task_id",
+                "programme_id",
+            ],
         },
     ),
     "substrate_solana_anchor_verify": (
@@ -281,7 +289,10 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
         {
             "type": "object",
             "properties": {
-                "record": {"type": "object", "description": "Anchor record {payload, anchor_hash}."},
+                "record": {
+                    "type": "object",
+                    "description": "Anchor record {payload, anchor_hash}.",
+                },
                 "freshness": _string("One of live, mirror, stale. Default live."),
             },
             "required": ["record"],
@@ -298,7 +309,9 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
             "type": "object",
             "properties": {
                 "record": {"type": "object", "description": "Anchor record to submit."},
-                "signer_ref": _string("Opaque signer reference identifier only, e.g. owner-keypair-ref:W64."),
+                "signer_ref": _string(
+                    "Opaque signer reference identifier only, e.g. owner-keypair-ref:W64."
+                ),
             },
             "required": [],
         },
