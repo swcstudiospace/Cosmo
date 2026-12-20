@@ -474,7 +474,7 @@ def _comparison_reads(probe: ReadinessProbe) -> None:
     probe.blocked(
         "systems events query needs its store",
         ("sys_events_query",),
-        ("greptime event store (SystemsContext.greptime is None)",),
+        ("structured events store (SystemsContext.events_query is None)",),
         "no event service is wired in the isolated fixture",
     )
     _contract_propose(probe)
