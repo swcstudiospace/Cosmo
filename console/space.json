@@ -1,0 +1,8 @@
+{
+  "description": "A chat-thread tracker for /gsd-poteto agent programmes: each prompt becomes a conversation thread showing the original prompt, the uplifted prompt, tool calls with their results, and a wave TODO, with task cards the user can open and reply to.",
+  "entry": "client/dist/index.html",
+  "name": "Omega Prime",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "agent-tasks"
+}

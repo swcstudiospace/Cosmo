@@ -1,0 +1,70 @@
+name: console-ci
+
+# The job only reads the repo (PR #135 review F-74): the token gets no
+# write scope, so code executed during install/build has nothing to
+# push or publish with.
+permissions:
+  contents: read
+
+# Path-filtered CI for the Omega Prime Console (Wave 74): console/** changes
+# run the TypeScript checks; the repo's Python gates are untouched.
+on:
+  pull_request:
+    paths:
+      - "console/**"
+      - ".github/workflows/console-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "console/**"
+      - ".github/workflows/console-ci.yml"
+
+jobs:
+  console:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: console
+    steps:
+      # fetch-depth 0: the anchor step below reads pin files at the
+      # PR's base commit, so the checkout needs the full history.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      # Anchor the vendored SDK BEFORE anything installs it (PR #135
+      # review F-3): the pins are read from the base commit — the PR's
+      # base SHA, or the previous main head on a push — never from
+      # this PR's own tree, so a PR that swaps the tarball and
+      # regenerates every in-repo pin in the same diff still fails
+      # here, before bun install can execute the tarball's code. The
+      # pin VALUES come from outside the PR; the checking script is
+      # this PR's copy, so console-sdk-anchor.yml re-runs the same
+      # check with the base branch's own script as the merge gate.
+      - name: Anchor vendored SDK to the base-branch pin (F-3)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            ANCHOR_REF="${{ github.event.pull_request.base.sha }}"
+          else
+            ANCHOR_REF="${{ github.event.before }}"
+          fi
+          if ! git cat-file -e "${ANCHOR_REF}^{commit}" 2>/dev/null; then
+            echo "verify-sdk-anchor: anchor commit $ANCHOR_REF is not in this checkout and cannot be fetched; failing closed." >&2
+            exit 1
+          fi
+          TMP="$(mktemp -d)"
+          if git cat-file -e "$ANCHOR_REF:console/vendor/space-sdk.sha512" 2>/dev/null; then
+            git show "$ANCHOR_REF:console/vendor/space-sdk.sha512" > "$TMP/pin"
+          fi
+          if git cat-file -e "$ANCHOR_REF:console/vendor/space-sdk.pending.sha512" 2>/dev/null; then
+            git show "$ANCHOR_REF:console/vendor/space-sdk.pending.sha512" > "$TMP/pending-pin"
+          fi
+          node scripts/verify-sdk-anchor.mjs vendor/space-sdk.tgz "$TMP/pin" "$TMP/pending-pin"
+      - run: bun scripts/verify-vendor-sdk.mjs
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run build:server
