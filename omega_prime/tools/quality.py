@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
+import shutil
 import subprocess
 import sys
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -111,25 +114,119 @@ def _coerce_suites(suites: Any) -> list[tuple[str, list[str], int | float]]:
     return selected
 
 
-def _checkout_python(root: str) -> str:
-    """Interpreter for the built-in Python gates: the checkout's own venv.
+_PYTHON_NAME = re.compile(
+    r"(?:python|pypy|graalpy)(?:[0-9]+(?:\.[0-9]+)*[dmt]*)?(?:\.exe)?"
+)
 
-    A bare ``python3`` resolves through PATH and can land on a system
-    interpreter without the checkout's dependencies (the suite gate
-    failed with ``No module named pytest`` that way). Prefer
-    ``<root>/.venv/bin/python``; otherwise fall back to the interpreter
-    running this host, which the supported launch paths start from the
-    checkout's venv.
+
+def _running_python() -> str | None:
+    """``sys.executable`` when it is a Python binary.
+
+    The basename must be a whole interpreter name (``python``, ``python3.12``,
+    ``pypy3``, ``graalpy``, optionally versioned), so ``python-config`` or
+    ``pythonista`` do not count. A frozen host does not count either.
     """
+    exe = sys.executable
+    if (
+        exe
+        and not getattr(sys, "frozen", False)
+        and _PYTHON_NAME.fullmatch(Path(exe).name.lower())
+    ):
+        return exe
+    return None
+
+
+def _checkout_venv_python(root: str) -> str | None:
+    """The checkout's own ``<root>/.venv/bin/python`` when it exists."""
     venv_python = Path(root) / ".venv" / "bin" / "python"
-    if venv_python.is_file():
-        return str(venv_python)
-    return sys.executable
+    return str(venv_python) if venv_python.is_file() else None
 
 
-def _omega_suites(root: str) -> list[tuple[str, list[str], int | float]]:
-    """The three Omega Prime commands today's tree already runs."""
-    python = _checkout_python(root)
+def _resolve_python(root: str) -> tuple[str, str | None]:
+    """The interpreter for unsandboxed built-in Python legs on ``root``.
+
+    Returns ``(python, fallback)``. ``python`` is the checkout's own
+    ``<root>/.venv/bin/python`` when it exists, so a host launched by a
+    foreign interpreter still gates on the checkout's dependencies; else the
+    server's own interpreter, so a PATH-activated venv or pyenv shim does not
+    win over it. A repo that needs its own environment declares its argv
+    (``omega-desk-gates.json`` or ``suites``), for example
+    ``["python3", "-m", "pytest", "-q"]``. Only a frozen or embedded host,
+    whose executable is not a Python binary, falls back to the ``python3`` on
+    PATH; ``fallback`` is that interpreter then (None otherwise), and
+    ``gates_run`` warns when a gate actually runs on it.
+    """
+    venv_python = _checkout_venv_python(root)
+    if venv_python is not None:
+        return venv_python, None
+    running = _running_python()
+    if running is not None:
+        return running, None
+    fallback = shutil.which("python3") or "python3"
+    return fallback, fallback
+
+
+def _runs_on(argv: list[str], interpreter: str) -> bool:
+    """Whether ``argv`` runs on ``interpreter``, resolving a bare name on PATH."""
+    if not argv:
+        return False
+    head = argv[0]
+    if head == interpreter:
+        return True
+    return Path(head).name == head and shutil.which(head) == interpreter
+
+
+def _warn_if_fallback(argv: list[str], fallback: str | None) -> None:
+    """Warn when a gate is about to run on the PATH fallback interpreter."""
+    if fallback is not None and _runs_on(argv, fallback):
+        warnings.warn(
+            f"suite interpreter falls back to {fallback} on PATH; it may lack "
+            "pytest and the project's dev dependencies",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
+def _interpreter_hint(
+    argv: list[str],
+    python: str,
+    fallback: str | None,
+    exit_code: Any,
+    output: str,
+) -> str:
+    """Name the interpreter when a leg on ``python`` fails on a missing module.
+
+    Built-in legs run on the server's own interpreter, which may lack the
+    project's dev dependencies. On a frozen or embedded host ``python`` is
+    the PATH fallback (``fallback``), and the hint names it as such.
+    """
+    if exit_code == 0 or "No module named" not in output:
+        return ""
+    if not _runs_on(argv, python):
+        return ""
+    label = (
+        "the PATH fallback interpreter"
+        if fallback is not None
+        else "the server interpreter"
+    )
+    return (
+        f"\n[omega-prime] this leg ran on {label} {python}, which "
+        "lacks a module it needs; install the dev dependencies into that "
+        "interpreter, or declare the argv in omega-desk-gates.json (or pass "
+        'suites), for example ["python3", "-m", "pytest", "-q"]'
+    )
+
+
+def _omega_suites(
+    root: str, python: str | None = None
+) -> list[tuple[str, list[str], int | float]]:
+    """The three Omega Prime commands today's tree already runs.
+
+    The interpreter is the caller's ``python`` when one is resolved
+    (``gates_run`` distinguishes the sandboxed and unsandboxed cases);
+    otherwise ``_resolve_python`` for the checkout.
+    """
+    python = python or _resolve_python(root)[0]
     return [
         ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
         (
@@ -151,9 +248,13 @@ def _omega_suites(root: str) -> list[tuple[str, list[str], int | float]]:
 
 
 def _discover_suites(
-    root: str, suites: list | None
+    root: str, suites: list | None, python: str | None = None
 ) -> list[tuple[str, list[str], int | float]]:
-    """Pick suites: argument, desk file, Omega tree, then a pytest repo."""
+    """Pick suites: argument, desk file, Omega tree, then a pytest repo.
+
+    Built-in Python suites use ``python`` when the caller resolves one,
+    else the checkout default (``_resolve_python``).
+    """
     if suites is not None:
         return _coerce_suites(suites)
     base = Path(root)
@@ -161,9 +262,11 @@ def _discover_suites(
     if declared.is_file():
         return _coerce_suites(json.loads(declared.read_text(encoding="utf-8")))
     if (base / "omega_prime" / "tests").exists():
-        return _omega_suites(root)
+        return _omega_suites(root, python)
     if (base / "pyproject.toml").is_file() or (base / "tests").exists():
-        return [("pytest", [_checkout_python(root), "-m", "pytest", "-q"], 600)]
+        return [
+            ("pytest", [python or _resolve_python(root)[0], "-m", "pytest", "-q"], 600)
+        ]
     raise ValueError("no suites configured for this repo")
 
 
@@ -285,10 +388,21 @@ class QualityClient:
         """Run the target repo's suites and report each runner's exit code."""
         run = self.ctx.run or _default_run
         root = str(self.ctx.root if repo is None else repo)
-        selected = _discover_suites(root, suites)
         sandbox_cfg = _sandbox_cfg(self.ctx)
+        # Sandboxed legs keep the checkout's own venv (it lives in the
+        # mounted repo); otherwise the sandbox resolves bare python3 on its
+        # own PATH, since the host interpreter's path (venv, pyenv prefix)
+        # may not be mounted there. Unsandboxed legs prefer the checkout's
+        # own venv, then the running interpreter, then the PATH python3
+        # (warned on below).
+        if sandbox_cfg is not None:
+            python, fallback = _checkout_venv_python(root) or "python3", None
+        else:
+            python, fallback = _resolve_python(root)
+        selected = _discover_suites(root, suites, python)
         gates: dict[str, Any] = {}
         for name, argv, timeout in selected:
+            _warn_if_fallback(argv, fallback)
             if sandbox_cfg is not None:
                 gates[name] = self._sandboxed_gate(
                     list(argv), timeout, root, sandbox_cfg
@@ -302,11 +416,16 @@ class QualityClient:
                 result = run(argv, timeout)
             if not isinstance(result, dict):
                 result = {"exit_code": 127, "stdout": "", "stderr": "no object"}
+            exit_code = result.get("exit_code", 127)
+            output = ((result.get("stdout") or "") + (result.get("stderr") or ""))[
+                -2500:
+            ]
+            # Only unsandboxed legs ran on the host interpreter; sandboxed
+            # gates returned above with their own record.
             gates[name] = {
-                "exit_code": result.get("exit_code", 127),
-                "output": ((result.get("stdout") or "") + (result.get("stderr") or ""))[
-                    -2500:
-                ],
+                "exit_code": exit_code,
+                "output": output
+                + _interpreter_hint(argv, python, fallback, exit_code, output),
             }
         return {"ok": all(g["exit_code"] == 0 for g in gates.values()), "gates": gates}
 
@@ -320,6 +439,9 @@ class QualityClient:
         log. Enabled-but-absent entries carry ``degraded`` naming
         ``sandbox_unavailable: <cause>``, report ``ok False`` upstream via
         exit 127, and never execute the argv.
+        The argv runs unchanged; built-in Python suites reach here with the
+        checkout's ``.venv`` interpreter when it exists, else bare ``python3``
+        so the sandbox resolves its own interpreter.
         """
         record = list(argv)
         argv_sha256 = command_digest(record)
