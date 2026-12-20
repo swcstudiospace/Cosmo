@@ -52,6 +52,7 @@ def test_list_tools_matches_registry_and_roster(tmp_path: Path):
     names = [tool.name for tool in listed.tools]
     assert "read_file" in names and "infra_db_health" in names
     assert "ult_status" in names
+    assert "ult_sessions_list" in names and "ult_session_get" in names
     schemas = {tool.name: tool.input_schema for tool in listed.tools}
     assert schemas["read_file"]["type"] == "object"
 

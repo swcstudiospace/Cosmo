@@ -29,6 +29,7 @@ from omega_prime.tools.registry import ToolRegistry
 from omega_prime.tools.ultrathink import (
     UltrathinkClient,
     UltrathinkContext,
+    UltrathinkLoopStateReader,
     register_ultrathink_tools,
 )
 
@@ -509,3 +510,237 @@ def test_engine_child_env_carries_the_ship_opt_in() -> None:
     assert child["ULTRATHINK_ROOT"] == "/srv/ut"
     assert child["ULTRATHINK_SHIP"] == "1"
     assert "ULTRATHINK_SHIP" not in child_env({"ULTRATHINK_ROOT": "/srv/ut"})
+
+
+# --- Client-loop session reads (ult_sessions_list / ult_session_get) --------
+
+_PLANNED_ID = "312ae5fc-91ad-43c9-9f40-6320366fbb65"
+_RUNNING_ID = "88176055-5a6a-43aa-b967-a2ce3a3fe829"
+_NOPLAN_ID = "6c3f1028-68ba-4b2e-b879-641f1e1e9838"
+_BARRED_SENTINEL = "BARRED-CONTENT-MUST-NEVER-BE-SERVED"
+
+
+def _loop_state_dir(tmp_path):
+    """Fake loop state dir shaped like the real client-loop store."""
+    state = tmp_path / "loop-state"
+    state.mkdir()
+    graph = {
+        "version": 1,
+        "goal": "Plan the thing",
+        "nodes": [
+            {
+                "id": "n1",
+                "title": "Understand",
+                "dependsOn": [],
+                "wave": 1,
+                "steps": ["a", "b"],
+            },
+            {
+                "id": "n2",
+                "title": "Build",
+                "dependsOn": ["n1"],
+                "wave": 2,
+                "steps": ["c"],
+            },
+            {
+                "id": "n3",
+                "title": "Verify",
+                "dependsOn": ["n1", "n2"],
+                "wave": 2,
+                "steps": ["d", "e", "f"],
+            },
+        ],
+        "waves": [
+            {"wave": 1, "parallel": False, "ids": ["n1"]},
+            {"wave": 2, "parallel": True, "ids": ["n2", "n3"]},
+        ],
+        # No "edges" in counts on purpose: edges derive from dependsOn (3).
+        "counts": {"nodes": 3, "waves": 2, "steps": 6},
+        "degraded": False,
+        "truncated": False,
+    }
+    result = {
+        "sessionId": _PLANNED_ID,
+        "status": "planned",
+        "mode": "client",
+        "text": "PLAN TEXT",
+        "questions": [{"question": "Scope?", "default": "This one"}],
+        "graph": graph,
+    }
+    (state / f"{_PLANNED_ID}.json").write_text(
+        json.dumps(
+            {
+                "sessionId": _PLANNED_ID,
+                "prompt": "plan the thing",
+                "bundleFile": str(state / f"{_PLANNED_ID}.bundle.json"),
+                "answersFile": str(state / f"{_PLANNED_ID}.answers.json"),
+                "keysDir": str(state / f"{_PLANNED_ID}.keys"),
+            }
+        ),
+        encoding="utf-8",
+    )
+    (state / f"{_PLANNED_ID}.plan.json").write_text(
+        json.dumps({"result": result, "graph": {"graph": graph}}),
+        encoding="utf-8",
+    )
+    # Barred-by-design neighbours, present in the fixture on purpose.
+    (state / f"{_PLANNED_ID}.bundle.json").write_text(
+        json.dumps({"raw": _BARRED_SENTINEL}), encoding="utf-8"
+    )
+    (state / f"{_PLANNED_ID}.answers.json").write_text(
+        json.dumps({"answers": _BARRED_SENTINEL}), encoding="utf-8"
+    )
+    keys = state / f"{_PLANNED_ID}.keys"
+    keys.mkdir()
+    (keys / "k1.json").write_text(
+        json.dumps({"key": _BARRED_SENTINEL}), encoding="utf-8"
+    )
+    # A running session whose result has no graph yet.
+    (state / f"{_RUNNING_ID}.json").write_text(
+        json.dumps({"sessionId": _RUNNING_ID, "prompt": "running one"}),
+        encoding="utf-8",
+    )
+    (state / f"{_RUNNING_ID}.plan.json").write_text(
+        json.dumps(
+            {
+                "result": {
+                    "sessionId": _RUNNING_ID,
+                    "status": "running",
+                    "mode": "client",
+                    "text": "not finished",
+                    "pollAfterSec": 10,
+                },
+                "graph": {"sessionId": _RUNNING_ID, "status": "running"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    # A pointer with no plan file at all: the common no-plan case.
+    (state / f"{_NOPLAN_ID}.json").write_text(
+        json.dumps({"sessionId": _NOPLAN_ID, "prompt": "no plan yet"}),
+        encoding="utf-8",
+    )
+    # Non-session files sharing the dir must be ignored by the listing.
+    (state / "failover-cooldowns.json").write_text("{}", encoding="utf-8")
+    old = time.time() - 3600.0
+    os.utime(state / f"{_PLANNED_ID}.json", (old, old))
+    os.utime(state / f"{_RUNNING_ID}.json", (old + 60, old + 60))
+    return state
+
+
+def test_loop_sessions_list_enumerates_newest_first(tmp_path):
+    reader = UltrathinkLoopStateReader(_loop_state_dir(tmp_path))
+    out = reader.sessions_list()
+    assert out["ok"] is True
+    sessions = out["sessions"]
+    assert [s["sessionId"] for s in sessions] == [
+        _NOPLAN_ID,
+        _RUNNING_ID,
+        _PLANNED_ID,
+    ]
+    planned = sessions[2]
+    assert planned["status"] == "planned" and planned["mode"] == "client"
+    assert planned["hasPlan"] is True and planned["hasGraph"] is True
+    assert planned["counts"] == {"nodes": 3, "waves": 2, "steps": 6, "edges": 3}
+    assert planned["promptExcerpt"] == "plan the thing"
+    running = sessions[1]
+    assert running["status"] == "running" and running["hasGraph"] is False
+    assert running["counts"] is None
+    noplan = sessions[0]
+    assert noplan["status"] == "no-plan" and noplan["hasPlan"] is False
+    assert reader.sessions_list(limit=1)["sessions"][0]["sessionId"] == _NOPLAN_ID
+    with pytest.raises(ValueError):
+        reader.sessions_list(limit=0)
+    with pytest.raises(ValueError):
+        reader.sessions_list(limit="5")
+
+
+def test_loop_session_get_status_plan_graph(tmp_path):
+    reader = UltrathinkLoopStateReader(_loop_state_dir(tmp_path))
+    status = reader.session_get(_PLANNED_ID)
+    assert status["ok"] is True and status["status"] == "planned"
+    assert status["pendingQuestions"] == 1 and "text" not in status
+    plan = reader.session_get(_PLANNED_ID, "plan")
+    assert plan["text"] == "PLAN TEXT" and plan["textTruncated"] is False
+    assert plan["questions"][0]["question"] == "Scope?"
+    graph = reader.session_get(_PLANNED_ID, "graph")
+    assert graph["counts"]["edges"] == 3
+    assert graph["edges"] == [
+        {"from": "n1", "to": "n2"},
+        {"from": "n1", "to": "n3"},
+        {"from": "n2", "to": "n3"},
+    ]
+    assert [n["id"] for n in graph["nodes"]] == ["n1", "n2", "n3"]
+    assert graph["truncated"] is False
+    noplan = reader.session_get(_NOPLAN_ID, "graph")
+    assert noplan["ok"] is True and noplan["status"] == "no-plan"
+    assert noplan["counts"] is None and noplan["nodes"] == []
+    missing = reader.session_get("00000000-0000-0000-0000-000000000000")
+    assert "not_found" in missing["error"]
+    with pytest.raises(ValueError):
+        reader.session_get(_PLANNED_ID, "bundle")
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "../etc/passwd",
+        "..\\..\\secret",
+        "312ae5fc-91ad-43c9-9f40-6320366fbb65.bundle",
+        "312ae5fc-91ad-43c9-9f40-6320366fbb65/..",
+        "/home/hatch/workspace/custom-connectors/custom.ultrathink/state/"
+        "312ae5fc-91ad-43c9-9f40-6320366fbb65",
+        "not-a-session",
+        "",
+        None,
+        42,
+    ],
+)
+def test_loop_session_get_rejects_traversal_and_bad_ids(tmp_path, bad_id):
+    reader = UltrathinkLoopStateReader(_loop_state_dir(tmp_path))
+    with pytest.raises(ValueError):
+        reader.session_get(bad_id)
+
+
+def test_loop_reads_not_configured_when_dir_unset_or_missing(tmp_path):
+    assert "not_configured" in UltrathinkLoopStateReader().sessions_list()["error"]
+    assert (
+        "not_configured"
+        in UltrathinkLoopStateReader().session_get(_PLANNED_ID)["error"]
+    )
+    missing = UltrathinkLoopStateReader(tmp_path / "does-not-exist")
+    assert "not_configured" in missing.sessions_list()["error"]
+    assert "not_configured" in missing.session_get(_PLANNED_ID)["error"]
+
+
+def test_loop_reads_never_serve_barred_files(tmp_path):
+    state = _loop_state_dir(tmp_path)
+    reader = UltrathinkLoopStateReader(state)
+    registry = ToolRegistry(approval_log=ApprovalLog())
+    register_ultrathink_tools(registry, UltrathinkClient(_ctx()), reader)
+    outputs = [
+        registry.dispatch("ult_sessions_list", {}),
+        registry.dispatch("ult_sessions_list", {"limit": 50}),
+        registry.dispatch("ult_session_get", {"session_id": _PLANNED_ID}),
+        registry.dispatch(
+            "ult_session_get", {"session_id": _PLANNED_ID, "include": "plan"}
+        ),
+        registry.dispatch(
+            "ult_session_get", {"session_id": _PLANNED_ID, "include": "graph"}
+        ),
+        registry.dispatch(
+            "ult_session_get", {"session_id": _PLANNED_ID, "include": "bundle"}
+        ),
+        registry.dispatch(
+            "ult_session_get", {"session_id": _PLANNED_ID, "include": "answers"}
+        ),
+        registry.dispatch(
+            "ult_session_get", {"session_id": _PLANNED_ID, "include": "keys"}
+        ),
+    ]
+    for out in outputs:
+        assert _BARRED_SENTINEL not in out
+    # The barred includes are refused, and the reads are not approval-gated.
+    for out in outputs[-3:]:
+        assert "include must be status, plan, or graph" in out
+    assert json.loads(outputs[0])["ok"] is True

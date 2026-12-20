@@ -318,6 +318,7 @@ The table records names and purposes only.
 | `TERM_FILE` | Forwarded file-name counterpart for the child-process terminal type. |
 | `TMPDIR` | Selects the temporary directory inherited by child processes. |
 | `TMPDIR_FILE` | Forwarded file-name counterpart for the child-process temporary directory. |
+| `ULTRATHINK_LOOP_STATE_DIR` | Selects the directory holding Ultrathink planning-loop state files read by the session read tools. |
 | `ULTRATHINK_ROOT` | Selects the ultrathink integration root directory. |
 | `ULTRATHINK_ROOT_FILE` | Names a protected file containing the ultrathink integration root. |
 | `ULTRATHINK_SHIP` | Enables ultrathink ship writes only for the exact values 1 and true. |

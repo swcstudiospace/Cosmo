@@ -143,6 +143,8 @@ tools:
   - ult_ship_pr
   - ult_ship_review
   - ult_ship_merge
+  - ult_sessions_list
+  - ult_session_get
   - substrate_docs_search
   - substrate_graph_claim
   - substrate_graph_release
