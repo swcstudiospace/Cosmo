@@ -1,5 +1,15 @@
 # Milestones
 
+## Three-agent port — programme close-out (2026-12-20)
+
+**Status:** Execution waves complete; programme parent stays open on the Purple remainder (below). Port matrix: 155 rows across Evot (clean-room), oh-my-pi (MIT) and Hermes Agent (MIT).
+
+**Delivered on main (2026-12-20, owner's get-to-zero sweep — merge basis recorded honestly in `.planning/phases/203-three-agent-port-closeout/123-SUMMARY.md`; no 5/5 review score is claimed for these merges):** W3 Red Team slice (PR #139), W4 submodule consumer decoupling (PR #140), W5 Evot agent core, clean-room (PR #149), W6 oh-my-pi + Hermes subsystem ports (PR #150), W7 Prime Agent retirement + submodule deletion (PR #152). W8 closed as a documented no-op (one-Python-process decision reaffirmed, ruling C3). The repository now has zero git submodules; the agent core is the Evot-pattern core with Omp mechanics and Hermes subsystems layered under the roster-contract invariant.
+
+**Still open:** the Purple Team slice (SPE-51566), gated behind SOTA Hardening's purple-cycle work per owner ruling C4 — the programme parent closes only when it resolves. Carried flags (pin_bump target, `providers/prime.py` retention, `local_validation.py` prime-statics) are listed in the Phase 203 summary.
+
+---
+
 ## v19 — Installer bindings (2026-10-15)
 
 **Status:** Complete. 1 phase (96), 1 plan. Audit PASS for INST-01 through INST-07.
