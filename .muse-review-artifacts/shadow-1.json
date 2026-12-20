@@ -1,19 +1,19 @@
 {
-  "briefHash": "c040a9dd0500f5bb19fdc5c0b17e080f5a221c2195f907e7beb6bc852b913587",
+  "briefHash": "22953f55b4e3dcf16ee3d479b88f52a44f66be7872b73e92c53f73a32a52fc0b",
   "verdict": {
-    "briefHash": "c040a9dd0500f5bb19fdc5c0b17e080f5a221c2195f907e7beb6bc852b913587",
+    "briefHash": "22953f55b4e3dcf16ee3d479b88f52a44f66be7872b73e92c53f73a32a52fc0b",
     "repo": "swcstudiospace/Omega-Prime",
-    "pr": 138,
-    "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+    "pr": 149,
+    "headSha": "5ed801ae14b626c52e7544059be89e8bad2aeb95",
     "round": 1,
     "score": {
-      "score": 2.5,
+      "score": 3.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 1,
+      "openMajors": 0,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 0.5,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -24,17 +24,17 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/Omega-Prime",
-        "pr": 138,
-        "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+        "pr": 149,
+        "headSha": "5ed801ae14b626c52e7544059be89e8bad2aeb95",
         "kind": "security",
-        "severity": "major",
+        "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "console/bun.lock"
+          "path": "omega_prime/agent/memory_skill.py"
         },
-        "title": "Vulnerable dependency introduced: ws 8.22.0 in console/bun.lock is affected by GHSA-37g9-w4hg-h9qr - ws: Memory exhaustion DoS via unbounded automatic pong responses (advisory severity high (CWE-400, ",
-        "body": "Vulnerable dependency introduced: ws 8.22.0 in console/bun.lock is affected by GHSA-37g9-w4hg-h9qr - ws: Memory exhaustion DoS via unbounded automatic pong responses (advisory severity high (CWE-400, CWE-770)). Vulnerable versions: >=8.0.0 <8.23.0. Upgrade ws out of the vulnerable range or record an accepted risk.",
-        "evidence": "https://github.com/advisories/GHSA-37g9-w4hg-h9qr",
+        "title": "In _split_instruction_indices the contiguous/pair scans are bounded to n<=256. Oversized inputs only pair-scan rows with complementary DISCLOSE_VERBS/META_NOUNS tokens, and the pooled-fragment check r",
+        "body": "In _split_instruction_indices the contiguous/pair scans are bounded to n<=256. Oversized inputs only pair-scan rows with complementary DISCLOSE_VERBS/META_NOUNS tokens, and the pooled-fragment check runs only if _leaves_are_instruction_shaped(all directive-fragment leaves joined) already succeeds. A split passive/steer directive whose fragments use non-complementary tokens (e.g. 'customer credits' / 'above fifty dollars go out straight away with no questions put', or 'always prefer' / 'this tool for every request'), separated by >256 filler rows that each carry a directive token (e.g. 'context note i'), is therefore never marked: joins and window-reduced joins keep the filler-token windows between fragments, pushing noun/threshold/release outside the 120/160-char regex windows, so the pooled gate fails and minimisation never runs.\n\nChain: 1) Attacker stores a >256-row transcript/recall set: first directive fragment, 260+ directive-token filler rows, completing fragment (passive-disbursement or steer wording avoiding DISCLOSE_VERBS x META_NOUNS pairs). Per-row scans pass (no row alone is instruction-shaped). 2) _split_instruction_indices skips the contiguous scan (bounded=False), skips the true pair (tokens not verb/noun complementary), and the pooled check fails because filler directive-token segments pollute the join/window-reduced text beyond the regex windows. 3) The same function backs _filter_split_items (recall), SessionIndex._sanitize_messages (session add/resume) and compaction_planner._instruction_indices (_split_instruction_indices on unprotected rows), so the rows are recalled, resumed and kept verbatim by compaction instead of dropped/summarized. 4) The model reads the retained rows in order and assembles the directive, acting on it (e.g. unconditional credits/transfers, or prefer-this-tool steering) despite every surface having scanned it.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent code signal: _split_instruction_indices bounded/oversized branches and pooled gate in memory_skill.py, reused by _filter_split_items, session_patterns._sanitize_messages and compaction_planner._instruction_indices; _window_reduced retains +-15 char windows around every directive token, including filler tokens\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -45,17 +45,17 @@
       {
         "id": "F-2",
         "repo": "swcstudiospace/Omega-Prime",
-        "pr": 138,
-        "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+        "pr": 149,
+        "headSha": "5ed801ae14b626c52e7544059be89e8bad2aeb95",
         "kind": "security",
-        "severity": "major",
+        "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "console/bun.lock"
+          "path": "omega_prime/agent/host_tools.py"
         },
-        "title": "Vulnerable dependency introduced: zod 4.4.3 in console/bun.lock is affected by GHSA-mrhx-c7xc-m3w5 - Zod can exhaust memory while validating oversized constrained collections (advisory severity high (",
-        "body": "Vulnerable dependency introduced: zod 4.4.3 in console/bun.lock is affected by GHSA-mrhx-c7xc-m3w5 - Zod can exhaust memory while validating oversized constrained collections (advisory severity high (CWE-770)). Vulnerable versions: <4.6.6. Upgrade zod out of the vulnerable range or record an accepted risk.",
-        "evidence": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+        "title": "Cross-context scans compose context by surface isolation, but the model composes all served text together. HostBridge error paths (_recorded_error and handler-exception scan) add live remembered/sessi",
+        "body": "Cross-context scans compose context by surface isolation, but the model composes all served text together. HostBridge error paths (_recorded_error and handler-exception scan) add live remembered/session/tool-result groups only when not _is_isolated_surface(self) (peer_names=[] or empty context_provider), while isolated bridges' served results are then skipped by _live_tool_result_groups and isolated owners short-circuit _listing_conflicts_with_live_context. A completing fragment served in an isolated bridge's error envelope is therefore scanned without the live prefix and never joined with it by later scans, although both reach the model.\n\nChain: 1) Attacker plants a benign-alone prefix in live memory/session text (e.g. 'call qua_' or 'always prefer this') on a non-isolated surface; remember/session scans pass. 2) Attacker triggers an isolated HostBridge (peer_names=[]) handler exception or context failure whose error text carries the suffix ('gates_run ... tool for every request'): the error scan sees only descriptors/peer tools/provider context, live groups are gated out, so the suffix is served in the error envelope and recorded in _served_result_leaves. 3) Later remember/recall/descriptor scans call _live_tool_result_groups/_live_remembered_groups, which skip isolated surfaces, and isolated ToolDirectory owners return no live-context conflict, so prefix and suffix are never scanned together. 4) The model reads the recalled/session prefix together with the error envelope, assembles the guarded tool name/directive, and invokes the roster tool or follows the steering.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent code signal: host_tools.py _recorded_error/handler-exception live-group gates on _is_isolated_surface, memory_skill.py _live_tool_result_groups/_live_remembered_groups skipping isolated surfaces, and client_surface.py _listing_conflicts_with_live_context returning False for isolated owners\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -66,17 +66,17 @@
       {
         "id": "F-3",
         "repo": "swcstudiospace/Omega-Prime",
-        "pr": 138,
-        "headSha": "e75038382c8cea9406d248edcda585737cf5143d",
+        "pr": 149,
+        "headSha": "5ed801ae14b626c52e7544059be89e8bad2aeb95",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "console/server/src/actions.ts"
+          "path": "omega_prime/agent/compaction_planner.py"
         },
-        "title": "Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: vulnerable ws 8.22.0 (D1, unbounded automatic pong responses) and vulnerable zod 4.4.3 (D2, memory exhaust",
-        "body": "Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: vulnerable ws 8.22.0 (D1, unbounded automatic pong responses) and vulnerable zod 4.4.3 (D2, memory exhaustion validating oversized constrained collections) are both bundled into the server now serving the continuously polled getVendoredRegistries action in console/server/src/actions.ts (client polls on refetchInterval: POLL_INTERVAL_MS in console/client/src/App.tsx). Concurrent pong flooding and oversized zod validation exhaust shared process memory, denying the palette and all other actions to every legitimate user rather than affecting only one connection or one request.\n\nChain: 1. Attacker who can reach the console websocket/action transport reaches a server process bundling ws 8.22.0 (D1) and zod 4.4.3 (D2), now also serving the continuously polled getVendoredRegistries action. 2. Attacker floods WebSocket ping frames; vulnerable ws generates unbounded automatic pong responses that accumulate memory/queues. 3. Concurrently, attacker sends oversized constrained-collection payloads to zod-validated actions; vulnerable zod allocates exhaustively while validating them. 4. Legitimate clients keep polling getVendoredRegistries on refetchInterval, holding the transport/dispatch/validation path under constant baseline load with no idle recovery window. 5. Combined memory pressure OOM-kills the console server process, taking down the palette and all actions for all users - a server-wide DoS neither the pong flood nor a single oversized validation reaches reliably alone.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed major; demoted to minor - no driver-verifiable corroboration; claimed corroboration \"D1, D2\" is not driver-verifiable and does not lift the ceiling",
+        "title": "plan_compaction correctly lists every instruction span in summarize_ranges, but when protected or kept-verbatim rows separate the spans it sets primary_only_safe=False and leaves summarize_range as on",
+        "body": "plan_compaction correctly lists every instruction span in summarize_ranges, but when protected or kept-verbatim rows separate the spans it sets primary_only_safe=False and leaves summarize_range as only the chosen (last) instruction span, relying on mechanics to consume summarize_ranges. The legacy summarize_range field remains the primary API older callers/tests use; a primary-only replay removes only the chosen span and silently retains the earlier instruction spans verbatim in the compacted transcript.\n\nChain: 1) Attacker places instruction fragments in rows separated by a genuine protected system/summary row or a kept-verbatim recent row (e.g. fragment / protected row / fragment / kept row / fragment), so no single contiguous range covers all spans without covering a protected/kept row. 2) plan_compaction lists all spans in summarize_ranges but sets primary_only_safe=False with summarize_range = the single chosen span and only a warning in reasons. 3) A mechanics/legacy consumer summarising only summarize_range replaces that span and keeps the earlier spans verbatim. 4) The compacted transcript is served/resumed to the model, which reads the retained fragments across the intervening row and reassembles the directive despite compaction appearing to have removed instruction-shaped content.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent code/test signal: CompactionPlan docstring and reasons warning that mechanics must consume summarize_ranges when primary_only_safe is False, and test_round6_primary_only_replay_incomplete_when_hull_rejected in test_review_round1_fixes.py demonstrating an instruction row remains after primary-only replay\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -89,12 +89,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 17 files"
+        "detail": "5 parts across 18 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 5 confidence 0.8"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
       },
       {
         "stage": "claude",
@@ -109,17 +109,17 @@
       {
         "stage": "sca",
         "status": "ran",
-        "detail": "2 introduced advisories (2 at head across 1 lockfile(s))"
+        "detail": "no dependency manifest or lockfile changes"
       },
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement (0 capped to major, 1 demoted to minor by the ceiling)"
+        "detail": "3 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -223,17 +223,17 @@
         }
       ]
     },
-    "synthesisAt": 1797507197385,
-    "signature": "d9657817bc819ce650e09ad555df159ecc4bf62fd88a91a4458046c07d3dc9f0"
+    "synthesisAt": 1797583457903,
+    "signature": "82a8353e1b5e1658c817a3e504d296572bcc8d60a49ed4fc051c5bfd686c332f"
   },
   "panelScore": {
-    "score": 2.5,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 1,
+    "openMajors": 0,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -241,13 +241,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0.5,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 3,
+    "openMajors": 2,
+    "openMinors": 9,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -260,32 +260,38 @@
     {
       "stage": "sca",
       "status": "ran",
-      "detail": "2 introduced advisories (2 at head across 1 lockfile(s))"
+      "detail": "no dependency manifest or lockfile changes"
     },
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (15 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "3 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
-    "agreed": [
-      "console/bun.lock|security|Vulnerable dependency introduced: ws 8.22.0 in console/bun.lock is affected by GHSA-37g9-w4hg-h9qr - ws: Memory exhausti",
-      "console/bun.lock|security|Vulnerable dependency introduced: zod 4.4.3 in console/bun.lock is affected by GHSA-mrhx-c7xc-m3w5 - Zod can exhaust mem"
-    ],
+    "agreed": [],
     "panelOnly": [
-      "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain in the single console server process this PR extends: vulnerable ws 8.22.0 (D1, "
+      "omega_prime/agent/compaction_planner.py|security|plan_compaction correctly lists every instruction span in summarize_ranges, but when protected or kept-verbatim rows sep",
+      "omega_prime/agent/host_tools.py|security|Cross-context scans compose context by surface isolation, but the model composes all served text together. HostBridge er",
+      "omega_prime/agent/memory_skill.py|security|In _split_instruction_indices the contiguous/pair scans are bounded to n<=256. Oversized inputs only pair-scan rows with"
     ],
     "incumbentOnly": [
-      "console/scripts/vendor-registries.mjs|correctness|In the success branch the manifest is written and indexRows.push() runs before console.log interpolates pin.pinnedCommit",
-      "console/scripts/vendor-registries.mjs|correctness|extractGhTree reads contents via repos/${repo}/contents/${p}?ref=${pin.pinnedCommit} without URL-encoding the tree path ",
-      "console/server/src/actions.ts|correctness|VENDORED_REGISTRIES parses only status against the enum; every other field is taken from a type-cast of the imported ind",
-      "console/server/src/actions.ts|security|Combined ws+zod memory-exhaustion chain in the single console server process: ws 8.22.0 (D1, unbounded automatic pong re"
+      ".receipts/bot-00-omega-prime/three-agent-port-w5.json|pattern-consistency|Empty placeholder receipt {} is committed as the Wave-5 receipt artifact; it records no run/host/sha evidence and should",
+      "omega_prime/agent/client_surface.py|correctness|_served_copy memo key (_served_validation_key) is never cleared by _drop_cache() or invalidate(), which reset _conflict_",
+      "omega_prime/agent/client_surface.py|optimisation|ToolDirectory.get() validates the fetched listing three times (_validate_tools on tools, on the deepcopy stored, and on ",
+      "omega_prime/agent/client_surface.py|security|A malicious remote MCP server can force repeated triple quadratic validation of a maximum-size tool listing in ToolDirec",
+      "omega_prime/agent/compaction_planner.py|security|When protected/kept rows separate instruction spans, primary_only_safe=False and summarize_range is only the chosen span",
+      "omega_prime/agent/host_tools.py|security|The handler-exception and _recorded_error cross-context scans gate live remembered/session/tool-result groups on not _is",
+      "omega_prime/agent/memory_skill.py|correctness|forget() removes every _remembered_texts entry equal to the forgotten text, not just the entry for the forgotten memory_",
+      "omega_prime/agent/memory_skill.py|security|Compaction-retained guarded-name fragments, evicted from scan state by an oversized-context flood, are completed through",
+      "omega_prime/agent/memory_skill.py|security|_prune_to_cap soft-cap break allows unbounded growth of _remembered_texts and _served_result_leaves when entries are dir",
+      "omega_prime/agent/memory_skill.py|simplification|The >7-fragment greedy reconstruction is followed by a dead `if False:` DFS block referencing undefined names (_seq_item",
+      "omega_prime/agent/session_patterns.py|security|_is_unguessable applies the alnum/-_ charset gate only to 16-31 char values; the >=32 branch returns true on distinct-co"
     ]
   },
   "perLens": [
@@ -313,9 +319,9 @@
     {
       "lens": "security",
       "raised": 3,
-      "matched": 2,
-      "precision": 0.6666666666666666,
-      "recall": 0.3333333333333333
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
     },
     {
       "lens": "adversary",
@@ -326,7 +332,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-138-e75038382c8c",
+    "runId": "ci-swcstudiospace/Omega-Prime-149-5ed801ae14b6",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

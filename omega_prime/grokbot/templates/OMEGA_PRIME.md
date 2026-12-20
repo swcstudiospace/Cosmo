@@ -66,6 +66,7 @@ shared Hindsight bank. Unwired installs run fully local.
 - hindsight-memory
 - ios
 - lead-pack
+- memory
 - omega-commands
 - python
 - ragflow-docs
