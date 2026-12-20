@@ -24,7 +24,6 @@ from omega_prime.agent.rlm import (
 from omega_prime.agent.runtime import OmegaPrimeAgent
 from omega_prime.session.persist import load_session
 from omega_prime.tools.registry import ToolRegistry
-from omega_prime.tools.rlm import RLM_TOOL_NAMES, register_rlm_tools
 
 
 class _Parent:
@@ -291,62 +290,6 @@ def test_host_for_gates_on_enabled(tmp_path):
 
 
 # --- tool family registration ---------------------------------------------------
-
-
-def test_register_rlm_tools_registers_all_seven(tmp_path):
-    registry = ToolRegistry()
-    parent = _Parent(tmp_path)
-    names = register_rlm_tools(registry, parent, run_child=_scripted_runner())
-    assert names == list(RLM_TOOL_NAMES)
-    for name in RLM_TOOL_NAMES:
-        assert name in [s["function"]["name"] for s in registry.schemas()]
-
-
-def test_disabled_family_registers_nothing(tmp_path):
-    registry = ToolRegistry()
-    parent = _Parent(tmp_path)
-    assert register_rlm_tools(registry, parent, enabled=False) == []
-    assert registry.schemas() == []
-
-
-def test_write_tools_require_approval(tmp_path):
-    registry = ToolRegistry()
-    register_rlm_tools(registry, _Parent(tmp_path), run_child=_scripted_runner())
-    for name in (
-        "rlm_spawn",
-        "rlm_create_session",
-        "rlm_delete_subagent",
-        "rlm_rename",
-    ):
-        assert registry.approval_required(name) is True
-    for name in ("rlm_collect", "rlm_list_subagents", "rlm_progress_note"):
-        assert registry.approval_required(name) is False
-
-
-def test_dispatch_round_trip_json(tmp_path):
-    class _Approvals:
-        def is_approved(self, name):
-            return True
-
-    registry = ToolRegistry(approval_log=_Approvals())
-    register_rlm_tools(registry, _Parent(tmp_path), run_child=_scripted_runner())
-    out = json.loads(registry.dispatch("rlm_spawn", {"prompt": "hi", "name": "kid"}))
-    assert out["name"] == "kid"
-    assert out["rlm_child_id"].startswith("rlm-")
-    out = json.loads(
-        registry.dispatch(
-            "rlm_collect", {"targets": [out["rlm_child_id"]], "timeout_ms": 5000}
-        )
-    )
-    assert out[0]["status"] == "done"
-    assert out[0]["settled"] is True
-
-
-def test_write_tool_dispatch_requires_approval(tmp_path):
-    registry = ToolRegistry()  # no approval log ⇒ flagged tools stay unapproved
-    register_rlm_tools(registry, _Parent(tmp_path), run_child=_scripted_runner())
-    out = json.loads(registry.dispatch("rlm_spawn", {"prompt": "hi", "name": "kid"}))
-    assert out == {"error": "approval required", "tool": "rlm_spawn"}
 
 
 # --- durable sessions and collect-only channel (61-04) ---------------------------

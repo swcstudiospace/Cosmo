@@ -1,0 +1,237 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1797367280396,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797367280396,
+      "tag": "0002_tasks_waves_thread_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797472022787,
+      "tag": "0003_realtime_tool_call_lifecycle",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797475317652,
+      "tag": "0004_add_sla_limit_minutes",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797476323995,
+      "tag": "0005_audit_chain_hashes",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797476680156,
+      "tag": "0006_add_tracker_sync",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797477256721,
+      "tag": "0007_add_search_filters_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797477720523,
+      "tag": "0008_add_snapshots_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797479558917,
+      "tag": "0009_add_approvals_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797479942245,
+      "tag": "0010_add_budgets_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797480737605,
+      "tag": "0011_add_evidence_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797481324835,
+      "tag": "0012_add_decisions_and_probes_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797481584838,
+      "tag": "0013_add_subscriptions_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797482442213,
+      "tag": "0014_add_dashboards_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797482792826,
+      "tag": "0015_add_entry_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1797483136634,
+      "tag": "0016_add_templates_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797486260547,
+      "tag": "0017_add_event_bus_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797486739595,
+      "tag": "0018_add_consumers_and_rules_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797487273074,
+      "tag": "0019_add_transport_status_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1797487717833,
+      "tag": "0020_add_tool_status_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797488169075,
+      "tag": "0021_add_slash_library_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1797488532483,
+      "tag": "0022_add_swarm_snapshots_and_links_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1797488903710,
+      "tag": "0023_add_substrate_links_events_and_lane_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1797489458940,
+      "tag": "0024_add_uplift_graphs_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1797489901259,
+      "tag": "0025_add_ci_snapshots_table",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797490362789,
+      "tag": "0026_add_ide_shell_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797492446695,
+      "tag": "0027_add_issue_trees_table_wave36",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1797502669692,
+      "tag": "0028_add_bus_events_seq_unique_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1797502669693,
+      "tag": "0029_library_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1797502669694,
+      "tag": "0030_templates_name_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1797502669695,
+      "tag": "0031_waves_status_changed_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1797502669696,
+      "tag": "0032_deleted_tasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1797502669697,
+      "tag": "0033_swarm_links_unique",
+      "breakpoints": true
+    }
+  ]
+}

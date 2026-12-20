@@ -10,9 +10,14 @@
     "ASC_KEY_ID_FILE": "Names a protected file containing the App Store Connect key identifier.",
     "ASC_PRIVATE_KEY": "Provides the App Store Connect signing private key.",
     "ASC_PRIVATE_KEY_FILE": "Names a protected file containing the App Store Connect signing key.",
+    "AWS_ACCESS_KEY_ID": "Identifies the AWS access key used for Bedrock Converse requests (SigV4 is applied by the transport).",
+    "AWS_PROFILE": "Names the AWS shared-config profile used for Bedrock Converse requests.",
+    "AWS_SECRET_ACCESS_KEY": "Authenticates AWS requests for Bedrock Converse (SigV4 is applied by the transport).",
+    "AWS_SESSION_TOKEN": "Session token paired with temporary AWS credentials for Bedrock Converse requests.",
     "AZURE_OPENAI_API_KEY": "Authenticates Azure OpenAI API requests.",
     "CEREBRAS_API_KEY": "Authenticates Cerebras API requests.",
     "CLOUDFLARE_API_KEY": "Authenticates Cloudflare AI provider requests.",
+    "CODEX_ACCESS_TOKEN": "Authenticates Codex Responses requests with a ChatGPT-account access token.",
     "COPILOT_GITHUB_TOKEN": "Authenticates GitHub Copilot provider requests.",
     "CURSOR_API_KEY": "Authenticates Cursor provider requests.",
     "CURSOR_API_KEY_FILE": "Names a protected file containing the Cursor provider credential.",
@@ -28,7 +33,9 @@
     "GITHUB_TOKEN": "Authenticates GitHub API requests.",
     "GOOGLE_API_KEY": "Authenticates Google provider requests.",
     "GOOGLE_API_KEY_FILE": "Names a protected file containing the Google API credential.",
+    "GOOGLE_APPLICATION_CREDENTIALS": "Names the service-account credential file used for Vertex AI requests.",
     "GOOGLE_CLOUD_API_KEY": "Authenticates Google Cloud provider requests.",
+    "GOOGLE_CLOUD_PROJECT": "Identifies the Google Cloud project used for Vertex AI requests.",
     "GREPTILE_API_KEY": "Authenticates Greptile API requests.",
     "GREPTILE_API_KEY_FILE": "Names a protected file containing the Greptile credential.",
     "GREPTILE_GITHUB_TOKEN": "Authenticates Greptile access to GitHub.",
@@ -146,6 +153,7 @@
     "SUBSTRATE_TOKEN_GROK_BOT": "Authenticates Grokbot requests to the Substrate service.",
     "SUBSTRATE_TOKEN_GROK_BOT_FILE": "Names a protected file containing the Grokbot Substrate credential.",
     "SUBSTRATE_URL": "Selects the Substrate service endpoint.",
+    "SWARM_ROOT": "Selects the agent-swarm checkout whose orch_plan/orch_status scripts the swarm bridge shells to.",
     "SUBSTRATE_URL_FILE": "Names a protected file containing the Substrate endpoint setting.",
     "T3MP3ST_BEARER_TOKEN": "Authenticates requests to the T3MP3ST gateway.",
     "T3MP3ST_BEARER_TOKEN_FILE": "Names a protected file containing the T3MP3ST gateway credential.",
@@ -155,6 +163,7 @@
     "TERM_FILE": "Forwarded file-name counterpart for the child-process terminal type.",
     "TMPDIR": "Selects the temporary directory inherited by child processes.",
     "TMPDIR_FILE": "Forwarded file-name counterpart for the child-process temporary directory.",
+    "ULTRATHINK_LOOP_STATE_DIR": "Selects the directory holding Ultrathink planning-loop state files read by the session read tools.",
     "ULTRATHINK_ROOT": "Selects the ultrathink integration root directory.",
     "ULTRATHINK_ROOT_FILE": "Names a protected file containing the ultrathink integration root.",
     "ULTRATHINK_SHIP": "Enables ultrathink ship writes only for the exact values 1 and true.",
@@ -533,7 +542,7 @@
       "reason": "Resolves the finite connector credential names declared in _CONNECTORS, including file selectors."
     },
     {
-      "site": "omega_prime/mcp_server.py:411:helper:omega_prime/mcp_server.py:_secret_present",
+      "site": "omega_prime/mcp_server.py:412:helper:omega_prime/mcp_server.py:_secret_present",
       "symbol": "_desk_child_model",
       "source_sha256": "b4f51ace92e35a2076320eaa6efa8a06dc345206998bc8a4ed33a94c06afa788",
       "names": [
@@ -546,7 +555,7 @@
       "reason": "Resolves only the finite provider credential names from the desk child provider declarations."
     },
     {
-      "site": "omega_prime/mcp_server.py:424:helper:omega_prime/integrations/binding.py:secret_value",
+      "site": "omega_prime/mcp_server.py:425:helper:omega_prime/integrations/binding.py:secret_value",
       "symbol": "_desk_child_model",
       "source_sha256": "b4f51ace92e35a2076320eaa6efa8a06dc345206998bc8a4ed33a94c06afa788",
       "names": [
@@ -598,7 +607,7 @@
       "reason": "Enumerates finite provider.env_vars credentials consumed by the approved credential broker, including protected-file selectors."
     },
     {
-      "site": "omega_prime/grokbot/doctor.py:1151:mapping.get",
+      "site": "omega_prime/grokbot/doctor.py:1139:mapping.get",
       "symbol": "_check_connector_secrets",
       "source_sha256": "da9adca5c1daa73671631474854e3d6ba5d0f29547adfe97bc64e7c398dea84e",
       "names": [
@@ -612,7 +621,7 @@
       "reason": "Enumerates the reviewed connector credential names checked by the doctor."
     },
     {
-      "site": "omega_prime/setup_check.py:159:mapping.subscription",
+      "site": "omega_prime/setup_check.py:160:mapping.subscription",
       "symbol": "check_ultrathink",
       "source_sha256": "5312217b06a100ddaedda1ceda4798eb1869d44ed62868fc9d03405424c82c05",
       "names": [
@@ -621,6 +630,26 @@
         "ULTRATHINK_ROOT", "ULTRATHINK_SHIP"
       ],
       "reason": "Copies the reviewed Ultrathink readiness keys (READINESS_ENV_KEYS) from the supplied environment for the setup check."
+    },
+    {
+      "site": "omega_prime/providers/registry.py:248:mapping.get",
+      "symbol": "provider_available",
+      "source_sha256": "ba1d59b586f104b472b9bb98e1b8fe7f9f318c680c9ba96b1cd6b57cc53fcb6e",
+      "names": [
+        "AI_GATEWAY_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_OAUTH_TOKEN",
+        "AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN", "AZURE_OPENAI_API_KEY", "CEREBRAS_API_KEY",
+        "CLOUDFLARE_API_KEY", "CODEX_ACCESS_TOKEN", "COPILOT_GITHUB_TOKEN",
+        "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "GEMINI_API_KEY",
+        "GH_TOKEN", "GITHUB_TOKEN", "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_API_KEY",
+        "GOOGLE_CLOUD_PROJECT", "GROQ_API_KEY", "HF_TOKEN", "KIMI_API_KEY",
+        "MINIMAX_API_KEY", "MINIMAX_CN_API_KEY", "MISTRAL_API_KEY",
+        "MOONSHOT_API_KEY", "OPENAI_API_KEY", "OPENCODE_API_KEY",
+        "OPENROUTER_API_KEY", "PRIME_API_KEY", "XAI_API_KEY",
+        "XIAOMI_API_KEY", "ZAI_API_KEY"
+      ],
+      "reason": "Availability check reads whichever env vars the passed provider declares (Provider.env_vars); the names list is the union of every in-tree provider's declared env_vars (providers/*.py incl. prime.py _ENV_VARS) and must be extended when a provider declares a new one."
     }
   ],
   "supplements": [
@@ -757,70 +786,70 @@
       "reason": "Reads GUARD_NAME only to select the named CI JUnit testcase."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1515:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1516:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_INSTALL"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1516:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1517:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_INCLUDE_PRIME"],
       "reason": "Fixture-only toggle for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1517:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1518:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_PRIME_MISSING"],
       "reason": "Fixture-only input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1519:os.environ.get",
+      "site": "omega_prime/grokbot/local_validation.py:1520:os.environ.get",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_SOURCE"],
       "reason": "Fixture-only checkout path for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1520:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1521:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_BASE"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1522:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1523:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_HOME"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1523:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1524:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_WORK"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1524:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1525:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_STATE"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1525:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1526:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_AUDIT"],
       "reason": "Fixture-only path input for isolated local readiness validation."
     },
     {
-      "site": "omega_prime/grokbot/local_validation.py:1526:os.environ.subscription",
+      "site": "omega_prime/grokbot/local_validation.py:1527:os.environ.subscription",
       "symbol": "_run_profile",
       "source_sha256": "648b8c20015ed965ab8c4dee62554fe85b8a1c428042630a381d4b9c1b0d4ee0",
       "names": ["READINESS_COMMAND_LOG"],
@@ -830,7 +859,7 @@
   "metadata": {
     "token_selectors": [
       {
-        "site": "omega_prime/mcp_server.py:2202:args.token_env",
+        "site": "omega_prime/mcp_server.py:2205:args.token_env",
         "symbol": "_resolve_token",
         "source_sha256": "e04ec502c56de9c37869762a3519cac3470f599f455c9ec1b3343026091652d7",
         "reason": "The caller-selected environment key is an arbitrary MCP bearer-token selector, not a concrete setting name."

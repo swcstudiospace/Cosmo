@@ -25,10 +25,8 @@ from omega_prime.tools.goals import GOAL_TOOL_NAMES
 from omega_prime.tools.harness import HARNESS_TOOL_NAMES
 from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
 from omega_prime.tools.infra import InfraClient, InfraContext, register_infra_tools
-from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
 from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
 from omega_prime.tools.registry import ToolRegistry
-from omega_prime.tools.rlm import RLM_TOOL_NAMES
 from omega_prime.tools.ultrathink import (
     UltrathinkClient,
     UltrathinkContext,
@@ -54,6 +52,7 @@ def test_list_tools_matches_registry_and_roster(tmp_path: Path):
     names = [tool.name for tool in listed.tools]
     assert "read_file" in names and "infra_db_health" in names
     assert "ult_status" in names
+    assert "ult_sessions_list" in names and "ult_session_get" in names
     schemas = {tool.name: tool.input_schema for tool in listed.tools}
     assert schemas["read_file"]["type"] == "object"
 
@@ -131,13 +130,11 @@ def test_default_registry_serves_the_roster(tmp_path: Path):
     listed = asyncio.run(list_tools_handler(registry, roster)(None, None))
     served = [tool.name for tool in listed.tools]
     gated = (
-        set(RLM_TOOL_NAMES)
-        | set(HARNESS_TOOL_NAMES)
+        set(HARNESS_TOOL_NAMES)
         | set(GOAL_TOOL_NAMES)
         | set(HEARTBEAT_TOOL_NAMES)
         | set(AUTONOMOUS_TOOL_NAMES)
         | set(MESSAGING_TOOL_NAMES)
-        | set(KERNEL_TOOL_NAMES)
         | set(REDTEAM_TOOL_NAMES)
     )
     assert served == [name for name in roster if name not in gated]
