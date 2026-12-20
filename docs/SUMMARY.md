@@ -27,6 +27,8 @@
 - [CI runner fleet](ci-runners.md)
 - [CI runner repository setup](ci-runners-repo-setup.md)
 - [Substrate surface](substrate.md)
+- [Substrate leverage census](substrate-leverage/census.md)
+- [Substrate leverage architecture](substrate-leverage/architecture.md)
 - [Substrate leverage owner switches](substrate-leverage/switches/README.md)
 - [Switch: Substrate Databend direct](substrate-leverage/switches/substrate-databend-direct.md)
 - [Switch: TimescaleDB direct](substrate-leverage/switches/timescaledb-direct.md)

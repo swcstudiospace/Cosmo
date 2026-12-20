@@ -98,4 +98,4 @@ def test_injected_seams_stay_unconfigured_by_default() -> None:
 
     ctx = SystemsContext()
     assert ctx.timescale is None
-    assert ctx.greptime is None
+    assert ctx.events_query is None
