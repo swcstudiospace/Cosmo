@@ -439,9 +439,9 @@ Run one index SQL query. Read-only.
 
 - Family: Systems
 - Approval: not required
-- Required params: sql
+- Required params: none
 
-Run one event SQL query. Read-only.
+Query the substrate event ledger with structured filters. Read-only.
 
 ## sys_cache
 
@@ -875,6 +875,22 @@ Run/resume the Greptile review. Requires approval.
 
 Merge the reviewed PR when policy allows. Requires approval.
 
+## ult_sessions_list
+
+- Family: Ultrathink
+- Approval: not required
+- Required params: none
+
+List client-loop planning sessions from the loop state dir. Read-only.
+
+## ult_session_get
+
+- Family: Ultrathink
+- Approval: not required
+- Required params: session_id
+
+Read one client-loop session's status, plan, or graph. Read-only.
+
 ## substrate_docs_search
 
 - Family: Substrate
@@ -1067,62 +1083,6 @@ Read one OpenShell sandbox: phase, Ready condition, exit code, owner and owning 
 
 List OpenShell sandboxes on this gateway with phase and whether these tools own them (ompsbx-*). Read-only.
 
-## rlm_spawn
-
-- Family: RLM
-- Approval: required
-- Required params: prompt, name
-
-Spawn a recursive child agent and return once its task is admitted. name is required and must be unique among siblings. Returns a handle with rlm_child_id; collect results with rlm_collect.
-
-## rlm_collect
-
-- Family: RLM
-- Approval: not required
-- Required params: none
-
-Collect typed results from direct RLM children. targets selects children (handle, subagent row, name, or a mixed list); omitted selects all direct children not being deleted. timeout_ms=0 is a non-blocking snapshot; a positive timeout returns current snapshots on elapse and never errors.
-
-## rlm_list_subagents
-
-- Family: RLM
-- Approval: not required
-- Required params: none
-
-List direct RLM children retained by the current parent session.
-
-## rlm_delete_subagent
-
-- Family: RLM
-- Approval: required
-- Required params: target
-
-Reap one direct RLM child and drop its retained result.
-
-## rlm_create_session
-
-- Family: RLM
-- Approval: required
-- Required params: prompt
-
-Create and prompt a durable named session that survives this turn.
-
-## rlm_progress_note
-
-- Family: RLM
-- Approval: not required
-- Required params: child_id, message
-
-Record a progress note on a child (max 512 UTF-16 code units, throttled to about one per 10s; a throttled note returns accepted=false with retry_after_ms and never errors).
-
-## rlm_rename
-
-- Family: RLM
-- Approval: required
-- Required params: target, name
-
-Rename this session (target 'self') or one direct child.
-
 ## harness_upsert
 
 - Family: Harness
@@ -1275,94 +1235,6 @@ Send a message to another registered session. A missing recipient is a structure
 
 Read this session's inbox (marks messages read).
 
-## prime_cell
-
-- Family: Kernel
-- Approval: required
-- Required params: code
-
-Execute one cell in Prime Agent's persistent kernel. The namespace survives later prime_cell calls. Top-level await uses the pinned rlm.repl compiler. rlm.spawn and the other rlm calls reach the in-process host. Returns ok, value (repr of a trailing expression), error, and the cell's captured stdout and stderr.
-
-## prime_factory_run
-
-- Family: Kernel
-- Approval: required
-- Required params: spec_id
-
-Run a Prime factory spec through the pinned rlm.factory executor.
-
-## prime_factory_status
-
-- Family: Kernel
-- Approval: not required
-- Required params: run_id
-
-Read one Prime factory run from the pinned executor.
-
-## prime_factory_stop
-
-- Family: Kernel
-- Approval: required
-- Required params: run_id
-
-Stop one Prime factory run.
-
-## prime_factory_resume
-
-- Family: Kernel
-- Approval: required
-- Required params: run_id
-
-Resume one Prime factory run.
-
-## prime_factory_graph
-
-- Family: Kernel
-- Approval: not required
-- Required params: none
-
-Return the Prime factory graph for a spec, or the authoring help graph.
-
-## prime_bash
-
-- Family: Kernel
-- Approval: required
-- Required params: command
-
-Run a shell command through Prime Agent's rlm.bash, not a reimplementation.
-
-## prime_skill_list
-
-- Family: Kernel
-- Approval: not required
-- Required params: none
-
-List Prime Agent skill packages in the pinned checkout.
-
-## prime_crates
-
-- Family: Kernel
-- Approval: not required
-- Required params: none
-
-Report the nine Prime crates. When the native extension is built, they are linked into this process; otherwise the list is the checkout workspace and loaded is false.
-
-## prime_goal
-
-- Family: Kernel
-- Approval: required
-- Required params: args
-
-Apply a Prime /goal command in this process. pa-core parses the arguments and updates the thread goal. The result is Prime's camelCase GoalState.
-
-## prime_autonomous
-
-- Family: Kernel
-- Approval: required
-- Required params: args
-
-Apply a Prime /autonomous command in this process. pa-core parses the arguments, updates the live run, and formats the status block.
-
 ## tempest_status
 
 - Family: Red Team
@@ -1434,102 +1306,6 @@ Provider + subscription-session state (GET /api/llm/status + /api/oauth/status).
 - Required params: none
 
 Purple posture synthesis from red findings + blue detection gaps (POST /api/teams/purple/synthesize). Read-only.
-
-## tempest_blue_gaps
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-Blue detection-coverage gaps for the whole findings ledger (GET /api/teams/blue/gaps). Read-only.
-
-## tempest_blue_rules
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-Blue experimental Sigma pack from uncovered gaps (GET /api/teams/blue/rules). Reads the stored findings ledger. Read-only.
-
-## tempest_blue_hardening
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-Blue severity-tiered hardening plan (GET /api/teams/blue/hardening). Reads the stored findings ledger. Read-only.
-
-## tempest_blue_coverage
-
-- Family: Red Team
-- Approval: not required
-- Required params: runId, missionId, family, findings, telemetry
-
-Blue artifact-bound detection coverage (POST /api/teams/blue/coverage). Missing artifacts fail closed. Read-only (no mission effects). Supply artifactIds or artifactBytes (either/or), not both required.
-
-## tempest_black_workflow
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-Black staged plan review (POST /api/teams/black/workflow). An empty plan is insufficient, not a clean bill; refusals have zero effects. Read-only review.
-
-## tempest_white_stage
-
-- Family: Red Team
-- Approval: not required
-- Required params: roeText, actions
-
-White staged ROE audit (POST /api/teams/white/stage). An empty allow-list is out of scope; approved without an evidence id is not a receipt. Read-only audit.
-
-## tempest_black_cover
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-Black opsec cover review of the active red plan (GET /api/teams/black/cover). Read-only.
-
-## tempest_black_noise
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-Black noise budget of the latest mission draft (GET /api/teams/black/noise). Read-only.
-
-## tempest_black_exfil
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-Black exfil cost of the stored exfil report (GET /api/teams/black/exfil). Read-only.
-
-## tempest_white_evidence
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-White evidence-chain audit of the stored evidence ledger (GET /api/teams/white/evidence). Read-only.
-
-## tempest_white_report
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-White findings-to-evidence report-readiness audit (GET /api/teams/white/report-audit). Read-only.
-
-## tempest_white_roe
-
-- Family: Red Team
-- Approval: not required
-- Required params: none
-
-White ROE adjudication state on record (GET /api/teams/white/roe). Read-only.
 
 ## tempest_hats_list
 

@@ -208,7 +208,17 @@ class PacksClient:
         if not self._base(app):
             return {
                 "rows": [],
-                **_error("not_configured", f"{app} API base is not configured"),
+                **_error(
+                    "not_configured",
+                    f"{app} API base is not configured — no API base is "
+                    f"configured for app '{app}' (PacksContext.api_bases, "
+                    "sourced from OMEGA_PRIME_PACK_API_BASES_JSON, has no "
+                    "entry for it) and no admitted Substrate connector "
+                    "method serves an application /desk/query endpoint. "
+                    "Missing backend: the application's own desk API (the "
+                    "Supabase-backed /desk/query route of that app), which "
+                    "is not a Substrate backend.",
+                ),
             }
         return self._api(
             app, "POST", "/desk/query", json_body={"sql": sql, "limit": limit}

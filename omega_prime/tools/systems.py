@@ -85,13 +85,36 @@ def _default_vcs_show(root: str, ref: str, path: str) -> str | None:
     return run.stdout
 
 
+INDEX_NOT_CONFIGURED = (
+    "not_configured: index store is not configured — no TimescaleDB "
+    "index-store client is configured for the host (SystemsContext.timescale "
+    "is unset in the mcp_server wiring) and no admitted Substrate connector "
+    "method executes raw SQL against a TimescaleDB index store; the nearest "
+    "connector methods (warehouse_search, warehouse_status, "
+    "warehouse_coverage) serve the Databend warehouse, not the Timescale "
+    "index store. Missing backend: a configured TimescaleDB index-store client."
+)
+
+EVENTS_NOT_CONFIGURED = (
+    "not_configured: event store is not configured — no substrate bridge "
+    "client is configured for the host (SystemsContext.events_query is "
+    "unset in the mcp_server wiring), so the structured events_query "
+    "backend cannot be reached. Missing backend: the substrate bridge "
+    "client over the Substrate connector helper."
+)
+
+
 @dataclass
 class SystemsContext:
     """Everything the systems tools need. Clients default to unconfigured."""
 
     root: str | Path = "."
     timescale: Any = None
-    greptime: Any = None
+    # Structured events callable (W2 Ruling 1): takes the structured
+    # filter kwargs of SystemsClient.events_query and returns the
+    # substrate events_query payload (list or dict). Replaces the retired
+    # raw-SQL GreptimeDB seam.
+    events_query: Any = None
     cache: CacheStore = field(default_factory=CacheStore)
     vcs_show: Any = None
     main_ref: str = "origin/main"
@@ -110,7 +133,7 @@ class SystemsClient:
         if self.ctx.timescale is None:
             return {
                 "rows": [],
-                "error": "not_configured: index store is not configured",
+                "error": INDEX_NOT_CONFIGURED,
             }
         result = self.ctx.timescale(sql, int(limit))
         if not isinstance(result, dict):
@@ -122,15 +145,43 @@ class SystemsClient:
             return {"rows": [], **result}
         return result
 
-    def events_query(self, sql: str, limit: int = 100) -> dict[str, Any]:
-        """Run one event SQL query. Errors return empty rows."""
-        _check_sql(sql, limit)
-        if self.ctx.greptime is None:
-            return {
-                "rows": [],
-                "error": "not_configured: event store is not configured",
-            }
-        result = self.ctx.greptime(sql, int(limit))
+    def events_query(
+        self,
+        limit: int = 100,
+        surface: str | None = None,
+        kind: str | None = None,
+        session_id: str | None = None,
+        since: str | None = None,
+    ) -> dict[str, Any]:
+        """Structured event-ledger query (W2 Ruling 1). Errors return empty rows.
+
+        The contract is Substrate's structured ``events_query`` — filters
+        ``limit``/``surface``/``kind``/``session_id`` — NOT raw SQL: the
+        GreptimeDB raw-SQL backend is retired for this tool and there is
+        deliberately no ``sql`` argument. ``since`` is accepted but
+        IGNORED: the backend's structured query has no such filter.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        for name, value in (
+            ("surface", surface),
+            ("kind", kind),
+            ("session_id", session_id),
+            ("since", since),
+        ):
+            if value is not None and (not isinstance(value, str) or value == ""):
+                raise ValueError(f"{name} must be a non-empty string or None")
+        if self.ctx.events_query is None:
+            return {"rows": [], "error": EVENTS_NOT_CONFIGURED}
+        result = self.ctx.events_query(
+            limit=int(limit),
+            surface=surface,
+            kind=kind,
+            session_id=session_id,
+            since=since,
+        )
+        if isinstance(result, list):
+            return {"rows": result}
         if not isinstance(result, dict):
             return {
                 "rows": [],
@@ -138,7 +189,12 @@ class SystemsClient:
             }
         if result.get("error"):
             return {"rows": [], **result}
-        return result
+        for key in ("events", "rows", "results"):
+            rows = result.get(key)
+            if isinstance(rows, list):
+                merged = {k: v for k, v in result.items() if k != key}
+                return {**merged, "rows": rows}
+        return {"rows": [result]}
 
     def cache(
         self, action: str, key: str, value: Any = None, ttl_sec: float = 3600
@@ -373,8 +429,15 @@ def register_systems_tools(registry: ToolRegistry, client: SystemsClient) -> lis
         "sys_index_query": lambda sql, limit=100: _wrap(
             client.index_query, sql, limit=limit
         ),
-        "sys_events_query": lambda sql, limit=100: _wrap(
-            client.events_query, sql, limit=limit
+        "sys_events_query": lambda limit=100, surface=None, kind=None, session_id=None, since=None: (
+            _wrap(
+                client.events_query,
+                limit=limit,
+                surface=surface,
+                kind=kind,
+                session_id=session_id,
+                since=since,
+            )
         ),
         "sys_cache": lambda action, key, value=None, ttl_sec=3600: _wrap(
             client.cache, action, key, value=value, ttl_sec=ttl_sec
@@ -427,8 +490,20 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
         _object({"sql": _string("SQL text."), "limit": {"type": "integer"}}, ["sql"]),
     ),
     "sys_events_query": (
-        "Run one event SQL query. Read-only.",
-        _object({"sql": _string("SQL text."), "limit": {"type": "integer"}}, ["sql"]),
+        "Query the substrate event ledger with structured filters. Read-only.",
+        _object(
+            {
+                "limit": {"type": "integer"},
+                "surface": _string("Surface filter."),
+                "kind": _string("Event kind filter."),
+                "session_id": _string("Session id filter."),
+                "since": _string(
+                    "Accepted for compatibility but IGNORED: the structured "
+                    "events_query backend has no since filter."
+                ),
+            },
+            [],
+        ),
     ),
     "sys_cache": (
         "Get, set, or delete one cache entry. Requires approval.",
@@ -481,6 +556,8 @@ _SCHEMAS: dict[str, tuple[str, dict]] = {
 
 
 __all__ = [
+    "EVENTS_NOT_CONFIGURED",
+    "INDEX_NOT_CONFIGURED",
     "SYS_TOOL_NAMES",
     "CacheStore",
     "SystemsClient",

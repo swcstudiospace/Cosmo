@@ -114,6 +114,11 @@ from omega_prime.tools.substrate_tools import (
 from omega_prime.tools.substrate_tools import (
     register_substrate_tools,
 )
+from omega_prime.tools.swarm import (
+    SwarmClient,
+    SwarmContext,
+    register_swarm_tools,
+)
 from omega_prime.tools.systems import (
     SystemsClient,
     SystemsContext,
@@ -123,6 +128,7 @@ from omega_prime.tools.telegram import TelegramClient, register_telegram_tools
 from omega_prime.tools.ultrathink import (
     UltrathinkClient,
     UltrathinkContext,
+    UltrathinkLoopStateReader,
     register_ultrathink_tools,
 )
 from omega_prime.tools.webpack import WebClient, WebContext, register_web_tools
@@ -315,53 +321,6 @@ def _desk_dispatch(registry: ToolRegistry, name: str) -> Any:
         return registry.dispatch(name, arguments)
 
     return dispatch
-
-
-class _RlmParent(_DeskParent):
-    """`_DeskParent` plus the RLM parent contract's session identity.
-
-    Not a second implementation of child running: the child model and the
-    live-registry tool map come from `_DeskParent`, so RLM children run
-    through the same seams and behind the same policy and approval gate as
-    `delegate_task` children. `require_parent`'s extra fields name the
-    durable session: `session_dir` is where child session documents persist
-    (the desk store convention), and `session_name` is the owning bot
-    identity a restarted host recovers its own children by.
-    """
-
-    # RLM children keep the desk child model: RlmHost owns their model
-    # selection, so they never take the engine's staged route.
-    engine_full_tools = False
-
-    def __init__(self, registry: ToolRegistry, model: Any, session_dir: Path) -> None:
-        super().__init__(registry, model)
-        self.session_dir = session_dir
-        self.session_name = "bot-00-omega-prime"
-        self.rlm_unconfigured = False
-
-
-def _rlm_child_runner(parent: Any) -> Any:
-    """One RLM child prompt through the delegate child runner.
-
-
-    `delegate_task` builds the child agent from the parent's own `child_model`
-    and `tools` seams and returns its final response wrapped in JSON; the
-    runner unwraps it to the response text `RlmHost` expects. The desk child
-    model is the configured one, so a spawn's optional `model`/`thinking`
-    selectors are accepted and not honored.
-    """
-    from omega_prime.agent.delegate import delegate_task
-
-    def run_child(
-        prompt: str, *, model: str | None = None, thinking: str | None = None
-    ) -> str:
-        del model, thinking
-        out = json.loads(delegate_task(parent, prompt))
-        if not isinstance(out.get("summary"), str):
-            raise RuntimeError(out.get("error", "delegate child produced no summary"))
-        return out["summary"]
-
-    return run_child
 
 
 _DESK_CHILD_PROVIDERS: tuple[tuple[str, Any], ...] = (
@@ -893,7 +852,8 @@ def default_registry(
     intake/roster/event stores under `OMEGA_PRIME_STATE_DIR` (default the
     work root's `omega_prime/state`), and the substrate client. Connector credentials come
     from `env` (`X_API_TOKEN`, `TELEGRAM_BOT_TOKEN`,
-    `DISCORD_BOT_TOKEN`, `ULTRATHINK_ROOT`, `ULTRATHINK_SHIP`,
+    `DISCORD_BOT_TOKEN`, `ULTRATHINK_ROOT`, `ULTRATHINK_LOOP_STATE_DIR`,
+    `ULTRATHINK_SHIP`,
     `OMEGA_PRIME_PACKS_JSON`, `OMEGA_PRIME_PACK_API_BASES_JSON`,
     `SUBSTRATE_URL`, `SUBSTRATE_TOKEN`, `SUBSTRATE_TOKEN_GROK_BOT`);
     `ULTRATHINK_SHIP` enables ship writes only for the exact values `1` and
@@ -1010,7 +970,20 @@ def default_registry(
         policy=policy,
     )
     substrate_url, substrate_error = substrate_client._resolve_base()
-    hindsight = None
+    # W2 substrate bridge: when no direct substrate gateway resolves, the
+    # Substrate connector helper (subprocess transport, token stays on the
+    # VPS) serves the same duck-typed interface through one bridge client.
+    from omega_prime.substrate.bridge import (
+        SubstrateBridgeClient,
+        SubstrateHindsightRecall,
+    )
+
+    bridge_client = SubstrateBridgeClient.from_env(env)
+    direct_substrate_ready = bool(substrate_url and not substrate_error)
+    effective_substrate: Any = (
+        substrate_client if direct_substrate_ready else bridge_client
+    )
+    hindsight: Any = None
     hindsight_construction_error = None
     hindsight_url = str(env.get("HINDSIGHT_URL") or "").strip()
     if hindsight_url:
@@ -1023,18 +996,23 @@ def default_registry(
             )
         except Exception:
             hindsight_construction_error = "configured Hindsight service is invalid"
+    if hindsight is None and bridge_client is not None:
+        # Ruling 2 (W2): the hindsight leg is served by the connector's
+        # memory_recall over substrate-mediated sub-<surface> banks; the
+        # adapter states that provenance on every hit.
+        hindsight = SubstrateHindsightRecall(bridge_client)
     memory_backends = resolve_memory_backends(
         local_store=memory_store,
         # Do not expose an unresolved binding-aware client as a configured
         # backend. It is attached immediately before memory operations when a
         # live binding resolves to a usable endpoint.
-        substrate=substrate_client if substrate_url and not substrate_error else None,
+        substrate=effective_substrate,
         hindsight=hindsight,
         substrate_url=substrate_url,
         hindsight_url=hindsight_url or None,
         environ=env,
     )
-    if substrate_error:
+    if substrate_error and bridge_client is None:
         memory_backends.errors["substrate"] = substrate_error
         memory_backends.states["substrate"] = (
             "not_configured" if "not configured" in substrate_error else "unreachable"
@@ -1048,6 +1026,10 @@ def default_registry(
         base, error = substrate_client._resolve_base()
         if base and error is None:
             memory_backends.substrate = substrate_client
+            memory_backends.errors.pop("substrate", None)
+            memory_backends.states["substrate"] = "empty"
+        elif bridge_client is not None:
+            memory_backends.substrate = bridge_client
             memory_backends.errors.pop("substrate", None)
             memory_backends.states["substrate"] = "empty"
         else:
@@ -1144,7 +1126,7 @@ def default_registry(
     substrate_saved = ready_gateway_url("substrate", env)
     substrate_blocked = gateway_block("substrate", env)
     desk_docs = (
-        _DeskDocsIndex(substrate_client)
+        _DeskDocsIndex(effective_substrate or substrate_client)
         if solo
         else (
             _DeskDocsIndex(
@@ -1214,8 +1196,9 @@ def default_registry(
                 events=EventStore(
                     _desk_store_path(work, state_value, "events.ndjson", desk_legacy)
                 ),
-                substrate=_DeskSubstrate(substrate_client),
-                substrate_configured=substrate_base is not None,
+                substrate=_DeskSubstrate(effective_substrate or substrate_client),
+                substrate_configured=substrate_base is not None
+                or bridge_client is not None,
                 substrate_error=substrate_error,
                 substrate_auth_configured=bool(substrate_token),
                 settings_status=settings_status,
@@ -1236,7 +1219,15 @@ def default_registry(
             )
         ),
     )
-    register_systems_tools(registry, SystemsClient(SystemsContext(root=root)))
+    register_systems_tools(
+        registry,
+        SystemsClient(
+            SystemsContext(
+                root=root,
+                events_query=bridge_client.events_query if bridge_client else None,
+            )
+        ),
+    )
     desk = clients_from_env(env)
     transport = DestinationTransport(policy)
     safe_fetch = SafeFetch(transport)
@@ -1254,9 +1245,31 @@ def default_registry(
         registry,
         MobileClient(MobileContext(root=root, play=desk["play"], asc=desk["asc"])),
     )
+    infra_health: dict[str, Any] = {}
+    if bridge_client is not None:
+        # W2: data-plane health over the bridge — gateway liveness plus
+        # the warehouse and migration health reads, injected into
+        # InfraContext.health (the seam infra_db_health already had).
+        infra_health = {
+            "substrate_bridge": lambda: bridge_client.health(),
+            "warehouse_status": lambda: {
+                "ok": True,
+                "status": bridge_client.warehouse_status(),
+            },
+            "migration_health": lambda: {
+                "ok": True,
+                "health": bridge_client.migration_health(),
+            },
+        }
     register_infra_tools(
         registry,
-        InfraClient(InfraContext(railway=desk["railway"], projects=desk["projects"])),
+        InfraClient(
+            InfraContext(
+                railway=desk["railway"],
+                projects=desk["projects"],
+                health=infra_health,
+            )
+        ),
     )
     register_quality_tools(
         registry,
@@ -1282,6 +1295,7 @@ def default_registry(
         UltrathinkClient(
             UltrathinkContext(root=env.get("ULTRATHINK_ROOT", ""), env=env)
         ),
+        UltrathinkLoopStateReader(env.get("ULTRATHINK_LOOP_STATE_DIR", "")),
     )
     register_substrate_tools(registry, substrate_client)
     register_solana_anchor_tools(registry)
@@ -1303,11 +1317,9 @@ def default_registry(
     register_sandbox_control_tools(registry, env=env or None)
     # Prime capability families are config-gated (default off): a disabled
     # family is not registered and is absent from the offered roster (LOOP-05).
-    # RLM registers on the desk parent when its flag is on. Without a child
-    # model the tools stay served and spawn/create answer
-    # ``not_configured: provider``. Messaging registers on the seat session
-    # name when its flag is on. Harness, goals, heartbeat, autonomous, and
-    # kernel are self-contained and register here when their flags are on.
+    # Messaging registers on the seat session name when its flag is on.
+    # Harness, goals, heartbeat, and autonomous are self-contained and
+    # register here when their flags are on.
     # The red team family registers from its own top-level `redteam` key.
     from omega_prime.config import (
         family_config,
@@ -1329,22 +1341,6 @@ def default_registry(
     if prime_enabled(config, "autonomous"):
         register_autonomous_tools(
             registry, root, config=family_config(config, "autonomous")
-        )
-    if prime_enabled(config, "kernel"):
-        from omega_prime.tools.prime_runtime import register_prime_kernel_tools
-
-        register_prime_kernel_tools(registry, root)
-    if prime_enabled(config, "rlm"):
-        from omega_prime.tools.rlm import register_rlm_tools
-
-        session_dir = _desk_store_path(work, state_value, "rlm", desk_legacy)
-        session_dir.mkdir(parents=True, exist_ok=True)
-        rlm_parent = _RlmParent(registry, child_model, session_dir)
-        rlm_parent.rlm_unconfigured = child_model is None
-        register_rlm_tools(
-            registry,
-            rlm_parent,
-            run_child=None if child_model is None else _rlm_child_runner(rlm_parent),
         )
     if prime_enabled(config, "messaging"):
         from omega_prime.tools.agent_message import register_messaging_tools

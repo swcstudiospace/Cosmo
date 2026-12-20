@@ -35,29 +35,13 @@ from omega_prime.tools.autonomous import (
 from omega_prime.tools.goals import GOAL_TOOL_NAMES, register_goal_tools
 from omega_prime.tools.harness import HARNESS_TOOL_NAMES, register_harness_tools
 from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES, register_heartbeat_tools
-from omega_prime.tools.prime_runtime import (
-    KERNEL_TOOL_NAMES,
-    register_prime_kernel_tools,
-)
 from omega_prime.tools.registry import ToolRegistry
-from omega_prime.tools.rlm import RLM_TOOL_NAMES, register_rlm_tools
 
 REVIEWER = "phase61-human-reviewer"
 
 # A state probe: called after registration for a baseline, and again after a
 # dispatch. Equal values mean the tool left no trace.
 _Observe = Callable[[], Any]
-
-
-class _RlmParent:
-    """The RLM parent contract and nothing else."""
-
-    def __init__(self, session_dir: Path) -> None:
-        self.session_dir = str(session_dir)
-        self.session_name: str | None = None
-        self.delegate_depth = 0
-        self.max_depth = 2
-        self.max_children = 4
 
 
 def _tree(root: Path) -> list[str]:
@@ -69,12 +53,6 @@ def _dir(tmp_path: Path, name: str) -> Path:
     root = tmp_path / name
     root.mkdir()
     return root
-
-
-def _build_rlm(registry: ToolRegistry, tmp_path: Path) -> _Observe:
-    session_dir = _dir(tmp_path, "rlm-session")
-    register_rlm_tools(registry, _RlmParent(session_dir))
-    return lambda: _tree(session_dir)
 
 
 def _build_harness(registry: ToolRegistry, tmp_path: Path) -> _Observe:
@@ -107,12 +85,6 @@ def _build_heartbeat(registry: ToolRegistry, tmp_path: Path) -> _Observe:
     return lambda: _tree(root)
 
 
-def _build_kernel(registry: ToolRegistry, tmp_path: Path) -> _Observe:
-    root = _dir(tmp_path, "kernel-root")
-    register_prime_kernel_tools(registry, root)
-    return lambda: _tree(root)
-
-
 @dataclass(frozen=True)
 class _Case:
     tool: str
@@ -124,13 +96,6 @@ class _Case:
 
 
 _CASES = [
-    _Case(
-        "rlm_spawn",
-        RLM_TOOL_NAMES,
-        _build_rlm,
-        {"prompt": 1, "name": "kid"},
-        "bad_type",
-    ),
     _Case(
         "harness_upsert",
         HARNESS_TOOL_NAMES,
@@ -167,13 +132,6 @@ _CASES = [
         HEARTBEAT_TOOL_NAMES,
         _build_heartbeat,
         {"session": "s", "prompt": "p", "interval_seconds": "soon"},
-        "bad_type",
-    ),
-    _Case(
-        "prime_cell",
-        KERNEL_TOOL_NAMES,
-        _build_kernel,
-        {"code": 5},
         "bad_type",
     ),
 ]

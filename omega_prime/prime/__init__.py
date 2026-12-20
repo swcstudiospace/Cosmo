@@ -12,11 +12,10 @@ per-adapter versions.
 
 from __future__ import annotations
 
-from omega_prime.prime import autonomous, goals, harness, messaging, rlm
+from omega_prime.prime import autonomous, goals, harness, messaging
 from omega_prime.prime.errors import PrimeError
 
 SCHEMA_VERSION = max(
-    rlm.SCHEMA_VERSION,
     harness.SCHEMA_VERSION,
     goals.SCHEMA_VERSION,
     autonomous.SCHEMA_VERSION,
@@ -30,5 +29,4 @@ __all__ = [
     "goals",
     "harness",
     "messaging",
-    "rlm",
 ]

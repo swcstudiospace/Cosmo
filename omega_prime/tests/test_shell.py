@@ -21,8 +21,6 @@ from omega_prime.tools.autonomous import AUTONOMOUS_TOOL_NAMES
 from omega_prime.tools.goals import GOAL_TOOL_NAMES
 from omega_prime.tools.harness import HARNESS_TOOL_NAMES
 from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
-from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
-from omega_prime.tools.rlm import RLM_TOOL_NAMES
 
 ROOT = package_root()
 ROSTER = ROOT / "grokbot" / "rosters" / "default.json"
@@ -107,13 +105,11 @@ def test_self_approval_fails():
 
 
 _PRIME_FAMILY_NAMES = {
-    "rlm": tuple(RLM_TOOL_NAMES),
     "harness": tuple(HARNESS_TOOL_NAMES),
     "goals": tuple(GOAL_TOOL_NAMES),
     "heartbeat": tuple(HEARTBEAT_TOOL_NAMES),
     "autonomous": tuple(AUTONOMOUS_TOOL_NAMES),
     "messaging": tuple(MESSAGING_TOOL_NAMES),
-    "kernel": tuple(KERNEL_TOOL_NAMES),
 }
 
 _ALL_PRIME_NAMES = [name for names in _PRIME_FAMILY_NAMES.values() for name in names]
@@ -142,12 +138,12 @@ def test_default_render_omits_every_disabled_prime_family():
 
 
 def test_enabled_family_appears_without_leaking_other_families():
-    text = render(ROOT, ROSTER, {"prime": {"rlm": {"enabled": True}}})
+    text = render(ROOT, ROSTER, {"prime": {"harness": {"enabled": True}}})
     assert unfilled(text) == []
-    for name in _PRIME_FAMILY_NAMES["rlm"]:
+    for name in _PRIME_FAMILY_NAMES["harness"]:
         assert _offered(text, name), f"enabled family tool missing: {name}"
     for family, names in _PRIME_FAMILY_NAMES.items():
-        if family == "rlm":
+        if family == "harness":
             continue
         for name in names:
             assert not _offered(text, name), f"disabled family {family} leaked: {name}"
@@ -156,8 +152,8 @@ def test_enabled_family_appears_without_leaking_other_families():
 
 
 def test_default_render_ignores_process_environment_flags(monkeypatch):
-    monkeypatch.setenv("OMEGA_PRIME_PRIME_RLM_ENABLED", "1")
-    monkeypatch.setenv("OMEGA_PRIME_PRIME_KERNEL_ENABLED", "true")
+    monkeypatch.setenv("OMEGA_PRIME_PRIME_HARNESS_ENABLED", "1")
+    monkeypatch.setenv("OMEGA_PRIME_PRIME_GOALS_ENABLED", "true")
     text = render(ROOT, ROSTER)
     for name in _ALL_PRIME_NAMES:
         assert not _offered(text, name), f"disabled family tool offered: {name}"
@@ -195,15 +191,15 @@ def test_enabled_family_output_leaves_the_canonical_artifact_untouched(tmp_path:
     before = canonical.read_bytes()
     output = tmp_path / "experiment" / "enabled.xml"
 
-    args = ["--root", str(root), "--enable-family", "rlm", "--output", str(output)]
+    args = ["--root", str(root), "--enable-family", "harness", "--output", str(output)]
 
     assert main(args) == 0
 
     text = output.read_text(encoding="utf-8")
-    for name in _PRIME_FAMILY_NAMES["rlm"]:
+    for name in _PRIME_FAMILY_NAMES["harness"]:
         assert _offered(text, name), f"enabled family tool missing: {name}"
     for family, names in _PRIME_FAMILY_NAMES.items():
-        if family == "rlm":
+        if family == "harness":
             continue
         for name in names:
             assert not _offered(text, name), f"disabled family {family} leaked: {name}"
@@ -217,10 +213,10 @@ def test_enable_family_without_output_is_refused_and_writes_nothing(tmp_path: Pa
     entries = sorted(path.relative_to(tmp_path) for path in tmp_path.rglob("*"))
 
     with pytest.raises(SystemExit) as raised:
-        main(["--root", str(root), "--enable-family", "rlm"])
+        main(["--root", str(root), "--enable-family", "harness"])
     assert raised.value.code == 2
     with pytest.raises(SystemExit) as raised:
-        main(["--root", str(root), "--enable-family", "rlm", "--check"])
+        main(["--root", str(root), "--enable-family", "harness", "--check"])
     assert raised.value.code == 2
 
     assert canonical.read_bytes() == before
@@ -248,7 +244,14 @@ def test_enabled_family_check_compares_the_output_path(tmp_path: Path):
     canonical = assembled_path(root)
     before = canonical.read_bytes()
     output = tmp_path / "enabled.xml"
-    enabled = ["--root", str(root), "--enable-family", "rlm", "--output", str(output)]
+    enabled = [
+        "--root",
+        str(root),
+        "--enable-family",
+        "harness",
+        "--output",
+        str(output),
+    ]
 
     with pytest.raises(SystemExit) as raised:
         main([*enabled, "--check"])
