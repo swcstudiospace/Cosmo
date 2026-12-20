@@ -36,11 +36,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out the base branch (workflow + script + pins come from here)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: base
       - name: Check out the PR's vendored SDK files as data only
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: pr
