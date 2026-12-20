@@ -4,8 +4,9 @@
 assembly, plugin, registry, ultrathink, substrate, and submodule checks and
 exits 0 only when every required check passes. An unconfigured ultrathink
 checkout is reported as a skip; missing substrate configuration fails with
-guidance and no reachability probe. An empty ``prime-agent`` checkout
-fails and prints ``git submodule update --init --recursive``.
+guidance and no reachability probe. The retired ``prime-agent`` and
+``redteam`` submodules are reported by state only: an absent or empty
+checkout is the expected post-port state and never fails setup.
 """
 
 from __future__ import annotations

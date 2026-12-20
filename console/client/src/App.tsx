@@ -49,6 +49,8 @@ type SlashLibraryRecordItem = Extract<
   { recorded: true }
 >["library"];
 type SlashLibrarySourceItem = SlashLibraryRecordItem["sources"][number];
+type VendoredRegistriesData = ApiResponse<typeof api, "getVendoredRegistries">;
+type VendoredRegistryItem = VendoredRegistriesData["registries"][number];
 type ToolStatusData = ApiResponse<typeof api, "getToolStatus">;
 type ToolStatusItem = ToolStatusData["tools"][number];
 type ToolStatusKind = ToolStatusItem["effectiveStatus"];
@@ -5633,6 +5635,90 @@ function IdeView() {
   );
 }
 
+// — Vendored registry pins (Wave 75) ————————————————————————————————————————
+// The pinned-version display for the command library: every project whose
+// registry the palette draws on is vendored into the console repo as a
+// commands.manifest.json extracted from its registry of record at a pinned
+// commit (console/registries/, mechanism console/scripts/vendor-registries
+// .mjs). This panel renders the bundled index served by
+// getVendoredRegistries — repo, pin, entry count, extraction time — and
+// labels it for what it is: the vendored copy this console build ships
+// with, never the live deployed version of any project's registry.
+function VendoredPinsPanel({
+  data,
+  isPending,
+  isError,
+}: {
+  data: VendoredRegistriesData | undefined;
+  isPending: boolean;
+  isError: boolean;
+}) {
+  const registries: VendoredRegistryItem[] = data?.registries ?? [];
+  return (
+    <div
+      className="mt-4 rounded-[var(--radius)] border px-3.5 py-3"
+      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+      aria-label="Vendored registry pins"
+    >
+      <h2 className="text-sm font-semibold">
+        Vendored registry pins{" "}
+        <span className="font-normal text-[var(--dim)]">
+          — the pinned copies this console build ships with. A pin is not the
+          live deployed version of a registry.
+        </span>
+      </h2>
+      {isPending && (
+        <p className="mt-2 text-sm text-[var(--dim)]">Loading the vendored pins…</p>
+      )}
+      {isError && (
+        <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
+          Couldn&apos;t load the vendored registry pins.
+        </p>
+      )}
+      {data && (
+        <>
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {registries.map((r) => (
+              <li key={r.project} className="text-[13px] leading-relaxed">
+                <span className="font-medium">{r.title}</span>{" "}
+                <span className="ath-data text-[var(--dim)]">
+                  {r.sourceRepo}@{r.pinnedCommit.slice(0, 12)}
+                </span>{" "}
+                ·{" "}
+                {r.status === "gap" ? (
+                  <span style={{ color: "var(--danger)" }}>
+                    no vendored manifest — extraction gap recorded
+                  </span>
+                ) : (
+                  <>{r.entryCount} entries</>
+                )}{" "}
+                · vendored {formatTime(r.extractedAt)}
+                {r.note ? (
+                  <span className="text-[var(--dim)]"> · {r.note}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-[var(--dim)]">
+            Index generated {formatTime(data.generatedAt)} by the vendoring
+            script from the pins of record (console/registries/pins.json). A
+            refresh is a pin bump plus a re-run of the script — the entries
+            shown elsewhere in this library are a separately recorded
+            snapshot and may be newer or older than these pins.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function vendoredPinFor(
+  registries: VendoredRegistryItem[],
+  project: string,
+): VendoredRegistryItem | null {
+  return registries.find((r) => r.project === project) ?? null;
+}
+
 // — Slash command library (Wave 29) ————————————————————————————————————————
 // The browsable library of slash commands / tools from the four real
 // registries. The registries live host-side, so this view renders the
@@ -5647,6 +5733,13 @@ function CommandsView() {
     queryFn: () => api.getSlashLibrary({}),
     refetchInterval: POLL_INTERVAL_MS,
   });
+  const pinsQuery = useQuery({
+    queryKey: ["vendored-registries"],
+    queryFn: () => api.getVendoredRegistries({}),
+    refetchInterval: POLL_INTERVAL_MS,
+  });
+  const vendoredRegistries: VendoredRegistryItem[] =
+    pinsQuery.data?.registries ?? [];
   const [search, setSearch] = useState("");
   const [activeKey, setActiveKey] = useState<string>("all");
   const data: SlashLibraryData | undefined = query.data;
@@ -5687,6 +5780,12 @@ function CommandsView() {
           {library.sourceNote ? <> · {library.sourceNote}</> : null}
         </p>
       )}
+
+      <VendoredPinsPanel
+        data={pinsQuery.data}
+        isPending={pinsQuery.isPending}
+        isError={!!pinsQuery.error}
+      />
 
       {query.isPending && (
         <p className="mt-4 text-sm text-[var(--dim)]">Loading the library…</p>
@@ -5788,6 +5887,60 @@ function CommandsView() {
               <p className="mt-0.5 text-[13px] text-[var(--dim)]">
                 Source: {source.sourceDetail}
               </p>
+              {(() => {
+                // While the pins query is pending — or has errored before
+                // its first success — there is no data to miss against:
+                // say loading/unavailable (as VendoredPinsPanel does)
+                // instead of falsely reporting no vendored pin.
+                if (pinsQuery.isPending)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      Loading the vendored pin for source “{source.key}”…
+                    </p>
+                  );
+                if (!pinsQuery.data)
+                  return (
+                    <p
+                      className="mt-0.5 text-[13px]"
+                      style={{ color: "var(--danger)" }}
+                      role="alert"
+                    >
+                      Couldn&apos;t load the vendored pin for source “{source.key}”.
+                    </p>
+                  );
+                const pin = vendoredPinFor(vendoredRegistries, source.key);
+                // Recorded source keys are enum-constrained server-side to
+                // pin keys (omega-prime/realm/core/ultrathink), so a miss
+                // means a future/legacy key — say so instead of rendering
+                // nothing.
+                if (!pin)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      No vendored pin for source “{source.key}” in this build.
+                    </p>
+                  );
+                return (
+                  <p className="mt-0.5 text-[13px] text-[var(--dim)]">
+                    Vendored pin (Wave 75):{" "}
+                    <span className="ath-data">
+                      {pin.sourceRepo}@{pin.pinnedCommit.slice(0, 12)}
+                    </span>{" "}
+                    ·{" "}
+                    {pin.status === "gap" ? (
+                      <span style={{ color: "var(--danger)" }}>
+                        no vendored manifest — extraction gap recorded
+                      </span>
+                    ) : (
+                      <>{pin.entryCount} entries vendored</>
+                    )}{" "}
+                    {formatTime(pin.extractedAt)} — a pinned copy, not the
+                    live deployed version.
+                    {pin.note ? (
+                      <span className="text-[var(--dim)]"> · {pin.note}</span>
+                    ) : null}
+                  </p>
+                );
+              })()}
               {source.generatedNote && (
                 <p className="mt-0.5 text-[13px] text-[var(--dim)]">
                   {source.generatedNote}
