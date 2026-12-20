@@ -931,53 +931,37 @@ Mark a node completed and drop its claim. Requires approval.
 
 Refresh the lease TTL for an active claim using its lease_id.
 
-## swarm_decompose
+## substrate_leverage_memory
 
-- Family: Swarm
-- Approval: required
-- Required params: brief, pattern, risk_class
+- Family: Substrate
+- Approval: not required
+- Required params: query
 
-Decompose a brief into a Swarm task DAG (orch_plan pattern DAG, or one task per parallel slice), each task assigned to a registry identity under one correlation. Requires approval.
+Recall Substrate shared memory (Hindsight) with the leverage envelope: verdict status, degraded block, and provenance. A degraded recall never reads as empty; it returns unknown unless the brief path answered in the same call.
 
-## swarm_dispatch
+## substrate_leverage_corpus
 
-- Family: Swarm
-- Approval: required
-- Required params: correlation_id, task_suffix, prefix, capability, agent_id, title
+- Family: Substrate
+- Approval: not required
+- Required params: question
 
-Open exactly one Swarm task under a correlation, assigned to a registry identity (A01..A30) that offers the capability. The task lands PLANNED. Requires approval.
+Query Substrate's LightRAG corpus with the leverage envelope. A served query whose graph holds no entities or relations is reachable-but-empty, a first-class result, not an error.
 
-## swarm_transition
+## substrate_leverage_warehouse
 
-- Family: Swarm
-- Approval: required
-- Required params: task_id, state, reason
-
-Move one Swarm task to a new lifecycle state (claim is the transition to CLAIMED). Swarm enforces legal transitions and audits the reason. Requires approval.
-
-## swarm_ingest
-
-- Family: Swarm
-- Approval: required
-- Required params: task_id, result
-
-Apply one task.result v1 for a task and reconcile its correlation (a task with no unsatisfied gates closes to DONE). Requires approval.
-
-## swarm_status
-
-- Family: Swarm
+- Family: Substrate
 - Approval: not required
 - Required params: none
 
-Per-task states, gates and verdicts for one correlation (default: latest). Read-only.
+Read Substrate's Databend warehouse (database substrate_warehouse) through the warehouse_status, warehouse_search, or warehouse_coverage surface, with the leverage envelope. Mirror reads report freshness mirror. This is the VPS warehouse, never Omega Prime's local Databend.
 
-## swarm_verify
+## substrate_leverage_fabric_status
 
-- Family: Swarm
+- Family: Substrate
 - Approval: not required
-- Required params: correlation_id
+- Required params: none
 
-The X6 proof verdict for one correlation. Read-only; never writes state.
+Report Substrate fabric health as one leverage envelope per resource (Databend, TimescaleDB, GreptimeDB, DragonflyDB, LightRAG, Hindsight, Anda). Health-level depth only: DragonflyDB is a health bit with no raw access, and Anda is awareness-only.
 
 ## cron_jobs_list
 

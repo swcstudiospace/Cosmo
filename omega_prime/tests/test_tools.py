@@ -40,6 +40,7 @@ from omega_prime.tools.quality import QUALITY_TOOL_NAMES
 from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
 from omega_prime.tools.registry import ToolRegistry
 from omega_prime.tools.sandbox_control import SANDBOX_TOOL_NAMES
+from omega_prime.tools.substrate_leverage import SUBSTRATE_LEVERAGE_TOOL_NAMES
 from omega_prime.tools.substrate_tools import SUBSTRATE_TOOL_NAMES
 from omega_prime.tools.swarm import SWARM_TOOL_NAMES
 from omega_prime.tools.systems import SYS_TOOL_NAMES
@@ -473,7 +474,7 @@ def test_roster_lists_exactly_the_names_register_coding_tools_registers(tmp_path
         + PACKS_TOOL_NAMES
         + ULT_TOOL_NAMES
         + SUBSTRATE_TOOL_NAMES
-        + SWARM_TOOL_NAMES
+        + SUBSTRATE_LEVERAGE_TOOL_NAMES
         + CRON_ADMIN_TOOL_NAMES
         + LEARNING_TOOL_NAMES
         + DURABLE_TOOL_NAMES
