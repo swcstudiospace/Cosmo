@@ -674,9 +674,7 @@ def leverage_fabric_status(client: Any) -> list:
                     "unknown",
                     instance,
                     "fabric_status",
-                    error=_cap_error(
-                        "unknown: resource absent from fabric payload"
-                    ),
+                    error=_cap_error("unknown: resource absent from fabric payload"),
                     timestamp=checked_at,
                 )
             )

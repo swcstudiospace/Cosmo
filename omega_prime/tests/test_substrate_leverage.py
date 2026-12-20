@@ -8,6 +8,8 @@ memory_search degraded recall, docs_lightrag_query served-empty).
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from omega_prime.substrate.client import (
@@ -351,9 +353,7 @@ def test_warehouse_nested_unavailable_in_table_entry_is_degraded() -> None:
                         "table": "wh_sync_runs",
                         "rows": 220,
                         "newestIngestedAt": "2026-12-19 23:02:15.547000",
-                        "unavailable": [
-                            "index: schema_migrations could not be read"
-                        ],
+                        "unavailable": ["index: schema_migrations could not be read"],
                     }
                 ],
             }
@@ -515,7 +515,7 @@ def test_fabric_unavailable_probe_is_unknown_and_degraded() -> None:
 
 # Full fabric payload shaped from evidence 24 (2026-12-20 probe): all
 # seven leverage resources present and ok, plus the non-leverage tei.
-_FABRIC_FULL_PAYLOAD = {
+_FABRIC_FULL_PAYLOAD: dict[str, Any] = {
     "checkedAt": "2026-12-20T00:36:13.746Z",
     "resources": [
         {

@@ -1656,6 +1656,10 @@ def _service_blocks(probe: ReadinessProbe) -> None:
             "substrate_graph_release",
             "substrate_graph_complete",
             "substrate_graph_heartbeat",
+            "substrate_leverage_memory",
+            "substrate_leverage_corpus",
+            "substrate_leverage_warehouse",
+            "substrate_leverage_fabric_status",
         ),
         (
             "reachable substrate service (SUBSTRATE_URL plane + "
@@ -1663,7 +1667,7 @@ def _service_blocks(probe: ReadinessProbe) -> None:
             "http://127.0.0.1:7410 off-limits, never contacted)",
             "approvals for graph_claim/release/complete",
         ),
-        "no live plane; docs/graph verbs never sent",
+        "no live plane; docs/graph/leverage verbs never sent",
     )
 
 
