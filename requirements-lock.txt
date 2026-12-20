@@ -135,7 +135,7 @@ trio-websocket==0.12.2
 trio==0.35.0
 truststore==0.10.5
 typer==0.27.2
-typing-inspection==0.4.4
+typing-inspection==0.4.5
 typing_extensions==4.16.0
 tzlocal==5.4.5
 urllib3==2.8.0
