@@ -73,6 +73,19 @@ class ProviderRegistry:
         self._scoped_providers: dict[str, dict[str, Provider]] = {}
         self._generation = 0
         self._scoped_generations: dict[str, int] = {}
+        # Generation-aware restore bookkeeping (Wave 9 follow-up to
+        # PR #150): providers are value-equal dataclasses, so two
+        # distinct registrations of e.g. a default GeminiProvider()
+        # compare equal and a value-equality staleness check cannot
+        # tell them apart. Every store into a slot bumps that slot's
+        # generation, and register()/snapshot_registration() issue a
+        # token recording the generation a caller-visible object was
+        # current at. restore_registration() honours a token only
+        # while the slot is still at that generation, and consumes it.
+        # Tokens are keyed by id() and hold a strong reference to the
+        # object, so an id cannot be recycled while its token lives.
+        self._slot_generations: dict[tuple[str | None, str], int] = {}
+        self._restore_tokens: dict[int, tuple[tuple[str | None, str], int, Any]] = {}
         # A registry whose own code re-enters it while holding the lock
         # passes an RLock.
         self._lock = lock if lock is not None else threading.Lock()
@@ -121,6 +134,10 @@ class ProviderRegistry:
                 existing = target.get(key)
                 target[key] = copy.deepcopy(provider)
                 self._bump(scope)
+                slot = (_normalize_scope(scope), key)
+                seq = self._slot_generations.get(slot, 0) + 1
+                self._slot_generations[slot] = seq
+                self._restore_tokens[id(provider)] = (slot, seq, provider)
         if collision:
             if self._on_builtin_collision is not None:
                 self._on_builtin_collision(key)
@@ -181,8 +198,18 @@ class ProviderRegistry:
     ) -> Provider | None:
         """Exact-slot lookup (no global fallback) used to detect ownership."""
         with self._lock:
-            found = self._target(scope, create=False).get(self.normalize(name))
-            return copy.deepcopy(found) if found is not None else None
+            key = self.normalize(name)
+            found = self._target(scope, create=False).get(key)
+            if found is None:
+                return None
+            snapshot = copy.deepcopy(found)
+            slot = (_normalize_scope(scope), key)
+            self._restore_tokens[id(snapshot)] = (
+                slot,
+                self._slot_generations.get(slot, 0),
+                snapshot,
+            )
+            return snapshot
 
     def restore_registration(
         self,
@@ -192,7 +219,15 @@ class ProviderRegistry:
         *,
         scope: str | None = None,
     ) -> bool:
-        """Restore *previous* only when *current* is still installed."""
+        """Restore *previous* only when *current* is still installed.
+
+        "Still installed" is generation-aware, not just value-equal:
+        the caller must hold an unconsumed token (from register() or
+        snapshot_registration()) whose generation matches the slot's
+        current generation. A value-equal but distinct registration
+        installed since then — or a restore already performed — makes
+        this restore stale and it is refused.
+        """
         key = self.normalize(name)
         scope = _normalize_scope(scope)
         with self._lock:
@@ -200,10 +235,21 @@ class ProviderRegistry:
             installed = target.get(key)
             if installed is None or installed != current:
                 return False
+            slot = (_normalize_scope(scope), key)
+            token = self._restore_tokens.get(id(current))
+            if (
+                token is None
+                or token[0] != slot
+                or token[1] != self._slot_generations.get(slot, 0)
+                or token[2] is not current
+            ):
+                return False
+            del self._restore_tokens[id(current)]
             if previous is None:
                 target.pop(key, None)
             else:
                 target[key] = copy.deepcopy(previous)
+            self._slot_generations[slot] = self._slot_generations.get(slot, 0) + 1
             self._bump(scope)
             if scope is not None and not target:
                 self._scoped_providers.pop(scope, None)
@@ -215,6 +261,8 @@ class ProviderRegistry:
             self._providers.clear()
             self._scoped_providers.clear()
             self._scoped_generations.clear()
+            self._slot_generations.clear()
+            self._restore_tokens.clear()
             self._generation += 1
 
 
