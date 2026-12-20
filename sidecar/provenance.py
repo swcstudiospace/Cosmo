@@ -10,12 +10,22 @@ checkout (no network):
 - ``pack-diff`` — every markdown/JSON file under
   ``omega_prime/redteam/pack/`` must be byte-identical to its counterpart
   under the submodule checkout at ``redteam/grokbot/``. Divergence exits
-  nonzero listing the files.
+  nonzero listing the files. Sole exception: the Wave 3 sanctioned
+  removal below.
 - ``surface`` — the ``tempest_*`` tool-name declarations in upstream
   ``redteam/src/mcp-server.ts`` must equal ``REDTEAM_TOOL_NAMES`` in
   ``omega_prime/tools/redteam.py`` and ``tool_names`` in
   ``sidecar/contract/bot-interface.json``. On unparseable upstream surface
   the check fails loudly with the raw excerpt, never silently passes.
+
+Wave 3 sanctioned removal (three-agent port, SPE-51565): the black/blue/
+white hat MCP tools and their pack skills were deliberately removed from
+the adapter, the contract, and the vendored pack; the names are recorded
+in ``REMOVED_REDTEAM_TOOL_NAMES`` in the adapter. The checks therefore
+treat upstream-minus-removed as the expected surface, allow the removed
+skills to be absent from the vendored pack, and allow exactly the files
+in ``PACK_SANCTIONED_DIVERGED`` (edited only to excise the removed
+surface) to differ from upstream. Any other divergence still fails.
 
 Relocated from plan-01's ``omega_prime/redteam/provenance.py`` to
 ``sidecar/provenance.py`` (checker advisory 4): the checker lives with
@@ -50,6 +60,22 @@ PACK_UPSTREAM = Path("redteam") / "grokbot"
 # LICENSE at the submodule root). Everything else must match byte for byte.
 PACK_SKIP_REL = {"LICENSE"}
 PACK_SUFFIXES = {".md", ".json"}
+# Wave 3 sanctioned removal (SPE-51565): upstream pack skills under these
+# prefixes are the removed black/blue/white hat skills; they are allowed
+# (expected) to have no vendored counterpart.
+PACK_REMOVED_SKILL_PREFIXES = ("skills/black-", "skills/blue-", "skills/white-")
+# Files edited by the Wave 3 slice solely to excise the removed surface;
+# these may differ from upstream. Any other divergence still fails.
+PACK_SANCTIONED_DIVERGED = frozenset(
+    {
+        "README.md",
+        "marketplace/plugin.json",
+        "skills/GRAMMAR.md",
+        "skills/dark-purple/SKILL.md",
+        "skills/index.json",
+        "templates/COMMANDER.md",
+    }
+)
 
 UPSTREAM_SURFACE_FILE = Path("redteam") / "src" / "mcp-server.ts"
 UPSTREAM_TOOL_RE = re.compile(r"name:\s*'(tempest_[A-Za-z0-9_]+)'")
@@ -181,12 +207,21 @@ def iter_pack_files(base: Path) -> dict[str, Path]:
     return found
 
 
-def diff_pack_dirs(vendored_dir: Path, upstream_dir: Path) -> list[str]:
+def diff_pack_dirs(
+    vendored_dir: Path,
+    upstream_dir: Path,
+    *,
+    removed_skill_prefixes: tuple[str, ...] = (),
+    sanctioned_diverged: frozenset[str] = frozenset(),
+) -> list[str]:
     """Byte-compare vendored pack against the upstream checkout.
 
     Returns human-readable divergence lines (empty when equivalent).
     ``LICENSE`` is skipped: the vendored MIT notice has no upstream
-    counterpart inside the compared tree.
+    counterpart inside the compared tree. Files under
+    ``removed_skill_prefixes`` may be upstream-only (the Wave 3 sanctioned
+    removal), and files in ``sanctioned_diverged`` may differ; both
+    exceptions default to empty so plain callers keep the strict rule.
     """
     problems: list[str] = []
     vendored = iter_pack_files(vendored_dir)
@@ -195,10 +230,14 @@ def diff_pack_dirs(vendored_dir: Path, upstream_dir: Path) -> list[str]:
         if rel in PACK_SKIP_REL:
             continue
         if rel not in vendored:
+            if rel.startswith(removed_skill_prefixes):
+                continue
             problems.append(f"EXTRA-UPSTREAM {rel} (no vendored counterpart)")
         elif rel not in upstream:
             problems.append(f"MISSING-UPSTREAM {rel} (no submodule counterpart)")
         elif vendored[rel].read_bytes() != upstream[rel].read_bytes():
+            if rel in sanctioned_diverged:
+                continue
             problems.append(f"DIVERGED {rel} (bytes differ)")
     return problems
 
@@ -217,7 +256,12 @@ def cmd_pack_diff(
     if not upstream.is_dir():
         print(f"pack-diff FAILED (environment): missing {upstream}", file=sys.stderr)
         return EXIT_ENV
-    problems = diff_pack_dirs(vendored, upstream)
+    problems = diff_pack_dirs(
+        vendored,
+        upstream,
+        removed_skill_prefixes=PACK_REMOVED_SKILL_PREFIXES,
+        sanctioned_diverged=PACK_SANCTIONED_DIVERGED,
+    )
     if problems:
         print("pack-diff FAILED:")
         for line in problems:
@@ -244,17 +288,20 @@ def parse_upstream_tool_names(text: str) -> list[str]:
     return names
 
 
-def parse_adapter_tool_names(source: str) -> list[str]:
-    """``REDTEAM_TOOL_NAMES`` from the adapter source via :mod:`ast`.
+def parse_adapter_tool_names(
+    source: str, tuple_name: str = "REDTEAM_TOOL_NAMES", *, required: bool = True
+) -> list[str]:
+    """A string tuple from the adapter source via :mod:`ast`.
 
     Read as text, never imported: the checker stays stdlib-only and has
-    no runtime dependency on the product it verifies.
+    no runtime dependency on the product it verifies. With
+    ``required=False`` a missing tuple yields ``[]`` (used for the
+    optional ``REMOVED_REDTEAM_TOOL_NAMES`` record).
     """
     tree = ast.parse(source)
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "REDTEAM_TOOL_NAMES"
-            for t in node.targets
+            isinstance(t, ast.Name) and t.id == tuple_name for t in node.targets
         ):
             value = node.value
             elts = getattr(value, "elts", [])
@@ -262,30 +309,48 @@ def parse_adapter_tool_names(source: str) -> list[str]:
                 isinstance(e, ast.Constant) and isinstance(e.value, str) for e in elts
             ):
                 names = [e.value for e in elts]
-                if not names:
+                if not names and required:
                     raise ValueError(
-                        "unparseable adapter tool surface: REDTEAM_TOOL_NAMES is empty"
+                        f"unparseable adapter tool surface: {tuple_name} is empty"
                     )
                 return names
+    if not required:
+        return []
     raise ValueError(
-        "unparseable adapter tool surface: no REDTEAM_TOOL_NAMES "
-        "tuple/list of strings found"
+        f"unparseable adapter tool surface: no {tuple_name} tuple/list of strings found"
     )
 
 
 def surface_disagreements(
-    upstream: list[str], adapter: list[str], contract: list[str]
+    upstream: list[str],
+    adapter: list[str],
+    contract: list[str],
+    removed: list[str] | None = None,
 ) -> list[str]:
-    """Disagreeing surface pairs as human-readable lines (empty when equal)."""
+    """Disagreeing surface pairs as human-readable lines (empty when equal).
+
+    ``removed`` names the Wave 3 sanctioned removal: the expected surface
+    is upstream-minus-removed, removed names must be upstream names, and
+    no removed name may survive in the adapter or the contract.
+    """
+    removed = removed or []
+    removed_set = set(removed)
+    expected = [name for name in upstream if name not in removed_set]
     errors: list[str] = []
-    if upstream != adapter:
+    if sorted(removed_set - set(upstream)):
+        errors.append(
+            "removed-not-upstream: "
+            f"removed={sorted(removed_set)} upstream={upstream} "
+            f"(not-upstream={sorted(removed_set - set(upstream))})"
+        )
+    if expected != adapter:
         errors.append(
             "upstream-vs-adapter: "
             f"upstream={upstream} adapter={adapter} "
             f"(only-upstream={sorted(set(upstream) - set(adapter))} "
             f"only-adapter={sorted(set(adapter) - set(upstream))})"
         )
-    if upstream != contract:
+    if expected != contract:
         errors.append(
             "upstream-vs-contract: "
             f"upstream={upstream} contract={contract} "
@@ -324,7 +389,11 @@ def cmd_surface(
         print(f"surface FAILED: {exc}")
         return EXIT_MISMATCH
     try:
-        adapter = parse_adapter_tool_names(adapter_path.read_text(encoding="utf-8"))
+        adapter_source = adapter_path.read_text(encoding="utf-8")
+        adapter = parse_adapter_tool_names(adapter_source)
+        removed = parse_adapter_tool_names(
+            adapter_source, "REMOVED_REDTEAM_TOOL_NAMES", required=False
+        )
     except ValueError as exc:
         print(f"surface FAILED: {exc}")
         return EXIT_MISMATCH
@@ -338,13 +407,16 @@ def cmd_surface(
     except (ValueError, KeyError, json.JSONDecodeError) as exc:
         print(f"surface FAILED: unparseable contract {contract_path}: {exc}")
         return EXIT_MISMATCH
-    errors = surface_disagreements(upstream, adapter, contract)
+    errors = surface_disagreements(upstream, adapter, contract, removed)
     if errors:
         print("surface FAILED:")
         for line in errors:
             print(f"  DRIFT {line}")
         return EXIT_MISMATCH
-    print(f"surface OK: {len(upstream)} tool names agree (upstream, adapter, contract)")
+    print(
+        f"surface OK: {len(adapter)} tool names agree (upstream minus "
+        f"{len(removed)} sanctioned removals, adapter, contract)"
+    )
     return EXIT_OK
 
 
