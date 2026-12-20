@@ -49,6 +49,8 @@ type SlashLibraryRecordItem = Extract<
   { recorded: true }
 >["library"];
 type SlashLibrarySourceItem = SlashLibraryRecordItem["sources"][number];
+type VendoredRegistriesData = ApiResponse<typeof api, "getVendoredRegistries">;
+type VendoredRegistryItem = VendoredRegistriesData["registries"][number];
 type ToolStatusData = ApiResponse<typeof api, "getToolStatus">;
 type ToolStatusItem = ToolStatusData["tools"][number];
 type ToolStatusKind = ToolStatusItem["effectiveStatus"];
@@ -4317,13 +4319,27 @@ export function App() {
     }
   };
 
-  const pushToast = (message: string, kind: ToastKind = "info") => {
+  // Stable across renders (PR #135 follow-up F-102): pushToast is the
+  // onNotify prop for TaskDetail/TaskList, whose notify effects list it
+  // as a dependency — recreating it every render re-ran those effects
+  // and cleared the completion banner's dismiss timer before it fired.
+  const pushToast = useCallback((message: string, kind: ToastKind = "info") => {
     toastIdRef.current += 1;
     const id = toastIdRef.current;
     setToasts((prev) => [...prev.slice(-3), { id, message, kind }]);
-  };
+  }, []);
   const dismissToast = (id: number) => setToasts((prev) => prev.filter((t) => t.id !== id));
   const showToast = (message: string) => pushToast(message, "info");
+
+  // Stable consume callbacks for TaskDetail's focus effects (Wave 74.1
+  // round 2, F-1): inline arrows here recreated the callbacks on every
+  // App render, so TaskDetail could not key its focus effects on them —
+  // the effects depended on the data/fetch cycle instead, and the panel
+  // effect's cleanup could cancel its 80ms scroll before it fired while
+  // the entry effect could refire on later polls. useCallback-stable
+  // identities let TaskDetail fire each focus request exactly once.
+  const handleFocusEntryConsumed = useCallback(() => setFocusEntryId(null), []);
+  const handleFocusPanelConsumed = useCallback(() => setFocusPanel(null), []);
 
   const openTask = (id: number, entryId?: number) => {
     setFocusEntryId(entryId ?? null);
@@ -4437,11 +4453,13 @@ export function App() {
     >
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       {selectedId !== null ? (
-        <div key={`detail-${selectedId}-${focusPanel ?? "top"}`} className="ath-view-enter">
+        <div key={`detail-${selectedId}`} className="ath-view-enter">
           <TaskDetail
             taskId={selectedId}
             focusEntryId={focusEntryId}
             focusPanel={focusPanel}
+            onFocusEntryConsumed={handleFocusEntryConsumed}
+            onFocusPanelConsumed={handleFocusPanelConsumed}
             onOpenPalette={() => setPaletteOpen(true)}
             onNotify={pushToast}
             focusMode={focusMode}
@@ -5691,6 +5709,90 @@ function IdeView() {
   );
 }
 
+// — Vendored registry pins (Wave 75) ————————————————————————————————————————
+// The pinned-version display for the command library: every project whose
+// registry the palette draws on is vendored into the console repo as a
+// commands.manifest.json extracted from its registry of record at a pinned
+// commit (console/registries/, mechanism console/scripts/vendor-registries
+// .mjs). This panel renders the bundled index served by
+// getVendoredRegistries — repo, pin, entry count, extraction time — and
+// labels it for what it is: the vendored copy this console build ships
+// with, never the live deployed version of any project's registry.
+function VendoredPinsPanel({
+  data,
+  isPending,
+  isError,
+}: {
+  data: VendoredRegistriesData | undefined;
+  isPending: boolean;
+  isError: boolean;
+}) {
+  const registries: VendoredRegistryItem[] = data?.registries ?? [];
+  return (
+    <div
+      className="mt-4 rounded-[var(--radius)] border px-3.5 py-3"
+      style={{ background: "var(--surface)", borderColor: "var(--border)" }}
+      aria-label="Vendored registry pins"
+    >
+      <h2 className="text-sm font-semibold">
+        Vendored registry pins{" "}
+        <span className="font-normal text-[var(--dim)]">
+          — the pinned copies this console build ships with. A pin is not the
+          live deployed version of a registry.
+        </span>
+      </h2>
+      {isPending && (
+        <p className="mt-2 text-sm text-[var(--dim)]">Loading the vendored pins…</p>
+      )}
+      {isError && (
+        <p className="mt-2 text-sm" style={{ color: "var(--danger)" }} role="alert">
+          Couldn&apos;t load the vendored registry pins.
+        </p>
+      )}
+      {data && (
+        <>
+          <ul className="mt-2 flex flex-col gap-1.5">
+            {registries.map((r) => (
+              <li key={r.project} className="text-[13px] leading-relaxed">
+                <span className="font-medium">{r.title}</span>{" "}
+                <span className="ath-data text-[var(--dim)]">
+                  {r.sourceRepo}@{r.pinnedCommit.slice(0, 12)}
+                </span>{" "}
+                ·{" "}
+                {r.status === "gap" ? (
+                  <span style={{ color: "var(--danger)" }}>
+                    no vendored manifest — extraction gap recorded
+                  </span>
+                ) : (
+                  <>{r.entryCount} entries</>
+                )}{" "}
+                · vendored {formatTime(r.extractedAt)}
+                {r.note ? (
+                  <span className="text-[var(--dim)]"> · {r.note}</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-[var(--dim)]">
+            Index generated {formatTime(data.generatedAt)} by the vendoring
+            script from the pins of record (console/registries/pins.json). A
+            refresh is a pin bump plus a re-run of the script — the entries
+            shown elsewhere in this library are a separately recorded
+            snapshot and may be newer or older than these pins.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function vendoredPinFor(
+  registries: VendoredRegistryItem[],
+  project: string,
+): VendoredRegistryItem | null {
+  return registries.find((r) => r.project === project) ?? null;
+}
+
 // — Slash command library (Wave 29) ————————————————————————————————————————
 // The browsable library of slash commands / tools from the four real
 // registries. The registries live host-side, so this view renders the
@@ -5705,6 +5807,13 @@ function CommandsView() {
     queryFn: () => api.getSlashLibrary({}),
     refetchInterval: POLL_INTERVAL_MS,
   });
+  const pinsQuery = useQuery({
+    queryKey: ["vendored-registries"],
+    queryFn: () => api.getVendoredRegistries({}),
+    refetchInterval: POLL_INTERVAL_MS,
+  });
+  const vendoredRegistries: VendoredRegistryItem[] =
+    pinsQuery.data?.registries ?? [];
   const [search, setSearch] = useState("");
   const [activeKey, setActiveKey] = useState<string>("all");
   const data: SlashLibraryData | undefined = query.data;
@@ -5745,6 +5854,12 @@ function CommandsView() {
           {library.sourceNote ? <> · {library.sourceNote}</> : null}
         </p>
       )}
+
+      <VendoredPinsPanel
+        data={pinsQuery.data}
+        isPending={pinsQuery.isPending}
+        isError={!!pinsQuery.error}
+      />
 
       {query.isPending && (
         <p className="mt-4 text-sm text-[var(--dim)]">Loading the library…</p>
@@ -5846,6 +5961,60 @@ function CommandsView() {
               <p className="mt-0.5 text-[13px] text-[var(--dim)]">
                 Source: {source.sourceDetail}
               </p>
+              {(() => {
+                // While the pins query is pending — or has errored before
+                // its first success — there is no data to miss against:
+                // say loading/unavailable (as VendoredPinsPanel does)
+                // instead of falsely reporting no vendored pin.
+                if (pinsQuery.isPending)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      Loading the vendored pin for source “{source.key}”…
+                    </p>
+                  );
+                if (!pinsQuery.data)
+                  return (
+                    <p
+                      className="mt-0.5 text-[13px]"
+                      style={{ color: "var(--danger)" }}
+                      role="alert"
+                    >
+                      Couldn&apos;t load the vendored pin for source “{source.key}”.
+                    </p>
+                  );
+                const pin = vendoredPinFor(vendoredRegistries, source.key);
+                // Recorded source keys are enum-constrained server-side to
+                // pin keys (omega-prime/realm/core/ultrathink), so a miss
+                // means a future/legacy key — say so instead of rendering
+                // nothing.
+                if (!pin)
+                  return (
+                    <p className="mt-0.5 text-[13px] text-[var(--dim)]" role="note">
+                      No vendored pin for source “{source.key}” in this build.
+                    </p>
+                  );
+                return (
+                  <p className="mt-0.5 text-[13px] text-[var(--dim)]">
+                    Vendored pin (Wave 75):{" "}
+                    <span className="ath-data">
+                      {pin.sourceRepo}@{pin.pinnedCommit.slice(0, 12)}
+                    </span>{" "}
+                    ·{" "}
+                    {pin.status === "gap" ? (
+                      <span style={{ color: "var(--danger)" }}>
+                        no vendored manifest — extraction gap recorded
+                      </span>
+                    ) : (
+                      <>{pin.entryCount} entries vendored</>
+                    )}{" "}
+                    {formatTime(pin.extractedAt)} — a pinned copy, not the
+                    live deployed version.
+                    {pin.note ? (
+                      <span className="text-[var(--dim)]"> · {pin.note}</span>
+                    ) : null}
+                  </p>
+                );
+              })()}
               {source.generatedNote && (
                 <p className="mt-0.5 text-[13px] text-[var(--dim)]">
                   {source.generatedNote}
@@ -9773,6 +9942,7 @@ const PALETTE_VIEWS: { view: ListView; label: string }[] = [
   { view: "verify", label: "Verify" },
   { view: "decisions", label: "Decisions" },
   { view: "health", label: "Health" },
+  { view: "bushealth", label: "Bus & Health" },
   { view: "bridges", label: "Bridges" },
   { view: "subscriptions", label: "Subscriptions" },
   { view: "patterns", label: "Patterns" },
@@ -9780,6 +9950,7 @@ const PALETTE_VIEWS: { view: ListView; label: string }[] = [
   { view: "templates", label: "Templates" },
   { view: "commands", label: "Commands" },
   { view: "uplift", label: "Uplift" },
+  { view: "ide", label: "IDE" },
   { view: "api", label: "API surface" },
 ];
 
@@ -14681,6 +14852,8 @@ function TaskDetail({
   onBack,
   focusEntryId,
   focusPanel,
+  onFocusEntryConsumed,
+  onFocusPanelConsumed,
   onOpenPalette,
   onNotify,
   focusMode,
@@ -14694,6 +14867,8 @@ function TaskDetail({
   onBack: () => void;
   focusEntryId?: number | null;
   focusPanel?: string | null;
+  onFocusEntryConsumed?: () => void;
+  onFocusPanelConsumed?: () => void;
   onOpenPalette: () => void;
   onNotify: (message: string, kind: ToastKind) => void;
   focusMode: boolean;
@@ -14734,6 +14909,15 @@ function TaskDetail({
   // seeds the snapshot — a task that was already done stays quiet.
   const prevDetailRef = useRef<{ wavesDone: number; status: TaskStatus } | null>(null);
   const [celebrate, setCelebrate] = useState(false);
+  // The banner's dismiss timer lives in its own effect keyed only on
+  // `celebrate` (PR #135 follow-up F-102): arming it inside the notify
+  // effect above meant every data refresh cleaned the timer up before
+  // it could fire, so the banner never auto-dismissed.
+  useEffect(() => {
+    if (!celebrate) return;
+    const t = setTimeout(() => setCelebrate(false), 7000);
+    return () => clearTimeout(t);
+  }, [celebrate]);
   useEffect(() => {
     if (!data) return;
     const wavesDone = data.waves.filter((w) => w.status === "done").length;
@@ -14743,8 +14927,6 @@ function TaskDetail({
     if (data.task.status === "done" && prev.status !== "done") {
       setCelebrate(true);
       onNotify(`Programme complete — "${data.task.title}" has ticked every wave.`, "success");
-      const t = setTimeout(() => setCelebrate(false), 7000);
-      return () => clearTimeout(t);
     }
     if (data.task.status === "blocked" && prev.status !== "blocked") {
       onNotify(`Blocked — "${data.task.title}": ${data.task.statusLine}`, "block");
@@ -14768,6 +14950,16 @@ function TaskDetail({
   const positionedRef = useRef(false);
   const pinnedRef = useRef(false);
   const prependAnchorRef = useRef<{ height: number; y: number } | null>(null);
+  // Focus requests already acted on (Wave 74.1 round 2, F-1): each
+  // focusEntryId / focusPanel value is honoured exactly once. The refs
+  // remember the consumed request so a later data refresh cannot
+  // refire the scroll while the parent's state clear is in flight —
+  // and so the panel jump's 80ms timer, once armed, is never cancelled
+  // by an unrelated fetch cycle. A ref resets when its focus value
+  // clears, so a later identical request is honoured again.
+  const handledEntryFocusRef = useRef<number | null>(null);
+  const handledPanelFocusRef = useRef<string | null>(null);
+  const panelFocusTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     saveThreadMemory(taskId, { windowSize: threadWindowSize });
@@ -14804,8 +14996,17 @@ function TaskDetail({
   useEffect(() => {
     if (!data || entryCount === 0) return;
     // A deep link (e.g. from the Verify report) lands on its entry,
-    // growing the window first when the entry sits above it.
-    if (focusEntryId != null) {
+    // growing the window first when the entry sits above it. Once the
+    // positioning has acted, the focus is CONSUMED (PR #135 follow-up
+    // F-103): clearing it in the parent stops every later poll/push
+    // refresh from snapping the reader back to the linked entry. The
+    // request is also marked handled HERE (Wave 74.1 round 2, F-1) so
+    // this effect — which necessarily re-runs on every data refresh —
+    // can never act on the same focus request twice, even before the
+    // parent's clear lands.
+    if (focusEntryId == null) {
+      handledEntryFocusRef.current = null;
+    } else if (handledEntryFocusRef.current !== focusEntryId) {
       const idx = data.entries.findIndex((e) => e.id === focusEntryId);
       if (idx >= 0 && entryCount - idx > threadWindowSize) {
         setThreadWindowSize(entryCount - idx + 10);
@@ -14815,7 +15016,15 @@ function TaskDetail({
       if (el) {
         el.scrollIntoView({ block: "center" });
         positionedRef.current = true;
+        handledEntryFocusRef.current = focusEntryId;
+        onFocusEntryConsumed?.();
         return;
+      }
+      if (idx < 0) {
+        // The linked entry is not in this thread (stale link): consume
+        // the focus so it is not retried on every refresh.
+        handledEntryFocusRef.current = focusEntryId;
+        onFocusEntryConsumed?.();
       }
     }
     // First positioning for this visit: restore the remembered offset for
@@ -14835,7 +15044,7 @@ function TaskDetail({
     if (pinnedRef.current) {
       threadEndRef.current?.scrollIntoView({ block: "end" });
     }
-  }, [data, entryCount, focusEntryId, taskId, threadWindowSize]);
+  }, [data, entryCount, focusEntryId, taskId, threadWindowSize, onFocusEntryConsumed]);
 
   const showEarlierEntries = () => {
     prependAnchorRef.current = {
@@ -14847,15 +15056,47 @@ function TaskDetail({
 
   // Command-palette panel jumps land on the named panel once the task has
   // loaded (panels are anchored by id: waves, panels, telemetry, thread).
+  // The focus is consumed once the jump has fired (PR #135 follow-up
+  // F-103), so later refreshes do not re-scroll to the panel.
+  //
+  // Round 2 (F-1): the timer is armed exactly once per focus request
+  // and is NOT owned by this effect's cleanup. The previous form
+  // returned clearTimeout as the cleanup of an effect that depended on
+  // `data`, so any fetch landing within the 80ms window cancelled the
+  // scroll — and the re-run armed a fresh timer whose fate depended on
+  // the next poll. Now the armed timer lives in a ref, the effect only
+  // arms it when this request has not been handled yet, and it is
+  // cleared only on unmount or when a different panel is requested.
   useEffect(() => {
-    if (!focusPanel || !data) return;
-    const t = setTimeout(() => {
+    if (!focusPanel) {
+      handledPanelFocusRef.current = null;
+      return;
+    }
+    if (!data) return;
+    if (handledPanelFocusRef.current === focusPanel) return;
+    handledPanelFocusRef.current = focusPanel;
+    const panel = focusPanel;
+    if (panelFocusTimerRef.current != null) {
+      window.clearTimeout(panelFocusTimerRef.current);
+    }
+    panelFocusTimerRef.current = window.setTimeout(() => {
+      panelFocusTimerRef.current = null;
       document
-        .getElementById(`task-panel-${focusPanel}`)
+        .getElementById(`task-panel-${panel}`)
         ?.scrollIntoView({ block: "start" });
+      onFocusPanelConsumed?.();
     }, 80);
-    return () => clearTimeout(t);
-  }, [focusPanel, data]);
+  }, [focusPanel, data, onFocusPanelConsumed]);
+
+  useEffect(
+    () => () => {
+      if (panelFocusTimerRef.current != null) {
+        window.clearTimeout(panelFocusTimerRef.current);
+        panelFocusTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["task", taskId] });

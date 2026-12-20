@@ -403,7 +403,7 @@ def test_real_desk_parent_routes_a_staged_delegate_to_the_execute_engine(
     tmp_path: Path, monkeypatch
 ) -> None:
     """The MCP server's own parent, with a full live registry, not a stub."""
-    from omega_prime.mcp_server import _DeskParent, _RlmParent
+    from omega_prime.mcp_server import _DeskParent
     from omega_prime.tools.delegate import register_delegate_tools
     from omega_prime.tools.registry import ToolRegistry
 
@@ -426,10 +426,14 @@ def test_real_desk_parent_routes_a_staged_delegate_to_the_execute_engine(
         "gpt-6-luna",
     )
     assert child.call_count == 0
-    # RLM children keep the desk child model even when staged.
-    rlm = _RlmParent(registry, child, tmp_path / "rlm")
+    # A parent that keeps the desk child model (engine_full_tools off)
+    # keeps it even when staged.
+    class _PythonChildParent(_DeskParent):
+        engine_full_tools = False
+
+    python_child = _PythonChildParent(registry, child)
     monkeypatch.setenv("OMEGA_PRIME_ENGINE_STAGE", "plan")
-    assert rlm.engine_full_tools is False
+    assert python_child.engine_full_tools is False
 
 
 def test_desk_delegate_uses_the_servers_resolved_env_not_the_process_env(

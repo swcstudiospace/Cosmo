@@ -29,12 +29,6 @@ http://127.0.0.1:3333
 - tempest-status
 - tempest-report
 - tempest-memory
-- black-specter
-- black-wraith
-- blue-sentinel
-- blue-warden
-- white-arbiter
-- white-auditor
 - dark-purple
 
 ## Routines

@@ -18,7 +18,9 @@ came from.
 `space-sdk.contents.json`, `bun.lock`, verified by
 `scripts/verify-vendor-sdk.mjs` in CI) prove the tarball, the pins and
 the manifest agree with each other. The external anchor is the deploy
-step in `console/README.md`: before the merged tree is synced to the
-live Space, the tarball's sha512 must equal the platform-issued copy
-already in the target Space tree. A tarball that only exists in a PR —
-however consistent its pins — fails that check and stops the deploy.
+step in `console/README.md`, enforced in code by
+`scripts/verify-deploy-anchor.mjs`: before the merged tree is synced
+to the live Space, that script must pass — the tarball's sha512 must
+equal the platform-issued copy already in the target Space tree. A
+tarball that only exists in a PR — however consistent its pins —
+fails that check and stops the deploy.

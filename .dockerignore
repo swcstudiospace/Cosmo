@@ -4,13 +4,10 @@
 .venv
 venv
 .planning
-/redteam
 /sidecar
 hermes-agent
 oh-my-pi
-prime-agent
 openhands*
-native
 kb
 assets
 docs

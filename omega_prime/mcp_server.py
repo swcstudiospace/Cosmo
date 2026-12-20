@@ -316,53 +316,6 @@ def _desk_dispatch(registry: ToolRegistry, name: str) -> Any:
     return dispatch
 
 
-class _RlmParent(_DeskParent):
-    """`_DeskParent` plus the RLM parent contract's session identity.
-
-    Not a second implementation of child running: the child model and the
-    live-registry tool map come from `_DeskParent`, so RLM children run
-    through the same seams and behind the same policy and approval gate as
-    `delegate_task` children. `require_parent`'s extra fields name the
-    durable session: `session_dir` is where child session documents persist
-    (the desk store convention), and `session_name` is the owning bot
-    identity a restarted host recovers its own children by.
-    """
-
-    # RLM children keep the desk child model: RlmHost owns their model
-    # selection, so they never take the engine's staged route.
-    engine_full_tools = False
-
-    def __init__(self, registry: ToolRegistry, model: Any, session_dir: Path) -> None:
-        super().__init__(registry, model)
-        self.session_dir = session_dir
-        self.session_name = "bot-00-omega-prime"
-        self.rlm_unconfigured = False
-
-
-def _rlm_child_runner(parent: Any) -> Any:
-    """One RLM child prompt through the delegate child runner.
-
-
-    `delegate_task` builds the child agent from the parent's own `child_model`
-    and `tools` seams and returns its final response wrapped in JSON; the
-    runner unwraps it to the response text `RlmHost` expects. The desk child
-    model is the configured one, so a spawn's optional `model`/`thinking`
-    selectors are accepted and not honored.
-    """
-    from omega_prime.agent.delegate import delegate_task
-
-    def run_child(
-        prompt: str, *, model: str | None = None, thinking: str | None = None
-    ) -> str:
-        del model, thinking
-        out = json.loads(delegate_task(parent, prompt))
-        if not isinstance(out.get("summary"), str):
-            raise RuntimeError(out.get("error", "delegate child produced no summary"))
-        return out["summary"]
-
-    return run_child
-
-
 _DESK_CHILD_PROVIDERS: tuple[tuple[str, Any], ...] = (
     ("grok", GrokProvider()),
     ("anthropic", AnthropicProvider()),
@@ -1301,11 +1254,9 @@ def default_registry(
     register_sandbox_control_tools(registry, env=env or None)
     # Prime capability families are config-gated (default off): a disabled
     # family is not registered and is absent from the offered roster (LOOP-05).
-    # RLM registers on the desk parent when its flag is on. Without a child
-    # model the tools stay served and spawn/create answer
-    # ``not_configured: provider``. Messaging registers on the seat session
-    # name when its flag is on. Harness, goals, heartbeat, autonomous, and
-    # kernel are self-contained and register here when their flags are on.
+    # Messaging registers on the seat session name when its flag is on.
+    # Harness, goals, heartbeat, and autonomous are self-contained and
+    # register here when their flags are on.
     # The red team family registers from its own top-level `redteam` key.
     from omega_prime.config import (
         family_config,
@@ -1327,22 +1278,6 @@ def default_registry(
     if prime_enabled(config, "autonomous"):
         register_autonomous_tools(
             registry, root, config=family_config(config, "autonomous")
-        )
-    if prime_enabled(config, "kernel"):
-        from omega_prime.tools.prime_runtime import register_prime_kernel_tools
-
-        register_prime_kernel_tools(registry, root)
-    if prime_enabled(config, "rlm"):
-        from omega_prime.tools.rlm import register_rlm_tools
-
-        session_dir = _desk_store_path(work, state_value, "rlm", desk_legacy)
-        session_dir.mkdir(parents=True, exist_ok=True)
-        rlm_parent = _RlmParent(registry, child_model, session_dir)
-        rlm_parent.rlm_unconfigured = child_model is None
-        register_rlm_tools(
-            registry,
-            rlm_parent,
-            run_child=None if child_model is None else _rlm_child_runner(rlm_parent),
         )
     if prime_enabled(config, "messaging"):
         from omega_prime.tools.agent_message import register_messaging_tools

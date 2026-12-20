@@ -19,12 +19,17 @@ The table records names and purposes only.
 | `ASC_KEY_ID_FILE` | Names a protected file containing the App Store Connect key identifier. |
 | `ASC_PRIVATE_KEY` | Provides the App Store Connect signing private key. |
 | `ASC_PRIVATE_KEY_FILE` | Names a protected file containing the App Store Connect signing key. |
+| `AWS_ACCESS_KEY_ID` | Identifies the AWS access key used for Bedrock Converse requests (SigV4 is applied by the transport). |
+| `AWS_PROFILE` | Names the AWS shared-config profile used for Bedrock Converse requests. |
+| `AWS_SECRET_ACCESS_KEY` | Authenticates AWS requests for Bedrock Converse (SigV4 is applied by the transport). |
+| `AWS_SESSION_TOKEN` | Session token paired with temporary AWS credentials for Bedrock Converse requests. |
 | `AZURE_OPENAI_API_KEY` | Authenticates Azure OpenAI API requests. |
 | `AZURE_OPENAI_API_KEY_FILE` | Names a protected file supplying AZURE_OPENAI_API_KEY: Authenticates Azure OpenAI API requests. |
 | `CEREBRAS_API_KEY` | Authenticates Cerebras API requests. |
 | `CEREBRAS_API_KEY_FILE` | Names a protected file supplying CEREBRAS_API_KEY: Authenticates Cerebras API requests. |
 | `CLOUDFLARE_API_KEY` | Authenticates Cloudflare AI provider requests. |
 | `CLOUDFLARE_API_KEY_FILE` | Names a protected file supplying CLOUDFLARE_API_KEY: Authenticates Cloudflare AI provider requests. |
+| `CODEX_ACCESS_TOKEN` | Authenticates Codex Responses requests with a ChatGPT-account access token. |
 | `CONTAINER_HOST` | Selects the Podman API endpoint inherited by the sandbox-control openshell/podman CLIs. |
 | `COPILOT_GITHUB_TOKEN` | Authenticates GitHub Copilot provider requests. |
 | `COPILOT_GITHUB_TOKEN_FILE` | Names a protected file supplying COPILOT_GITHUB_TOKEN: Authenticates GitHub Copilot provider requests. |
@@ -56,8 +61,10 @@ The table records names and purposes only.
 | `GITHUB_WORKFLOW` | Names the GitHub Actions workflow that owns the eventstream IT service container. |
 | `GOOGLE_API_KEY` | Authenticates Google provider requests. |
 | `GOOGLE_API_KEY_FILE` | Names a protected file containing the Google API credential. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Names the service-account credential file used for Vertex AI requests. |
 | `GOOGLE_CLOUD_API_KEY` | Authenticates Google Cloud provider requests. |
 | `GOOGLE_CLOUD_API_KEY_FILE` | Names a protected file supplying GOOGLE_CLOUD_API_KEY: Authenticates Google Cloud provider requests. |
+| `GOOGLE_CLOUD_PROJECT` | Identifies the Google Cloud project used for Vertex AI requests. |
 | `GREPTILE_API_KEY` | Authenticates Greptile API requests. |
 | `GREPTILE_API_KEY_FILE` | Names a protected file containing the Greptile credential. |
 | `GREPTILE_GITHUB_TOKEN` | Authenticates Greptile access to GitHub. |

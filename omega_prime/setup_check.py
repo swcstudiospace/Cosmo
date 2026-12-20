@@ -4,8 +4,9 @@
 assembly, plugin, registry, ultrathink, substrate, and submodule checks and
 exits 0 only when every required check passes. An unconfigured ultrathink
 checkout is reported as a skip; missing substrate configuration fails with
-guidance and no reachability probe. An empty ``prime-agent`` checkout
-fails and prints ``git submodule update --init --recursive``.
+guidance and no reachability probe. The retired ``prime-agent`` and
+``redteam`` submodules are reported by state only: an absent or empty
+checkout is the expected post-port state and never fails setup.
 """
 
 from __future__ import annotations
@@ -121,8 +122,8 @@ def check_registry(root: Path) -> tuple[bool, str]:
     listed = asyncio.run(list_tools_handler(registry, roster)(None, None))
     served = [tool.name for tool in listed.tools]
     missing = [name for name in roster if name not in served]
-    # Prime families are config-gated (default off), including rlm and
-    # messaging. With a flag on, default_registry serves that family. This
+    # Prime families are config-gated (default off), including messaging.
+    # With a flag on, default_registry serves that family. This
     # check still treats a disabled family as an expected absence. The Red
     # Team family joins them through its top-level redteam.enabled gate.
     from omega_prime.tools.agent_message import MESSAGING_TOOL_NAMES
@@ -130,18 +131,14 @@ def check_registry(root: Path) -> tuple[bool, str]:
     from omega_prime.tools.goals import GOAL_TOOL_NAMES
     from omega_prime.tools.harness import HARNESS_TOOL_NAMES
     from omega_prime.tools.heartbeat import HEARTBEAT_TOOL_NAMES
-    from omega_prime.tools.prime_runtime import KERNEL_TOOL_NAMES
     from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
-    from omega_prime.tools.rlm import RLM_TOOL_NAMES
 
     gated = (
-        set(RLM_TOOL_NAMES)
-        | set(HARNESS_TOOL_NAMES)
+        set(HARNESS_TOOL_NAMES)
         | set(GOAL_TOOL_NAMES)
         | set(HEARTBEAT_TOOL_NAMES)
         | set(AUTONOMOUS_TOOL_NAMES)
         | set(MESSAGING_TOOL_NAMES)
-        | set(KERNEL_TOOL_NAMES)
         | set(REDTEAM_TOOL_NAMES)
     )
     missing = [name for name in missing if name not in gated]
