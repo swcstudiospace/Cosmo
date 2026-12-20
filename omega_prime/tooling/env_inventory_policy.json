@@ -633,7 +633,7 @@
       "reason": "Copies the reviewed Ultrathink readiness keys (READINESS_ENV_KEYS) from the supplied environment for the setup check."
     },
     {
-      "site": "omega_prime/providers/registry.py:248:mapping.get",
+      "site": "omega_prime/providers/registry.py:296:mapping.get",
       "symbol": "provider_available",
       "source_sha256": "ba1d59b586f104b472b9bb98e1b8fe7f9f318c680c9ba96b1cd6b57cc53fcb6e",
       "names": [
