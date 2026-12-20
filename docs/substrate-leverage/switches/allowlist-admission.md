@@ -1,14 +1,14 @@
 # Owner switch — allowlist admission of the leverage tools
 
 Kind: build switch. Scope: the `custom.omega-prime` connector
-allowlist, and five tools — the four Wave 2 leverage tools plus the
-Wave 3 Solana tool. This spec reads the connector to ground itself;
-it edits no connector file. Admission happens only if the owner
-approves this switch.
+allowlist, and seven tools — the four Wave 2 leverage tools plus
+the three Wave 3 Solana tools. This spec reads the connector to
+ground itself; it edits no connector file. Admission happens only
+if the owner approves this switch.
 
 ## 1. The decision
 
-Approve adding the five leverage tools named in section 3 to the
+Approve adding the seven leverage tools named in section 3 to the
 `custom.omega-prime` connector allowlist, so they become callable
 through the connector helper — the same reach the already-admitted
 read/check roster has today.
@@ -49,27 +49,32 @@ Grounded in files read for this spec:
   so admitted leverage tools would return `not_configured` envelopes
   until an operator configures the gateway. Admission changes
   reachability, not configuration.
-- The Wave 3 Solana tool is Unit A's
-  `omega_prime/tools/solana_anchor.py` (branch
-  `substrate-leverage/w3-solana`). Per its programme brief, its
-  construct and verify halves are real and its submit half is a
+- The Wave 3 Solana side is Unit A's
+  `omega_prime/tools/solana_anchor.py`, which has landed at commit
+  `474a91ce` on branch `substrate-leverage/w3-solana`. It registers
+  **three** tools, not one: `substrate_solana_anchor_construct`,
+  `substrate_solana_anchor_verify`, and
+  `substrate_solana_anchor_submit` — the names in
+  `SOLANA_ANCHOR_TOOL_NAMES` in the landed module, matched by its
+  roster entries and its `mcp_server` registration, and re-verified
+  in Wave 4. Construct and verify are real local tools; submit is a
   `not_configured` stub naming the activation owner switch
-  (`solana-activation.md`); it takes an opaque signer reference only
-  and handles no key material. At the time this spec was written,
-  Unit A's branch still stood at the base commit and the tool's
-  registered name was **not evidenced**; admission of the Solana tool
-  can only be executed once Unit A has landed and its exact
-  registered name can be copied from the host registry.
+  (`solana-activation.md`). The module takes an opaque signer
+  reference only and handles no key material. Its 16 tests pass,
+  including the cannot-send contract for the submit stub. None of
+  the three names appears in `ALLOWED_TOOLS` today.
 
 ## 3. Exactly what the owner approves
 
 Approval of this switch approves, and only approves:
 
-1. Adding exactly five names to `ALLOWED_TOOLS` in
+1. Adding exactly seven names to `ALLOWED_TOOLS` in
   `~/workspace/custom-connectors/custom.omega-prime/bin/omega-mcp.py`:
-  the four Wave 2 names in section 2, and the Wave 3 Solana tool's
-  registered name once Unit A has landed and the name is evidenced
-  from the registry (never guessed).
+  the four Wave 2 names in section 2, and the three Wave 3 Solana
+  names in section 2 — `substrate_solana_anchor_construct`,
+  `substrate_solana_anchor_verify`, and
+  `substrate_solana_anchor_submit` — copied from Unit A's landed
+  code and roster at commit `474a91ce` (never guessed).
 2. A matching factual update to the connector doc's allowlist
   paragraph, recording the admission and its date, the way previous
   admissions are recorded there.
@@ -79,7 +84,7 @@ Approval of this switch approves, and only approves:
 
 ## 4. The concrete change
 
-- **Connector side (the only change):** five entries added to the
+- **Connector side (the only change):** seven entries added to the
   `ALLOWED_TOOLS` set in
   `~/workspace/custom-connectors/custom.omega-prime/bin/omega-mcp.py`,
   grouped and commented as a substrate-leverage admission, following
@@ -92,7 +97,8 @@ Approval of this switch approves, and only approves:
   building under their own branches.
 - **VPS side:** none.
 
-Per-tool risk read (all five are read-shaped):
+Per-tool risk read (the four Wave 2 tools are read-shaped; the
+three Solana tools are read per tool below):
 
 | Tool | Shape | Risk note |
 | --- | --- | --- |
@@ -100,7 +106,9 @@ Per-tool risk read (all five are read-shaped):
 | `substrate_leverage_corpus` | Read: LightRAG `docs_lightrag_query`, `docs_rag_state` | `reachable-but-empty` is an expected result today; no ingestion call is in the tool. |
 | `substrate_leverage_warehouse` | Read: `warehouse_status`, `warehouse_search`, `warehouse_coverage` | Fixed shapes only; the direct-query surface is a separate switch (`substrate-databend-direct.md`). |
 | `substrate_leverage_fabric_status` | Read: `fabric_status`, one envelope per resource | Health-level depth only; it is the whole of Dragonfly and Anda leverage, per their decision records. |
-| Wave 3 Solana tool (registered name not evidenced yet) | Construct + verify real; submit is a `not_configured` stub | Admitting it admits construct and verify. Submit cannot send anything until the separate `solana-activation.md` switch is approved and its prerequisites land; admission alone does not activate submission. |
+| `substrate_solana_anchor_construct` | Local: builds a canonical anchor payload | Pure local computation. No network call, no signing, no key material. |
+| `substrate_solana_anchor_verify` | Local: verifies an anchor record | Pure local computation. No network call. |
+| `substrate_solana_anchor_submit` | Stub: returns the `not_configured` envelope naming the activation switch | Cannot send anything. Submission activates only under the separate `solana-activation.md` switch once its prerequisites land; admission alone does not activate submission. |
 
 ## 5. Risk
 
@@ -109,19 +117,21 @@ Per-tool risk read (all five are read-shaped):
   For the four Wave 2 tools the widened surface is reads of
   Substrate state, bounded by the contract's caps and the client's
   configuration gate (section 2).
-- The Solana entry is the one name with a future write-shaped half.
-  The stub makes admission safe today, but admission plus a later
-  activation would together complete the path; the owner should
-  approve this switch knowing the two switches compose that way,
-  and that activation remains separately gated.
-- Admitting a name before its tool has landed (the Solana case, if
-  rushed) would put a dead entry in the allowlist. Section 3 makes
-  the Solana entry conditional on the landed, evidenced name for
-  exactly this reason.
+- Of the three Solana names, `substrate_solana_anchor_submit` is
+  the one with a future write-shaped half. The stub makes admission
+  safe today, but admission plus a later activation would together
+  complete the path; the owner should approve this switch knowing
+  the two switches compose that way, and that activation remains
+  separately gated.
+- Admitting a name before its tool has landed would put a dead
+  entry in the allowlist. That risk is retired for this pack: all
+  seven tools have landed and every name in section 3 is evidenced
+  in landed code and roster — which is why section 3 fixes the
+  names to the landed registry rather than to a brief.
 
 ## 6. Rollback
 
-Remove the five names from `ALLOWED_TOOLS` (and revert the doc
+Remove the seven names from `ALLOWED_TOOLS` (and revert the doc
 paragraph). The tools remain in the host roster and keep working for
 any other caller; only connector reach is withdrawn. No data, state,
 or configuration on any side is affected.
@@ -136,7 +146,7 @@ instead of existing only inside the host.
 
 ## 8. What stays unchanged if declined
 
-Everything. The five tools stay in the host roster, unadmitted; calls
+Everything. The seven tools stay in the host roster, unadmitted; calls
 through the connector helper keep being refused by the allowlist;
 the Wave 2 tools' envelopes remain reachable only inside the host.
 No connector file is edited, and the Solana submit stub stays a stub
