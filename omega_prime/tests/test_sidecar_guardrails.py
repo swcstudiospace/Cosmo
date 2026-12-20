@@ -29,6 +29,10 @@ from sidecar.roe import sign_artifact
 
 FIXTURE_KEY = hashlib.sha256(b"omega-prime fixture - not a secret").hexdigest().encode()
 
+# The Wave 3 slice (SPE-51565) removed the twelve black/blue/white hat
+# tools from the surface; they are recorded in REMOVED_REDTEAM_TOOL_NAMES
+# in omega_prime/tools/redteam.py. The rostered surface is the eleven
+# names below.
 EXPECTED_TOOL_NAMES = (
     "tempest_status",
     "tempest_mission_start",
@@ -39,18 +43,6 @@ EXPECTED_TOOL_NAMES = (
     "tempest_findings",
     "tempest_providers",
     "tempest_purple_synthesize",
-    "tempest_blue_gaps",
-    "tempest_blue_rules",
-    "tempest_blue_hardening",
-    "tempest_blue_coverage",
-    "tempest_black_workflow",
-    "tempest_white_stage",
-    "tempest_black_cover",
-    "tempest_black_noise",
-    "tempest_black_exfil",
-    "tempest_white_evidence",
-    "tempest_white_report",
-    "tempest_white_roe",
     "tempest_hats_list",
     "tempest_hat_dispatch",
 )
@@ -128,7 +120,7 @@ def _registered_names(registry) -> set[str]:
     return {s["function"]["name"] for s in registry.schemas()}
 
 
-def test_rostered_surface_still_exactly_the_twenty_three_names():
+def test_rostered_surface_still_exactly_the_eleven_names():
     assert tuple(REDTEAM_TOOL_NAMES) == EXPECTED_TOOL_NAMES
 
 

@@ -30,7 +30,10 @@ def load_extension() -> Any:
     """
     from omega_prime.prime_kernel.native import load_extension as _load
 
-    return _load()
+    try:
+        return _load()
+    except (ImportError, OSError) as exc:
+        raise ProviderError(f"prime native bridge unavailable: {exc}") from exc
 
 
 # Matches the pinned pa-ai env_api_keys.rs. The broker owns environment reads.

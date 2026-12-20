@@ -87,10 +87,4 @@ each skill references that file instead of restating the rules.
 | `/tempest-status`, `/tempest-providers` | `tempest-status` | Read mission status plus provider and subscription-session state. |
 | `/tempest-report <mission id>` | `tempest-report` | Export the engagement report for a mission id. |
 | `/tempest-memory` | `tempest-memory` | Recall past work; read the memory capsule, accept or reject proposals. |
-| `/black-specter "<red plan>" [--target <host>] [--mission <mission-id>]` | `black-specter` | Critique a red plan's covert tradecraft, cover, and noise budget. |
-| `/black-wraith "<exfil paths>" [--target <host>] [--mission <mission-id>]` | `black-wraith` | Simulate exfil paths as analysis; check them against the noise budget. |
-| `/blue-sentinel "<findings>" [--mission <mission-id>]` | `blue-sentinel` | Map findings to telemetry; one detector recommendation per gap. |
-| `/blue-warden "<findings>" [--target <host>] [--mission <mission-id>]` | `blue-warden` | Audit hardening; verification checklist plus misconfiguration call-outs. |
-| `/white-arbiter "<action>" [--mission <mission-id>]` | `white-arbiter` | Return the ROE verdict on an action; resolve red versus blue disputes. |
-| `/white-auditor "<evidence>" [--mission <mission-id>]` | `white-auditor` | Score evidence by provenance; aggregate the evidence-strength verdict. |
 | `/dark-purple "<scope>" [--target <host>] [--mission <mission-id>]` | `dark-purple` | Full loop: red findings to black pressure to blue detection to white verdict to report. |
