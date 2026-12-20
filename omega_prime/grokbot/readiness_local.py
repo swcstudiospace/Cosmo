@@ -83,6 +83,7 @@ def run(probe: ReadinessProbe) -> None:
     _capacity(probe)
     _dispatch_lane(probe)
     _sandbox_control(probe)
+    _solana_anchor(probe)
 
 
 def _result(probe: ReadinessProbe, name: str, arguments: dict[str, Any]) -> Any:
@@ -214,6 +215,60 @@ def _sandbox_control(probe: ReadinessProbe) -> None:
         ),
         "sandbox_list and sandbox_status reported the OpenShell CLI missing; "
         "create, exec and down stopped at the approval gate; nothing created",
+    )
+
+
+def _solana_anchor(probe: ReadinessProbe) -> None:
+    """Exercise the Solana anchor family on its honest local halves.
+
+    Construct and verify are local and pure: construct builds a record
+    for a fixed readiness payload and verify re-derives its hash.
+    Submit is a stub by design (owner activation switch W64): it must
+    return the not_configured envelope and send nothing.
+    """
+    constructed = _result(
+        probe,
+        "substrate_solana_anchor_construct",
+        {
+            "content_hash": "a" * 64,
+            "timestamp": "2026-12-20T00:00:00Z",
+            "correlation_id": "readiness-local",
+            "task_id": "readiness-local",
+            "programme_id": "readiness-local",
+        },
+    )
+    probe.check(
+        constructed.get("status") == "reachable-and-answering"
+        and isinstance(constructed.get("data"), dict)
+        and bool(constructed["data"].get("anchor_hash")),
+        f"solana construct must return an anchor record envelope, got {constructed}",
+    )
+    record = constructed["data"]
+    verified = _result(probe, "substrate_solana_anchor_verify", {"record": record})
+    probe.check(
+        verified.get("status") == "reachable-and-answering"
+        and (verified.get("data") or {}).get("verified") is True,
+        f"solana verify must confirm the constructed record, got {verified}",
+    )
+    submitted = _refused(
+        probe,
+        "substrate_solana_anchor_submit",
+        {"record": record, "signer_ref": "owner-keypair-ref:W64"},
+    )
+    probe.check(
+        submitted.get("status") == "not_configured",
+        f"solana submit must stay not_configured until the W64 switch, got {submitted}",
+    )
+    probe.record(
+        "solana anchor local halves",
+        (
+            "substrate_solana_anchor_construct",
+            "substrate_solana_anchor_verify",
+            "substrate_solana_anchor_submit",
+        ),
+        "construct built a record and verify re-derived its hash locally; "
+        "submit returned the not_configured envelope; no network call, "
+        "no key material",
     )
 
 

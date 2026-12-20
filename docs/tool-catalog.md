@@ -931,37 +931,29 @@ Mark a node completed and drop its claim. Requires approval.
 
 Refresh the lease TTL for an active claim using its lease_id.
 
-## substrate_leverage_memory
+## substrate_solana_anchor_construct
 
 - Family: Substrate
 - Approval: not required
-- Required params: query
+- Required params: content_hash, timestamp, correlation_id, task_id, programme_id
 
-Recall Substrate shared memory (Hindsight) with the leverage envelope: verdict status, degraded block, and provenance. A degraded recall never reads as empty; it returns unknown unless the brief path answered in the same call.
+Build a canonical Solana devnet anchor payload and its SHA-256 anchor hash (local, pure). Devnet state can reset; an anchor is evidence of submission, not permanence.
 
-## substrate_leverage_corpus
-
-- Family: Substrate
-- Approval: not required
-- Required params: question
-
-Query Substrate's LightRAG corpus with the leverage envelope. A served query whose graph holds no entities or relations is reachable-but-empty, a first-class result, not an error.
-
-## substrate_leverage_warehouse
+## substrate_solana_anchor_verify
 
 - Family: Substrate
 - Approval: not required
-- Required params: none
+- Required params: record
 
-Read Substrate's Databend warehouse (database substrate_warehouse) through the warehouse_status, warehouse_search, or warehouse_coverage surface, with the leverage envelope. Mirror reads report freshness mirror. This is the VPS warehouse, never Omega Prime's local Databend.
+Verify a Solana devnet anchor record by re-deriving its canonical form and hash and comparing them. Records read from the wh_anchors warehouse mirror must pass freshness mirror or stale, never live. Devnet state can reset; an anchor is evidence of submission, not permanence.
 
-## substrate_leverage_fabric_status
+## substrate_solana_anchor_submit
 
 - Family: Substrate
 - Approval: not required
 - Required params: none
 
-Report Substrate fabric health as one leverage envelope per resource (Databend, TimescaleDB, GreptimeDB, DragonflyDB, LightRAG, Hindsight, Anda). Health-level depth only: DragonflyDB is a health bit with no raw access, and Anda is awareness-only.
+Submit a Solana devnet anchor. NOT CONFIGURED by design: always returns the not_configured envelope naming the owner activation switch (W64) and performs no network call. Takes an opaque signer reference only; this tool cannot hold key material. Devnet state can reset; an anchor is evidence of submission, not permanence.
 
 ## cron_jobs_list
 
