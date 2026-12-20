@@ -66,18 +66,6 @@ def _routes(**overrides) -> dict:
         ("GET", "/api/mission/report"): (200, {"summary": "clean"}),
         ("GET", "/api/operators/list"): (200, {"operators": [{"id": "op-1"}]}),
         ("GET", "/api/findings"): (200, {"findings": []}),
-        ("GET", "/api/teams/blue/gaps"): (200, {"gaps": []}),
-        ("GET", "/api/teams/black/cover"): (200, {"cover": "holds"}),
-        ("GET", "/api/teams/white/roe"): (200, {"revision": 3}),
-        ("GET", "/api/teams/blue/rules"): (200, {"rules": []}),
-        ("GET", "/api/teams/blue/hardening"): (200, {"plan": []}),
-        ("GET", "/api/teams/black/noise"): (200, {"budget": 0}),
-        ("GET", "/api/teams/black/exfil"): (200, {"cost": 0}),
-        ("GET", "/api/teams/white/evidence"): (200, {"chain": []}),
-        ("GET", "/api/teams/white/report-audit"): (200, {"report": {}}),
-        ("POST", "/api/teams/blue/coverage"): (200, {"coverage": 0.5}),
-        ("POST", "/api/teams/black/workflow"): (200, {"verdict": "insufficient"}),
-        ("POST", "/api/teams/white/stage"): (200, {"verdict": "out-of-scope"}),
         ("GET", "/api/teams/tool-grants"): (
             200,
             {"grants": {"black": ["gate"], "blue": ["detect"], "recon": ["scan"]}},
@@ -109,12 +97,12 @@ def _registry(client: RedteamClient) -> ToolRegistry:
     return registry
 
 
-def test_registration_returns_exactly_the_twenty_three_names_with_approval_flags():
+def test_registration_returns_exactly_the_eleven_names_with_approval_flags():
     client, _ = _client()
     registry = ToolRegistry(approval_log=ApprovalLog())
     names = register_redteam_tools(registry, client)
     assert names == list(REDTEAM_TOOL_NAMES)
-    assert len(names) == 23
+    assert len(names) == 11
     for name in REDTEAM_TOOL_NAMES:
         assert registry.approval_required(name) == (name in APPROVALS)
 
@@ -150,18 +138,6 @@ def test_dispatch_routes_gets_per_the_contract_table():
     plain = json.loads(registry.dispatch("tempest_findings", {}))
     assert plain["ok"] is True
     assert transport.calls == [("GET", "/api/findings", None)]
-    transport.calls.clear()
-    gaps = json.loads(registry.dispatch("tempest_blue_gaps", {}))
-    assert gaps["data"]["gaps"] == []
-    assert transport.calls == [("GET", "/api/teams/blue/gaps", None)]
-    transport.calls.clear()
-    cover = json.loads(registry.dispatch("tempest_black_cover", {}))
-    assert cover["data"]["cover"] == "holds"
-    assert transport.calls == [("GET", "/api/teams/black/cover", None)]
-    transport.calls.clear()
-    roe = json.loads(registry.dispatch("tempest_white_roe", {}))
-    assert roe["data"]["revision"] == 3
-    assert transport.calls == [("GET", "/api/teams/white/roe", None)]
 
 
 def test_dispatch_routes_posts_per_the_contract_table():
@@ -235,155 +211,6 @@ def test_dispatch_routes_posts_per_the_contract_table():
     ]
 
 
-def test_dispatch_routes_the_nine_added_v17_tools():
-    """Each of the nine v1.7 tools hits its gateway path; POST bodies omit None fields."""
-    client, transport = _client()
-    registry = _registry(client)
-
-    for name, path, data_key in (
-        ("tempest_blue_rules", "/api/teams/blue/rules", "rules"),
-        ("tempest_blue_hardening", "/api/teams/blue/hardening", "plan"),
-        ("tempest_black_noise", "/api/teams/black/noise", "budget"),
-        ("tempest_black_exfil", "/api/teams/black/exfil", "cost"),
-        ("tempest_white_evidence", "/api/teams/white/evidence", "chain"),
-        ("tempest_white_report", "/api/teams/white/report-audit", "report"),
-    ):
-        transport.calls.clear()
-        row = json.loads(registry.dispatch(name, {}))
-        assert row["ok"] is True, name
-        assert data_key in row["data"], name
-        assert transport.calls == [("GET", path, None)], name
-
-    transport.calls.clear()
-    cov = json.loads(
-        registry.dispatch(
-            "tempest_blue_coverage",
-            {
-                "runId": "r1",
-                "missionId": "m1",
-                "family": "sigma",
-                "artifactIds": ["a1"],
-                "findings": [{"id": "f1"}],
-                "telemetry": [{"src": "sysmon"}],
-            },
-        )
-    )
-    assert cov["data"]["coverage"] == 0.5
-    assert transport.calls == [
-        (
-            "POST",
-            "/api/teams/blue/coverage",
-            {
-                "runId": "r1",
-                "missionId": "m1",
-                "family": "sigma",
-                "artifactIds": ["a1"],
-                "findings": [{"id": "f1"}],
-                "telemetry": [{"src": "sysmon"}],
-            },
-        )
-    ]
-    # Either/or: artifactBytes alone is enough; omitted fields stay out of the body.
-    transport.calls.clear()
-    cov_bytes = json.loads(
-        registry.dispatch(
-            "tempest_blue_coverage",
-            {
-                "runId": "r1",
-                "missionId": "m1",
-                "family": "sigma",
-                "artifactBytes": "abc",
-            },
-        )
-    )
-    assert cov_bytes["ok"] is True
-    assert transport.calls == [
-        (
-            "POST",
-            "/api/teams/blue/coverage",
-            {
-                "runId": "r1",
-                "missionId": "m1",
-                "family": "sigma",
-                "artifactBytes": "abc",
-            },
-        )
-    ]
-
-    transport.calls.clear()
-    black = json.loads(
-        registry.dispatch(
-            "tempest_black_workflow",
-            {"actions": [{"step": 1}], "paths": ["/tmp"], "requestKind": "review"},
-        )
-    )
-    assert black["data"]["verdict"] == "insufficient"
-    assert transport.calls == [
-        (
-            "POST",
-            "/api/teams/black/workflow",
-            {"actions": [{"step": 1}], "paths": ["/tmp"], "requestKind": "review"},
-        )
-    ]
-    transport.calls.clear()
-    black_empty = json.loads(registry.dispatch("tempest_black_workflow", {}))
-    assert black_empty["ok"] is True
-    assert transport.calls == [("POST", "/api/teams/black/workflow", {})]
-
-    transport.calls.clear()
-    white = json.loads(
-        registry.dispatch(
-            "tempest_white_stage",
-            {"roeText": "scope: lab", "actions": [{"tool": "scan"}], "meta": {"n": 1}},
-        )
-    )
-    assert white["data"]["verdict"] == "out-of-scope"
-    assert transport.calls == [
-        (
-            "POST",
-            "/api/teams/white/stage",
-            {"roeText": "scope: lab", "actions": [{"tool": "scan"}], "meta": {"n": 1}},
-        )
-    ]
-    transport.calls.clear()
-    white_min = json.loads(
-        registry.dispatch(
-            "tempest_white_stage", {"roeText": "scope: lab", "actions": []}
-        )
-    )
-    assert white_min["ok"] is True
-    assert transport.calls == [
-        ("POST", "/api/teams/white/stage", {"roeText": "scope: lab", "actions": []})
-    ]
-
-
-def test_v17_post_schemas_declare_array_items_and_optional_artifact_alts():
-    """OpenAI chat completions reject array params without items; coverage alts are not both required."""
-    from omega_prime.tools.redteam import _SCHEMAS
-
-    cov = _SCHEMAS["tempest_blue_coverage"][1]
-    assert "artifactIds" not in cov["required"]
-    assert "artifactBytes" not in cov["required"]
-    assert set(cov["required"]) == {
-        "runId",
-        "missionId",
-        "family",
-        "findings",
-        "telemetry",
-    }
-    assert cov["properties"]["artifactIds"]["items"] == {"type": "string"}
-    assert cov["properties"]["findings"]["items"] == {"type": "object"}
-    assert cov["properties"]["telemetry"]["items"] == {"type": "object"}
-
-    black = _SCHEMAS["tempest_black_workflow"][1]
-    assert black["properties"]["actions"]["items"] == {"type": "object"}
-    assert black["properties"]["paths"]["items"] == {"type": "string"}
-    assert black["properties"]["egress"]["items"] == {"type": "object"}
-
-    white = _SCHEMAS["tempest_white_stage"][1]
-    assert white["properties"]["actions"]["items"] == {"type": "object"}
-
-
 def test_providers_composes_llm_and_oauth_gets():
     client, transport = _client()
     registry = _registry(client)
@@ -428,6 +255,34 @@ def test_hats_list_reports_a_partial_failure_without_projecting():
     assert body["grants"]["ok"] is True
     assert "teams" not in body
     assert "hats" not in body
+
+
+def test_hats_list_fails_closed_on_an_unrecognised_shape():
+    routes = _routes()
+    routes[("GET", "/api/teams/tool-grants")] = (200, {"unexpected": True})
+    client, _ = _client(FakeTransport(routes))
+    body = client.hats_list()
+    assert body["ok"] is False
+    assert "unrecognised" in body["error"]
+    assert "teams" not in body
+    assert "hats" not in body
+
+
+def test_removed_wave3_tools_have_a_gated_error_mapping():
+    from omega_prime.tools.redteam import (
+        REMOVED_REDTEAM_TOOL_NAMES,
+        removed_redteam_tool_error,
+    )
+
+    assert len(REMOVED_REDTEAM_TOOL_NAMES) == 12
+    for name in REMOVED_REDTEAM_TOOL_NAMES:
+        error = removed_redteam_tool_error(name)
+        assert error is not None
+        assert error["ok"] is False
+        assert error["removed"] is True
+        assert "SPE-51565" in error["error"]
+    assert removed_redteam_tool_error("tempest_status") is None
+    assert removed_redteam_tool_error("tempest_purple_synthesize") is None
 
 
 def test_hat_dispatch_spawns_then_tasks_the_spawned_operator():

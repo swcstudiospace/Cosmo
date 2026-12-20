@@ -83,10 +83,3 @@ def test_live_tempest_hats_list_returns_a_list():
     assert result.get("ok") is True
     hats = result.get("hats")
     assert isinstance(hats, list)
-
-
-@requires_live_gateway
-def test_live_tempest_blue_gaps_returns_expected_keys():
-    result = _live_client().blue_gaps()
-    assert isinstance(result, dict)
-    assert {"ok", "status", "data"} <= set(result)

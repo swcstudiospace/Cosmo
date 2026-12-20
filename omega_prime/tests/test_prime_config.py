@@ -20,40 +20,40 @@ def test_defaults_all_families_off(tmp_path):
 
 def test_missing_file_is_defaults(tmp_path):
     config = load_config(tmp_path / "nowhere")
-    assert prime_enabled(config, "rlm") is False
+    assert prime_enabled(config, "harness") is False
 
 
 def test_file_enables_family(tmp_path):
     (tmp_path / "omega-prime.json").write_text(
-        json.dumps({"prime": {"rlm": {"enabled": True}}})
+        json.dumps({"prime": {"goals": {"enabled": True}}})
     )
     config = load_config(tmp_path)
-    assert prime_enabled(config, "rlm") is True
+    assert prime_enabled(config, "goals") is True
     assert prime_enabled(config, "harness") is False
 
 
 def test_env_override_enables_family(tmp_path, monkeypatch):
-    monkeypatch.setenv("OMEGA_PRIME_PRIME_RLM_ENABLED", "1")
+    monkeypatch.setenv("OMEGA_PRIME_PRIME_HARNESS_ENABLED", "1")
     config = load_config(tmp_path)
-    assert prime_enabled(config, "rlm") is True
+    assert prime_enabled(config, "harness") is True
 
 
 def test_env_override_beats_file(tmp_path, monkeypatch):
     (tmp_path / "omega-prime.json").write_text(
-        json.dumps({"prime": {"rlm": {"enabled": True}}})
+        json.dumps({"prime": {"harness": {"enabled": True}}})
     )
-    monkeypatch.setenv("OMEGA_PRIME_PRIME_RLM_ENABLED", "0")
+    monkeypatch.setenv("OMEGA_PRIME_PRIME_HARNESS_ENABLED", "0")
     config = load_config(tmp_path)
-    assert prime_enabled(config, "rlm") is False
+    assert prime_enabled(config, "harness") is False
 
 
 def test_explicit_environment_mapping_beats_file_and_ambient_env(tmp_path, monkeypatch):
     (tmp_path / "omega-prime.json").write_text(
-        json.dumps({"prime": {"rlm": {"enabled": True}}})
+        json.dumps({"prime": {"harness": {"enabled": True}}})
     )
-    monkeypatch.setenv("OMEGA_PRIME_PRIME_RLM_ENABLED", "1")
-    config = load_config(tmp_path, env={"OMEGA_PRIME_PRIME_RLM_ENABLED": "0"})
-    assert prime_enabled(config, "rlm") is False
+    monkeypatch.setenv("OMEGA_PRIME_PRIME_HARNESS_ENABLED", "1")
+    config = load_config(tmp_path, env={"OMEGA_PRIME_PRIME_HARNESS_ENABLED": "0"})
+    assert prime_enabled(config, "harness") is False
 
 
 def test_unknown_family_is_disabled(tmp_path):
@@ -68,7 +68,7 @@ def test_family_config_returns_subtree(tmp_path):
     config = load_config(tmp_path)
     assert family_config(config, "autonomous")["max_turns"] == 8
     # Defaults pre-populate every family as disabled.
-    assert family_config(config, "rlm") == {"enabled": False}
+    assert family_config(config, "harness") == {"enabled": False}
 
 
 def test_non_object_file_rejected(tmp_path):

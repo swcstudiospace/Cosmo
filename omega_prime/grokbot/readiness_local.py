@@ -83,6 +83,7 @@ def run(probe: ReadinessProbe) -> None:
     _capacity(probe)
     _dispatch_lane(probe)
     _sandbox_control(probe)
+    _solana_anchor(probe)
 
 
 def _result(probe: ReadinessProbe, name: str, arguments: dict[str, Any]) -> Any:
@@ -214,6 +215,60 @@ def _sandbox_control(probe: ReadinessProbe) -> None:
         ),
         "sandbox_list and sandbox_status reported the OpenShell CLI missing; "
         "create, exec and down stopped at the approval gate; nothing created",
+    )
+
+
+def _solana_anchor(probe: ReadinessProbe) -> None:
+    """Exercise the Solana anchor family on its honest local halves.
+
+    Construct and verify are local and pure: construct builds a record
+    for a fixed readiness payload and verify re-derives its hash.
+    Submit is a stub by design (owner activation switch W64): it must
+    return the not_configured envelope and send nothing.
+    """
+    constructed = _result(
+        probe,
+        "substrate_solana_anchor_construct",
+        {
+            "content_hash": "a" * 64,
+            "timestamp": "2026-12-20T00:00:00Z",
+            "correlation_id": "readiness-local",
+            "task_id": "readiness-local",
+            "programme_id": "readiness-local",
+        },
+    )
+    probe.check(
+        constructed.get("status") == "reachable-and-answering"
+        and isinstance(constructed.get("data"), dict)
+        and bool(constructed["data"].get("anchor_hash")),
+        f"solana construct must return an anchor record envelope, got {constructed}",
+    )
+    record = constructed["data"]
+    verified = _result(probe, "substrate_solana_anchor_verify", {"record": record})
+    probe.check(
+        verified.get("status") == "reachable-and-answering"
+        and (verified.get("data") or {}).get("verified") is True,
+        f"solana verify must confirm the constructed record, got {verified}",
+    )
+    submitted = _refused(
+        probe,
+        "substrate_solana_anchor_submit",
+        {"record": record, "signer_ref": "owner-keypair-ref:W64"},
+    )
+    probe.check(
+        submitted.get("status") == "not_configured",
+        f"solana submit must stay not_configured until the W64 switch, got {submitted}",
+    )
+    probe.record(
+        "solana anchor local halves",
+        (
+            "substrate_solana_anchor_construct",
+            "substrate_solana_anchor_verify",
+            "substrate_solana_anchor_submit",
+        ),
+        "construct built a record and verify re-derived its hash locally; "
+        "submit returned the not_configured envelope; no network call, "
+        "no key material",
     )
 
 
@@ -474,7 +529,7 @@ def _comparison_reads(probe: ReadinessProbe) -> None:
     probe.blocked(
         "systems events query needs its store",
         ("sys_events_query",),
-        ("greptime event store (SystemsContext.greptime is None)",),
+        ("structured events store (SystemsContext.events_query is None)",),
         "no event service is wired in the isolated fixture",
     )
     _contract_propose(probe)
@@ -1656,6 +1711,10 @@ def _service_blocks(probe: ReadinessProbe) -> None:
             "substrate_graph_release",
             "substrate_graph_complete",
             "substrate_graph_heartbeat",
+            "substrate_leverage_memory",
+            "substrate_leverage_corpus",
+            "substrate_leverage_warehouse",
+            "substrate_leverage_fabric_status",
         ),
         (
             "reachable substrate service (SUBSTRATE_URL plane + "
@@ -1663,7 +1722,51 @@ def _service_blocks(probe: ReadinessProbe) -> None:
             "http://127.0.0.1:7410 off-limits, never contacted)",
             "approvals for graph_claim/release/complete",
         ),
-        "no live plane; docs/graph verbs never sent",
+        "no live plane; docs/graph/leverage verbs never sent",
+    )
+    swarm = env.get("SWARM_ROOT", "")
+    probe.check(
+        swarm == str(Path(probe.layout.base) / "swarm"),
+        f"SWARM_ROOT must be the owned fixture root, got {swarm!r}",
+    )
+    swarm_scripts = Path(swarm) / "scripts" if swarm else None
+    probe.check(
+        swarm_scripts is not None and not (swarm_scripts / "orch_plan.py").exists(),
+        "owned swarm root must carry no checkout orch_plan script",
+    )
+    probe.check(
+        swarm_scripts is not None and not (swarm_scripts / "orch_status.py").exists(),
+        "owned swarm root must carry no checkout orch_status script",
+    )
+    refused_swarm = probe.emulator.execute_tool("swarm_status", {})
+    probe.check(
+        "orch_status.py exited 2" in str(refused_swarm.get("error", "")),
+        f"swarm_status must report the missing-script spawn failure, "
+        f"got {refused_swarm}",
+    )
+    probe.record(
+        "swarm unconfigured shape",
+        (),
+        "negative coverage only: status fails at the missing checkout "
+        "scripts before any Task Store contact",
+    )
+    probe.blocked(
+        "swarm needs its checkout",
+        (
+            "swarm_decompose",
+            "swarm_dispatch",
+            "swarm_transition",
+            "swarm_ingest",
+            "swarm_status",
+            "swarm_verify",
+        ),
+        (
+            "agent-swarm checkout (scripts/orch_plan.py + "
+            "scripts/orch_status.py under SWARM_ROOT; absent, verified "
+            "by existence lookup)",
+            "swarm_decompose/swarm_dispatch/swarm_transition/swarm_ingest approvals",
+        ),
+        "checkout root is owned but empty; nothing shelled out",
     )
 
 

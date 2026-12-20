@@ -1,0 +1,130 @@
+{
+ "base_commit": "cc085847050e134872deb028895df1a08cce8c4c",
+ "bot": "bot-00-omega-prime",
+ "branch": "port/w6-omp-hermes-ports",
+ "claims": [
+  "Omp loop mechanics (B2-B8: compaction plan/execute, snapcompact snapshot extension, live steering, speculative execution, replay policy, run collector, thinking control) are implemented in omega_prime/agent/loop_mechanics.py and proven by test_w6_loop_mechanics.py (28 tests). Provider-native compaction lanes and snapcompact PNG rendering are documented non-goals in the module docstring.",
+  "The Mnemopi-shaped working-memory layer (B38-B42/B49: retain/recall/reflect/learn/memory_edit over an injected store) is implemented in omega_prime/agent/working_memory.py and proven by test_w6_working_memory.py (15 tests). OP's substrate/hindsight store of record is untouched.",
+  "Omp tools (B16-B18, B28-B31, B35, B43: edit engine, ast_grep/ast_edit over the stdlib ast module, checkpoint/rewind, context notes, todo, manage_skill) are implemented in omega_prime/agent/omp_tools.py and proven by test_w6_omp_tools.py. The py-tree-sitter binding route is deferred to the W8 census per matrix B62; Card 2/C3 was ruled (a) by the owner 2026-12-18, so the census proceeds as analysis under the reaffirmed one-Python-process rule.",
+  "The Omp model catalog + KDL policy rules (B13) are implemented in omega_prime/agent/model_policy.py (KDL-subset parser + PolicyEngine over a caller-supplied catalog; no catalog data copied) and proven by test_w6_model_policy.py. Omp's three bundled skills (B53) are ported into OP SKILL.md format with attribution at omega_prime/skills/{semantic-compression,system-prompts,tool-prompt-optimization}/SKILL.md.",
+  "Hermes context deltas (C1-C3) are implemented in omega_prime/agent/context_engine.py (accounting + threshold core, dependency-free rough estimator) and omega_prime/agent/context_compression.py (deterministic prune-then-summarize) and proven by test_w6_context_engine.py. The C1 delta analysis (16 Hermes loop behaviours OP lacks, 5 OP behaviours Hermes lacks) is recorded in ~/workspace/programmes/three-agent-port/wave6-record.md; OP's loop itself is NOT replaced and NOT edited by this branch.",
+  "Hermes execution semantics (C4) and BM25 tool search (C22) are implemented in omega_prime/agent/tool_execution.py (batch planning, segmented parallel/sequential execution, per-call error isolation) and omega_prime/agent/tool_search.py (textbook BM25, BM25F-style field weights name 3 > description 2 > parameters 1) and proven by test_w6_tool_execution.py + test_w6_tool_search.py.",
+  "Hermes provider breadth (C6/C7) is implemented in omega_prime/providers/registry.py (registry + scoped overlays + snapshot/restore), bedrock.py (Converse wire), vertex.py (Gemini wire), codex_responses.py (Codex delta over OP's existing Responses wire) and proven by test_w6_providers.py (15 tests; 40/40 with the existing test_providers.py). Gemini-connect (C8) is DARK per constraint C6: providers/gemini_connect.py registers nothing and every request raises; Nous's OAuth client ID is never used.",
+  "Hermes ops (C18-C21, C28, C29, C36, C38 + Omp B50/B51) are implemented in omega_prime/agent/clarify.py, hermes_ops.py (process registry, approval gate, memory/session-search facades over injected backends), cron_authoring.py (authoring over a scheduler port; OP's durable scheduler stays system of record), session_rules.py and skills_manager.py (catalogue, OP-format validation, enable state, autolearn usage bookkeeping; no network installs) and proven by test_w6_ops.py (14 tests).",
+  "Five Hermes bundled skills (C30 selective) are ported into OP format with attribution: spike, codebase-inspection, arxiv, grounded-citations, test-driven-development. All 36 checked-in skills validate (yaml frontmatter, name == folder) under the plugin conformance check and the new skills_manager validator; the Grok Bot template lists all 36 and the plugin generator produced the 8 new command files (74 generated files up to date).",
+  "The catalogue drift pins were updated to the verified new reality (36 skills, 70 generated commands, 43 rendered skill+routine rows) in test_grokbot_plugin.py and test_command_generation.py; the pins still assert exact values.",
+  "All new modules are standalone: none is wired into conversation_loop.py, the MCP host serving path, or the roster YAML. Wiring is recorded follow-up in wave6-record.md, matching the W3-W5 staged pattern.",
+  "The CI docs job is green locally end-to-end: test_docs + test_public_repo, catalog, plugin, prompt_format and env_inventory checks all exit 0 on the final head."
+ ],
+ "commands": [
+  {
+   "cmd": "git worktree add -b port/w6-omp-hermes-ports .wt/w6 origin/main",
+   "exit_code": 0,
+   "output_tail": "HEAD cc08584; main checkout's dirty state (M prime-agent, untracked .local/) never touched"
+  },
+  {
+   "cmd": "pytest W6 tests: test_w6_loop_mechanics, test_w6_working_memory, test_w6_omp_tools, test_w6_model_policy, test_w6_context_engine, test_w6_tool_execution, test_w6_tool_search, test_w6_ops, test_w6_providers (venv python, TMPDIR on home disk, -p no:cacheprovider)",
+   "exit_code": 0,
+   "output_tail": "135 passed"
+  },
+  {
+   "cmd": "pytest adjacent batteries: test_providers, test_docs, test_public_repo, test_loop, test_prime_loop, test_prime_loop_boundaries, test_engine_skills, test_engine_skills_real, test_prime_kernel_skills, test_prompt_format, test_tool_catalog, test_prime_provider, test_prime_tool_surface, test_prime_tool_authorization, test_tools, test_grokbot_plugin, test_command_generation",
+   "exit_code": 0,
+   "output_tail": "all green except 3 failures in test_prime_kernel_skills.py that fail identically on unmodified origin/main (proven in a pristine worktree): pre-existing, not a W6 regression"
+  },
+  {
+   "cmd": "pytest test_engine + test_grokbot_readiness + test_lead on this branch vs unmodified origin/main (pristine worktree), failure sets diffed",
+   "exit_code": 0,
+   "output_tail": "19 failures on BOTH (identical sets, pre-existing environmental); 1 extra on this branch (test_loopback_spawn_inherits_only_explicit_env) passes 2/2 standalone on this branch (38s per run) — timing flake under CPU throttling, not a regression"
+  },
+  {
+   "cmd": "pytest full suite omega_prime/tests/ (background)",
+   "exit_code": 1,
+   "output_tail": "killed by the environment (SIGTERM after ~108 min, no output) before completion; a -x partial run reached 591 passed with the only stop being a pre-existing ci_runners failure (test_check_private, fails identically on origin/main). Full-suite verdict must come from the PR's CI."
+  },
+  {
+   "cmd": "mypy omega_prime/ (venv mypy 2.4.0)",
+   "exit_code": 0,
+   "output_tail": "Success: no issues found in 714 source files"
+  },
+  {
+   "cmd": "ruff check omega_prime/ + ruff format --check on all new/edited files",
+   "exit_code": 0,
+   "output_tail": "All checks passed; all files formatted"
+  },
+  {
+   "cmd": "python -m omega_prime.tooling.catalog --check",
+   "exit_code": 0,
+   "output_tail": "docs/tool-catalog.md up to date"
+  },
+  {
+   "cmd": "python -m omega_prime.tooling.plugin --check",
+   "exit_code": 0,
+   "output_tail": "74 generated files up to date (after --write generated the 8 new skill command files and the template listed all 36 skills)"
+  },
+  {
+   "cmd": "python -m omega_prime.tooling.prompt_format --check",
+   "exit_code": 0,
+   "output_tail": "all prompts conform to the XML standard"
+  },
+  {
+   "cmd": "bash omega_prime/scripts/assemble-prompts.sh --check (venv on PATH)",
+   "exit_code": 0,
+   "output_tail": "OMEGA_PRIME up to date (bare run fails on system python3: no apscheduler — environment artefact; the tool-host run of the same check inside qua_gates_run also passed)"
+  },
+  {
+   "cmd": "omega-mcp.py call-tool qua_gates_run",
+   "exit_code": 0,
+   "output_tail": "evals 26/26 pass exit 0, assemble exit 0; suite leg exit 1 '/usr/bin/python3: No module named pytest' (tool-host env, main checkout): NO suite verdict. Full output: ~/workspace/programmes/three-agent-port/wave6-gates-run.json"
+  },
+  {
+   "cmd": "omega-mcp.py call-tool lead_brief + lead_roster_status",
+   "exit_code": 0,
+   "output_tail": "both returned; outputs bundled in ~/workspace/programmes/three-agent-port/wave6-leverage.json"
+  },
+  {
+   "cmd": "omega-mcp.py call-tool qua_secret_scan",
+   "exit_code": 0,
+   "output_tail": "ok:false (G-3), 50 findings across 25 paths in the MAIN checkout (scan does not target the worktree); none of the 25 paths is a file this branch added or edited"
+  },
+  {
+   "cmd": "omega-mcp.py call-tool qua_supply_chain_check (base_ref origin/main, head_ref port/w6-omp-hermes-ports)",
+   "exit_code": 0,
+   "output_tail": "no dependency change (run pre-commit and again post-commit; same verdict)"
+  },
+  {
+   "cmd": "python -m omega_prime.tooling.env_inventory --root . --out docs/configuration.md --check (the CI docs job's fifth leg, found failing via PR #150 CI)",
+   "exit_code": 1,
+   "output_tail": "omega_prime/providers/registry.py:228: <dynamic>: UnreviewedDynamicRead — provider_available reads provider-declared env var names dynamically"
+  },
+  {
+   "cmd": "declare the dynamic read in omega_prime/tooling/env_inventory_policy.json (site/symbol/AST digest via the tool's own ast_source_digest; names = union of in-tree providers' env_vars) + add the 7 missing env purposes; regenerate docs/configuration.md; env_inventory --check again",
+   "exit_code": 0,
+   "output_tail": "check exit 0; diff is surgical (+27 policy lines, +7 configuration.md lines)"
+  }
+ ],
+ "completed_at": "2026-12-18T15:20:00+11:00",
+ "linear": [
+  "SPE-51578",
+  "SPE-51579",
+  "SPE-51580",
+  "SPE-51581",
+  "SPE-51582",
+  "SPE-51583",
+  "SPE-51584",
+  "SPE-51585",
+  "SPE-51586",
+  "SPE-51587"
+ ],
+ "started_at": "2026-12-18T12:20:00+11:00",
+ "task_id": "three-agent-port-w6",
+ "unverified": [
+  "rule adherence by future agents",
+  "Full test-suite verdict: no complete local full-suite run exists (environment killed the run; qua_gates_run's suite leg failed environmentally with no pytest in the tool-host python). The verdict must come from the PR's CI.",
+  "Pre-existing failures NOT caused by this branch and not fixed here: test_prime_kernel_skills.py (3), ci_runners/test_supervisor.py::test_check_private (1), and the 19-failure engine/readiness/lead set — each proven identical on unmodified origin/main; their verdicts belong to the PR's CI and their owners.",
+  "No PORT-MIT module from this wave is wired into conversation_loop.py, the MCP host, or the roster; the 16-item C1 loop-integration backlog in wave6-record.md is future gated work, not claimed here.",
+  "ast_grep/ast_edit run over the stdlib ast module, not py-tree-sitter; the binding route belongs to the W8 census (which now proceeds as analysis under the reaffirmed one-Python-process rule, Card 2 ruled 2026-12-18).",
+  "Gemini-connect stays dark until Omega Prime registers its own Google Cloud OAuth client (constraint C6); nothing in this branch registers or enables it.",
+  "The draft PR's CI and Muse Code Review gate outcome (driven after this receipt; nothing is merged by this wave without driver-computed 5/5 + all CI green on the same head)."
+ ]
+}

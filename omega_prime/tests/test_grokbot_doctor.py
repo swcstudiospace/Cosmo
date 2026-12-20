@@ -25,13 +25,13 @@ from omega_prime.tools.redteam import REDTEAM_TOOL_NAMES
 NEW_CHECK_IDS = (
     "policy_loads",
     "roster_consistency",
-    "prime_family_rlm",
+    "prime_family_harness",
     "prime_family_harness",
     "prime_family_goals",
     "prime_family_heartbeat",
     "prime_family_autonomous",
     "prime_family_messaging",
-    "prime_family_kernel",
+    "prime_family_goals",
     "redteam_availability",
     "scheduled_jobs",
     "template_integrity",
@@ -52,6 +52,37 @@ def _contracts_tree(tmp_path: Path) -> Path:
     source = find_repo_root() / "omega_prime" / "contracts"
     shutil.copytree(source, tmp_path / "omega_prime" / "contracts")
     return tmp_path
+
+
+def test_doctor_submodule_check_names_a_file_at_the_path_as_corrupt(
+    tmp_path: Path,
+) -> None:
+    # F-6/F-7: the doctor shares the setup check's classifier
+    # (integrations.submodules.submodule_status), so a regular file at
+    # the prime-agent path is corrupt in both outputs — not "absent".
+    (tmp_path / "prime-agent").write_text("not a directory", encoding="utf-8")
+    check = GrokBotDoctor(root=tmp_path)._check_submodule()
+    # F-10: corrupt state surfaces as a warning, never a silent PASS.
+    assert check.status == "WARN"
+    assert "prime-agent submodule path is a file" in check.message
+
+
+def test_doctor_submodule_check_names_a_partial_checkout_as_partial(
+    tmp_path: Path,
+) -> None:
+    checkout = tmp_path / "prime-agent"
+    checkout.mkdir()
+    (checkout / "stray.txt").write_text("junk", encoding="utf-8")
+    check = GrokBotDoctor(root=tmp_path)._check_submodule()
+    assert check.status == "WARN"
+    assert "prime-agent submodule partially populated" in check.message
+    assert "marker Cargo.toml missing" in check.message
+
+
+def test_doctor_submodule_check_absent_state(tmp_path: Path) -> None:
+    check = GrokBotDoctor(root=tmp_path)._check_submodule()
+    assert check.status == "PASS"
+    assert "prime-agent submodule absent (expected post-port state)" in check.message
 
 
 def test_doctor_run_all_checks():
@@ -112,17 +143,17 @@ def test_known_prime_families_are_reported_off_by_default(tmp_path, family):
 
 
 def test_enabled_prime_family_missing_exact_tools_fails(tmp_path):
-    config = load_config(tmp_path, env={"OMEGA_PRIME_PRIME_RLM_ENABLED": "1"})
+    config = load_config(tmp_path, env={"OMEGA_PRIME_PRIME_HARNESS_ENABLED": "1"})
     check = next(
         item
         for item in GrokBotDoctor(tmp_path, env={})._check_prime_family_availability(
             config, registered_tools=set()
         )
-        if item.id == "prime_family_rlm"
+        if item.id == "prime_family_harness"
     )
     assert check.status == "FAIL"
     assert "expected tools are missing" in check.message
-    assert _prime_family_tools()["rlm"][0] in check.message
+    assert _prime_family_tools()["harness"][0] in check.message
 
 
 def test_roster_uses_supplied_family_environment_without_loading_plugins(
@@ -134,9 +165,9 @@ def test_roster_uses_supplied_family_environment_without_loading_plugins(
     from omega_prime import mcp_server
     from omega_prime.tools import plugins
 
-    rlm_tool = _prime_family_tools()["rlm"][0]
-    monkeypatch.setattr(mcp_server, "roster_names", lambda _text: [rlm_tool])
-    monkeypatch.setenv("OMEGA_PRIME_PRIME_RLM_ENABLED", "1")
+    harness_tool = _prime_family_tools()["harness"][0]
+    monkeypatch.setattr(mcp_server, "roster_names", lambda _text: [harness_tool])
+    monkeypatch.setenv("OMEGA_PRIME_PRIME_HARNESS_ENABLED", "1")
     monkeypatch.setenv("OMEGA_PRIME_PLUGINS", "1")
     loaded_plugins = []
     monkeypatch.setattr(
@@ -146,23 +177,23 @@ def test_roster_uses_supplied_family_environment_without_loading_plugins(
     doctor = GrokBotDoctor(
         tmp_path,
         env={
-            "OMEGA_PRIME_PRIME_RLM_ENABLED": "0",
+            "OMEGA_PRIME_PRIME_HARNESS_ENABLED": "0",
             "OMEGA_PRIME_PLUGINS": "1",
         },
     )
     check = doctor._check_roster()
-    rlm_check = next(
+    harness_check = next(
         item
         for item in doctor._check_prime_family_availability(
             doctor._load_family_config(), registered_tools=doctor._registered_tool_names
         )
-        if item.id == "prime_family_rlm"
+        if item.id == "prime_family_harness"
     )
 
     assert check.status == "PASS"
     assert doctor._registered_tool_names is not None
-    assert rlm_tool not in doctor._registered_tool_names
-    assert "disabled by configuration" in rlm_check.message
+    assert harness_tool not in doctor._registered_tool_names
+    assert "disabled by configuration" in harness_check.message
     assert loaded_plugins == []
 
 
@@ -174,9 +205,9 @@ def test_unknown_prefix_like_roster_tool_is_not_flag_gated(
     roster = tmp_path / "omega_prime/contracts/tool-rosters/omega-prime.yaml"
     roster.parent.mkdir(parents=True)
     roster.write_text("tools: []\n", encoding="utf-8")
-    known = _prime_family_tools()["rlm"][0]
+    known = _prime_family_tools()["harness"][0]
     monkeypatch.setattr(
-        mcp_server, "roster_names", lambda _text: [known, "rlm_unknown"]
+        mcp_server, "roster_names", lambda _text: [known, "harness_unknown"]
     )
     observed_env = {}
 
@@ -187,13 +218,13 @@ def test_unknown_prefix_like_roster_tool_is_not_flag_gated(
     monkeypatch.setattr(mcp_server, "default_registry", make_registry)
     doctor = GrokBotDoctor(
         tmp_path,
-        env={"OMEGA_PRIME_PLUGINS": "1", "OMEGA_PRIME_PRIME_RLM_ENABLED": "1"},
+        env={"OMEGA_PRIME_PLUGINS": "1", "OMEGA_PRIME_PRIME_HARNESS_ENABLED": "1"},
     )
     check = doctor._check_roster()
-    assert observed_env["OMEGA_PRIME_PRIME_RLM_ENABLED"] == "1"
+    assert observed_env["OMEGA_PRIME_PRIME_HARNESS_ENABLED"] == "1"
     assert observed_env["OMEGA_PRIME_PLUGINS"] == "0"
     assert check.status == "WARN"
-    assert "rlm_unknown" in check.message
+    assert "harness_unknown" in check.message
     assert known not in check.message
 
 

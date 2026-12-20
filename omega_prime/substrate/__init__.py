@@ -10,6 +10,10 @@ landed. Upstream ground truth is `~/src/repos/agent-substrate`
 
 from __future__ import annotations
 
+from omega_prime.substrate.bridge import (
+    SubstrateBridgeClient,
+    SubstrateHindsightRecall,
+)
 from omega_prime.substrate.client import (
     EVENT_KINDS,
     MEMORY_KINDS,
@@ -21,7 +25,9 @@ from omega_prime.substrate.session import SubstrateSession
 __all__ = [
     "EVENT_KINDS",
     "MEMORY_KINDS",
+    "SubstrateBridgeClient",
     "SubstrateClient",
     "SubstrateError",
+    "SubstrateHindsightRecall",
     "SubstrateSession",
 ]

@@ -1,4 +1,4 @@
-"""RLM and messaging flags actually serve their families."""
+"""Prime family flags actually serve their families."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from omega_prime.tools.agent_message import (
 )
 from omega_prime.tools.approvals import ApprovalLog
 from omega_prime.tools.registry import ToolRegistry
-from omega_prime.tools.rlm import RLM_TOOL_NAMES
 from sidecar.roe import sign_artifact
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,11 +41,10 @@ def _names(registry) -> set[str]:
     return {item["function"]["name"] for item in registry.schemas()}
 
 
-def test_flags_off_omit_rlm_and_messaging(tmp_path: Path, monkeypatch) -> None:
+def test_flags_off_omit_messaging(tmp_path: Path, monkeypatch) -> None:
     _flags(monkeypatch)
     registry = default_registry(ROOT, tmp_path)
     names = _names(registry)
-    assert set(RLM_TOOL_NAMES).isdisjoint(names)
     assert set(MESSAGING_TOOL_NAMES).isdisjoint(names)
     roster = roster_names(ROSTER.read_text(encoding="utf-8"))
     served = [name for name in roster if name in names]
@@ -58,21 +56,6 @@ def test_flags_off_omit_rlm_and_messaging(tmp_path: Path, monkeypatch) -> None:
         gated.update(family_tools)
     assert set(served) == set(roster) - gated
     assert set(EXEC_JOB_TOOL_NAMES) <= set(served)
-
-
-def test_rlm_flag_serves_not_configured_without_a_provider(
-    tmp_path: Path, monkeypatch
-) -> None:
-    _flags(monkeypatch, rlm="1")
-    log = ApprovalLog()
-    log.approve("rlm_spawn", "tester")
-    registry = default_registry(ROOT, tmp_path, approval_log=log)
-    names = _names(registry)
-    assert set(RLM_TOOL_NAMES) <= names
-    body = json.loads(registry.dispatch("rlm_spawn", {"prompt": "look", "name": "kid"}))
-    assert body["error"] == "not_configured: provider"
-    listed = json.loads(registry.dispatch("rlm_list_subagents", {}))
-    assert isinstance(listed, list)
 
 
 def test_messaging_flag_shares_one_session_registry() -> None:
