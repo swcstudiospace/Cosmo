@@ -309,6 +309,7 @@ The table records names and purposes only.
 | `SUBSTRATE_TOKEN_GROK_BOT_FILE` | Names a protected file containing the Grokbot Substrate credential. |
 | `SUBSTRATE_URL` | Selects the Substrate service endpoint. |
 | `SUBSTRATE_URL_FILE` | Names a protected file containing the Substrate endpoint setting. |
+| `SWARM_ROOT` | Selects the agent-swarm checkout whose orch_plan/orch_status scripts the swarm bridge shells to. |
 | `T3MP3ST_BEARER_TOKEN` | Authenticates requests to the T3MP3ST gateway. |
 | `T3MP3ST_BEARER_TOKEN_FILE` | Names a protected file containing the T3MP3ST gateway credential. |
 | `TELEGRAM_BOT_TOKEN` | Authenticates the Telegram connector. |
