@@ -8,6 +8,8 @@ Omega Prime is one Grok programming bot (`swcstudiospace/omes-bot`). It ports th
 
 One Omega Prime agent runs Hermes, Omp, and Prime logic — loops, subagents, tools, skills, memory, and the rest of each runtime — so later tools, connectors, skills, memories, and routines have a real agent to attach to.
 
+**Port end-state (2026-12-20, three-agent port):** the sentence above is now historical. Prime Agent is retired — its submodule, kernel bindings, native bridge, pin file, and the `prime_*`/`rlm_*` roster families are deleted, and the repository has no git submodules. The agent core is an original clean-room reimplementation of Evot's patterns (owner ruling 2026-12-18: patterns only, no Evot code), with oh-my-pi mechanics and Hermes Agent subsystems ported under MIT attribution, all under the roster-contract invariant. The OP-native behaviour-port families (harness, goals, heartbeat, autonomous, messaging) remain. Full record: `.planning/phases/203-three-agent-port-closeout/123-SUMMARY.md`. The one remainder is the Purple Team slice (SPE-51566), gated behind SOTA Hardening per ruling C4.
+
 v2 milestone: that same agent, hardened the way OpenShell and AgentOS harden theirs — a declarative seat policy enforced at dispatch, a credential broker that keeps secrets out of transcripts, durable runs that resume after a crash, and real transports with structured traces. Still one in-process Python agent with one seat.
 
 v3 milestone: that hardened agent as a working Grok Bot — an X connector tool family with approval-gated publishing, an engagement sweep routine producing queued drafts, nightly learning through the curator, and an eval harness with CI.

@@ -24,19 +24,22 @@ the lanes that use them — the default Python-only path needs none of them:
 
 | Optional prerequisite | Needed for | Source |
 | --- | --- | --- |
-| `prime-agent/` submodule checkout at the pin | Full test suite, native extension, kernel tools | `omega_prime/contracts/prime-agent.pin.json`, `VENDOR.md` |
-| Rust toolchain per `VENDOR.md` + `cargo` | Building the native extension | `README.md#build-from-source-both-toolchains` |
-| Node `>= 22.19.0` | Red Team backend only | `redteam/package.json` `engines`, `docs/red-team.md` |
 | Browser backend / device executable / provider key | The tools that need them | They report `blocked` with the gap named; see `docs/local-validation.md` |
+
+Since the three-agent port landed (2026-12-20), this repository has no
+git submodules, no native extension, and no pin file: the `prime-agent/`
+and `redteam/` submodules, the Prime kernel and its Rust bridge were
+retired in Wave 7 of the port, so neither a Rust toolchain nor Node is
+needed for the default path.
 
 ## 2. Clone
 
 The repository is `swcstudiospace/Omega-Prime` (see `[project.urls]` in
-`pyproject.toml`). An ordinary clone leaves the tracked submodule checkouts
-empty, so clone recursively:
+`pyproject.toml`). It has no git submodules, so an ordinary clone is
+complete:
 
 ```bash
-git clone --recurse-submodules --branch <release-tag> https://github.com/swcstudiospace/Omega-Prime.git /workspace/omes-bot
+git clone --branch <release-tag> https://github.com/swcstudiospace/Omega-Prime.git /workspace/omes-bot
 cd /workspace/omes-bot
 ```
 
@@ -44,22 +47,6 @@ cd /workspace/omes-bot
 (checked 2026-10-19). Do not clone `main`. Substitute the tag when one
 is published. `/workspace/omes-bot` is the only install path the Bot
 instructions use.
-
-Inside an existing checkout, populate afterwards instead:
-
-```bash
-git submodule update --init --recursive
-```
-
-When the optional Red Team backend is not needed, initializing only Prime
-suffices:
-
-```bash
-git submodule update --init prime-agent
-```
-
-Never `git clone` a checkout manually into the `prime-agent/` or `redteam/`
-submodule paths; both are tracked gitlinks pinned in `VENDOR.md`.
 
 ## 3. Install
 
