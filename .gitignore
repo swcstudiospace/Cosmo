@@ -65,3 +65,8 @@ build/
 
 # Rust NIF build artifacts (regenerable; never tracked)
 omega_host/native/**/target/
+sidecar/reports/*
+!sidecar/reports/.gitkeep
+
+# Personal Bazel overrides, try-imported by .bazelrc (docs/bazel.md). Never commit.
+user.bazelrc
