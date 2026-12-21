@@ -48,6 +48,8 @@
 - [omp CLI agent in a Herdr pane](omp-cli-agent-herdr.md)
 - [ADR 0001: Prime merge architecture](adr/0001-prime-merge-architecture.md)
 - [ADR 0002: Prime runtime integration](adr/0002-prime-runtime-integration.md)
+- [ADR 0003: A Rattle core around a guest machine](adr/0003-rattle-core-around-a-guest-machine.md)
+- [Rattle core specification](rattle-core-spec.md)
 - [Tool catalog](tool-catalog.md)
 - [Greptile review and historical mirror](greptile.md)
 - [GitBook sync](gitbook-sync.md)
