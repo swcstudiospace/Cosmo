@@ -17,7 +17,11 @@ prompt takes ``"untrusted"``. The token, never the label, authorizes.
 from __future__ import annotations
 
 import builtins
+import json as _json
+import math as _math
+import time as _time
 from collections import deque
+from pathlib import Path as _Path
 from typing import Any
 
 from omega_prime.agent.conversation_loop import PromptItem, PromptStatus, RunHandle
@@ -1249,3 +1253,1290 @@ def apply_edit(content: str, old_text: str, new_text: str) -> str:
         raise ValueError(f"edit target is not unique: {count} matches")
     edited = normalized.replace(target, replacement, 1)
     return edited if ending == "lf" else edited.replace("\n", "\r\n")
+
+
+# ---------------------------------------------------------------------------
+# Wave 5 surfaces — pure-Python mirrors of the Rust modules, same
+# protocol and same outputs (outcomes and error messages
+# byte-identical). Rows: O-6 compact, E-2/PA-6 retry, E-4 spill,
+# PA-6 sse, PA-4 abort, PA-2/PA-3 response, PA-9 session engine,
+# E-3 tool registry.
+# ---------------------------------------------------------------------------
+
+# -- O-6: compaction mechanics -------------------------------------------
+
+SUPERSEDED_NOTICE = "[Superseded by a newer read of this file]"
+USELESS_NOTICE = "[Uneventful result elided]"
+MIN_PRUNE_TOKENS = 50
+MESSAGE_OVERHEAD_TOKENS = 4
+
+
+def estimate_text_tokens(text: str) -> int:
+    return -(-len(text) // 4)
+
+
+def _content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "text":
+                out.append(block.get("text", ""))
+            elif kind == "toolCall":
+                out.append(block.get("name", ""))
+                if "arguments" in block:
+                    out.append(
+                        _json.dumps(
+                            block["arguments"],
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            ensure_ascii=False,
+                        )
+                    )
+            elif kind == "thinking":
+                out.append(block.get("thinking", ""))
+        return "".join(out)
+    return ""
+
+
+def compact_count_message(message: Any) -> int:
+    content = message.get("content") if isinstance(message, dict) else None
+    return estimate_text_tokens(_content_text(content)) + MESSAGE_OVERHEAD_TOKENS
+
+
+def _calculate_context_tokens(usage: dict) -> int:
+    get = lambda key: usage.get(key, 0) or 0  # noqa: E731
+    if "contextTokens" in usage and usage["contextTokens"] is not None:
+        return max(0, usage["contextTokens"])
+    orch = usage.get("orchestration") or {}
+    orch_total = (
+        (orch.get("input", 0) or 0)
+        + (orch.get("output", 0) or 0)
+        + (orch.get("cacheRead", 0) or 0)
+    )
+    total = get("totalTokens")
+    raw = total if total != 0 else get("input") + get("output") + get("cacheRead") + get("cacheWrite")
+    return max(0, raw - orch_total)
+
+
+def compact_calculate_context_tokens(usage: Any) -> int:
+    return _calculate_context_tokens(usage)
+
+
+def _has_context_token_usage(usage: dict) -> bool:
+    if usage.get("contextTokens") is not None:
+        return usage["contextTokens"] > 0
+    get = lambda key: usage.get(key, 0) or 0  # noqa: E731
+    return (
+        get("input") + get("cacheRead") + get("cacheWrite") > 0
+        or _calculate_context_tokens(usage) > get("output")
+    )
+
+
+def _is_usage_anchor(message: Any) -> bool:
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return False
+    if message.get("stopReason") in ("aborted", "error"):
+        return False
+    usage = message.get("usage")
+    return isinstance(usage, dict) and _has_context_token_usage(usage)
+
+
+def _find_usage_anchor(messages: list, from_index: int = 0, skip_pruned: bool = False):
+    rewrite_at = float("-inf")
+    if skip_pruned:
+        for message in messages:
+            if (
+                isinstance(message, dict)
+                and message.get("role") == "toolResult"
+                and message.get("prunedAt") is not None
+            ):
+                rewrite_at = max(rewrite_at, message["prunedAt"])
+    for index in range(len(messages) - 1, from_index - 1, -1):
+        message = messages[index]
+        if not _is_usage_anchor(message):
+            continue
+        if (message.get("timestamp") or 0) <= rewrite_at:
+            continue
+        return index, _calculate_context_tokens(message["usage"])
+    return None
+
+
+def compact_estimate_transcript(messages: Any) -> int:
+    anchor = _find_usage_anchor(list(messages), 0, False)
+    if anchor is not None:
+        index, tokens = anchor
+        total = max(0, tokens)
+        for message in list(messages)[index + 1 :]:
+            total += compact_count_message(message)
+        return total
+    return sum(compact_count_message(m) for m in messages)
+
+
+def compact_slice(messages: Any, budget: int) -> list:
+    kept: list = []
+    total = 0
+    for message in reversed(list(messages)):
+        count = compact_count_message(message)
+        if kept and total + count > budget:
+            break
+        total += count
+        kept.append(message)
+    kept.reverse()
+    return kept
+
+
+def _tool_call_index(messages: list) -> dict:
+    index: dict = {}
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "toolCall" and block.get("id"):
+                index[block["id"]] = (block.get("name", ""), block.get("arguments"))
+    return index
+
+
+def _replace_text_content(message: dict, notice: str) -> None:
+    message["content"] = [{"type": "text", "text": notice}]
+    message["pruned"] = True
+
+
+def _prune_superseded(messages: list, read_tools: list) -> tuple[list, int]:
+    import copy
+
+    calls = _tool_call_index(messages)
+    newest_for_key: dict[str, int] = {}
+    for position, message in enumerate(messages):
+        if not isinstance(message, dict) or message.get("role") != "toolResult":
+            continue
+        call_id = message.get("toolCallId")
+        if call_id not in calls:
+            continue
+        name, args = calls[call_id]
+        if name not in read_tools:
+            continue
+        newest_for_key[f"{name}:{wire_content_hash(args)}"] = position
+    out = copy.deepcopy(messages)
+    pruned = 0
+    for position, message in enumerate(out):
+        if not isinstance(message, dict) or message.get("role") != "toolResult":
+            continue
+        call_id = message.get("toolCallId")
+        if call_id not in calls:
+            continue
+        name, args = calls[call_id]
+        if name not in read_tools:
+            continue
+        if newest_for_key.get(f"{name}:{wire_content_hash(args)}") != position:
+            _replace_text_content(message, SUPERSEDED_NOTICE)
+            pruned += 1
+    return out, pruned
+
+
+_UNEVENTFUL = ("", "ok", "done", "success", "no output", "(no output)")
+
+
+def _prune_useless(messages: list) -> tuple[list, int]:
+    import copy
+
+    out = copy.deepcopy(messages)
+    pruned = 0
+    for message in out:
+        if not isinstance(message, dict) or message.get("role") != "toolResult":
+            continue
+        if compact_count_message(message) < MIN_PRUNE_TOKENS:
+            continue
+        text = _content_text(message.get("content"))
+        if text.strip().lower() in _UNEVENTFUL:
+            _replace_text_content(message, USELESS_NOTICE)
+            pruned += 1
+    return out, pruned
+
+
+def compact_prune(messages: Any, read_tools: Any = None) -> dict:
+    tools = list(read_tools) if read_tools is not None else ["read"]
+    pruned_messages, superseded = _prune_superseded(list(messages), tools)
+    pruned_messages, useless = _prune_useless(pruned_messages)
+    return {"messages": pruned_messages, "superseded": superseded, "useless": useless}
+
+
+class FallbackMessageTokenCache:
+    """Memoized per-message token counts, keyed by content hash."""
+
+    def __init__(self) -> None:
+        self._counts: dict[str, int] = {}
+
+    def count(self, message: Any) -> int:
+        key = wire_content_hash(message)
+        if key not in self._counts:
+            self._counts[key] = compact_count_message(message)
+        return self._counts[key]
+
+    def invalidate(self, message: Any) -> bool:
+        return self._counts.pop(wire_content_hash(message), None) is not None
+
+    def __len__(self) -> int:
+        return len(self._counts)
+
+
+# -- E-2 / PA-6: retry machinery ------------------------------------------
+
+_INITIAL_DELAY_MS = 2000.0
+_BACKOFF_MULTIPLIER = 2.0
+_MAX_DELAY_MS = 30_000.0
+
+
+def retry_delay_ms(max_retries: int, attempt: int, sample: float = 0.5) -> int:
+    exponent = min(max(0, attempt - 1), 2**31 - 1)
+    base_ms = _INITIAL_DELAY_MS * _BACKOFF_MULTIPLIER**exponent
+    capped_ms = min(base_ms, _MAX_DELAY_MS)
+    jitter = 0.8 + min(1.0, max(0.0, sample)) * 0.4
+    return int(capped_ms * jitter)
+
+
+def retry_schedule(max_retries: int, samples: Any) -> list[int]:
+    return [retry_delay_ms(max_retries, i + 1, s) for i, s in enumerate(samples)]
+
+
+_NON_OVERFLOW_PHRASES = ("rate limit", "too many requests", "throttl")
+
+_OVERFLOW_PHRASES = (
+    "context overflow",
+    "prompt is too long",
+    "request_too_large",
+    "request too large",
+    "request exceeds the maximum size",
+    "input is too long",
+    "exceeds the context window",
+    "maximum context length",
+    "exceeds the maximum number of tokens allowed",
+    "input token count",
+    "maximum prompt length",
+    "reduce the length of the messages",
+    "exceeds the maximum allowed input length",
+    "is longer than the model's context length",
+    "exceeds the limit of",
+    "prompt token count of",
+    "exceeds the available context size",
+    "greater than the context length",
+    "context window exceeds limit",
+    "context window exceeded",
+    "exceeded model token limit",
+    "too large for model with",
+    "model_context_window_exceeded",
+    "prompt too long",
+    "prompt exceeds max length",
+    "range of input length should be",
+    "but the configured context size is",
+    "context length exceeded",
+    "context_length_exceeded",
+    "too many tokens",
+    "token limit exceeded",
+)
+
+
+def is_context_overflow_message(message: str) -> bool:
+    lower = message.lower()
+    if any(p in lower for p in _NON_OVERFLOW_PHRASES):
+        return False
+    return any(p in lower for p in _OVERFLOW_PHRASES)
+
+
+def _is_context_overflow(status: Any, message: str) -> bool:
+    if status == 413:
+        return True
+    if status == 400 and message.strip() == "":
+        return True
+    return is_context_overflow_message(message)
+
+
+def _has_retryable_http_status(message: str) -> bool:
+    parts = message.split()
+    i = 0
+    while i < len(parts):
+        part = parts[i]
+        i += 1
+        if part.lower() != "http":
+            continue
+        if i >= len(parts):
+            return False
+        token = parts[i]
+        i += 1
+        start = 0
+        while start < len(token) and not token[start].isdigit():
+            start += 1
+        end = len(token)
+        while end > start and not token[end - 1].isdigit():
+            end -= 1
+        digits = token[start:end]
+        if len(digits) == 3 and digits.isdigit() and 500 <= int(digits) < 600:
+            return True
+    return False
+
+
+def _is_retryable_api_message(message: str) -> bool:
+    lower = message.lower()
+    return (
+        "rate limit" in lower
+        or "overloaded" in lower
+        or "try again" in lower
+        or "temporarily unavailable" in lower
+        or "timeout" in lower
+        or "timed out" in lower
+        or "internal server error" in lower
+        or "server error" in lower
+        or "server_error" in lower
+        or "bad gateway" in lower
+        or "service unavailable" in lower
+        or "gateway timeout" in lower
+        or "stream interrupted" in lower
+        or "please retry" in lower
+        or "upstream request failed" in lower
+        or "upstream error" in lower
+        or "empty response from provider" in lower
+        or _has_retryable_http_status(lower)
+    )
+
+
+def classify_provider_error(status: Any, message: str, error_type: Any = None) -> str:
+    if _is_context_overflow(status, message):
+        return "context_overflow"
+    if error_type == "rate_limit_error":
+        return "rate_limited"
+    if error_type == "overloaded_error":
+        return "overloaded"
+    if error_type in ("authentication_error", "permission_error"):
+        return "auth"
+    if error_type == "not_found_error":
+        return "model_not_found"
+    if error_type == "invalid_request_error":
+        return "invalid_request"
+    if status == 429:
+        return "rate_limited"
+    if status == 529:
+        return "overloaded"
+    if status in (401, 403):
+        return "auth"
+    if status == 404:
+        return "model_not_found"
+    if status == 408:
+        return "transient"
+    if isinstance(status, int) and 500 <= status < 600:
+        return "transient"
+    if isinstance(status, int) and 400 <= status < 500:
+        return "invalid_request"
+    return "transient" if _is_retryable_api_message(message) else "other"
+
+
+def should_retry_error(error_class: str, message: str) -> bool:
+    if error_class in ("transient", "quota_limited", "rate_limited", "overloaded"):
+        return True
+    if error_class in ("model_not_found", "invalid_request"):
+        return False
+    if error_class == "api":
+        return not is_context_overflow_message(message) and _is_retryable_api_message(message)
+    return False
+
+
+def _days_from_civil(y: int, m: int, d: int) -> int:
+    y = y - 1 if m <= 2 else y
+    era = (y if y >= 0 else y - 399) // 400
+    yoe = y - era * 400
+    mp = (m + 9) % 12
+    doy = (153 * mp + 2) // 5 + d - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _parse_http_date(raw: str):
+    parts = raw.split()
+    if len(parts) < 6:
+        return None
+    try:
+        day = int(parts[1])
+        month = _MONTHS[parts[2].lower()]
+        year = int(parts[3])
+        h, m, s = (int(x) for x in parts[4].split(":")[:3])
+    except (ValueError, KeyError, IndexError):
+        return None
+    days = _days_from_civil(year, month, day)
+    return (days * 86400 + h * 3600 + m * 60 + s) * 1000
+
+
+def parse_retry_after_ms(headers: Any, now_ms: int):
+    items = list(headers.items()) if isinstance(headers, dict) else []
+
+    def header_value(name: str):
+        for key, value in items:
+            if isinstance(key, str) and key.lower() == name:
+                return value
+        return None
+
+    value = header_value("retry-after-ms")
+    if value is not None:
+        try:
+            ms = float(value)
+            if _math.isfinite(ms) and ms >= 0:
+                return int(ms)
+        except (TypeError, ValueError):
+            pass
+    raw = header_value("retry-after")
+    if raw is None:
+        return None
+    try:
+        seconds = float(raw)
+        if _math.isfinite(seconds) and seconds >= 0:
+            return int(seconds * 1000.0)
+    except (TypeError, ValueError):
+        pass
+    date_ms = _parse_http_date(str(raw))
+    if date_ms is None:
+        return None
+    return max(0, date_ms - now_ms)
+
+
+# -- E-4: spill -------------------------------------------------------------
+
+MAX_TOOL_RESULT_BYTES = 100_000
+DEFAULT_PREVIEW_BYTES = 4_000
+
+
+def _sanitize_key(key: str) -> str:
+    return "".join(
+        c if (c.isascii() and c.isalnum()) or c in "-_" else "_" for c in key
+    )
+
+
+def _make_preview(text: str, max_bytes: int) -> str:
+    raw = text.encode()
+    if len(raw) <= max_bytes:
+        return text
+    head = raw[:max_bytes].decode("utf-8", "ignore")
+    cut = head.rfind("\n")
+    return head[:cut] if cut >= 0 else head
+
+
+class FallbackSpillStore:
+    """Local filesystem spill (Evot `FsSpill`, synchronous mirror)."""
+
+    def __init__(
+        self,
+        dir: str,
+        threshold_bytes: Any = None,
+        preview_bytes: Any = None,
+    ) -> None:
+        self._dir = _Path(dir)
+        self._threshold = (
+            MAX_TOOL_RESULT_BYTES if threshold_bytes is None else threshold_bytes
+        )
+        self._preview = DEFAULT_PREVIEW_BYTES if preview_bytes is None else preview_bytes
+
+    def path_for_key(self, key: str) -> str:
+        return str(self._dir / f"{_sanitize_key(key)}.txt")
+
+    def spill_text(self, key: str, text: str) -> dict:
+        path = _Path(self.path_for_key(key))
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise ValueError(f"spill io: {exc}") from exc
+        return {
+            "path": str(path),
+            "size_bytes": len(text.encode()),
+            "preview": _make_preview(text, self._preview),
+        }
+
+    def spill(self, key: str, text: str):
+        if len(text.encode()) <= self._threshold:
+            return None
+        return self.spill_text(key, text)
+
+
+# -- PA-6: SSE decoding ------------------------------------------------------
+
+
+class FallbackSseDecoder:
+    """Incremental SSE decoder (pa-ai `SseDecoder` mirror)."""
+
+    def __init__(self) -> None:
+        self._event = None
+        self._data: list[str] = []
+        self._raw: list[str] = []
+        self._buffer = ""
+
+    def _flush(self):
+        if self._event is None and not self._data:
+            return None
+        event = {"event": self._event, "data": "\n".join(self._data), "raw": self._raw}
+        self._event = None
+        self._data = []
+        self._raw = []
+        return event
+
+    def _decode_line(self, line: str):
+        if line == "":
+            return self._flush()
+        self._raw.append(line)
+        if line.startswith(":"):
+            return None
+        if ":" in line:
+            name, value = line.split(":", 1)
+            if value.startswith(" "):
+                value = value[1:]
+        else:
+            name, value = line, ""
+        if name == "event":
+            self._event = value
+        elif name == "data":
+            self._data.append(value)
+        return None
+
+    def push_text(self, text: str) -> list:
+        index = len(self._buffer)
+        if self._buffer.endswith("\r"):
+            index -= 1
+        self._buffer += text
+        events = []
+        line_start = 0
+        while index < len(self._buffer):
+            char = self._buffer[index]
+            nxt = self._buffer[index + 1] if index + 1 < len(self._buffer) else None
+            if char == "\r" and nxt == "\n":
+                break_len = 2
+            elif char == "\r" and nxt is None:
+                break
+            elif char in ("\r", "\n"):
+                break_len = 1
+            else:
+                index += 1
+                continue
+            event = self._decode_line(self._buffer[line_start:index])
+            if event is not None:
+                events.append(event)
+            index += break_len
+            line_start = index
+        self._buffer = self._buffer[line_start:]
+        return events
+
+    def finish(self) -> list:
+        events = []
+        if self._buffer:
+            line = self._buffer
+            self._buffer = ""
+            if line.endswith("\r"):
+                line = line[:-1]
+            event = self._decode_line(line)
+            if event is not None:
+                events.append(event)
+        flushed = self._flush()
+        if flushed is not None:
+            events.append(flushed)
+        return events
+
+
+# -- PA-4: abort --------------------------------------------------------------
+
+ABORT_ERROR_MESSAGE = "Request was aborted"
+
+
+class FallbackAbortFlag:
+    """A sticky, idempotent abort signal (pa-agent `AbortSignal`)."""
+
+    def __init__(self) -> None:
+        self._aborted = False
+
+    def abort(self) -> None:
+        self._aborted = True
+
+    def is_aborted(self) -> bool:
+        return self._aborted
+
+    def check(self) -> None:
+        if self._aborted:
+            raise ValueError(ABORT_ERROR_MESSAGE)
+
+
+def settle_post_turn(error: Any, signal_aborted: bool) -> str:
+    if error is None:
+        return "completed"
+    if signal_aborted and error == ABORT_ERROR_MESSAGE:
+        return "aborted"
+    return "error"
+
+
+def aborted_assistant_message(partial: Any, api: str, provider: str, model: str) -> dict:
+    partial = partial if isinstance(partial, dict) else {}
+
+    def pick(key: str, fallback: str):
+        return partial.get(key, fallback)
+
+    return {
+        "role": "assistant",
+        "content": partial.get("content", [{"type": "text", "text": ""}]),
+        "api": pick("api", api),
+        "provider": pick("provider", provider),
+        "model": pick("model", model),
+        "responseModel": None,
+        "responseId": None,
+        "diagnostics": None,
+        "usage": partial.get(
+            "usage",
+            {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0},
+        ),
+        "stopReason": "aborted",
+        "stopReasonRaw": None,
+        "errorMessage": ABORT_ERROR_MESSAGE,
+    }
+
+
+# -- PA-2 / PA-3: response assembly + tool pairing ----------------------------
+
+
+class FallbackResponseAssembler:
+    """Accumulates one streamed assistant response into a message."""
+
+    def __init__(self) -> None:
+        self._blocks: list[dict] = []
+        self._open: Any = None
+        self._stop_reason = None
+        self._usage = None
+        self._error_message = None
+        self._started = False
+        self._finished = False
+
+    def _open_block(self, block: dict) -> None:
+        self._blocks.append(block)
+        self._open = block
+
+    def _append_text(self, kind: str, delta: str) -> None:
+        if self._open is not None and self._open.get("type") == kind:
+            key = "text" if kind == "text" else "thinking"
+            self._open[key] += delta
+            return
+        key = "text" if kind == "text" else "thinking"
+        self._open_block({"type": kind, key: delta})
+
+    def push(self, event: Any) -> None:
+        kind = event.get("type", "") if isinstance(event, dict) else ""
+        delta = event.get("delta", "") if isinstance(event, dict) else ""
+        if kind == "start":
+            self._started = True
+        elif kind == "text_start":
+            self._open_block({"type": "text", "text": ""})
+        elif kind == "text_delta":
+            self._append_text("text", delta)
+        elif kind == "text_end":
+            self._open = None
+        elif kind == "thinking_start":
+            self._open_block({"type": "thinking", "thinking": ""})
+        elif kind == "thinking_delta":
+            self._append_text("thinking", delta)
+        elif kind == "thinking_end":
+            self._open = None
+        elif kind == "toolcall_start":
+            self._open_block(
+                {
+                    "type": "toolCall",
+                    "id": event.get("id", ""),
+                    "name": event.get("name", ""),
+                    "_args_text": "",
+                }
+            )
+        elif kind == "toolcall_delta":
+            if self._open is not None and self._open.get("type") == "toolCall":
+                self._open["_args_text"] += delta
+        elif kind == "toolcall_end":
+            self._open = None
+        elif kind == "done":
+            self._stop_reason = event.get("stop_reason")
+            if "usage" in event:
+                self._usage = event["usage"]
+            self._finished = True
+        elif kind == "error":
+            self._stop_reason = event.get("stop_reason", "error")
+            self._error_message = event.get("error_message")
+            self._finished = True
+
+    def _block_value(self, block: dict) -> dict:
+        if block["type"] == "toolCall":
+            raw = block.get("_args_text", "")
+            try:
+                arguments = _json.loads(raw)
+            except (ValueError, TypeError):
+                arguments = raw
+            return {
+                "type": "toolCall",
+                "id": block["id"],
+                "name": block["name"],
+                "arguments": arguments,
+            }
+        return dict(block)
+
+    def _message(self, stop_reason: Any) -> dict:
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "content": [self._block_value(b) for b in self._blocks],
+        }
+        if stop_reason is not None:
+            message["stopReason"] = stop_reason
+        if self._usage is not None:
+            message["usage"] = self._usage
+        if self._error_message is not None:
+            message["errorMessage"] = self._error_message
+        return message
+
+    def partial(self) -> dict:
+        return self._message(None)
+
+    def finish(self) -> dict:
+        return self._message(self._stop_reason if self._stop_reason else "stop")
+
+    def tool_calls(self) -> list:
+        return [
+            self._block_value(b) for b in self._blocks if b.get("type") == "toolCall"
+        ]
+
+    def is_finished(self) -> bool:
+        return self._finished
+
+
+def validate_tool_pairing(calls: Any, results: Any) -> list[str]:
+    problems: list[str] = []
+    call_ids: list[str] = []
+    for call in calls:
+        call_id = call.get("id", "")
+        if call_id in call_ids:
+            problems.append(f"duplicate tool call id: {call_id}")
+        else:
+            call_ids.append(call_id)
+    answered: list[str] = []
+    for result in results:
+        call_id = result.get("toolCallId", "")
+        if call_id not in call_ids:
+            problems.append(f"orphan tool result for call: {call_id}")
+        elif call_id in answered:
+            problems.append(f"duplicate tool result for call: {call_id}")
+        else:
+            answered.append(call_id)
+    for call_id in call_ids:
+        if call_id not in answered:
+            problems.append(f"missing tool result for call: {call_id}")
+    return problems
+
+
+def make_tool_result_message(
+    tool_call_id: str,
+    tool_name: str,
+    text: str,
+    is_error: bool = False,
+    timestamp: float = 0.0,
+) -> dict:
+    return {
+        "role": "toolResult",
+        "toolCallId": tool_call_id,
+        "toolName": tool_name,
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
+        "timestamp": timestamp,
+    }
+
+
+# -- PA-9: session engine ------------------------------------------------------
+
+MAX_INBOX_ITEMS = 512
+MAX_INBOX_BYTES = 4 * 1024 * 1024
+
+
+class FallbackSessionInbox:
+    """The bounded session inbox (pa-core `SessionInbox` mechanics)."""
+
+    def __init__(self) -> None:
+        self._items: list[dict] = []
+        self._next_number = 1
+        self._total_bytes = 0
+
+    def push(self, kind: str, text: str, arrived_at_ms: int = 0) -> dict:
+        if len(self._items) >= MAX_INBOX_ITEMS:
+            raise RuntimeError(f"inbox full: item limit {MAX_INBOX_ITEMS} reached")
+        if self._total_bytes + len(text.encode()) > MAX_INBOX_BYTES:
+            raise RuntimeError(f"inbox full: byte limit {MAX_INBOX_BYTES} reached")
+        item = {
+            "id": f"inbox-{self._next_number}",
+            "kind": kind,
+            "text": text,
+            "arrived_at_ms": arrived_at_ms,
+            "read": False,
+        }
+        self._next_number += 1
+        self._total_bytes += len(text.encode())
+        self._items.append(item)
+        return dict(item)
+
+    def read(self, kind: Any = None) -> list:
+        out = []
+        for item in self._items:
+            if item["read"]:
+                continue
+            if kind is not None and item["kind"] != kind:
+                continue
+            item["read"] = True
+            out.append(dict(item))
+        return out
+
+    def waiting(self) -> list:
+        return [dict(item) for item in self._items if not item["read"]]
+
+    def waiting_ids(self) -> list:
+        return [item["id"] for item in self._items if not item["read"]]
+
+    def is_waiting(self, id: str) -> bool:
+        return any(item["id"] == id and not item["read"] for item in self._items)
+
+    def remove_kind(self, kind: str) -> int:
+        before = len(self._items)
+        self._total_bytes -= sum(
+            len(item["text"].encode()) for item in self._items if item["kind"] == kind
+        )
+        self._items = [item for item in self._items if item["kind"] != kind]
+        return before - len(self._items)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+class FallbackTurnBoundaryLog:
+    """Turn-boundary bookkeeping: one open boundary at a time."""
+
+    def __init__(self) -> None:
+        self._boundaries: list[dict] = []
+        self._next_turn = 1
+
+    def begin_turn(self, at: float) -> int:
+        turn = self._next_turn
+        self._next_turn += 1
+        self._boundaries.append(
+            {"turn": turn, "started_at": at, "ended_at": None, "message_count": 0}
+        )
+        return turn
+
+    def end_turn(self, at: float, message_count: int) -> bool:
+        for boundary in reversed(self._boundaries):
+            if boundary["ended_at"] is None:
+                boundary["ended_at"] = at
+                boundary["message_count"] = message_count
+                return True
+        return False
+
+    def current_turn(self):
+        for boundary in reversed(self._boundaries):
+            if boundary["ended_at"] is None:
+                return boundary["turn"]
+        return None
+
+    def boundaries(self) -> list:
+        return [dict(b) for b in self._boundaries]
+
+
+class FallbackAutoRetry:
+    """The session auto-retry decision + event surface (pa-core)."""
+
+    def __init__(self, max_attempts: int) -> None:
+        self._max_attempts = max_attempts
+        self._attempt = 0
+
+    def record_failure(self, error_message: str, delay_ms: int, backup_model: Any = None):
+        if self._attempt >= self._max_attempts:
+            return None
+        self._attempt += 1
+        reason = (
+            {"kind": "backup", "backup_model": backup_model}
+            if backup_model is not None
+            else {"kind": "quick"}
+        )
+        return {
+            "type": "auto_retry_start",
+            "attempt": self._attempt,
+            "max_attempts": self._max_attempts,
+            "delay_ms": delay_ms,
+            "error_message": error_message,
+            "reason": reason,
+        }
+
+    def record_end(
+        self,
+        aborted: bool,
+        success: bool,
+        final_error: Any = None,
+        restored_model: Any = None,
+    ) -> dict:
+        return {
+            "type": "auto_retry_end",
+            "aborted": aborted,
+            "success": success,
+            "attempt": self._attempt,
+            "final_error": None if success else final_error,
+            "restored_model": restored_model,
+        }
+
+    def attempt(self) -> int:
+        return self._attempt
+
+    def reset(self) -> None:
+        self._attempt = 0
+
+
+class FallbackDecisionLog:
+    """Append-only decision records (pa-core decision mechanics)."""
+
+    def __init__(self) -> None:
+        self._records: list[dict] = []
+        self._next_seq = 1
+
+    def record(self, kind: str, detail: Any) -> int:
+        seq = self._next_seq
+        self._next_seq += 1
+        self._records.append(
+            {"seq": seq, "kind": kind, "detail": detail, "at": _time.time()}
+        )
+        return seq
+
+    def query(self, kind: Any = None) -> list:
+        return [
+            dict(r) for r in self._records if kind is None or r["kind"] == kind
+        ]
+
+    def __len__(self) -> int:
+        return len(self._records)
+
+
+def goal_continuation_decision(
+    owned: bool,
+    trigger: str,
+    owes_continuation: bool,
+    work_unsettled: bool,
+    mint_succeeds: bool,
+    last_turn_failed: bool,
+) -> dict:
+    if not owned:
+        return {"decision": "not_owned", "drop_failed_pair": False}
+    if trigger == "owed_retry" and not owes_continuation:
+        return {"decision": "nothing_owed", "drop_failed_pair": False}
+    if work_unsettled:
+        return {"decision": "owed", "drop_failed_pair": False}
+    if mint_succeeds:
+        return {"decision": "minted", "drop_failed_pair": last_turn_failed}
+    return {"decision": "not_minted", "drop_failed_pair": last_turn_failed}
+
+
+SESSION_FORKED_CUSTOM_TYPE = "session_forked"
+
+
+def fork_notice_message(active_log: str, origin_log: str) -> dict:
+    active = active_log.replace("\\", "/")
+    origin = origin_log.replace("\\", "/")
+    return {
+        "customType": SESSION_FORKED_CUSTOM_TYPE,
+        "content": (
+            '<harness_notice kind="session_forked">\n'
+            f"This session was forked from {origin}.\n"
+            "Current active conversation log (supersedes any earlier "
+            f"conversation log path): {active}\n"
+            "</harness_notice>"
+        ),
+        "display": False,
+        "details": {
+            "activeConversationLog": active,
+            "originConversationLog": origin,
+        },
+    }
+
+
+def branch_has_notice(entries: Any, active_log: str) -> bool:
+    active = active_log.replace("\\", "/")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("customType") != SESSION_FORKED_CUSTOM_TYPE:
+            continue
+        details = entry.get("details") or {}
+        if details.get("activeConversationLog") == active:
+            return True
+    return False
+
+
+class FallbackSemanticEdgeLog:
+    """The semantic-edge recorder's event vocabulary, in memory."""
+
+    def __init__(self, session_id: str) -> None:
+        self._session_id = session_id
+        self._events: list[dict] = []
+        self._turn_retry_prepared = False
+        self._last_request_id = None
+
+    def record_session_registered(
+        self, parent_session_id: Any = None, spawned_by_request_id: Any = None
+    ) -> None:
+        event: dict[str, Any] = {
+            "type": "session_registered",
+            "session_id": self._session_id,
+        }
+        if parent_session_id is not None:
+            event["parent_session_id"] = parent_session_id
+        if spawned_by_request_id is not None:
+            event["spawned_by_request_id"] = spawned_by_request_id
+        self._events.append(event)
+
+    def record_request_started(self, request_id: str) -> None:
+        self._last_request_id = request_id
+        if self._turn_retry_prepared:
+            self._turn_retry_prepared = False
+            return
+        self._events.append(
+            {
+                "type": "request_started",
+                "request_id": request_id,
+                "session_id": self._session_id,
+            }
+        )
+
+    def record_request_finished(self, request_id: str) -> None:
+        self._events.append({"type": "request_finished", "request_id": request_id})
+
+    def record_request_failed(self, request_id: str) -> None:
+        self._events.append({"type": "request_failed", "request_id": request_id})
+
+    def prepare_turn_retry(self) -> None:
+        self._turn_retry_prepared = True
+
+    def clear_turn_retry(self) -> None:
+        self._turn_retry_prepared = False
+
+    def record_child_returned(self, child_session_id: str) -> None:
+        self._events.append(
+            {
+                "type": "child_returned",
+                "session_id": self._session_id,
+                "child_session_id": child_session_id,
+                "request_id": self._last_request_id,
+            }
+        )
+
+    def record_child_cancelled(self, child_session_id: str, reason: str) -> None:
+        self._events.append(
+            {
+                "type": "child_cancelled",
+                "session_id": self._session_id,
+                "child_session_id": child_session_id,
+                "request_id": self._last_request_id,
+                "reason": reason,
+            }
+        )
+
+    def events(self) -> list:
+        return [dict(e) for e in self._events]
+
+    def last_committed_request_id(self):
+        return self._last_request_id
+
+
+class FallbackCompactionTraceLog:
+    """The compaction trace sink as a bounded in-memory log."""
+
+    def __init__(self) -> None:
+        self._entries: deque = deque(maxlen=1024)
+
+    def trace(self, phase: str, detail: Any) -> None:
+        self._entries.append({"phase": phase, "detail": detail, "at": _time.time()})
+
+    def entries(self) -> list:
+        return [dict(e) for e in self._entries]
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+# -- E-3: tool registry mechanics ----------------------------------------------
+
+
+def _resolve_name(definition: dict, model: str) -> str:
+    if "claude" in model.lower() and definition.get("claude_name"):
+        return definition["claude_name"]
+    return definition["name"]
+
+
+def resolve_tool_refs(text: str, tools: Any, model: str) -> str:
+    if "{{" not in text:
+        return text
+    out: list[str] = []
+    rest = text
+    while True:
+        start = rest.find("{{")
+        if start == -1:
+            break
+        out.append(rest[:start])
+        after = rest[start + 2 :]
+        end = after.find("}}")
+        if end == -1:
+            out.append("{{")
+            rest = after
+            break
+        key = after[:end].strip()
+        resolved = key
+        for tool in tools:
+            if tool.get("name") == key:
+                resolved = _resolve_name(tool, model)
+                break
+        out.append(resolved)
+        rest = after[end + 2 :]
+    out.append(rest)
+    return "".join(out)
+
+
+def normalize_aliases(input: Any, aliases: Any) -> Any:
+    if not isinstance(input, dict):
+        return input
+    normalized = dict(input)
+    items = aliases.items() if isinstance(aliases, dict) else aliases
+    for canonical, alt_names in items:
+        if canonical in normalized:
+            continue
+        for alt in alt_names:
+            if alt in normalized:
+                normalized[canonical] = normalized.pop(alt)
+                break
+    return normalized
+
+
+def _floor_head(text: str, max_bytes: int) -> str:
+    return text.encode()[:max_bytes].decode("utf-8", "ignore")
+
+
+def _ceil_tail(text: str, max_bytes: int) -> str:
+    raw = text.encode()
+    if len(raw) <= max_bytes:
+        return text
+    tail = raw[len(raw) - max_bytes :]
+    while tail and 0x80 <= tail[0] < 0xC0:
+        tail = tail[1:]
+    return tail.decode("utf-8", "ignore")
+
+
+def truncate_error(text: str) -> str:
+    max_bytes, half = 10_000, 5_000
+    raw = text.encode()
+    if len(raw) <= max_bytes:
+        return text
+    head = _floor_head(text, half)
+    tail = _ceil_tail(text, half)
+    truncated = len(raw) - len(head.encode()) - len(tail.encode())
+    return f"{head}\n\n... [{truncated} characters truncated] ...\n\n{tail}"
+
+
+def truncate_tool_text(text: str, max_bytes: int) -> str:
+    raw = text.encode()
+    if len(raw) <= max_bytes:
+        return text
+    half = max_bytes // 2
+    head = _floor_head(text, half)
+    tail = _ceil_tail(text, half)
+    omitted = len(raw) - len(head.encode()) - len(tail.encode())
+    return f"{head}\n\n... [{omitted} bytes truncated] ...\n\n{tail}"
+
+
+def cap_tool_result_content(content: Any, max_bytes: int) -> list:
+    content = list(content)
+    is_text = lambda b: isinstance(b, dict) and b.get("type") == "text"  # noqa: E731
+    total = sum(len(b.get("text", "").encode()) for b in content if is_text(b))
+    if total <= max_bytes:
+        return content
+    if max_bytes == 0:
+        return [b for b in content if not is_text(b)]
+    merged_parts: list[str] = []
+    first_text_idx = None
+    for i, block in enumerate(content):
+        if is_text(block):
+            if first_text_idx is None:
+                first_text_idx = i
+            if merged_parts:
+                merged_parts.append("\n")
+            merged_parts.append(block.get("text", ""))
+    truncated = truncate_tool_text("".join(merged_parts), max_bytes)
+    result = []
+    text_emitted = False
+    for i, block in enumerate(content):
+        if is_text(block):
+            if i == first_text_idx and not text_emitted:
+                result.append({"type": "text", "text": truncated})
+                text_emitted = True
+        else:
+            result.append(block)
+    return result
+
+
+class FallbackToolRegistry:
+    """Canonical-name tool registry with per-model presented names."""
+
+    def __init__(self, definitions: Any = None) -> None:
+        self._tools: list[dict] = []
+        for definition in definitions or []:
+            self.register(definition)
+
+    def register(self, definition: Any) -> None:
+        definition = dict(definition)
+        for i, existing in enumerate(self._tools):
+            if existing["name"] == definition["name"]:
+                self._tools[i] = definition
+                return
+        self._tools.append(definition)
+
+    def get(self, name: str):
+        for tool in self._tools:
+            if tool["name"] == name:
+                return self._definition_value(tool)
+        return None
+
+    def find_presented(self, presented: str, model: str):
+        for tool in self._tools:
+            if tool["name"] == presented or _resolve_name(tool, model) == presented:
+                return self._definition_value(tool)
+        return None
+
+    @staticmethod
+    def _definition_value(tool: dict) -> dict:
+        value = {"name": tool["name"], "description": tool.get("description", "")}
+        if tool.get("claude_name"):
+            value["claude_name"] = tool["claude_name"]
+        return value
+
+    def names(self) -> list:
+        return [t["name"] for t in self._tools]
+
+    def definitions(self) -> list:
+        return [self._definition_value(t) for t in self._tools]
+
+    def resolve_tool_refs(self, text: str, model: str) -> str:
+        return resolve_tool_refs(text, self._tools, model)
+
+    def normalize_arguments(self, tool_name: str, args: Any) -> Any:
+        for tool in self._tools:
+            if tool["name"] == tool_name:
+                return normalize_aliases(args, tool.get("aliases", {}))
+        return args
+
+    def __len__(self) -> int:
+        return len(self._tools)

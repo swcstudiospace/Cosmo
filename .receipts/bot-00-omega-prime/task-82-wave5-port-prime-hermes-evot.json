@@ -1,0 +1,90 @@
+{
+  "base": "rust-core/port-oh-my-pi @ 73ede5d5 (PR #184, draft)",
+  "bot": "bot-00-omega-prime",
+  "branch": "rust-core/port-wave5",
+  "claims": [
+    "Matrix rows PA-2, PA-3, PA-4, PA-6, PA-9 (prime-agent), H-1..H-7 (hermes-agent), E-1, E-2, E-3, E-4, E-7 (Evot), O-6, O-7, O-9 (oh-my-pi) landed; PA-2 converged with the W4 turn cycle rather than forking a second loop engine",
+    "Every native W5 behaviour is mirrored by the pure-Python fallback; the conformance suite runs identical scenarios against both engines and passes in both configurations (108 tests parametrized over both)",
+    "No PR #149 contract types changed; the golden schema is untouched and its drift check is green",
+    "capabilities() reports compact: true on both engines",
+    "H-2: Hermes yolo mechanics are ported but every enable path on the gate raises YoloNotEnabledError unless the gate is constructed with yolo_owner_approved=True; approvals still gate (prepared owner decision in the phase record)",
+    "H-5 code execution contains no subprocess/shell/socket code; execution exists only through an injected runner (estate seam posture)",
+    "H-7 composes with compaction_planner.plan_compaction and does not replace it"
+  ],
+  "commands": [
+    {
+      "command": "cargo test -p omega-core (local)",
+      "exit_code": 0,
+      "result": "75 passed, 0 failed (62 unit incl. W5 modules compact/retry/spill/sse/abort/response/session_engine/tool_registry + 3 schema + 10 loop integration)"
+    },
+    {
+      "command": "cargo test -p omega-core (Texas, sources md5-verified identical, 30 files)",
+      "exit_code": 0,
+      "result": "75 passed, 0 failed"
+    },
+    {
+      "command": "cargo clippy --workspace --all-targets (local and Texas)",
+      "exit_code": 0,
+      "result": "clean, 0 warnings on both hosts"
+    },
+    {
+      "command": "cargo build -p omega-core-py --release; cp lib_native.so omega_prime/_native.abi3.so",
+      "exit_code": 0,
+      "result": "cdylib built and placed; native configuration importable"
+    },
+    {
+      "command": "pytest omega_prime/tests/test_native_wave5_conformance.py (native configuration)",
+      "exit_code": 0,
+      "result": "108 passed"
+    },
+    {
+      "command": "pytest test_native_wave5_conformance + test_native_contract_schema + test_native_loop_conformance + test_native_omp_port_conformance (native configuration)",
+      "exit_code": 0,
+      "result": "197 passed, 0 failed"
+    },
+    {
+      "command": "pytest same four suites (fallback-only configuration, _native.abi3.so moved aside)",
+      "exit_code": 0,
+      "result": "99 passed, 2 skipped (pre-existing W3/W4 conditional skips); golden-schema drift check green in both configurations"
+    },
+    {
+      "command": "pytest omega_prime/tests/test_agent_wave5_ports.py",
+      "exit_code": 0,
+      "result": "30 passed (H-1..H-7, O-9, E-7, provider patterns, code-execution lifecycle/RPC, memory contracts, approval gate + yolo owner gate)"
+    },
+    {
+      "command": "ruff check on all touched Python files",
+      "exit_code": 0,
+      "result": "clean"
+    },
+    {
+      "command": "python3 -m omega_prime.tooling.catalog --check; plugin --check; prompt_format --check; assemble-prompts.sh --check",
+      "exit_code": 0,
+      "result": "all current / up to date"
+    },
+    {
+      "command": "pytest omega_prime/tests/test_docs.py omega_prime/tests/test_public_repo.py -q",
+      "exit_code": 0,
+      "result": "33 passed"
+    },
+    {
+      "command": "qua_gates_run via custom.omega-prime helper (programme receipts/qua_gates_run_w5.out)",
+      "exit_code": 0,
+      "result": "evals 26/26 PASS (exit 0), assemble PASS (exit 0), suite leg timed out at the helper's 600 s bound (exit 127) \u2014 the recorded baseline from Waves 3 and 4; no full-suite verdict claimed"
+    },
+    {
+      "command": "lead_roster_status via custom.omega-prime helper (programme receipts/lead_roster_status_w5.out)",
+      "exit_code": 0,
+      "result": "roster returned, exit 0"
+    }
+  ],
+  "task": "task-82-wave5-port-prime-hermes-evot",
+  "unverified": [
+    "rule adherence by future agents",
+    "This PR's CI state (not checked at record time)",
+    "Full Python suite green verdict (gates suite leg times out at the helper's 600 s bound \u2014 recorded baseline, same as Waves 3 and 4)",
+    "Spill I/O error message inner text parity (OS error rendering differs by runtime; type and 'spill io: ' prefix asserted \u2014 phase record divergence 5)",
+    "PA-9 host-side remainders (JSONL journals, decision_api protocol, ACP headers, auto_refine_trigger) \u2014 deliberately deferred to the W6 wiring wave",
+    "No live provider call was made through any W5 surface"
+  ]
+}

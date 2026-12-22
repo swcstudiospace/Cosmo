@@ -29,26 +29,59 @@ __all__ = [
     "CONTRACT_VERSION",
     "EVENT_DETAILS",
     "IMPLEMENTATION",
+    "AbortFlag",
+    "AutoRetry",
+    "CompactionTraceLog",
     "ContractVersionError",
+    "DecisionLog",
     "DispatchRound",
     "EventLog",
     "LiveSteerChannel",
     "LoopEngine",
+    "MessageTokenCache",
     "NativeCoreError",
     "PauseGate",
+    "ResponseAssembler",
     "ScriptedModel",
+    "SemanticEdgeLog",
+    "SessionInbox",
+    "SpillStore",
+    "SseDecoder",
+    "ToolRegistry",
+    "TurnBoundaryLog",
     "TurnCycle",
+    "aborted_assistant_message",
     "apply_edit",
+    "branch_has_notice",
+    "cap_tool_result_content",
     "capabilities",
     "capability_fragment",
+    "classify_provider_error",
+    "compact_calculate_context_tokens",
+    "compact_count_message",
+    "compact_estimate_transcript",
+    "compact_prune",
+    "compact_slice",
     "core_version",
     "diff_changes",
     "export_schema",
+    "fork_notice_message",
+    "goal_continuation_decision",
+    "is_context_overflow_message",
     "join_additional_context",
+    "make_tool_result_message",
+    "parse_retry_after_ms",
+    "retry_delay_ms",
+    "retry_schedule",
     "same_tool_schemas",
+    "settle_post_turn",
+    "should_retry_error",
     "structured_patch",
+    "truncate_error",
+    "truncate_tool_text",
     "unified_diff",
     "validate_tool_arguments",
+    "validate_tool_pairing",
     "wire_content_hash",
 ]
 
@@ -89,39 +122,105 @@ _NATIVE = _probe()
 IMPLEMENTATION = "rust" if _NATIVE is not None else "python"
 
 if _NATIVE is not None:
+    from .native_impl import NativeAbortFlag as AbortFlag
+    from .native_impl import NativeAutoRetry as AutoRetry
+    from .native_impl import NativeCompactionTraceLog as CompactionTraceLog
+    from .native_impl import NativeDecisionLog as DecisionLog
     from .native_impl import NativeDispatchRound as DispatchRound
     from .native_impl import NativeEventLog as EventLog
     from .native_impl import NativeLiveSteerChannel as LiveSteerChannel
     from .native_impl import NativeLoopEngine as LoopEngine
+    from .native_impl import NativeMessageTokenCache as MessageTokenCache
     from .native_impl import NativePauseGate as PauseGate
+    from .native_impl import NativeResponseAssembler as ResponseAssembler
     from .native_impl import NativeScriptedModel as ScriptedModel
+    from .native_impl import NativeSemanticEdgeLog as SemanticEdgeLog
+    from .native_impl import NativeSessionInbox as SessionInbox
+    from .native_impl import NativeSpillStore as SpillStore
+    from .native_impl import NativeSseDecoder as SseDecoder
+    from .native_impl import NativeToolRegistry as ToolRegistry
+    from .native_impl import NativeTurnBoundaryLog as TurnBoundaryLog
     from .native_impl import NativeTurnCycle as TurnCycle
     from .native_impl import (
+        aborted_assistant_message,
         apply_edit,
+        branch_has_notice,
+        cap_tool_result_content,
+        classify_provider_error,
+        compact_calculate_context_tokens,
+        compact_count_message,
+        compact_estimate_transcript,
+        compact_prune,
+        compact_slice,
         diff_changes,
+        fork_notice_message,
+        goal_continuation_decision,
+        is_context_overflow_message,
         join_additional_context,
+        make_tool_result_message,
+        parse_retry_after_ms,
+        retry_delay_ms,
+        retry_schedule,
         same_tool_schemas,
+        settle_post_turn,
+        should_retry_error,
         structured_patch,
+        truncate_error,
+        truncate_tool_text,
         unified_diff,
         validate_tool_arguments,
+        validate_tool_pairing,
         wire_content_hash,
     )
 else:
+    from .fallback import FallbackAbortFlag as AbortFlag
+    from .fallback import FallbackAutoRetry as AutoRetry
+    from .fallback import FallbackCompactionTraceLog as CompactionTraceLog
+    from .fallback import FallbackDecisionLog as DecisionLog
     from .fallback import FallbackDispatchRound as DispatchRound
     from .fallback import FallbackEventLog as EventLog
     from .fallback import FallbackLiveSteerChannel as LiveSteerChannel
     from .fallback import FallbackLoopEngine as LoopEngine
+    from .fallback import FallbackMessageTokenCache as MessageTokenCache
     from .fallback import FallbackPauseGate as PauseGate
+    from .fallback import FallbackResponseAssembler as ResponseAssembler
     from .fallback import FallbackScriptedModel as ScriptedModel
+    from .fallback import FallbackSemanticEdgeLog as SemanticEdgeLog
+    from .fallback import FallbackSessionInbox as SessionInbox
+    from .fallback import FallbackSpillStore as SpillStore
+    from .fallback import FallbackSseDecoder as SseDecoder
+    from .fallback import FallbackToolRegistry as ToolRegistry
+    from .fallback import FallbackTurnBoundaryLog as TurnBoundaryLog
     from .fallback import FallbackTurnCycle as TurnCycle
     from .fallback import (
+        aborted_assistant_message,
         apply_edit,
+        branch_has_notice,
+        cap_tool_result_content,
+        classify_provider_error,
+        compact_calculate_context_tokens,
+        compact_count_message,
+        compact_estimate_transcript,
+        compact_prune,
+        compact_slice,
         diff_changes,
+        fork_notice_message,
+        goal_continuation_decision,
+        is_context_overflow_message,
         join_additional_context,
+        make_tool_result_message,
+        parse_retry_after_ms,
+        retry_delay_ms,
+        retry_schedule,
         same_tool_schemas,
+        settle_post_turn,
+        should_retry_error,
         structured_patch,
+        truncate_error,
+        truncate_tool_text,
         unified_diff,
         validate_tool_arguments,
+        validate_tool_pairing,
         wire_content_hash,
     )
 
@@ -149,7 +248,7 @@ def capabilities() -> dict[str, Any]:
                 "loop_engine": True,
                 "dispatch": True,
                 "events": True,
-                "compact": False,
+                "compact": True,
                 "primitives": True,
             },
             "scripted_model": True,
