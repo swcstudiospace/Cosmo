@@ -22,6 +22,7 @@ pub mod schema;
 pub mod schema_validate;
 pub mod scripted;
 pub mod session_engine;
+pub mod speculation;
 pub mod spill;
 pub mod sse;
 pub mod tool_registry;
@@ -56,6 +57,7 @@ pub use session_engine::{
     branch_has_notice, fork_notice_message, goal_continuation_decision, AutoRetry,
     CompactionTraceLog, DecisionLog, SemanticEdgeLog, SessionInbox, TurnBoundaryLog,
 };
+pub use speculation::{OutputBudget, SpeculativeEntry, SpeculativeLedger};
 pub use spill::{Spill, SpillRef, MAX_TOOL_RESULT_BYTES};
 pub use sse::{ServerSentEvent, SseDecoder};
 pub use tool_registry::{
@@ -82,6 +84,7 @@ pub fn capabilities() -> serde_json::Value {
             "events": true,
             "compact": true,
             "primitives": true,
+            "speculation": true,
         },
         "scripted_model": true,
     })

@@ -71,32 +71,30 @@ class OutputBudget:
     """
 
     def __init__(self, max_chars: int):
-        if max_chars < 0:
-            raise ValueError(f"max_chars must be >= 0, got {max_chars}")
+        # The counting mechanics are the core's (Wave 6 row O-3:
+        # `omega_prime.native.OutputBudget`, Rust or fallback — both
+        # raise the same ValueError for a negative cap and charge in
+        # Unicode code points). This class keeps the public shape.
+        from omega_prime.native import OutputBudget as _CoreOutputBudget
+
+        self._core = _CoreOutputBudget(max_chars)
         self.max_chars = max_chars
-        self._used = 0
-        self._lock = threading.Lock()
 
     def add(self, text: str) -> bool:
         """Charge ``len(text)``. True while the turn stays within budget."""
-        with self._lock:
-            self._used += len(text)
-            return self._used <= self.max_chars
+        return self._core.add(text)
 
     @property
     def used(self) -> int:
-        with self._lock:
-            return self._used
+        return self._core.used
 
     @property
     def remaining(self) -> int:
-        with self._lock:
-            return max(0, self.max_chars - self._used)
+        return self._core.remaining
 
     @property
     def exceeded(self) -> bool:
-        with self._lock:
-            return self._used > self.max_chars
+        return self._core.exceeded
 
 
 __all__ = ["IterationBudget", "OutputBudget"]

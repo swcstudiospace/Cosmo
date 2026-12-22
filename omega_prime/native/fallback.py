@@ -2540,3 +2540,69 @@ class FallbackToolRegistry:
 
     def __len__(self) -> int:
         return len(self._tools)
+
+
+class FallbackSpeculativeLedger:
+    """Single-shot speculative result ledger (O-3).
+
+    Mirrors `omega_core::SpeculativeLedger` (and the semantics the
+    harness's `SpeculativeCache` has always had): a prepared result is
+    stored under its execution fingerprint and committed exactly once;
+    anything never committed is discarded with the ledger.
+    """
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[str, bool, bool]] = {}
+
+    def store(
+        self, fingerprint: str, content: str, is_error: bool, useless: bool
+    ) -> None:
+        self._entries[fingerprint] = (content, bool(is_error), bool(useless))
+
+    def commit(self, fingerprint: str) -> tuple[str, bool, bool] | None:
+        return self._entries.pop(fingerprint, None)
+
+    def contains(self, fingerprint: str) -> bool:
+        return fingerprint in self._entries
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+class FallbackOutputBudget:
+    """Per-turn output budget (O-3): the Python mirror of
+    `omega_core::OutputBudget`, with `budget.py`'s charging semantics
+    (Unicode code points, accrual past the cap)."""
+
+    def __init__(self, max_chars: int) -> None:
+        if max_chars < 0:
+            raise ValueError(f"max_chars must be >= 0, got {max_chars}")
+        self._max_chars = max_chars
+        self._used = 0
+
+    def add(self, text: str) -> bool:
+        self._used += len(text)
+        return self._used <= self._max_chars
+
+    def add_count(self, count: int) -> bool:
+        self._used += count
+        return self._used <= self._max_chars
+
+    @property
+    def max_chars(self) -> int:
+        return self._max_chars
+
+    @property
+    def used(self) -> int:
+        return self._used
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self._max_chars - self._used)
+
+    @property
+    def exceeded(self) -> bool:
+        return self._used > self._max_chars

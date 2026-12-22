@@ -93,11 +93,28 @@ class OmegaPrimeAgent(Agent):
         # ToolRegistry always owns runtime_bindings, so read it directly.
         bindings = registry.runtime_bindings
         loop_options["prime_hooks"] = prime_hooks_from_bindings(bindings)
+        # Core-wiring options (Wave 6) are consumed here, not by the
+        # loop's dataclass: the approval-gated tool names the H-2 gate
+        # guards, and the transcript context budget (in tokens) that
+        # turns on the H-7 compression family in `run`. Both default
+        # to the estate's current posture — nothing gated, no budget.
+        approval_gated_tools = loop_options.pop("approval_gated_tools", ())
+        context_budget_tokens = loop_options.pop("context_budget_tokens", None)
         super().__init__(
             model=_RegisteredModel(model, registry),
             tools={name: _dispatcher(registry, name) for name in names},
             **loop_options,
         )
+        # The ported machinery, attached (Wave 6 core wiring): the
+        # session's core bundle plus the H-2 approval gate in its
+        # shipped, yolo-off posture. The tool round consults the gate
+        # only for `approval_gated_tools`.
+        from omega_prime.agent.core_wiring import attach_core
+
+        self.approval_gated_tools = frozenset(approval_gated_tools)
+        self.context_budget_tokens = context_budget_tokens
+        self.last_compaction_plan: Any = None
+        attach_core(self, session_dir=self.session_dir, session_key=session_name)
         # A roster narrows the tool map. None means the full registry, which
         # the omp MCP roster is allowed to serve. Plan mode still stays off
         # the engine.
@@ -159,6 +176,7 @@ class OmegaPrimeAgent(Agent):
             parsed = parse_omega_command(user_message)
             if parsed is not None:
                 return self._run_omega_command(user_message.strip(), wait=wait)
+        self._apply_context_budget()
         return run_conversation(
             self,
             user_message,
@@ -167,6 +185,34 @@ class OmegaPrimeAgent(Agent):
             task_id=task_id,
             wait=wait,
         )
+
+    def _apply_context_budget(self) -> None:
+        """Run the H-7 compression family over the transcript when a
+        context budget is configured (Wave 6 wiring).
+
+        The family's prune stage (the core's O-6 mechanics) applies in
+        place; the planner's verdict is recorded on the agent and the
+        family's events land in the core bundle's compaction trace
+        log. No budget configured — the default — means the
+        transcript is untouched, exactly the pre-wiring behaviour.
+        """
+        budget = self.context_budget_tokens
+        if budget is None or not self.messages:
+            return
+        from omega_prime.agent import observability_stats as stats
+        from omega_prime.agent.compression_family import compress_family
+
+        bundle = getattr(self, "core_bundle", None)
+
+        def emit(event: Any) -> None:
+            if bundle is not None:
+                bundle.trace_log.trace(stats.kind_str(event), stats.to_item(event))
+
+        outcome = compress_family(
+            self.messages, budget_tokens=budget, emit=emit
+        )
+        self.messages = outcome.messages
+        self.last_compaction_plan = outcome.plan
 
     def _serves_omega_command(self) -> bool:
         for schema in self.registry.schemas():

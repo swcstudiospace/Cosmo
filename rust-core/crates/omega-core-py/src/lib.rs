@@ -1921,6 +1921,106 @@ fn definition_to_value(definition: &omega_core::ToolDefinition) -> Value {
     definition.to_value()
 }
 
+#[pyclass(name = "SpeculativeLedger")]
+struct PySpeculativeLedger {
+    inner: Mutex<omega_core::SpeculativeLedger>,
+}
+
+#[pymethods]
+impl PySpeculativeLedger {
+    #[new]
+    fn new() -> PySpeculativeLedger {
+        PySpeculativeLedger {
+            inner: Mutex::new(omega_core::SpeculativeLedger::new()),
+        }
+    }
+
+    fn store(&self, fingerprint: &str, content: &str, is_error: bool, useless: bool) {
+        self.inner
+            .lock()
+            .expect("speculative ledger mutex")
+            .store(
+                fingerprint,
+                omega_core::SpeculativeEntry {
+                    content: content.to_string(),
+                    is_error,
+                    useless,
+                },
+            );
+    }
+
+    /// Returns `(content, is_error, useless)` or `None`.
+    fn commit(&self, fingerprint: &str) -> Option<(String, bool, bool)> {
+        self.inner
+            .lock()
+            .expect("speculative ledger mutex")
+            .commit(fingerprint)
+            .map(|entry| (entry.content, entry.is_error, entry.useless))
+    }
+
+    fn contains(&self, fingerprint: &str) -> bool {
+        self.inner
+            .lock()
+            .expect("speculative ledger mutex")
+            .contains(fingerprint)
+    }
+
+    fn clear(&self) {
+        self.inner.lock().expect("speculative ledger mutex").clear();
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.lock().expect("speculative ledger mutex").len()
+    }
+}
+
+#[pyclass(name = "OutputBudget")]
+struct PyOutputBudget {
+    inner: Mutex<omega_core::OutputBudget>,
+}
+
+#[pymethods]
+impl PyOutputBudget {
+    #[new]
+    fn new(max_chars: i64) -> PyResult<PyOutputBudget> {
+        let budget = omega_core::OutputBudget::new(max_chars).map_err(core_err)?;
+        Ok(PyOutputBudget {
+            inner: Mutex::new(budget),
+        })
+    }
+
+    fn add(&self, text: &str) -> bool {
+        self.inner.lock().expect("output budget mutex").add(text)
+    }
+
+    fn add_count(&self, count: i64) -> bool {
+        self.inner
+            .lock()
+            .expect("output budget mutex")
+            .add_count(count)
+    }
+
+    #[getter]
+    fn max_chars(&self) -> i64 {
+        self.inner.lock().expect("output budget mutex").max_chars()
+    }
+
+    #[getter]
+    fn used(&self) -> i64 {
+        self.inner.lock().expect("output budget mutex").used()
+    }
+
+    #[getter]
+    fn remaining(&self) -> i64 {
+        self.inner.lock().expect("output budget mutex").remaining()
+    }
+
+    #[getter]
+    fn exceeded(&self) -> bool {
+        self.inner.lock().expect("output budget mutex").exceeded()
+    }
+}
+
 #[pyclass(name = "ToolRegistry")]
 struct PyToolRegistry {
     inner: Mutex<omega_core::ToolRegistry>,
@@ -2104,5 +2204,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PySemanticEdgeLog>()?;
     module.add_class::<PyCompactionTraceLog>()?;
     module.add_class::<PyToolRegistry>()?;
+    module.add_class::<PySpeculativeLedger>()?;
+    module.add_class::<PyOutputBudget>()?;
     Ok(())
 }

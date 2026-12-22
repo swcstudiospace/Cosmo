@@ -24,6 +24,7 @@ dependencies = [
   "apscheduler>=3.11",
   "aiogram>=3.31",
   "discord.py>=2.7",
+  "fastapi>=0.143",
   "playwright>=1.64.1",
   "Appium-Python-Client>=6.0",
   "PyYAML>=6.0.3",

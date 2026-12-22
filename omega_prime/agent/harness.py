@@ -337,23 +337,31 @@ def fingerprint(name: str, args: dict) -> str:
 
 
 class SpeculativeCache:
-    """Single-shot results for discard-safe tools, committed on match."""
+    """Single-shot results for discard-safe tools, committed on match.
+
+    The store/commit mechanics are the core's (Wave 6 row O-3:
+    `omega_prime.native.SpeculativeLedger`, Rust or fallback — the
+    conformance suite proves both engines identical). This class keeps
+    the harness's locking discipline around it.
+    """
 
     def __init__(self) -> None:
-        self._entries: dict[str, tuple[str, bool, bool]] = {}
+        from omega_prime.native import SpeculativeLedger
+
+        self._ledger = SpeculativeLedger()
         self._lock = threading.Lock()
 
     def store(self, fp: str, content: str, is_error: bool, useless: bool) -> None:
         with self._lock:
-            self._entries[fp] = (content, is_error, useless)
+            self._ledger.store(fp, content, is_error, useless)
 
     def commit(self, fp: str) -> tuple[str, bool, bool] | None:
         with self._lock:
-            return self._entries.pop(fp, None)
+            return self._ledger.commit(fp)
 
     def __len__(self) -> int:
         with self._lock:
-            return len(self._entries)
+            return len(self._ledger)
 
 
 def is_speculative_tool(agent: Any, name: str, tools: dict) -> bool:

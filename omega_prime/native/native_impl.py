@@ -689,6 +689,59 @@ class NativeCompactionTraceLog:
         return len(self._log)
 
 
+class NativeSpeculativeLedger:
+    """The Rust speculative ledger (O-3) via the shim."""
+
+    def __init__(self) -> None:
+        self._ledger = _native.SpeculativeLedger()
+
+    def store(
+        self, fingerprint: str, content: str, is_error: bool, useless: bool
+    ) -> None:
+        self._ledger.store(fingerprint, content, is_error, useless)
+
+    def commit(self, fingerprint: str) -> tuple[str, bool, bool] | None:
+        return self._ledger.commit(fingerprint)
+
+    def contains(self, fingerprint: str) -> bool:
+        return self._ledger.contains(fingerprint)
+
+    def clear(self) -> None:
+        self._ledger.clear()
+
+    def __len__(self) -> int:
+        return len(self._ledger)
+
+
+class NativeOutputBudget:
+    """The Rust output budget (O-3) via the shim."""
+
+    def __init__(self, max_chars: int) -> None:
+        self._budget = _native.OutputBudget(max_chars)
+
+    def add(self, text: str) -> bool:
+        return self._budget.add(text)
+
+    def add_count(self, count: int) -> bool:
+        return self._budget.add_count(count)
+
+    @property
+    def max_chars(self) -> int:
+        return self._budget.max_chars
+
+    @property
+    def used(self) -> int:
+        return self._budget.used
+
+    @property
+    def remaining(self) -> int:
+        return self._budget.remaining
+
+    @property
+    def exceeded(self) -> bool:
+        return self._budget.exceeded
+
+
 class NativeToolRegistry:
     """The Rust tool registry (E-3) via the shim."""
 

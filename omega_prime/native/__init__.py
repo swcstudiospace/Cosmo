@@ -40,11 +40,13 @@ __all__ = [
     "LoopEngine",
     "MessageTokenCache",
     "NativeCoreError",
+    "OutputBudget",
     "PauseGate",
     "ResponseAssembler",
     "ScriptedModel",
     "SemanticEdgeLog",
     "SessionInbox",
+    "SpeculativeLedger",
     "SpillStore",
     "SseDecoder",
     "ToolRegistry",
@@ -131,11 +133,13 @@ if _NATIVE is not None:
     from .native_impl import NativeLiveSteerChannel as LiveSteerChannel
     from .native_impl import NativeLoopEngine as LoopEngine
     from .native_impl import NativeMessageTokenCache as MessageTokenCache
+    from .native_impl import NativeOutputBudget as OutputBudget
     from .native_impl import NativePauseGate as PauseGate
     from .native_impl import NativeResponseAssembler as ResponseAssembler
     from .native_impl import NativeScriptedModel as ScriptedModel
     from .native_impl import NativeSemanticEdgeLog as SemanticEdgeLog
     from .native_impl import NativeSessionInbox as SessionInbox
+    from .native_impl import NativeSpeculativeLedger as SpeculativeLedger
     from .native_impl import NativeSpillStore as SpillStore
     from .native_impl import NativeSseDecoder as SseDecoder
     from .native_impl import NativeToolRegistry as ToolRegistry
@@ -182,11 +186,13 @@ else:
     from .fallback import FallbackLiveSteerChannel as LiveSteerChannel
     from .fallback import FallbackLoopEngine as LoopEngine
     from .fallback import FallbackMessageTokenCache as MessageTokenCache
+    from .fallback import FallbackOutputBudget as OutputBudget
     from .fallback import FallbackPauseGate as PauseGate
     from .fallback import FallbackResponseAssembler as ResponseAssembler
     from .fallback import FallbackScriptedModel as ScriptedModel
     from .fallback import FallbackSemanticEdgeLog as SemanticEdgeLog
     from .fallback import FallbackSessionInbox as SessionInbox
+    from .fallback import FallbackSpeculativeLedger as SpeculativeLedger
     from .fallback import FallbackSpillStore as SpillStore
     from .fallback import FallbackSseDecoder as SseDecoder
     from .fallback import FallbackToolRegistry as ToolRegistry
@@ -250,6 +256,7 @@ def capabilities() -> dict[str, Any]:
                 "events": True,
                 "compact": True,
                 "primitives": True,
+                "speculation": True,
             },
             "scripted_model": True,
         }
