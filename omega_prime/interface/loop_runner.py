@@ -48,14 +48,21 @@ What a run does, in order:
    dispatch with `HITL_EXPIRED` in the summary — no answer is ever
    invented (§5).
 
-The model sits at the repo's existing provider seam: the caller takes
-a `model_factory` (dispatch, seat) -> Model, or a Prime catalog
-descriptor dict routed through `OmegaPrimeAgent.from_prime` — the
-same construction the eval runner and `delegate.py` use with
-`ScriptedModel` / provider models. The interface holds no model
-credential and invents no provider (contract §0): with neither a
-factory nor a descriptor configured, `run_dispatch` refuses with
-`UPSTREAM_ERROR` and leaves the dispatch QUEUED.
+The model sits at the repo's existing provider seam, and the
+production provider is Muse itself (Provider-in-Reverse, owner
+ruling 2026-12-23): pass `session_model` — a
+`omega_prime.providers.claude_session.ClaudeSessionModel` — and
+every loop model call is fulfilled by a Muse seat through the
+estate's Session Provider machinery. A caller may still inject a
+`model_factory` (dispatch, seat) -> Model (tests use it with
+`ScriptedModel`). The older `model_descriptor` path, routed through
+`OmegaPrimeAgent.from_prime`, is deprecated: it is the standalone-
+bot provider logic the owner ruled accidental (the Prime native
+package it loads was retired with the prime-agent submodule), kept
+parseable for the record and used by no production caller. The
+interface holds no model credential and invents no provider
+(contract §0): with no model configured at all, `run_dispatch`
+refuses with `UPSTREAM_ERROR` and leaves the dispatch QUEUED.
 """
 
 import time
@@ -224,11 +231,13 @@ class LoopRunner:
     is refused, never taken over.
     """
 
-    def __init__(self, service, *, model_factory=None, model_descriptor=None,
+    def __init__(self, service, *, model_factory=None, session_model=None,
+                 model_descriptor=None,
                  seat_id=None, poll_interval_s=0.5, sleeper=time.sleep,
                  max_iterations=None):
         self.service = service
         self.model_factory = model_factory
+        self.session_model = session_model
         self.model_descriptor = model_descriptor
         self.seat_id = seat_id
         self.poll_interval_s = poll_interval_s
@@ -245,6 +254,8 @@ class LoopRunner:
         if self.model_factory is not None:
             model = self.model_factory(dispatch, seat)
             return OmegaPrimeAgent(model, **options)
+        if self.session_model is not None:
+            return OmegaPrimeAgent(self.session_model, **options)
         if self.model_descriptor is not None:
             return OmegaPrimeAgent.from_prime(self.model_descriptor, **options)
         raise RefusalError(
@@ -265,7 +276,8 @@ class LoopRunner:
             raise RefusalError(UPSTREAM_ERROR, f"no such dispatch {dispatch_id}")
         if d["status"] in TERMINAL:
             return d
-        if self.model_factory is None and self.model_descriptor is None:
+        if (self.model_factory is None and self.session_model is None
+                and self.model_descriptor is None):
             # Fail closed BEFORE claiming (§1.3): with no provider
             # configured the dispatch stays QUEUED for a caller that
             # has one; it is never claimed into a run that cannot start.
