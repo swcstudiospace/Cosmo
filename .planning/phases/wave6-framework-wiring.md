@@ -1,7 +1,7 @@
 # Wave 6 — Python framework introduction + bot wiring
 
 **Status: EXECUTED 2026-12-23 — awaiting main-seat verification before the tick.**
-Branch `rust-core/port-wave6`, stacked on PR #186 (`rust-core/port-wave5` @ `356eb87d`).
+Branch `rust-core/port-wave6`, stacked on PR #186 (`rust-core/port-wave5` @ `356eb87d`). **PR #187** (draft, NOT merged — Duet wait), commit `f9b71725` (records follow-up may advance the head).
 Scope read from `port-matrix.md`'s Order column and the framework decision:
 (1) FastAPI adoption per surface, (2) the W3–W5 machinery wired into the
 production loop path including the PA-9 host-side remainders W5 deferred here,
