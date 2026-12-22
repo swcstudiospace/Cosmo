@@ -21,6 +21,7 @@
 - [Task dashboard](dashboard.md)
 - [Compatibility and migration](migration.md)
 - [Tool host](tool-host.md)
+- [Interface contract v1](interface-contract-v1.md)
 - [Remote MCP host for Grok Bot](grok-bot-native.md)
 - [Red team module](red-team.md)
 - [Deploying the tool host](deploy.md)
