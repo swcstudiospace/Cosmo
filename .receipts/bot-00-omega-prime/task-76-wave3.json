@@ -1,0 +1,29 @@
+{
+  "task": "task-76-wave3-interface-service",
+  "bot": "bot-00-omega-prime",
+  "branch": "interface/service-v1",
+  "base": "interface/contract-v1 @ f334f5c1",
+  "commands": [
+    {"command": "pytest test_interface_service.py test_interface_discovery.py", "exit_code": 0, "result": "15 passed"},
+    {"command": "pytest test_interface_jetstream.py (OMEGA_INTERFACE_JS_TEST=1, real plane tunnel)", "exit_code": 0, "result": "1 passed in 9.90s — pub-ack, pull-consume ack-after-send, poison redelivery, dead-letter"},
+    {"command": "McpStdioDiscovery against real MCP server (direct stdio, no helper)", "exit_code": 0, "result": "141 served tools, 141 schema hashes, schemas_complete=true (O-1 resolved)"},
+    {"command": "python -m omega_prime.interface health (real plane)", "exit_code": 0, "result": "READY, plane ledger/stream true, FLOWING"},
+    {"command": "tooling catalog/plugin/prompt_format --check", "exit_code": 0, "result": "all up to date / conform"},
+    {"command": "pytest test_quality.py test_interface_* test_docs.py test_public_repo.py", "exit_code": 0, "result": "68 passed"},
+    {"command": "qua_gates_run via connector helper (main clone, 600s window)", "exit_code": 0, "result": "ok:false — suite exit 127 timeout 600s; evals 26/26 PASS; assemble PASS"},
+    {"command": "full suite, gate argv, Wave 3 branch, window 1800s (owner ruling 2026-12-23)", "exit_code": 124, "result": "killed at exactly 1800s wall; reached ~11-12% then HUNG on eventstream/test_pulsar_adapter.py::test_cancelled_publish_keeps_native_send_and_completion_wakes_relay (faulthandler dump at 600s: main thread in asyncio select; CPU time frozen at 82s). No suite verdict exists. Window NOT raised further — decision returns to main seat/owner."},
+    {"command": "lead_roster_status / lead_doctor / omega_capacity / durable_status via helper", "exit_code": 0, "result": "all returned (doctor green:false as returned, desk-level)"}
+  ],
+  "claims": [
+    "Interface service implements contract v1 §3-§11 (lifecycle, JetStream taxonomy, HITL, steering, receipts, category gate, seat generation, capability fingerprint/TTL 900s, bounds 3/10 + INTERFACE.PAUSED, fail-closed plane gate) — proven by the 15-test unit suite and the real-plane JetStream leg above.",
+    "O-1 resolved by routing around the helper: service discovery speaks MCP tools/list to the server directly; real-server proof shows 141/141 schema hashes.",
+    "Gate suite window raised 600s -> 1800s in omega_prime/tools/quality.py (_omega_suites) per owner ruling 2026-12-23 verbatim: 'So continue our programming please. Increase the window. Omega Prime is really big'."
+  ],
+  "unverified": [
+    "rule adherence by future agents",
+    "full pytest suite verdict — does not exist; suite hangs on the named pulsar-adapter test (baseline defect, reproduced in isolation with a 150s timeout)",
+    "production caller for the agent loop (Wave 5 scope)",
+    "Databend-backed ledger (service ledger is the local durable store; plane fail-closed gate is implemented and health-verified, the Databend ledger write path is Wave 4/5 scope)",
+    "qua_gates_run against the worktree via the helper (helper is pinned to the main clone; the 1800s run used the gate's exact argv in the worktree)"
+  ]
+}

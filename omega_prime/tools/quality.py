@@ -228,7 +228,12 @@ def _omega_suites(
     """
     python = python or _resolve_python(root)[0]
     return [
-        ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 600),
+        # Suite window raised 600s -> 1800s by owner ruling (Ove,
+        # 2026-12-23): "So continue our programming please. Increase
+        # the window. Omega Prime is really big" — the full suite
+        # (7,396 tests / 313 files at Wave 3 census) cannot finish
+        # inside 600s on this machine; no verdict existed under it.
+        ("suite", [python, "-m", "pytest", "omega_prime/tests", "-q"], 1800),
         (
             "evals",
             [
