@@ -53,3 +53,17 @@ against both implementations and diffs outcomes and event streams.
 The golden-schema drift check is
 `omega_prime/tests/test_native_contract_schema.py`. Both run in the
 normal Python suite, in both configurations.
+
+## Wave 4 — the oh-my-pi ports
+
+`omega-core` also carries the oh-my-pi rows of the programme's port
+matrix: `turn_cycle` (O-1, the agent loop's model/tool alternation
+with boundary steering and abort rules), `pause_gate` +
+`live_steer` (O-2, the boundary-polled pause gate and the live
+steering claim channel), `dispatch` + `schema_validate` (O-4, tool
+dispatch mechanics and argument validation), and `primitives`
+(O-5, the diff crate's line-diff core and the edit crate's
+exact-match primitive). Every one is mirrored in the Python fallback
+and covered by `omega_prime/tests/
+test_native_omp_port_conformance.py` in both configurations;
+`capabilities()` now reports `dispatch` and `primitives` as served.

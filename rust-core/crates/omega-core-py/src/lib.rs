@@ -19,10 +19,13 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use serde_json::Value;
 
+use omega_core::dispatch::{ArgSource, DispatchRound, ToolCall};
 use omega_core::errors::CoreError;
 use omega_core::loop_engine::Completion;
 use omega_core::types::AgentEvent;
-use omega_core::{EventLog, LoopEngine, PromptItem, ScriptedModel};
+use omega_core::{
+    EventLog, LiveSteerChannel, LoopEngine, PauseGate, PromptItem, ScriptedModel, TurnCycle,
+};
 
 // ---------------------------------------------------------------------------
 // Value conversion (serde_json::Value is the interchange shape)
@@ -549,6 +552,573 @@ impl PyLoopEngine {
 }
 
 // ---------------------------------------------------------------------------
+// PauseGate (O-2: oh-my-pi pause.ts)
+// ---------------------------------------------------------------------------
+
+#[pyclass(name = "PauseGate")]
+struct PyPauseGate {
+    inner: Mutex<PauseGate>,
+}
+
+#[pymethods]
+impl PyPauseGate {
+    #[new]
+    fn new() -> PyPauseGate {
+        PyPauseGate {
+            inner: Mutex::new(PauseGate::new()),
+        }
+    }
+
+    fn pause(&self) -> bool {
+        self.inner.lock().expect("pause gate mutex").pause()
+    }
+
+    fn resume(&self) -> Option<f64> {
+        self.inner.lock().expect("pause gate mutex").resume()
+    }
+
+    fn hold(&self) {
+        self.inner.lock().expect("pause gate mutex").hold();
+    }
+
+    fn release_hold(&self) -> bool {
+        self.inner.lock().expect("pause gate mutex").release_hold()
+    }
+
+    fn paused(&self) -> bool {
+        self.inner.lock().expect("pause gate mutex").paused()
+    }
+
+    fn user_paused(&self) -> bool {
+        self.inner.lock().expect("pause gate mutex").user_paused()
+    }
+
+    fn holds(&self) -> usize {
+        self.inner.lock().expect("pause gate mutex").holds()
+    }
+
+    fn paused_at(&self) -> Option<f64> {
+        self.inner.lock().expect("pause gate mutex").paused_at()
+    }
+
+    fn transitions(&self) -> Vec<bool> {
+        self.inner
+            .lock()
+            .expect("pause gate mutex")
+            .transitions()
+            .to_vec()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LiveSteerChannel (O-2: oh-my-pi live-steering.ts)
+// ---------------------------------------------------------------------------
+
+#[pyclass(name = "LiveSteerChannel")]
+struct PyLiveSteerChannel {
+    inner: Mutex<LiveSteerChannel>,
+}
+
+#[pymethods]
+impl PyLiveSteerChannel {
+    #[new]
+    fn new() -> PyLiveSteerChannel {
+        PyLiveSteerChannel {
+            inner: Mutex::new(LiveSteerChannel::new()),
+        }
+    }
+
+    fn enqueue(&self, messages: Vec<String>) {
+        self.inner.lock().expect("live steer mutex").enqueue(messages);
+    }
+
+    fn begin_claim(&self) -> Option<(u64, Vec<String>)> {
+        self.inner.lock().expect("live steer mutex").begin_claim()
+    }
+
+    fn accept(&self, claim: u64) -> bool {
+        self.inner.lock().expect("live steer mutex").accept(claim)
+    }
+
+    fn reject(&self, claim: u64) -> bool {
+        self.inner.lock().expect("live steer mutex").reject(claim)
+    }
+
+    fn can_claim(&self) -> bool {
+        self.inner.lock().expect("live steer mutex").can_claim()
+    }
+
+    fn queued_len(&self) -> usize {
+        self.inner.lock().expect("live steer mutex").queued_len()
+    }
+
+    fn accepted_len(&self) -> usize {
+        self.inner.lock().expect("live steer mutex").accepted_len()
+    }
+
+    fn deferred_len(&self) -> usize {
+        self.inner.lock().expect("live steer mutex").deferred_len()
+    }
+
+    fn take_accepted(&self) -> Vec<String> {
+        self.inner.lock().expect("live steer mutex").take_accepted()
+    }
+
+    fn take_deferred(&self) -> Vec<String> {
+        self.inner.lock().expect("live steer mutex").take_deferred()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TurnCycle (O-1: oh-my-pi agent-loop.ts)
+// ---------------------------------------------------------------------------
+
+#[pyclass(name = "TurnCycle")]
+struct PyTurnCycle {
+    inner: Mutex<TurnCycle>,
+}
+
+#[pymethods]
+impl PyTurnCycle {
+    #[new]
+    fn new() -> PyTurnCycle {
+        PyTurnCycle {
+            inner: Mutex::new(TurnCycle::new()),
+        }
+    }
+
+    #[pyo3(signature = (gate_engaged=false))]
+    fn action(&self, gate_engaged: bool) -> String {
+        self.inner
+            .lock()
+            .expect("turn cycle mutex")
+            .action(gate_engaged)
+            .as_str()
+            .to_string()
+    }
+
+    fn phase(&self) -> String {
+        self.inner
+            .lock()
+            .expect("turn cycle mutex")
+            .phase()
+            .as_str()
+            .to_string()
+    }
+
+    fn model_started(&self, py: Python<'_>) -> PyResult<()> {
+        guard(py, || {
+            self.inner
+                .lock()
+                .expect("turn cycle mutex")
+                .model_started()
+                .map_err(core_err)
+        })
+    }
+
+    fn model_done(&self, py: Python<'_>, tool_calls: usize) -> PyResult<()> {
+        guard(py, || {
+            self.inner
+                .lock()
+                .expect("turn cycle mutex")
+                .model_done(tool_calls)
+                .map_err(core_err)
+        })
+    }
+
+    #[pyo3(signature = (steering_pending=false, followup_pending=false))]
+    fn boundary(
+        &self,
+        py: Python<'_>,
+        steering_pending: bool,
+        followup_pending: bool,
+    ) -> PyResult<String> {
+        guard(py, || {
+            let decision = self
+                .inner
+                .lock()
+                .expect("turn cycle mutex")
+                .boundary(steering_pending, followup_pending)
+                .map_err(core_err)?;
+            Ok(match decision {
+                omega_core::BoundaryDecision::Continue => "continue".to_string(),
+                omega_core::BoundaryDecision::Stop => "stop".to_string(),
+            })
+        })
+    }
+
+    fn tool_started(&self, py: Python<'_>) -> PyResult<()> {
+        guard(py, || {
+            self.inner
+                .lock()
+                .expect("turn cycle mutex")
+                .tool_started()
+                .map_err(core_err)
+        })
+    }
+
+    fn tool_done(&self, py: Python<'_>) -> PyResult<()> {
+        guard(py, || {
+            self.inner
+                .lock()
+                .expect("turn cycle mutex")
+                .tool_done()
+                .map_err(core_err)
+        })
+    }
+
+    fn abort(&self) {
+        self.inner.lock().expect("turn cycle mutex").abort();
+    }
+
+    fn turns(&self) -> usize {
+        self.inner.lock().expect("turn cycle mutex").turns()
+    }
+
+    fn tool_rounds(&self) -> usize {
+        self.inner.lock().expect("turn cycle mutex").tool_rounds()
+    }
+
+    fn skipped_tools(&self) -> usize {
+        self.inner.lock().expect("turn cycle mutex").skipped_tools()
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.inner.lock().expect("turn cycle mutex").is_terminal()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DispatchRound (O-4: oh-my-pi wire-tools / tool-arguments / tool-context)
+// ---------------------------------------------------------------------------
+
+fn settled_to_py(py: Python<'_>, settled: &omega_core::SettledResult) -> PyResult<Py<PyAny>> {
+    let value = serde_json::to_value(settled)
+        .map_err(|e| PyRuntimeError::new_err(format!("contract serialization failed: {e}")))?;
+    value_to_py(py, &value)
+}
+
+#[pyclass(name = "DispatchRound")]
+struct PyDispatchRound {
+    inner: Mutex<DispatchRound>,
+}
+
+#[pymethods]
+impl PyDispatchRound {
+    #[new]
+    #[pyo3(signature = (calls, max_parallel=1, timeout_ms=None))]
+    fn new(
+        py: Python<'_>,
+        calls: Vec<Bound<'_, PyDict>>,
+        max_parallel: usize,
+        timeout_ms: Option<u64>,
+    ) -> PyResult<PyDispatchRound> {
+        guard(py, || {
+            let mut parsed = Vec::new();
+            for call in &calls {
+                let value = py_to_value(&call.clone().into_any())?;
+                let obj = value
+                    .as_object()
+                    .ok_or_else(|| PyValueError::new_err("tool call must be a dict"))?;
+                let get_str = |key: &str| -> PyResult<String> {
+                    obj.get(key)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            PyValueError::new_err(format!("tool call requires a '{key}' string"))
+                        })
+                };
+                let source_raw = obj
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("parsed");
+                let source = ArgSource::parse(source_raw).ok_or_else(|| {
+                    PyValueError::new_err(format!("unknown argument source: '{source_raw}'"))
+                })?;
+                parsed.push(ToolCall {
+                    call_id: get_str("call_id")?,
+                    name: get_str("name")?,
+                    arguments: obj.get("arguments").cloned().unwrap_or(Value::Null),
+                    schema: obj.get("schema").cloned().unwrap_or(Value::Null),
+                    lenient: obj
+                        .get("lenient")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    source,
+                });
+            }
+            let round = DispatchRound::new(parsed, max_parallel, timeout_ms).map_err(core_err)?;
+            Ok(PyDispatchRound {
+                inner: Mutex::new(round),
+            })
+        })
+    }
+
+    fn validate_all(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+        guard(py, || {
+            let mut round = self.inner.lock().expect("dispatch mutex");
+            let mut out = Vec::new();
+            for (call_id, verdict) in round.validate_all() {
+                let dict = PyDict::new(py);
+                dict.set_item("call_id", call_id)?;
+                match verdict {
+                    Ok(args) => {
+                        dict.set_item("ok", true)?;
+                        dict.set_item("args", value_to_py(py, &args)?)?;
+                        dict.set_item("error", py.None())?;
+                    }
+                    Err(error) => {
+                        dict.set_item("ok", false)?;
+                        dict.set_item("args", py.None())?;
+                        dict.set_item("error", error)?;
+                    }
+                }
+                out.push(dict.into_any().unbind());
+            }
+            Ok(out)
+        })
+    }
+
+    fn validated_args(&self, py: Python<'_>, call_id: &str) -> PyResult<Py<PyAny>> {
+        let round = self.inner.lock().expect("dispatch mutex");
+        match round.validated_args(call_id) {
+            Some(args) => value_to_py(py, &args),
+            None => Ok(py.None()),
+        }
+    }
+
+    fn next_batch(&self) -> Vec<String> {
+        self.inner.lock().expect("dispatch mutex").next_batch()
+    }
+
+    #[pyo3(signature = (call_id, result, elapsed_ms=0))]
+    fn settle(
+        &self,
+        py: Python<'_>,
+        call_id: &str,
+        result: Bound<'_, PyAny>,
+        elapsed_ms: u64,
+    ) -> PyResult<Py<PyAny>> {
+        guard(py, || {
+            let value = py_to_value(&result)?;
+            let settled = self
+                .inner
+                .lock()
+                .expect("dispatch mutex")
+                .settle(call_id, value, elapsed_ms)
+                .map_err(core_err)?;
+            settled_to_py(py, &settled)
+        })
+    }
+
+    #[pyo3(signature = (call_id, error, elapsed_ms=0))]
+    fn fail(
+        &self,
+        py: Python<'_>,
+        call_id: &str,
+        error: String,
+        elapsed_ms: u64,
+    ) -> PyResult<Py<PyAny>> {
+        guard(py, || {
+            let settled = self
+                .inner
+                .lock()
+                .expect("dispatch mutex")
+                .fail(call_id, error, elapsed_ms)
+                .map_err(core_err)?;
+            settled_to_py(py, &settled)
+        })
+    }
+
+    #[pyo3(signature = (call_id, reason="aborted"))]
+    fn abort(&self, call_id: &str, reason: &str) -> bool {
+        self.inner.lock().expect("dispatch mutex").abort(call_id, reason)
+    }
+
+    #[pyo3(signature = (reason="aborted"))]
+    fn abort_all(&self, reason: &str) -> usize {
+        self.inner.lock().expect("dispatch mutex").abort_all(reason)
+    }
+
+    fn in_flight(&self) -> usize {
+        self.inner.lock().expect("dispatch mutex").in_flight()
+    }
+
+    fn pending_count(&self) -> usize {
+        self.inner.lock().expect("dispatch mutex").pending_count()
+    }
+
+    fn is_complete(&self) -> bool {
+        self.inner.lock().expect("dispatch mutex").is_complete()
+    }
+
+    fn assemble(&self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+        guard(py, || {
+            let round = self.inner.lock().expect("dispatch mutex");
+            let results = round.assemble().map_err(core_err)?;
+            let mut out = Vec::new();
+            for settled in &results {
+                out.push(settled_to_py(py, settled)?);
+            }
+            Ok(out)
+        })
+    }
+
+    fn summary(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let round = self.inner.lock().expect("dispatch mutex");
+        value_to_py(py, &round.summary())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Free functions (O-4 wire helpers, O-5 primitives)
+// ---------------------------------------------------------------------------
+
+#[pyfunction]
+#[pyo3(signature = (schema, args, lenient=false, source="parsed"))]
+fn validate_arguments(
+    py: Python<'_>,
+    schema: Bound<'_, PyAny>,
+    args: Bound<'_, PyAny>,
+    lenient: bool,
+    source: &str,
+) -> PyResult<Py<PyAny>> {
+    guard(py, || {
+        let schema = py_to_value(&schema)?;
+        let args = py_to_value(&args)?;
+        let source = ArgSource::parse(source).ok_or_else(|| {
+            PyValueError::new_err(format!("unknown argument source: '{source}'"))
+        })?;
+        let validated = omega_core::validate_arguments(&schema, &args, lenient, source)
+            .map_err(PyValueError::new_err)?;
+        value_to_py(py, &validated)
+    })
+}
+
+#[pyfunction]
+fn same_tool_schemas(
+    py: Python<'_>,
+    left: Bound<'_, PyAny>,
+    right: Bound<'_, PyAny>,
+) -> PyResult<bool> {
+    guard(py, || {
+        let left = py_to_value(&left)?;
+        let right = py_to_value(&right)?;
+        Ok(omega_core::same_tool_schemas(&left, &right))
+    })
+}
+
+#[pyfunction]
+fn content_hash(py: Python<'_>, value: Bound<'_, PyAny>) -> PyResult<String> {
+    guard(py, || {
+        let value = py_to_value(&value)?;
+        Ok(omega_core::content_hash(&value))
+    })
+}
+
+#[pyfunction]
+fn join_additional_context(py: Python<'_>, values: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    guard(py, || {
+        let value = py_to_value(&values)?;
+        let items = value.as_array().cloned().unwrap_or_default();
+        match omega_core::join_additional_context(&items) {
+            Some(joined) => Ok(joined.into_pyobject(py)?.into_any().unbind()),
+            None => Ok(py.None()),
+        }
+    })
+}
+
+fn hunk_to_py(py: Python<'_>, hunk: &omega_core::primitives::Hunk) -> PyResult<Py<PyAny>> {
+    let dict = PyDict::new(py);
+    dict.set_item("old_start", hunk.old_start)?;
+    dict.set_item("old_lines", hunk.old_lines)?;
+    dict.set_item("new_start", hunk.new_start)?;
+    dict.set_item("new_lines", hunk.new_lines)?;
+    let lines = PyList::empty(py);
+    for line in &hunk.lines {
+        let row = PyDict::new(py);
+        match line {
+            omega_core::primitives::HunkLine::Context(text) => {
+                row.set_item("kind", "context")?;
+                row.set_item("text", text)?;
+            }
+            omega_core::primitives::HunkLine::Removed(text) => {
+                row.set_item("kind", "removed")?;
+                row.set_item("text", text)?;
+            }
+            omega_core::primitives::HunkLine::Added(text) => {
+                row.set_item("kind", "added")?;
+                row.set_item("text", text)?;
+            }
+            omega_core::primitives::HunkLine::NoNewlineAtEof => {
+                row.set_item("kind", "no_newline")?;
+                row.set_item("text", py.None())?;
+            }
+        }
+        lines.append(row)?;
+    }
+    dict.set_item("lines", lines)?;
+    Ok(dict.into_any().unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (old, new, context=3))]
+fn structured_patch(
+    py: Python<'_>,
+    old: &str,
+    new: &str,
+    context: usize,
+) -> PyResult<Vec<Py<PyAny>>> {
+    guard(py, || {
+        let mut out = Vec::new();
+        for hunk in omega_core::primitives::structured_patch(old, new, context) {
+            out.push(hunk_to_py(py, &hunk)?);
+        }
+        Ok(out)
+    })
+}
+
+#[pyfunction]
+fn diff_changes(py: Python<'_>, old: &str, new: &str) -> PyResult<Vec<Py<PyAny>>> {
+    guard(py, || {
+        let mut out = Vec::new();
+        for change in omega_core::primitives::diff_lines(old, new) {
+            let dict = PyDict::new(py);
+            dict.set_item("value", change.value)?;
+            dict.set_item("count", change.count)?;
+            dict.set_item("added", change.added)?;
+            dict.set_item("removed", change.removed)?;
+            out.push(dict.into_any().unbind());
+        }
+        Ok(out)
+    })
+}
+
+#[pyfunction]
+#[pyo3(signature = (old, new, context=3, old_label="a", new_label="b"))]
+fn unified_diff(
+    old: &str,
+    new: &str,
+    context: usize,
+    old_label: &str,
+    new_label: &str,
+) -> String {
+    omega_core::primitives::unified_patch(old, new, context, old_label, new_label)
+}
+
+#[pyfunction]
+fn apply_edit(
+    py: Python<'_>,
+    content: &str,
+    old_text: &str,
+    new_text: &str,
+) -> PyResult<String> {
+    guard(py, || {
+        omega_core::primitives::apply_edit(content, old_text, new_text).map_err(core_err)
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Module
 // ---------------------------------------------------------------------------
 
@@ -572,8 +1142,20 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(core_version, module)?)?;
     module.add_function(wrap_pyfunction!(capabilities, module)?)?;
     module.add_function(wrap_pyfunction!(contract_schema, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_arguments, module)?)?;
+    module.add_function(wrap_pyfunction!(same_tool_schemas, module)?)?;
+    module.add_function(wrap_pyfunction!(content_hash, module)?)?;
+    module.add_function(wrap_pyfunction!(join_additional_context, module)?)?;
+    module.add_function(wrap_pyfunction!(structured_patch, module)?)?;
+    module.add_function(wrap_pyfunction!(diff_changes, module)?)?;
+    module.add_function(wrap_pyfunction!(unified_diff, module)?)?;
+    module.add_function(wrap_pyfunction!(apply_edit, module)?)?;
     module.add_class::<PyEventLog>()?;
     module.add_class::<PyLoopEngine>()?;
     module.add_class::<PyScriptedModel>()?;
+    module.add_class::<PyPauseGate>()?;
+    module.add_class::<PyLiveSteerChannel>()?;
+    module.add_class::<PyTurnCycle>()?;
+    module.add_class::<PyDispatchRound>()?;
     Ok(())
 }

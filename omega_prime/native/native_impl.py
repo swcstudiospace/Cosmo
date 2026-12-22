@@ -152,3 +152,206 @@ class NativeEventLog:
 
     def __len__(self) -> int:
         return len(self._log)
+
+
+class NativePauseGate:
+    """The Rust pause gate (O-2) via the shim."""
+
+    def __init__(self) -> None:
+        self._gate = _native.PauseGate()
+
+    def pause(self) -> bool:
+        return self._gate.pause()
+
+    def resume(self) -> float | None:
+        return self._gate.resume()
+
+    def hold(self) -> None:
+        self._gate.hold()
+
+    def release_hold(self) -> bool:
+        return self._gate.release_hold()
+
+    def paused(self) -> bool:
+        return self._gate.paused()
+
+    def user_paused(self) -> bool:
+        return self._gate.user_paused()
+
+    def holds(self) -> int:
+        return self._gate.holds()
+
+    def paused_at(self) -> float | None:
+        return self._gate.paused_at()
+
+    def transitions(self) -> list[bool]:
+        return self._gate.transitions()
+
+
+class NativeLiveSteerChannel:
+    """The Rust live steering channel (O-2) via the shim."""
+
+    def __init__(self) -> None:
+        self._channel = _native.LiveSteerChannel()
+
+    def enqueue(self, messages: list[str]) -> None:
+        self._channel.enqueue(list(messages))
+
+    def begin_claim(self) -> tuple[int, list[str]] | None:
+        claim = self._channel.begin_claim()
+        return None if claim is None else (claim[0], list(claim[1]))
+
+    def accept(self, claim: int) -> bool:
+        return self._channel.accept(claim)
+
+    def reject(self, claim: int) -> bool:
+        return self._channel.reject(claim)
+
+    def can_claim(self) -> bool:
+        return self._channel.can_claim()
+
+    def queued_len(self) -> int:
+        return self._channel.queued_len()
+
+    def accepted_len(self) -> int:
+        return self._channel.accepted_len()
+
+    def deferred_len(self) -> int:
+        return self._channel.deferred_len()
+
+    def take_accepted(self) -> list[str]:
+        return self._channel.take_accepted()
+
+    def take_deferred(self) -> list[str]:
+        return self._channel.take_deferred()
+
+
+class NativeTurnCycle:
+    """The Rust turn-cycle driver (O-1) via the shim."""
+
+    def __init__(self) -> None:
+        self._cycle = _native.TurnCycle()
+
+    def action(self, gate_engaged: bool = False) -> str:
+        return self._cycle.action(gate_engaged)
+
+    def phase(self) -> str:
+        return self._cycle.phase()
+
+    def model_started(self) -> None:
+        self._cycle.model_started()
+
+    def model_done(self, tool_calls: int) -> None:
+        self._cycle.model_done(tool_calls)
+
+    def boundary(
+        self, steering_pending: bool = False, followup_pending: bool = False
+    ) -> str:
+        return self._cycle.boundary(steering_pending, followup_pending)
+
+    def tool_started(self) -> None:
+        self._cycle.tool_started()
+
+    def tool_done(self) -> None:
+        self._cycle.tool_done()
+
+    def abort(self) -> None:
+        self._cycle.abort()
+
+    def turns(self) -> int:
+        return self._cycle.turns()
+
+    def tool_rounds(self) -> int:
+        return self._cycle.tool_rounds()
+
+    def skipped_tools(self) -> int:
+        return self._cycle.skipped_tools()
+
+    def is_terminal(self) -> bool:
+        return self._cycle.is_terminal()
+
+
+class NativeDispatchRound:
+    """The Rust dispatch round (O-4) via the shim."""
+
+    def __init__(
+        self,
+        calls: list[dict[str, Any]],
+        max_parallel: int = 1,
+        timeout_ms: int | None = None,
+    ) -> None:
+        self._round = _native.DispatchRound(
+            calls, max_parallel=max_parallel, timeout_ms=timeout_ms
+        )
+
+    def validate_all(self) -> list[dict[str, Any]]:
+        return self._round.validate_all()
+
+    def validated_args(self, call_id: str) -> Any:
+        return self._round.validated_args(call_id)
+
+    def next_batch(self) -> list[str]:
+        return self._round.next_batch()
+
+    def settle(self, call_id: str, result: Any, elapsed_ms: int = 0) -> dict[str, Any]:
+        return self._round.settle(call_id, result, elapsed_ms)
+
+    def fail(self, call_id: str, error: str, elapsed_ms: int = 0) -> dict[str, Any]:
+        return self._round.fail(call_id, error, elapsed_ms)
+
+    def abort(self, call_id: str, reason: str = "aborted") -> bool:
+        return self._round.abort(call_id, reason)
+
+    def abort_all(self, reason: str = "aborted") -> int:
+        return self._round.abort_all(reason)
+
+    def in_flight(self) -> int:
+        return self._round.in_flight()
+
+    def pending_count(self) -> int:
+        return self._round.pending_count()
+
+    def is_complete(self) -> bool:
+        return self._round.is_complete()
+
+    def assemble(self) -> list[dict[str, Any]]:
+        return self._round.assemble()
+
+    def summary(self) -> dict[str, Any]:
+        return self._round.summary()
+
+
+def validate_tool_arguments(
+    schema: Any, args: Any, lenient: bool = False, source: str = "parsed"
+) -> Any:
+    return _native.validate_arguments(schema, args, lenient, source)
+
+
+def same_tool_schemas(left: Any, right: Any) -> bool:
+    return _native.same_tool_schemas(left, right)
+
+
+def wire_content_hash(value: Any) -> str:
+    return _native.content_hash(value)
+
+
+def join_additional_context(values: Any) -> str | None:
+    return _native.join_additional_context(values)
+
+
+def diff_changes(old: str, new: str) -> list[dict[str, Any]]:
+    return _native.diff_changes(old, new)
+
+
+def structured_patch(old: str, new: str, context: int = 3) -> list[dict[str, Any]]:
+    return _native.structured_patch(old, new, context)
+
+
+def unified_diff(
+    old: str, new: str, context: int = 3, old_label: str = "a", new_label: str = "b"
+) -> str:
+    return _native.unified_diff(old, new, context, old_label, new_label)
+
+
+def apply_edit(content: str, old_text: str, new_text: str) -> str:
+    return _native.apply_edit(content, old_text, new_text)

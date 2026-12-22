@@ -30,14 +30,26 @@ __all__ = [
     "EVENT_DETAILS",
     "IMPLEMENTATION",
     "ContractVersionError",
+    "DispatchRound",
     "EventLog",
+    "LiveSteerChannel",
     "LoopEngine",
     "NativeCoreError",
+    "PauseGate",
     "ScriptedModel",
+    "TurnCycle",
+    "apply_edit",
     "capabilities",
     "capability_fragment",
     "core_version",
+    "diff_changes",
     "export_schema",
+    "join_additional_context",
+    "same_tool_schemas",
+    "structured_patch",
+    "unified_diff",
+    "validate_tool_arguments",
+    "wire_content_hash",
 ]
 
 _log = logging.getLogger(__name__)
@@ -77,13 +89,41 @@ _NATIVE = _probe()
 IMPLEMENTATION = "rust" if _NATIVE is not None else "python"
 
 if _NATIVE is not None:
+    from .native_impl import NativeDispatchRound as DispatchRound
     from .native_impl import NativeEventLog as EventLog
+    from .native_impl import NativeLiveSteerChannel as LiveSteerChannel
     from .native_impl import NativeLoopEngine as LoopEngine
+    from .native_impl import NativePauseGate as PauseGate
     from .native_impl import NativeScriptedModel as ScriptedModel
+    from .native_impl import NativeTurnCycle as TurnCycle
+    from .native_impl import (
+        apply_edit,
+        diff_changes,
+        join_additional_context,
+        same_tool_schemas,
+        structured_patch,
+        unified_diff,
+        validate_tool_arguments,
+        wire_content_hash,
+    )
 else:
+    from .fallback import FallbackDispatchRound as DispatchRound
     from .fallback import FallbackEventLog as EventLog
+    from .fallback import FallbackLiveSteerChannel as LiveSteerChannel
     from .fallback import FallbackLoopEngine as LoopEngine
+    from .fallback import FallbackPauseGate as PauseGate
     from .fallback import FallbackScriptedModel as ScriptedModel
+    from .fallback import FallbackTurnCycle as TurnCycle
+    from .fallback import (
+        apply_edit,
+        diff_changes,
+        join_additional_context,
+        same_tool_schemas,
+        structured_patch,
+        unified_diff,
+        validate_tool_arguments,
+        wire_content_hash,
+    )
 
 
 def core_version() -> str | None:
@@ -107,10 +147,10 @@ def capabilities() -> dict[str, Any]:
             "contract_version": CONTRACT_VERSION,
             "subsystems": {
                 "loop_engine": True,
-                "dispatch": False,
+                "dispatch": True,
                 "events": True,
                 "compact": False,
-                "primitives": False,
+                "primitives": True,
             },
             "scripted_model": True,
         }
