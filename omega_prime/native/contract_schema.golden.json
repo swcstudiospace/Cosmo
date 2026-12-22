@@ -1,0 +1,129 @@
+{
+  "contract_version": "1.0",
+  "events": {
+    "prompt_cancelled": [
+      "item_id",
+      "error"
+    ],
+    "prompt_done": [
+      "item_id"
+    ],
+    "prompt_failed": [
+      "item_id",
+      "error"
+    ],
+    "prompt_queued": [
+      "item_id",
+      "prompt_kind"
+    ],
+    "prompt_started": [
+      "item_id",
+      "prompt_kind"
+    ],
+    "run_finished": [
+      "reason",
+      "cancelled"
+    ],
+    "run_paused": [],
+    "run_resumed": []
+  },
+  "types": {
+    "AgentEvent": {
+      "fields": [
+        {
+          "name": "kind",
+          "type": "string"
+        },
+        {
+          "name": "run_id",
+          "type": "string"
+        },
+        {
+          "name": "detail",
+          "type": "object"
+        },
+        {
+          "name": "at",
+          "type": "number"
+        }
+      ],
+      "kind": "dataclass"
+    },
+    "PromptItem": {
+      "fields": [
+        {
+          "name": "text",
+          "type": "string"
+        },
+        {
+          "name": "kind",
+          "type": "string"
+        },
+        {
+          "name": "item_id",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "PromptStatus"
+        },
+        {
+          "name": "result",
+          "optional": true,
+          "type": "any"
+        },
+        {
+          "name": "error",
+          "optional": true,
+          "type": "string"
+        },
+        {
+          "name": "submitted_at",
+          "type": "number"
+        },
+        {
+          "name": "origin",
+          "type": "string"
+        }
+      ],
+      "kind": "dataclass"
+    },
+    "PromptStatus": {
+      "kind": "enum",
+      "values": [
+        "queued",
+        "active",
+        "done",
+        "cancelled",
+        "failed"
+      ]
+    },
+    "RunState": {
+      "kind": "enum",
+      "values": [
+        "idle",
+        "running",
+        "paused",
+        "finished",
+        "failed"
+      ]
+    },
+    "StreamDelta": {
+      "fields": [
+        {
+          "name": "text",
+          "type": "string"
+        },
+        {
+          "name": "index",
+          "type": "integer"
+        },
+        {
+          "name": "final",
+          "type": "boolean"
+        }
+      ],
+      "kind": "dataclass"
+    }
+  }
+}

@@ -43,6 +43,14 @@ eventstream = [
 ci-runners = [
   "uvicorn>=0.30",
 ]
+native = [
+  # Build tool for the optional Rust core (rust-core/ workspace). The
+  # compiled module omega_prime._native is an optional artefact:
+  # installing or importing omega_prime never requires it (the
+  # pure-Python fallback in omega_prime/native serves the same
+  # protocol). See rust-core/README.md for the build flow.
+  "maturin>=1.7,<2",
+]
 dev = [
   "ruff==0.17.1",
   "mypy==2.4.1",

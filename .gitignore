@@ -5,6 +5,11 @@
 # Submodule build output
 /prime-agent/target/
 
+# Rust core build output (rust-core/ workspace; the compiled module is
+# an optional wheel artefact, never committed)
+/rust-core/target/
+omega_prime/_native*.so
+
 # Non-v10 scratch
 openhands
 openhands-stable.tgz
