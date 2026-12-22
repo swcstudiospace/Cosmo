@@ -48,6 +48,14 @@ How one call rides the machinery (audit:
    deadline reports stage state and never kills the session); a
    late fulfilment is simply never consumed. No path returns a
    fabricated message — fail-closed, exactly as the wire stack.
+   A bridge restart inside the polling window is survived: an
+   unreachable poll is retried with backoff charged against the
+   same caller deadline (never extending it), and on reconnection
+   the dispatch state is re-read — a turn the seat completed during
+   the outage is consumed normally, and a dispatch that failed
+   during the outage fails the call with that named state. Only a
+   deadline expiring with the bridge still unreachable, or a
+   response genuinely absent, fails the call.
 
 Steering rides the transcript: the caller's steering pull injects
 steered text into the message list before the call, so it is part
@@ -76,6 +84,27 @@ DEFAULT_BRIDGE_HOME = Path.home() / "workspace" / "harness" / "kanbanos-bridge"
 MODEL_TURN_CAPABILITY = "model-turn"
 RESPONSE_KIND = "model.response"
 TERMINAL = ("COMPLETED", "FAILED", "CANCELLED")
+RECOVERY_BACKOFF_CAP_S = 30.0
+
+
+class BridgeUnreachableError(ProviderError):
+    """The bridge could not be reached at all (transport failure).
+
+    A :class:`ProviderError` subclass, so every fail-closed path
+    keeps its type; the polling loop distinguishes it to apply
+    bounded recovery across a bridge restart (see
+    ``ClaudeSessionModel._await_fulfilment``).
+    """
+
+
+def _is_unreachable(exc: ProviderError) -> bool:
+    """True when a ProviderError is a bridge transport failure (the
+    bridge process unreachable — e.g. mid-restart) rather than a
+    bridge refusal or a seam verdict. The HTTP client raises the
+    dedicated subclass; a foreign BridgeClient may raise the plain
+    error with the established message, which is matched too."""
+    return isinstance(exc, BridgeUnreachableError) or str(exc).startswith(
+        "claude-session bridge unreachable")
 
 
 class BridgeClient(Protocol):
@@ -132,7 +161,7 @@ class HttpBridgeClient:
             except ValueError:
                 return exc.code, {"detail": raw}
         except Exception as exc:
-            raise ProviderError(
+            raise BridgeUnreachableError(
                 f"claude-session bridge unreachable: {exc}") from exc
 
     def create_dispatch(self, body: dict) -> tuple[int, dict]:
@@ -265,12 +294,40 @@ class ClaudeSessionModel:
                           tools: Any) -> dict:
         deadline = self._clock() + self.deadline_s
         last_status = "QUEUED"
+        outage = 0
         while True:
-            status, record = self.client.get_dispatch(dispatch_id)
+            try:
+                status, record = self.client.get_dispatch(dispatch_id)
+            except ProviderError as exc:
+                if not _is_unreachable(exc):
+                    raise
+                outage += 1
+                if self._clock() >= deadline:
+                    raise self._unreachable_deadline(
+                        dispatch_id, exc) from exc
+                self._sleeper(self._recovery_delay(outage))
+                continue
             if status == 200 and isinstance(record, dict):
                 last_status = str(record.get("status") or last_status)
             if last_status == "COMPLETED":
-                return self._response_message(dispatch_id, request_id, tools)
+                try:
+                    return self._response_message(
+                        dispatch_id, request_id, tools)
+                except ProviderError as exc:
+                    if not _is_unreachable(exc):
+                        raise
+                    # The bridge dropped again between the status read
+                    # and the events read — it may have restarted with
+                    # the turn already complete. Fall back into the
+                    # recovery poll and re-read the dispatch state
+                    # rather than failing a fulfilled turn.
+                    outage += 1
+                    if self._clock() >= deadline:
+                        raise self._unreachable_deadline(
+                            dispatch_id, exc) from exc
+                    self._sleeper(self._recovery_delay(outage))
+                    continue
+            outage = 0
             if last_status in ("FAILED", "CANCELLED"):
                 summary = ""
                 if status == 200 and isinstance(record, dict):
@@ -286,6 +343,23 @@ class ClaudeSessionModel:
                     "fulfilment is never consumed and no message was "
                     "invented")
             self._sleeper(self.poll_interval_s)
+
+    def _recovery_delay(self, outage: int) -> float:
+        """Backoff inside an unreachable window: the poll interval
+        doubling per consecutive failed poll, capped — and always
+        charged against the same caller deadline, never extending
+        it."""
+        return min(self.poll_interval_s * (2 ** outage),
+                   RECOVERY_BACKOFF_CAP_S)
+
+    def _unreachable_deadline(self, dispatch_id: str,
+                              exc: ProviderError) -> ProviderError:
+        return ProviderError(
+            f"claude-session dispatch {dispatch_id} unfulfilled after "
+            f"{self.deadline_s:.0f}s: the bridge was still unreachable "
+            f"at the deadline (last error: {exc}); the dispatch is "
+            "left open — a late fulfilment is never consumed and no "
+            "message was invented")
 
     def _response_message(self, dispatch_id: str, request_id: str,
                           tools: Any) -> dict:
@@ -383,6 +457,7 @@ __all__ = [
     "MODEL_TURN_CAPABILITY",
     "RESPONSE_KIND",
     "BridgeClient",
+    "BridgeUnreachableError",
     "ClaudeSessionModel",
     "HttpBridgeClient",
 ]
