@@ -11,6 +11,8 @@ from pathlib import Path
 
 from .discovery import McpStdioDiscovery
 from .events import InMemoryBus, JetStreamBus
+from .executor import McpStdioExecutor
+from .roster import RepoSkills
 from .service import InterfaceService
 from .store import SqliteLedger
 
@@ -26,11 +28,15 @@ def build(run_dir=None):
     if not bus.health():
         bus = InMemoryBus()
     root = Path(__file__).resolve().parents[2]
+    skills = RepoSkills()
     return InterfaceService(
         SqliteLedger(str(run_dir / "ledger.db")), bus, run_dir,
         plane_probe=lambda: (True, not isinstance(bus, InMemoryBus)),
         require_plane=os.environ.get("OMEGA_INTERFACE_REQUIRE_PLANE") == "1",
         discovery=McpStdioDiscovery(cwd=str(root)).list_tools,
+        skills_provider=skills,
+        tool_executor=McpStdioExecutor(cwd=str(root)),
+        skill_executor=skills.load,
         assembled_prompt_path=root / "omega_prime" / "prompts-assembled" / "OMEGA_PRIME.xml")
 
 

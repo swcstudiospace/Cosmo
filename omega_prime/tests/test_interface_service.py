@@ -122,8 +122,11 @@ def test_tool_gate_and_receipts(svc):
         assert r["receipt"]["outcome"] == "refused"
         assert r["receipt"]["error_code"] == "GATE_REFUSAL"
     assert svc.ledger.refusals(), "refusals must be recorded"
-    sk = svc.invoke_skill("claude-seat", d["dispatch_id"], "omega-python")
-    assert sk["receipt"]["skill"] == "omega-python"
+    # Wave 4: the invocable skill set is the repo skill set (§7.2);
+    # "python" is a real repo skill, loaded by the default wiring.
+    sk = svc.invoke_skill("claude-seat", d["dispatch_id"], "python")
+    assert sk["receipt"]["skill"] == "python"
+    assert sk["result"]["content"].startswith("---")
     for key in ("correlation_id", "caller", "dispatch_id", "outcome",
                 "duration_ms", "error_code", "detail"):
         assert key in ok["receipt"]

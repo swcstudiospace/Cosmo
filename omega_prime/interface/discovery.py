@@ -20,6 +20,7 @@ import sys
 import time
 
 from .canon import canonical_json, fingerprint
+from .categories import classify
 
 CAPABILITY_TTL_S = 900
 
@@ -79,7 +80,8 @@ def build_capability_document(tools: list, skills: list, bounds: dict,
         else:
             schema_hash = hashlib.sha256(
                 canonical_json(schema).encode("utf-8")).hexdigest()
-        entries.append({"name": t["name"], "schema_hash": schema_hash})
+        entries.append({"name": t["name"], "schema_hash": schema_hash,
+                        "category": classify(t["name"])})
     doc = {
         "contract_version": contract_version,
         "tools": entries,

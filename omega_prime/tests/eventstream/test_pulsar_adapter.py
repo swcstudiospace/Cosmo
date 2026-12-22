@@ -200,6 +200,7 @@ def _bus(native: FakeClient, **options: Any) -> PulsarEventBus:
 
 @pytest.mark.asyncio
 async def test_publish_maps_bytes_sequence_schema_properties_and_ack() -> None:
+    pytest.importorskip("pulsar")
     native = FakeClient()
     wakes: list[str] = []
     bus = _bus(native, relay_wake=lambda: wakes.append("wake"))
@@ -230,6 +231,7 @@ async def test_publish_maps_bytes_sequence_schema_properties_and_ack() -> None:
 
 @pytest.mark.asyncio
 async def test_producer_cache_includes_topic_name_and_encryption_mode() -> None:
+    pytest.importorskip("pulsar")
     native = FakeClient()
     bus = _bus(native)
     await bus.publish(_request("first"))
@@ -242,6 +244,7 @@ async def test_producer_cache_includes_topic_name_and_encryption_mode() -> None:
 
 @pytest.mark.asyncio
 async def test_send_error_wakes_transport_waiter_and_sanitizes_error() -> None:
+    pytest.importorskip("pulsar")
     class BrokenProducer(FakeProducer):
         async def send(self, payload: bytes, **options: Any) -> str:
             raise OSError("token=top-secret")
@@ -265,6 +268,7 @@ async def test_send_error_wakes_transport_waiter_and_sanitizes_error() -> None:
 
 @pytest.mark.asyncio
 async def test_cancelled_publish_keeps_native_send_and_completion_wakes_relay() -> None:
+    pytest.importorskip("pulsar")
     started = asyncio.Event()
     release = asyncio.Event()
     relay_wakes: asyncio.Queue[None] = asyncio.Queue()
@@ -285,7 +289,14 @@ async def test_cancelled_publish_keeps_native_send_and_completion_wakes_relay() 
 
     bus = _bus(PendingClient(), relay_wake=lambda: relay_wakes.put_nowait(None))
     publish = asyncio.create_task(bus.publish(_request()))
-    await started.wait()
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+    except TimeoutError:
+        if publish.done():
+            # The publish died before the native send started; surface its
+            # error instead of parking the suite on an event nobody sets.
+            publish.result()
+        raise
     publish.cancel()
     with pytest.raises(asyncio.CancelledError):
         await publish
@@ -313,6 +324,7 @@ async def test_initial_sequence_requires_durable_watermark() -> None:
 
 @pytest.mark.asyncio
 async def test_delayed_send_is_native_only_on_retry_topics() -> None:
+    pytest.importorskip("pulsar")
     native = FakeClient()
     bus = _bus(native)
     delayed = _request(
@@ -337,6 +349,7 @@ async def test_delayed_send_is_native_only_on_retry_topics() -> None:
 
 @pytest.mark.asyncio
 async def test_auth_payload_requires_crypto_even_on_retry_destination() -> None:
+    pytest.importorskip("pulsar")
     native = FakeClient()
     bus = _bus(native)
     for destination in (
@@ -360,6 +373,7 @@ async def test_auth_payload_requires_crypto_even_on_retry_destination() -> None:
 async def test_auth_crypto_files_are_revalidated_and_bound_to_producer(
     tmp_path: Path,
 ) -> None:
+    pytest.importorskip("pulsar")
     public = tmp_path / "auth-public.pem"
     private = tmp_path / "auth-private.pem"
     public.write_text("public-key", encoding="utf-8")
@@ -599,6 +613,8 @@ def test_avro_metadata_edges_and_tls_client_options(tmp_path: Path) -> None:
         == "persistent://omega/sdlc/pr"
     )
 
+    pytest.importorskip("pulsar")
+
     class _TlsMissing:
         broker_url = "pulsar+ssl://broker.example:6651"
         tls_ca_file = None
@@ -714,6 +730,7 @@ class _PoisonMessage(FakeMessage):
 
 @pytest.mark.asyncio
 async def test_poison_is_quarantined_as_a_decodable_blocked_dlq_record() -> None:
+    pytest.importorskip("pulsar")
     from omega_prime.eventstream.taxonomy import validate_payload
 
     native = FakeClient()
@@ -769,6 +786,7 @@ def _crypto_bus(tmp_path: Path, native: FakeClient) -> PulsarEventBus:
 async def test_poison_from_redelivery_topic_keeps_auth_origin_encrypted(
     tmp_path: Path,
 ) -> None:
+    pytest.importorskip("pulsar")
     native = FakeClient()
     bus = _crypto_bus(tmp_path, native)
     subscriber = await bus.subscribe("persistent://omega/system/retry.gate", "gate")
@@ -794,6 +812,7 @@ async def test_poison_from_redelivery_topic_keeps_auth_origin_encrypted(
 
 @pytest.mark.asyncio
 async def test_failed_quarantine_leaves_the_poison_unacknowledged() -> None:
+    pytest.importorskip("pulsar")
     class RejectingClient(FakeClient):
         async def create_producer(self, topic: str, **options: Any) -> FakeProducer:
             raise RuntimeError("producer rejected")
@@ -814,6 +833,7 @@ async def test_failed_quarantine_leaves_the_poison_unacknowledged() -> None:
 async def test_poison_on_triage_input_goes_to_the_blocked_signal_topic(
     tmp_path: Path,
 ) -> None:
+    pytest.importorskip("pulsar")
     native = FakeClient()
     bus = _crypto_bus(tmp_path, native)
     subscriber = await bus.subscribe("persistent://omega/system/dlq.gate", "dlq-triage")
@@ -829,6 +849,7 @@ async def test_poison_on_triage_input_goes_to_the_blocked_signal_topic(
 
 @pytest.mark.asyncio
 async def test_schema_rejection_at_producer_creation_is_a_schema_error() -> None:
+    pytest.importorskip("pulsar")
     from omega_prime.eventstream.errors import SchemaError
 
     class IncompatibleSchema(Exception):
@@ -846,6 +867,7 @@ async def test_schema_rejection_at_producer_creation_is_a_schema_error() -> None
 
 @pytest.mark.asyncio
 async def test_single_use_producer_is_released_after_success_and_failure() -> None:
+    pytest.importorskip("pulsar")
     class FailingOnce(FakeProducer):
         async def send(self, payload: bytes, **options: Any) -> str:
             raise OSError("broker unavailable")
@@ -877,6 +899,7 @@ async def test_single_use_producer_is_released_after_success_and_failure() -> No
 async def test_mixed_encryption_producers_get_distinct_broker_names(
     tmp_path: Path,
 ) -> None:
+    pytest.importorskip("pulsar")
     """Greptile PR #86: encrypted and plain producers on one retry/DLQ topic
     shared a broker producer name, which Pulsar rejects for the second one."""
     public = tmp_path / "auth-public.pem"
@@ -952,6 +975,7 @@ def test_native_producer_names_are_injective_over_name_and_mode() -> None:
 async def test_encrypted_and_suffixed_plain_publishers_do_not_collide(
     tmp_path: Path,
 ) -> None:
+    pytest.importorskip("pulsar")
     public = tmp_path / "auth-public.pem"
     private = tmp_path / "auth-private.pem"
     public.write_text("public-key", encoding="utf-8")

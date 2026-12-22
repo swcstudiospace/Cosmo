@@ -8,9 +8,11 @@ kill switch + refusals, §11 health/degraded modes.
 
 The service is the single writer of interface records (§1.2). It
 holds no model credential and makes no model call (§0): execution
-inside a dispatch is performed by an injected executor callable
-(the production caller wiring is Wave 5); the invocation surface
-enforces the gate and writes the receipt regardless of executor.
+inside a dispatch is performed by an executor callable — Wave 4
+wires the surface default (MCP tools/call against the repo's own
+registry, plus the repo skill loader); the agent-loop production
+caller is Wave 5. The invocation surface enforces the gate and
+writes the receipt regardless of executor.
 """
 
 import hashlib
@@ -26,6 +28,7 @@ from .discovery import build_capability_document
 from .errors import (CAPABILITY_MISMATCH, GATE_REFUSAL, HITL_EXPIRED,
                      PAYLOAD_TOO_LARGE, UPSTREAM_ERROR, VERSION_MISMATCH,
                      RefusalError)
+from .roster import RepoSkills, roster_index
 
 CONTRACT_VERSION = "1.0.0"
 PRINCIPALS = {"operator", "claude-seat", "omega-prime", "consumer"}
@@ -64,8 +67,8 @@ def structure_prompt(prompt: str, meta: dict) -> str:
 class InterfaceService:
     def __init__(self, ledger, bus, run_dir, *, plane_probe=None,
                  require_plane=False, bounds=None, discovery=None,
-                 skills_provider=None, assembled_prompt_path=None,
-                 clock=time.time):
+                 skills_provider=None, tool_executor=None, skill_executor=None,
+                 assembled_prompt_path=None, clock=time.time):
         self.ledger = ledger
         self.bus = bus
         self.run_dir = Path(run_dir)
@@ -74,7 +77,14 @@ class InterfaceService:
         self.require_plane = require_plane
         self.bounds = {**DEFAULT_BOUNDS, **(bounds or {})}
         self.discovery = discovery      # callable -> list of MCP tool dicts
-        self.skills_provider = skills_provider or (lambda: [])
+        # Wave 4: the skills surface ships wired to the repo skill set
+        # (§7.2), not stubbed empty; a provider with a `load` method is
+        # also the default skill executor (it loads the instructions).
+        self.skills_provider = (skills_provider if skills_provider is not None
+                                else RepoSkills())
+        self.tool_executor = tool_executor    # default executor for invoke_tool
+        self.skill_executor = (skill_executor if skill_executor is not None
+                               else getattr(self.skills_provider, "load", None))
         self.assembled_prompt_path = assembled_prompt_path
         self.clock = clock
         self._capability = None
@@ -420,30 +430,30 @@ class InterfaceService:
                        {"tool": tool, "outcome": outcome,
                         "receipt_ref": receipt["correlation_id"]}, principal)
             return {"receipt": receipt, "result": result}
-        if tool in deny or (allow is not None and tool not in allow):
-            r = done("refused", GATE_REFUSAL, "tool outside the dispatch allow/deny lists")
+        def refuse(detail):
+            r = done("refused", GATE_REFUSAL, detail)
             self.ledger.add_refusal({"principal": principal, "route": route,
                                      "error_code": GATE_REFUSAL,
-                                     "reason": r["receipt"]["detail"], "ts": self._now()})
+                                     "reason": detail, "ts": self._now()})
             return r
+        if tool in deny or (allow is not None and tool not in allow):
+            return refuse("tool outside the dispatch allow/deny lists")
+        if self.discovery is not None and tool not in self.roster():
+            # §7.1: tools execute only through the registry the MCP host
+            # serves; a name discovery does not list is not invocable.
+            return refuse("tool not in the served roster "
+                          "(capability discovery is the surface)")
         cat = categories.classify(tool)
         if cat == "greptile-refused":
-            r = done("refused", GATE_REFUSAL,
-                     "qua_greptile_review is refused by standing policy")
-            self.ledger.add_refusal({"principal": principal, "route": route,
-                                     "error_code": GATE_REFUSAL,
-                                     "reason": r["receipt"]["detail"], "ts": self._now()})
-            return r
+            return refuse("qua_greptile_review is refused by standing policy")
         if cat != "read/check":
-            r = done("refused", GATE_REFUSAL,
-                     f"category {cat} is blocked pending the owner's per-category approval")
-            self.ledger.add_refusal({"principal": principal, "route": route,
-                                     "error_code": GATE_REFUSAL,
-                                     "reason": r["receipt"]["detail"], "ts": self._now()})
-            return r
+            return refuse(f"category {cat} is blocked pending the owner's "
+                          "per-category approval")
+        if executor is None:
+            executor = self.tool_executor
         if executor is None:
             return done("error", UPSTREAM_ERROR,
-                        "no executor wired (production caller is Wave 5)")
+                        "no executor wired for this service instance")
         try:
             result = executor(tool, arguments or {})
             return done("ok", None, "executed through the Omega Prime registry surface",
@@ -456,18 +466,34 @@ class InterfaceService:
         route = "invoke-skill"
         d = self._get(dispatch_id, principal, route)
         started = self.clock()
-        outcome, error_code, detail, result = "ok", None, "skill invoked", None
-        if executor is not None:
-            try:
-                result = executor(skill)
-            except Exception as e:
-                outcome, error_code, detail = "error", UPSTREAM_ERROR, f"executor error: {e}"
-        receipt = self._receipt(d, principal, skill, "skill", outcome,
-                                int((self.clock() - started) * 1000), error_code, detail)
-        self._emit(d, "skill.invoked",
-                   {"skill": skill, "via": via, "outcome": outcome,
-                    "receipt_ref": receipt["correlation_id"]}, principal)
-        return {"receipt": receipt, "result": result}
+        def done(outcome, error_code, detail, result=None):
+            receipt = self._receipt(d, principal, skill, "skill", outcome,
+                                    int((self.clock() - started) * 1000),
+                                    error_code, detail)
+            self._emit(d, "skill.invoked",
+                       {"skill": skill, "via": via, "outcome": outcome,
+                        "receipt_ref": receipt["correlation_id"]}, principal)
+            return {"receipt": receipt, "result": result}
+        if skill not in self.skills_provider():
+            # §7.2: the invocable skill set is the repo skill set the
+            # capability document lists; anything else is not a surface.
+            r = done("refused", GATE_REFUSAL,
+                     "skill not in the repo skill set "
+                     "(capability discovery is the surface)")
+            self.ledger.add_refusal({"principal": principal, "route": route,
+                                     "error_code": GATE_REFUSAL,
+                                     "reason": r["receipt"]["detail"],
+                                     "ts": self._now()})
+            return r
+        if executor is None:
+            executor = self.skill_executor
+        if executor is None:
+            return done("ok", None, "skill invoked")
+        try:
+            result = executor(skill)
+            return done("ok", None, "skill invoked", result)
+        except Exception as e:  # executor failure is a receipt, not a crash
+            return done("error", UPSTREAM_ERROR, f"executor error: {e}")
 
     # -- seat generation (§8.2) ----------------------------------------------
     def generate_seat(self, dispatch_id):
@@ -481,6 +507,15 @@ class InterfaceService:
             parts["prompt"] + "\x00" + parts["assembled"] + "\x00" + parts["protocol"])}
 
     # -- capability discovery (§9) --------------------------------------------
+    def roster(self):
+        """The served tool roster: name -> {schema_hash, category} (§7.1, §9).
+
+        Derived from the capability document, so it refreshes exactly
+        when discovery does (force=True or a fresh service); the
+        fingerprint discipline of §9 bounds how stale it can be.
+        """
+        return roster_index(self.capability())
+
     def capability(self, force=False):
         if self._capability is None or force:
             tools = self.discovery() if self.discovery else []
