@@ -1,0 +1,55 @@
+{
+  "base": "interface/service-v1 @ 6d8e137d",
+  "bot": "bot-00-omega-prime",
+  "branch": "interface/tools-skills-v1",
+  "commands": [
+    {
+      "command": "pytest omega_prime/tests/eventstream/test_pulsar_adapter.py -q (worktree, main-clone venv, SDK-free)",
+      "exit_code": 0,
+      "result": "7 passed, 18 skipped in 0.86s — matches the executor seat's STATE.md record exactly; the baseline hang does not reproduce"
+    },
+    {
+      "command": "pytest omega_prime/tests/test_interface_service.py omega_prime/tests/test_interface_expansion.py -q (worktree)",
+      "exit_code": 0,
+      "result": "21 passed in 2.20s (combined W4 selection: 28 passed, 18 skipped, exit 0)"
+    },
+    {
+      "command": "qua_gates_run via connector helper (main clone, 600s window)",
+      "exit_code": 0,
+      "result": "ok:false — suite exit 127, pytest timed out after 600 seconds (main clone still carries the baseline hanging pulsar test; the fix is on this branch); evals 26 passed / 0 failed; assemble PASS (OMEGA_PRIME up to date)"
+    },
+    {
+      "command": "qua_secret_scan via connector helper (main clone)",
+      "exit_code": 0,
+      "result": "ok:false, gate G-3 — findings all pre-existing in the main checkout (.github/workflows, .hypothesis, .planning docs); none in this wave's diff"
+    },
+    {
+      "command": "qua_supply_chain_check via connector helper (base_ref 6d8e137d, head_ref 0832297f)",
+      "exit_code": 0,
+      "result": "no dependency change — no lockfiles or manifests changed, nothing unpinned, no git dependencies"
+    },
+    {
+      "command": "tooling catalog/plugin/prompt_format --check + pytest test_docs.py test_public_repo.py (worktree, main-clone venv)",
+      "exit_code": 0,
+      "result": "catalog 0, plugin 0, prompt_format 0; docs + public_repo tests 33 passed. assemble-prompts.sh --check from the worktree exits 1 on an environment artifact (worktree has no .venv; script falls back to system python3, which lacks apscheduler); the same check on the main clone and the qua_gates_run assemble leg both pass exit 0 — no prompt drift."
+    },
+    {
+      "command": "git push origin interface/contract-v1 interface/service-v1 interface/tools-skills-v1",
+      "exit_code": 0,
+      "result": "all three stacked branches pushed (none had ever been pushed by the executor seats)"
+    },
+    {
+      "command": "gh pr create --draft (x3, stacked)",
+      "exit_code": 0,
+      "result": "PR #179 interface/contract-v1 -> main (W2); PR #180 interface/service-v1 -> interface/contract-v1 (W3); PR #181 interface/tools-skills-v1 -> interface/service-v1 (W4). Programme merge bar recorded on each: Muse Code Actions 5/5 + all-green CI; no 5/5 claimed"
+    }
+  ],
+  "commit": "0832297f",
+  "task": "task-76-wave4-tools-skills-expansion-verification",
+  "unverified": [
+    "Full pytest suite verdict — none exists. On this branch the hang is fixed, but the suite's aggregate duration exceeds the 1800s window on this machine (executor seat: EXIT 124 at ~87%). Via the helper (main clone, 600s window, baseline hang present) the suite leg times out at exit 127. Suite split or provisioning is an open main-seat/owner decision.",
+    "Pulsar tests with the SDK installed (executor seat recorded 25/25; not re-run in this pass — this machine's venv is SDK-free, hence 18 skips).",
+    "Rule adherence by future agents."
+  ],
+  "verified_by": "main-seat continuation (the W4 executor seat left no receipt file and no phase record; this receipt is the verification pass that replaces them)"
+}
