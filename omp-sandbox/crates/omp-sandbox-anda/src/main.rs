@@ -16,8 +16,14 @@ use std::path::PathBuf;
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1).cloned());
-    let root = std::env::var("OMP_SANDBOX_ROOT").map(PathBuf::from).unwrap_or_else(|_| std::env::current_dir().unwrap());
+    let flag = |f: &str| {
+        args.iter()
+            .position(|a| a == f)
+            .and_then(|i| args.get(i + 1).cloned())
+    };
+    let root = std::env::var("OMP_SANDBOX_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap());
     let r = match args.first().map(String::as_str) {
         Some("--list-tools") => {
             let list: Vec<_> = tools::TOOLS.iter().map(|(n, d)| json!({"name": n, "description": d})).collect();
@@ -38,5 +44,12 @@ async fn main() {
         }
         Some(o) => Err(format!("unknown command {o}")),
     };
-    if let Err(e) = r { eprintln!("omp-sandbox-anda: {e}"); println!("{}", attestation::stamp(json!({"event": "fatal", "error": e}))); std::process::exit(1); }
+    if let Err(e) = r {
+        eprintln!("omp-sandbox-anda: {e}");
+        println!(
+            "{}",
+            attestation::stamp(json!({"event": "fatal", "error": e}))
+        );
+        std::process::exit(1);
+    }
 }
