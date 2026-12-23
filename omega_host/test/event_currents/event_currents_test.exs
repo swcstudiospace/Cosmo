@@ -268,12 +268,15 @@ defmodule OmegaHost.EventCurrentsTest do
     assert why2 =~ "position read failed"
     # F-75: a bare-map observer satisfies the first read (same contract
     # as {:ok, map}); plane-disabled it then reaches seeding.
-    assert {:error, :ledger_disabled} =
+    # F-6: seeding failures normalise to the {:refused,_} contract.
+    assert {:refused, seed_why} =
              EventCurrents.verify_and_land_epoch(
                @epoch,
                %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}, "window_start" => 0, "window_end" => 1},
                observe_fun: fn _ -> %{"stream_seq" => 1, "consumer_seq" => 1} end
              )
+
+    assert seed_why =~ "ledger_disabled"
   end
 
   # ----------------------------------------------------------------

@@ -333,10 +333,13 @@ defmodule OmegaHost.EventCurrents do
   end
 
   defp define_stream_side_effects(row) do
+    # F-3: never snapshot/delete the shared host policy — a concurrent
+    # define may create it between snapshot and compensation; deleting
+    # it would downgrade LandGuard for every currents node. The host
+    # policy is idempotent shared declarations and stands.
     pre_existing = %{
       graph: graph_exists?(row["graph_id"]),
-      stream_policy: policy_exists?(row["graph_id"]),
-      host_policy: policy_exists?(@host_graph)
+      stream_policy: policy_exists?(row["graph_id"])
     }
 
     with :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], owner_hash(row["owner"] || "")),
@@ -387,10 +390,8 @@ defmodule OmegaHost.EventCurrents do
            ]) ++
         (if pre_existing.stream_policy,
            do: [],
-           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"]) ++
-        (if pre_existing.host_policy,
-           do: [],
-           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(@host_graph)}'"])
+           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"])
+        # F-3: shared host policy intentionally never deleted here.
 
     failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
 
@@ -512,13 +513,18 @@ defmodule OmegaHost.EventCurrents do
                     case checkpoint_evidence_bound?(node_id, evidence_ref) do
                       :ok -> {:ok, record}
                       other ->
-                        why =
+                        # F-1: the epoch HAS landed — returning a 3-tuple
+                        # or {:refused,_} would invite a rollback attempt
+                        # on landed evidence. Log loudly, return the
+                        # documented {:ok, record} shape.
+                        require Logger
+
+                        Logger.warning(
                           "checkpoint evidence lost/unbound during LAND for #{node_id}: #{inspect(other)}; " <>
                             "node is landed — restore the evidence, do not retry as unlanded"
+                        )
 
-                        require Logger
-                        Logger.warning(why)
-                        {:ok, record, why}
+                        {:ok, record}
                     end
 
                   other ->
@@ -809,10 +815,14 @@ defmodule OmegaHost.EventCurrents do
 
                   case result do
                     {:ok, record} ->
-                      {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
-
-                    {:ok, record, warning} ->
-                      {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "warning" => warning}}
+                      # F-2/F-1: landed — never roll back; consume the
+                      # seed cap so it cannot authorise rollback of
+                      # landed evidence. Consume failure is surfaced in
+                      # the result map, not as a refusal of a landed epoch.
+                      case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
+                        :ok -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
+                        consume_error -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
+                      end
 
                     other ->
                       surface_rollback(receipt_id, node_id, other, seed_capability)
@@ -1079,7 +1089,20 @@ defmodule OmegaHost.EventCurrents do
       not stored_ok? -> {:error, :stream_owner_mismatch}
       not owner_token_ok?(owner, stream_id, opts) -> {:error, :stream_owner_unauthenticated}
       true ->
-        failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
+        # F-4: no multi-statement transaction exists over the ledger's
+        # per-request HTTP surface, so halt on the FIRST failure rather
+        # than continuing to delete more rows: the stream row (last)
+        # and all not-yet-attempted rows stand, so a retry can
+        # re-authorise (graph or stream owner) and re-attempt the
+        # idempotent deletes. Never continue past a failure.
+        failures =
+          Enum.reduce_while(deletes, [], fn sql, acc ->
+            case Ledger.exec(sql) do
+              :ok -> {:cont, acc}
+              _ -> {:halt, acc ++ [sql]}
+            end
+          end)
+
         if failures == [], do: :ok, else: {:error, {:undefine_failed, length(failures)}}
     end
   end

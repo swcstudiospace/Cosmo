@@ -1386,11 +1386,44 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   end
 
   defp land_on_machine(machine, evidence_ref, at) do
-    case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+    # F-5: a raising Machine.send seam is a refusal, never a crash.
+    case safe_machine_send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
       {:ok, landed, record} -> {:ok, landed, record}
-      :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+      _ -> {:refused, "machine refused LAND in state #{safe_state(machine)}", machine}
     end
+  rescue
+    _ -> {:refused, "machine refused LAND", machine}
+  catch
+    _, _ -> {:refused, "machine refused LAND", machine}
   end
+
+  defp safe_machine_send(machine, event) do
+    Machine.send(machine, event)
+  rescue
+    _ -> :refused
+  catch
+    _, _ -> :refused
+  end
+
+  defp safe_state(machine) do
+    Machine.state(machine)
+  rescue
+    _ -> "unknown"
+  catch
+    _, _ -> "unknown"
+  end
+
+  # F-5: a raising seed seam is an error tuple for the caller to
+  # normalise to {:refused,_,machine}, never a crash.
+  defp safe_seed(:ok, seed_fun, receipt_id, verification) do
+    seed_fun.(receipt_id, verification)
+  rescue
+    _ -> {:error, :seed_raised}
+  catch
+    _, _ -> {:error, :seed_raised}
+  end
+
+  defp safe_seed(other, _seed_fun, _receipt_id, _verification), do: other
 
   # When an outcome row backs the ref, any node-binding fields it
   # carries must name this machine's node — a verifier pass for a
@@ -1441,7 +1474,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             bound_ref? =
               Enum.any?(outcome["evidence_refs"] || [], fn ref ->
                 case Regex.run(~r/^checkpoint:(.*)@consumer_seq=(\d+)$/, to_string(ref)) do
-                  [_, ref_node, _seq] -> ref_node == node_id
+                  # F-8: greedy capture must name exactly this epoch and
+                  # parse as a valid currents epoch (valid segments —
+                  # no '@'/'=' spoofing of the delimiter).
+                  [_, ref_node, _seq] -> ref_node == node_id and not is_nil(epoch_parts(ref_node))
                   _ -> false
                 end
               end)
@@ -1685,10 +1721,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
         # Preflight the pure machine before seeding anything: a
         # machine refusal leaves no reusable evidence behind.
-        case Machine.send(machine, event) do
+        case safe_machine_send(machine, event) do
           :refused ->
             {:refused,
-             "machine refused #{event["type"]} in state #{Machine.state(machine)} (preflight; nothing seeded)",
+             "machine refused #{event["type"]} in state #{safe_state(machine)} (preflight; nothing seeded)",
              machine}
 
           {:ok, _simulated, _record} ->
@@ -1701,7 +1737,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               end
 
             seeded =
-              case if(live_independence == :ok, do: seed_fun.(receipt_id, verification), else: live_independence) do
+              case safe_seed(live_independence, seed_fun, receipt_id, verification) do
                 :ok -> {:ok, nil}
                 {:ok, cap} -> {:ok, cap}
                 other -> other
@@ -1712,20 +1748,25 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 if verification["verdict"] == "pass" do
                   case land(machine, ref, opts) do
                     {:ok, landed, record} ->
-                      {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+                      # F-2: landed — consume the seed cap (never roll
+                      # back landed evidence); surface consume failure
+                      # in the result map, keeping {:ok,_,_} truth.
+                      case consume_seed_capability(receipt_id, seed_cap) do
+                        :ok -> {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+                        consume_error -> {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
+                      end
 
                     {:refused, why, unchanged} ->
-                      # F-87: surface rollback failure, wrapped in the
-                      # documented 3-tuple contract with the unchanged machine.
+                      # F-87/F-6: normalised to {:refused,_,_} contract.
                       case cleanup.(seed_cap) do
                         :ok -> {:refused, why, unchanged}
-                        {:error, reason} -> {:error, reason, unchanged}
+                        {:error, reason} -> {:refused, inspect(reason), unchanged}
                         {:refused, cleanup_why} -> {:refused, cleanup_why, unchanged}
                         _other -> {:refused, why, unchanged}
                       end
                   end
                 else
-                  case Machine.send(machine, event) do
+                  case safe_machine_send(machine, event) do
                     {:ok, held, record} ->
                       # F-89: a BLOCK retains its fail evidence, so the
                       # seed capability must not survive to delete it.
@@ -1734,18 +1775,16 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                           {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
                         {:error, reason} ->
-                          {:error, reason, held}
+                          {:refused, inspect(reason), held}
 
                         {:refused, why} ->
                           {:refused, why, held}
                       end
 
                     :refused ->
-                      # F-87: surface rollback failure, wrapped in the
-                      # documented 3-tuple contract with the unchanged machine.
                       case cleanup.(seed_cap) do
                         :ok -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
-                        {:error, reason} -> {:error, reason, machine}
+                        {:error, reason} -> {:refused, inspect(reason), machine}
                         {:refused, cleanup_why} -> {:refused, cleanup_why, machine}
                         _other -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
                       end
@@ -1753,7 +1792,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 end
 
               {:error, reason} ->
-                {:error, reason, machine}
+                {:refused, inspect(reason), machine}
+
+              {:refused, why} ->
+                {:refused, why, machine}
+
+              other ->
+                {:refused, inspect(other), machine}
             end
         end
     end
@@ -1800,11 +1845,17 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp cleanup_seeded(opts, injected_seed, receipt_id, verification, node_id, cap) do
     fun = Keyword.get(opts, :cleanup_fun) || Keyword.get(opts, :rollback_fun)
 
-    cond do
-      is_function(fun, 2) -> fun.(receipt_id, verification)
-      is_function(fun, 1) -> fun.(receipt_id)
-      not injected_seed -> rollback_evidence(receipt_id, node_id, cap)
-      true -> :ok
+    try do
+      cond do
+        is_function(fun, 2) -> fun.(receipt_id, verification)
+        is_function(fun, 1) -> fun.(receipt_id)
+        not injected_seed -> rollback_evidence(receipt_id, node_id, cap)
+        true -> :ok
+      end
+    rescue
+      _ -> {:error, :cleanup_raised}
+    catch
+      _, _ -> {:error, :cleanup_raised}
     end
   end
 end

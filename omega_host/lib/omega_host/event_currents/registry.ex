@@ -252,7 +252,7 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "True for a single id segment: non-empty binary with no `/`, whitespace, `.`, NATS wildcards `*`/`>`, or SQL `LIKE` wildcards `%`/`_` handled by escaping — `%` and `\\` are forbidden outright (F-59/F-60)."
   def valid_segment?(value) when is_binary(value) do
-    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>%\\@]/, value)
+    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>%\\=@]/, value)
   end
 
   def valid_segment?(_value), do: false
@@ -825,12 +825,10 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp num(value, _field) when is_integer(value) and value >= 0, do: {:ok, Integer.to_string(value)}
   defp num(value, field) when is_integer(value), do: {:error, {:invalid_integer, field}}
 
-  defp num(value, field) when is_binary(value) do
-    case Integer.parse(value) do
-      {n, ""} when n >= 0 -> {:ok, Integer.to_string(n)}
-      _ -> {:error, {:invalid_integer, field}}
-    end
-  end
+  # F-9: proven sequences must be integers, exactly as Checkpoint.verify/1
+  # requires — a binary "100" is rejected here too, never accepted in one
+  # path and failed in another.
+  defp num(value, field) when is_binary(value), do: {:error, {:invalid_integer, field}}
 
   defp num(_value, field), do: {:error, {:invalid_integer, field}}
 

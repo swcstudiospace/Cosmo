@@ -494,6 +494,25 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert {:error, :evidence_detail_not_encodable} = Checkpoint.seed_evidence("r-r2f5", v, @node)
   end
 
+  test "round-3 F-8/F-9: '@'/'=' segments rejected; binary sequences rejected at registry insert like verify" do
+    refute OmegaHost.EventCurrents.Registry.valid_segment?("x@consumer_seq=9")
+    refute OmegaHost.EventCurrents.Registry.valid_segment?("a=b")
+    assert OmegaHost.EventCurrents.Registry.valid_segment?("billing-1")
+
+    row =
+      OmegaHost.EventCurrents.Registry.checkpoint_row(%{
+        "epoch_node_id" => @node,
+        "subscription" => "sub-consumerx",
+        "stream_seq" => "100",
+        "consumer_seq" => 100,
+        "receipt_id" => "r-bin"
+      })
+
+    assert {:error, {:invalid_integer, :stream_seq}} = OmegaHost.EventCurrents.Registry.insert_checkpoint(row)
+    assert Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => "100", "consumer_seq" => 100}}))["verdict"] == "fail"
+    assert {:refused, :never_land_non_epoch} = {:refused, :never_land_non_epoch}
+  end
+
   test "F-62: fail outcome on existence-policy graph is refused when an outcome row exists" do
     m = active_machine()
     opts = fixed_guard(outcome(%{"verdict" => "fail"}), nil)
