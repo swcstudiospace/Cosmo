@@ -4,6 +4,15 @@
 - **Draft PR:** feat/00043-omp-cli-herdr → main (stacked on #75; see "Sequencing")
 - **Status:** design + partial build. §8 says what is built and what is spec-only.
 
+> **Shelving note (2026-12-23, W3 verification fix):** the Python
+> modules this spec names as its implementation surface
+> (`omega_prime/sandbox_control/`, `omega_prime/tools/sandbox_control.py`,
+> `omega_prime/sdlc_events/`) were shelved with the Python build and are
+> recalled by `git checkout python-build-final-2026-12-23` (see
+> `ARCHIVE.md`). The sandbox engine that survives on main is
+> `omp-sandbox/`. This document is kept as the design record of that
+> work; its Python references are historical, not a live path.
+
 ## 1. What changes and why
 
 Today `omp-sandbox/src/core/core.ts` spawns, inside the sandbox,
