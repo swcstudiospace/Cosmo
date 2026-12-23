@@ -31,7 +31,7 @@ defmodule OmegaHost.Cognitiveos do
   """
 
   alias OmegaHost.Continuum.Driver
-  alias OmegaHost.Cognitiveos.{Kernel, Store, Tables}
+  alias OmegaHost.Cognitiveos.{Kernel, Runtime, Store, Tables}
 
   defdelegate normalise(scores), to: Kernel
   defdelegate apply_batch(weights, batch), to: Kernel
@@ -45,6 +45,21 @@ defmodule OmegaHost.Cognitiveos do
   defdelegate resuperpose(store, view, node_id, transition, extra_batches), to: Store
   defdelegate superposition_status(store, sup), to: Store, as: :status
   defdelegate ensure_tables(), to: Tables
+
+  # ------------------------------------------------------------------
+  # Runtime seam (W5): the superposition lifecycle attached to the
+  # host's phase lifecycle — see OmegaHost.Cognitiveos.Runtime.
+  # Ships behind that module's config flag (default off).
+
+  @doc "A fresh runtime seam state (W5) — see `OmegaHost.Cognitiveos.Runtime.new/1`."
+  def runtime(opts \\ []), do: Runtime.new(opts)
+
+  @doc "Drive one kernel event through the runtime seam, attaching the §4.3 CognitiveOS effect."
+  def runtime_transition(rt, node_id, event, opts \\ []),
+    do: Runtime.transition(rt, node_id, event, opts)
+
+  @doc "The §6 level report for a node's superposition, derived from the record alone (W5)."
+  def runtime_readout(rt, node_id), do: Runtime.readout(rt, node_id)
 
   @doc "The deterministic receipt id an emergence writes under (§5.1)."
   def emergence_receipt_id(node_id, transition_seq, kind) do
