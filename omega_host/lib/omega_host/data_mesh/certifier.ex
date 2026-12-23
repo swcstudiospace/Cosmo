@@ -287,7 +287,9 @@ defmodule OmegaHost.DataMesh.Certifier do
       "dataset" => expected_dataset,
       "measurements_trusted" => measurements_trusted,
       "checks" => checks,
-      "row_count" => input["row_count"],
+      # Measurer-derived only (never caller input["row_count"]): the
+      # proof-bound detail must agree with the hashed data_content.
+      "row_count" => measurements["row_count"] || measurements["record_count"],
       "data_hash" => data_hash,
       "certified_at" => at
     }
@@ -367,10 +369,12 @@ defmodule OmegaHost.DataMesh.Certifier do
       String.contains?(m, "bytes") or String.contains?(m, "size")
 
     cond do
-      ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
+      # Percent family first: a *_pct metric containing a ratio word
+      # (e.g. accuracy_pct) lives in [0,100], not [0,1].
       percent? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       percent? and op in ["<=", "<"] -> if(op == "<=", do: t >= 100, else: t > 100)
+      ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
       freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
       freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       # Count metrics are non-negative too: row_count >= 0 /
@@ -606,7 +610,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       if columns == [] do
         :error
       else
-        blank? = &(&1 in [nil, ""])
+        blank? = fn v -> is_nil(v) or (is_binary(v) and String.trim(v) == "") end
 
         filled =
           Enum.reduce(rows, 0, fn
@@ -796,17 +800,16 @@ defmodule OmegaHost.DataMesh.Certifier do
       v = outcome[k]; is_binary(v) and v != "" and v != node_id
     end)
 
-    refs = outcome["evidence_refs"] || []
-    ref_mismatch = is_list(refs) and Enum.find(refs, fn r -> is_binary(r) and String.starts_with?(r, "data-mesh/") and r != node_id end)
-
     # Only typed binding fields count: free-form evidence_refs are
-    # caller-influenced and never establish binding on their own.
+    # caller-influenced and never establish binding on their own —
+    # outcome_attrs/3 legitimately places the composed contract_ref
+    # (which may itself begin "data-mesh/") there, so evidence_refs
+    # must never override the typed fields.
     bound_present =
       Enum.any?(["episode_id", "node_id", "artefact_ref"], fn k -> outcome[k] == node_id end)
 
     cond do
       bound -> "evidence outcome is bound to #{outcome[bound]} via #{bound}, not #{node_id}"
-      ref_mismatch -> "evidence_refs cite #{ref_mismatch}, not #{node_id}"
       bound_present -> nil
       true -> "evidence outcome is not bound to #{node_id}"
     end

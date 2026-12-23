@@ -166,7 +166,8 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert detail["schema_sha256"] == Certifier.schema_hash(@schema)
     assert detail["contract_id"] == "orders-events-quality"
     assert detail["contract_version"] == 3
-    assert detail["row_count"] == 42_000
+    # F-2: measurer supplied no row_count, so caller input 42_000 is never cited.
+    assert detail["row_count"] == nil
     assert detail["data_hash"] == Certifier.schema_hash("the-data")
     assert detail["certified_at"] == "2026-12-24T00:00:00.000Z"
     assert Enum.all?(detail["checks"], &(&1["result"] == "pass"))
@@ -571,6 +572,42 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert cert["detail"]["measurements_trusted"] == false
     assert cert["verdict"] == "fail"
     assert Certifier.outcome_attrs(cert, "mesh-cert-default", @node)["scorer_kind"] == "self"
+  end
+
+  test "F-1: percent-family metric with a ratio word is not vacuous at ratio bounds" do
+    content = Jason.encode!(%{"checks" => [%{"name" => "acc", "metric" => "accuracy_pct", "op" => "<=", "threshold" => 95}]})
+    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
+    opts = fn v -> [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"accuracy_pct" => v} end] end
+    fail99 = Certifier.certify(Map.put(input(), "contract_content", content), opts.(99))
+    assert fail99["verdict"] == "fail"
+    assert "acc" in fail99["failing"]
+    refute "vacuous-contract-check" in fail99["failing"]
+    pass90 = Certifier.certify(Map.put(input(), "contract_content", content), opts.(90))
+    assert pass90["verdict"] == "pass"
+    refute "vacuous-contract-check" in pass90["failing"]
+  end
+
+  test "F-2: detail row_count is measurer-derived, never caller-supplied" do
+    meas = %{"completeness_ratio" => 0.995, "freshness_minutes" => 12, "row_count" => 7}
+    cert = Certifier.certify(input(), trusted_opts(meas))
+    assert cert["detail"]["row_count"] == 7
+    assert cert["detail"]["data_hash"] == Certifier.schema_hash("the-data")
+  end
+
+  test "F-3: whitespace-only cells are blank (incomplete, error) in default_measurer" do
+    data = Jason.encode!([%{"id" => "  "}, %{"id" => "x"}])
+    assert {:ok, m} = Certifier.default_measurer(data, [%{"metric" => "completeness_ratio"}, %{"metric" => "error_count"}])
+    assert m["completeness_ratio"] == 0.5
+    assert m["error_count"] == 1
+    assert m["row_count"] == 2
+  end
+
+  test "F-4: evidence_refs contract_ref beginning data-mesh/ does not override typed binding" do
+    outcome = %{"episode_id" => @node, "node_id" => @node, "artefact_ref" => @node,
+      "evidence_refs" => ["data-mesh/orders/contract-events-v3.json sha256:" <> String.duplicate("a", 64)]}
+    assert Certifier.outcome_binding_mismatch(outcome, @node) == nil
+    other = %{outcome | "node_id" => "data-mesh/orders/release-events-v2"}
+    assert Certifier.outcome_binding_mismatch(other, @node) =~ "bound to"
   end
 
   test "future timestamps are unmeasurable; empty/error rows count as errors" do
