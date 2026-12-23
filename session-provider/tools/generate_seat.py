@@ -22,7 +22,6 @@ dispatch not found, dispatch not QUEUED, intent event missing.
 import hashlib
 import json
 import os
-import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -163,8 +162,7 @@ def main(argv):
                         "refusing to generate from drifted logic")
     logic_hash = hashlib.sha256(logic.encode()).hexdigest()
 
-    seat_id = ("seat-" + dispatch_id.removeprefix("dsp-")
-               + "-" + secrets.token_hex(6))
+    seat_id = "seat-" + dispatch_id.removeprefix("dsp-")
     dispatch_block = {
         "dispatch_id": dispatch_id,
         "seat_id": seat_id,

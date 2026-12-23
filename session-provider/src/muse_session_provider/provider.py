@@ -183,19 +183,29 @@ def _dispatch_meta(d):
     if "priority" in d and "required_capabilities" in d:
         return d.get("priority") or "normal", \
             d.get("required_capabilities") or []
-    priority, caps = "normal", []
+    # F-4: fail closed — an errored/empty lookup must NOT cache
+    # ("normal", []), which would let an incapable seat claim a
+    # capability-gated dispatch. Refuse until meta is readable;
+    # cache only a successfully read intent payload.
     try:
         rows = PLANE.rows(
             "SELECT payload FROM events WHERE dispatch_id='"
-            + d["dispatch_id"]
+            + sql_escape(d["dispatch_id"])
             + "' AND event_class='dispatch.intent' "
               "ORDER BY seq ASC LIMIT 1")
-        if rows:
-            p = json.loads(rows[0][0])
-            priority = p.get("priority") or "normal"
-            caps = p.get("required_capabilities") or []
-    except Exception:  # noqa: BLE001
-        pass
+        p = json.loads(rows[0][0]) if rows else None
+    except Exception as e:  # noqa: BLE001
+        raise Refusal("UPSTREAM_ERROR",
+                      f"dispatch meta unreadable (fail-closed): {e}",
+                      503)
+    if p is None:
+        raise Refusal("UPSTREAM_ERROR",
+                      "dispatch intent unreadable (fail-closed); "
+                      "refusing claim", 503)
+    priority = p.get("priority") or "normal"
+    caps = p.get("required_capabilities") or []
+    if not isinstance(caps, list):
+        caps = []
     d["priority"], d["required_capabilities"] = priority, caps
     return priority, caps
 
@@ -284,6 +294,21 @@ class ProviderService:
         self.flow_tracker = flow_tracker if flow_tracker is not None else flow
         self._replay_events = replay_events_fn
         self._check_write_ceiling = check_write_ceiling_fn
+        # F-1: bind constructor adapters/responder here (not in the
+        # unreachable tail of _flow): module PLANE/NATS globals the
+        # extracted functions read, and the GET responder methods.
+        if ledger is not None:
+            globals()["PLANE"] = ledger
+            for _m in (_events_mod, _store_mod, _receipts_mod,
+                       _hitl_mod, _health_mod):
+                _m.PLANE = ledger
+        if self.flow is not None:
+            globals()["NATS"] = self.flow
+            _events_mod.NATS = self.flow
+            _health_mod.NATS = self.flow
+        if responder is not None:
+            self._send_json = responder._send_json
+            self._send_xml = responder._send_xml
 
     def _plane(self):
         return self.ledger if self.ledger is not None else PLANE
@@ -293,21 +318,6 @@ class ProviderService:
 
     def _flow(self):
         return self.flow_tracker if self.flow_tracker is not None else FLOW
-        # F-5: constructor adapters bind the module globals the
-        # extracted functions read, so a service built directly
-        # (not via bind_host) works instead of crashing on None.
-        if ledger is not None:
-            globals()["PLANE"] = ledger
-            for _m in (_events_mod, _store_mod, _receipts_mod,
-                       _hitl_mod, _health_mod):
-                _m.PLANE = ledger
-        if flow is not None:
-            globals()["NATS"] = flow
-            _events_mod.NATS = flow
-            _health_mod.NATS = flow
-        if responder is not None:
-            self._send_json = responder._send_json
-            self._send_xml = responder._send_xml
 
     def _scopes(self):
         """Per-principal route scopes (scope audit, programme addition):
@@ -488,7 +498,7 @@ class ProviderService:
             if kill_switch_engaged():
                 raise Refusal("GATE_REFUSAL",
                               "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
-            _depth = getattr(LINK, "_depth", 0) if LINK else 0
+            _depth = getattr(self._link(), "_depth", 0) if self._link() else 0
             if _depth > FLOW_LAGGED_PENDING:
                 raise Refusal(
                     "FLOW_LAGGED",
@@ -992,7 +1002,13 @@ class ProviderService:
                 f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}'",
                 database=DB_NAME)
             if d["status"] == "WAITING_HITL":
-                transition(d, status="RUNNING", stage="hitl-answered")
+                # F-6: resume only when no other OPEN hitl remains
+                # on this dispatch (this one is now ANSWERED).
+                _open = PLANE.rows(
+                    "SELECT count(*) FROM hitl WHERE dispatch_id="
+                    f"'{sql_escape(dispatch_id)}' AND status='OPEN'")
+                if not _open or int(_open[0][0]) == 0:
+                    transition(d, status="RUNNING", stage="hitl-answered")
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, **ev}
 
@@ -1053,6 +1069,24 @@ class ProviderService:
             merged[qid] = text
         complete = all(str(q["id"]) in merged for q in questions)
         answered_at = now_iso()
+        # F-5: emit BEFORE audit/UPDATE (as the single-answer path):
+        # a failed emit leaves the hitl OPEN/retryable, never
+        # ANSWERED-and-lost.
+        ev = {}
+        for qid, text, answer_xml in pending:
+            ev = emit_event(
+                dispatch_id, "hitl.answer.partial", principal,
+                {"hitl_id": hitl_id, "question_id": qid, "answer": text,
+                 "answer_xml": answer_xml, "answered_by": principal,
+                 "answer_sha256": hashlib.sha256(
+                     text.encode()).hexdigest(), "channel": channel})
+        if complete:
+            ev = emit_event(
+                dispatch_id, "hitl.answer", principal,
+                {"hitl_id": hitl_id, "answers": merged,
+                 "answered_by": principal, "answered_at": answered_at,
+                 "channel": channel})
+        write_audit(principal, "hitl_answer", dispatch_id, hitl_id)  # F-9
         if complete:
             PLANE.query(
                 "UPDATE hitl SET status='ANSWERED', "
@@ -1067,23 +1101,14 @@ class ProviderService:
                 f"answer='{sql_escape(json.dumps(merged))}' "
                 f"WHERE hitl_id='{sql_escape(hitl_id)}'",
                 database=DB_NAME)
-        write_audit(principal, "hitl_answer", dispatch_id, hitl_id)  # F-9
-        ev = {}
-        for qid, text, answer_xml in pending:
-            ev = emit_event(
-                dispatch_id, "hitl.answer.partial", principal,
-                {"hitl_id": hitl_id, "question_id": qid, "answer": text,
-                 "answer_xml": answer_xml, "answered_by": principal,
-                 "answer_sha256": hashlib.sha256(
-                     text.encode()).hexdigest(), "channel": channel})
         if complete:
             if d["status"] == "WAITING_HITL":
-                transition(d, status="RUNNING", stage="hitl-answered")
-            ev = emit_event(
-                dispatch_id, "hitl.answer", principal,
-                {"hitl_id": hitl_id, "answers": merged,
-                 "answered_by": principal, "answered_at": answered_at,
-                 "channel": channel})
+                # F-6: resume only when no other OPEN hitl remains.
+                _open = PLANE.rows(
+                    "SELECT count(*) FROM hitl WHERE dispatch_id="
+                    f"'{sql_escape(dispatch_id)}' AND status='OPEN'")
+                if not _open or int(_open[0][0]) == 0:
+                    transition(d, status="RUNNING", stage="hitl-answered")
             return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                          "hitl_id": hitl_id, "complete": True, **ev}
         return 200, {"outcome": "partial", "dispatch_id": dispatch_id,
@@ -1194,11 +1219,14 @@ class ProviderService:
         """F-5: the write ceiling is enforced on every POST — via
         the host callable when bound, else the built-in per-
         principal counter (KBRIDGE_WRITE_CEILING_<PRINCIPAL>)."""
-        if check_write_ceiling is not None:
+        _ceiling_fn = self._check_write_ceiling \
+            if self._check_write_ceiling is not None \
+            else check_write_ceiling
+        if _ceiling_fn is not None:
             try:
-                result = check_write_ceiling(principal, path)
+                result = _ceiling_fn(principal, path)
             except TypeError:
-                result = check_write_ceiling(principal)
+                result = _ceiling_fn(principal)
             if result is False:
                 raise Refusal("WRITE_CEILING",
                               "per-principal write ceiling reached", 429)
@@ -1254,34 +1282,38 @@ class ProviderService:
             if principal not in ("kanbanos", "operator"):
                 raise Refusal("GATE_REFUSAL",
                               "replay is a host-face/operator action")
-            if replay_events is None:  # F-5: refuse cleanly, never crash
+            _replay_fn = self._replay_events \
+                if self._replay_events is not None else replay_events
+            if _replay_fn is None:  # F-5: refuse cleanly, never crash
                 raise Refusal("UPSTREAM_ERROR",
                               "replay leg is not bound on this provider",
                               503)
-            n = replay_events(m.group(1),
-                              int(body.get("from_seq", 1)))
+            n = _replay_fn(m.group(1),
+                           int(body.get("from_seq", 1)))
             return 200, {"outcome": "ok",
                          "dispatch_id": m.group(1), "republished": n}
         if path == "/flow/pause":
             if principal != "operator":
                 raise Refusal("GATE_REFUSAL",
                               "flow control is operator-only", 403)
-            if FLOW is None:  # F-5
+            _flow_leg = self._flow()
+            if _flow_leg is None:  # F-5
                 raise Refusal("UPSTREAM_ERROR",
                               "flow leg is not bound on this provider", 503)
-            FLOW.paused.set()
+            _flow_leg.paused.set()
             log_event("flow_paused", by=principal)
-            return 200, {"outcome": "ok", "flow": FLOW.status()}
+            return 200, {"outcome": "ok", "flow": _flow_leg.status()}
         if path == "/flow/resume":
             if principal != "operator":
                 raise Refusal("GATE_REFUSAL",
                               "flow control is operator-only", 403)
-            if FLOW is None:  # F-5
+            _flow_leg = self._flow()
+            if _flow_leg is None:  # F-5
                 raise Refusal("UPSTREAM_ERROR",
                               "flow leg is not bound on this provider", 503)
-            FLOW.paused.clear()
+            _flow_leg.paused.clear()
             log_event("flow_resumed", by=principal)
-            return 200, {"outcome": "ok", "flow": FLOW.status()}
+            return 200, {"outcome": "ok", "flow": _flow_leg.status()}
         if path == "/sync/conflict":
             return self._conflict(principal, body)
         raise Refusal("UPSTREAM_ERROR", f"no such route: {path}", 404)

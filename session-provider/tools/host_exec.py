@@ -31,6 +31,8 @@ from bridge_client import call, host_exec_secret, load_claim_token  # noqa: E402
 DEFAULT_ALLOWLIST = (
     "echo,true,false,pwd,ls,touch,sha256sum,md5sum,"
     "rg,grep,wc,date,hostname,uname,id")
+# F-7: fixed safe PATH — never the seat-controlled invoking PATH.
+SAFE_PATH = "/usr/bin:/bin"
 DENY_SUBSTRINGS = ("operator-token", "host-exec-token", "seat-token",
                    "bridge-token", "bridge.env", "dispatch.paused",
                    "host-exec", "operator_token", "run/", "token")
@@ -72,11 +74,10 @@ def main(argv):
         return 2
     cmd = args[1:]
     tool = Path(cmd[0]).name
-    raw_allow = os.environ.get("KBRIDGE_HOST_EXEC_ALLOWLIST", "")
-    allowed = ({a.strip() for a in raw_allow.replace(";", ",").split(",")
-                if a.strip()} if raw_allow else
-               {a.strip() for a in DEFAULT_ALLOWLIST.split(",")
-                if a.strip()})
+    # F-7: allowlist is fixed in-code; the invoking (seat-controlled)
+    # environment must not widen it (e.g. adding python3).
+    allowed = {a.strip() for a in DEFAULT_ALLOWLIST.split(",")
+               if a.strip()}
     joined = " ".join(cmd).lower()
     run_dir = os.path.abspath(os.environ.get(
         "KBRIDGE_RUN_DIR", str(Path.home() / "workspace" / "harness"
@@ -88,15 +89,18 @@ def main(argv):
         if a in ("-c", "-e", "--exec", "--config", "-p") \
                 or a.startswith(("--pythonpath=", "--eval=")):
             return True
-        ap = os.path.abspath(os.path.expanduser(str(arg)))
-        return ap == run_dir or ap.startswith(run_dir + os.sep)
+        ap = os.path.realpath(os.path.expanduser(str(arg)))
+        # Refuse the run dir, anything under it, AND any ancestor of
+        # it (recursive rg/grep on an ancestor would read run/).
+        return (ap == run_dir or ap.startswith(run_dir + os.sep)
+                or run_dir.startswith(ap + os.sep))
     if tool not in allowed or any(_arg_refuses(a) for a in cmd[1:]) \
-            or "/" in cmd[0] and tool not in allowed:
+            or "/" in cmd[0]:
         print(f"host_exec: command refused by allowlist/denylist: {tool}",
               file=sys.stderr)
         return 70
     import shutil
-    resolved = shutil.which(tool)
+    resolved = shutil.which(tool, path=SAFE_PATH)
     if not resolved:
         print(f"host_exec: tool not resolvable on PATH: {tool}",
               file=sys.stderr)
@@ -124,7 +128,7 @@ def main(argv):
         print(f"host_exec: started event refused (HTTP {status}); "
               "command NOT run (fail-closed)", file=sys.stderr)
         return 70
-    child_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+    child_env = {"PATH": SAFE_PATH,
                  "HOME": os.environ.get("HOME", "/tmp"),
                  "LANG": os.environ.get("LANG", "C.UTF-8"),
                  "TMPDIR": "/tmp"}

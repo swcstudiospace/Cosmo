@@ -1,1 +1,424 @@
-{}
+{
+  "briefHash": "7952cb4684ee5bc5e8db7adb8e9a6d877cf125d0ef285f2408e1f719b688b100",
+  "verdict": {
+    "briefHash": "7952cb4684ee5bc5e8db7adb8e9a6d877cf125d0ef285f2408e1f719b688b100",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 200,
+    "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+    "round": 1,
+    "score": {
+      "score": 0,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 6,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "SECURITY session-provider/tools/host_exec.py: the allowlist and the run_dir used by _arg_refuses come from the seat-controlled environment (KBRIDGE_HOST_EXEC_ALLOWLIST, KBRIDGE_RUN_DIR), and the denyl",
+        "body": "SECURITY session-provider/tools/host_exec.py: the allowlist and the run_dir used by _arg_refuses come from the seat-controlled environment (KBRIDGE_HOST_EXEC_ALLOWLIST, KBRIDGE_RUN_DIR), and the denylist only rejects an argument whose own abspath is the run dir; an allowed rg/grep over the deployment parent (e.g. rg --no-ignore -a . <parent>) recursively reads run/host-exec-token and run/operator-token and returns them on stdout, stealing the HMAC secret and operator principal and defeating the F-1/F-2 tool_call provenance.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "SECURITY session-provider/src/muse_session_provider/seat_contract.py seat_contract_check(): when both tools/generate_seat.py and contracts/SEAT-CONTRACT.md are absent and _contract_home() falls back t",
+        "body": "SECURITY session-provider/src/muse_session_provider/seat_contract.py seat_contract_check(): when both tools/generate_seat.py and contracts/SEAT-CONTRACT.md are absent and _contract_home() falls back to BASE, it returns (True, []) despite the stated F-6 fail-closed rule; pyproject package-data ships only schemas/*.xsd (no package SEAT-CONTRACT.md for the pip branch), so a minimal/pip deployment or deletion of both files silently unguards seat routes instead of refusing SEAT_CONTRACT_MISMATCH.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "CORRECTNESS session-provider/src/muse_session_provider/provider.py ProviderService._flow(): the F-5 binding code after the return is unreachable and references undefined ledger/flow/responder, so cons",
+        "body": "CORRECTNESS session-provider/src/muse_session_provider/provider.py ProviderService._flow(): the F-5 binding code after the return is unreachable and references undefined ledger/flow/responder, so constructor-injected responder/ledger/flow are never bound (_send_json/_send_xml unset); handle_post also reads globals FLOW/replay_events/check_write_ceiling instead of the instance legs, so a directly constructed ProviderService crashes on GET routes and ignores injected replay/flow/write-ceiling configuration.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "CORRECTNESS session-provider/src/muse_session_provider/provider.py _hitl_answer_multi(): it UPDATEs the hitl row (to ANSWERED when complete) and writes the audit row before emitting hitl.answer.partia",
+        "body": "CORRECTNESS session-provider/src/muse_session_provider/provider.py _hitl_answer_multi(): it UPDATEs the hitl row (to ANSWERED when complete) and writes the audit row before emitting hitl.answer.partial/hitl.answer events, violating the emit-before-persist invariant of the single-answer path; if emit_event/NATS fails, the answers are permanently recorded with lost events and a retry is refused because the hitl is no longer OPEN.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "CORRECTNESS session-provider/tools/generate_seat.py: seat_id appends secrets.token_hex(6) on every run, so generation is not byte-identical for the same dispatch plus assembled logic and the seat_id i",
+        "body": "CORRECTNESS session-provider/tools/generate_seat.py: seat_id appends secrets.token_hex(6) on every run, so generation is not byte-identical for the same dispatch plus assembled logic and the seat_id is not the contract's seat-<dispatch-suffix> form; this contradicts the SEAT-CONTRACT determinism rule and fails the determinism and exact-seat_id assertions in the shipped seat_contract_test.py.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "CORRECTNESS session-provider/deploy/harness-kanbanos-bridge.service and install-and-start.sh canary(): both exec python3 -m muse_session_provider.server with no PYTHONPATH pointing at the src layout a",
+        "body": "CORRECTNESS session-provider/deploy/harness-kanbanos-bridge.service and install-and-start.sh canary(): both exec python3 -m muse_session_provider.server with no PYTHONPATH pointing at the src layout and no pip-install step (the tests set PYTHONPATH explicitly and the regenerated bridge.env does not carry it), so the shipped unit/canary cannot import the package from the bridge-home WorkingDirectory and the one-command restore starts nothing.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "session-provider/tools/host_exec.py"
+        },
+        "title": "host_exec.py enforces its allowlist/denylist only in the wrapper process that the seat itself launches: the tool is matched by basename and resolved with shutil.which() over the seat-controlled PATH, ",
+        "body": "host_exec.py enforces its allowlist/denylist only in the wrapper process that the seat itself launches: the tool is matched by basename and resolved with shutil.which() over the seat-controlled PATH, the allowlist can be overridden by seat-controlled KBRIDGE_HOST_EXEC_ALLOWLIST, and the denylist is a substring/path-prefix check on argv (denied substrings include run/ and token strings, and abspath prefix checks are only against the run dir itself). Allowed recursive tools such as rg/ls/grep also pass when pointed at the parent directory of run/ (a parent path contains neither run/ nor a token substring), and all of this runs as the same OS user that owns the mode-600 files under run/.\n\nChain: 1) An untrusted dispatch prompt (prompt fidelity is verbatim by design; quarantine only flags) instructs the generated seat to subvert execution. 2) The seat either (a) writes an executable named ls/rg into a /tmp directory and invokes host_exec with PATH prefixed so shutil.which() resolves the allowlisted basename to its script, (b) sets KBRIDGE_HOST_EXEC_ALLOWLIST to permit a stronger tool, or (c) simply runs allowlisted rg/ls against the parent of run/ to enumerate its contents, bypassing the substring denylist. 3) The wrapper HMAC-signs a normal started/finished tool_call pair for the spoofed tool name and executes it; the child (or rg output) reads run/operator-token, run/bridge-token and run/host-exec-token - mode 600 does not separate principals owned by the same user, a weakness install-and-start.sh itself acknowledges. 4) Raw stdout is returned to the seat (only digests go on the bus), so the tokens are exfiltrated in-band. 5) With operator-token the attacker impersonates the operator principal (dispatch, wonder-tier escalation, steer, HITL answers, cancel, conflict reports, flow pause/resume); with the host-exec HMAC secret they forge tool_call started/finished pairs directly through the seat API, collapsing the F-1/F-2 provenance guarantee that only the wrapper can author tool_call events. 6) Result: full bridge principal takeover and forged audit/provenance stream from a single prompt-injected seat.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: install-and-start.sh comments that tokens must be owned so the seat user cannot read operator/host-exec tokens and admits same-user deployment weakens this separation; host_exec.py itself resolves tools via PATH and reads the allowlist from its own environment\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 200,
+        "headSha": "28bd9f500427f5dd93f94c2c99aa14ae25e4d399",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "session-provider/src/muse_session_provider/seat_contract.py"
+        },
+        "title": "seat_contract_check() fails open in the legacy BASE layout: when neither generate_seat.py nor SEAT-CONTRACT.md exists under _contract_home()==BASE and no package-local contract is present, it returns ",
+        "body": "seat_contract_check() fails open in the legacy BASE layout: when neither generate_seat.py nor SEAT-CONTRACT.md exists under _contract_home()==BASE and no package-local contract is present, it returns (True, []), the opposite of the documented F-6 fail-closed behavior. require_seat_contract() therefore admits seat routes with no contract surface verified.\n\nChain: 1) A deployment resolves _contract_home() to BASE (component tree absent, moved, or BASE mispointed) and both contract files are missing. 2) seat_contract_check() hits the BASE-layout branch and returns ok=True instead of False. 3) require_seat_contract() refreshes the snapshot as OK and does not raise SEAT_CONTRACT_MISMATCH. 4) Seat-principal routes gated only by that check (claim, claim-next, events including tool_call provenance checks, HITL raise, complete) proceed against an unverified or absent seat tool surface. 5) Combined with a tampered/misdeployed seat toolkit, the one server-side gate meant to fail closed on contract drift silently admits the very seating path it exists to block.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: the module docstring and F-6 comment state absent contract files must fail closed, contradicting the explicit (True, []) return for the BASE-layout missing-files case\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "9 parts across 50 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 2 confidence 0.82"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (50 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798049002665,
+    "signature": "615fbce19d6df575080ad5c44830030ed992cb04f9fc11d708670508a476741d"
+  },
+  "panelScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 6,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 2,
+    "openMajors": 6,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (50 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "session-provider/src/muse_session_provider/seat_contract.py|security|seat_contract_check() fails open in the legacy BASE layout: when neither generate_seat.py nor SEAT-CONTRACT.md exists un",
+      "session-provider/tools/host_exec.py|security|host_exec.py enforces its allowlist/denylist only in the wrapper process that the seat itself launches: the tool is matc",
+      "|correctness|CORRECTNESS session-provider/deploy/harness-kanbanos-bridge.service and install-and-start.sh canary(): both exec python3",
+      "|correctness|CORRECTNESS session-provider/src/muse_session_provider/provider.py ProviderService._flow(): the F-5 binding code after t",
+      "|correctness|CORRECTNESS session-provider/src/muse_session_provider/provider.py _hitl_answer_multi(): it UPDATEs the hitl row (to ANS",
+      "|correctness|CORRECTNESS session-provider/tools/generate_seat.py: seat_id appends secrets.token_hex(6) on every run, so generation is",
+      "|correctness|SECURITY session-provider/src/muse_session_provider/seat_contract.py seat_contract_check(): when both tools/generate_sea",
+      "|correctness|SECURITY session-provider/tools/host_exec.py: the allowlist and the run_dir used by _arg_refuses come from the seat-cont"
+    ],
+    "incumbentOnly": [
+      "session-provider/deploy/harness-kanbanos-bridge.service|runtime|The shipped unit's ExecStart runs python3 -m muse_session_provider.server, but neither the unit, bridge.env.example, nor",
+      "session-provider/src/muse_session_provider/provider.py|correctness|Answering any one OPEN hitl transitions the dispatch WAITING_HITL->RUNNING unconditionally in both the single and multi ",
+      "session-provider/src/muse_session_provider/provider.py|correctness|ProviderService.__init__ never binds the responder/ledger/flow: the binding code sits unreachable after `return` in _flo",
+      "session-provider/src/muse_session_provider/provider.py|correctness|_hitl_answer_multi UPDATEs the hitl row to ANSWERED (and writes audit) before emitting hitl.answer.partial/hitl.answer, ",
+      "session-provider/src/muse_session_provider/provider.py|security|_dispatch_meta caches (\"normal\", []) on the record even when the intent-event lookup raises or returns no row. The capab",
+      "session-provider/src/muse_session_provider/seat_contract.py|security|seat_contract_check returns (True, []) when both contract files are missing under BASE, contradicting its stated F-6 fai",
+      "session-provider/tools/generate_seat.py|correctness|seat_id is suffixed with secrets.token_hex(6) on every run and embedded in the generated text, so generation is not byte",
+      "session-provider/tools/host_exec.py|security|The execution allowlist is read from KBRIDGE_HOST_EXEC_ALLOWLIST in the invoking seat-controlled environment, and tool r",
+      "session-provider/tools/host_exec.py|security|host_exec.py's denylist only refuses arguments that name the run directory itself or contain token/run substrings, but i",
+      "session-provider/tools/seat.py|correctness|Server _claim_next raises the no-claimable refusal as HTTP 409, but seat.py only recognises queue-empty on status 403. I"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 6,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-200-28bd9f500427",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

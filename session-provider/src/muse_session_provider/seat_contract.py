@@ -69,8 +69,7 @@ def seat_contract_check():
             text = pkg_contract.read_text(errors="replace")
             missing = [v for v in SEAT_VERBS if v not in text]
             return (not missing), missing
-        if _contract_home() == BASE and not gen.exists() and not contract.exists():
-            return True, []
+        # F-2: no blind pass — absent files fail closed (False).
         missing = [n for n, p in (("generate_seat.py", gen),
                                   ("SEAT-CONTRACT.md", contract))
                    if not p.exists()]

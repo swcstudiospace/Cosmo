@@ -102,6 +102,8 @@ canary() {
     set +a
     KBRIDGE_PORT="$port" KBRIDGE_LINK_ENABLED=0 \
     KBRIDGE_TAILNET_IP="" KBRIDGE_RUN_DIR="$BASE/run" \
+    PYTHONPATH="$BASE/src" \
+    KBRIDGE_LAUNCHER="${KBRIDGE_LAUNCHER:-$BASE/bridge.py}" \
       python3 -m muse_session_provider.server
   ) >"$canary_log" 2>&1 &
   canary_pid=$!
@@ -199,6 +201,8 @@ TUNNEL_HOST="$(python3 -c "from urllib.parse import urlparse; import os; print(u
   echo "KBRIDGE_LINK_HOST=$LINK_HOST"
   echo "KBRIDGE_LINK_PORT=443"
   echo "KBRIDGE_LINK_PATH=/bridge/v1"
+  echo "PYTHONPATH=$BASE/src"
+  echo "KBRIDGE_LAUNCHER=${KBRIDGE_LAUNCHER:-$BASE/bridge.py}"
   if [ -n "$LINK_TLS_NAME" ]; then
     echo "KBRIDGE_LINK_TLS_NAME=$LINK_TLS_NAME"
   fi
