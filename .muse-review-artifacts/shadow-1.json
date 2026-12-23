@@ -1,1 +1,341 @@
-{}
+{
+  "briefHash": "a5c6d1bf2b4cba9e5973504002d9bc04c7000e395f4408f2d2033f3a7585978d",
+  "verdict": {
+    "briefHash": "a5c6d1bf2b4cba9e5973504002d9bc04c7000e395f4408f2d2033f3a7585978d",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 203,
+    "headSha": "3d1dfacedaaaa6b9a75473e31bd60ec15c3be8fb",
+    "round": 1,
+    "score": {
+      "score": 1,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 4,
+      "openMinors": 0,
+      "openNits": 0,
+      "minorDeduction": 0,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "3d1dfacedaaaa6b9a75473e31bd60ec15c3be8fb",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "OmegaHost.EventCurrents.land/2 returns {:refused, \"checkpoint evidence lost/unbound during LAND\"} after Driver.transition LAND has already committed when the post-LAND checkpoint_evidence_bound?/2 re-",
+        "body": "OmegaHost.EventCurrents.land/2 returns {:refused, \"checkpoint evidence lost/unbound during LAND\"} after Driver.transition LAND has already committed when the post-LAND checkpoint_evidence_bound?/2 re-check fails (e.g. a transient trusted-observer read); the epoch is landed despite the refusal, and verify_and_land_epoch/3 then tries to roll back landed evidence and reports rollback failure.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "3d1dfacedaaaa6b9a75473e31bd60ec15c3be8fb",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Compensation in define_stream_side_effects/compensate_define snapshots whether the shared \"event-currents\" host policy exists before declaring it and later deletes it by graph_id if absent in the snap",
+        "body": "Compensation in define_stream_side_effects/compensate_define snapshots whether the shared \"event-currents\" host policy exists before declaring it and later deletes it by graph_id if absent in the snapshot; a concurrently successful define_stream for another stream can therefore have its host policy deleted by a failing define's compensation, downgrading the default LandGuard policy lookup for currents nodes.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "3d1dfacedaaaa6b9a75473e31bd60ec15c3be8fb",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "verify_and_land_epoch/3 leaks seed_evidence {:error,_} results (e.g. {:error,:ledger_disabled} in plane-disabled use, {:error,:predecessor_unproven} live) from its with-chain instead of the {:ok,_}/{:",
+        "body": "verify_and_land_epoch/3 leaks seed_evidence {:error,_} results (e.g. {:error,:ledger_disabled} in plane-disabled use, {:error,:predecessor_unproven} live) from its with-chain instead of the {:ok,_}/{:blocked,_}/{:refused,_} contract asserted in surface_rollback/4, so callers matching only those shapes crash on seed failures.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "3d1dfacedaaaa6b9a75473e31bd60ec15c3be8fb",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Successful LAND paths in land_verified_epoch/3 and Checkpoint.verify_and_land/3 never consume the seed capability (unlike the BLOCK path), leaving an orphan continuum_current_seed_caps row for every l",
+        "body": "Successful LAND paths in land_verified_epoch/3 and Checkpoint.verify_and_land/3 never consume the seed capability (unlike the BLOCK path), leaving an orphan continuum_current_seed_caps row for every landed epoch.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "2 parts across 6 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 3 confidence 0.75"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "0 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798063919912,
+    "signature": "151180c4c83cc9d68cc12d12c6b1fc0d63386fbde7ed404ba53ea1e93f4c50ca"
+  },
+  "panelScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 0,
+    "openNits": 0,
+    "minorDeduction": 0,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "|correctness|Compensation in define_stream_side_effects/compensate_define snapshots whether the shared \"event-currents\" host policy e",
+      "|correctness|OmegaHost.EventCurrents.land/2 returns {:refused, \"checkpoint evidence lost/unbound during LAND\"} after Driver.transitio",
+      "|correctness|Successful LAND paths in land_verified_epoch/3 and Checkpoint.verify_and_land/3 never consume the seed capability (unlik",
+      "|correctness|verify_and_land_epoch/3 leaks seed_evidence {:error,_} results (e.g. {:error,:ledger_disabled} in plane-disabled use, {:"
+    ],
+    "incumbentOnly": [
+      "omega_host/lib/omega_host/event_currents.ex|correctness|do_undefine_stream/3 runs five DELETEs sequentially (Enum.reject over Ledger.exec/1) with no transaction, then reports f",
+      "omega_host/lib/omega_host/event_currents.ex|correctness|land/2 returns {:refused, 'checkpoint evidence lost/unbound during LAND ...'} when the post-transition checkpoint_eviden",
+      "omega_host/lib/omega_host/event_currents.ex|correctness|land_verified_epoch/3 calls Checkpoint.seed_evidence/4 in a with {:ok, seed_capability} <- ... with no else, so every se",
+      "omega_host/lib/omega_host/event_currents.ex|security|Epoch-only LAND with a proven checkpoint is enforced only in the new facades (EventCurrents.land/2, Checkpoint.land/3, t",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|Checkpoint.land/3 documents {:refused,why,machine} refusals and rescues raising policy/outcome seams (guard_check/3 and ",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|Registry.valid_segment?/1 permits '@' and '=', so epoch_node/3 accepts consumers such as 'x@consumer_seq=9'. outcome_bou",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|verify/1 stores claimed sequences verbatim in detail and correctly fails integer-sequences for non-integer terms, but a "
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-203-3d1dfacedaaa",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

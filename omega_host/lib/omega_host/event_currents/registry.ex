@@ -252,7 +252,7 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "True for a single id segment: non-empty binary with no `/`, whitespace, `.`, NATS wildcards `*`/`>`, or SQL `LIKE` wildcards `%`/`_` handled by escaping — `%` and `\\` are forbidden outright (F-59/F-60)."
   def valid_segment?(value) when is_binary(value) do
-    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>%\\]/, value)
+    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>%\\@]/, value)
   end
 
   def valid_segment?(_value), do: false

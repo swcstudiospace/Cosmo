@@ -409,6 +409,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       not is_map(verification) ->
         {:error, :evidence_not_bound_to_target}
 
+      not json_encodable?(verification["detail"]) ->
+        {:error, :evidence_detail_not_encodable}
+
       not Ledger.enabled?() ->
         {:error, :ledger_disabled}
 
@@ -471,6 +474,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     end
   end
 
+  defp json_encodable?(term) do
+    _ = Jason.encode!(term)
+    true
+  rescue
+    _ -> false
+  catch
+    _, _ -> false
+  end
+
   # F-1: live seeding requires a real, unlanded epoch machine (snapshot
   # present, not landed); plane-disabled paths keep the pure seam.
   # The landed-predecessor half is seed_previous/1's proven_predecessor?
@@ -492,6 +504,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # pre-existing rows.
   defp write_evidence(receipt_id, verification, node_id, validated, capability) do
     written = %{checkpoint: false, outcome: false, receipt: false}
+
+    # Encode BEFORE any insert: a non-encodable detail must never
+    # orphan the outcome row written ahead of the receipt encode.
+    if not json_encodable?(verification["detail"]) do
+      {:error, {:error, :evidence_detail_not_encodable}, written}
+    else
+    _ = written
 
     case Store.insert_outcome(validated) do
       :ok ->
@@ -523,6 +542,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
       {:error, _} = error ->
         {:error, error, written}
+    end
     end
   end
 
@@ -1322,7 +1342,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       currents_node?(node_id) and is_nil(epoch_parts(node_id)) ->
         {:refused, "only epoch nodes LAND in event currents (#{node_id} is not an epoch node)", machine}
 
-      resolve_fun.(evidence_ref) == :unresolvable ->
+      safe_resolve(resolve_fun, evidence_ref) == :unresolvable ->
         {:refused, "evidence ref does not resolve", machine}
 
       true ->
@@ -1420,12 +1440,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             # ref, however well-formed, never lands it).
             bound_ref? =
               Enum.any?(outcome["evidence_refs"] || [], fn ref ->
-                case String.split(to_string(ref), "@consumer_seq=") do
-                  ["checkpoint:" <> ref_node, seq] ->
-                    ref_node == node_id and Regex.match?(~r/^\d+$/, seq)
-
-                  _ ->
-                    false
+                case Regex.run(~r/^checkpoint:(.*)@consumer_seq=(\d+)$/, to_string(ref)) do
+                  [_, ref_node, _seq] -> ref_node == node_id
+                  _ -> false
                 end
               end)
 
@@ -1545,13 +1562,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         outcome_fun = Keyword.get(opts, :outcome_fun, &Store.fetch_outcome/1)
 
         with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
-             {:ok, row} <- checkpoint_fun.(node_id),
+             {:ok, row} <- safe_lookup(checkpoint_fun, node_id),
              true <-
                is_map(row) and row["receipt_id"] == id and row["epoch_node_id"] == node_id and
                  non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]),
              {stream, consumer} <- epoch_parts(node_id),
              true <- row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"],
-             {:ok, receipt} <- receipt_fun.(id),
+             {:ok, receipt} <- safe_lookup(receipt_fun, id),
              {:ok, detail} <- receipt_detail(receipt),
              true <-
                receipt["tool"] == @tool and receipt["outcome"] == "pass" and
@@ -1561,7 +1578,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                  is_integer(detail["window_start"]) and detail["window_start"] >= 0 and
                  detail["window_end"] == detail["observed_consumer_seq"] and
                  is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")),
-             {:ok, outcome} <- outcome_fun.(id),
+             {:ok, outcome} <- safe_lookup(outcome_fun, id),
              true <-
                ("checkpoint:#{node_id}@consumer_seq=#{row["consumer_seq"]}") in
                  (outcome["evidence_refs"] || []) do
@@ -1581,6 +1598,22 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   end
 
   defp receipt_detail(_receipt), do: :error
+
+  defp safe_resolve(fun, ref) do
+    fun.(ref)
+  rescue
+    _ -> :unresolvable
+  catch
+    _, _ -> :unresolvable
+  end
+
+  defp safe_lookup(fun, arg) do
+    fun.(arg)
+  rescue
+    _ -> {:error, :lookup_failed}
+  catch
+    _, _ -> {:error, :lookup_failed}
+  end
 
   defp guard_opts(opts) do
     []

@@ -473,6 +473,27 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/x", raising)
   end
 
+  test "round-2 F-4/F-5: raising resolve/checkpoint seams refuse closed; non-encodable detail rejected pre-write" do
+    m = active_machine()
+
+    assert {:refused, _, ^m} =
+             Checkpoint.land(m, "ledger://receipts/x", resolve_fun: fn _ -> raise "down" end)
+
+    opts =
+      [receipt_id: "currents-ckpt-r2f4"]
+      |> Keyword.merge(memory_seams())
+      |> Keyword.put(:checkpoint_fun, fn _ -> raise "down" end)
+
+    assert {:refused, _, ^m} = Checkpoint.verify_and_land(m, input(), opts)
+
+    v =
+      Checkpoint.verify(
+        input(%{"claimed" => %{"stream_seq" => {:bad, 1}, "consumer_seq" => self()}})
+      )
+
+    assert {:error, :evidence_detail_not_encodable} = Checkpoint.seed_evidence("r-r2f5", v, @node)
+  end
+
   test "F-62: fail outcome on existence-policy graph is refused when an outcome row exists" do
     m = active_machine()
     opts = fixed_guard(outcome(%{"verdict" => "fail"}), nil)

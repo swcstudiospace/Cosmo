@@ -562,6 +562,8 @@ defmodule OmegaHost.EventCurrentsTest do
              EventCurrents.define_stream(%{"stream_id" => "a%", "owner" => "o"}, persist_fun: fn _ -> :ok end)
 
     refute Registry.valid_segment?("a%")
+    refute Registry.valid_segment?("x@consumer_seq=9")
+    refute Registry.valid_segment?("a@b")
     assert {:error, :stream_owner_required} = EventCurrents.define_stream(%{"stream_id" => "x2", "owner" => ""}, persist_fun: fn _ -> :ok end)
   end
 

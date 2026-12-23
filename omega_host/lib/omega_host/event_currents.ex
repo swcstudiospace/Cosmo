@@ -511,7 +511,14 @@ defmodule OmegaHost.EventCurrents do
                   {:ok, record} ->
                     case checkpoint_evidence_bound?(node_id, evidence_ref) do
                       :ok -> {:ok, record}
-                      _ -> {:refused, "checkpoint evidence lost/unbound during LAND for #{node_id}"}
+                      other ->
+                        why =
+                          "checkpoint evidence lost/unbound during LAND for #{node_id}: #{inspect(other)}; " <>
+                            "node is landed — restore the evidence, do not retry as unlanded"
+
+                        require Logger
+                        Logger.warning(why)
+                        {:ok, record, why}
                     end
 
                   other ->
@@ -804,6 +811,9 @@ defmodule OmegaHost.EventCurrents do
                     {:ok, record} ->
                       {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
 
+                    {:ok, record, warning} ->
+                      {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "warning" => warning}}
+
                     other ->
                       surface_rollback(receipt_id, node_id, other, seed_capability)
                   end
@@ -822,6 +832,10 @@ defmodule OmegaHost.EventCurrents do
                       surface_rollback(receipt_id, node_id, other, seed_capability)
                   end
                 end
+              else
+                {:error, reason} -> {:refused, "evidence seeding failed: #{inspect(reason)}"}
+                {:refused, why} -> {:refused, why}
+                other -> {:refused, "evidence seeding failed: #{inspect(other)}"}
               end
           end
       end
@@ -1018,13 +1032,18 @@ defmodule OmegaHost.EventCurrents do
         _ -> nil
       end
 
+    # Dependent rows first, stream row LAST: a mid-sequence failure
+    # leaves the stream row (and its owner) in place so a retry can
+    # re-authorize and re-attempt the failed deletes; the graph row
+    # goes before the stream row, whose plain owner then authorizes
+    # a retry even when the graph row is already gone.
     deletes =
       [
-        "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(stream_id)}' AND graph_id = '#{Ledger.esc(gid)}'",
+        "DELETE FROM continuum_current_seed_caps WHERE substr(node_id, 1, #{byte_size("event-currents/" <> stream_id <> "/")}) = '#{Ledger.esc("event-currents/" <> stream_id <> "/")}'",
         "DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc("currents-define-" <> stream_id)}' AND correlation_id = '#{Ledger.esc(gid)}' AND tool = 'event-currents.define'",
-        "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(gid)}'",
         "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(gid)}'",
-        "DELETE FROM continuum_current_seed_caps WHERE substr(node_id, 1, #{byte_size("event-currents/" <> stream_id <> "/")}) = '#{Ledger.esc("event-currents/" <> stream_id <> "/")}'"
+        "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(gid)}'",
+        "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(stream_id)}' AND graph_id = '#{Ledger.esc(gid)}'"
       ]
 
     # F-6/F-14: never delete under proven progress; exact substr
@@ -1040,11 +1059,24 @@ defmodule OmegaHost.EventCurrents do
         _ -> true
       end
 
+    stream_row =
+      case Registry.fetch_stream(stream_id) do
+        {:ok, row} -> row
+        _ -> nil
+      end
+
+    # Retryable from partially deleted state: authorize against the
+    # graph owner OR the stream row's owner (either may be the one
+    # still present after a failed attempt).
+    stored_ok? =
+      owner_authorized?(graph_owner, owner) or
+        owner_authorized?(stream_row && stream_row["owner"], owner)
+
     cond do
       match?({:error, _}, Registry.fetch_stream(stream_id)) -> {:error, :stream_not_defined}
-      Registry.fetch_stream(stream_id) == :none -> {:error, :stream_not_defined}
+      is_nil(stream_row) and is_nil(graph_owner) -> {:error, :stream_not_defined}
       in_use? -> {:error, :stream_in_use}
-      not owner_authorized?(graph_owner, owner) -> {:error, :stream_owner_mismatch}
+      not stored_ok? -> {:error, :stream_owner_mismatch}
       not owner_token_ok?(owner, stream_id, opts) -> {:error, :stream_owner_unauthenticated}
       true ->
         failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
