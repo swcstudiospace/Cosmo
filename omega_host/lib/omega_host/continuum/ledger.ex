@@ -114,7 +114,12 @@ defmodule OmegaHost.Continuum.Ledger do
       {:error, reason} ->
         {:error, {:transport, reason}}
     end
-    end
+  else
+    # F-7: normalize the missing-password shape to the transport
+    # shape callers pattern-match ({:error, {:transport, _}}), with
+    # the missing-password reason preserved inside.
+    {:error, reason} -> {:error, {:transport, reason}}
+  end
   end
 
   @doc "Escape a string literal for Databend SQL (the kernel driver's convention)."

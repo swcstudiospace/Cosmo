@@ -528,10 +528,24 @@ defmodule OmegaHost.DataMesh do
   def block(node_id, reason, opts \\ [])
 
   def block(node_id, reason, opts) do
-    if land_authorized?(opts) or registrar_authorized?(opts) do
-      Driver.transition(node_id, %{"type" => "BLOCK", "reason" => reason})
-    else
-      {:refused, "block authorization required"}
+    # F-2: same ledger/valid-node/registered-product gates as
+    # transition/3 applies before delegating BLOCK here — a land-token
+    # holder must not BLOCK arbitrary/non-mesh node ids.
+    cond do
+      not (land_authorized?(opts) or registrar_authorized?(opts)) ->
+        {:refused, "block authorization required"}
+
+      not Ledger.enabled?() ->
+        {:refused, "data-mesh ledger plane is disabled: registration/ownership cannot be verified"}
+
+      product_of(node_id) == nil ->
+        {:refused, "invalid data-mesh node #{inspect(node_id)}"}
+
+      match?({:ok, _}, Registry.fetch_product(product_of(node_id))) == false ->
+        {:refused, "data product #{inspect(product_of(node_id))} is not registered"}
+
+      true ->
+        Driver.transition(node_id, %{"type" => "BLOCK", "reason" => reason})
     end
   end
 
@@ -909,11 +923,28 @@ defmodule OmegaHost.DataMesh do
       # (:invalid through bound_outcome_mismatch/3, as binding_ok?/3
       # does) — never silently replaced by the content hash. Absent
       # keys with no content hash are omitted, not merged as nil.
+      # F-3: derive expected hashes from input content when opts do
+      # not supply them (mirrors Certifier.certify_and_land/3);
+      # present-but-invalid content stays "" (:invalid), absent stays
+      # omitted via drop_absent_expected/3.
+      expected_data =
+        cond do
+          Certifier.opt_present?(opts, :expected_data_hash) -> opts[:expected_data_hash]
+          is_map(input) and Map.has_key?(input, "data_content") -> hash_content(input["data_content"]) || ""
+          true -> nil
+        end
+
+      expected_schema =
+        cond do
+          Certifier.opt_present?(opts, :expected_schema_hash) -> opts[:expected_schema_hash]
+          is_map(input) and Map.has_key?(input, "schema_content") -> hash_content(input["schema_content"]) || ""
+          true -> nil
+        end
+
       hash_opts =
-        Keyword.merge(opts,
-          expected_data_hash: if(Certifier.opt_present?(opts, :expected_data_hash), do: opts[:expected_data_hash]),
-          expected_schema_hash: if(Certifier.opt_present?(opts, :expected_schema_hash), do: opts[:expected_schema_hash])
-        )
+        opts
+        |> Keyword.put(:expected_data_hash, expected_data)
+        |> Keyword.put(:expected_schema_hash, expected_schema)
         |> drop_absent_expected(opts, :expected_data_hash)
         |> drop_absent_expected(opts, :expected_schema_hash)
 

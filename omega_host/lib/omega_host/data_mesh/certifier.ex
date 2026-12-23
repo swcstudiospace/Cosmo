@@ -453,7 +453,18 @@ defmodule OmegaHost.DataMesh.Certifier do
     large_domain? =
       String.contains?(m, "bytes") or String.contains?(m, "size")
 
+    lower_better_count? =
+      String.contains?(m, "error") or String.contains?(m, "defect") or
+        String.contains?(m, "bad_row") or String.contains?(m, "invalid")
+
     cond do
+      # Wrong-direction (F-1): an inverted bound on a higher-better
+      # quality metric passes only on dirty payloads, and on a
+      # lower-better freshness/error metric passes only on stale/dirty
+      # payloads — either way it certifies nothing.
+      (percent? or ratio?) and op in ["<=", "<"] -> true
+      freshness? and op in [">=", ">"] -> true
+      lower_better_count? and op in [">=", ">"] -> true
       # Percent family first: a *_pct metric containing a ratio word
       # (e.g. accuracy_pct) lives in [0,100], not [0,1].
       percent? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
@@ -516,7 +527,16 @@ defmodule OmegaHost.DataMesh.Certifier do
         String.contains?(m, "bad_row") or String.contains?(m, "invalid")
     large? = String.contains?(m, "bytes") or String.contains?(m, "size")
 
+    lower_better_count? =
+      String.contains?(m, "error") or String.contains?(m, "defect") or
+        String.contains?(m, "bad_row") or String.contains?(m, "invalid")
+
     cond do
+      # Wrong-direction (F-1): mirrored so registration screening and
+      # certification both refuse inverted bounds.
+      (percent? or ratio?) and op in ["<=", "<"] -> true
+      freshness? and op in [">=", ">"] -> true
+      lower_better_count? and op in [">=", ">"] -> true
       percent? and op in [">=", ">"] -> t < 90
       ratio? and op in [">=", ">"] -> t < 0.9
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
@@ -756,9 +776,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   while earning the verifier stamp. Operators must configure an
   independent trusted measurer instead.
   """
-  # F-11: no shared mutable measurement cache — concurrent certify
-  # calls raced the single-entry Agent slot and could serve stale
-  # results. Recompute per call (data is hashed/bound elsewhere).
+  # F-11: recompute per call (data is hashed/bound elsewhere).
   def default_measurer(data, checks) when is_binary(data) and data != "" do
     compute_default_measurer(data, checks)
   rescue
@@ -899,14 +917,18 @@ defmodule OmegaHost.DataMesh.Certifier do
 
       _ ->
         oldest = Enum.min_by(stamps, &DateTime.to_unix(&1, :second))
-        diff = DateTime.diff(DateTime.utc_now(), oldest, :second)
+        # F-9: one captured now per call and whole-minute freshness,
+        # so repeated calls on the same bytes are identical within
+        # a minute instead of drifting across a minute boundary.
+        now = DateTime.utc_now()
+        diff = DateTime.diff(now, oldest, :second)
 
         # Future-dated rows are unmeasurable, never freshness 0:
         # signal :error so default_measurer/2 fails closed.
         if diff < 0 do
           :error
         else
-          minutes = diff / 60
+          minutes = div(diff, 60)
           Map.merge(base, %{"freshness_minutes" => minutes, "freshness" => minutes})
         end
     end
@@ -1003,11 +1025,15 @@ defmodule OmegaHost.DataMesh.Certifier do
     # wrapper erroring on altered data must fail closed, not earn
     # trust. The probe is a valid altered copy (extra row inside the
     # JSON array when parseable) so honest measurers can answer it.
+    # F-5: randomized probe (tag + extra row) so a wrapper cannot
+    # recognize the probe by fixed bytes and answer ground truth
+    # only for it while clamping real data.
+    probe_tag = "__data_mesh_probe_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> "__"
     probe =
       case Jason.decode(data) do
-        {:ok, rows} when is_list(rows) -> Jason.encode!(rows ++ [%{"__data_mesh_probe__" => nil}])
-        {:ok, %{"rows" => rows}} when is_list(rows) -> Jason.encode!(%{"rows" => rows ++ [%{"__data_mesh_probe__" => nil}]})
-        _ -> data <> "\n" <> ~s({"__data_mesh_probe__":null})
+        {:ok, rows} when is_list(rows) -> Jason.encode!(rows ++ [%{probe_tag => nil}])
+        {:ok, %{"rows" => rows}} when is_list(rows) -> Jason.encode!(%{"rows" => rows ++ [%{probe_tag => nil}]})
+        _ -> data <> "\n" <> Jason.encode!(%{probe_tag => nil})
       end
 
     case measurer_candidate(fun, probe, checks) do
@@ -1062,10 +1088,13 @@ defmodule OmegaHost.DataMesh.Certifier do
     if metrics == [] do
       false
     else
+      # F-5: randomized synthetic probes (random ids/tag/offset) so
+      # recognizable fixed clean/dirty rows cannot be special-cased.
       now = Continuum.iso_now()
-      old = DateTime.utc_now() |> DateTime.add(-2 * 86_400, :second) |> DateTime.to_iso8601()
-      clean = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
-      dirty = Jason.encode!([%{"id" => "1", "at" => old}, %{"id" => "", "at" => old}])
+      probe_id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      old = DateTime.utc_now() |> DateTime.add(-(2 * 86_400 + :rand.uniform(3_600)), :second) |> DateTime.to_iso8601()
+      clean = Jason.encode!([%{"id" => "c-" <> probe_id <> "-1", "at" => now}, %{"id" => "c-" <> probe_id <> "-2", "at" => now}])
+      dirty = Jason.encode!([%{"id" => "d-" <> probe_id <> "-1", "at" => old}, %{"id" => "", "at" => old}])
 
       with {:ok, dc} <- default_measurer(clean, checks),
            {:ok, dd} <- default_measurer(dirty, checks),
@@ -2015,11 +2044,11 @@ defmodule OmegaHost.DataMesh.Certifier do
           # (capped) evidence TTL is forwarded, never silently dropped.
           [revoke_fun: default_revoke] ++ Keyword.take(opts, [:evidence_ttl_seconds])
         end
-        |> Keyword.merge(expected_data_hash: expected_data, expected_schema_hash: expected_schema)
-        # F-56/F-58: present-but-invalid stays :invalid; absent with
-        # no content hash is omitted rather than merged as nil.
-        |> drop_absent_expected(opts, :expected_data_hash)
-        |> drop_absent_expected(opts, :expected_schema_hash)
+        # F-8: put the expected key only when a source was present
+        # (opts or input content); absent sources omit the key
+        # entirely instead of merging nil, on both seam paths.
+        |> maybe_put_expected(opts, input, :expected_data_hash, "data_content", expected_data)
+        |> maybe_put_expected(opts, input, :expected_schema_hash, "schema_content", expected_schema)
 
       case seed_fun.(receipt_id, cert) do
         :ok ->
@@ -2063,6 +2092,12 @@ defmodule OmegaHost.DataMesh.Certifier do
           end
     end
   end
+  end
+
+  defp maybe_put_expected(land_opts, opts, input, key, content_key, derived) do
+    if opt_present?(opts, key) or (is_map(input) and Map.has_key?(input, content_key)),
+      do: Keyword.put(land_opts, key, derived),
+      else: Keyword.delete(land_opts, key)
   end
 
   defp drop_absent_expected(land_opts, opts, key) do

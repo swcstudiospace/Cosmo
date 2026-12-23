@@ -372,13 +372,14 @@ defmodule OmegaHost.DataMesh.Registry do
   defp permissive_contract_refusal(attrs, opts) when is_map(attrs) do
     checks = contract_checks_from(attrs)
 
-    # F-3: on the live plane a ref-only row carries no checks/content
-    # to screen, so its permissiveness is unverifiable — it needs the
-    # second credential just like a screened permissive contract
-    # (otherwise a registrar-only caller inserts a digest-matching
-    # weak body unseen). DataMesh.register_contract/2 forwards the
-    # screened checks/content, so routine registrations are unaffected.
-    unverifiable_ref_only = Ledger.enabled?() and checks == []
+    # F-3/F-6: a ref-only row carries no checks/content to screen, so
+    # its permissiveness is unverifiable on every plane (including
+    # disabled/test-seam planes) — it needs the second credential
+    # just like a screened permissive contract (otherwise a
+    # registrar-only caller inserts a digest-matching weak body
+    # unseen). DataMesh.register_contract/2 forwards the screened
+    # checks/content, so routine registrations are unaffected.
+    unverifiable_ref_only = checks == []
 
     if (unverifiable_ref_only or OmegaHost.DataMesh.Certifier.permissive_contract?(checks)) and
          not approval_authorized?(opts) do

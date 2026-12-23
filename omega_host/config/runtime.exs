@@ -29,7 +29,7 @@ if config_env() == :prod do
   # F-5: prod must configure a durable certifier proof secret —
   # fail closed at boot instead of silently minting per-boot proofs.
   secret =
-    if secret = System.get_env("DATA_MESH_CERTIFIER_SECRET") do
+    if (secret = System.get_env("DATA_MESH_CERTIFIER_SECRET")) not in [nil, ""] do
       secret
     else
       raise """
@@ -42,7 +42,7 @@ if config_env() == :prod do
 end
 
 if config_env() == :dev do
-  if secret = System.get_env("DATA_MESH_CERTIFIER_SECRET") do
+  if (secret = System.get_env("DATA_MESH_CERTIFIER_SECRET")) not in [nil, ""] do
     config :omega_host, :data_mesh_certifier_secret, secret
   else
     # F-9: on an enabled dev plane every live certification fails
