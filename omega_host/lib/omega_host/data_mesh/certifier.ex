@@ -1254,6 +1254,9 @@ defmodule OmegaHost.DataMesh.Certifier do
 
         diff > ttl ->
           "evidence outcome expired (scored_at #{outcome["scored_at"]}, ttl #{ttl}s)"
+
+        true ->
+          nil
       end
     else
       _ -> "evidence outcome expired: scored_at is missing or unparseable"

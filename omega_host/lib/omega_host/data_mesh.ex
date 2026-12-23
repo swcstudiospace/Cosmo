@@ -519,7 +519,7 @@ defmodule OmegaHost.DataMesh do
                     case LandGuard.check(node_id, evidence_ref) do
                       :ok ->
                         if Ledger.resolve_evidence(evidence_ref) == :unresolvable do
-                          {:refused, "evidence ref does not resolve"}
+                          refuse_consuming_live(evidence_ref, "evidence ref does not resolve")
                         else
                           case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
                             {:ok, record} ->
