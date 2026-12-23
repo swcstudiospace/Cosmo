@@ -1,0 +1,318 @@
+{
+  "briefHash": "20df4bf73a3a06937d27c752557dca728b6b8fd9702a81a0ad1b8081bda18d7d",
+  "verdict": {
+    "briefHash": "20df4bf73a3a06937d27c752557dca728b6b8fd9702a81a0ad1b8081bda18d7d",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 204,
+    "headSha": "1c76e6ab874e2f101dfe9e4c95028e253def028f",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 2,
+      "openNits": 0,
+      "minorDeduction": 1,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "1c76e6ab874e2f101dfe9e4c95028e253def028f",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/cli-anything-godot/SKILL.json",
+          "lineStart": 6,
+          "side": "RIGHT"
+        },
+        "title": "Nobody-cannot-write preflights check directories and selected files (entry points, seam.lock/seam.attest, godot/blender binaries) but omit other executables actually invoked later, notably $EXT/venv/b",
+        "body": "Nobody-cannot-write preflights check directories and selected files (entry points, seam.lock/seam.attest, godot/blender binaries) but omit other executables actually invoked later, notably $EXT/venv/bin/pip and $EXT/venv/bin/python and individual wheel files. A non-writable directory does not prevent in-place truncation/write of a writable file inside it, and the entry-point sha256 still passes because the wrapper script is unchanged while its interpreter/helper changed.\n\nChain: 1) Attacker .blend-cli.json/Godot project is parsed/executed as nobody via the BW/Godot wrapper (the skills' own threat model). 2) Nobody code overwrites an omitted in-place-writable executable such as $EXT/venv/bin/pip (regular file with a venv-python shebang) or an attested wheel file; `test ! -w $EXT/venv/bin` passes because the directory is non-writable and entry-point hashes are unaffected. 3) The next host-user install step runs $EXT/venv/bin/pip, whose shebang invokes the replaced interpreter/script as the host agent, giving host code execution despite all seam.attest/anchor checks passing.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: cli-anything-godot prose states every other executable in $EXT/venv/bin the harness may load must be nobody-non-writable, yet its concrete preflight list enumerates only the directory and the two entry points; blender-social-video and cli-anything-blender preflights have the same omission.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "1c76e6ab874e2f101dfe9e4c95028e253def028f",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/blender-social-video/SKILL.json",
+          "lineStart": 7,
+          "side": "RIGHT"
+        },
+        "title": "Inspection/hash gates (Blender step 6 full-read+sha256+render.filepath check; Godot whole-tree hash) are performed on files in a nobody-owned, nobody-writable work/project directory, and the launch wr",
+        "body": "Inspection/hash gates (Blender step 6 full-read+sha256+render.filepath check; Godot whole-tree hash) are performed on files in a nobody-owned, nobody-writable work/project directory, and the launch wrappers provide network isolation only (unshare -n, no pid/mount/filesystem isolation). The concrete launch commands re-verify only the engine binary hash, not the inspected script/project hash immediately before execution, so a persistent nobody process can swap content between gate and run.\n\nChain: 1) BW harness/Godot wrapper runs attacker-controlled project/JSON as nobody; that code double-forks a daemon that survives the wrapper timeout (no pid namespace, no filesystem confinement). 2) Agent inspects and sha256-records the generated bpy (or hashes the Godot tree) in the nobody-writable work dir and the daemon waits for that check. 3) Daemon replaces the final/proof bpy script (or a .gd file) at the same path after inspection. 4) Agent launches the step-6/Godot wrapper, which re-verifies only BLENDER_BIN/godot/entry-point hashes, so the swapped uninspected code executes as nobody, defeating the allowlist/render.filepath/tree-hash gates; from nobody it can further overwrite omitted writable helpers (e.g. venv/bin/pip) for the host-side follow-on in the first finding.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: both skills explicitly state unshare -n is network-only and not a filesystem boundary with work dir owned by nobody, and the concrete step-6 launch line contains no sha256sum re-comparison of the inspected script before blender --python runs it.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "2 parts across 5 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "2 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798062412693,
+    "signature": "22c4e5611e7f22069f05c03242773dd25a1c0d525caf1990fa7eb486c101ed50"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 2,
+    "openNits": 0,
+    "minorDeduction": 1,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 4,
+    "openNits": 1,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|Inspection/hash gates (Blender step 6 full-read+sha256+render.filepath check; Godot whole-tree hash) are performed on fi",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|security|Nobody-cannot-write preflights check directories and selected files (entry points, seam.lock/seam.attest, godot/blender "
+    ],
+    "incumbentOnly": [
+      "omega_host/priv/skills/core/blender-social-video/skill.json|correctness|The anchor check writes the CR-stripped anchor copy via A_TMP=$(mktemp) with default mktemp mode and never removes it, a",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|Every BW, step-6 Blender, ffmpeg/ffprobe and Godot wrapper is a host-shell template starting with passwordless `sudo env",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|correctness|In the cli-anything-blender and cli-anything-godot install blocks, line separators after SEAM_ATTEST assignments and aro",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|correctness|The F-5 anchor verification hashes sha256sum \"$EXT/seam.lock\" \"$EXT/seam.attest\" after EXT is canonicalized with realpat",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|The blender-social-video and cli-anything-blender BW wrappers pass BLENDER_BIN=$BLENDER_BIN into sudo env -i, but no ste",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|The nobody-cannot-write-$EXT preflight enumerates only $EXT, wheels, seam.lock, seam.attest, venv, venv/bin, the entry-p",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|correctness|The cli-anything-godot install block binds and verifies WHEEL and installs it, then later repeats the same bind/verify/i",
+      "omega_host/priv/skills/core/game-development/skill.json|security|The godot workflow states the harness needs Godot on PATH or via GODOT_BIN and instructs putting $EXT/godot-bin on PATH "
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 2,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-204-1c76e6ab874e",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
