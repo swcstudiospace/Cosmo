@@ -12,12 +12,12 @@
       "sha256": "e8b1f808b0392350f357a2f2669ab37e85968f948f0fd93d0583b6836cad6d63"
     },
     {
-      "bytes": 1127,
+      "bytes": 1120,
       "id": "commands/commands",
       "name": "commands",
       "pack": "commands",
       "path": "commands/commands/SKILL.json",
-      "sha256": "7108acbd6cb821b4aa4629a3d3afedfc2c3a9f77a5a3e40e0fb9601d3dd45665"
+      "sha256": "fac76a516e57ce945c56189302eb270c522c8332cd03bebaabd9148bb2057896"
     },
     {
       "bytes": 1031,
