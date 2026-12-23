@@ -196,12 +196,12 @@
       "sha256": "258e871de84e906d3bd5b33e02ce57cd03361db91db1146d87b677a9678e30de"
     },
     {
-      "bytes": 3545,
+      "bytes": 3403,
       "id": "core/commands",
       "name": "commands",
       "pack": "core",
       "path": "core/commands/SKILL.json",
-      "sha256": "cc375bb02bf410d06c7b9ef5f31dfe437873281da1ea7d29ad21f5d0853c9c28"
+      "sha256": "aa78c13c608f28b025e2764a406718889b9018c6a35ae39c05cb9a7df7d76dca"
     },
     {
       "bytes": 7086,
@@ -268,12 +268,12 @@
       "sha256": "5f4874c15d6aaaa05472c1d28a97be83e97c7c4bc4a20a1a86b15d5f5d6ee79c"
     },
     {
-      "bytes": 12853,
+      "bytes": 12887,
       "id": "core/gotxcot-uplift",
       "name": "gotxcot-uplift",
       "pack": "core",
       "path": "core/gotxcot-uplift/SKILL.json",
-      "sha256": "c9cb9f1750fa8e5f202bd60b6c2b130f7a765dc8a7c1b3aee89efdeaf369f55a"
+      "sha256": "e44d34ab1d08aad682a81c1780ba2c89a2170699fe958089cd44382a52a339b0"
     },
     {
       "bytes": 3979,
@@ -388,12 +388,12 @@
       "sha256": "0f7820d10e790b2c44a47171471c15e31967d654e8712fbd19621b5bdc1df095"
     },
     {
-      "bytes": 17100,
+      "bytes": 17134,
       "id": "core/trackplan-dispatch",
       "name": "trackplan-dispatch",
       "pack": "core",
       "path": "core/trackplan-dispatch/SKILL.json",
-      "sha256": "4ea0ef37dfc6fa5864fbf29c587ef7bec48b0b4c048ff53bce09a02ecd816846"
+      "sha256": "c2588ad247c51488122c4810e922ae19405c245fa22287ee339ea3562f13f4e4"
     },
     {
       "bytes": 3812,

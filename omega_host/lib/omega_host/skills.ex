@@ -319,8 +319,8 @@ defmodule OmegaHost.Skills do
 
   defp strip_one_trailing_newline(str) do
     cond do
-      String.ends_with?(str, "\r\n") -> String.trim_suffix(str, "\r\n")
-      String.ends_with?(str, "\n") -> String.trim_suffix(str, "\n")
+      String.ends_with?(str, "\r\n") -> String.replace_suffix(str, "\r\n", "")
+      String.ends_with?(str, "\n") -> String.replace_suffix(str, "\n", "")
       true -> str
     end
   end
