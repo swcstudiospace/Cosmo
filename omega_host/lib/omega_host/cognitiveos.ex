@@ -109,8 +109,6 @@ defmodule OmegaHost.Cognitiveos do
       {:refusal, _} = refusal ->
         refusal
 
-      other ->
-        other
     end
   end
 
@@ -136,8 +134,6 @@ defmodule OmegaHost.Cognitiveos do
       {:refusal, _} = refusal ->
         refusal
 
-      other ->
-        other
     end
   end
 
@@ -160,9 +156,6 @@ defmodule OmegaHost.Cognitiveos do
 
         {:error, _} = error ->
           error
-
-        other ->
-          {:error, other}
       end
     else
       {:error, _} = error -> error

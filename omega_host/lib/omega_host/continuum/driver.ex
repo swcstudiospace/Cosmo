@@ -22,7 +22,6 @@ defmodule OmegaHost.Continuum.Driver do
   conformance violation and fails the drive loudly.
   """
 
-  require Logger
 
   alias OmegaHost.Continuum
   alias OmegaHost.Continuum.{Flow, Ledger, Machine, Node}

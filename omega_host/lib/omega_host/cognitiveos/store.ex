@@ -323,7 +323,6 @@ defmodule OmegaHost.Cognitiveos.Store do
     else
       :error -> {:refusal, "superposition_not_found"}
       :no_transition -> {:refusal, "no_such_transition"}
-      {:refusal, _} = refusal -> refusal
     end
   end
 
@@ -358,7 +357,6 @@ defmodule OmegaHost.Cognitiveos.Store do
     else
       :error -> {:refusal, "superposition_not_found"}
       :no_transition -> {:refusal, "no_such_transition"}
-      {:refusal, _} = refusal -> refusal
     end
   end
 

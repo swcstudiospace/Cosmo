@@ -350,22 +350,6 @@ defmodule OmegaHost.KeptTools do
     end
   end
 
-  defp resolve_show_key(_session_id, key) when is_binary(key) and key != "", do: {:ok, key}
-
-  defp resolve_show_key(session_id, _no_key) do
-    case Ultrathink.call_tool("ultrathink_status", %{"sessionId" => session_id}) do
-      {:ok, %{"pending" => [%{"key" => key} | _]}} ->
-        {:ok, key}
-
-      {:ok, _} ->
-        {:error,
-         "ult_session_get: session #{session_id} has no pending loop key to show — ultrathink_show addresses pending records by key"}
-
-      {:error, _} = error ->
-        error
-    end
-  end
-
   defp dispatch("ult_ship_assess", _args) do
     with {:ok, status} <- dispatch("ult_status", %{}),
          {:ok, sessions} <- Ultrathink.read() do
@@ -380,9 +364,6 @@ defmodule OmegaHost.KeptTools do
        }}
     end
   end
-
-  # ------------------------------------------------------------------
-  # The bounded action surface (Cosmo Tool Manipulation W3)
 
   defp dispatch("skill_read", args) do
     id = args["id"]
@@ -436,6 +417,25 @@ defmodule OmegaHost.KeptTools do
   # supplied — write and verify the candidate. The artefact stays
   # quarantined in the forge staging area: this path never calls
   # register or promote (promotion is a separate owner decision).
+  defp resolve_show_key(_session_id, key) when is_binary(key) and key != "", do: {:ok, key}
+
+  defp resolve_show_key(session_id, _no_key) do
+    case Ultrathink.call_tool("ultrathink_status", %{"sessionId" => session_id}) do
+      {:ok, %{"pending" => [%{"key" => key} | _]}} ->
+        {:ok, key}
+
+      {:ok, _} ->
+        {:error,
+         "ult_session_get: session #{session_id} has no pending loop key to show — ultrathink_show addresses pending records by key"}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # The bounded action surface (Cosmo Tool Manipulation W3)
+
   defp forge_trial(job, files) do
     case OmegaHost.Forge.propose_job(job) do
       {:ok, info} ->

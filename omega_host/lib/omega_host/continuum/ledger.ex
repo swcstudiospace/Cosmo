@@ -14,7 +14,6 @@ defmodule OmegaHost.Continuum.Ledger do
   returned (the W2 token discipline).
   """
 
-  require Logger
 
   alias OmegaHost.Continuum
 
@@ -386,7 +385,6 @@ defmodule OmegaHost.Continuum.Ledger do
     end
   end
 
-  @doc "The newest receipts in the ledger, newest first."
   @doc """
   The newest receipts whose id starts with `prefix` (the K13
   telemetry read-back path: prefix "tele-").

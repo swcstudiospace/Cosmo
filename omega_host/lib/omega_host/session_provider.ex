@@ -16,7 +16,6 @@ defmodule OmegaHost.SessionProvider do
     * `OMEGA_BRIDGE_TOKEN_PATH` — default `~/.omega-bridge/bridge-token`
   """
 
-  require Logger
 
   @default_url "http://127.0.0.1:18743"
   @poll_interval_ms 5_000
