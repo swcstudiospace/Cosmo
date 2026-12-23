@@ -90,9 +90,15 @@ defmodule OmegaHost.DataMesh.Registry do
             "invalid graph_id #{inspect(attrs["graph_id"])}: must be #{inspect(graph_id)} (derived from product_id)"
     end
 
+    owner =
+      case attrs["owner"] do
+        o when is_binary(o) and o != "" -> o
+        _ -> raise ArgumentError, "owner is required to register a data product"
+      end
+
     %{
       "product_id" => product_id,
-      "owner" => attrs["owner"] || "",
+      "owner" => owner,
       "domain" => attrs["domain"] || "",
       "description" => attrs["description"] || "",
       "graph_id" => graph_id,
@@ -101,10 +107,15 @@ defmodule OmegaHost.DataMesh.Registry do
   end
 
   # A path segment must be one non-empty segment (mirrors
-  # DataMesh.valid_segment!/2): `/` would forge graph identity.
+  # DataMesh.valid_segment!/2): `/` would forge graph identity, and
+  # whitespace/quotes/SQL metachars/`..` are refused outright rather
+  # than relying on lit() escaping alone (F-9/F-10).
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
-    if String.contains?(segment, "/") do
-      raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must not contain \"/\""
+    if String.contains?(segment, "/") or segment in [".", ".."] or
+         String.contains?(segment, "..") or
+         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
+      raise ArgumentError,
+            "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
 
     segment
@@ -262,7 +273,26 @@ defmodule OmegaHost.DataMesh.Registry do
 
   defp rebuild_contract(_row), do: {:error, "contract row must carry a valid contract_ref"}
 
+  # F-6: a contract may only be registered for an existing product
+  # (on the live plane); contracts for unregistered products never persist.
+  defp product_registered?(product_id) do
+    if Ledger.enabled?() do
+      case fetch_product(product_id) do
+        {:ok, _row} -> :ok
+        _ -> {:error, "product #{inspect(product_id)} is not registered"}
+      end
+    else
+      :ok
+    end
+  end
+
   defp do_insert_contract(row) do
+    with :ok <- product_registered?(row["product_id"]) do
+      do_insert_contract_checked(row)
+    end
+  end
+
+  defp do_insert_contract_checked(row) do
     case fetch_contract_version(row["contract_id"], row["product_id"], row["dataset"], row["version"]) do
       {:ok, _existing} ->
         {:error,

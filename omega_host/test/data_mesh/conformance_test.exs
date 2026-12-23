@@ -105,9 +105,10 @@ defmodule OmegaHost.DataMesh.ConformanceTest do
     assert {:refused, "evidence ref does not resolve", ^m} =
              Certifier.land(m, "ledger://receipts/fabricated", resolve_fun: fn _ -> :unresolvable end)
 
-    assert {:ok, landed_machine, record} = Certifier.land(m, "ledger://receipts/mesh-cert-k", resolving)
-    assert Machine.state(landed_machine) == "landed"
-    assert record["event"] == "LAND"
+    # F-1: a bare resolving receipt with no bound outcome refuses on
+    # a mesh release even when the graph policy is nil.
+    assert {:refused, _, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-k", resolving)
+    assert Machine.state(m) == "active"
   end
 
   # ----------------------------------------------------------------

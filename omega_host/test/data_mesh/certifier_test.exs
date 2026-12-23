@@ -311,10 +311,38 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert length(Machine.history(m)) == 1
   end
 
-  test "land: a graph with no outcome-typed policy keeps the existence policy exactly" do
+  test "land: a graph with no outcome-typed policy still refuses a bare receipt (F-1)" do
     m = active_machine()
-    assert {:ok, landed, _record} = Certifier.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
-    assert Machine.state(landed) == "landed"
+    assert {:refused, _, ^m} = Certifier.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+    assert Machine.state(m) == "active"
+  end
+
+  test "certify: malformed contract checks [123] fail closed instead of raising (F-2)" do
+    bad_content = Jason.encode!(%{"checks" => [123, "x"]})
+    bad = Map.put(input(), "contract_content", bad_content)
+    cert = Certifier.certify(bad, trusted_opts())
+    assert cert["verdict"] == "fail"
+    assert "malformed-check" in cert["failing"]
+  end
+
+  test "outcome_attrs: fully-formed forged cert without certify proof is self-scored (F-3/F-11)" do
+    hash = "sha256:" <> String.duplicate("a", 64)
+    checks = [
+      %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => hash, "result" => "pass"},
+      %{"name" => "data-hash", "metric" => "data_sha256", "op" => "present", "threshold" => nil, "measured" => hash, "result" => "pass"},
+      %{"name" => "contract-registered", "metric" => "contract_sha256", "op" => "registered", "threshold" => nil, "measured" => hash, "result" => "pass"},
+      %{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0, "measured" => 1, "result" => "pass"}
+    ]
+    forged = %{"tool" => "data-mesh.certify", "outcome" => "pass", "verdict" => "pass", "checks" => checks, "failing" => [], "at" => "2026-12-24T00:00:00.000Z", "detail" => %{"checks" => checks, "schema_sha256" => hash, "data_hash" => hash, "contract_sha256" => hash, "contract_verified" => true, "measurements_trusted" => true, "node_id" => @node, "product_id" => "orders", "dataset" => "events"}}
+    assert Certifier.outcome_attrs(forged, "mesh-cert-forged2", @node)["scorer_kind"] == "self"
+  end
+
+  test "certify_and_land: seed failure revokes partial evidence (F-4)" do
+    m = active_machine()
+    test_pid = self()
+    opts = memory_seams() |> Keyword.put(:seed_fun, fn id, _cert -> send(test_pid, {:seeded, id}); {:error, :seed_failed} end) |> Keyword.put(:revoke_fun, fn id -> send(test_pid, {:revoked, id}); :ok end)
+    assert {:error, :seed_failed, ^m} = Certifier.certify_and_land(m, input(), opts)
+    assert_received {:revoked, _id}
   end
 
   # ----------------------------------------------------------------

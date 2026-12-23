@@ -296,6 +296,12 @@ defmodule OmegaHost.DataMesh do
           why when is_binary(why) ->
             {:refused, why}
 
+          nil when is_nil(opts[:expected_data_hash]) and is_nil(opts[:data_content]) ->
+            {:refused, "expected_data_hash or data_content is required to bind LAND evidence"}
+
+          nil when is_nil(opts[:expected_schema_hash]) and is_nil(opts[:schema_content]) ->
+            {:refused, "expected_schema_hash or schema_content is required to bind LAND evidence"}
+
           nil ->
             case LandGuard.check(node_id, evidence_ref) do
               :ok ->
@@ -341,9 +347,12 @@ defmodule OmegaHost.DataMesh do
       case Registry.fetch_product(product) do
         {:ok, row} ->
           caller = opts[:owner]
+          owner = row["owner"]
 
-          if is_binary(caller) and caller != "" and row["owner"] not in [nil, "", caller] do
-            "caller #{caller} does not own data product #{product} (owner #{row["owner"]})"
+          cond do
+            owner in [nil, ""] -> "data product #{product} has no registered owner"
+            caller in [nil, ""] -> "owner is required to land a data-mesh release"
+            owner != caller -> "caller #{caller} does not own data product #{product} (owner #{owner})"
           end
 
         _ ->
@@ -454,7 +463,44 @@ defmodule OmegaHost.DataMesh do
     end
   end
 
+  # F-12: a candidate naming a different node/product/dataset is
+  # malformed input, refused before anything is written — not a
+  # quality BLOCK holding the victim's release.
+  defp node_input_mismatch(node_id, input) when is_map(input) do
+    product = product_of(node_id)
+
+    dataset =
+      case Regex.run(~r{\Adata-mesh/[^/]+/release-(.+)-v[1-9][0-9]*\z}, to_string(node_id)) do
+        [_, d] -> d
+        _ -> nil
+      end
+
+    cond do
+      input["node_id"] not in [nil, node_id] -> "input node_id #{inspect(input["node_id"])} does not match #{node_id}"
+      input["product_id"] not in [nil, product] -> "input product_id does not match #{node_id}"
+      is_map(input["contract"]) and input["contract"]["product_id"] not in [nil, product] -> "contract product_id does not match #{node_id}"
+      input["dataset"] not in [nil, dataset] -> "input dataset does not match #{node_id}"
+      is_map(input["contract"]) and input["contract"]["dataset"] not in [nil, dataset] -> "contract dataset does not match #{node_id}"
+      true -> nil
+    end
+  end
+
+  defp node_input_mismatch(_node_id, _input), do: "input must be a map"
+
   defp certify_and_land_checked(node_id, input, opts) do
+    cond do
+      not release_node?(node_id) ->
+        {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})"}
+
+      mismatch = node_input_mismatch(node_id, input) ->
+        {:refused, mismatch}
+
+      true ->
+        certify_and_land_go(node_id, input, opts)
+    end
+  end
+
+  defp certify_and_land_go(node_id, input, opts) do
     if release_node?(node_id) do
       # Receipt id is always server-generated; a caller :receipt_id
       # is ignored so ids cannot be pre-seeded/reused.
