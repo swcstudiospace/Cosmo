@@ -125,6 +125,7 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   # §6.1 measures — pure functions of a recorded weight vector.
   # `weights` is [{branch_id, weight}].
 
+  def concentration([]), do: 0
   def concentration(weights), do: weights |> Enum.map(&elem(&1, 1)) |> Enum.max()
 
   @doc "round_half_even(num / den) for non-negative integers."
@@ -168,6 +169,9 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   def ln_two, do: ln_from_z(div(@ln_scale, 3))
 
   @doc "The normative ln of the positive rational num/den, at 10^18 fixed point (§6.1)."
+  def ln_ratio(num, den) when num <= 0 or den <= 0,
+    do: raise(ArgumentError, "ln_ratio requires positive num and den")
+
   def ln_ratio(num, den) do
     {n, d, e} = scale_to_mantissa(num, den, 0)
     m_fixed = div(n * @ln_scale, d)
@@ -237,6 +241,19 @@ defmodule OmegaHost.Cognitiveos.Kernel do
       concentration < 900_000_000 -> "delta"
       true -> "omega_candidate"
     end
+  end
+
+  def level_readout([], _node_id) do
+    %{
+      "level" => "none",
+      "band" => "none",
+      "concentration" => 0,
+      "h_micro" => 0,
+      "neff_micro" => 0,
+      "sustain_mult" => false,
+      "sustain_conv" => false,
+      "window_snapshot_seqs" => []
+    }
   end
 
   def level_readout(snapshots, node_id) do

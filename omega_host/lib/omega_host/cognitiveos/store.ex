@@ -378,7 +378,8 @@ defmodule OmegaHost.Cognitiveos.Store do
   defp emerge(store, sup, kind, seq, question, evidence_ref, designated, spacetime, receipt_id) do
     weights = current_weights(store, sup["superposition_id"])
     weights_by_id = Map.new(weights)
-    emerged_id = designated || (Kernel.argmax(weights) |> elem(0))
+    argmax_id = weights |> Kernel.argmax() |> elem(0)
+    emerged_id = designated || argmax_id
     emerged_branch = Enum.find(sup["branches"], &(&1["branch_id"] == emerged_id))
     expected_state = if kind == "gate", do: "gated", else: "landed"
     emergence_id = emergence_id(sup["node_id"], seq, kind)
@@ -410,6 +411,9 @@ defmodule OmegaHost.Cognitiveos.Store do
 
               bid == emerged_id ->
                 entry(bid, "emerged", weights_by_id[bid], "argmax")
+
+              designated != nil ->
+                entry(bid, "not_emerged", weights_by_id[bid], "designated branch " <> emerged_id <> " emerged; argmax was branch " <> argmax_id)
 
               true ->
                 entry(bid, "not_emerged", weights_by_id[bid], "argmax was branch " <> emerged_id)
@@ -499,34 +503,45 @@ defmodule OmegaHost.Cognitiveos.Store do
         {:refusal, "node_landed"}
 
       true ->
-        generation = prior["generation"] + 1
-        sup_id = superposition_id(node_id, generation)
-        restored = current_weights(store, prior["superposition_id"])
-
-        sup = %{
-          "superposition_id" => sup_id,
-          "graph_id" => prior["graph_id"],
-          "node_id" => node_id,
-          "generation" => generation,
-          "supersedes" => prior["superposition_id"],
-          "opened_at_cut" => repropose_cut(view, node_id, seq, prior),
-          "opened_seq" => seq,
-          "branches" => prior["branches"]
-        }
-
-        store =
-          store
-          |> put_in([Access.key(:superpositions), sup_id], sup)
-          |> write_snapshot(sup_id, 0, prior["opened_at_cut"], [], restored)
-
-        # Post-snapshot recorded evidence (§5.4), each batch its own snapshot.
-        {store, _seq} =
-          Enum.reduce(extra_batches, {store, 0}, fn {cut, batch}, {st, s} ->
-            weights = Kernel.apply_batch(current_weights(st, sup_id), batch)
-            {write_snapshot(st, sup_id, s + 1, cut, batch, weights), s + 1}
+        refused =
+          Enum.reduce_while(extra_batches, nil, fn {_cut, batch}, _acc ->
+            case accrue_guards(store, view, prior, batch) do
+              :ok -> {:cont, nil}
+              {:refusal, _why} = refusal -> {:halt, refusal}
+            end
           end)
 
-        {:ok, store, sup}
+        if refused do
+          refused
+        else
+          generation = prior["generation"] + 1
+          sup_id = superposition_id(node_id, generation)
+          restored = current_weights(store, prior["superposition_id"])
+
+          sup = %{
+            "superposition_id" => sup_id,
+            "graph_id" => prior["graph_id"],
+            "node_id" => node_id,
+            "generation" => generation,
+            "supersedes" => prior["superposition_id"],
+            "opened_at_cut" => repropose_cut(view, node_id, seq, prior),
+            "opened_seq" => seq,
+            "branches" => prior["branches"]
+          }
+
+          store =
+            store
+            |> put_in([Access.key(:superpositions), sup_id], sup)
+            |> write_snapshot(sup_id, 0, prior["opened_at_cut"], [], restored)
+
+          {store, _seq} =
+            Enum.reduce(extra_batches, {store, 0}, fn {cut, batch}, {st, s} ->
+              weights = Kernel.apply_batch(current_weights(st, sup_id), batch)
+              {write_snapshot(st, sup_id, s + 1, cut, batch, weights), s + 1}
+            end)
+
+          {:ok, store, sup}
+        end
     end
   end
 

@@ -212,15 +212,35 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
-  @doc "Insert a snapshot row (insert-only; keyed by (superposition_id, snapshot_seq))."
+  @doc "Insert a snapshot row; a no-op returning `:already_recorded` when the key exists."
   def insert_snapshot(snapshot) do
-    row = snapshot_row(snapshot)
+    case fetch_snapshot(snapshot["superposition_id"], snapshot["snapshot_seq"]) do
+      {:ok, _existing} ->
+        :already_recorded
 
-    Ledger.exec(
-      "INSERT INTO continuum_cognitiveos_snapshots (superposition_id, snapshot_seq, cut_json, " <>
-        "batch_json, weights_json) VALUES (#{lit(row["superposition_id"])}, #{num(row["snapshot_seq"])}, " <>
-        "#{lit(row["cut_json"])}, #{lit(row["batch_json"])}, #{lit(row["weights_json"])})"
-    )
+      :none ->
+        row = snapshot_row(snapshot)
+
+        Ledger.exec(
+          "INSERT INTO continuum_cognitiveos_snapshots (superposition_id, snapshot_seq, cut_json, " <>
+            "batch_json, weights_json) VALUES (#{lit(row["superposition_id"])}, #{num(row["snapshot_seq"])}, " <>
+            "#{lit(row["cut_json"])}, #{lit(row["batch_json"])}, #{lit(row["weights_json"])})"
+        )
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def fetch_snapshot(superposition_id, snapshot_seq) do
+    case Ledger.query(
+           "SELECT superposition_id, snapshot_seq FROM continuum_cognitiveos_snapshots " <>
+             "WHERE superposition_id = #{lit(superposition_id)} AND snapshot_seq = #{num(snapshot_seq)}"
+         ) do
+      {:ok, [[_id, _seq] | _]} -> {:ok, {superposition_id, snapshot_seq}}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
   end
 
   @doc "Insert an emergence row (insert-only; the caller has already refused duplicates in the store)."

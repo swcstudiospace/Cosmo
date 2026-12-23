@@ -242,7 +242,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
     if rt.live do
       case Driver.seed_receipt(receipt_id, tool, outcome, detail) do
         {:ok, _} -> {:ok, rt}
-        {:error, _} = error -> error
+        {:error, reason} -> {:error, reason, rt}
       end
     else
       {:ok, rt}
@@ -296,15 +296,15 @@ defmodule OmegaHost.Cognitiveos.Runtime do
                batch
              ) do
           {:ok, store, snapshot} ->
-            rt = %{rt | store: store} |> clear_pending(node_id, batch)
+            updated_rt = %{rt | store: store} |> clear_pending(node_id, batch)
 
-            if rt.live do
+            if updated_rt.live do
               case Tables.insert_snapshot(snapshot) do
-                :ok -> {:ok, rt, snapshot}
+                outcome when outcome in [:ok, :already_recorded] -> {:ok, updated_rt, snapshot}
                 {:error, reason} -> {:error, reason, rt}
               end
             else
-              {:ok, rt, snapshot}
+              {:ok, updated_rt, snapshot}
             end
 
           {:refusal, why} ->
@@ -517,6 +517,9 @@ defmodule OmegaHost.Cognitiveos.Runtime do
           {:refusal, why} ->
             {:ok, rt, %{base | "emergence_refusal" => why}}
 
+          {:error, reason, store} ->
+            {:error, reason, %{rt | store: store}}
+
           {:error, reason} ->
             {:error, reason, rt}
         end
@@ -563,18 +566,25 @@ defmodule OmegaHost.Cognitiveos.Runtime do
   defp persist_superposition(rt, sup) do
     sup_id = sup["superposition_id"]
 
-    with :ok <- Tables.ensure_tables(),
-         outcome <- Tables.insert_superposition(sup),
-         true <- outcome in [:inserted, :already_recorded] do
-      Enum.reduce_while(Store.snapshots_for(rt.store, sup_id), :ok, fn snapshot, :ok ->
-        case Tables.insert_snapshot(snapshot) do
-          :ok -> {:cont, :ok}
-          {:error, _} = error -> {:halt, error}
-        end
-      end)
+    with :ok <- Tables.ensure_tables() do
+      case Tables.insert_superposition(sup) do
+        outcome when outcome in [:inserted, :already_recorded] ->
+          Enum.reduce_while(Store.snapshots_for(rt.store, sup_id), :ok, fn snapshot, :ok ->
+            case Tables.insert_snapshot(snapshot) do
+              outcome when outcome in [:ok, :already_recorded] -> {:cont, :ok}
+              {:error, _} = error -> {:halt, error}
+              other -> {:halt, {:error, other}}
+            end
+          end)
+
+        {:error, _} = error ->
+          error
+
+        other ->
+          {:error, other}
+      end
     else
       {:error, _} = error -> error
-      other -> {:error, other}
     end
   end
 

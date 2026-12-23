@@ -64,8 +64,24 @@ defmodule OmegaHost.Cognitiveos do
   @doc "The deterministic receipt id an emergence writes under (§5.1)."
   def emergence_receipt_id(node_id, transition_seq, kind) do
     "cog-" <>
-      (Store.emergence_id(node_id, transition_seq, kind)
-       |> String.replace(["/", "@", ":"], "-")) <> "-receipt"
+      escape_component(node_id) <>
+      "-" <> Integer.to_string(transition_seq) <> "-emerge-" <> escape_component(kind) <> "-receipt"
+  end
+
+  # Percent-escaping `-` and the structural separators makes the
+  # encoding injective: distinct (node, seq, kind) triples never
+  # collide (e.g. "g/n" vs "g-n").
+  defp escape_component(value) do
+    value
+    |> String.codepoints()
+    |> Enum.map_join("", fn
+      "%" -> "%25"
+      "-" -> "%2D"
+      "/" -> "%2F"
+      "@" -> "%40"
+      ":" -> "%3A"
+      char -> char
+    end)
   end
 
   # ------------------------------------------------------------------
@@ -83,14 +99,18 @@ defmodule OmegaHost.Cognitiveos do
   def emerge_at_gate_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
     receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "gate")
 
-    with {:ok, store, record} <-
-           Store.emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id),
-         :ok <- persist(store, sup_id, record) do
-      {:ok, store, record}
-    else
-      {:refusal, _} = refusal -> refusal
-      {:error, _} = error -> error
-      other -> {:error, other}
+    case Store.emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id) do
+      {:ok, store, record} ->
+        case persist(store, sup_id, record) do
+          :ok -> {:ok, store, record}
+          {:error, reason} -> {:error, reason, store}
+        end
+
+      {:refusal, _} = refusal ->
+        refusal
+
+      other ->
+        other
     end
   end
 
@@ -106,37 +126,57 @@ defmodule OmegaHost.Cognitiveos do
   def emerge_at_land_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
     receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "land")
 
-    with {:ok, store, record} <-
-           Store.emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id),
-         :ok <- persist(store, sup_id, record) do
-      {:ok, store, record}
-    else
-      {:refusal, _} = refusal -> refusal
-      {:error, _} = error -> error
-      other -> {:error, other}
+    case Store.emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id) do
+      {:ok, store, record} ->
+        case persist(store, sup_id, record) do
+          :ok -> {:ok, store, record}
+          {:error, reason} -> {:error, reason, store}
+        end
+
+      {:refusal, _} = refusal ->
+        refusal
+
+      other ->
+        other
     end
   end
 
   defp persist(store, sup_id, record) do
     {:ok, sup} = Store.fetch_superposition(store, sup_id)
-    snapshot = Store.latest_snapshot(store, sup_id)
 
     detail =
       "superposition_id=#{sup_id} emerged_branch_id=#{record["emerged_branch_id"]} " <>
         "transition_seq=#{record["transition_seq"]} emergence_id=#{record["emergence_id"]}" <>
         if(record["kind"] == "land", do: " evidence_ref=#{record["evidence_ref"]}", else: "")
 
-    with :ok <- Tables.ensure_tables(),
-         outcome <- Tables.insert_superposition(sup),
-         true <- outcome in [:inserted, :already_recorded],
-         :ok <- Tables.insert_snapshot(snapshot),
-         {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail),
-         :ok <- Tables.insert_emergence(record) do
-      :ok
+    with :ok <- Tables.ensure_tables() do
+      case Tables.insert_superposition(sup) do
+        outcome when outcome in [:inserted, :already_recorded] ->
+          with :ok <- insert_all_snapshots(store, sup_id),
+               {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail),
+               :ok <- Tables.insert_emergence(record) do
+            :ok
+          end
+
+        {:error, _} = error ->
+          error
+
+        other ->
+          {:error, other}
+      end
     else
       {:error, _} = error -> error
-      other -> {:error, other}
     end
+  end
+
+  defp insert_all_snapshots(store, sup_id) do
+    Enum.reduce_while(Store.snapshots_for(store, sup_id), :ok, fn snapshot, :ok ->
+      case Tables.insert_snapshot(snapshot) do
+        outcome when outcome in [:ok, :already_recorded] -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+        other -> {:halt, {:error, other}}
+      end
+    end)
   end
 
   defp node_id_of(store, sup_id) do
