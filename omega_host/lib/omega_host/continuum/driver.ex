@@ -231,6 +231,7 @@ defmodule OmegaHost.Continuum.Driver do
       end
     end
     end
+    end
   end
 
   defp validate_node_id!(node_id) do
