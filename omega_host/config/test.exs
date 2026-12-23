@@ -26,3 +26,8 @@ config :phoenix,
 config :omega_host, OmegaHost.Continuum.Ledger, enabled: false
 config :omega_host, OmegaHost.Continuum.Flow, enabled: false
 config :omega_host, OmegaHost.Continuum.Reconciler, enabled: false
+
+# The connection clients shell out to the live estate: disabled in
+# the unit suite (their parsers and supervision are tested against
+# stubs; the live reads are this wave's receipts).
+config :omega_host, OmegaHost.Connections, enabled: false

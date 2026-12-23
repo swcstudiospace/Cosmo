@@ -26,6 +26,12 @@ defmodule OmegaHostWeb.Router do
     post "/continuum/reconcile", ContinuumController, :reconcile
     get "/continuum/node", ContinuumController, :node
     get "/continuum/board", ContinuumController, :board
+
+    # The five connections (Wave 4): status, live probes (each
+    # recorded in the continuum), and the supervision kill proof.
+    get "/connections", ConnectionController, :index
+    post "/connections/probe", ConnectionController, :probe
+    post "/connections/kill", ConnectionController, :kill
   end
 
   scope "/", OmegaHostWeb do

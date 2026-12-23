@@ -21,6 +21,11 @@ defmodule OmegaHost.Application do
       {DynamicSupervisor, name: OmegaHost.Continuum.NodeSupervisor, strategy: :one_for_one},
       OmegaHost.Continuum.Flow,
       OmegaHost.Continuum.Reconciler,
+      # The five connections (Wave 4): one supervised client process
+      # per estate system, reaching its existing surface at its
+      # admitted scope.
+      {Registry, keys: :unique, name: OmegaHost.Connections.Registry},
+      OmegaHost.Connections.Supervisor,
       # Start to serve requests, typically the last entry
       OmegaHostWeb.Endpoint
     ]

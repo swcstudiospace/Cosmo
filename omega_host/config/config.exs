@@ -52,3 +52,17 @@ config :omega_host, OmegaHost.Continuum.Flow,
   token_path: "~/.omega-bridge/nats-plane.token"
 
 config :omega_host, OmegaHost.Continuum.Reconciler, interval_ms: 300_000
+
+# The five connections (Wave 4): each system is reached on the estate
+# host the way its own connector reaches it — the estate repos' own
+# scripts/CLI, and the loopback MCP endpoints. Paths and endpoints
+# only; the one credential in play (Ultrathink's connector key) is
+# read on the host inside the transport's shell pipeline and never
+# enters this config or the VM's memory.
+config :omega_host, OmegaHost.Connections,
+  enabled: true,
+  core_repo: "~/src/repos/gsd-pstack",
+  swarm_repo: "~/src/repos/agent-swarm",
+  realm_repo: "~/src/repos/agent-realm",
+  substrate_url: "http://127.0.0.1:7410/mcp",
+  ultrathink_url: "https://127.0.0.1:8795/mcp"

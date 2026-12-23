@@ -1,0 +1,133 @@
+defmodule OmegaHost.Connections.Ultrathink do
+  @moduledoc """
+  The Ultrathink connection (Wave 4): the Ultrathink MCP server,
+  reached exactly as the `custom.ultrathink` connector reaches it —
+  on the host itself, a curl to the loopback endpoint
+  (`https://127.0.0.1:8795/mcp`) presenting the connector key in the
+  `x-connector-key` header and the `edge` mutual-TLS identity. The
+  key is extracted from `/etc/ultrathink/ultrathink.env` **inside the
+  shell pipeline** (via passwordless `sudo -n`, the helper's own
+  adaptation for the estate's `administrator` SSH user): key material
+  never enters this process, is never logged, and never leaves the
+  host. The admitted scope is the connector's 9 planning-loop tools;
+  this wave's live read is `ultrathink_sessions`.
+  """
+
+  alias OmegaHost.Connections
+  alias OmegaHost.Connections.Exec
+
+  @env_file "/etc/ultrathink/ultrathink.env"
+  @tls_flags "--cacert /etc/ultrathink/tls/ca.pem" <>
+               " --cert /etc/ultrathink/tls/edge/cert.pem" <>
+               " --key /etc/ultrathink/tls/edge/key.pem"
+
+  @doc """
+  The live read: recent Ultrathink sessions. `{:ok, summary}` with
+  the session count, per-status counts and the newest session ids, or
+  `{:error, reason}`.
+  """
+  def read do
+    payload =
+      Jason.encode!(%{
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: %{name: "ultrathink_sessions", arguments: %{}}
+      })
+
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-connections-ultrathink-#{System.unique_integer([:positive])}.json"
+      )
+
+    File.write!(path, payload)
+
+    url = Connections.cfg(:ultrathink_url, "https://127.0.0.1:8795/mcp")
+
+    # The helper's remote command, verbatim in shape: the key is read
+    # on the host inside the pipeline; the payload (a bare JSON-RPC
+    # request, no secrets) rides a temp file the helper's stdin `-d @-`
+    # becomes `-d @<file>` for.
+    script =
+      "KEY=$(sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{@env_file} | cut -d= -f2-); " <>
+        "sudo -n curl -s -m 90 #{@tls_flags} -X POST #{url} " <>
+        "-H 'Content-Type: application/json' " <>
+        "-H 'Accept: application/json, text/event-stream' " <>
+        "-H \"x-connector-key: $KEY\" -d @#{path}"
+
+    result = Exec.shell(script, 120)
+    File.rm(path)
+
+    case result do
+      {:ok, out} -> parse_sessions(out)
+      {:error, e} -> {:error, "ultrathink_sessions exec exit #{e.exit}: #{e.output}"}
+    end
+  end
+
+  @doc """
+  Parse the `ultrathink_sessions` MCP response (plain JSON or
+  SSE-framed; pure, fixture-tested). Prefers the structured content;
+  falls back to the text form's stated count.
+  """
+  def parse_sessions(body) do
+    with {:ok, rpc} <- decode_rpc(body),
+         :ok <- check_rpc_error(rpc) do
+      summarise(rpc)
+    end
+  end
+
+  defp summarise(%{"result" => %{"structuredContent" => %{"sessions" => sessions}}})
+       when is_list(sessions) do
+    by_status = Enum.frequencies_by(sessions, & &1["status"])
+
+    {:ok,
+     %{
+       "tool" => "ultrathink_sessions",
+       "sessions" => length(sessions),
+       "by_status" => by_status,
+       "recent_ids" => sessions |> Enum.take(5) |> Enum.map(& &1["sessionId"])
+     }}
+  end
+
+  defp summarise(%{"result" => %{"content" => [%{"type" => "text", "text" => text} | _]}}) do
+    case Regex.run(~r/Recent sessions, newest first \((\d+)\)/, text) do
+      [_, count] ->
+        {:ok,
+         %{
+           "tool" => "ultrathink_sessions",
+           "sessions" => String.to_integer(count),
+           "by_status" => %{},
+           "recent_ids" => []
+         }}
+
+      _ ->
+        {:error, "ultrathink_sessions: unexpected text result"}
+    end
+  end
+
+  defp summarise(_other), do: {:error, "ultrathink_sessions: unexpected result shape"}
+
+  defp decode_rpc(body) do
+    candidates =
+      body
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.filter(&String.starts_with?(&1, "data: "))
+      |> Enum.map(&String.trim_leading(String.slice(&1, 5..-1//1)))
+
+    texts = if candidates == [], do: [String.trim(body)], else: candidates
+
+    Enum.find_value(texts, {:error, "ultrathink_sessions: no decodable JSON-RPC in response"}, fn text ->
+      case Jason.decode(text) do
+        {:ok, decoded} -> {:ok, decoded}
+        {:error, _} -> nil
+      end
+    end)
+  end
+
+  defp check_rpc_error(%{"error" => error}),
+    do: {:error, "ultrathink_sessions: MCP error #{inspect(error)}"}
+
+  defp check_rpc_error(_rpc), do: :ok
+end
