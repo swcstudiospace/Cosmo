@@ -363,50 +363,82 @@ defmodule OmegaHost.DataMesh.Certifier do
   # (measurer domain) imposes no constraint here.
   defp schema_rows_conform?(schema_content, data_content) when is_binary(schema_content) and is_binary(data_content) and schema_content != "" and data_content != "" do
     case schema_required_fields(schema_content) do
-      :unparsable -> false
-      # F-4: no declared fields is not a free pass for JSON rows —
-      # every row must be a non-empty map with non-blank values.
-      # Non-JSON data (measurer domain) imposes no constraint here.
-      required when required == [] ->
+      :unparsable ->
+        false
+
+      required ->
         case data_rows(data_content) do
           {:ok, rows} ->
-            # F-19: with no required fields, conformance binds to the
-            # declared properties instead — padded id+timestamp rows
-            # missing declared fields (or a schema declaring no
-            # fields at all) never conform.
             declared = schema_declared_fields(schema_content)
-            declared != [] and rows != [] and
+            types = schema_property_types(schema_content)
+            # F-39: bind to required fields when declared, else to all
+            # declared properties; every bound field must be present,
+            # non-blank, and of its declared type, every cell in the
+            # row must be non-blank, and repeated identical rows
+            # (padding, differing at most in timestamps) never conform.
+            bound = if required == [], do: declared, else: required
+            bound != [] and rows != [] and not padded_rows?(rows) and
               Enum.all?(rows, fn row ->
                 is_map(row) and row != %{} and
                   Enum.all?(Map.values(row), fn v -> not (is_nil(v) or (is_binary(v) and String.trim(v) == "")) end) and
-                  Enum.all?(declared, fn k ->
-                    Map.has_key?(row, k) and not (is_nil(row[k]) or (is_binary(row[k]) and String.trim(row[k]) == ""))
+                  Enum.all?(bound, fn k ->
+                    Map.has_key?(row, k) and not (is_nil(row[k]) or (is_binary(row[k]) and String.trim(row[k]) == "")) and
+                      declared_type_ok?(Map.get(types, k), row[k])
+                  end) and
+                  Enum.all?(types, fn {k, t} ->
+                    not Map.has_key?(row, k) or declared_type_ok?(t, row[k])
                   end)
               end)
 
           _ ->
-            # F-28: every data_rows :error case (scalar/non-row JSON
-            # and non-JSON text alike) fails conformance when
-            # required == [] — no vacuous pass for unstructured data.
             false
-        end
-      required ->
-        case data_rows(data_content) do
-          {:ok, rows} ->
-            rows != [] and
-              Enum.all?(rows, fn row ->
-                is_map(row) and row != %{} and
-                  Enum.all?(required, fn k ->
-                    Map.has_key?(row, k) and not (is_nil(row[k]) or (is_binary(row[k]) and String.trim(row[k]) == ""))
-                  end)
-              end)
-
-          _ -> false
         end
     end
   rescue
     _ -> false
   end
+
+  # F-39: declared property types (`properties`, optionally under
+  # `items`) — a value of the wrong JSON type does not conform even
+  # when non-blank.
+  defp schema_property_types(content) do
+    props =
+      case Jason.decode(content) do
+        {:ok, %{"properties" => p}} when is_map(p) -> p
+        {:ok, %{"items" => %{"properties" => p}}} when is_map(p) -> p
+        _ -> %{}
+      end
+
+    Map.new(props, fn {k, spec} -> {k, if(is_map(spec), do: spec["type"])} end)
+  rescue
+    _ -> %{}
+  end
+
+  defp declared_type_ok?(nil, _value), do: true
+  defp declared_type_ok?("string", v), do: is_binary(v) and String.trim(v) != ""
+  defp declared_type_ok?("number", v), do: is_number(v)
+  defp declared_type_ok?("integer", v), do: is_integer(v) or (is_float(v) and v == trunc(v))
+  defp declared_type_ok?("boolean", v), do: is_boolean(v)
+  defp declared_type_ok?("object", v), do: is_map(v)
+  defp declared_type_ok?("array", v), do: is_list(v)
+  defp declared_type_ok?(_other, _value), do: true
+
+  # F-39: padding signature — every row identical once timestamp
+  # fields are dropped (repeated id+declared-field rows).
+  defp padded_rows?(rows) when is_list(rows) and length(rows) >= 2 do
+    ts = ["at", "timestamp", "updated_at", "created_at", "time", "ts"]
+
+    rows
+    |> Enum.map(fn
+      %{} = row -> row |> Map.drop(ts) |> Map.drop(Enum.map(ts, &String.to_atom/1))
+      other -> other
+    end)
+    |> Enum.uniq()
+    |> length()
+    |> Kernel.==(1)
+  end
+
+  defp padded_rows?(_rows), do: false
 
   defp schema_rows_conform?(_, _), do: false
 
@@ -468,7 +500,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # (`completeness >= 0`) cannot evade it: ratio-family metrics live
   # in [0,1], percent-family in [0,100], freshness/age durations are
   # non-negative with meaningful ceilings far below 1e6 minutes.
-  @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate score)
+  @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate score qual)
   @identity_metrics ["row_count", "record_count", "data_size_bytes", "size_bytes", "data_size", "size", "byte_size", "bytes"]
   # Ceilings are feasible-payload bounds, not domain maxima: an upper
   # bound at/above them can never fail on a payload this in-memory
@@ -490,16 +522,18 @@ defmodule OmegaHost.DataMesh.Certifier do
     ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
     percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
     freshness? =
-      String.contains?(m, "freshness") or String.contains?(m, "staleness") or
+      String.contains?(m, "fresh") or String.contains?(m, "staleness") or
         String.contains?(m, "recency") or String.contains?(m, "age") or
         String.ends_with?(m, "_minutes") or String.ends_with?(m, "_seconds") or
         String.ends_with?(m, "_hours") or String.ends_with?(m, "_days") or
-        String.ends_with?(m, "_hour") or String.ends_with?(m, "_day")
+        String.ends_with?(m, "_hour") or String.ends_with?(m, "_day") or
+        String.ends_with?(m, "_mins") or String.ends_with?(m, "_min") or String.ends_with?(m, "_secs") or
+        String.ends_with?(m, "_hrs")
 
     count_metric? =
       m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or
         String.contains?(m, "row_count") or String.contains?(m, "record_count") or
-        String.contains?(m, "error") or String.contains?(m, "defect") or
+        String.contains?(m, "error") or String.contains?(m, "err") or String.contains?(m, "defect") or
         String.contains?(m, "bad_row") or String.contains?(m, "invalid")
 
     large_domain? =
@@ -564,17 +598,27 @@ defmodule OmegaHost.DataMesh.Certifier do
     ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
     freshness_ceiling = freshness_ceiling_minutes(m)
     freshness? =
-      String.contains?(m, "freshness") or String.contains?(m, "staleness") or
+      String.contains?(m, "fresh") or String.contains?(m, "staleness") or
         String.contains?(m, "recency") or String.contains?(m, "age") or
         String.ends_with?(m, "_minutes") or String.ends_with?(m, "_seconds") or
         String.ends_with?(m, "_hours") or String.ends_with?(m, "_days") or
-        String.ends_with?(m, "_hour") or String.ends_with?(m, "_day")
+        String.ends_with?(m, "_hour") or String.ends_with?(m, "_day") or
+        String.ends_with?(m, "_mins") or String.ends_with?(m, "_min") or String.ends_with?(m, "_secs") or
+        String.ends_with?(m, "_hrs")
 
     count? =
       m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or
         String.contains?(m, "row_count") or String.contains?(m, "record_count") or
-        String.contains?(m, "error") or String.contains?(m, "defect") or
+        String.contains?(m, "error") or String.contains?(m, "err") or String.contains?(m, "defect") or
         String.contains?(m, "bad_row") or String.contains?(m, "invalid")
+
+    # F-38: a metric in no recognised family is unverifiable by name —
+    # any bound/equality on it is permissive (approval-gated), so
+    # renaming (custom_quality, custom_metric) cannot evade the bar.
+    recognized? =
+      ratio? or percent? or freshness? or count? or large? or m in @identity_metrics or
+        String.contains?(m, "latency") or String.contains?(m, "duration") or
+        String.contains?(m, "elapsed") or String.ends_with?(m, "_ms")
     large? = String.contains?(m, "bytes") or String.contains?(m, "size")
 
     lower_better_count? =
@@ -613,6 +657,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       # freshness ==0 strong likewise.)
       count? and op == "==" -> true
       (m in @identity_metrics) and op == "==" -> true
+      not recognized? -> true
       op == "==" and not count? and not large? and not freshness? -> t < 90
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
       # F-27: exactly at the ceiling is permissive, not vacuous.
@@ -1141,11 +1186,26 @@ defmodule OmegaHost.DataMesh.Certifier do
     # recognize the probe by fixed bytes and answer ground truth
     # only for it while clamping real data.
     probe_tag = "__data_mesh_probe_" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower) <> "__"
+    # F-37: probe rows are copies of the real rows' own shape — one
+    # blanked copy (moves completeness/error metrics) and one
+    # aged-timestamp copy (moves freshness) — not a lone tagged row.
+    old = DateTime.utc_now() |> DateTime.add(-(2 * 86_400 + :rand.uniform(3_600)), :second) |> DateTime.to_iso8601()
+    ts_keys = ["at", "timestamp", "updated_at", "created_at", "time", "ts"]
+
     probe =
-      case Jason.decode(data) do
-        {:ok, rows} when is_list(rows) -> Jason.encode!(rows ++ [%{probe_tag => nil}])
-        {:ok, %{"rows" => rows}} when is_list(rows) -> Jason.encode!(%{"rows" => rows ++ [%{probe_tag => nil}]})
-        _ -> data <> "\n" <> Jason.encode!(%{probe_tag => nil})
+      case data_rows(data) do
+        {:ok, [template | _] = rows} when is_map(template) ->
+          blanked = Map.new(template, fn {k, _v} -> {k, nil} end)
+
+          aged =
+            Map.new(template, fn {k, v} ->
+              if to_string(k) in ts_keys, do: {k, old}, else: {k, v}
+            end)
+
+          Jason.encode!(rows ++ [blanked, aged])
+
+        _ ->
+          data <> "\n" <> Jason.encode!(%{probe_tag => nil}) <> "\n" <> Jason.encode!(%{"id" => "probe-" <> probe_tag, "at" => old})
       end
 
     case measurer_candidate(fun, probe, checks) do
@@ -1153,13 +1213,23 @@ defmodule OmegaHost.DataMesh.Certifier do
         false
 
       m ->
-        # F-21: whole-map inequality is satisfied by an identity
-        # metric alone (honest row_count while clamping every
-        # quality metric) — require a non-identity metric to move.
+        # F-37: every *requested* non-identity quality metric must be
+        # present and move — a novel metric moving while every
+        # requested metric is clamped to a constant earns no trust.
+        # With no requested quality metric, fall back to any
+        # non-identity returned metric moving.
         probe_meas = stringify_meas(drop_invalid_row_keys(stringify_meas(m)))
         requested = (checks || []) |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end) |> Enum.filter(&is_binary/1)
-        quality_keys = (requested ++ Map.keys(meas)) |> Enum.uniq() |> Enum.reject(&(&1 in @identity_metrics))
-        quality_keys != [] and Enum.any?(quality_keys, fn k -> probe_meas[k] != meas[k] end)
+        requested_quality = Enum.reject(requested, &(&1 in @identity_metrics))
+
+        moved? = fn k -> is_number(probe_meas[k]) and probe_meas[k] != meas[k] end
+
+        if requested_quality != [] do
+          Enum.all?(requested_quality, moved?)
+        else
+          returned_quality = meas |> Map.keys() |> Enum.reject(&(&1 in @identity_metrics))
+          returned_quality != [] and Enum.any?(returned_quality, moved?)
+        end
     end
   rescue
     _ -> false
@@ -1235,8 +1305,50 @@ defmodule OmegaHost.DataMesh.Certifier do
         end)
       end
 
-      clean = Jason.encode!(mk_rows.(2 + :rand.uniform(8), now, false))
-      dirty = Jason.encode!(mk_rows.(2 + :rand.uniform(8), old, true))
+      # F-36: probes are mutations of the *actual* data (same keyset,
+      # row shapes and count) whenever it is JSON rows, so a wrapper
+      # cannot recognise probes by row count/keyset/id shape and
+      # answer ground truth only there while clamping real data.
+      # Synthetic fallback uses row counts outside any narrow band.
+      {:ok, now_dt, _} = DateTime.from_iso8601(now)
+      {:ok, old_dt, _} = DateTime.from_iso8601(old)
+      ts_keys = ["at", "timestamp", "updated_at", "created_at", "time", "ts"]
+
+      {clean, dirty} =
+        case data_rows(_data) do
+          {:ok, rows} when rows != [] and Enum.all?(rows, &is_map/1) ->
+            rows = Enum.take(rows, 25)
+
+            clean_rows =
+              Enum.map(Enum.with_index(rows), fn {row, i} ->
+                Map.new(row, fn {k, v} ->
+                  cond do
+                    to_string(k) in ts_keys -> {k, now_dt |> DateTime.add(-:rand.uniform(600), :second) |> DateTime.to_iso8601()}
+                    is_nil(v) or v == "" -> {k, "x-#{i}"}
+                    true -> {k, v}
+                  end
+                end)
+              end)
+
+            dirty_rows =
+              Enum.map(Enum.with_index(rows), fn {row, i} ->
+                first_key = row |> Map.keys() |> Enum.find(&(to_string(&1) not in ts_keys))
+
+                Map.new(row, fn {k, v} ->
+                  cond do
+                    to_string(k) in ts_keys -> {k, old_dt |> DateTime.add(-:rand.uniform(1800), :second) |> DateTime.to_iso8601()}
+                    k == first_key and rem(i, 2) == 1 -> {k, ""}
+                    true -> {k, v}
+                  end
+                end)
+              end)
+
+            {Jason.encode!(clean_rows), Jason.encode!(dirty_rows)}
+
+          _ ->
+            {Jason.encode!(mk_rows.(Enum.random([2, 3, 11, 12, 15]), now, false)),
+             Jason.encode!(mk_rows.(Enum.random([2, 3, 11, 12, 15]), old, true))}
+        end
 
       with {:ok, dc} <- default_measurer(clean, checks),
            {:ok, dd} <- default_measurer(dirty, checks),
