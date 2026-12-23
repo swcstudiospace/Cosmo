@@ -542,6 +542,21 @@ defmodule OmegaHost.DataMesh.Certifier do
   # non-negative with meaningful ceilings far below 1e6 minutes.
   @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate score qual)
   @identity_metrics ["row_count", "record_count", "data_size_bytes", "size_bytes", "data_size", "size", "byte_size", "bytes"]
+  # F-58: identity classification is by metric family, not exact
+  # name — a renamed monotonic proxy (payload_size_bytes,
+  # freshness_bytes, total_rows) is still identity/size, so it
+  # cannot evade @identity_metrics by prefix/suffix renaming.
+  defp identity_metric?(metric) when is_binary(metric) do
+    m = String.downcase(metric)
+
+    m in @identity_metrics or String.contains?(m, "bytes") or String.contains?(m, "size") or
+      Enum.any?(
+        ~w(row_count record_count num_rows rows_count records_count row_total record_total total_rows total_records),
+        &String.contains?(m, &1)
+      )
+  end
+
+  defp identity_metric?(_metric), do: false
   # Ceilings are feasible-payload bounds, not domain maxima: an upper
   # bound at/above them can never fail on a payload this in-memory
   # certifier can hold/measure, so it certifies nothing. Count bounds
@@ -700,7 +715,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       # (valid_count == 5000) is strong; only equality to the dirty
       # floor 0 on a non-lower-better count is weak. Lower-better
       # (error_count == 0) and freshness == 0 were handled above.
-      (m in @identity_metrics or m == "num_rows") and op == "==" -> true
+      identity_metric?(m) and op == "==" -> true
       count? and op == "==" -> t == 0
       op == "==" and not count? and not large? and not freshness? -> t < 90
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
@@ -739,8 +754,12 @@ defmodule OmegaHost.DataMesh.Certifier do
   # never passes on it.
   @doc "True when `checks` is a non-empty list of only identity metrics (row/record count, byte size)."
   def identity_only_contract?(checks) when is_list(checks) and checks != [] do
+    # F-58: a vacuous filler check adds no quality enforcement, so
+    # it cannot disable identity-only classification — a contract
+    # is identity-only when every check is identity-family or
+    # vacuous (no effective quality check at all).
     Enum.all?(checks, fn
-      %{"metric" => m} when is_binary(m) -> String.downcase(m) in @identity_metrics
+      %{"metric" => m} = check when is_binary(m) -> identity_metric?(m) or vacuous_check?(check)
       _ -> false
     end)
   end
@@ -1269,14 +1288,14 @@ defmodule OmegaHost.DataMesh.Certifier do
         # non-identity returned metric moving.
         probe_meas = stringify_meas(drop_invalid_row_keys(stringify_meas(m)))
         requested = (checks || []) |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end) |> Enum.filter(&is_binary/1)
-        requested_quality = Enum.reject(requested, &(&1 in @identity_metrics))
+        requested_quality = Enum.reject(requested, &identity_metric?(&1))
 
         moved? = fn k -> is_number(probe_meas[k]) and probe_meas[k] != meas[k] end
 
         if requested_quality != [] do
           Enum.all?(requested_quality, moved?)
         else
-          returned_quality = meas |> Map.keys() |> Enum.reject(&(&1 in @identity_metrics))
+          returned_quality = meas |> Map.keys() |> Enum.reject(&identity_metric?(&1))
           returned_quality != [] and Enum.any?(returned_quality, moved?)
         end
     end
@@ -1301,7 +1320,7 @@ defmodule OmegaHost.DataMesh.Certifier do
         {:ok, dm} ->
           meas == dm or
             Enum.any?(requested, fn k ->
-              k not in @identity_metrics and Map.has_key?(dm, k) and Map.has_key?(meas, k) and meas[k] == dm[k]
+              not identity_metric?(k) and Map.has_key?(dm, k) and Map.has_key?(meas, k) and meas[k] == dm[k]
             end)
 
         _ ->
@@ -1323,7 +1342,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # still default-derived, while constant test doubles (zero delta)
   # and independent measurers (different deltas) are not flagged.
   defp probe_default_derived?(fun, _data, checks, requested, source) when is_function(fun) do
-    metrics = Enum.filter(requested, &(&1 not in @identity_metrics))
+    metrics = Enum.filter(requested, &(not identity_metric?(&1)))
 
     if metrics == [] do
       # F-4: identity-only requests have no comparable quality metric
@@ -1415,7 +1434,7 @@ defmodule OmegaHost.DataMesh.Certifier do
         # candidate actually returns (not only requested names) — a
         # named wrapper clamping/perturbing all of them still shows.
         comparable =
-          (metrics ++ Map.keys(dc)) |> Enum.uniq() |> Enum.reject(&(&1 in @identity_metrics)) |>
+          (metrics ++ Map.keys(dc)) |> Enum.uniq() |> Enum.reject(&identity_metric?(&1)) |>
             Enum.filter(fn k ->
               is_number(dc[k]) and is_number(dd[k]) and is_number(cand_c[k]) and is_number(cand_d[k])
             end)

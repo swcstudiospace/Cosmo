@@ -1026,4 +1026,38 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert {:error, msg} = OmegaHost.DataMesh.register_contract(%{"contract_content" => content}, contract_approval_token: "approval-secret")
     assert msg =~ "identity-only"
   end
+
+  test "F-58: renamed identity proxies and vacuous fillers cannot disable identity-only" do
+    assert Certifier.identity_only_contract?([
+             %{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000},
+             %{"name" => "sz", "metric" => "payload_size_bytes", "op" => ">=", "threshold" => 1}
+           ])
+
+    assert Certifier.identity_only_contract?([
+             %{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000},
+             %{"name" => "fr", "metric" => "freshness_bytes", "op" => ">=", "threshold" => 1}
+           ])
+
+    assert Certifier.identity_only_contract?([
+             %{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000},
+             %{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0}
+           ])
+
+    refute Certifier.identity_only_contract?([
+             %{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000},
+             %{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99}
+           ])
+
+    Application.put_env(:omega_host, :data_mesh_contract_approval_token, "approval-secret")
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_contract_approval_token) end)
+    content = Jason.encode!(%{"checks" => [%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000}, %{"name" => "sz", "metric" => "payload_size_bytes", "op" => ">=", "threshold" => 1}]})
+    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
+    opts = [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"row_count" => 10_000, "payload_size_bytes" => 999} end, contract_approval_token: "approval-secret"]
+    cert = Certifier.certify(Map.put(input(), "contract_content", content), opts)
+    assert cert["verdict"] == "fail"
+    assert cert["detail"]["contract_approval_accepted"] == false
+    assert "permissive-contract-check" in cert["failing"]
+    assert {:error, msg} = OmegaHost.DataMesh.register_contract(%{"contract_content" => content}, contract_approval_token: "approval-secret")
+    assert msg =~ "identity-only"
+  end
 end
