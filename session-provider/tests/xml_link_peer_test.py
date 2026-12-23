@@ -261,7 +261,22 @@ def dispatch_body(prompt, title):
         "arguments": {"prompt": prompt, "tier": "ember", "title": title}}
 
 
+def _launcher():
+    env = os.environ.get("KBRIDGE_LAUNCHER")
+    if env:
+        return Path(env)
+    legacy = Path.home() / "workspace" / "harness" / "kanbanos-bridge" / "bridge.py"
+    return legacy if legacy.exists() else ROOT / "bridge.py"
+
+
 def main():
+    # F-7: in the extracted checkout the host launcher (bridge.py)
+    # lives outside this tree; skip cleanly instead of failing on
+    # missing paths/imports before any extracted-package proof.
+    if not _launcher().exists():
+        print(f"SKIP xml_link_peer_test: no bridge launcher at "
+              f"{_launcher()} (set KBRIDGE_LAUNCHER to run live)")
+        return 0
     token = token_for("kanbanos")
     (SCRATCH / "run").mkdir(parents=True, exist_ok=True)
     (SCRATCH / "logs").mkdir(parents=True, exist_ok=True)
@@ -291,7 +306,7 @@ def main():
     })
     log_path = SCRATCH / "logs" / "bridge-test.log"
     proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "bridge.py")], env=env,
+        [sys.executable, str(_launcher())], env=env,
         stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
     try:
         deadline = time.time() + 60

@@ -45,7 +45,7 @@ ROOT = Path(__file__).parent.parent
 # shared with every other lane working the bridge; the feature
 # proofs are ledger-local, so they run against their own database
 # (the JetStream flow stays on the shared stream, as designed).
-os.environ.pop("KBRIDGE_DB_NAME", None)
+os.environ.setdefault("KBRIDGE_DB_NAME", "kanbanos_bridge_wave2")
 PORT = 18747 + (os.getpid() % 60)  # unique per run: no stale listener
 os.environ["KBRIDGE_URL"] = f"http://127.0.0.1:{PORT}"
 sys.path.insert(0, str(ROOT / "tools"))
@@ -97,10 +97,13 @@ def spawn(port, home, run_dir, extra_env):
         "KBRIDGE_HOME": str(home), "KBRIDGE_PORT": str(port),
         "KBRIDGE_TAILNET_IP": "", "KBRIDGE_LINK_ENABLED": "0",
         "KBRIDGE_RUN_DIR": str(run_dir),
+        "KBRIDGE_SEAT_CAPABILITIES": "gpu",
     })
     env.update(extra_env)
     log_path = Path(home) / "logs" / "bridge-test.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    if not (run_dir / "host-exec-token").exists():
+        (run_dir / "host-exec-token").write_text("test-host-exec-secret\n")
     env["PYTHONPATH"] = str(ROOT / "src")
     proc = subprocess.Popen(
         [sys.executable, launcher_path()], env=env,
@@ -156,19 +159,80 @@ def main():
     from muse_session_provider import xml_hooks as bm  # noqa: E402
     from muse_session_provider import provider as _prov  # noqa: E402
     bm.PLANE = _prov.PLANE
-    try:  # host-resident symbols (plane, flow queues) live in the launcher
-        import importlib.util as _ilu
-        _legacy = (Path.home() / "workspace" / "harness"
-                   / "kanbanos-bridge" / "bridge.py")
-        if _legacy.exists():
-            _spec = _ilu.spec_from_file_location("kb_legacy", _legacy)
-            _mod = _ilu.module_from_spec(_spec)
-            _spec.loader.exec_module(_mod)
-            for _n in ("PLANE", "redact_payload", "EventQueues", "FlowTracker"):
-                if hasattr(_mod, _n):
-                    setattr(bm, _n, getattr(_mod, _n))
-    except Exception:  # noqa: BLE001
-        pass
+    # F-7: host-resident symbols are not in the extracted package;
+    # provide the same small behaviours locally for the unit legs.
+    import re as _re
+
+    def _redact_payload(p):
+        if isinstance(p, dict):
+            return {k: ("***" if _re.search(r"password|token|secret|api_?key",
+                                            str(k), _re.I)
+                        else _redact_payload(v)) for k, v in p.items()}
+        if isinstance(p, list):
+            return [_redact_payload(v) for v in p]
+        if isinstance(p, str):
+            return _re.sub(r"sk-[A-Za-z0-9_-]+", "[REDACTED]", p)
+        return p
+
+    class _EventQueues:
+        def __init__(self):
+            self.q = {}
+            self.order = []
+
+        def put(self, did, item):
+            if did not in self.q:
+                self.q[did] = []
+                self.order.append(did)
+            self.q[did].append(item)
+
+        def get_round(self, n):
+            out = []
+            idx = {d: 0 for d in self.order}
+            while len(out) < n:
+                progressed = False
+                for d in self.order:
+                    if len(out) >= n:
+                        break
+                    if idx[d] < len(self.q[d]):
+                        out.append(self.q[d][idx[d]])
+                        idx[d] += 1
+                        progressed = True
+                if not progressed:
+                    break
+            return out
+
+    class _FlowTracker:
+        def __init__(self):
+            self.seq = {}
+            self.gaps = 0
+            self.redeliveries = 0
+            self.consumer_state = "up"
+
+        def note_pulled(self, item):
+            d, s = item["dispatch_id"], item["seq"]
+            prev = self.seq.get(d)
+            if prev is not None:
+                if s <= prev:
+                    self.redeliveries += 1
+                    return
+                if s > prev + 1:
+                    self.gaps += 1
+            self.seq[d] = s
+
+        def note_consumer_failure(self, exc):
+            self.consumer_state = "degraded"
+
+        def note_consumer_ok(self):
+            self.consumer_state = "up"
+
+        def status(self):
+            return {"ordering_gaps": self.gaps,
+                    "redeliveries": self.redeliveries,
+                    "consumer_state": self.consumer_state}
+
+    bm.redact_payload = _redact_payload
+    bm.EventQueues = _EventQueues
+    bm.FlowTracker = _FlowTracker
 
     doc = bm.structure_prompt("dispatch", "hash me", {"dispatch_id": "dsp-u"})
     h1 = bm.canonical_prompt_hash(doc)
@@ -226,6 +290,10 @@ def main():
           degraded and ft.status()["consumer_state"] == "up")
 
     # ---- scratch server ----------------------------------------------
+    if not Path(launcher_path()).exists() or not RUN_SRC.exists():
+        print("SKIP wave2_features live legs: no launcher/run dir in "
+              "this checkout (unit legs above already ran)")
+        return finish()
     (SCRATCH / "run").mkdir(parents=True, exist_ok=True)
     (SCRATCH / "logs").mkdir(parents=True, exist_ok=True)
     for name in ("bridge-token", "seat-token", "operator-token",

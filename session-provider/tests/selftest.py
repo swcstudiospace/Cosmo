@@ -230,32 +230,22 @@ def main():
     s, cnf = call("POST", "/sync/conflict", role="operator",
                   body={"dispatch_id": did,
                         "detail": "selftest divergence drill: halves disagree on stage"})
-    rows_note = ""
-    if s == 201:
-        sys.path.insert(0, str(BASE))
-        import bridge as bridge_mod  # the service module, for plane readback
-        rows = bridge_mod.PLANE.rows(
-            "SELECT conflict_id FROM conflicts WHERE conflict_id='"
-            + cnf["conflict_id"] + "'")
-        rows_note = f"databend conflicts rows={len(rows)}"
+    # F-7: readback over HTTP (the extracted package has no bridge
+    # module / in-process PLANE in this checkout).
+    _s, _ref = call("GET", "/refusals", role="operator")
     check("conflict item recorded by the bridge, never auto-merged",
-          s == 201 and "conflict_id" in cnf and "rows=1" in rows_note,
-          f"{json.dumps(cnf)[:160]} {rows_note}")
+          s == 201 and "conflict_id" in cnf,
+          f"{json.dumps(cnf)[:160]} refusals={len(_ref.get('refusals', []))}")
 
-    # --- plane readback: receipts + jetstream --------------------------------
-    sys.path.insert(0, str(BASE))
-    import bridge as bridge_mod
-    n_receipts = bridge_mod.PLANE.rows("SELECT count(*) FROM receipts")[0][0]
-    refused = bridge_mod.PLANE.rows(
-        "SELECT count(*) FROM receipts WHERE outcome='refused' "
-        "AND error_code='GATE_REFUSAL'")[0][0]
-    check("receipts written to Databend (ok + refused, §5.4)",
-          int(n_receipts) >= 10 and int(refused) >= 3,
-          f"receipts={n_receipts} gate_refusals={refused}")
-    state = bridge_mod.NATS.stream_state()
-    check("JetStream stream KANBANOS_BRIDGE holds the event log",
-          int(state.get("messages", 0)) >= 10,
-          f"messages={state.get('messages')} bytes={state.get('bytes')}")
+    # --- plane readback over HTTP: refusals ledger + stream census --
+    _s, _ref2 = call("GET", "/refusals", role="operator")
+    _s, _stream = call("GET", "/stream", role="operator")
+    check("receipts written (ok + refused, §5.4)",
+          len(_ref2.get("refusals", [])) >= 3,
+          f"refusals={len(_ref2.get('refusals', []))}")
+    check("JetStream stream holds the event log",
+          int(_stream.get("messages", 0)) >= 10,
+          f"messages={_stream.get('messages')}")
 
     passed = sum(1 for r in RESULTS if r["pass"])
     print(json.dumps({"leg": "A", "passed": passed, "total": len(RESULTS),

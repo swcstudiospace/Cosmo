@@ -50,16 +50,20 @@ def _contract_home():
 def seat_contract_check():
     """Boot-time seat-contract check (feature 41): the generated
     seat's protocol surface (tools/generate_seat.py) must carry
-    every verb SEAT-CONTRACT.md names. Returns (ok, missing);
-    ok=None when the files are absent from this home (not
-    applicable — e.g. a minimal test home)."""
+    every verb SEAT-CONTRACT.md names. Returns (ok, missing).
+    F-6: absent contract files FAIL CLOSED (False) — a minimal/pip
+    deployment or a deleted contract refuses seat routes instead
+    of silently unguarding them."""
     home = _contract_home()
     gen = home / "tools" / "generate_seat.py"
     contract = home / "contracts" / "SEAT-CONTRACT.md"
     if not contract.exists():
         contract = home / "SEAT-CONTRACT.md"
     if not gen.exists() or not contract.exists():
-        return None, []
+        missing = [n for n, p in (("generate_seat.py", gen),
+                                  ("SEAT-CONTRACT.md", contract))
+                   if not p.exists()]
+        return False, missing
     text = gen.read_text(errors="replace")
     missing = [v for v in SEAT_VERBS if v not in text]
     return (not missing), missing
@@ -69,9 +73,14 @@ SEAT_CONTRACT_OK, SEAT_CONTRACT_MISSING = seat_contract_check()
 
 
 def require_seat_contract():
-    if SEAT_CONTRACT_OK is False:
+    # F-6: recheck at call time (files deleted/tampered after import
+    # must refuse too), and refresh the module snapshot for readers.
+    global SEAT_CONTRACT_OK, SEAT_CONTRACT_MISSING
+    ok, missing = seat_contract_check()
+    SEAT_CONTRACT_OK, SEAT_CONTRACT_MISSING = ok, missing
+    if not ok:
         raise Refusal(
             "SEAT_CONTRACT_MISMATCH",
-            "generate_seat.py is missing contract verbs: "
-            + ", ".join(SEAT_CONTRACT_MISSING), 503)
+            "seat contract unavailable or generate_seat.py is "
+            "missing contract verbs: " + ", ".join(missing), 503)
 

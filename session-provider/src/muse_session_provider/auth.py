@@ -36,10 +36,25 @@ def load_tokens():
     out = {}
     for principal, path in TOKEN_FILES.items():
         try:
-            out[path.read_text().strip()] = principal
+            tok = path.read_text().strip()
         except OSError:
-            pass
+            continue
+        if tok:  # F-1: an empty/misprovisioned file mints no principal
+            out[tok] = principal
     return out
+
+
+def load_host_exec_secret():
+    """Wrapper-held HMAC secret for tool_call provenance (F-2): a
+    separate file the seat tools never read; host_exec.py alone
+    presents signatures made with it. Empty when unprovisioned —
+    callers fail closed."""
+    override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
+    path = Path(override) if override else RUN / "host-exec-token"
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
 
 
 TOKENS = load_tokens()
@@ -50,6 +65,9 @@ def principal_for(handler):
     # shell history, so ?token= is deliberately not accepted (F-8).
     auth = handler.headers.get("Authorization", "")
     if auth.startswith("Bearer "):
-        return TOKENS.get(auth[7:].strip())
+        tok = auth[7:].strip()
+        if not tok:  # F-1: 'Bearer ' with nothing after it is no credential
+            return None
+        return TOKENS.get(tok)
     return None
 

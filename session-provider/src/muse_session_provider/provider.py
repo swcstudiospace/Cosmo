@@ -8,7 +8,9 @@ POST ceiling)."""
 import base64
 import collections
 import hashlib
+import hmac
 import json
+import secrets
 import os
 import queue
 import re
@@ -33,6 +35,9 @@ from .config import (AEDT, CONTRACT_VERSION, DB_NAME, FLOW_LAGGED_PENDING,
                      MAX_PROMPT_BYTES, MAX_STEER_BYTES, PLUGIN_ID,
                      PROVIDER_ID, ROSTER, RUN, STARTED_AT, TERMINAL_STATES,
                      BRIDGE_VERSION)
+from . import events as _events_mod, health as _health_mod
+from . import hitl as _hitl_mod, receipts as _receipts_mod, store as _store_mod
+from .auth import load_host_exec_secret
 from .health import PLANE_STATE
 from .events import emit_event
 from .hitl import hitl_summary, render_hitl_template
@@ -40,13 +45,14 @@ from .ledger import sql_escape
 from .receipts import write_audit
 from .runtime import _SHUTDOWN, ID_RE, Refusal, log, log_event, now_iso
 from .seat_contract import (SEAT_CONTRACT_MISSING, SEAT_CONTRACT_OK,
-                            require_seat_contract)
+                            require_seat_contract, seat_contract_check)
 from .store import (CACHE, STORE_LOCK, kill_switch_engaged, load_cache,
                     persist_dispatch, sync_payload)
 from .xml_hooks import (HOOK_COUNTERS, XML_HOOK_VERSION,
                         PromptStructureError, _xattr, _xml_field,
                         canonical_prompt_hash, note_hook_refusal,
-                        scan_quarantine, structure_prompt)
+                        scan_quarantine, structure_prompt,
+                        xml_event_envelope)
 
 PLANE = None            # Ledger adapter — bound by bind_host()
 NATS = None             # Flow adapter — bound by bind_host()
@@ -54,6 +60,71 @@ LINK = None             # link status provider (I-8) — bound by bind_host()
 FLOW = None             # flow status provider (I-9) — bound by bind_host()
 replay_events = None    # host callable — bound by bind_host()
 check_write_ceiling = None  # host callable — bound by bind_host()
+
+_WRITE_COUNTS = {}
+_WRITE_LOCK = threading.Lock()
+
+
+def _server_capabilities():
+    """Capabilities the server itself attests for the seat principal
+    (F-3): KBRIDGE_SEAT_CAPABILITIES (comma-separated). Caller-
+    supplied capabilities are intersected with this set — never
+    trusted on their own; unset means no attested capabilities."""
+    raw = os.environ.get("KBRIDGE_SEAT_CAPABILITIES", "")
+    return {c.strip() for c in raw.split(",") if c.strip()}
+
+
+def _effective_caps(body):
+    claimed = body.get("capabilities") or []
+    if not isinstance(claimed, list):
+        claimed = []
+    return [c for c in claimed if c in _server_capabilities()]
+
+
+def _claim_token_hash(d):
+    """SHA-256 of the per-claim secret (F-3), from the record or
+    recovered from the seat.claimed ledger event after a restart
+    (the dispatches row has no column for it)."""
+    h = d.get("claim_token_hash") or ""
+    if h:
+        return h
+    try:
+        rows = PLANE.rows(
+            "SELECT payload FROM events WHERE dispatch_id='"
+            + d["dispatch_id"] + "' AND event_class='seat.claimed' "
+            "ORDER BY seq DESC LIMIT 1")
+        if rows:
+            h = json.loads(rows[0][0]).get("claim_token_hash", "") or ""
+            if h:
+                d["claim_token_hash"] = h
+    except Exception:  # noqa: BLE001
+        pass
+    return h
+
+
+def _check_claim_token(d, body):
+    """F-3: writes need the unguessable per-claim secret issued at
+    claim time, not merely knowledge of the (predictable) seat_id."""
+    expected = _claim_token_hash(d)
+    supplied = str(body.get("claim_token", "")).strip()
+    if not expected or not supplied or not hmac.compare_digest(
+            hashlib.sha256(supplied.encode()).hexdigest(), expected):
+        raise Refusal("GATE_REFUSAL",
+                      "a valid claim_token for the claiming seat is "
+                      "required")
+
+
+def _issue_claim(d, seat_id):
+    """Transition to CLAIMED and mint the per-claim secret (F-3).
+    Returns the plaintext token exactly once (the claim response);
+    only its hash is stored, on the record and the ledger event."""
+    token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(token.encode()).hexdigest()
+    transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
+               claim_token_hash=token_hash)
+    emit_event(d["dispatch_id"], "seat.claimed", seat_id,
+               {"seat_id": seat_id, "claim_token_hash": token_hash})
+    return token
 
 def session_context(dispatch_id):
     """Every structured prompt of a session, in order (features
@@ -204,6 +275,18 @@ class ProviderService:
     def __init__(self, responder=None, ledger=None, flow=None):
         self.ledger = ledger
         self.flow = flow
+        # F-5: constructor adapters bind the module globals the
+        # extracted functions read, so a service built directly
+        # (not via bind_host) works instead of crashing on None.
+        if ledger is not None:
+            globals()["PLANE"] = ledger
+            for _m in (_events_mod, _store_mod, _receipts_mod,
+                       _hitl_mod, _health_mod):
+                _m.PLANE = ledger
+        if flow is not None:
+            globals()["NATS"] = flow
+            _events_mod.NATS = flow
+            _health_mod.NATS = flow
         if responder is not None:
             self._send_json = responder._send_json
             self._send_xml = responder._send_xml
@@ -267,8 +350,8 @@ class ProviderService:
                 "hook_version": XML_HOOK_VERSION,
                 "counters": {k: dict(v) for k, v in HOOK_COUNTERS.items()},
                 "fail_closed": True},
-            "seat_contract": {"ok": SEAT_CONTRACT_OK,
-                              "missing_verbs": SEAT_CONTRACT_MISSING},
+            "seat_contract": {"ok": seat_contract_check()[0],
+                              "missing_verbs": seat_contract_check()[1]},
             "roster": ROSTER,
             "bounds": {"max_in_flight": MAX_IN_FLIGHT,
                        "max_per_hour": MAX_PER_HOUR,
@@ -276,8 +359,8 @@ class ProviderService:
                        "kill_switch_engaged": kill_switch_engaged()},
             "auth": "tailnet + bridge token (no API key)",
             "transport": {"mode": "reverse-dial",
-                          "endpoint": LINK.endpoint(),
-                          "link_state": LINK.state,
+                          "endpoint": LINK.endpoint() if LINK else None,
+                          "link_state": getattr(LINK, "state", None) if LINK else None,
                           "note": "The bridge dials OUT to the KanbanOS "
                                   "endpoint on the Mac (Ove 2026-12-21 03:17): "
                                   "this VM's Tailscale client is outbound-"
@@ -387,10 +470,11 @@ class ProviderService:
             if kill_switch_engaged():
                 raise Refusal("GATE_REFUSAL",
                               "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
-            if LINK._depth > FLOW_LAGGED_PENDING:
+            _depth = getattr(LINK, "_depth", 0) if LINK else 0
+            if _depth > FLOW_LAGGED_PENDING:
                 raise Refusal(
                     "FLOW_LAGGED",
-                    f"event flow lagged: {LINK._depth} events pending "
+                    f"event flow lagged: {_depth} events pending "
                     f"over the {FLOW_LAGGED_PENDING} threshold; "
                     f"dispatch refused until the flow drains", 503)
             if in_flight_count() >= MAX_IN_FLIGHT:
@@ -505,16 +589,17 @@ class ProviderService:
                               "dispatch fulfilment=kanbanos-session is "
                               "never offered to a Muse seat (SEAT-CONTRACT §8)")
             _prio, req_caps = _dispatch_meta(d)
-            caps = body.get("capabilities") or []
+            caps = _effective_caps(body)
             missing = [c for c in req_caps if c not in caps]
             if missing:
                 raise Refusal(
                     "CAPABILITY_MISMATCH",
                     f"seat lacks required capabilities: "
                     f"{', '.join(missing)}", 403)
-            transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id)
+            token = _issue_claim(d, seat_id)
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": "CLAIMED", "claimed_by": seat_id,
+                     "claim_token": token,
                      "context_prompts": session_context(dispatch_id)}
 
 
@@ -530,7 +615,7 @@ class ProviderService:
         seat_id = str(body.get("seat_id", "")).strip()
         if not seat_id or not ID_RE.match(seat_id):
             raise Refusal("UPSTREAM_ERROR", "seat_id required", 400)
-        caps = body.get("capabilities") or []
+        caps = _effective_caps(body)
         rank = {"high": 0, "normal": 1, "low": 2}
         with STORE_LOCK:
             if kill_switch_engaged():
@@ -545,11 +630,11 @@ class ProviderService:
             for d in queued:
                 _prio, req_caps = _dispatch_meta(d)
                 if all(c in caps for c in req_caps):
-                    transition(d, status="CLAIMED", stage="claimed",
-                               claimed_by=seat_id)
+                    token = _issue_claim(d, seat_id)
                     return 200, {"outcome": "ok",
                                  "dispatch_id": d["dispatch_id"],
                                  "status": "CLAIMED", "claimed_by": seat_id,
+                                 "claim_token": token,
                                  "priority": _prio,
                                  "context_prompts": session_context(
                                      d["dispatch_id"])}
@@ -572,13 +657,14 @@ class ProviderService:
             if not seat_id or seat_id != d["claimed_by"]:
                 raise Refusal("GATE_REFUSAL",
                               "only the claiming seat may release")
+            _check_claim_token(d, body)
             if d["status"] in TERMINAL_STATES:
                 raise Refusal("GATE_REFUSAL",
                               f"dispatch is terminal ({d['status']})")
             if d["status"] == "QUEUED":
                 raise Refusal("GATE_REFUSAL", "dispatch is not claimed")
             transition(d, status="QUEUED", stage="released",
-                       claimed_by="")
+                       claimed_by="", claim_token_hash="")
             emit_event(dispatch_id, "seat.released", seat_id,
                        {"reason": str(body.get("reason", ""))[:200]})
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
@@ -593,6 +679,7 @@ class ProviderService:
         if not seat_id or seat_id != d["claimed_by"]:
             raise Refusal("GATE_REFUSAL",
                           "only the claiming seat may write to this dispatch")
+        _check_claim_token(d, body)
         if d["status"] in TERMINAL_STATES:
             raise Refusal("GATE_REFUSAL",
                           f"dispatch is terminal ({d['status']})")
@@ -649,6 +736,38 @@ class ProviderService:
                         "tool_call events are authored only by "
                         "host_exec (via=host_exec, started/finished "
                         "shape); seats may not forge them", 403)
+                # F-2: provenance is an HMAC with the wrapper-held
+                # secret over the pair's own fields — the public
+                # via= strings alone never suffice.
+                secret = load_host_exec_secret()
+                if phase == "started":
+                    canon = (f"{dispatch_id}|{d['claimed_by']}|started|"
+                             f"{payload.get('tool')}|{payload.get('argc')}|"
+                             f"{payload.get('argv_sha256')}")
+                else:
+                    canon = (f"{dispatch_id}|{d['claimed_by']}|finished|"
+                             f"{payload.get('tool')}|{payload.get('exit_code')}|"
+                             f"{payload.get('duration_ms')}|"
+                             f"{payload.get('stdout_sha256')}")
+                expected = (hmac.new(secret.encode(), canon.encode(),
+                                     hashlib.sha256).hexdigest()
+                            if secret else "")
+                if not secret or not hmac.compare_digest(
+                        str(body.get("host_exec_signature", "")), expected):
+                    raise Refusal(
+                        "GATE_REFUSAL",
+                        "tool_call events require a valid host_exec "
+                        "signature (wrapper-held secret); forged pairs "
+                        "are refused", 403)
+            # F-10: render/validate the envelope BEFORE any state
+            # transition, and convert hook errors to Refusal.
+            try:
+                xml_event_envelope(dispatch_id, cls, d["claimed_by"], 0,
+                                   now_iso(), payload)
+            except PromptStructureError as e:
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"event payload refused by the XML hook: {e}", 400)
             if d["status"] == "CLAIMED":
                 transition(d, status="RUNNING", stage="running")
             ev = emit_event(dispatch_id, cls, d["claimed_by"], payload)
@@ -714,6 +833,11 @@ class ProviderService:
                     question = str(questions[0]["text"])
             if not question:
                 raise Refusal("UPSTREAM_ERROR", "question is required", 400)
+            if len(question.encode()) > MAX_STEER_BYTES:  # F-11
+                raise Refusal(
+                    "PAYLOAD_TOO_LARGE",
+                    f"hitl question over the {MAX_STEER_BYTES}-byte "
+                    f"ceiling", 413)
             # Dedupe (feature 30): identical question text already
             # OPEN on this dispatch returns the existing hitl_id.
             dup = PLANE.rows(
@@ -772,6 +896,11 @@ class ProviderService:
         answers = body.get("answers") or None
         if not answer and not answers:
             raise Refusal("UPSTREAM_ERROR", "answer is required", 400)
+        if len(answer.encode()) > MAX_STEER_BYTES:  # F-11
+            raise Refusal(
+                "PAYLOAD_TOO_LARGE",
+                f"hitl answer over the {MAX_STEER_BYTES}-byte ceiling",
+                413)
         with STORE_LOCK:
             d = self._dispatch_or_404(dispatch_id)
             rows = PLANE.rows(
@@ -880,6 +1009,11 @@ class ProviderService:
             if not text:
                 raise Refusal("UPSTREAM_ERROR",
                               f"answer for {qid} is empty", 400)
+            if len(text.encode()) > MAX_STEER_BYTES:  # F-11
+                raise Refusal(
+                    "PAYLOAD_TOO_LARGE",
+                    f"answer for {qid} over the {MAX_STEER_BYTES}-byte "
+                    f"ceiling", 413)
             try:
                 answer_xml = structure_prompt("hitl-answer", text, {
                     "dispatch_id": dispatch_id, "hitl_id": hitl_id,
@@ -910,6 +1044,7 @@ class ProviderService:
                 f"answer='{sql_escape(json.dumps(merged))}' "
                 f"WHERE hitl_id='{sql_escape(hitl_id)}'",
                 database=DB_NAME)
+        write_audit(principal, "hitl_answer", dispatch_id, hitl_id)  # F-9
         ev = {}
         for qid, text, answer_xml in pending:
             ev = emit_event(
@@ -943,19 +1078,29 @@ class ProviderService:
                               "outcome must be completed|failed", 400)
             summary = str(body.get("summary", ""))[:1000]
             summary_xml = body.get("summary_xml")
-            if summary_xml is not None:
+            summary_xml_s = (str(summary_xml)
+                             if summary_xml is not None else None)
+            if summary_xml_s is not None:
+                if len(summary_xml_s.encode()) > MAX_PROMPT_BYTES:  # F-11
+                    raise Refusal(
+                        "PAYLOAD_TOO_LARGE",
+                        f"summary_xml over the {MAX_PROMPT_BYTES}-byte "
+                        f"ceiling", 413)
                 try:
-                    ET.fromstring(str(summary_xml))
+                    ET.fromstring(summary_xml_s)
                 except ET.ParseError as e:
                     raise Refusal(
                         "UPSTREAM_ERROR",
                         f"summary_xml is not well-formed XML: {e}", 400)
-            transition(d, status=outcome.upper(), stage="done",
-                       completed_at=now_iso(), summary=summary)
+            # F-8: stats/summary_xml ride the transition itself so
+            # persist_dispatch copies them into CACHE (the old code
+            # assigned them to the detached dict after copying).
             stats = dispatch_stats(dispatch_id, d)
-            d["stats"] = stats
-            if summary_xml is not None:
-                d["summary_xml"] = str(summary_xml)
+            _done = {"stats": stats}
+            if summary_xml_s is not None:
+                _done["summary_xml"] = summary_xml_s
+            transition(d, status=outcome.upper(), stage="done",
+                       completed_at=now_iso(), summary=summary, **_done)
             emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
                        {**stats,
                         "summary_xml": str(summary_xml)
@@ -1013,7 +1158,37 @@ class ProviderService:
         return d
 
 
+    def _enforce_write_ceiling(self, principal, path):
+        """F-5: the write ceiling is enforced on every POST — via
+        the host callable when bound, else the built-in per-
+        principal counter (KBRIDGE_WRITE_CEILING_<PRINCIPAL>)."""
+        if check_write_ceiling is not None:
+            try:
+                result = check_write_ceiling(principal, path)
+            except TypeError:
+                result = check_write_ceiling(principal)
+            if result is False:
+                raise Refusal("WRITE_CEILING",
+                              "per-principal write ceiling reached", 429)
+            return
+        raw = os.environ.get(
+            "KBRIDGE_WRITE_CEILING_" + principal.upper().replace("-", "_"),
+            "").strip()
+        if not raw:
+            return
+        try:
+            ceiling = int(raw)
+        except ValueError:
+            return
+        with _WRITE_LOCK:
+            _WRITE_COUNTS[principal] = _WRITE_COUNTS.get(principal, 0) + 1
+            n = _WRITE_COUNTS[principal]
+        if n > ceiling:
+            raise Refusal("WRITE_CEILING",
+                          "per-principal write ceiling reached", 429)
+
     def handle_post(self, path, principal, body):
+        self._enforce_write_ceiling(principal, path)
         if path == "/dispatch":
             return self._create_dispatch(principal, body)
         m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/claim$", path)
@@ -1047,6 +1222,10 @@ class ProviderService:
             if principal not in ("kanbanos", "operator"):
                 raise Refusal("GATE_REFUSAL",
                               "replay is a host-face/operator action")
+            if replay_events is None:  # F-5: refuse cleanly, never crash
+                raise Refusal("UPSTREAM_ERROR",
+                              "replay leg is not bound on this provider",
+                              503)
             n = replay_events(m.group(1),
                               int(body.get("from_seq", 1)))
             return 200, {"outcome": "ok",
@@ -1055,6 +1234,9 @@ class ProviderService:
             if principal != "operator":
                 raise Refusal("GATE_REFUSAL",
                               "flow control is operator-only", 403)
+            if FLOW is None:  # F-5
+                raise Refusal("UPSTREAM_ERROR",
+                              "flow leg is not bound on this provider", 503)
             FLOW.paused.set()
             log_event("flow_paused", by=principal)
             return 200, {"outcome": "ok", "flow": FLOW.status()}
@@ -1062,6 +1244,9 @@ class ProviderService:
             if principal != "operator":
                 raise Refusal("GATE_REFUSAL",
                               "flow control is operator-only", 403)
+            if FLOW is None:  # F-5
+                raise Refusal("UPSTREAM_ERROR",
+                              "flow leg is not bound on this provider", 503)
             FLOW.paused.clear()
             log_event("flow_resumed", by=principal)
             return 200, {"outcome": "ok", "flow": FLOW.status()}

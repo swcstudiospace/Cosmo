@@ -3,6 +3,7 @@
 this module; token values are never printed or passed on a command line."""
 import json
 import os
+import re
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -14,6 +15,47 @@ TOKEN_FILES = {"kanbanos": "bridge-token", "seat": "seat-token", "operator": "op
 
 def token_for(role):
     return (BASE / "run" / TOKEN_FILES[role]).read_text().strip()
+
+
+def _run_dir():
+    return Path(os.environ.get("KBRIDGE_RUN_DIR", str(BASE / "run")))
+
+
+def claim_token_path(dispatch_id):
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", dispatch_id)
+    return _run_dir() / "seat-claims" / (safe + ".token")
+
+
+def save_claim_token(dispatch_id, tok):
+    """F-3: persist the per-claim secret (mode 600) for seat.py /
+    host_exec.py; never printed."""
+    p = claim_token_path(dispatch_id)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(tok + "\n")
+    try:
+        p.chmod(0o600)
+    except OSError:
+        pass
+
+
+def load_claim_token(dispatch_id):
+    try:
+        return claim_token_path(dispatch_id).read_text().strip()
+    except OSError:
+        return ""
+
+
+def host_exec_secret():
+    """F-2: the wrapper-held HMAC secret (host_exec.py only)."""
+    env = os.environ.get("KBRIDGE_HOST_EXEC_SECRET", "").strip()
+    if env:
+        return env
+    override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
+    path = Path(override) if override else _run_dir() / "host-exec-token"
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
 
 
 def call(method, path, role=None, body=None, token=None):

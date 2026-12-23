@@ -24,12 +24,25 @@ import sys
 import time
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
-from bridge_client import call  # noqa: E402
+from bridge_client import call, load_claim_token, save_claim_token  # noqa: E402
 
 
 def out(status, obj):
     print(json.dumps({"http": status, **obj}, indent=1))
     return 0 if status < 400 else 1
+
+
+def out_claim(status, obj):
+    # F-3: stash the per-claim secret for later verbs; never print it.
+    if status == 200 and obj.get("dispatch_id") and obj.get("claim_token"):
+        save_claim_token(obj["dispatch_id"], obj["claim_token"])
+        obj = {k: v for k, v in obj.items() if k != "claim_token"}
+    return out(status, obj)
+
+
+def _with_token(dispatch_id, body):
+    tok = load_claim_token(dispatch_id)
+    return {**body, "claim_token": tok} if tok else body
 
 
 def main(argv):
@@ -42,7 +55,7 @@ def main(argv):
         status, obj = call("POST", "/dispatch/claim-next", role="seat",
                            body={"seat_id": seat_id, "capabilities": caps})
         if status == 200:
-            return out(status, obj)
+            return out_claim(status, obj)
         if status == 403 and obj.get("error_code") == "GATE_REFUSAL" \
                 and "no claimable" in str(obj.get("detail", "")):
             print(json.dumps({"ok": False, "reason": "queue-empty"}))
@@ -52,11 +65,12 @@ def main(argv):
         if not queued:
             print(json.dumps({"ok": False, "reason": "queue-empty"}))
             return 3
-        return out(*call("POST", f"/dispatch/{queued[0]['dispatch_id']}/claim",
-                         role="seat", body={"seat_id": seat_id}))
+        return out_claim(*call(
+            "POST", f"/dispatch/{queued[0]['dispatch_id']}/claim",
+            role="seat", body={"seat_id": seat_id}))
     if cmd == "claim":
-        return out(*call("POST", f"/dispatch/{argv[2]}/claim", role="seat",
-                         body={"seat_id": argv[3]}))
+        return out_claim(*call("POST", f"/dispatch/{argv[2]}/claim",
+                               role="seat", body={"seat_id": argv[3]}))
     if cmd == "intent":
         _, ev = call("GET", f"/dispatch/{argv[2]}/events?limit=5", role="seat")
         for e in ev["events"]:
@@ -74,23 +88,27 @@ def main(argv):
                                         "by host_exec only"}))
             return 2
         return out(*call("POST", f"/dispatch/{argv[2]}/events", role="seat",
-                         body={"seat_id": argv[3], "class": argv[4],
-                               "payload": json.loads(argv[5])}))
+                         body=_with_token(argv[2],
+                                          {"seat_id": argv[3],
+                                           "class": argv[4],
+                                           "payload": json.loads(argv[5])})))
     if cmd == "heartbeat":
         # Liveness on the bus (feature 23): a claimed seat emits
         # session.heartbeat while it works, so silence is measurable.
         return out(*call("POST", f"/dispatch/{argv[2]}/events", role="seat",
-                         body={"seat_id": argv[3],
-                               "class": "session.heartbeat",
-                               "payload": {"seat_id": argv[3],
-                                           "note": argv[4] if len(argv) > 4
-                                           else "alive"}}))
+                         body=_with_token(argv[2],
+                                          {"seat_id": argv[3],
+                                           "class": "session.heartbeat",
+                                           "payload": {"seat_id": argv[3],
+                                                       "note": argv[4]
+                                                       if len(argv) > 4
+                                                       else "alive"}})))
     if cmd == "events":
         after = argv[3] if len(argv) > 3 else "0"
         return out(*call("GET", f"/dispatch/{argv[2]}/events?after={after}&limit=500",
                          role="seat"))
     if cmd == "hitl":
-        body = {"seat_id": argv[3], "question": argv[4]}
+        body = _with_token(argv[2], {"seat_id": argv[3], "question": argv[4]})
         if len(argv) > 5:
             body["default"] = argv[5]
         return out(*call("POST", f"/dispatch/{argv[2]}/hitl", role="seat", body=body))
@@ -124,8 +142,10 @@ def main(argv):
         return 0
     if cmd == "complete":
         return out(*call("POST", f"/dispatch/{argv[2]}/complete", role="seat",
-                         body={"seat_id": argv[3], "outcome": argv[4],
-                               "summary": argv[5]}))
+                         body=_with_token(argv[2],
+                                          {"seat_id": argv[3],
+                                           "outcome": argv[4],
+                                           "summary": argv[5]})))
     print(__doc__)
     return 2
 

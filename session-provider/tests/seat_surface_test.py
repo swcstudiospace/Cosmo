@@ -44,7 +44,7 @@ def main():
           (ROOT / "tools" / "host_exec.py").exists())
     check("generate_seat.py exists (only seating path)",
           (ROOT / "tools" / "generate_seat.py").exists())
-    contract = (ROOT / "SEAT-CONTRACT.md").read_text()
+    contract = (ROOT / "contracts" / "SEAT-CONTRACT.md").read_text()
     check("contract names host_exec the only execution path",
           "tools/host_exec.py" in contract and
           "only execution path" in contract)

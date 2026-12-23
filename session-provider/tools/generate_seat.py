@@ -187,7 +187,11 @@ def main(argv):
         "\n</bot_assembled_logic>\n\n"
         + PROTOCOL +
         "\n\n<seat_dispatch>\n"
-        + json.dumps(dispatch_block, indent=1, ensure_ascii=False) +
+        # F-12: \/ is a valid JSON escape for '/', so the parsed
+        # block is identical but a prompt containing the literal
+        # closing tag cannot terminate the textual block early.
+        + json.dumps(dispatch_block, indent=1, ensure_ascii=False)
+        .replace("</seat_dispatch>", "<\\/seat_dispatch>") +
         "\n</seat_dispatch>\n"
     )
     SEATS_DIR.mkdir(parents=True, exist_ok=True)
