@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- KanbanOS Bridge prompt schema, version 1.0 (feature 6).
+     Validates every document the inbound XML hook produces:
+     <prompt> with meta / quarantine / parts / attachments / raw /
+     intent / constraints / acceptance, in that order. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           elementFormDefault="qualified">
+  <xs:element name="prompt">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="meta" minOccurs="0">
+          <xs:complexType>
+            <xs:choice minOccurs="0" maxOccurs="unbounded">
+              <xs:element name="title" type="xs:string"/>
+              <xs:element name="reason" type="xs:string"/>
+              <xs:element name="board_ref" type="xs:string"/>
+              <xs:element name="question" type="xs:string"/>
+            </xs:choice>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="quarantine" minOccurs="0">
+          <xs:complexType>
+            <xs:attribute name="flagged" type="xs:boolean" use="required"/>
+            <xs:attribute name="patterns" type="xs:string" use="required"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="parts" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="part" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:simpleContent>
+                    <xs:extension base="xs:string">
+                      <xs:attribute name="name" type="xs:string"
+                                    use="required"/>
+                    </xs:extension>
+                  </xs:simpleContent>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="attachments" minOccurs="0">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="attachment" maxOccurs="unbounded">
+                <xs:complexType>
+                  <xs:attribute name="name" type="xs:string" use="required"/>
+                  <xs:attribute name="sha256" use="required">
+                    <xs:simpleType>
+                      <xs:restriction base="xs:string">
+                        <xs:pattern value="[0-9a-f]{64}"/>
+                      </xs:restriction>
+                    </xs:simpleType>
+                  </xs:attribute>
+                  <xs:attribute name="size" type="xs:nonNegativeInteger"
+                                use="required"/>
+                  <xs:attribute name="media" type="xs:string"/>
+                </xs:complexType>
+              </xs:element>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="raw" type="xs:string"/>
+        <xs:element name="intent">
+          <xs:complexType>
+            <xs:simpleContent>
+              <xs:extension base="xs:string">
+                <xs:attribute name="source" type="xs:string" use="required"/>
+                <xs:attribute name="truncated" type="xs:boolean"/>
+              </xs:extension>
+            </xs:simpleContent>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="constraints">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="constraint" type="xs:string"
+                          maxOccurs="unbounded"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="acceptance">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="criterion" type="xs:string"
+                          maxOccurs="unbounded"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="kind" use="required">
+        <xs:simpleType>
+          <xs:restriction base="xs:string">
+            <xs:enumeration value="dispatch"/>
+            <xs:enumeration value="steering"/>
+            <xs:enumeration value="hitl-answer"/>
+            <xs:enumeration value="hitl-question"/>
+          </xs:restriction>
+        </xs:simpleType>
+      </xs:attribute>
+      <xs:attribute name="version" type="xs:string" use="required"/>
+      <xs:attribute name="dispatch_id" type="xs:string"/>
+      <xs:attribute name="correlation_id" type="xs:string"/>
+      <xs:attribute name="tier" type="xs:string"/>
+      <xs:attribute name="caller" type="xs:string"/>
+      <xs:attribute name="author" type="xs:string"/>
+      <xs:attribute name="hitl_id" type="xs:string"/>
+      <xs:attribute name="answered_by" type="xs:string"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>
