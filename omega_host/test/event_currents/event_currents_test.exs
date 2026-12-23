@@ -15,6 +15,26 @@ defmodule OmegaHost.EventCurrentsTest do
   @stream "orders"
   @epoch "event-currents/orders/epoch-billing-1"
 
+  # F-1: drive_machine LAND routes through Checkpoint.land/3, so
+  # lifecycle tests supply bound verifier-pass guard opts.
+  defp land_opts(receipt, node) do
+    outcome = %{
+      "outcome_id" => receipt,
+      "node_id" => node,
+      "episode_id" => node,
+      "artefact_ref" => node,
+      "verdict" => "pass",
+      "scorer_kind" => "verifier",
+      "evidence_refs" => ["checkpoint:#{node}@consumer_seq=100"]
+    }
+
+    [
+      resolve_fun: fn _ref -> {:ok, receipt} end,
+      policy_fun: fn _graph -> "outcome-typed" end,
+      outcome_fun: fn _id -> {:ok, outcome} end
+    ]
+  end
+
   # ----------------------------------------------------------------
   # Identity
 
@@ -213,7 +233,8 @@ defmodule OmegaHost.EventCurrentsTest do
                persist_fun: fn _ -> :ok end
              )
 
-    assert row["schema_ref"] == "schemas/y.json sha256:" <> String.duplicate("a", 64)
+    # F-3: an unverified caller digest (no content) composes no ref.
+    assert row["schema_ref"] == ""
     input = %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}}
     assert {:refused, why} = EventCurrents.verify_and_land_epoch(@epoch, input, observe_fun: fn _, _, _ -> %{} end)
     assert why =~ "position read failed"
@@ -272,7 +293,7 @@ defmodule OmegaHost.EventCurrentsTest do
     assert stream == %{
              "stream_id" => "orders",
              "subject_pattern" => "orders.>",
-             "schema_ref" => "schemas/orders/events.json sha256:" <> String.duplicate("a", 64),
+             "schema_ref" => "",
              "retention" => "limits",
              "graph_id" => "event-currents/orders",
              "owner" => "",

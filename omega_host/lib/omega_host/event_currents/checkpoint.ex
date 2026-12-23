@@ -430,19 +430,20 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
              :ok <- seed_preflight_ok?(verification, {:ok, previous}) do
           case write_evidence(receipt_id, verification, node_id, validated) do
             {:ok, written} ->
-              # F-33/F-55: mint an unguessable per-evidence capability;
+              # F-33/F-55/F-4: mint an unguessable per-evidence capability;
               # persist only its hash so rollback works cross-process.
+              # The plaintext is returned only to this seeding caller —
+              # never stored in the process dictionary for same-process
+              # callers to retrieve via seed_capability/1.
               capability = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
-              Process.put({:currents_seeded_evidence, receipt_id}, {node_id, capability})
 
               case Registry.store_seed_cap(receipt_id, node_id, capability) do
                 :ok ->
-                  :ok
+                  {:ok, capability}
 
                 {:error, _} = e ->
                   # F-74: never leave landable evidence behind when the
                   # seed-cap persist fails — compensate this call's rows.
-                  Process.delete({:currents_seeded_evidence, receipt_id})
 
                   case do_rollback_evidence(receipt_id, node_id, written) do
                     :ok -> e
@@ -495,20 +496,27 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   @doc false
   # F-76: only the host/operator-configured observer fun is trusted
   # live; a beneficiary-supplied fun is never independent proof.
+  # F-2: the trust root is frozen at compile time (host config), never
+  # read from runtime-mutable Application env — a co-resident caller
+  # doing Application.put_env cannot mint a trusted observer.
+  @trusted_observer Application.compile_env(:omega_host, :event_currents_observer_fun, nil)
+
   def trusted_observer?(fun) when is_function(fun) do
-    trusted = Application.get_env(:omega_host, :event_currents_observer_fun)
+    trusted = @trusted_observer
 
     cond do
       is_function(trusted) -> trusted == fun
       is_tuple(trusted) ->
-        {mod, fname} =
+        {mod, fname, arity} =
           case trusted do
-            {m, f} -> {m, f}
-            {m, f, _a} -> {m, f}
-            _ -> {nil, nil}
+            {m, f} -> {m, f, nil}
+            {m, f, a} when is_integer(a) -> {m, f, a}
+            _ -> {nil, nil, nil}
           end
 
-        Function.info(fun, :module) == {:module, mod} and Function.info(fun, :name) == {:name, fname}
+        not is_nil(mod) and Function.info(fun, :module) == {:module, mod} and
+          Function.info(fun, :name) == {:name, fname} and
+          (is_nil(arity) or Function.info(fun, :arity) == {:arity, arity})
       true -> false
     end
   end
@@ -744,20 +752,38 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   Best-effort; a no-op with the plane disabled.
   """
   @doc false
-  def seed_capability(receipt_id) do
-    case Process.get({:currents_seeded_evidence, receipt_id}) do
-      {_node_id, capability} -> capability
-      _ -> nil
+  # F-4: capabilities are returned only to the seeding caller by
+  # seed_evidence/4; never retrievable by other same-process callers.
+  def seed_capability(_receipt_id), do: nil
+
+  # F-89/F-4: revoke a minted seed capability (persisted hash only)
+  # without deleting the evidence it seeded — used when a BLOCK
+  # intentionally retains the fail evidence. Requires the capability.
+  @doc false
+  def consume_seed_capability(receipt_id, capability) do
+    cond do
+      not Ledger.enabled?() ->
+        :ok
+
+      Registry.seed_cap_registered?(receipt_id, capability_node(receipt_id)) and
+          Registry.seed_cap_valid?(receipt_id, capability_node(receipt_id), capability) ->
+        Registry.delete_seed_cap(receipt_id)
+
+      Registry.seed_cap_registered?(receipt_id, capability_node(receipt_id)) ->
+        {:refused, "cannot consume seed capability for #{receipt_id} without its capability"}
+
+      true ->
+        :ok
     end
   end
 
-  # F-89: revoke a minted seed capability (process entry + persisted
-  # hash) without deleting the evidence it seeded — used when a
-  # BLOCK intentionally retains the fail evidence.
-  @doc false
-  def consume_seed_capability(receipt_id) do
-    Process.delete({:currents_seeded_evidence, receipt_id})
-    if Ledger.enabled?(), do: Registry.delete_seed_cap(receipt_id), else: :ok
+  def consume_seed_capability(receipt_id), do: consume_seed_capability(receipt_id, nil)
+
+  defp capability_node(receipt_id) do
+    case Ledger.query("SELECT node_id FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)}") do
+      {:ok, [[node_id]]} -> to_string(node_id)
+      _ -> nil
+    end
   end
 
   def rollback_evidence(receipt_id, node_id) do
@@ -772,18 +798,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def rollback_evidence(receipt_id, node_id, capability) do
     if Ledger.enabled?() do
-      # F-55: validate against the persisted hash (cross-process) or,
-      # before that row exists, the seeding process entry. The
-      # capability is consumed only after the landed check passes.
+      # F-55/F-4: validate only against the persisted hash; no
+      # process-dictionary fallback authority.
       valid? =
-        if Registry.seed_cap_registered?(receipt_id, node_id) do
-          is_binary(capability) and capability != "" and Registry.seed_cap_valid?(receipt_id, node_id, capability)
-        else
-          case Process.get({:currents_seeded_evidence, receipt_id}) do
-            {^node_id, stored} -> is_binary(capability) and Registry.secure_equal?(capability, stored)
-            _ -> false
-          end
-        end
+        is_binary(capability) and capability != "" and
+          Registry.seed_cap_valid?(receipt_id, node_id, capability)
 
       cond do
         not valid? ->
@@ -800,7 +819,6 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             :ok ->
               case Registry.delete_seed_cap(receipt_id) do
                 :ok ->
-                  Process.delete({:currents_seeded_evidence, receipt_id})
                   :ok
 
                 {:error, _} = e ->
@@ -865,9 +883,19 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         |> append_delete(written.receipt, "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <> guard)
         |> append_delete(written.checkpoint, "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard)
 
-      failures = deletes |> Enum.map(&Ledger.exec/1) |> Enum.reject(&(&1 == :ok))
+      # F-4: never delete a checkpoint a successor already seeded
+      # against — it is that successor's proven predecessor.
+      successor_seeded? = written.checkpoint && not is_nil(captured) && has_seeded_successor?(captured)
+
+      failures =
+        if successor_seeded?,
+          do: [],
+          else: deletes |> Enum.map(&Ledger.exec/1) |> Enum.reject(&(&1 == :ok))
 
       cond do
+        successor_seeded? ->
+          {:refused, "cannot rollback #{node_id}: a successor checkpoint was already seeded against it; evidence is append-only"}
+
         failures != [] -> {:error, {:rollback_failed, length(failures)}}
         not not_landed?(node_id) ->
           # F-34: restore outcome + receipt + checkpoint and surface
@@ -967,6 +995,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     # binding before resurrecting a captured checkpoint row.
     valid? =
       is_map(row) and non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]) and
+        not has_seeded_successor?(row) and
         row["receipt_id"] == receipt_id and
         (case epoch_parts(row["epoch_node_id"]) do
            {stream, consumer} -> row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"]
@@ -999,6 +1028,24 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
   defp append_delete(acc, true, sql), do: acc ++ [sql]
   defp append_delete(acc, false, _sql), do: acc
+
+  # True when a proven row with a greater consumer_seq already
+  # exists for this subscription (F-4 successor guard; unreadable
+  # reads fail closed).
+  defp has_seeded_successor?(row) when is_map(row) do
+    case Registry.checkpoints_for(row["subscription"]) do
+      {:ok, rows} ->
+        Enum.any?(rows, fn r ->
+          r["epoch_node_id"] != row["epoch_node_id"] and is_integer(r["consumer_seq"]) and
+            is_integer(row["consumer_seq"]) and r["consumer_seq"] > row["consumer_seq"]
+        end)
+
+      _ ->
+        true
+    end
+  end
+
+  defp has_seeded_successor?(_row), do: true
 
   defp not_landed?(node_id) do
     snapshot_not_landed =
@@ -1127,10 +1174,22 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       id ->
         case fetch.(id) do
           {:ok, outcome} ->
-            Enum.all?(~w(node_id episode_id artefact_ref), fn field ->
-              value = outcome[field]
-              is_nil(value) or value == "" or value == node_id
-            end) and
+            # F-1: a currents epoch requires an outcome bound exactly
+            # to this node citing this node's checkpoint — loose or
+            # existence-policy evidence never lands it, whatever the
+            # graph policy lookup returned.
+            strict =
+              currents_epoch and outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
+                (is_nil(outcome["artefact_ref"]) or outcome["artefact_ref"] == "" or outcome["artefact_ref"] == node_id) and
+                Enum.any?(outcome["evidence_refs"] || [], &Regex.match?(~r/^checkpoint:.+@consumer_seq=\d+$/, to_string(&1)))
+
+            (if currents_epoch,
+               do: strict,
+               else:
+                 Enum.all?(~w(node_id episode_id artefact_ref), fn field ->
+                   value = outcome[field]
+                   is_nil(value) or value == "" or value == node_id
+                 end)) and
               # F-62: an existing outcome row must be a verifier/gate pass
               # on every policy — existence policy only covers bare refs.
               outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"]
@@ -1241,8 +1300,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           end)
         injected_seed = Keyword.has_key?(opts, :seed_fun)
 
-        cleanup = fn ->
-          cleanup_seeded(opts, injected_seed, receipt_id, verification, node_id)
+        cleanup = fn cap ->
+          cleanup_seeded(opts, injected_seed, receipt_id, verification, node_id, cap)
         end
 
         event =
@@ -1269,8 +1328,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 :ok
               end
 
-            case(if(live_independence == :ok, do: seed_fun.(receipt_id, verification), else: live_independence)) do
-              :ok ->
+            seeded =
+              case if(live_independence == :ok, do: seed_fun.(receipt_id, verification), else: live_independence) do
+                :ok -> {:ok, nil}
+                {:ok, cap} -> {:ok, cap}
+                other -> other
+              end
+
+            case seeded do
+              {:ok, seed_cap} ->
                 if verification["verdict"] == "pass" do
                   case land(machine, ref, opts) do
                     {:ok, landed, record} ->
@@ -1278,7 +1344,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
                     {:refused, why, unchanged} ->
                       # F-87: surface rollback failure, as the facade does.
-                      case cleanup.() do
+                      case cleanup.(seed_cap) do
                         :ok -> {:refused, why, unchanged}
                         {:error, _} = error -> error
                         {:refused, _} = refused -> refused
@@ -1290,7 +1356,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                     {:ok, held, record} ->
                       # F-89: a BLOCK retains its fail evidence, so the
                       # seed capability must not survive to delete it.
-                      case consume_seed_capability(receipt_id) do
+                      case consume_seed_capability(receipt_id, seed_cap) do
                         :ok ->
                           {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
@@ -1300,7 +1366,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
                     :refused ->
                       # F-87: surface rollback failure, as the facade does.
-                      case cleanup.() do
+                      case cleanup.(seed_cap) do
                         :ok -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
                         {:error, _} = error -> error
                         {:refused, _} = refused -> refused
@@ -1354,13 +1420,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     end
   end
 
-  defp cleanup_seeded(opts, injected_seed, receipt_id, verification, node_id) do
+  defp cleanup_seeded(opts, injected_seed, receipt_id, verification, node_id, cap) do
     fun = Keyword.get(opts, :cleanup_fun) || Keyword.get(opts, :rollback_fun)
 
     cond do
       is_function(fun, 2) -> fun.(receipt_id, verification)
       is_function(fun, 1) -> fun.(receipt_id)
-      not injected_seed -> rollback_evidence(receipt_id, node_id, seed_capability(receipt_id))
+      not injected_seed -> rollback_evidence(receipt_id, node_id, cap)
       true -> :ok
     end
   end

@@ -240,7 +240,18 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   end
 
   defp outcome(overrides) do
-    {:ok, Map.merge(%{"verdict" => "pass", "scorer_kind" => "verifier"}, overrides)}
+    {:ok,
+     Map.merge(
+       %{
+         "verdict" => "pass",
+         "scorer_kind" => "verifier",
+         "node_id" => @node,
+         "episode_id" => @node,
+         "artefact_ref" => @node,
+         "evidence_refs" => ["checkpoint:#{@node}@consumer_seq=100"]
+       },
+       overrides
+     )}
   end
 
   test "land: an empty ref is refused at the machine layer, machine unchanged" do

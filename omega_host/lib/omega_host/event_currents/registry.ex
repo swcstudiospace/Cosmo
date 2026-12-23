@@ -237,11 +237,8 @@ defmodule OmegaHost.EventCurrents.Registry do
         digest = :crypto.hash(:sha256, attrs["schema_content"]) |> Base.encode16(case: :lower)
         "#{attrs["schema_path"]} sha256:#{digest}"
 
-      # F-44: reference-only definition — valid path + valid 64-hex
-      # caller digest (when no content to hash) keeps its binding.
-      is_binary(attrs["schema_path"]) and attrs["schema_path"] != "" and
-          is_binary(attrs["schema_sha256"]) and valid_sha256?(attrs["schema_sha256"]) ->
-        "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}"
+      # F-3: a caller-supplied digest with no content is unverified —
+      # never compose a schema_ref from it.
 
       true ->
         ""
@@ -299,6 +296,13 @@ defmodule OmegaHost.EventCurrents.Registry do
 
       row["subject_pattern"] != "" and not valid_subject_pattern?(row["subject_pattern"]) ->
         {:error, :invalid_subject_pattern}
+
+      row["subject_pattern"] != "" and hd(String.split(row["subject_pattern"], ".")) != row["stream_id"] ->
+        {:error, :subject_pattern_stream_mismatch}
+
+      row["schema_ref"] != "" and
+          not Regex.match?(~r/^\S+ sha256:[0-9a-f]{64}$/, row["schema_ref"]) ->
+        {:error, :invalid_schema_ref}
 
       true ->
         :ok
@@ -361,7 +365,7 @@ defmodule OmegaHost.EventCurrents.Registry do
         ws when is_integer(ws) ->
           " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq} AND consumer_seq > #{ws})" <>
             " AND (EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq = #{ws})" <>
-            if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq})", else: "") <> ")"
+            if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope})", else: "") <> ")"
 
         _ ->
           ""

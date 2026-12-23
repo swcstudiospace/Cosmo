@@ -237,6 +237,12 @@ defmodule OmegaHost.EventCurrents do
           not Registry.valid_subject_pattern?(attrs["subject_pattern"]) ->
         {:error, :invalid_subject_pattern}
 
+      # F-3: pattern must be scoped to this stream — a squatted
+      # definition cannot claim another stream's/victim's subjects.
+      is_binary(attrs["subject_pattern"]) and attrs["subject_pattern"] != "" and
+          hd(String.split(attrs["subject_pattern"], ".")) != attrs["stream_id"] ->
+        {:error, :subject_pattern_stream_mismatch}
+
       Ledger.enabled?() and is_list(opts) and Keyword.has_key?(opts, :persist_fun) ->
         {:error, :persist_fun_not_allowed_live}
 
@@ -258,17 +264,12 @@ defmodule OmegaHost.EventCurrents do
         |> Map.put("schema_sha256", digest)
         |> Map.delete("schema_ref")
       else
-        # F-44: no content — keep a reference-only binding only when
-        # path + valid 64-hex digest are present; else drop all.
-        if is_binary(attrs["schema_path"]) and attrs["schema_path"] != "" and
-             is_binary(attrs["schema_sha256"]) and Regex.match?(~r/^[0-9a-f]{64}$/, attrs["schema_sha256"]) do
-          Map.delete(attrs, "schema_ref")
-        else
-          attrs
-          |> Map.delete("schema_ref")
-          |> Map.delete("schema_sha256")
-          |> Map.delete("schema_path")
-        end
+        # F-3: no content — a caller-supplied digest is unverified;
+        # drop the whole reference-only binding.
+        attrs
+        |> Map.delete("schema_ref")
+        |> Map.delete("schema_sha256")
+        |> Map.delete("schema_path")
       end
 
     row = Registry.stream_row(attrs)
@@ -307,11 +308,17 @@ defmodule OmegaHost.EventCurrents do
   # self-asserted owner string: opts[:owner_token] must hash to the
   # host-configured sha256 for that owner, and when the host config
   # names an authorised owner for this stream_id it must match.
+  # F-2: owner trust roots frozen at compile time (host config); a
+  # runtime Application.put_env by a co-resident caller cannot mint
+  # ownership.
+  @owner_credentials Application.compile_env(:omega_host, :event_currents_owner_credentials, %{})
+  @stream_owners Application.compile_env(:omega_host, :event_currents_stream_owners, %{})
+
   defp owner_authenticated?(row, opts) do
     if Ledger.enabled?() do
       token = Keyword.get(opts, :owner_token)
-      credentials = Application.get_env(:omega_host, :event_currents_owner_credentials, %{})
-      stream_owners = Application.get_env(:omega_host, :event_currents_stream_owners, %{})
+      credentials = @owner_credentials
+      stream_owners = @stream_owners
       stored = is_map(credentials) && credentials[row["owner"]]
       authorised = is_map(stream_owners) && stream_owners[row["stream_id"]]
 
@@ -419,15 +426,27 @@ defmodule OmegaHost.EventCurrents do
   at the first refusal — the machine is returned unchanged by that
   event, as the kernel guarantees.
   """
-  def drive_machine(node_id, title, owner, events) do
+  def drive_machine(node_id, title, owner, events, opts \\ []) do
     machine = Machine.new(node_id, title, owner)
 
     Enum.reduce_while(events, {:ok, machine, []}, fn event, {:ok, m, records} ->
       event = Map.put_new(event, "at", Continuum.iso_now())
+      # F-1: LAND never forwards raw to Machine.send — it routes
+      # through Checkpoint.land/3, so epoch-only, outcome-binding and
+      # checkpoint-binding checks cannot be bypassed via this facade.
+      result =
+        if event["type"] == "LAND" do
+          Checkpoint.land(m, event["evidenceRef"] || event["evidence_ref"], Keyword.put_new(opts, :at, event["at"]))
+        else
+          case Machine.send(m, event) do
+            {:ok, next, record} -> {:ok, next, record}
+            :refused -> :refused
+          end
+        end
 
-      case Machine.send(m, event) do
+      case result do
         {:ok, next, record} -> {:cont, {:ok, next, records ++ [record]}}
-        :refused -> {:halt, {:refused, event, m}}
+        _refused -> {:halt, {:refused, event, m}}
       end
     end)
   end
@@ -696,7 +715,7 @@ defmodule OmegaHost.EventCurrents do
 
               seed_opts = if is_function(observe_fun), do: [observe_fun: observe_fun], else: []
 
-              with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
+              with {:ok, seed_capability} <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do
                   result =
                     # F-63: re-run the bound-evidence re-verification after seeding.
@@ -710,20 +729,20 @@ defmodule OmegaHost.EventCurrents do
                       {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
 
                     other ->
-                      surface_rollback(receipt_id, node_id, other)
+                      surface_rollback(receipt_id, node_id, other, seed_capability)
                   end
                 else
                   case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Checkpoint.block_reason(verification)}) do
                     {:ok, record} ->
                       # F-89: a BLOCK retains its fail evidence, so the
                       # seed capability must not survive to delete it.
-                      case Checkpoint.consume_seed_capability(receipt_id) do
+                      case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
                         :ok -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
                         {:error, _} = error -> error
                       end
 
                     other ->
-                      surface_rollback(receipt_id, node_id, other)
+                      surface_rollback(receipt_id, node_id, other, seed_capability)
                   end
                 end
               end
@@ -736,8 +755,8 @@ defmodule OmegaHost.EventCurrents do
 
   # Surface compensation failure instead of proceeding as if a
   # pass that did not land had been cleanly discarded (F-14).
-  defp surface_rollback(receipt_id, node_id, other) do
-    case Checkpoint.rollback_evidence(receipt_id, node_id, Checkpoint.seed_capability(receipt_id)) do
+  defp surface_rollback(receipt_id, node_id, other, seed_capability) do
+    case Checkpoint.rollback_evidence(receipt_id, node_id, seed_capability) do
       :ok -> other
       {:error, _} = error -> error
       {:refused, _} = refused -> refused

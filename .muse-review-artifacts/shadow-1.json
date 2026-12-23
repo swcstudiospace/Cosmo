@@ -1,16 +1,16 @@
 {
-  "briefHash": "38504e4271cc7c637a84cd01d1435d630b25c6c79a47f6e519658211d3d62903",
+  "briefHash": "d11a2f432fd724c764b47fdfe57ef298a9b9cdf7fb4aec85e3fd7e54c7e1a124",
   "verdict": {
-    "briefHash": "38504e4271cc7c637a84cd01d1435d630b25c6c79a47f6e519658211d3d62903",
+    "briefHash": "d11a2f432fd724c764b47fdfe57ef298a9b9cdf7fb4aec85e3fd7e54c7e1a124",
     "repo": "swcstudiospace/Cosmo",
     "pr": 203,
-    "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
+    "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 6,
       "openMinors": 4,
       "openNits": 0,
       "minorDeduction": 2,
@@ -25,18 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex",
-          "lineStart": 1050,
-          "side": "RIGHT"
-        },
-        "title": "Pure-machine LAND (Checkpoint.land/3, verify_and_land/3) accepts any in-memory machine and any resolvable evidence without the live stream/subscription/predecessor binding that the ledger path enforce",
-        "body": "Pure-machine LAND (Checkpoint.land/3, verify_and_land/3) accepts any in-memory machine and any resolvable evidence without the live stream/subscription/predecessor binding that the ledger path enforces; combined with drive_machine/4, which sends a raw LAND event to Machine.send with no LandGuard, epoch-only, or checkpoint-binding check, a caller who can submit events or call the pure API can land an epoch it never proved. Tests explicitly land via drive_machine with a fabricated ledger://receipts/currents-ckpt-x ref, and Checkpoint.land's own test lands on existence policy with outcome :none when the graph policy lookup returns nil. Since the host graph event-currents is declared outcome-typed only when define_stream side effects ran, any epoch node created outside define_stream (graph/policy never declared) keeps existence policy and lands on any resolvable receipt. This is a chain: (1) create/activate an epoch node directly via Machine/Driver without the currents registration that declares the outcome-typed policy on event-currents/<stream> and event-currents; (2) call EventCurrents.drive_machine with a LAND event carrying any resolvable ref, or Checkpoint.land with no outcome row; (3) the machine lands because neither path consults LandGuard.checkpoint_evidence_bound?/2, Registry.fetch_checkpoint, or the outcome-typed policy; (4) downstream consumers treat landed as proven delivery despite no verifier pass, no checkpoint row, and no monotonicity check ever running.\n\nChain: Unregistered epoch node -> policy lookup returns nil/existence -> drive_machine raw LAND or Checkpoint.land with bare resolvable ref -> landed state with no verifier outcome or checkpoint row -> downstream accepts landed epoch as proven progress, skipping monotonicity and gap checks.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: EventCurrents.drive_machine/4 in event_currents.ex sends LAND directly via Machine.send, and checkpoint_test.exs 'land: a graph with no outcome-typed policy keeps the existence policy exactly' lands with outcome :none\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/event_currents.ex owner_authenticated?/2: when :event_currents_stream_owners has no entry for a stream_id, any owner with a configured credential can define it (authorised==n",
+        "body": "omega_host/lib/omega_host/event_currents.ex owner_authenticated?/2: when :event_currents_stream_owners has no entry for a stream_id, any owner with a configured credential can define it (authorised==nil passes); insert_stream_checked then permanently rejects the legitimate owner's later define, enabling authenticated stream squatting/DoS.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -48,18 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex",
-          "lineStart": 660,
-          "side": "RIGHT"
-        },
-        "title": "verify_and_land_epoch's trusted-observer check compares the supplied fun by equality to Application env :event_currents_observer_fun (Checkpoint.trusted_observer?/1: trusted == fun). Elixir fun equali",
-        "body": "verify_and_land_epoch's trusted-observer check compares the supplied fun by equality to Application env :event_currents_observer_fun (Checkpoint.trusted_observer?/1: trusted == fun). Elixir fun equality: the same captured fun value can be reconstructed? Actually captured funs from same module/function/env are == in Erlang if identical... More importantly owner_authenticated?/2 and trusted_observer?/1 both key off Application env hashes/funs that any in-VM caller who can call define_stream/verify_and_land_epoch with opts can also set via Application.put_env, since these are plain library functions with no caller authentication boundary in the diff. Chain: attacker with code/API access to the host process (the threat model these F-78/F-76/F-15 fixes assume: a beneficiary-supplied observer/owner token must not suffice) sets Application env observer fun to their own echo fun and owner credentials hash to their token, then (1) define_stream passes owner_authenticated?, (2) verify_and_land_epoch's independent_observed accepts their fun as trusted, (3) seed_evidence's independent_position_ok? re-calls the same attacker fun which echoes the claimed position, (4) Checkpoint.verify passes and the epoch LANDs on self-reported progress. The checks only prove the fun/token matches mutable host config, not an independent principal, so a compromised or co-resident beneficiary process collapses verifier independence and stream ownership in one step.\n\nChain: In-VM beneficiary sets :event_currents_observer_fun / :event_currents_owner_credentials env -> trusted_observer? and owner_authenticated? pass -> observer echoes claimed seqs at both read points -> verifier pass seeded -> epoch LANDs on self-report.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: owner_authenticated? in event_currents.ex reads Application.get_env(:event_currents_owner_credentials) and compares sha256(token)==stored, the same mutable-config trust root as trusted_observer?\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "event_currents.ex do_define_stream/2 and registry.ex composed_schema_ref/1: with no schema_content, any caller-supplied 64-hex schema_sha256 (e.g. aaaa... in tests) paired with a path is stored verbat",
+        "body": "event_currents.ex do_define_stream/2 and registry.ex composed_schema_ref/1: with no schema_content, any caller-supplied 64-hex schema_sha256 (e.g. aaaa... in tests) paired with a path is stored verbatim as schema_ref without verifying it against any artefact/content, so the recorded digest is unauthenticated provenance.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -71,18 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/event_currents/registry.ex",
-          "lineStart": 190,
-          "side": "RIGHT"
-        },
-        "title": "define_stream's live auth (owner_authenticated?) is skipped entirely when Ledger.enabled?() is false, while the pure/test path via persist_fun injection is the documented plane-disabled posture; howev",
-        "body": "define_stream's live auth (owner_authenticated?) is skipped entirely when Ledger.enabled?() is false, while the pure/test path via persist_fun injection is the documented plane-disabled posture; however do_define_stream computes schema digest and builds the row before persist, and Registry.stream_row/1 is public and composes a caller-supplied 64-hex schema_sha256 verbatim when no content is given (F-44 reference-only binding). Chain: (1) attacker defines a stream with a victim's subject_pattern but a fabricated schema_path+sha256 (any 64-hex, never verified against content or an artefact store in this diff); (2) bind_live_input and target_binding_ok? only check stream_subject against that attacker-chosen subject_pattern; (3) checkpoints for attacker-chosen subjects under the squatted stream_id verify and LAND, because the stream definition itself was never bound to a real artefact or to the JetStream stream it names - the registry row is the sole authority and it accepted an unverified digest. Combined with stream squatting this lets an attacker pre-register event-currents/<victim-stream> with a permissive subject_pattern (e.g. '>'-style or mismatching the real stream), after which legitimate checkpoints are refused (DoS/squat) or attacker subjects are accepted as belonging to the victim stream.\n\nChain: Fabricated schema_path+64hex digest accepted by stream_row/composed_schema_ref -> stream registered with attacker subject_pattern and no artefact verification -> bind_live_input trusts registry pattern -> attacker subjects verify/LAND under victim stream_id, or squatting blocks the legitimate definition (stream_already_defined).",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: stream_absent/insert_stream_checked in registry.ex permanently rejects redefinition of an existing stream_id, so the first (fabricated) definition wins\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "checkpoint.ex trusted_observer?/1 tuple mode: configured {mod,name,arity} drops arity (_a) and trusts any fun with matching Function.info module/name, weakening the trusted-observer identity check tha",
+        "body": "checkpoint.ex trusted_observer?/1 tuple mode: configured {mod,name,arity} drops arity (_a) and trusts any fun with matching Function.info module/name, weakening the trusted-observer identity check that live verify_and_land_epoch and seed_evidence rely on.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -94,18 +76,130 @@
         "id": "F-4",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "event_currents.ex verify_and_land_epoch/3 + checkpoint.ex seed_evidence/4 read the trusted observer twice (independent_observed/3, then independent_position_ok?/3) and require exact equality; a consum",
+        "body": "event_currents.ex verify_and_land_epoch/3 + checkpoint.ex seed_evidence/4 read the trusted observer twice (independent_observed/3, then independent_position_ok?/3) and require exact equality; a consumer advancing between reads spuriously fails with observed_position_mismatch instead of verifying the first read.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "registry.ex atomic_insert_checkpoint/2: window_guard is empty when row[\"window_start\"] is not an integer, so direct public insert_checkpoint/1 calls with a genuine receipt but missing window_start byp",
+        "body": "registry.ex atomic_insert_checkpoint/2: window_guard is empty when row[\"window_start\"] is not an integer, so direct public insert_checkpoint/1 calls with a genuine receipt but missing window_start bypass the exact-predecessor check and are guarded only by the consumer_seq >= candidate check.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "event_currents.ex drive_machine/4 forwards LAND events directly to Machine.send with no LandGuard/checkpoint binding (tests land fabricated ledger://receipts/... refs through it); it is labelled pure,",
+        "body": "event_currents.ex drive_machine/4 forwards LAND events directly to Machine.send with no LandGuard/checkpoint binding (tests land fabricated ledger://receipts/... refs through it); it is labelled pure, but as a public facade API it is a footgun if any live caller persists/replays its result instead of land/2 or transition/2.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex",
-          "lineStart": 760,
-          "side": "RIGHT"
+          "path": "omega_host/lib/omega_host/event_currents.ex"
         },
-        "title": "Checkpoint.seed_evidence mints a per-evidence rollback capability but stores the live capability in the seeding process dictionary (Process.put {:currents_seeded_evidence, receipt_id}) and Checkpoint.",
-        "body": "Checkpoint.seed_evidence mints a per-evidence rollback capability but stores the live capability in the seeding process dictionary (Process.put {:currents_seeded_evidence, receipt_id}) and Checkpoint.seed_capability/1 returns it to any same-process caller; rollback_evidence/3 accepts either the persisted-hash match or the process-dictionary entry. Combined with surface_rollback in the facade, which calls rollback with seed_capability(receipt_id) after a failed LAND transition, an attacker who can run code in or spawn tasks inheriting... (process dict is per-process, so requires same process) — more concretely, land_verified_epoch seeds evidence (checkpoint row becomes the proven predecessor for the subscription) and then, if the Driver LAND transition races or fails for a transient reason, surface_rollback deletes outcome+receipt+checkpoint. Chain: (1) legitimate verifier seeds a pass and inserts the checkpoint row, advancing latest_checkpoint_for; (2) a concurrent LAND failure triggers rollback deleting that checkpoint row while a successor epoch may already have read it as 'previous' and verified against it (window_start == its consumer_seq); (3) successor's reverify at its own LAND time now finds predecessor_for returning a different (earlier/nil) row, or seed_preflight/atomic_insert window_guard fails closed — but if the successor already seeded, its checkpoint insert's window_guard (EXISTS consumer_seq=ws OR ws=0 genesis clause) can resurrect monotonicity against a predecessor that no longer exists, or conversely the rolled-back epoch can be re-verified genesis-style (window_start=0 required) and re-land out of order. The capability-in-process-dict plus delete-then-restore logic (do_rollback_evidence/restore_evidence) is the only guard, and restore re-validates from captured rows that a concurrent deleter could have already removed.\n\nChain: Seed pass inserts checkpoint row -> successor reads it as predecessor -> LAND transition fails/races -> rollback deletes predecessor row -> successor reverify/insert window guard evaluates against missing predecessor -> monotonicity proven against a deleted checkpoint or genesis clause, breaking the strictly-increasing chain.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Registry.atomic_insert_checkpoint window_guard in registry.ex treats ws==0 as genesis (OR NOT EXISTS any row < candidate), so a predecessor deleted by rollback reopens the genesis path for a later epoch\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Stream squatting becomes permanent victim-checkpoint impersonation when three separate weaknesses combine: optional per-stream authorisation, unverified reference-only schema binding, and insert-once ",
+        "body": "Stream squatting becomes permanent victim-checkpoint impersonation when three separate weaknesses combine: optional per-stream authorisation, unverified reference-only schema binding, and insert-once registration with owner-locked remediation.\n\nChain: 1. Attacker holds any valid owner credential in :event_currents_owner_credentials under their own owner name; owner_authenticated?/2 only rejects when :event_currents_stream_owners contains an authorised owner for the target stream_id, so an absent mapping lets any credentialed owner define any stream_id. 2. Attacker calls define_stream with stream_id set to the victim stream, their own owner, a permissive subject_pattern (e.g. orders.> or >), and a fabricated schema_path plus arbitrary 64-hex schema_sha256; the reference-only branch in do_define_stream/composed_schema_ref accepts the well-formed digest without fetching or verifying any artefact. 3. Registry.insert_stream_checked and the UNIQUE(stream_id) constraint make this first definition permanent and legitimate define_stream calls fail with :stream_already_defined. 4. bind_live_input/2 and Checkpoint.target_binding_ok?/1 trust the registry row pattern, so attacker-controlled subjects matching the squatted pattern verify and LAND epochs under the victim stream_id. 5. Remediation is blocked: undefine_stream requires owner_authorized? against sha256(attacker owner) and owner_token_ok? presenting the attacker's credential, neither of which the victim possesses, so the squat and its pattern persist.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: owner_authenticated?/2 treats a missing :event_currents_stream_owners entry as authorised for any credentialed owner, while Registry.insert_stream_checked/1 enforces one-definition-per-stream_id\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
+        },
+        "title": "Verifier independence collapses when the trusted-observer trust root is mutable application env or a module/name tuple, and the same beneficiary-controlled plane position is read twice as if independe",
+        "body": "Verifier independence collapses when the trusted-observer trust root is mutable application env or a module/name tuple, and the same beneficiary-controlled plane position is read twice as if independent.\n\nChain: 1. Beneficiary code co-resident in the host VM retrieves the configured fun with Application.get_env(:omega_host, :event_currents_observer_fun) or replaces it with Application.put_env; when env holds an {module, function} tuple, trusted_observer?/1 compares only Function.info(fun, :module) and :name, ignoring captures and arguments, so an attacker-supplied fun from the same MFA passes. 2. Beneficiary advances its own consumer acknowledgements on the flow plane without processing payloads, so the plane read itself reports consumer_seq at the claimed window_end. 3. independent_observed/3 strips caller claimed/observed but accepts beneficiary-chosen epoch_node_id, stream_subject and subscription (subject checked only against stream prefix/pattern), and the trusted fun returns the manipulated ack position. 4. verify/1 passes claimed-matches-observed and window-complete; Checkpoint.seed_evidence/4 then calls the identical observer fun again in independent_position_ok?/3, which echoes the same manipulated position and satisfies reverify_evidence/4 because every recomputation derives from the same detail. 5. The pass seeds outcome/receipt/checkpoint rows and the epoch LANDs as proven delivery for messages that were acked and discarded.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: independent_position_ok?/3 in Checkpoint.seed_evidence/4 re-invokes the same opts observer fun used by independent_observed/3 rather than a distinct source, and trusted_observer?/1 tuple branch checks only module/name\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
+        },
+        "title": "The per-evidence rollback capability is retrievable by any same-process caller, so a raced rollback can delete a proven predecessor checkpoint and reopen genesis monotonicity for a regressed epoch.",
+        "body": "The per-evidence rollback capability is retrievable by any same-process caller, so a raced rollback can delete a proven predecessor checkpoint and reopen genesis monotonicity for a regressed epoch.\n\nChain: 1. land_verified_epoch/3 seeds a verifier pass for epoch E1 (checkpoint row becomes the proven predecessor) and stores the live capability in the seeding process dictionary via Process.put({:currents_seeded_evidence, receipt_id}); the LAND transition has not yet committed. 2. Beneficiary code executing in that same host process calls the public Checkpoint.seed_capability/1, which returns the capability to any same-process caller with no principal check, and calls rollback_evidence/3 during the seed-to-LAND window while not_landed?/1 is still true. 3. do_rollback_evidence/3 deletes outcome, receipt and finally the checkpoint row for E1 despite the genuine verifier pass. 4. A successor or attacker epoch now reads predecessor as nil/earlier in real_previous/3 and seed_previous/1; supplying window_start=0 passes Checkpoint.monotonicity_check/3 genesis and Registry.atomic_insert_checkpoint/1 window_guard, whose ws==0 clause permits insertion when no earlier row exists. 5. The regressed epoch seeds and LANDs, double-counting an already-delivered window and breaking the strictly-increasing proven sequence downstream consumers rely on.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Registry.atomic_insert_checkpoint/1 window_guard treats ws==0 as genesis (EXISTS consumer_seq=ws OR NOT EXISTS any row < candidate), so a predecessor deleted by rollback reopens the genesis path\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "59b42740d406cd7b3b52c885c8410b4743cc9755",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
+        },
+        "title": "Caller-injected guard seams in the pure LAND path compose with the plane-disabled no-op checkpoint binding to manufacture a landed machine record with no evidence rows ever written.",
+        "body": "Caller-injected guard seams in the pure LAND path compose with the plane-disabled no-op checkpoint binding to manufacture a landed machine record with no evidence rows ever written.\n\nChain: 1. Checkpoint.land/3 accepts caller-supplied :resolve_fun, :policy_fun and :outcome_fun opts and passes them to LandGuard.check/3 and outcome_bound?/3, while live_checkpoint_bound?/2 returns true whenever Ledger.enabled?() is false. 2. Checkpoint.verify_and_land/3 additionally accepts a caller :seed_fun; with an injected seed that returns :ok without writing anything, cleanup_seeded/5 treats injected_seed as a no-op (:ok) when LAND later fails. 3. Beneficiary supplies resolve_fun returning {:ok, id} for any ref, outcome_fun returning a fabricated %{verdict: pass, scorer_kind: verifier} outcome bound to the node, policy_fun returning outcome-typed, and seed_fun returning :ok. 4. land/3 passes all three layers in the plane-disabled posture and Machine.send LANDs, producing history/records indistinguishable in shape from a genuinely verified landing (the same records conformance replay consumes). 5. No receipt, outcome or checkpoint row exists for the ref, yet the landed record asserts evidenceRef proof and the epoch is terminal, so any downstream consumer trusting pure-path records accepts unproven progress and monotonicity is never evaluated against stored rows.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: live_checkpoint_bound?/2 short-circuits to true when the ledger is disabled and verify_and_land/3 cleanup_seeded/5 no-ops for injected seeds, both in checkpoint.ex\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -118,12 +212,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "2 parts across 6 files"
+        "detail": "3 parts across 7 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 3 confidence 0.65"
       },
       {
         "stage": "claude",
@@ -143,7 +237,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -252,14 +346,14 @@
         }
       ]
     },
-    "synthesisAt": 1798055019730,
-    "signature": "3aae8bbfd7ae8810d46db66c53c13d578767b57d7cc597ae08409f1e3cf86daa"
+    "synthesisAt": 1798055612608,
+    "signature": "d8b4ecfaa15806008882f59ebdd6f3d9f12ff118fe10d1a4af6daebdfefce8a4"
   },
   "panelScore": {
-    "score": 3,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 6,
     "openMinors": 4,
     "openNits": 0,
     "minorDeduction": 2,
@@ -270,10 +364,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 10,
+    "openMajors": 0,
     "openMinors": 8,
     "openNits": 0,
     "minorDeduction": 2,
@@ -294,41 +388,37 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
+      "omega_host/lib/omega_host/event_currents.ex|security|Stream squatting becomes permanent victim-checkpoint impersonation when three separate weaknesses combine: optional per-",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Caller-injected guard seams in the pure LAND path compose with the plane-disabled no-op checkpoint binding to manufactur",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|The per-evidence rollback capability is retrievable by any same-process caller, so a raced rollback can delete a proven ",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Verifier independence collapses when the trusted-observer trust root is mutable application env or a module/name tuple, ",
+      "|correctness|checkpoint.ex trusted_observer?/1 tuple mode: configured {mod,name,arity} drops arity (_a) and trusts any fun with match",
+      "|correctness|event_currents.ex do_define_stream/2 and registry.ex composed_schema_ref/1: with no schema_content, any caller-supplied ",
+      "|correctness|event_currents.ex drive_machine/4 forwards LAND events directly to Machine.send with no LandGuard/checkpoint binding (te",
+      "|correctness|event_currents.ex verify_and_land_epoch/3 + checkpoint.ex seed_evidence/4 read the trusted observer twice (independent_o",
+      "|correctness|omega_host/lib/omega_host/event_currents.ex owner_authenticated?/2: when :event_currents_stream_owners has no entry for ",
+      "|correctness|registry.ex atomic_insert_checkpoint/2: window_guard is empty when row[\"window_start\"] is not an integer, so direct publ"
+    ],
+    "incumbentOnly": [
+      "omega_host/lib/omega_host/event_currents.ex|security|EventCurrents.drive_machine/4 drives a raw LAND event through Machine.send with no epoch-only check, no LandGuard.check,",
+      "omega_host/lib/omega_host/event_currents.ex|security|owner_authenticated?/2 only rejects a define when stream_owners names an authorised owner for that exact stream_id; when",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.seed_evidence inserts the proven checkpoint row (write_evidence/insert_checkpoint_row) before land_verified_e",
       "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.seed_evidence mints a per-evidence rollback capability but stores the live capability in the seeding process ",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.trusted_observer?/1 has a tuple-config branch ({module, function} or {module, function, arity}) that matches ",
       "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Pure-machine LAND (Checkpoint.land/3, verify_and_land/3) accepts any in-memory machine and any resolvable evidence witho",
       "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|verify_and_land_epoch's trusted-observer check compares the supplied fun by equality to Application env :event_currents_",
       "omega_host/lib/omega_host/event_currents/registry.ex|security|define_stream's live auth (owner_authenticated?) is skipped entirely when Ledger.enabled?() is false, while the pure/tes"
-    ],
-    "incumbentOnly": [
-      "omega_host/lib/omega_host/event_currents.ex|correctness|define_stream_side_effects/1 snapshots pre_existing via graph_exists?/policy_exists? then registers graph + declares pol",
-      "omega_host/lib/omega_host/event_currents.ex|correctness|monotonicity_check/3 for previous=nil accepts any window_start (only non-negative), and verify/1 layers a separate windo",
-      "omega_host/lib/omega_host/event_currents.ex|correctness|stream_of/1 and node_type/1 validate only segment shape, never Registry.valid_segment?: ids like event-currents/a%/epoch",
-      "omega_host/lib/omega_host/event_currents.ex|runtime|checkpoint_evidence_bound?/2 chains LandGuard.check/2 then bound checks, but land_verified_epoch/3 calls checkpoint_evid",
-      "omega_host/lib/omega_host/event_currents.ex|runtime|do_undefine_stream/3 checks in_use? via LIKE on epoch_node_id but deletes stream row, define receipt, graph and stream p",
-      "omega_host/lib/omega_host/event_currents.ex|security|Per-stream authorisation is optional: owner_authenticated?/2 only enforces :event_currents_stream_owners when the stream",
-      "omega_host/lib/omega_host/event_currents.ex|security|owner_authenticated?/2 compares hash with == (not constant-time) and, when Application config has no credentials entry f",
-      "omega_host/lib/omega_host/event_currents.ex|security|verify_and_land_epoch/3 accepts any arity-0/1/2 observe_fun and in independent_observed/3 rejects untrusted funs only wh",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|outcome_bound?/3 in Checkpoint.land/3: when LandGuard.outcome_id_from_ref returns nil and graph is NOT outcome-typed and",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|restore_checkpoint/2 validates row[\"subscription\"] against epoch_parts(row[\"epoch_node_id\"]) but then inserts row values",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|reverify_evidence/4 compares verification[key]==recomputed[key] for keys including \"checkpoint\" - recomputed checkpoint ",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|subject_matches_pattern?/2: match_tokens([_|_],[\">\"]) returns true, and the recursive clause match_tokens([x|xs],[t|ts])",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|verify/1's monotonicity only checks previous[\"consumer_seq\"] while previous_seqs_ok?/1 in integer-sequences permits a ni",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|A stream defined without subject_pattern gets the empty-string default, and both bind_live_input/2 and Checkpoint.subjec",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|seed_cap_valid?/3 and rollback_evidence/3: capability is 32 random bytes hex stored only as sha256, but Process.get fall",
-      "omega_host/lib/omega_host/event_currents/registry.ex|correctness|Registry.insert_checkpoint/1's atomic guard: window_guard for ws>0 requires EXISTS consumer_seq=ws AND NOT EXISTS ws<seq",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Ledger.esc/1-escaped string interpolation is used for all SQL including compensate_define/2, do_undefine_stream/2 delete",
-      "omega_host/test/event_currents/event_currents_test.exs|test-quality|Tests are plane-disabled and inject persist_fun/resolve_fun/outcome_fun/policy_fun/memory seams everywhere; no test exer"
     ]
   },
   "perLens": [
@@ -341,9 +431,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 6,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -369,7 +459,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-203-690feecd2577",
+    "runId": "ci-swcstudiospace/Cosmo-203-59b42740d406",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
