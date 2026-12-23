@@ -82,6 +82,9 @@ defmodule Mix.Tasks.Skills.Build do
 
           dir_name != name ->
             raise "skill at #{rel} declares id #{id}; directory and id must agree"
+
+          true ->
+            :ok
         end
 
         %{
