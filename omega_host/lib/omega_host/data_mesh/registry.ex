@@ -76,20 +76,55 @@ defmodule OmegaHost.DataMesh.Registry do
 
   @doc """
   Build a `continuum_data_products` row from registration attrs.
-  `graph_id` is derived from the product id when not supplied:
-  `data-mesh/<product_id>`.
+  `graph_id` is always derived from the product id:
+  `data-mesh/<product_id>` — a caller-supplied override that
+  disagrees is refused, and a product id containing `/` (or empty)
+  is refused, exactly as the node constructors refuse it.
   """
   def product_row(attrs) do
-    product_id = attrs["product_id"]
+    product_id = valid_segment!(attrs["product_id"], "product")
+    graph_id = "data-mesh/" <> product_id
+
+    if attrs["graph_id"] not in [nil, graph_id] do
+      raise ArgumentError,
+            "invalid graph_id #{inspect(attrs["graph_id"])}: must be #{inspect(graph_id)} (derived from product_id)"
+    end
 
     %{
       "product_id" => product_id,
       "owner" => attrs["owner"] || "",
       "domain" => attrs["domain"] || "",
       "description" => attrs["description"] || "",
-      "graph_id" => attrs["graph_id"] || "data-mesh/" <> to_string(product_id),
+      "graph_id" => graph_id,
       "registered_at" => attrs["registered_at"] || Continuum.iso_now()
     }
+  end
+
+  # A path segment must be one non-empty segment (mirrors
+  # DataMesh.valid_segment!/2): `/` would forge graph identity.
+  defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
+    if String.contains?(segment, "/") do
+      raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must not contain \"/\""
+    end
+
+    segment
+  end
+
+  defp valid_segment!(segment, label) do
+    raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must be a non-empty string"
+  end
+
+  defp valid_version!(version) when is_integer(version) and version >= 1, do: Integer.to_string(version)
+
+  defp valid_version!(version) when is_binary(version) do
+    case Regex.run(~r/\A[1-9][0-9]*\z/, version) do
+      [_] -> version
+      _ -> raise ArgumentError, "invalid contract version #{inspect(version)}: must be a positive integer"
+    end
+  end
+
+  defp valid_version!(version) do
+    raise ArgumentError, "invalid contract version #{inspect(version)}: must be a positive integer"
   end
 
   @doc """
@@ -99,21 +134,27 @@ defmodule OmegaHost.DataMesh.Registry do
   body itself stays an artefact, never a ledger row.
   """
   def contract_row(attrs) do
-    # A supplied digest (computed from content by register_contract/2)
-    # wins over a caller-supplied ref: never store a ref taken on trust.
-    contract_ref =
-      if is_binary(attrs["contract_sha256"]) and attrs["contract_sha256"] != "" do
-        "#{attrs["contract_path"]} sha256:#{attrs["contract_sha256"]}"
-      else
-        attrs["contract_ref"] || "#{attrs["contract_path"]} sha256:#{attrs["contract_sha256"]}"
+    # Never store a caller-supplied ref taken on trust: the ref is
+    # composed only from a path plus a sha256 digest (computed from
+    # content by register_contract/2). No digest, no row.
+    digest =
+      case attrs["contract_sha256"] do
+        digest when is_binary(digest) and digest != "" -> String.replace_prefix(digest, "sha256:", "")
+        _ -> raise ArgumentError, "contract_sha256 is required: a contract_ref is never taken on trust"
+      end
+
+    path =
+      case attrs["contract_path"] do
+        path when is_binary(path) and path != "" -> path
+        _ -> raise ArgumentError, "contract_path is required to compose contract_ref"
       end
 
     %{
       "contract_id" => attrs["contract_id"],
       "product_id" => attrs["product_id"],
       "dataset" => attrs["dataset"],
-      "version" => to_string(attrs["version"]),
-      "contract_ref" => contract_ref,
+      "version" => valid_version!(attrs["version"]),
+      "contract_ref" => "#{path} sha256:#{digest}",
       "declared_at" => attrs["declared_at"] || Continuum.iso_now()
     }
   end

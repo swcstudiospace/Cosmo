@@ -83,13 +83,19 @@ defmodule OmegaHost.DataMesh do
     do: graph_id(product) <> "/dataset-" <> valid_segment!(name, "dataset")
 
   def schema_node(product, dataset, version),
-    do: graph_id(product) <> "/schema-" <> valid_segment!(dataset, "dataset") <> "-v" <> Integer.to_string(version)
+    do: graph_id(product) <> "/schema-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
 
   def contract_node(product, dataset, version),
-    do: graph_id(product) <> "/contract-" <> valid_segment!(dataset, "dataset") <> "-v" <> Integer.to_string(version)
+    do: graph_id(product) <> "/contract-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
 
   def release_node(product, dataset, version),
-    do: graph_id(product) <> "/release-" <> valid_segment!(dataset, "dataset") <> "-v" <> Integer.to_string(version)
+    do: graph_id(product) <> "/release-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
+
+  defp valid_version!(version) when is_integer(version) and version >= 1, do: Integer.to_string(version)
+
+  defp valid_version!(version) do
+    raise ArgumentError, "invalid version #{inspect(version)}: must be a positive integer"
+  end
 
   # A path segment (product, dataset name) must be one non-empty
   # segment: a `/` or an empty value would smuggle extra segments
@@ -126,13 +132,15 @@ defmodule OmegaHost.DataMesh do
 
   def node_type(_node_id), do: nil
 
+  # Versioned leaves must carry the documented `-v<n>` suffix with a
+  # positive, canonical version — the only shape the constructors emit.
   defp leaf_type(leaf) do
     cond do
       leaf == "product" -> "product"
-      String.starts_with?(leaf, "dataset-") and byte_size(leaf) > byte_size("dataset-") -> "dataset"
-      String.starts_with?(leaf, "schema-") and byte_size(leaf) > byte_size("schema-") -> "schema"
-      String.starts_with?(leaf, "contract-") and byte_size(leaf) > byte_size("contract-") -> "contract"
-      String.starts_with?(leaf, "release-") and byte_size(leaf) > byte_size("release-") -> "release"
+      Regex.match?(~r/\Adataset-(.+)\z/, leaf) -> "dataset"
+      Regex.match?(~r/\Aschema-(.+)-v[1-9][0-9]*\z/, leaf) -> "schema"
+      Regex.match?(~r/\Acontract-(.+)-v[1-9][0-9]*\z/, leaf) -> "contract"
+      Regex.match?(~r/\Arelease-(.+)-v[1-9][0-9]*\z/, leaf) -> "release"
       true -> nil
     end
   end
@@ -200,21 +208,20 @@ defmodule OmegaHost.DataMesh do
   `register_product/2`. Returns `{:ok, row}` or `{:error, reason}`.
   """
   def register_contract(attrs, opts \\ []) do
-    attrs =
-      if attrs["contract_content"] do
-        # The registry builder composes "<path> sha256:<hex>", so it
-        # takes the bare hex digest of the certifier's hash ref.
-        digest =
-          attrs["contract_content"]
-          |> Certifier.schema_hash()
-          |> String.replace_prefix("sha256:", "")
-
-        attrs
-        |> Map.put("contract_sha256", digest)
-        |> Map.delete("contract_ref")
-      else
-        attrs
+    # Content is required and its digest computed here; any caller
+    # contract_ref/contract_sha256 is discarded, never trusted.
+    content =
+      case attrs["contract_content"] do
+        c when is_binary(c) and c != "" -> c
+        _ -> raise ArgumentError, "contract_content is required to register a contract"
       end
+
+    digest = content |> Certifier.schema_hash() |> String.replace_prefix("sha256:", "")
+
+    attrs =
+      attrs
+      |> Map.put("contract_sha256", digest)
+      |> Map.delete("contract_ref")
 
     row = Registry.contract_row(attrs)
     persist = Keyword.get(opts, :persist_fun, &Registry.insert_contract/1)
@@ -273,9 +280,27 @@ defmodule OmegaHost.DataMesh do
 
       true ->
         case LandGuard.check(node_id, evidence_ref) do
-          :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
-          {:refused, _why} = refused -> refused
+          :ok ->
+            case bound_outcome_mismatch(node_id, evidence_ref) do
+              nil -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
+              why -> {:refused, why}
+            end
+
+          {:refused, _why} = refused ->
+            refused
         end
+    end
+  end
+
+  # LAND evidence must be bound to this node: any episode/node/
+  # artefact binding (or mesh node ref in evidence_refs) naming a
+  # different node refuses the replay of another node's receipt.
+  defp bound_outcome_mismatch(node_id, evidence_ref) do
+    with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
+         {:ok, outcome} <- Store.fetch_outcome(id) do
+      Certifier.outcome_binding_mismatch(outcome, node_id)
+    else
+      _ -> nil
     end
   end
 
@@ -294,8 +319,10 @@ defmodule OmegaHost.DataMesh do
   """
   def certify_and_land(node_id, input, opts \\ []) do
     if release_node?(node_id) do
-      cert = Certifier.certify(input)
-      receipt_id = Keyword.get(opts, :receipt_id, Certifier.receipt_id())
+      # Receipt id is always server-generated; a caller :receipt_id
+      # is ignored so ids cannot be pre-seeded/reused.
+      cert = Certifier.certify(input, opts)
+      receipt_id = Certifier.receipt_id()
       ref = Certifier.evidence_ref(receipt_id)
 
       with :ok <- Certifier.seed_evidence(receipt_id, cert, node_id) do

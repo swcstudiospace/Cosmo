@@ -111,67 +111,89 @@ defmodule OmegaHost.DataMesh.Certifier do
   the per-check results, the failing check names, and the `detail`
   map the evidence receipt carries.
   """
-  def certify(input) do
+  def certify(input, opts \\ []) do
     at = input["at"] || Continuum.iso_now()
     contract = input["contract"] || %{}
     measurements = input["measurements"] || %{}
+    contract_id = contract["contract_id"] || input["contract_id"]
+    contract_version = contract["version"] || input["contract_version"]
+    contract_content = input["contract_content"] || contract["contract_content"]
+    contract_sha256 = hash_or_nil(contract_content)
+    contract_path = input["contract_path"] || contract["contract_path"]
+
+    # The contract is loaded from the registry (seam :contract_fun,
+    # default Registry.fetch_contract/1) and its content hash must
+    # match the registered ref; checks are parsed from that verified
+    # content, never from a publisher-supplied contract map.
+    registered =
+      if is_binary(contract_id) and is_binary(contract_content) and contract_content != "" do
+        verify_registered_contract(opts, contract_id, contract_version, contract_sha256)
+      else
+        false
+      end
+
+    registered_check = %{
+      "name" => "contract-registered",
+      "metric" => "contract_sha256",
+      "op" => "registered",
+      "threshold" => nil,
+      "measured" => contract_sha256,
+      "result" => if(registered, do: "pass", else: "fail")
+    }
+
+    expected_schema = opts[:expected_schema_hash] || input["expected_schema_hash"] || input["expected_schema_sha256"]
+    expected_data = opts[:expected_data_hash] || input["expected_data_hash"] || input["expected_data_sha256"]
+    data_hash = hash_or_nil(input["data_content"])
 
     schema_check =
       case input["schema_content"] do
         content when is_binary(content) and content != "" ->
-          %{
-            "name" => "schema-hash",
-            "metric" => "schema_sha256",
-            "op" => "present",
-            "threshold" => nil,
-            "measured" => schema_hash(content),
-            "result" => "pass"
-          }
+          measured = schema_hash(content)
+          ok = (is_binary(input["schema_path"]) and input["schema_path"] != "") and (is_nil(expected_schema) or normalize_hash(expected_schema) == measured)
+          %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => measured, "result" => if(ok, do: "pass", else: "fail")}
 
         _ ->
-          %{
-            "name" => "schema-hash",
-            "metric" => "schema_sha256",
-            "op" => "present",
-            "threshold" => nil,
-            "measured" => nil,
-            "result" => "fail"
-          }
+          %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => nil, "result" => "fail"}
       end
 
-    # Fail closed: no contract (or no checks in it) means no quality
-    # was evaluated, so it can never certify — like a missing schema
-    # or a missing measurement.
+    # Data must be present and hashed here; a supplied data_hash is
+    # only a claim to check against the computed hash, never a substitute.
+    data_ok =
+      is_binary(input["data_content"]) and input["data_content"] != "" and is_binary(data_hash) and
+        (is_nil(input["data_hash"]) or normalize_hash(input["data_hash"]) == data_hash) and
+        (is_nil(expected_data) or normalize_hash(expected_data) == data_hash)
+
+    data_check = %{"name" => "data-hash", "metric" => "data_sha256", "op" => "present", "threshold" => nil, "measured" => data_hash, "result" => if(data_ok, do: "pass", else: "fail")}
+
+    # Checks come from verified contract content when present;
+    # otherwise from the supplied contract map (the
+    # contract-registered check above still fails the verdict).
+    checks_source = parsed_contract_checks(contract_content) || contract["checks"]
+
     contract_checks =
-      case contract["checks"] do
+      case checks_source do
         checks when is_list(checks) and checks != [] ->
           Enum.map(checks, &evaluate_check(&1, measurements))
 
         _ ->
-          [
-            %{
-              "name" => "contract-checks",
-              "metric" => nil,
-              "op" => "present",
-              "threshold" => nil,
-              "measured" => nil,
-              "result" => "fail"
-            }
-          ]
+          [%{"name" => "contract-checks", "metric" => nil, "op" => "present", "threshold" => nil, "measured" => nil, "result" => "fail"}]
       end
 
-    checks = [schema_check] ++ contract_checks
+    checks = [schema_check, data_check, registered_check] ++ contract_checks
     failing = for c <- checks, c["result"] == "fail", do: c["name"]
     verdict = if failing == [], do: "pass", else: "fail"
 
     detail = %{
       "schema" => input["schema_path"],
       "schema_sha256" => schema_check["measured"],
-      "contract_id" => contract["contract_id"],
-      "contract_version" => contract["version"],
+      "contract_id" => contract_id,
+      "contract_version" => contract_version,
+      "contract_sha256" => contract_sha256,
+      "contract_ref" => contract_ref(contract_path, contract_sha256),
+      "contract_verified" => registered,
       "checks" => checks,
       "row_count" => input["row_count"],
-      "data_hash" => input["data_hash"] || hash_or_nil(input["data_content"]),
+      "data_hash" => data_hash,
       "certified_at" => at
     }
 
@@ -186,8 +208,68 @@ defmodule OmegaHost.DataMesh.Certifier do
     }
   end
 
-  defp hash_or_nil(content) when is_binary(content), do: schema_hash(content)
+  defp hash_or_nil(content) when is_binary(content) and content != "", do: schema_hash(content)
   defp hash_or_nil(_), do: nil
+
+  defp normalize_hash(h) when is_binary(h), do: if String.starts_with?(h, "sha256:"), do: h, else: "sha256:" <> h
+  defp normalize_hash(_), do: nil
+
+  defp contract_ref(path, sha) when is_binary(path) and is_binary(sha), do: path <> " " <> sha
+  defp contract_ref(_path, sha) when is_binary(sha), do: sha
+  defp contract_ref(_, _), do: nil
+
+  defp parsed_contract_checks(content) when is_binary(content) do
+    case Jason.decode(content) do
+      {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+      _ -> nil
+    end
+  end
+
+  defp parsed_contract_checks(_), do: nil
+
+  alias OmegaHost.DataMesh.Registry
+
+  defp verify_registered_contract(opts, contract_id, version, sha) do
+    fun = Keyword.get(opts, :contract_fun, &Registry.fetch_contract/1)
+
+    case fun.(contract_id) do
+      {:ok, row} ->
+        digest_ok =
+          case Regex.run(~r/sha256:([0-9a-fA-F]{64})/, row["contract_ref"] || "") do
+            [_, hex] -> sha == "sha256:" <> String.downcase(hex)
+            _ -> false
+          end
+
+        version_ok = is_nil(version) or to_string(row["version"]) == to_string(version)
+        digest_ok and version_ok
+
+      _ ->
+        false
+    end
+  rescue
+    _ -> false
+  end
+
+  @doc """
+  nil when `outcome` is not bound to a different node than
+  `node_id`, else a refusal reason. Bindings naming another node
+  (episode/node/artefact fields, or a mesh node ref in
+  evidence_refs) refuse replay of another node's receipt.
+  """
+  def outcome_binding_mismatch(outcome, node_id) do
+    bound = Enum.find(["episode_id", "node_id", "artefact_ref"], fn k ->
+      v = outcome[k]; is_binary(v) and v != "" and v != node_id
+    end)
+
+    refs = outcome["evidence_refs"] || []
+    ref_mismatch = is_list(refs) and Enum.find(refs, fn r -> is_binary(r) and String.starts_with?(r, "data-mesh/") and r != node_id end)
+
+    cond do
+      bound -> "evidence outcome is bound to #{outcome[bound]} via #{bound}, not #{node_id}"
+      ref_mismatch -> "evidence_refs cite #{ref_mismatch}, not #{node_id}"
+      true -> nil
+    end
+  end
 
   @doc "The BLOCK reason a failed certification carries: the failing checks, named."
   def block_reason(cert) do
@@ -211,26 +293,39 @@ defmodule OmegaHost.DataMesh.Certifier do
   hash (or the contract ref when no schema was presented).
   """
   def outcome_attrs(cert, outcome_id, node_id) do
-    detail = cert["detail"]
+    detail = cert["detail"] || %{}
 
     evidence =
-      case detail["schema_sha256"] do
-        hash when is_binary(hash) -> [hash]
-        _ -> ["contract:#{detail["contract_id"]}@v#{detail["contract_version"]}"]
-      end
+      [node_id, detail["schema_sha256"], detail["data_hash"], detail["contract_ref"] || detail["contract_sha256"]]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.uniq()
+
+    evidence = if evidence == [], do: ["contract:#{detail["contract_id"]}@v#{detail["contract_version"]}"], else: evidence
+
+    # Only a certification verified against the registered contract
+    # (and bound schema/data hashes) may be stamped verifier; any
+    # other cert a caller hands us is self-scored.
+    scorer = if detail["contract_verified"] == true, do: @scorer_kind, else: "self"
 
     %{
       "outcome_id" => outcome_id,
       "episode_id" => node_id,
       "node_id" => node_id,
       "artefact_ref" => node_id,
-      "scorer_kind" => @scorer_kind,
+      "scorer_kind" => scorer,
       "scorer_id" => @scorer_id,
       "verdict" => cert["verdict"],
       "evidence_refs" => evidence,
       "scored_at" => cert["at"],
       "supersedes" => nil
     }
+  end
+
+  defp cert_consistent?(cert) do
+    checks = cert["checks"] || []
+    failing = for c <- checks, c["result"] == "fail", do: c["name"]
+    verdict = if checks != [] and failing == [], do: "pass", else: "fail"
+    verdict == cert["verdict"] and failing == (cert["failing"] || [])
   end
 
   # ------------------------------------------------------------------
@@ -299,9 +394,15 @@ defmodule OmegaHost.DataMesh.Certifier do
       true ->
         case LandGuard.check(node_id, evidence_ref, guard_opts(opts)) do
           :ok ->
-            case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
-              {:ok, landed, record} -> {:ok, landed, record}
-              :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+            case bound_mismatch(evidence_ref, node_id, opts) do
+              nil ->
+                case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+                  {:ok, landed, record} -> {:ok, landed, record}
+                  :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                end
+
+              why ->
+                {:refused, why, machine}
             end
 
           {:refused, why} ->
