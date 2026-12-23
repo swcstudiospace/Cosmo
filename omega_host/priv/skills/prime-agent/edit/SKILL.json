@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions>\n# Edit\n\nMake a targeted edit to an existing file by replacing one exact, unique\noccurrence of a string. `old_str` must appear exactly once in the file.\n\nCall directly from the kernel:\n\n    await edit(path=\"pkg/file.py\", old_str=old, new_str=new)\n\nUse exact old/new strings. If the text contains triple double quotes, use\ntriple single-quoted variables (`old = '''...'''`) or build `old`/`new` from\ninspected file slices. Returns a short confirmation; raises if `old_str` is\nmissing or matches more than once (widen the snippet to make it unique).\n\nOr from a shell cell:\n\n    !edit --path pkg/file.py --old-str \"...\" --new-str \"...\"\n</instructions>"
+  },
+  "description": "Replace an exact, unique string in an existing file. Use for targeted single-occurrence edits to files from the Python kernel instead of rewriting the whole file.",
+  "links": [],
+  "name": "edit",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/prime-agent/edit/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "prime-agent"
+  ],
+  "triggers": []
+}

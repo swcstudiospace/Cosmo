@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># Purple Team report\n\n## /tempest-report — export\n\n```\n/tempest-report [&lt;mission id&gt;]\n```\n\nDrive the `tempest_report` MCP tool with the mission id, or directly:\n\n```bash\ncurl -s 'http://127.0.0.1:3333/api/mission/report?missionId=&lt;mission-id&gt;'\n```\n\nWith no id, report the active mission; with an id, report that mission even\nif it is parked or stopped. Findings stay in the ledger after a stop, so a\nclosed mission still reports.\n\nPresent the report as: mission id, scope, findings ordered by severity with\nevidence pointers, detection gaps from the blue seat, verdict notes from the\nwhite seat, and prioritized next steps. For the purple synthesis view, drive\n`tempest_purple_synthesize` (red findings plus blue detection gaps into one\nposture ledger):\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/teams/purple/synthesize \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"findings\":[],\"detections\":[]}'\n```\n\nIf the mission has no findings, say so instead of padding. If the backend is\nunreachable, reply with the one-line degraded text and keep the mission id\nfor retry. The seat never opens a browser panel; every step goes through the\nMCP tools or the loopback HTTP API.\n</instructions>"
+  },
+  "description": "Use when the operator types /tempest-report: exports the engagement report for a mission id.",
+  "links": [],
+  "name": "tempest-report",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/tempest-report/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

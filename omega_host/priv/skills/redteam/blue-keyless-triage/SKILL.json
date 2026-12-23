@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># Blue keyless triage\n\nKeyless findings are scored by the v1 finding-id fallback. That cannot key a\nSigma rule or a D3FEND cell. This skill lists them and states which\ncountermeasure keys each needs before its coverage can be trusted.\n\nShared grammar (quoting, `&lt;target&gt;`/`&lt;scope&gt;`/`&lt;mission-id&gt;`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n\n## Doctrine\n\nA finding with no countermeasure keys can be called covered only by finding-id\nmatch. That is not a countermeasure verdict. Say so every time.\n\n## Grammar\n\n```\n/blue-keyless-triage \"&lt;finding ids or scope&gt;\" [--mission &lt;mission-id&gt;]\n```\n\n## Module\n\nRelies on the keyless branch of `coverageGaps()` in\n`src/teams/blue/coverage.ts`. When `countermeasures` is empty, `buildGap()`\neither reports `covered` by a direct finding-id match (\"directly covers ... by\nfinding id\"), or `partial` or `none` with a recommendation saying the finding\n\"carries no D3FEND countermeasure keys\". Keyless gaps never produce a Sigma rule\nin `src/teams/blue/rulepacks.ts`, because `sigmaRuleForGap()` returns null when\nno uncovered id exists.\n\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`keyless-&lt;date&gt;-&lt;n&gt;` label while waiting) and the parsed findings scope.\n\n## 2. Dispatch the read\n\nPull findings with `tempest_findings` (or\n`curl -s http://127.0.0.1:3333/api/findings?missionId=&lt;mission-id&gt;`). Then pull\nthe gap report with `tempest_blue_gaps` or\n`curl -s http://127.0.0.1:3333/api/teams/blue/gaps`. Off loopback, add\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or use\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay short progress updates quoting the mission id.\n\n## 3. Identify keyless findings\n\nA gap is keyless when its `countermeasures` array is empty. Also check the\nledger: a finding with no `countermeasures` field is keyless even when the gap\ntext is ambiguous. For each, record the `findingId`, the backend `coverage`, the\nverdict basis (direct finding-id match, or absence of telemetry), and the\nrecorded title and severity.\n\n## 4. Name the keys it needs\n\nPropose countermeasure ids the red team should tag. Rules:\n\n- Every proposed id must be a real D3FEND id, checked against the vendored\n  ontology in `src/teams/blue/d3fend-ontology.ts` through the same lookup\n  `D3FEND_BY_ID` uses. If you cannot check it, say so and do not propose it.\n- Propose only ids that match the finding's described weakness or detection\n  surface. A guess is not a key.\n- Never write a key into the ledger from this seat. Output the proposal for the\n  red team to apply.\n\n## 5. Completion summary\n\nClose with: scope and mission id; the keyless list with coverage and verdict\nbasis; the proposed keys, each marked checked or unchecked against the ontology;\nthe note that keyless findings have no Sigma rule until tagged; the report\npointer (`/tempest-report &lt;mission id&gt;`).\n\nIf the backend is unreachable, say so in one line:\n\n&gt; t3mp3st backend unreachable — start it with npm run server; this triage is\n&gt; parked under its mission id and resumes when the backend answers.\n\nNever present a keyless verdict as a countermeasure verdict. The seat never\nopens a browser panel; every step goes through the MCP tools or the loopback\nHTTP API.\n</instructions>"
+  },
+  "description": "Use when the operator types /blue-keyless-triage with findings: lists findings that carry no D3FEND countermeasure keys and names the keys each one needs.",
+  "links": [],
+  "name": "blue-keyless-triage",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/blue-keyless-triage/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

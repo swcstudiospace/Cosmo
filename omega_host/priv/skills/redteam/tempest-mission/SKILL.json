@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># Purple Team mission\n\nMissions are the per-user session: the mission id is carried in skill text,\nso no separate session store exists. Every reply that names a mission quotes\nits id back.\n\n## Start\n\nDrive the `tempest_mission_start` MCP tool with a name, targets, and\noperators — or directly:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/start \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"name\":\"&lt;name&gt;\",\"targets\":[{\"host\":\"&lt;host&gt;\"}],\"operators\":[\"recon\",\"scanner\"]}'\n```\n\nReturn the mission id first, then the parsed scope. If the scope is empty or\nambiguous, ask before starting.\n\n## Park and resume\n\nA parked mission keeps its id and its findings; nothing is deleted. Park by\npausing:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/pause\n```\n\nResume by id:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/resume\n```\n\nList parked missions with `tempest_status` and offer each id back to the\noperator. A mission id quoted from an earlier run always resolves here —\nnever mint a replacement id while the quoted one still exists.\n\n## Stop\n\nDrive `tempest_mission_stop`, or directly:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/stop\n```\n\nStopping ends the active mission; findings stay in the ledger and remain\nreportable by mission id. If the backend is unreachable, say so in one line\nand keep the mission parked under its id. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</instructions>"
+  },
+  "description": "Use when the operator starts, parks, resumes, pauses, or stops a mission: owns mission ids and the parked/resumable lifecycle.",
+  "links": [],
+  "name": "tempest-mission",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/tempest-mission/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

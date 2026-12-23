@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># Purple Team status\n\n## /tempest-status — mission state\n\nDrive the `tempest_status` MCP tool, or directly:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/mission/status\n```\n\nReport: mission active or idle, mission id, phase, operators and their\nstates, finding counts by severity. Keep it to a few lines; the full detail\nbelongs to `/tempest-report`. When idle, list parked mission ids so the\noperator can resume one by quoting it back.\n\n## /tempest-providers — model and session state\n\nDrive the `tempest_providers` MCP tool, or directly:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/llm/status\ncurl -s http://127.0.0.1:3333/api/oauth/status\n```\n\nReport which providers are connected and which subscription sessions are\nlive. Subscription sessions stay on the server — if a provider is missing,\nname it and stop; never ask the operator to paste a credential into chat,\nand never echo one back.\n\nDegraded mode for both commands: if the backend is unreachable, reply\n\n&gt; Purple Team backend unreachable — start it with npm run server.\n\nand nothing else shaped like status. The seat never opens a browser panel;\nevery step goes through the MCP tools or the loopback HTTP API.\n</instructions>"
+  },
+  "description": "Use when the operator types /tempest-status or /tempest-providers: reads mission status plus provider and subscription-session state.",
+  "links": [],
+  "name": "tempest-status",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/tempest-status/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

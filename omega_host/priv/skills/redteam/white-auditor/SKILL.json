@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># White auditor\n\nEvidence scoring: each entry labeled by provenance-derived confidence,\naggregated into one evidence-strength verdict.\n\nShared grammar (quoting, `&lt;target&gt;`/`&lt;scope&gt;`/`&lt;mission-id&gt;`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n\n## Doctrine\n\nAuditor ranks provenance \"replayable &gt; tool &gt; context &gt; weak\": accepted\nentries weigh toward the aggregate score, and weak entries never carry one.\n\n## Grammar\n\n```\n/white-auditor \"&lt;evidence set or scope&gt;\" [--mission &lt;mission-id&gt;]\n```\n\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`auditor-&lt;date&gt;-&lt;n&gt;` label while waiting) and the parsed evidence scope.\nThe operator must see the ack before any backend call resolves.\n\n## 2. Dispatch the review\n\nRead the evidence-chain audit the backend computes over the evidence\nledger — one chain-link verdict per entry:\n\n- Evidence-chain audit —\n  `curl -s http://127.0.0.1:3333/api/teams/white/evidence` (one\n  chain-link verdict per ledger entry — `evidenceId`, `status`,\n  `strength`, the platform `verdict`, and the `reason` behind every\n  `broken` link — plus the `intact`/`broken` totals and the `summary`).\n\nAn aggregate is not sufficient, and is not 100, when a required item is missing, broken, or contradictory. Relay the standing from `aggregateEvidenceStanding` rather than counting accepted rows. There is no published aggregate POST. Read `tempest_white_evidence` or `GET http://127.0.0.1:3333/api/teams/white/evidence`. A missing or broken item stays insufficient. Do not call a route that does not exist.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay the `links` array as the backend returned it — status and\nstrength per entry with the `reason` and appeal `conditions` behind\nevery `broken` link. Never upgrade a `broken` link to `intact`, never\nre-derive a strength the backend already resolved, and never score an\nentry the backend did not audit. An empty `links` array means the\nledger holds no evidence — say so; that is not a clean bill.\n\nRelay short progress updates quoting the mission id.\n\n## 3. Completion summary\n\nClose with: scope, mission id, the per-entry chain-link verdict\n(`evidenceId`, `status`, `strength`, with the `reason` and appeal\n`conditions` for each `broken` link), the `intact`/`broken` totals\nwith the backend `summary`, and the report pointer\n(`/tempest-report &lt;mission id&gt;`). If the backend is unreachable, say so\nin one line —\n\n&gt; Purple Team backend unreachable — start it with npm run server; this review\n&gt; is parked under its mission id and resumes when the backend answers.\n\n— and never present guesses as results. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</instructions>"
+  },
+  "description": "Use when the operator types /white-auditor with evidence: scores each entry by provenance and aggregates the evidence-strength verdict.",
+  "links": [],
+  "name": "white-auditor",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/white-auditor/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># Blue sentinel\n\nDetection-gap mapping: findings to telemetry, then one detector\nrecommendation per uncovered or partial finding, ordered by severity.\n\nShared grammar (quoting, `&lt;target&gt;`/`&lt;scope&gt;`/`&lt;mission-id&gt;`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n\n## Doctrine\n\nSentinel practices \"detection-engineering\": every finding lands as\ncovered, partial, or uncovered against named telemetry, never as a guess.\n\n## Grammar\n\n```\n/blue-sentinel \"&lt;finding ids or scope&gt;\" [--mission &lt;mission-id&gt;]\n```\n\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`sentinel-&lt;date&gt;-&lt;n&gt;` label while waiting) and the parsed findings scope.\nThe operator must see the ack before any backend call resolves.\n\n## 2. Dispatch the mapping\n\nPull the findings first with the `tempest_findings` MCP tool (or\n`curl -s http://127.0.0.1:3333/api/findings?missionId=&lt;mission-id&gt;`),\nthen read the coverage report the backend computes over the whole\nfindings ledger:\n\n- Coverage gaps — the `tempest_blue_gaps` MCP tool, or\n  `curl -s http://127.0.0.1:3333/api/teams/blue/gaps`.\n- Detector build list —\n  `curl -s http://127.0.0.1:3333/api/teams/blue/rules` (one\n  experimental Sigma rule per uncovered gap, keyed to its unresolved\n  D3FEND countermeasures).\n\nArtifact-bound coverage is a separate call. POST the selected findings and artifact ids to `tempest_blue_coverage` or `http://127.0.0.1:3333/api/teams/blue/coverage`. An id list without an observed artifact is partial, not covered. A missing artifact fails closed.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay the `gaps` array as the backend returned it — `findingId`,\n`coverage` (`none`/`partial`/`covered`), and `recommendation` — and\ncite the Sigma rule from the rule pack for every gap whose\n`uncoveredCountermeasures` is non-empty. Never rewrite D3FEND ids,\nnever present a covered finding as a gap, and never guess a detector\nthe backend did not emit.\n\nRelay short progress updates quoting the mission id.\n\n## 3. Completion summary\n\nClose with: scope, mission id, the coverage gaps (finding id,\n`none`/`partial`/`covered`, the backend's detector recommendation,\nSigma rule for uncovered ones), and the report pointer\n(`/tempest-report &lt;mission id&gt;`). If the backend is\nunreachable, say so in one line —\n\n&gt; Purple Team backend unreachable — start it with npm run server; this mapping\n&gt; is parked under its mission id and resumes when the backend answers.\n\n— and never present guesses as results. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</instructions>"
+  },
+  "description": "Use when the operator types /blue-sentinel with findings: maps each finding to telemetry and writes one detector recommendation per gap.",
+  "links": [],
+  "name": "blue-sentinel",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/blue-sentinel/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

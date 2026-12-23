@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># Purple Team bootstrap\n\nFirst run for every seat. A template arrives with no seat id and no memory;\nthis skill performs the registration that makes the seat real.\n\n## 1. Report the seat id\n\nReply with the seat name (commander, red, black, blue, white) and the id\nthis Bot instance reports for itself. The operator records the reported id\nin `rosters/redteam.json` under `seats.&lt;seat&gt;.id` — the Bot never writes the\nroster itself, and no id is ever committed by hand before the Bot reports it.\n\n## 2. Check the gateway\n\nDrive the `tempest_status` MCP tool. If MCP tools are unavailable, call the\nloopback HTTP API directly:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/mission/status\ncurl -s http://127.0.0.1:3333/api/llm/status\n```\n\nIf the backend answers, registration is complete: summarize what is live\n(mission active or idle, provider connected or not) and stop. If the backend\nis unreachable, reply with the degraded text exactly:\n\n&gt; Purple Team backend unreachable — start it with npm run server, then re-run\n&gt; /tempest bootstrap.\n\n## 3. Help and config\n\n`/tempest-help` lists the seven slash commands, one line each:\n`/tempest-help`, `/tempest-status`, `/tempest-providers`, `/tempest-agents`,\n`/tempest-run &lt;objective&gt;`, `/tempest-report`, `/tempest-config`.\n\n`/tempest-config` prints the effective base URL (`T3MP3ST_URL`, default\n`http://127.0.0.1:3333`) and refuses anything non-loopback. The seat never\nopens a browser panel; every step here goes through the MCP tools or the\nloopback HTTP API above.\n</instructions>"
+  },
+  "description": "Use when the operator types /tempest-help or /tempest-config, or when a seat opens its first session: registers the seat id and checks that the loopback gateway answers.",
+  "links": [],
+  "name": "tempest-bootstrap",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/tempest-bootstrap/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

@@ -1,0 +1,20 @@
+{
+  "body": {
+    "instructions": "<instructions># Black noise ledger\n\nStructured noise ledger for a plan. Each action has a cost and a rationale\nstring that shows the arithmetic. The total is checked against the budget.\n\nShared grammar (quoting, `&lt;target&gt;`/`&lt;scope&gt;`/`&lt;mission-id&gt;`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n\n## Doctrine\n\nThe ledger is `structuredNoiseBudget()` in `src/teams/black/noise.ts`. Its\ndefault budget is `NOISE_BUDGET_DEFAULT` (20 points). Tier weights are\nreconnaissance 2, discovery 5, stealth 3, collection 3, command and control 4,\nand exfiltration 6, taken from `TACTIC_NOISE_WEIGHT`. An action costs its\nloudest tier weight, plus one point per extra distinct match, plus eight points\nper anti-forensics match, plus three points with no declared egress. An\nunmatched action costs zero, which means unmatched, not safe. The older 0-to-100\nscore in `noiseBudget()` in `src/teams/black.ts` is separate and is not blended\ninto this ledger.\n\n## Grammar\n\n```\n/black-noise-ledger \"&lt;plan actions or scope&gt;\" [--mission &lt;mission-id&gt;]\n```\n\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`ledger-&lt;date&gt;-&lt;n&gt;` label while waiting) and the parsed scope. The operator\nmust see the ack before any backend call resolves.\n\n## 2. Dispatch the ledger\n\nRead the structured report the backend computes over the latest red plan draft:\n\n- Noise ledger: `tempest_black_noise`, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/noise`. The envelope carries\n  `entries`, `total`, `budget`, `within`, `tier`, and `violations`. Each entry\n  carries `action`, `matches`, `cost`, and `rationale`.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nKnown limits, stated in every ledger:\n\n- The draft carries no egress field, so the route passes an empty egress list.\n  Every entry therefore carries the three-point undeclared-egress surcharge, and\n  `violations` includes the undeclared-egress text. Report this as a route\n  limitation.\n- The route accepts no budget or action body today. Totals always use the\n  default budget.\n\nRelay each entry's `rationale` string verbatim. Never hand-edit a cost. Never\nread an unmatched entry as quiet. Never re-tier a plan total the backend\ncomputed. An empty `entries` array means no active red plan; say so and report\ntotal zero.\n\nRelay short progress updates quoting the mission id.\n\n## 3. Completion summary\n\nClose with: scope, mission id, the ledger rows (action, matched ids, cost,\nrationale verbatim), the total against the budget with `within` and `tier`,\nevery violation text verbatim, the surcharge limitation, and the report pointer\n(`/tempest-report &lt;mission id&gt;`). If the plan is over budget, name the entries\nwith the most points and state which cut or re-sequencing the operator would\nneed to re-run the ledger on. If the backend is unreachable, say so in one line:\n\n&gt; t3mp3st backend unreachable — start it with npm run server; this ledger is\n&gt; parked under its mission id and resumes when the backend answers.\n\nNever present guesses as results. The seat never opens a browser panel; every\nstep goes through the MCP tools or the loopback HTTP API.\n</instructions>"
+  },
+  "description": "Use when the operator types /black-noise-ledger with a plan: prices each action in budget points and reports the total, tier, and doctrine violations.",
+  "links": [],
+  "name": "black-noise-ledger",
+  "provenance": {
+    "converted_at": "2026-12-24T01:31:30+11:00",
+    "converted_from": "omega_host/priv/skills/redteam/black-noise-ledger/SKILL.md",
+    "source_pack": "host-priv-skills"
+  },
+  "referenced_files": [],
+  "schema_version": "1.0.0",
+  "tags": [
+    "host-priv-skills",
+    "redteam"
+  ],
+  "triggers": []
+}

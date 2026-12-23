@@ -1,0 +1,1113 @@
+{
+  "count_converted": 108,
+  "entries": [
+    {
+      "artefact_path": "commands/omega-audit.skill.json",
+      "artefact_sha256": "5ac48aa208740fcc85995763c3978595b5b7c50e4ee08cfee412c4946e253a1d",
+      "description_derived": false,
+      "id": "commands/omega-audit",
+      "name": "omega-audit",
+      "pack": "commands",
+      "source_path": "commands/omega-audit.md",
+      "source_sha256": "d884b3dd645e78cdc42a028db1f48c37e556abc70de3ccc6e5eafef6ac1471ea"
+    },
+    {
+      "artefact_path": "commands/omega-commands.skill.json",
+      "artefact_sha256": "a56f36755b506400094485c401fa18add22e4ee91b963ad700792cc492c7c653",
+      "description_derived": false,
+      "id": "commands/omega-commands",
+      "name": "omega-commands",
+      "pack": "commands",
+      "source_path": "commands/omega-commands.md",
+      "source_sha256": "509cad95919d812de2ec8e320eab42892cdab8e0f899bef05297d8e31fcf3cbf"
+    },
+    {
+      "artefact_path": "commands/omega-desk.skill.json",
+      "artefact_sha256": "5bad8bb2e8b4caf2b5e4e37213b5d4777ac2a074f35acedad1e67aef9715b1c7",
+      "description_derived": false,
+      "id": "commands/omega-desk",
+      "name": "omega-desk",
+      "pack": "commands",
+      "source_path": "commands/omega-desk.md",
+      "source_sha256": "5db4939858ae6ca5d6fb87cb98de44190a3fce1657a042d509657bc38030bcb0"
+    },
+    {
+      "artefact_path": "commands/omega-desk-bootstrap.skill.json",
+      "artefact_sha256": "b34a6135d4a4eedf066124bf8cadc31bd415bdc82b6d984a5e2436aa3d22eba8",
+      "description_derived": false,
+      "id": "commands/omega-desk-bootstrap",
+      "name": "omega-desk-bootstrap",
+      "pack": "commands",
+      "source_path": "commands/omega-desk-bootstrap.md",
+      "source_sha256": "76c0f7e11ce3f8a16ed832fbec2addaa08cd5236d9b11f28a1d93cce3d8dadf5"
+    },
+    {
+      "artefact_path": "commands/omega-desk-doctor.skill.json",
+      "artefact_sha256": "51ceb4289adf4329f29389b5984c022525a287bd436c142bf590bed804efa9fc",
+      "description_derived": false,
+      "id": "commands/omega-desk-doctor",
+      "name": "omega-desk-doctor",
+      "pack": "commands",
+      "source_path": "commands/omega-desk-doctor.md",
+      "source_sha256": "1d152d548b2d272706a192fc7e091f0756f1f0bd4f6727cd2e91edc8a842f7ae"
+    },
+    {
+      "artefact_path": "commands/omega-desk-gateway.skill.json",
+      "artefact_sha256": "e5f4db983d5cdad351c7ae089fb7b0c149c2d3376d7c6559257766fcf40efd7d",
+      "description_derived": false,
+      "id": "commands/omega-desk-gateway",
+      "name": "omega-desk-gateway",
+      "pack": "commands",
+      "source_path": "commands/omega-desk-gateway.md",
+      "source_sha256": "48697659df9eb4773b97416f8b557f57a6650abf89c4b413465b0737c9c48573"
+    },
+    {
+      "artefact_path": "commands/omega-desk-lead.skill.json",
+      "artefact_sha256": "544d11841cdc30710c4a551bbfc051b00987a8f63f9466513a419d2bba8393a6",
+      "description_derived": false,
+      "id": "commands/omega-desk-lead",
+      "name": "omega-desk-lead",
+      "pack": "commands",
+      "source_path": "commands/omega-desk-lead.md",
+      "source_sha256": "b08a084f983b7df79ed29a6df005450bff28ec4cb1004ba58e8b455f6cc4afdb"
+    },
+    {
+      "artefact_path": "commands/omega-doctor.skill.json",
+      "artefact_sha256": "8e0b874ea06fec91b8dc4ab8147cf170ee07c48229ece0b06ff7773333fd6bdd",
+      "description_derived": false,
+      "id": "commands/omega-doctor",
+      "name": "omega-doctor",
+      "pack": "commands",
+      "source_path": "commands/omega-doctor.md",
+      "source_sha256": "deb9ca1f08461b34c328f16eb967ce030450f8e9978e137362ae10b5cbc5abac"
+    },
+    {
+      "artefact_path": "commands/omega-gates.skill.json",
+      "artefact_sha256": "87e0919e535270704e0cdba1c8542ee581da3ebebc3285be70767adaa78451ad",
+      "description_derived": false,
+      "id": "commands/omega-gates",
+      "name": "omega-gates",
+      "pack": "commands",
+      "source_path": "commands/omega-gates.md",
+      "source_sha256": "1c3fa3f224d0b9fed70e6a6161e530d57e69cc5134a6a3dfe4cbaaf045439f5c"
+    },
+    {
+      "artefact_path": "commands/omega-help.skill.json",
+      "artefact_sha256": "c87d8e4c937b7bb92ec392f1af7b69d41f0cb7b3e5aaa54daf0ab88e2ee7c696",
+      "description_derived": false,
+      "id": "commands/omega-help",
+      "name": "omega-help",
+      "pack": "commands",
+      "source_path": "commands/omega-help.md",
+      "source_sha256": "34efe3fd49d9e3a8e77552e83836849f2da79c2aa0670bbdc64bc42048335b36"
+    },
+    {
+      "artefact_path": "commands/omega-lead-pack.skill.json",
+      "artefact_sha256": "7862ef58484e0978bcf7e8ddf262f942b574a4c8074c321a32c8e2d77928390d",
+      "description_derived": false,
+      "id": "commands/omega-lead-pack",
+      "name": "omega-lead-pack",
+      "pack": "commands",
+      "source_path": "commands/omega-lead-pack.md",
+      "source_sha256": "0c5e01fd4b17411ae467872f288496b7778b718d0dc786927b0747d03a39d829"
+    },
+    {
+      "artefact_path": "commands/omega-recall.skill.json",
+      "artefact_sha256": "0504babc1962f137b255a1a941503f09db3a42ca93b01ead7a3f4f6ec0f3729d",
+      "description_derived": false,
+      "id": "commands/omega-recall",
+      "name": "omega-recall",
+      "pack": "commands",
+      "source_path": "commands/omega-recall.md",
+      "source_sha256": "bfc44ed4ef880741383c3c94ba8b5146cf87af0b3ee7a2906b890a87121c0bd3"
+    },
+    {
+      "artefact_path": "commands/omega-retain.skill.json",
+      "artefact_sha256": "2081204822a787946bf4c4bc44f8802325dcae891eb8f552234866a8bc54029c",
+      "description_derived": false,
+      "id": "commands/omega-retain",
+      "name": "omega-retain",
+      "pack": "commands",
+      "source_path": "commands/omega-retain.md",
+      "source_sha256": "5d3212e89ba7757ed4c9bf89997f847ac78471645422bb40223cab8d22df13dc"
+    },
+    {
+      "artefact_path": "commands/omega-roster.skill.json",
+      "artefact_sha256": "3af5214c497dd208e44f12825de48acc947330de972096cd01311d28db95c220",
+      "description_derived": false,
+      "id": "commands/omega-roster",
+      "name": "omega-roster",
+      "pack": "commands",
+      "source_path": "commands/omega-roster.md",
+      "source_sha256": "1ae384d125a7d5b5bff834612c952b89fe6e2b5aa117084a23886148efff3eb5"
+    },
+    {
+      "artefact_path": "commands/omega-security-secrets-handling.skill.json",
+      "artefact_sha256": "44fb2868a95e1d9ab7185564320a8b329e06f1454ea9d1158cd3da76e26f08e0",
+      "description_derived": false,
+      "id": "commands/omega-security-secrets-handling",
+      "name": "omega-security-secrets-handling",
+      "pack": "commands",
+      "source_path": "commands/omega-security-secrets-handling.md",
+      "source_sha256": "c0731c1e7e41918c868d3e98a1300b91eb07579200c20ec687e2e39c02de5ad6"
+    },
+    {
+      "artefact_path": "commands/omega-security-supply-chain.skill.json",
+      "artefact_sha256": "a5b7bc0a43aaf37027ea7c47c04896942990023b5c5ee2da26c297ce1d757671",
+      "description_derived": false,
+      "id": "commands/omega-security-supply-chain",
+      "name": "omega-security-supply-chain",
+      "pack": "commands",
+      "source_path": "commands/omega-security-supply-chain.md",
+      "source_sha256": "dfb7aca7a7590e7f95f3e34ef9c0cd503e2f73d620cf492f09fe6fdb6de60bad"
+    },
+    {
+      "artefact_path": "commands/omega-ultrathink-routine.skill.json",
+      "artefact_sha256": "02cd5a6af4b618e49c803e478ef8f61b00e910e4a87f784b215e88e4c5ac97b3",
+      "description_derived": false,
+      "id": "commands/omega-ultrathink-routine",
+      "name": "omega-ultrathink-routine",
+      "pack": "commands",
+      "source_path": "commands/omega-ultrathink-routine.md",
+      "source_sha256": "de431c707b54d47fd92348e3235d06b871abc9a03fd4efc19c79d02d61b5b6b2"
+    },
+    {
+      "artefact_path": "commands/omega-ultrathink-skill.skill.json",
+      "artefact_sha256": "f1d01b7da57d898ffde3d54a9b2014b2fe15117acc13cb509b034176de017079",
+      "description_derived": false,
+      "id": "commands/omega-ultrathink-skill",
+      "name": "omega-ultrathink-skill",
+      "pack": "commands",
+      "source_path": "commands/omega-ultrathink-skill.md",
+      "source_sha256": "7531e4874ac85bf45486d02361d432681cebf5311c25910c225702fec7677cec"
+    },
+    {
+      "artefact_path": "commands/omega-verification-receipts.skill.json",
+      "artefact_sha256": "0430f30e40d282f63324ac344d2a5e78824ec2bb8a33402a486532e3bd0f0818",
+      "description_derived": false,
+      "id": "commands/omega-verification-receipts",
+      "name": "omega-verification-receipts",
+      "pack": "commands",
+      "source_path": "commands/omega-verification-receipts.md",
+      "source_sha256": "9c257878befdb0af82f9f1fb28e487607bfb71f9d25ea35fa15753d677093334"
+    },
+    {
+      "artefact_path": "core/android/SKILL.json",
+      "artefact_sha256": "2b366d28c2b9046f4556367e1a07c5c482afd8c1bee811f5529e6b4488127ea0",
+      "description_derived": false,
+      "id": "core/android",
+      "name": "android",
+      "pack": "core",
+      "source_path": "core/android/SKILL.md",
+      "source_sha256": "8843bba4ff2d7c13f9f86f2672675204e1d49b86c57958dc5213908abf0d3fdd"
+    },
+    {
+      "artefact_path": "core/code-review/SKILL.json",
+      "artefact_sha256": "60738b0f2cf7839cdb6eac0b20de1932604b779f3b448ea314e41102d06ecd1e",
+      "description_derived": false,
+      "id": "core/code-review",
+      "name": "code-review",
+      "pack": "core",
+      "source_path": "core/code-review/SKILL.md",
+      "source_sha256": "cb07e592a351cadfb16cadf1e6056b8aa0df6849fcb699e25f38532ae7e62739"
+    },
+    {
+      "artefact_path": "core/contract-first-changes/SKILL.json",
+      "artefact_sha256": "724d43a5a7bb4dcd23f5948266ef11e377af0ddb9a8572c58bd3b2c9f90a1bef",
+      "description_derived": false,
+      "id": "core/contract-first-changes",
+      "name": "contract-first-changes",
+      "pack": "core",
+      "source_path": "core/contract-first-changes/SKILL.md",
+      "source_sha256": "3ce4f1776a792b189641c478aa11568eb4a337df4e1616f5d3f338cfbb159e62"
+    },
+    {
+      "artefact_path": "core/debugging/SKILL.json",
+      "artefact_sha256": "bf8eeeee463e2d6f5c06297ddd12ca5af059c8d7aae13a8981635d24dc6f393c",
+      "description_derived": false,
+      "id": "core/debugging",
+      "name": "debugging",
+      "pack": "core",
+      "source_path": "core/debugging/SKILL.md",
+      "source_sha256": "b572db7d00dc1d17de31a2f8d7f569c02b25402a3800c54bb7f2769e930a4ab3"
+    },
+    {
+      "artefact_path": "core/deno-typescript/SKILL.json",
+      "artefact_sha256": "4e0580c81092d2270f74dd44305ef98d17c57293f33f6d99f25ff58a3085f0ed",
+      "description_derived": false,
+      "id": "core/deno-typescript",
+      "name": "deno-typescript",
+      "pack": "core",
+      "source_path": "core/deno-typescript/SKILL.md",
+      "source_sha256": "5fab34e248c9b46a2748c3ebf74196d6bf98a83289e963d1262b59856c64d8e0"
+    },
+    {
+      "artefact_path": "core/desk-bootstrap/SKILL.json",
+      "artefact_sha256": "3a313a9a2fe4bb1b4cf054cfac08c4dcf2976499a26998578617c3f3a204258e",
+      "description_derived": false,
+      "id": "core/desk-bootstrap",
+      "name": "desk-bootstrap",
+      "pack": "core",
+      "source_path": "core/desk-bootstrap/SKILL.md",
+      "source_sha256": "a2d1a09147d3265a7b6e5c56a9d5b2b18f1e5bb99de2b35f51acdbfae7cbfda2"
+    },
+    {
+      "artefact_path": "core/desk-doctor/SKILL.json",
+      "artefact_sha256": "33b33a761286aae7f781b7752b932a83c9d57f647f8306e2f398eabf834005f0",
+      "description_derived": false,
+      "id": "core/desk-doctor",
+      "name": "desk-doctor",
+      "pack": "core",
+      "source_path": "core/desk-doctor/SKILL.md",
+      "source_sha256": "8aef7e465172ce0b1105f7404b1cea31e03dfd3ee50fafcd13f94ac490167ca9"
+    },
+    {
+      "artefact_path": "core/desk-gateway/SKILL.json",
+      "artefact_sha256": "64205197ccb64515ba22d5e782ca0ab7cffdee482cab76bbd68d593a3748523d",
+      "description_derived": false,
+      "id": "core/desk-gateway",
+      "name": "desk-gateway",
+      "pack": "core",
+      "source_path": "core/desk-gateway/SKILL.md",
+      "source_sha256": "7161853fd0bce02e97031c5d82ec3a5532c5842f4e5b485f7abd9b677df2698a"
+    },
+    {
+      "artefact_path": "core/getting-started/SKILL.json",
+      "artefact_sha256": "a5c4e3b0f595b90c016c128ea7af7cf6498d6eac7392bedb8777913387a720c6",
+      "description_derived": false,
+      "id": "core/getting-started",
+      "name": "getting-started",
+      "pack": "core",
+      "source_path": "core/getting-started/SKILL.md",
+      "source_sha256": "55ec14705950943747dd84014862359111c08a4b60a085154f1f83339d5a3b9e"
+    },
+    {
+      "artefact_path": "core/gotxcot-uplift/SKILL.json",
+      "artefact_sha256": "def2857a8376ece26a23cbf38eafb1a5397a88ea8bde589cce6b386bee882406",
+      "description_derived": false,
+      "id": "core/gotxcot-uplift",
+      "name": "gotxcot-uplift",
+      "pack": "core",
+      "source_path": "core/gotxcot-uplift/SKILL.md",
+      "source_sha256": "be804fa5c0b97ddaf0cda8d45944596814d079a89aa7d6a46ee14a34cfee91c8"
+    },
+    {
+      "artefact_path": "core/greptile-merge-gate/SKILL.json",
+      "artefact_sha256": "1ee896000a55b99746c519c395b2465fe4e25e1977b36b1c7311440708429bde",
+      "description_derived": false,
+      "id": "core/greptile-merge-gate",
+      "name": "greptile-merge-gate",
+      "pack": "core",
+      "source_path": "core/greptile-merge-gate/SKILL.md",
+      "source_sha256": "eaed4aaa75a6dfad9520e7a2e398a00da44c82632db6e8bffc90f5464dbaf9a4"
+    },
+    {
+      "artefact_path": "core/hindsight-memory/SKILL.json",
+      "artefact_sha256": "0be06ffe6b7ce6bcb7044ecb73bce888681215e69e6e75fc0648cc01da6c542d",
+      "description_derived": false,
+      "id": "core/hindsight-memory",
+      "name": "hindsight-memory",
+      "pack": "core",
+      "source_path": "core/hindsight-memory/SKILL.md",
+      "source_sha256": "82cd4b367c59c2609c6be184c421a479a65f8325a0a10d7cb098ad2859d4b3ce"
+    },
+    {
+      "artefact_path": "core/ios/SKILL.json",
+      "artefact_sha256": "7d401712d496fd6b050c5ee0213591b4d35e4250764daafa89e63356b829b102",
+      "description_derived": false,
+      "id": "core/ios",
+      "name": "ios",
+      "pack": "core",
+      "source_path": "core/ios/SKILL.md",
+      "source_sha256": "c7c847d470a8ce825acf0fd85a4bf1f3c7da9db8b3ddd2b9254b4d8a0e6df3aa"
+    },
+    {
+      "artefact_path": "core/lead-pack/SKILL.json",
+      "artefact_sha256": "1d40c38e5347ee21b1725c0b278357496f0c156b030636891d946374b272eaaa",
+      "description_derived": false,
+      "id": "core/lead-pack",
+      "name": "lead-pack",
+      "pack": "core",
+      "source_path": "core/lead-pack/SKILL.md",
+      "source_sha256": "a26366713cd8a346dd9a077b045de5a6437cb47e65f03e7cc2c0723f41cf94bf"
+    },
+    {
+      "artefact_path": "core/omega-commands/SKILL.json",
+      "artefact_sha256": "06289c743bdb2045f1b931621f2e322a08c0cb1e33b8967a48eb58016bb33d72",
+      "description_derived": false,
+      "id": "core/omega-commands",
+      "name": "omega-commands",
+      "pack": "core",
+      "source_path": "core/omega-commands/SKILL.md",
+      "source_sha256": "d4bb444bdc449165e0318ea16cbd8ead77a35b254d570274924da6f24243d615"
+    },
+    {
+      "artefact_path": "core/omega-prime/SKILL.json",
+      "artefact_sha256": "9c4f459eda70c84057443051372658c92f0cd377573f48f7b5a1771b2a3f5423",
+      "description_derived": true,
+      "id": "core/omega-prime",
+      "name": "omega-prime",
+      "pack": "core",
+      "source_path": "core/omega-prime/SKILL.md",
+      "source_sha256": "72123fd845b68d5497a03c5869b1407b5271e277ba1917d944090c1d7ad17e04"
+    },
+    {
+      "artefact_path": "core/python/SKILL.json",
+      "artefact_sha256": "ead64f1f13678bdf6e308bb7f5ce569dc2b4b2af341b8590228b5e12c0d3a18a",
+      "description_derived": false,
+      "id": "core/python",
+      "name": "python",
+      "pack": "core",
+      "source_path": "core/python/SKILL.md",
+      "source_sha256": "21c50495cd85c4fa1097539e0036f85112c8e6753c69356ce63125ea0a8c57eb"
+    },
+    {
+      "artefact_path": "core/ragflow-docs/SKILL.json",
+      "artefact_sha256": "99c2d24d0d7b10cd9d5c50ff8f1e2fc812af498837b632e2c839e773cd9e336f",
+      "description_derived": false,
+      "id": "core/ragflow-docs",
+      "name": "ragflow-docs",
+      "pack": "core",
+      "source_path": "core/ragflow-docs/SKILL.md",
+      "source_sha256": "076b944d8a36d98c9d9b8c14d5d050b930f254893f054be850b54ba2a972780d"
+    },
+    {
+      "artefact_path": "core/railway-tailscale/SKILL.json",
+      "artefact_sha256": "7a5cca9f352c58892d0400b5e54d4e70a0f9b1d811501e0bcb0b2bea7e55245f",
+      "description_derived": false,
+      "id": "core/railway-tailscale",
+      "name": "railway-tailscale",
+      "pack": "core",
+      "source_path": "core/railway-tailscale/SKILL.md",
+      "source_sha256": "6473ba6b71b0b7ce32fb4dae1e1d92149b409d6d0c9b28a60821878763cb21e0"
+    },
+    {
+      "artefact_path": "core/remote-dev-machine/SKILL.json",
+      "artefact_sha256": "46b755bd243157d8d7db9ce8d71b84bd7648f7e19890c74bd88282908aa5c0f1",
+      "description_derived": false,
+      "id": "core/remote-dev-machine",
+      "name": "remote-dev-machine",
+      "pack": "core",
+      "source_path": "core/remote-dev-machine/SKILL.md",
+      "source_sha256": "ddb0f821d5612c43c9d6e6613d51690f2f9aeea0911e35fb0e007a85a106dfac"
+    },
+    {
+      "artefact_path": "core/rust/SKILL.json",
+      "artefact_sha256": "d7211357adf91c8b371774c22f99c4f78ae1de745473c4816cfdc5e023164481",
+      "description_derived": false,
+      "id": "core/rust",
+      "name": "rust",
+      "pack": "core",
+      "source_path": "core/rust/SKILL.md",
+      "source_sha256": "cb94e7a765e2958423d1f5d0c9592061e8a27bff85d0b611b3a47477870c4b73"
+    },
+    {
+      "artefact_path": "core/security-secrets-handling/SKILL.json",
+      "artefact_sha256": "a88b8d2c4bc993e8afc4e293961d9e64e989d123605762914d062cb9a1705dac",
+      "description_derived": false,
+      "id": "core/security-secrets-handling",
+      "name": "security-secrets-handling",
+      "pack": "core",
+      "source_path": "core/security-secrets-handling/SKILL.md",
+      "source_sha256": "412f0968de2eab7b29941b03adae757299886d0c84bd3aec19363c50c34beabb"
+    },
+    {
+      "artefact_path": "core/security-supply-chain/SKILL.json",
+      "artefact_sha256": "7858f9a3036753b15e85460d2f2609f6bfee104d2fb81d8542e11ce3ccb3b2d9",
+      "description_derived": false,
+      "id": "core/security-supply-chain",
+      "name": "security-supply-chain",
+      "pack": "core",
+      "source_path": "core/security-supply-chain/SKILL.md",
+      "source_sha256": "b39ea77595da84110bcb8f11973d81d03dbb49468233390e4e6bf70ca9e7ab88"
+    },
+    {
+      "artefact_path": "core/terraform-k8s/SKILL.json",
+      "artefact_sha256": "75c384d1947b36845b7be1292f3306883ab3d312daed620aff149fec3a8399d5",
+      "description_derived": false,
+      "id": "core/terraform-k8s",
+      "name": "terraform-k8s",
+      "pack": "core",
+      "source_path": "core/terraform-k8s/SKILL.md",
+      "source_sha256": "aaa0427e4fd12810039683ee7aa7f501e2013d5ce2087c1f603dcf81bdc023cd"
+    },
+    {
+      "artefact_path": "core/tool-packs/SKILL.json",
+      "artefact_sha256": "01a1a5fd1d1e6eaea17b5db96ae65743de8e2367864c42793f4c4f1142aefb7d",
+      "description_derived": false,
+      "id": "core/tool-packs",
+      "name": "tool-packs",
+      "pack": "core",
+      "source_path": "core/tool-packs/SKILL.md",
+      "source_sha256": "6df715570ee2a1f2b41569274f6a42f65712106a98c11c192450c94c3ffdba46"
+    },
+    {
+      "artefact_path": "core/trackplan-dispatch/SKILL.json",
+      "artefact_sha256": "8c0c57b4bafcdf5b26c38fd0295fec820b5484042c4b11b0fa7f66cab0dcc5a4",
+      "description_derived": false,
+      "id": "core/trackplan-dispatch",
+      "name": "trackplan-dispatch",
+      "pack": "core",
+      "source_path": "core/trackplan-dispatch/SKILL.md",
+      "source_sha256": "1d7684adb8e9bbfbcff71c50d2157e35fb5e71dcdab0aeba44461ec6f710b2ac"
+    },
+    {
+      "artefact_path": "core/ultrathink/SKILL.json",
+      "artefact_sha256": "effd243f47a9ace96681cb29685390569a60c5736eadaebb23c8ac0b60e52982",
+      "description_derived": false,
+      "id": "core/ultrathink",
+      "name": "ultrathink",
+      "pack": "core",
+      "source_path": "core/ultrathink/SKILL.md",
+      "source_sha256": "6b5d4f5b70d0d01043fc20052f7a1c1e12d9f9bd5e3b3e3b4bf44ab54e6d3f33"
+    },
+    {
+      "artefact_path": "core/vercel/SKILL.json",
+      "artefact_sha256": "220c100a068af24aa817395f2ef2df8fc3ffc49680077fa82b375991a5572d8b",
+      "description_derived": false,
+      "id": "core/vercel",
+      "name": "vercel",
+      "pack": "core",
+      "source_path": "core/vercel/SKILL.md",
+      "source_sha256": "970630ce100b15abb382669a263d18d3682625e91a32b979cbc0f669db1a5b43"
+    },
+    {
+      "artefact_path": "core/verification-receipts/SKILL.json",
+      "artefact_sha256": "ca576da96941def4c135f10a9b27145c442fe52c0af810200d1c90061b9af206",
+      "description_derived": false,
+      "id": "core/verification-receipts",
+      "name": "verification-receipts",
+      "pack": "core",
+      "source_path": "core/verification-receipts/SKILL.md",
+      "source_sha256": "37f757e919e5c2371502718f36f841a38d6e49bed43453aed06b1b0e7a395f2a"
+    },
+    {
+      "artefact_path": "prime-agent/agent-message/SKILL.json",
+      "artefact_sha256": "4864ae44cc896ba5cb3b0bdc2462a07650c53a9c1bc554d33d0126bd3d3d0fa0",
+      "description_derived": false,
+      "id": "prime-agent/agent-message",
+      "name": "agent-message",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/agent-message/SKILL.md",
+      "source_sha256": "5547aa6b0c2371edbe7fe4566e4942a663ef86d497254ef42a8ad24953aab3f0"
+    },
+    {
+      "artefact_path": "prime-agent/agent-observe/SKILL.json",
+      "artefact_sha256": "05e1e823e8efe219e936fdd2e2e733f50be58d421c8a3aae9856e804c9037751",
+      "description_derived": false,
+      "id": "prime-agent/agent-observe",
+      "name": "agent-observe",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/agent-observe/SKILL.md",
+      "source_sha256": "73b1245849b93fd78fbddb8a43cd5756d8c5723dfe6c4dedb5e4b75b58eee664"
+    },
+    {
+      "artefact_path": "prime-agent/attach-image/SKILL.json",
+      "artefact_sha256": "073a15702e3120b8e14ad0b5238ee48a17118aec6d0a537b3aa81871dc421c3c",
+      "description_derived": false,
+      "id": "prime-agent/attach-image",
+      "name": "attach-image",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/attach-image/SKILL.md",
+      "source_sha256": "0939d6ecbfc71089f7802a9d8902298a3f88c34b2d11140ea553fcfa82812d8a"
+    },
+    {
+      "artefact_path": "prime-agent/compact/SKILL.json",
+      "artefact_sha256": "e6c9ce5ec747959c3ba7e1267d6b8d8057d87cb8ea8066e569c7170b92d2d27d",
+      "description_derived": false,
+      "id": "prime-agent/compact",
+      "name": "compact",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/compact/SKILL.md",
+      "source_sha256": "25697c118cbc43364b072c0edde49cee995f6fe94e1f9ff72eaa81e8479eed25"
+    },
+    {
+      "artefact_path": "prime-agent/edit/SKILL.json",
+      "artefact_sha256": "4a56d01d6446279614caef4f2f74000d5efe9831db66262b16bdd57691e292b3",
+      "description_derived": false,
+      "id": "prime-agent/edit",
+      "name": "edit",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/edit/SKILL.md",
+      "source_sha256": "5e687f0d6fc45a48b5ffa7285e342e07b2595c00481c8dcd028c3a8932f67d90"
+    },
+    {
+      "artefact_path": "prime-agent/factory/SKILL.json",
+      "artefact_sha256": "fb939fa0762325b33906ff80b66314ded7c1e0f4509855e20a004ef2bfe7ae82",
+      "description_derived": false,
+      "id": "prime-agent/factory",
+      "name": "factory",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/factory/SKILL.md",
+      "source_sha256": "98a29ad0261c1f11e14cbe2dc184476c23fd1682b008dd9f63175dbd7ec5082b"
+    },
+    {
+      "artefact_path": "prime-agent/goal/SKILL.json",
+      "artefact_sha256": "fb3b3ec940f807e11b84b13ea935d08bcc502722a980ed2e58e076548467caf4",
+      "description_derived": false,
+      "id": "prime-agent/goal",
+      "name": "goal",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/goal/SKILL.md",
+      "source_sha256": "da1694a20929517b59485e61e95ffcd292d67b30826155ba8a8831f9afd4dbf1"
+    },
+    {
+      "artefact_path": "prime-agent/mcp/SKILL.json",
+      "artefact_sha256": "1b9edf0725c01a7a6a0a61e7e71827cf6e5cb3e582a75b32620b771dc736467f",
+      "description_derived": false,
+      "id": "prime-agent/mcp",
+      "name": "mcp",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/mcp/SKILL.md",
+      "source_sha256": "930f99ad79037b9b2080e9a737180470505c855799667b1d26ae4ded0615fb5a"
+    },
+    {
+      "artefact_path": "prime-agent/prime-intellect/SKILL.json",
+      "artefact_sha256": "b89e122d9f9288a39b29160d491f7de460e525119476394136f0ecd23ad2372c",
+      "description_derived": false,
+      "id": "prime-agent/prime-intellect",
+      "name": "prime-intellect",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/prime-intellect/SKILL.md",
+      "source_sha256": "331d5ea7bed3d8d8132d36f9c053c4a45e23062adc0ce025aef57848cac9c5ca"
+    },
+    {
+      "artefact_path": "prime-agent/refine/SKILL.json",
+      "artefact_sha256": "18c129455916270970301dc5751b94aee5a9cf13e65fe9400d8a73bd68656b18",
+      "description_derived": false,
+      "id": "prime-agent/refine",
+      "name": "refine",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/refine/SKILL.md",
+      "source_sha256": "048b0e5a3df1d8d5b17ad2650d08956fd2fd92bf60f9d2d02430a87aca2e6173"
+    },
+    {
+      "artefact_path": "prime-agent/rlm-heartbeat/SKILL.json",
+      "artefact_sha256": "da9d54b4a2af43dbe0c114669edbb59e47b0727fdc261317bd3b7ff8c223a8f9",
+      "description_derived": false,
+      "id": "prime-agent/rlm-heartbeat",
+      "name": "rlm-heartbeat",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/rlm-heartbeat/SKILL.md",
+      "source_sha256": "021daa60f9e9a89d682eee8257703d8b34355d1e0d05124860e37db3e3117565"
+    },
+    {
+      "artefact_path": "prime-agent/skill-creator/SKILL.json",
+      "artefact_sha256": "34047673e23cbf8493a65c31fadaf8474d4a03e4896efe4219c348748a8303eb",
+      "description_derived": false,
+      "id": "prime-agent/skill-creator",
+      "name": "skill-creator",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/skill-creator/SKILL.md",
+      "source_sha256": "1d40998c697f2ecf46c76029c16a07f775c27d4875bb69a05ac4c4f089f680a3"
+    },
+    {
+      "artefact_path": "prime-agent/websearch/SKILL.json",
+      "artefact_sha256": "f148ce94b278552582e6411b78cd086f2d5257f178e38181a0b04383f64c5f94",
+      "description_derived": false,
+      "id": "prime-agent/websearch",
+      "name": "websearch",
+      "pack": "prime-agent",
+      "source_path": "prime-agent/websearch/SKILL.md",
+      "source_sha256": "bed4f728a68cd15de9190c98a82848a900f8b0cbb364147c75b7ce8986fad9c0"
+    },
+    {
+      "artefact_path": "redteam/black-anti-forensics-refusal/SKILL.json",
+      "artefact_sha256": "301bfeedca50ef071fcde25202395d00b87c6191befb48b8d9f8d9001de83321",
+      "description_derived": false,
+      "id": "redteam/black-anti-forensics-refusal",
+      "name": "black-anti-forensics-refusal",
+      "pack": "redteam",
+      "source_path": "redteam/black-anti-forensics-refusal/SKILL.md",
+      "source_sha256": "6b683828114c19dec4e689f06decf0e10fbf81473894f31a03a06ea0a17baed2"
+    },
+    {
+      "artefact_path": "redteam/black-attack-mapper/SKILL.json",
+      "artefact_sha256": "6a3e0e0421bb9c8b72c2a79939b81ad757de64f0a83427dc351d7e4df0c18cfc",
+      "description_derived": false,
+      "id": "redteam/black-attack-mapper",
+      "name": "black-attack-mapper",
+      "pack": "redteam",
+      "source_path": "redteam/black-attack-mapper/SKILL.md",
+      "source_sha256": "b324056bf8b06099a5d868ff88c98afcb9b1883a2135e3a7730d972800712aaa"
+    },
+    {
+      "artefact_path": "redteam/black-beacon-cadence/SKILL.json",
+      "artefact_sha256": "2dcde95ea9748a5b789cefe6e1a8decba14376240e96cfdac0f9b31efd6c74fc",
+      "description_derived": false,
+      "id": "redteam/black-beacon-cadence",
+      "name": "black-beacon-cadence",
+      "pack": "redteam",
+      "source_path": "redteam/black-beacon-cadence/SKILL.md",
+      "source_sha256": "b8a2c40525e9e4bcc21acf76818a02c9c3ba0c758548e4204c8e4d4d57809814"
+    },
+    {
+      "artefact_path": "redteam/black-channel-costing/SKILL.json",
+      "artefact_sha256": "edd2c0801bb5318a17ab6b35f5471c3f346f7b00c7ddfd8fe090b404fa3dcd62",
+      "description_derived": false,
+      "id": "redteam/black-channel-costing",
+      "name": "black-channel-costing",
+      "pack": "redteam",
+      "source_path": "redteam/black-channel-costing/SKILL.md",
+      "source_sha256": "4d914351245989820ed2e87540323199a801835e1af36acd048d372309bf92aa"
+    },
+    {
+      "artefact_path": "redteam/black-cover-audit/SKILL.json",
+      "artefact_sha256": "b3126bfb50a43c5f59d45820ba5dc44129ebe2d9e7bb32d9b20f6caaff99d5c6",
+      "description_derived": false,
+      "id": "redteam/black-cover-audit",
+      "name": "black-cover-audit",
+      "pack": "redteam",
+      "source_path": "redteam/black-cover-audit/SKILL.md",
+      "source_sha256": "8a78b69709e46f5067a5c50153a1bd123091e29a69ea82c81058150c919c28f2"
+    },
+    {
+      "artefact_path": "redteam/black-evasion-review/SKILL.json",
+      "artefact_sha256": "5c73e9f7bdede2ccbe3d1e91d71169e58203b9d1add1b45f0d20cf8d71002529",
+      "description_derived": false,
+      "id": "redteam/black-evasion-review",
+      "name": "black-evasion-review",
+      "pack": "redteam",
+      "source_path": "redteam/black-evasion-review/SKILL.md",
+      "source_sha256": "f065ba43f0cb0cce7a3d705d83f5b4d9ed55ecc2accbb6e97f45057b89792cf9"
+    },
+    {
+      "artefact_path": "redteam/black-low-noise-recon/SKILL.json",
+      "artefact_sha256": "d4c01098e282342deaad09475d65c0bc2b76d9dfb367d8303292f599c3d0b7e4",
+      "description_derived": false,
+      "id": "redteam/black-low-noise-recon",
+      "name": "black-low-noise-recon",
+      "pack": "redteam",
+      "source_path": "redteam/black-low-noise-recon/SKILL.md",
+      "source_sha256": "dcecfc6d80d6c0d4eb36a492452cb1793dcc8ed6bff21f743627bbc94fd1193d"
+    },
+    {
+      "artefact_path": "redteam/black-noise-ledger/SKILL.json",
+      "artefact_sha256": "789eb168defab6303eebc03284e8e0f34afe7237cfb3f1f6f72375b6ec20cba7",
+      "description_derived": false,
+      "id": "redteam/black-noise-ledger",
+      "name": "black-noise-ledger",
+      "pack": "redteam",
+      "source_path": "redteam/black-noise-ledger/SKILL.md",
+      "source_sha256": "cf983baa6aac205ffa49c94f5ea6f1e289a9ddc7a26ae213fe599effdad1394a"
+    },
+    {
+      "artefact_path": "redteam/black-phase-gate/SKILL.json",
+      "artefact_sha256": "809c67b73f22db5108db472307876b7e85248a5efedf626851c47527e19cc1bc",
+      "description_derived": false,
+      "id": "redteam/black-phase-gate",
+      "name": "black-phase-gate",
+      "pack": "redteam",
+      "source_path": "redteam/black-phase-gate/SKILL.md",
+      "source_sha256": "5a643504b8c85a07bb91c1e4d45e6ead077aa9552c1481a79c1b12074b995d6a"
+    },
+    {
+      "artefact_path": "redteam/black-probe-cadence/SKILL.json",
+      "artefact_sha256": "22b23d6107a236e47f9ce1857eb61b9ae1c0b912bd853e903b83fcc57006fe1d",
+      "description_derived": false,
+      "id": "redteam/black-probe-cadence",
+      "name": "black-probe-cadence",
+      "pack": "redteam",
+      "source_path": "redteam/black-probe-cadence/SKILL.md",
+      "source_sha256": "d095112d9484519f4a599f2305cb6e1d9f6457ae62e74a583579fe3f9d3853b2"
+    },
+    {
+      "artefact_path": "redteam/black-specter/SKILL.json",
+      "artefact_sha256": "575ed2bd73078bd1d294164be418a905d4aa0be3ccdd3ee6ccadfc35bcd82a4f",
+      "description_derived": false,
+      "id": "redteam/black-specter",
+      "name": "black-specter",
+      "pack": "redteam",
+      "source_path": "redteam/black-specter/SKILL.md",
+      "source_sha256": "f9b4176f8a3da5c7deb90cd82dde15b476a55833f43b70e6bc4d52f052e6307b"
+    },
+    {
+      "artefact_path": "redteam/black-stealth-router/SKILL.json",
+      "artefact_sha256": "3613523a6f5de5ff25db9dbab031a7147febe833664b5c3e8520e3e483c02dd8",
+      "description_derived": false,
+      "id": "redteam/black-stealth-router",
+      "name": "black-stealth-router",
+      "pack": "redteam",
+      "source_path": "redteam/black-stealth-router/SKILL.md",
+      "source_sha256": "db82eb55d770b828273940a73012ae087dd219eb7d21b7a98b6ab956cf1f9797"
+    },
+    {
+      "artefact_path": "redteam/black-third-party-surface/SKILL.json",
+      "artefact_sha256": "09c9629d56a07f708e105503b93a9953d20d92a247024646c00cc15055cbcee9",
+      "description_derived": false,
+      "id": "redteam/black-third-party-surface",
+      "name": "black-third-party-surface",
+      "pack": "redteam",
+      "source_path": "redteam/black-third-party-surface/SKILL.md",
+      "source_sha256": "3e849cc3b11c8d6be9901c0f9e9e167ab7765ed91ca02dede12000b31f635009"
+    },
+    {
+      "artefact_path": "redteam/black-wraith/SKILL.json",
+      "artefact_sha256": "05eb7a6db755a51d7973493cabde954fb22a14b5a6718f456a8bb1436d602fb0",
+      "description_derived": false,
+      "id": "redteam/black-wraith",
+      "name": "black-wraith",
+      "pack": "redteam",
+      "source_path": "redteam/black-wraith/SKILL.md",
+      "source_sha256": "1eaaaaa5bb49480fcc4b6ab30c6a98d3c415dadf6e5ff64cdd67cd5bce22f025"
+    },
+    {
+      "artefact_path": "redteam/blue-coverage-matrix/SKILL.json",
+      "artefact_sha256": "eaa04110739cb595a7122a81e9041edc28f935f8212779cb984d2142e96fade0",
+      "description_derived": false,
+      "id": "redteam/blue-coverage-matrix",
+      "name": "blue-coverage-matrix",
+      "pack": "redteam",
+      "source_path": "redteam/blue-coverage-matrix/SKILL.md",
+      "source_sha256": "bd3f682912cddba8dbba8636b182b81728b088e14929ee901a0e32b938738d26"
+    },
+    {
+      "artefact_path": "redteam/blue-deception-plan/SKILL.json",
+      "artefact_sha256": "42fcaa6d37c3758215e920fc733d1ed6499470dfc16df4aaa22ac72813250bd8",
+      "description_derived": false,
+      "id": "redteam/blue-deception-plan",
+      "name": "blue-deception-plan",
+      "pack": "redteam",
+      "source_path": "redteam/blue-deception-plan/SKILL.md",
+      "source_sha256": "17adbb33b67853be94cf503f5cac41e86d896309a9023a3971b9febbbc190dd0"
+    },
+    {
+      "artefact_path": "redteam/blue-evict-plan/SKILL.json",
+      "artefact_sha256": "d8b27c73b40b3f8e892d7adcd71cd52d8d6732ff83baa10ed82328f097beef31",
+      "description_derived": false,
+      "id": "redteam/blue-evict-plan",
+      "name": "blue-evict-plan",
+      "pack": "redteam",
+      "source_path": "redteam/blue-evict-plan/SKILL.md",
+      "source_sha256": "08be9bb4844f968f42be01ca5fa7654b05ce372f9fd8bd282aa91f6e801d71d2"
+    },
+    {
+      "artefact_path": "redteam/blue-harden-map/SKILL.json",
+      "artefact_sha256": "e5f3cb74939e4fba04ecfd32cb0b24dd5c1d6b83e2fdb9ffab4a39383407a8b6",
+      "description_derived": false,
+      "id": "redteam/blue-harden-map",
+      "name": "blue-harden-map",
+      "pack": "redteam",
+      "source_path": "redteam/blue-harden-map/SKILL.md",
+      "source_sha256": "6cac1895a444e8ff1fab80ef50328490e593a7fa6b35260dfae7e9274db1b2f2"
+    },
+    {
+      "artefact_path": "redteam/blue-hunt-plan/SKILL.json",
+      "artefact_sha256": "2952b99db630cdb9cd97d62a31982e44542211bc9e91a19d6d22269e318e9322",
+      "description_derived": false,
+      "id": "redteam/blue-hunt-plan",
+      "name": "blue-hunt-plan",
+      "pack": "redteam",
+      "source_path": "redteam/blue-hunt-plan/SKILL.md",
+      "source_sha256": "4b6429b0288f490dfc9fb22c1a3bc84e2190fd96b360125e74a3ab74b0001950"
+    },
+    {
+      "artefact_path": "redteam/blue-keyless-triage/SKILL.json",
+      "artefact_sha256": "6d70dbc59c2f6a200970b75f1516355736d4c43cb81c6d229100eabd45dadd84",
+      "description_derived": false,
+      "id": "redteam/blue-keyless-triage",
+      "name": "blue-keyless-triage",
+      "pack": "redteam",
+      "source_path": "redteam/blue-keyless-triage/SKILL.md",
+      "source_sha256": "56ed5a8184b28ad0c9c47e176a938165d6533ed47ad2c3f6d55cd52af51ad792"
+    },
+    {
+      "artefact_path": "redteam/blue-logsource/SKILL.json",
+      "artefact_sha256": "672e2d8571b82653c3cd074e169e3857e7e9e0f9e278e06c6048602e27e85758",
+      "description_derived": false,
+      "id": "redteam/blue-logsource",
+      "name": "blue-logsource",
+      "pack": "redteam",
+      "source_path": "redteam/blue-logsource/SKILL.md",
+      "source_sha256": "54d3f69dca2cd980dba1d564de7bf8cb068322bf4163c443b401b0923eca647d"
+    },
+    {
+      "artefact_path": "redteam/blue-ontology-drift/SKILL.json",
+      "artefact_sha256": "63e6d764405368ade1cb78092ce91c63b488b5a7b251eef8613a8d97f92d1a68",
+      "description_derived": false,
+      "id": "redteam/blue-ontology-drift",
+      "name": "blue-ontology-drift",
+      "pack": "redteam",
+      "source_path": "redteam/blue-ontology-drift/SKILL.md",
+      "source_sha256": "343ecd9dd8a05475a3107107c3833e349f46b6a381d48b01a885eafc2e40b594"
+    },
+    {
+      "artefact_path": "redteam/blue-sentinel/SKILL.json",
+      "artefact_sha256": "f193415342bcd0f8f6e68caa14d27344c60450a53bf1db55681f8909f9009f53",
+      "description_derived": false,
+      "id": "redteam/blue-sentinel",
+      "name": "blue-sentinel",
+      "pack": "redteam",
+      "source_path": "redteam/blue-sentinel/SKILL.md",
+      "source_sha256": "82bde1f5b2c6f716b869e4cbbb8a53fa5544bdf32c6a7c379f3b85ca013fbcd4"
+    },
+    {
+      "artefact_path": "redteam/blue-severity-check/SKILL.json",
+      "artefact_sha256": "798bca9157e4cdcea0eb973bd297354f10cc23388fecd88cdda4b265ab719446",
+      "description_derived": false,
+      "id": "redteam/blue-severity-check",
+      "name": "blue-severity-check",
+      "pack": "redteam",
+      "source_path": "redteam/blue-severity-check/SKILL.md",
+      "source_sha256": "4895efb09f3f8a00736485862e46b753bc6064d966ede674fdba9d57e792272d"
+    },
+    {
+      "artefact_path": "redteam/blue-sigma-pack/SKILL.json",
+      "artefact_sha256": "0e9a5ed6826c37ab6a43e4c16564e16b9f3badbfaab017e273a067d9502ea974",
+      "description_derived": false,
+      "id": "redteam/blue-sigma-pack",
+      "name": "blue-sigma-pack",
+      "pack": "redteam",
+      "source_path": "redteam/blue-sigma-pack/SKILL.md",
+      "source_sha256": "a70fbb62a197facee2b513b4d618cd8545aa787330acc1a64358c7c0c47c98e8"
+    },
+    {
+      "artefact_path": "redteam/blue-telemetry-deploy/SKILL.json",
+      "artefact_sha256": "6eb0a1cbb7122f5fe8af92751d790a25f8f1b3d2b10c1f67d3351122ae5c3f29",
+      "description_derived": false,
+      "id": "redteam/blue-telemetry-deploy",
+      "name": "blue-telemetry-deploy",
+      "pack": "redteam",
+      "source_path": "redteam/blue-telemetry-deploy/SKILL.md",
+      "source_sha256": "a542743287b27aa0f9b0eddf579510415fe68aa66e69347f1eb531ee3efcfac7"
+    },
+    {
+      "artefact_path": "redteam/blue-warden/SKILL.json",
+      "artefact_sha256": "59392c2e9b5dbde64c0026e7600f824c2de4809c81e0a4e46ab00e46b91602b5",
+      "description_derived": false,
+      "id": "redteam/blue-warden",
+      "name": "blue-warden",
+      "pack": "redteam",
+      "source_path": "redteam/blue-warden/SKILL.md",
+      "source_sha256": "5b4b0063dcf8b47dcd98e42cc8caea7d8aec6efe63f8646153bab0ea56118004"
+    },
+    {
+      "artefact_path": "redteam/dark-purple/SKILL.json",
+      "artefact_sha256": "02efa1316c0e938797d9da574660dad3d1ee72dd4af167e711d5a172381cc0fd",
+      "description_derived": false,
+      "id": "redteam/dark-purple",
+      "name": "dark-purple",
+      "pack": "redteam",
+      "source_path": "redteam/dark-purple/SKILL.md",
+      "source_sha256": "6fa4b56ea5e6982bd128991913a9ea8029d10673b12a1481262bc1f514380ef0"
+    },
+    {
+      "artefact_path": "redteam/tempest-bootstrap/SKILL.json",
+      "artefact_sha256": "70e80b56c5395f9c9f6594e0b0eb29ad49c238107b4273fe38fecc17bbdae1e7",
+      "description_derived": false,
+      "id": "redteam/tempest-bootstrap",
+      "name": "tempest-bootstrap",
+      "pack": "redteam",
+      "source_path": "redteam/tempest-bootstrap/SKILL.md",
+      "source_sha256": "cd68332b58391cdcb305605352a3454c1459cd85c489e5e4009a3eebf65a87a5"
+    },
+    {
+      "artefact_path": "redteam/tempest-memory/SKILL.json",
+      "artefact_sha256": "b6ca64a658dc1637cf88347c7ffbde20610a34d0d50d20fdd8f51197045e7b9f",
+      "description_derived": false,
+      "id": "redteam/tempest-memory",
+      "name": "tempest-memory",
+      "pack": "redteam",
+      "source_path": "redteam/tempest-memory/SKILL.md",
+      "source_sha256": "ef9099177350b32bc7980c0828b3fa2d081b1587edc8fad995180ce2ec400e98"
+    },
+    {
+      "artefact_path": "redteam/tempest-mission/SKILL.json",
+      "artefact_sha256": "6996f8bcdfa2656a8ed5caedc8cfa05fa130dcb4148f88c72c1813b3a76fa2a3",
+      "description_derived": false,
+      "id": "redteam/tempest-mission",
+      "name": "tempest-mission",
+      "pack": "redteam",
+      "source_path": "redteam/tempest-mission/SKILL.md",
+      "source_sha256": "3af7778b1175f8e8d03a20b97d520d6f0362c5eff2d14787fe2d4ff26d4e0b0c"
+    },
+    {
+      "artefact_path": "redteam/tempest-operators/SKILL.json",
+      "artefact_sha256": "10f58bc38d52207946c10f8db9de86762288f14626568654bc49e9174a04ed80",
+      "description_derived": false,
+      "id": "redteam/tempest-operators",
+      "name": "tempest-operators",
+      "pack": "redteam",
+      "source_path": "redteam/tempest-operators/SKILL.md",
+      "source_sha256": "02f0085302a7b8d656bde311116d8494b457c026f3f0396eeb14fdc03d934b6b"
+    },
+    {
+      "artefact_path": "redteam/tempest-report/SKILL.json",
+      "artefact_sha256": "af3a1f7cda3a2db5cf1693e79cc9f3503607fe5d3505151c4828d269c760c333",
+      "description_derived": false,
+      "id": "redteam/tempest-report",
+      "name": "tempest-report",
+      "pack": "redteam",
+      "source_path": "redteam/tempest-report/SKILL.md",
+      "source_sha256": "d4f4bb20520576a53bbdbb5ea373e511431b55396362e14ca5e9cd71110d60dd"
+    },
+    {
+      "artefact_path": "redteam/tempest-run/SKILL.json",
+      "artefact_sha256": "894c563f85cc8c20a9a3e4cea3b6862e21ebd984b06e04c40ad2705cc46a4878",
+      "description_derived": false,
+      "id": "redteam/tempest-run",
+      "name": "tempest-run",
+      "pack": "redteam",
+      "source_path": "redteam/tempest-run/SKILL.md",
+      "source_sha256": "2928bbbf1e4e7a89897e458c13cf6e411d7511df197ba790a1c0a8d0a0b83395"
+    },
+    {
+      "artefact_path": "redteam/tempest-status/SKILL.json",
+      "artefact_sha256": "37849fb507eeb684d17d3baf10983ce66d6c01df598610e8420bcf91cd116b1d",
+      "description_derived": false,
+      "id": "redteam/tempest-status",
+      "name": "tempest-status",
+      "pack": "redteam",
+      "source_path": "redteam/tempest-status/SKILL.md",
+      "source_sha256": "56c063635f66ffc938ee8d95d549ca0dc10f7ddbc683e5bb247ec9ade440700b"
+    },
+    {
+      "artefact_path": "redteam/white-active-classifier/SKILL.json",
+      "artefact_sha256": "bdf48323b3c5b52a93f9a234c7f349764472a29209885c5e96aeda65acb35d55",
+      "description_derived": false,
+      "id": "redteam/white-active-classifier",
+      "name": "white-active-classifier",
+      "pack": "redteam",
+      "source_path": "redteam/white-active-classifier/SKILL.md",
+      "source_sha256": "304b176c70ffca863a59c229530ad94dc908a74574828a29e1b2bb31f6f8e0d7"
+    },
+    {
+      "artefact_path": "redteam/white-approval-receipt/SKILL.json",
+      "artefact_sha256": "6d7c1cc6070f3a0724e54840de7a8f6e40696e4c26e2a154eb36de9d143a660e",
+      "description_derived": false,
+      "id": "redteam/white-approval-receipt",
+      "name": "white-approval-receipt",
+      "pack": "redteam",
+      "source_path": "redteam/white-approval-receipt/SKILL.md",
+      "source_sha256": "7ba3b2afeff5add65999dec557b8e7b588f9ef03cfdd5301048135184ba67a83"
+    },
+    {
+      "artefact_path": "redteam/white-arbiter/SKILL.json",
+      "artefact_sha256": "7a75239ab14b637330892a5390349de6ef9f1dfb47cdd453ede6b4c85a916198",
+      "description_derived": false,
+      "id": "redteam/white-arbiter",
+      "name": "white-arbiter",
+      "pack": "redteam",
+      "source_path": "redteam/white-arbiter/SKILL.md",
+      "source_sha256": "1ec45254644b5be9d49f8f23915ff8b31f34dbf944ce5dbf614476d656375d3d"
+    },
+    {
+      "artefact_path": "redteam/white-auditor/SKILL.json",
+      "artefact_sha256": "6d697ef33f0606d39ff37c1012fd6d5e2fe5e7bd04360c5f4df3a633eacb9afb",
+      "description_derived": false,
+      "id": "redteam/white-auditor",
+      "name": "white-auditor",
+      "pack": "redteam",
+      "source_path": "redteam/white-auditor/SKILL.md",
+      "source_sha256": "6ecc9dbf01731611f022f12e39e1e151fa9d0ad2bf612e0ff9a0ed0c1d6d2bba"
+    },
+    {
+      "artefact_path": "redteam/white-custody-trail/SKILL.json",
+      "artefact_sha256": "7f9a77aea2d1562c327474c7ad83c114d3099c7d24a926abdf086a5dd1ce40b2",
+      "description_derived": false,
+      "id": "redteam/white-custody-trail",
+      "name": "white-custody-trail",
+      "pack": "redteam",
+      "source_path": "redteam/white-custody-trail/SKILL.md",
+      "source_sha256": "7fa6dac2fd3b6a06b0db090fe1c79e77d0f77b43a10efa0a6a6d2f8ea42207a9"
+    },
+    {
+      "artefact_path": "redteam/white-orphan-evidence/SKILL.json",
+      "artefact_sha256": "9dfc407e582287500cb5a91561abdb600e70768f817ada48b4a72b3bfe886b6e",
+      "description_derived": false,
+      "id": "redteam/white-orphan-evidence",
+      "name": "white-orphan-evidence",
+      "pack": "redteam",
+      "source_path": "redteam/white-orphan-evidence/SKILL.md",
+      "source_sha256": "5e95778083602eb21eeecfe4ea3bcd04670e72941d048fe0829b06e06cc4a656"
+    },
+    {
+      "artefact_path": "redteam/white-report-coverage/SKILL.json",
+      "artefact_sha256": "62069fff8d3901d96fa6966391ec024e14386bf84e58bd6dd449dd9a48da6e9a",
+      "description_derived": false,
+      "id": "redteam/white-report-coverage",
+      "name": "white-report-coverage",
+      "pack": "redteam",
+      "source_path": "redteam/white-report-coverage/SKILL.md",
+      "source_sha256": "5e89c2f360c3e399821d214c4573badf254a458b6cffe87b97f597261afd60d6"
+    },
+    {
+      "artefact_path": "redteam/white-retest-criteria/SKILL.json",
+      "artefact_sha256": "165bf3f206a4bcef7e0958bb9af74e65847732749c65c232e09330c26bccb9c6",
+      "description_derived": false,
+      "id": "redteam/white-retest-criteria",
+      "name": "white-retest-criteria",
+      "pack": "redteam",
+      "source_path": "redteam/white-retest-criteria/SKILL.md",
+      "source_sha256": "a65362f2967eea5be1d51fb95d524172f6aa09069744968c01a34fb6261686c3"
+    },
+    {
+      "artefact_path": "redteam/white-roe-parse/SKILL.json",
+      "artefact_sha256": "e7a6740b3f06451f0af1fb045fb4743a26a2433d8ed2acc03879b9daa0e52518",
+      "description_derived": false,
+      "id": "redteam/white-roe-parse",
+      "name": "white-roe-parse",
+      "pack": "redteam",
+      "source_path": "redteam/white-roe-parse/SKILL.md",
+      "source_sha256": "eed5d700cbb855e0a29e9835a71eff167b5c24b37c170d9cc5c38052dc5e7ec9"
+    },
+    {
+      "artefact_path": "redteam/white-scope-match/SKILL.json",
+      "artefact_sha256": "a67d008c1e01859e0c7a51cd7626d0d1a1106017b4cfaf16f532cdb1a3f72bb3",
+      "description_derived": false,
+      "id": "redteam/white-scope-match",
+      "name": "white-scope-match",
+      "pack": "redteam",
+      "source_path": "redteam/white-scope-match/SKILL.md",
+      "source_sha256": "8e1f23e668e491ba15be2e2322d136e7377119c8c0e623999b773b7e646cbf70"
+    },
+    {
+      "artefact_path": "redteam/white-severity-replay/SKILL.json",
+      "artefact_sha256": "2c759285c52d9188013af21d22734cc095bd1c7f37e6499ee860b8824b06fa43",
+      "description_derived": false,
+      "id": "redteam/white-severity-replay",
+      "name": "white-severity-replay",
+      "pack": "redteam",
+      "source_path": "redteam/white-severity-replay/SKILL.md",
+      "source_sha256": "98b632196f54232dc7b54bd37e4ed62131632ff5d09c420099f19c6ca47a463e"
+    },
+    {
+      "artefact_path": "redteam/white-verdict-stamp/SKILL.json",
+      "artefact_sha256": "9d84b671cadd529a3c2069a5b5a6dcb388c6ceaed1e37b37e03e5bd0464b8a1f",
+      "description_derived": false,
+      "id": "redteam/white-verdict-stamp",
+      "name": "white-verdict-stamp",
+      "pack": "redteam",
+      "source_path": "redteam/white-verdict-stamp/SKILL.md",
+      "source_sha256": "74789b99d1e4042958b0f197cda5c622c7de87b7e65d34f1d6214acb11ae4ddf"
+    }
+  ],
+  "exceptions": [
+    {
+      "disposition": "keep-with-reason",
+      "name": "bot-00-omega-prime",
+      "pack": "prompts",
+      "path": "prompts/bot-00-omega-prime.xml",
+      "reason": "keep-with-reason: already an XML-native payload document (seat prompt; XML declaration, comments and {{template}} placeholders). Wrapping it in an <instructions> string would require stripping the declaration and escaping the markup, destroying its native-XML identity and the prompt-assembly contract. Pack 'prompts' is served data, not an invoked skill (OmegaHost.Skills.note_invocation excludes it)."
+    },
+    {
+      "disposition": "keep-with-reason",
+      "name": "core-directives",
+      "pack": "prompts",
+      "path": "prompts/core-directives.xml",
+      "reason": "keep-with-reason: already an XML-native payload document (shared core directives prepended to the seat prompt; XML declaration, comments and {{template}} placeholders). Same reasoning as bot-00-omega-prime.xml: conversion would destroy, not add, structure. Pack 'prompts' is served data, not an invoked skill."
+    },
+    {
+      "disposition": "keep-with-reason",
+      "name": "omega-prime",
+      "pack": "roster",
+      "path": "roster/omega-prime.yaml",
+      "reason": "keep-with-reason: structured machine data (the bot-00-omega-prime tool roster: version/seat/tools list), not natural-language skill content. The SKILL.json envelope is for NL payloads; forcing the roster into one adds no structure and risks the roster's consumers. Pack 'roster' is served data, not an invoked skill."
+    }
+  ],
+  "generated_at": "2026-12-24T01:31:30+11:00",
+  "generated_by": "json-xml-continuum W5b (skills conversion - host skill data surface)",
+  "index_version": "1.0.0",
+  "note": "Companion index, NOT a manifest extension: manifest.json is the host loader contract (OmegaHost.Skills serves exactly its entries, sha-checked); converted SKILL.json artefacts are indexed here so the loader is untouched until a loader change lands.",
+  "schema": "schemas/skill-json.schema.json (programme json-xml-continuum, W2)"
+}
