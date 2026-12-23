@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "muse-session-provider"
+version = "1.4.1"
+description = "The Muse session-provider adapter (Provider-in-Reverse): whole Muse sessions dispatched asynchronously, store-and-forward, extracted from the kanbanos-bridge monolith in Wave 2 of the Session Provider into the Omega-Prime repo programme."
+requires-python = ">=3.11"
+# R-5 (Wave 1 census): bridge.py's header claimed "stdlib only", but
+# canonical_prompt_hash — on the dispatch hot path — lazily imports
+# lxml, as do both XML validators. Declared here, honestly.
+dependencies = ["lxml>=5.2"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# F-7: schemas ship as package data so a pip-installed deployment
+# resolves them package-locally (see xml_hooks._schemas_dir);
+# the component-level schemas/ copy serves the checkout layout.
+[tool.setuptools.package-data]
+muse_session_provider = ["schemas/*.xsd"]

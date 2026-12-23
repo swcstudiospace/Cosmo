@@ -1,0 +1,20 @@
+[Unit]
+Description=KanbanOS peer bridge + Muse session-provider adapter (Dual-Harness W6/W7, Muse side)
+After=network.target
+
+[Service]
+# HOME pinned like the other harness units: services run as root with
+# HOME=/home/hatch, and the bridge resolves its token files, the NATS auth
+# token and its run/ state from $HOME-relative paths.
+Environment=HOME=/home/hatch
+Environment=KBRIDGE_HOME=/home/hatch/workspace/harness/kanbanos-bridge
+Environment=KBRIDGE_PORT=18743
+EnvironmentFile=-/home/hatch/workspace/harness/kanbanos-bridge/run/bridge.env
+WorkingDirectory=/home/hatch/workspace/harness/kanbanos-bridge
+ExecStart=/usr/bin/python3 -m muse_session_provider.server
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

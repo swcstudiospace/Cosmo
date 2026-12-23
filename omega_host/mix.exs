@@ -21,7 +21,7 @@ defmodule OmegaHost.MixProject do
   def application do
     [
       mod: {OmegaHost.Application, []},
-      extra_applications: [:logger, :runtime_tools, :inets, :crypto]
+      extra_applications: [:logger, :runtime_tools, :inets, :crypto, :xmerl]
     ]
   end
 

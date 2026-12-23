@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- KanbanOS Bridge event envelope schema, version 1.0 (feature 6).
+     Validates the outbound `xml` envelope carried on every event:
+     <event> with mechanically typed <field>/<item> children. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           elementFormDefault="qualified">
+  <xs:simpleType name="valueType">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="string"/>
+      <xs:enumeration value="number"/>
+      <xs:enumeration value="boolean"/>
+      <xs:enumeration value="null"/>
+      <xs:enumeration value="object"/>
+      <xs:enumeration value="array"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="nodeType" mixed="true">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="field" type="nodeType"/>
+      <xs:element name="item" type="nodeType"/>
+    </xs:choice>
+    <xs:attribute name="name" type="xs:string"/>
+    <xs:attribute name="type" type="valueType" use="required"/>
+  </xs:complexType>
+  <xs:element name="event">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="field" type="nodeType"/>
+      </xs:choice>
+      <xs:attribute name="class" type="xs:string" use="required"/>
+      <xs:attribute name="dispatch_id" type="xs:string" use="required"/>
+      <xs:attribute name="seq" type="xs:integer" use="required"/>
+      <xs:attribute name="author" type="xs:string" use="required"/>
+      <xs:attribute name="ts" type="xs:string" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

@@ -18,7 +18,10 @@ defmodule OmegaHost.KeptToolsTest do
              "ult_status",
              "ult_ship_assess",
              "ult_sessions_list",
-             "ult_session_get"
+             "ult_session_get",
+             "skill_read",
+             "forge_run",
+             "dispatch"
            ]
 
     assert {:error, why} = KeptTools.run("mob_device_list")
