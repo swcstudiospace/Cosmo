@@ -25,8 +25,10 @@ bazel build //...
 bazel test //...
 ```
 
-Personal flags, such as a remote cache, go in `user.bazelrc` at the repository root. It is read when present
-and must not be committed.
+Personal flags, such as a remote cache, go in `.bazelrc` in your home directory (`$HOME/.bazelrc`), which
+Bazel reads automatically. Do not put a personal rc file in the workspace: Bazel loads rc files before any
+target is reviewed, so a committed workspace rc file would run on every machine that checks the tree out.
+CI refuses a committed `user.bazelrc`.
 
 ## Add a target
 
@@ -39,14 +41,15 @@ and must not be committed.
 
 ## Lockfile policy
 
-`.bazelrc` sets `--lockfile_mode=error`, so a build never rewrites the lockfile. CI runs
-`bazel mod deps --lockfile_mode=update` and fails if `MODULE.bazel.lock` changes, which means the committed
-lockfile is stale.
+`.bazelrc` sets `--lockfile_mode=error`, so a build never rewrites the lockfile: a stale or incomplete
+committed lockfile fails the build instead. CI checks that `MODULE.bazel.lock` is committed without running
+Bazel (resolving the module graph would execute module-extension code from the change under review), and
+the build and test steps then enforce its freshness under `--lockfile_mode=error`.
 
 ## CI
 
 `.github/workflows/bazel.yml` checks out with `persist-credentials: false`, sets up Bazel with a pinned
-`bazel-contrib/setup-bazel`, checks the lockfile, then runs `bazel build //... --config=ci` and
+`bazel-contrib/setup-bazel`, checks that the lockfile is committed, then runs `bazel build //... --config=ci` and
 `bazel test //... --config=ci`. Actions are pinned to full commit SHAs, as the organisation's pin policy
 requires.
 

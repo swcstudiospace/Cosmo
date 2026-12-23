@@ -12,5 +12,9 @@ test --test_output=errors
 build:ci --curses=no --color=no
 test:ci --curses=no --color=no
 
-# Developer-local overrides (remote cache, extra flags). Never committed.
-try-import %workspace%/user.bazelrc
+# Developer-local overrides (remote cache, extra flags) belong in
+# $HOME/.bazelrc, which Bazel reads automatically. A personal rc file is
+# never imported from the workspace: a committed copy would be loaded by
+# every Bazel invocation on any machine that checks the tree out, before
+# any target is reviewed, so workspace-local rc files are not imported
+# here and must not be committed (CI refuses a committed user.bazelrc).
