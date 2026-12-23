@@ -26,7 +26,7 @@ defmodule OmegaHostWeb.TelemetryLive do
     {:ok,
      socket
      |> assign(:active, :telemetry)
-     |> assign(:page_title, "Telemetry · Omega Prime Console")
+     |> assign(:page_title, "Telemetry · Cosmo Console")
      |> assign(:limit, @limit)
      |> load()}
   end

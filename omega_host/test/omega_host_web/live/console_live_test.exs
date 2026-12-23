@@ -13,7 +13,7 @@ defmodule OmegaHostWeb.ConsoleLiveTest do
   test "continuum page renders with the ledger's unavailable state", %{conn: conn} do
     {:ok, _view, html} = live(conn, ~p"/console")
 
-    assert html =~ "Omega Prime"
+    assert html =~ "Cosmo"
     assert html =~ "Continuum"
     assert html =~ "Needs attention"
     assert html =~ "ledger unavailable"

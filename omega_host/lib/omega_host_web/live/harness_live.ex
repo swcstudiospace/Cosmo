@@ -29,7 +29,7 @@ defmodule OmegaHostWeb.HarnessLive do
     {:ok,
      socket
      |> assign(:active, :harness)
-     |> assign(:page_title, "Harness · Omega Prime Console")
+     |> assign(:page_title, "Harness · Cosmo Console")
      |> assign(:principal, "operator")
      |> assign(:result, nil)
      |> load(params["graph"])}
