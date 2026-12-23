@@ -98,7 +98,7 @@ defmodule Mix.Tasks.Skills.Build do
             raise "skills.build --check: no existing manifest at #{manifest_path} to compare against"
 
           existing_manifest(manifest_path) != manifest ->
-            raise "skills.build --check: manifest on disk disagrees with the tree at #{root} (#{length(entries)} files found, count/carry_version included) — run `mix skills.build`"
+            raise "skills.build --check: manifest on disk disagrees with the tree at #{root} (#{length(entries)} files found, count/carry_version included) — run `mix skills.build` (add `--force` only for an intentional recount if the count changed, since plain `mix skills.build` refuses a recount)"
 
           true ->
             Mix.shell().info(
@@ -240,7 +240,11 @@ defmodule Mix.Tasks.Skills.Build do
       # call (tool, server and command), with a boundary after the
       # command so /omega-<name>-foo does not satisfy /omega-<name>,
       # and not placed under a negation.
-      stripped = Regex.replace(~r/<!--.*?-->/s, body_text, "")
+      stripped =
+        case strip_html_comments(body_text) do
+          {:ok, text} -> text
+          {:error, :unterminated_comment} -> raise "skill at #{rel} has an unterminated HTML comment in its body"
+        end
       expected_command = "/omega-" <> doc["name"]
 
       pattern =
@@ -254,15 +258,76 @@ defmodule Mix.Tasks.Skills.Build do
     :ok
   end
 
+  # Depth-aware HTML comment strip: nested "<!--" increments depth so
+  # a call after the inner "-->" but inside the outer comment stays
+  # stripped; an unterminated comment is an error, never a pass.
+  defp strip_html_comments(text), do: strip_html_comments(text, 0, "")
+
+  defp strip_html_comments("", 0, acc), do: {:ok, acc}
+  defp strip_html_comments("", _depth, _acc), do: {:error, :unterminated_comment}
+
+  defp strip_html_comments("<!--" <> rest, depth, acc),
+    do: strip_html_comments(rest, depth + 1, acc)
+
+  defp strip_html_comments("-->" <> rest, depth, acc) when depth > 0,
+    do: strip_html_comments(rest, depth - 1, acc)
+
+  defp strip_html_comments(<<char::utf8, rest::binary>>, 0, acc),
+    do: strip_html_comments(rest, 0, acc <> <<char::utf8>>)
+
+  defp strip_html_comments(<<_char::utf8, rest::binary>>, depth, acc),
+    do: strip_html_comments(rest, depth, acc)
+
   defp body_link_targets(text) do
     markdown = Regex.scan(~r/\]\(([^)\s]+)\)/, text) |> Enum.map(fn [_, t] -> t end)
-    backticked = Regex.scan(~r/`((?:\.\.\/)+[\w.\/-]+\.(?:md|json))`/, text) |> Enum.map(fn [_, t] -> t end)
+
+    backticked =
+      Regex.scan(~r/`([^`\s]+)`/, text)
+      |> Enum.map(fn [_, t] -> t end)
+      |> Enum.filter(&backticked_link?/1)
 
     (markdown ++ backticked)
-    |> Enum.map(fn t -> t |> String.split("#") |> hd() end)
-    |> Enum.filter(&(String.ends_with?(&1, ".md") or String.ends_with?(&1, ".json")))
-    |> Enum.reject(&String.contains?(&1, "://"))
-    |> Enum.reject(&String.starts_with?(&1, "/"))
+    |> Enum.map(&normalize_link_target/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  # Normalize before the extension/containment checks so encoded
+  # ("%2e%2e%2fsecret.md"), backslash ("..\secret.md"), and
+  # query-suffixed ("evil.md?x=.md") targets cannot evade extraction
+  # while a downstream renderer resolves the decoded path.
+  defp normalize_link_target(target) do
+    path = decoded_link(target)
+
+    cond do
+      path == "" or String.contains?(path, "://") or String.starts_with?(path, "/") ->
+        nil
+
+      String.ends_with?(path, ".md") or String.ends_with?(path, ".json") ->
+        path
+
+      true ->
+        nil
+    end
+  end
+
+  defp backticked_link?(target),
+    do: target |> decoded_link() |> String.starts_with?("../")
+
+  defp decoded_link(target) do
+    target
+    |> String.replace("\\", "/")
+    |> percent_decode_all()
+    |> String.split(["#", "?"])
+    |> hd()
+  end
+
+  defp percent_decode_all(text),
+    do: Enum.reduce(1..3, text, fn _, acc -> decode_percent(acc) end)
+
+  defp decode_percent(text) do
+    Regex.replace(~r/%([0-9A-Fa-f]{2})/, text, fn _, hex ->
+      <<String.to_integer(hex, 16)>>
+    end)
   end
 
   # True when any match of the pattern is not under a negation
@@ -285,7 +350,10 @@ defmodule Mix.Tasks.Skills.Build do
     # alone do not end it, so "Never\nCall" stays negated while a
     # positive call after ";"/":"/"but" is not masked by an earlier
     # negation in a previous clause.
-    sentence = window |> String.split(~r/[.!?;:]|\bbut\b/i) |> List.last()
+    # Only strong boundaries (. ! ? paragraph "but") end negation
+    # scope: a ";" or ":" clause separator must not clear a negation
+    # governing the match ("Never call anything; Call ..." stays negated).
+    sentence = window |> String.split(~r/[.!?]|\bbut\b|\n\s*\n/i) |> List.last()
 
     if Regex.match?(~r/(?:\bnot\b|\bnever\b|n't)/i, sentence || "") do
       positive_match?(rest, text, start + len)
@@ -356,14 +424,31 @@ defmodule Mix.Tasks.Skills.Build do
       {:ok, _stat} ->
         canonical_parts(rest, candidate, depth)
 
+      {:error, :enoent} ->
+        # A missing intermediate/final component cannot be a symlink,
+        # so resolve the remaining suffix lexically (handling "..")
+        # over the already-resolved prefix instead of failing: a
+        # lexically-inside path to a not-yet-created file is inside.
+        {:ok, canonical_lexical([part | rest], candidate)}
+
       {:error, reason} ->
         {:error, reason}
     end
   end
 
+  defp canonical_lexical([], acc), do: acc
+  defp canonical_lexical([".." | rest], acc), do: canonical_lexical(rest, Path.dirname(acc))
+  defp canonical_lexical(["." | rest], acc), do: canonical_lexical(rest, acc)
+  defp canonical_lexical(["" | rest], acc), do: canonical_lexical(rest, acc)
+  defp canonical_lexical(["/" | rest], _acc), do: canonical_lexical(rest, "/")
+
+  defp canonical_lexical([part | rest], acc),
+    do: canonical_lexical(rest, Path.join(acc, part))
+
   defp valid_segment?(segment) when is_binary(segment) do
-    Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\z/, segment) and
-      segment not in [".", ".."]
+    # Kebab-case only, matching every carried name: no uppercase,
+    # underscores, dots, or empty hyphen segments.
+    Regex.match?(~r/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/, segment)
   end
 
   defp valid_segment?(_segment), do: false

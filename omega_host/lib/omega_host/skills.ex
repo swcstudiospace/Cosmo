@@ -42,16 +42,26 @@ defmodule OmegaHost.Skills do
   end
 
   @carry_version "2.0.0"
+  # Major-version gate: 2.0.0 is current; 1.0.0 manifests are served
+  # read-only as a legacy fallback until an atomic relaunch with a
+  # regenerated 2.0.0 manifest. Any other major, or a count mismatch,
+  # is refused — regenerate with `mix skills.build` and relaunch
+  # atomically rather than serving a mixed-version tree.
+  @supported_carry_versions ["1.0.0", @carry_version]
   @known_packs ["core", "redteam", "prime-agent", "prompts", "commands", "roster"]
+  # Bare names de-prefixing collided between core and commands; these
+  # (and only these) resolve bare/legacy-omega forms to the core entry.
+  @twin_names ~w(desk-bootstrap desk-doctor desk-gateway lead-pack security-secrets-handling security-supply-chain verification-receipts)
+  @invocable_packs ["core", "redteam", "prime-agent", "commands"]
 
   @doc "All carried entries (manifest order)."
   def list do
     case manifest() do
       {:ok, %{"entries" => entries} = decoded} when is_list(entries) ->
         cond do
-          decoded["carry_version"] != @carry_version ->
+          decoded["carry_version"] not in @supported_carry_versions ->
             {:error,
-             "manifest carry_version #{inspect(decoded["carry_version"])} does not match expected #{inspect(@carry_version)}"}
+             "manifest carry_version #{inspect(decoded["carry_version"])} is not a supported major version (supported: #{Enum.join(@supported_carry_versions, ", ")}; current: #{inspect(@carry_version)}) — regenerate with `mix skills.build` and relaunch atomically"}
 
           decoded["count"] != length(entries) ->
             {:error,
@@ -151,9 +161,13 @@ defmodule OmegaHost.Skills do
   # name in >1 pack) key by pack-scoped id (`skill:<pack>/<name>`)
   # so core doctrine and the commands stub never merge.
   defp note_invocation(%{"pack" => pack} = entry, correlation, entries)
-       when pack in ["core", "redteam", "prime-agent", "commands"] do
+       when pack in @invocable_packs do
+    # Twin status counts only invocable packs: prompts/roster entries
+    # are never recorded, so they must not flip a core/commands key
+    # from `skill:<name>` to `skill:<pack>/<name>`.
     twin_names =
       entries
+      |> Enum.filter(&(&1["pack"] in @invocable_packs))
       |> Enum.frequencies_by(& &1["name"])
       |> Enum.filter(fn {_name, count} -> count > 1 end)
       |> Enum.map(fn {name, _count} -> name end)
@@ -187,7 +201,14 @@ defmodule OmegaHost.Skills do
   # core/prime, prompts/bot-00-omega-prime -> prompts/bot-00-prime,
   # roster/omega-prime -> roster/prime. Generic rule plus the
   # mid-name bot-00 case.
-  @doc "Canonical (current) id for a legacy omega-prefixed id or bare name."
+  @doc """
+  Canonical form of a legacy omega-prefixed id or bare name. For a
+  pack-scoped id (`"<known-pack>/<name>"`) the result is the current
+  pack-scoped id. For a bare name the result is the canonical *bare
+  name*, not a pack-scoped id — callers must not treat it as an id
+  or use it to look an entry up directly; resolve bare names through
+  `read/2`, which reports ambiguity for multi-pack collisions.
+  """
   def canonical_id(id) when is_binary(id) do
     # Only a known single-segment pack deprefixes its name segment;
     # extra segments or an unknown/legacy pack segment never alias
@@ -237,18 +258,25 @@ defmodule OmegaHost.Skills do
           stripped in ["commands", "prime"] ->
             unique_by(entries, &(&1["name"] == stripped))
 
-          true ->
-            # Bare legacy omega- forms resolve only to a core twin;
-            # commands-only names stay reachable only by pack-scoped id.
+          stripped in @twin_names ->
             Enum.find(entries, &(&1["name"] == stripped and &1["pack"] == "core"))
+
+          # Otherwise a legacy bare form resolves only when the name is
+          # unique to core; a unique non-core name stays pack-scoped
+          # only, and any multi-pack collision returns nil so `read/2`
+          # reports ambiguity instead of silently picking a pack.
+          true ->
+            unique_by(entries, &(&1["name"] == stripped and &1["pack"] == "core"))
         end
 
       name in ["commands", "prime"] ->
         unique_by(entries, &(&1["name"] == name))
 
+      name in @twin_names ->
+        Enum.find(entries, &(&1["name"] == name and &1["pack"] == "core"))
+
       true ->
-        Enum.find(entries, &(&1["name"] == name and &1["pack"] == "core")) ||
-          unique_by(entries, &(&1["name"] == name))
+        unique_by(entries, &(&1["name"] == name))
     end
   end
 
@@ -282,8 +310,11 @@ defmodule OmegaHost.Skills do
             {:error, "skill #{inspect(id)} has no body.content prompt XML"}
         end
 
-      {:error, _} = error ->
-        error
+      {:error, reason} ->
+        # Wrap read/manifest failures so callers (and assembled_prompt,
+        # which passes this through) can distinguish a manifest/read
+        # failure for this id from a missing-skill/malformed-body error.
+        {:error, "skill #{inspect(id)} could not be read (manifest/read): #{reason}"}
     end
   end
 
@@ -292,7 +323,15 @@ defmodule OmegaHost.Skills do
   # opening/closing tag is malformed rather than silently
   # returned wrapped. Unwrapped bodies pass through unchanged.
   defp unwrap_content(body) do
-    trimmed = body |> String.trim_leading() |> String.trim_trailing()
+    # A BOM/zero-width prefix is not content; a body with no opening
+    # wrapper is malformed for prompt_xml, never passed through raw.
+    trimmed =
+      body
+      |> String.replace_prefix("\uFEFF", "")
+      |> String.trim_leading()
+      |> String.trim_trailing()
+      |> String.replace_prefix("\uFEFF", "")
+
     opens = String.starts_with?(trimmed, "<content>")
     closes = String.ends_with?(trimmed, "</content>")
 
@@ -305,11 +344,8 @@ defmodule OmegaHost.Skills do
 
         {:ok, inner |> strip_one_leading_newline() |> strip_one_trailing_newline()}
 
-      opens or closes ->
-        :error
-
       true ->
-        {:ok, trimmed}
+        :error
     end
   end
 
@@ -370,8 +406,8 @@ defmodule OmegaHost.Skills do
             {:error, "roster skill is not valid SKILL.json"}
         end
 
-      {:error, _} = error ->
-        error
+      {:error, reason} ->
+        {:error, "roster skill could not be read (manifest/read): #{reason}"}
     end
   end
 
@@ -387,7 +423,9 @@ defmodule OmegaHost.Skills do
       trimmed = String.trim(line)
 
       cond do
-        trimmed == "" or String.starts_with?(trimmed, "#") ->
+        trimmed == "" or trimmed == "---" or String.starts_with?(trimmed, "#") ->
+          # A YAML document separator must not silently truncate the
+          # tool list; skip it and keep collecting list items.
           {:cont, acc}
 
         match = Regex.run(~r/\A-\s+([^\s#]+)/, trimmed) ->

@@ -112,7 +112,10 @@ defmodule OmegaHost.SkillsTest do
         pattern =
           ~r/Call\s+the\s+`?omega_command`?\s+tool\s+of\s+the\s+`?omega-prime`?\s+MCP\s+server\s+with\s+`?command`?\s+set\s+to\s+`?#{Regex.escape("/omega-" <> entry["name"])}`?(?![A-Za-z0-9_-])/
 
-        assert Regex.match?(pattern, stripped),
+        # Negation-aware, mirroring skills.build: a match governed by
+        # a negation since the last strong boundary (. ! ? paragraph
+        # "but") does not count, so a negated-only body fails here too.
+        assert positive_command_call?(stripped, pattern),
                "#{entry["id"]} body must contain the exact `omega_command` call to `/omega-#{entry["name"]}` on the `omega-prime` MCP server"
       end
     end
@@ -414,10 +417,20 @@ defmodule OmegaHost.SkillsTest do
       {:ok, _stat} ->
         canonical_parts(rest, candidate, depth)
 
+      {:error, :enoent} ->
+        {:ok, canonical_lexical([part | rest], candidate)}
+
       {:error, reason} ->
         {:error, reason}
     end
   end
+
+  defp canonical_lexical([], acc), do: acc
+  defp canonical_lexical([".." | rest], acc), do: canonical_lexical(rest, Path.dirname(acc))
+  defp canonical_lexical(["." | rest], acc), do: canonical_lexical(rest, acc)
+  defp canonical_lexical(["" | rest], acc), do: canonical_lexical(rest, acc)
+  defp canonical_lexical(["/" | rest], _acc), do: canonical_lexical(rest, "/")
+  defp canonical_lexical([part | rest], acc), do: canonical_lexical(rest, Path.join(acc, part))
 
   test "carried-tree containment refuses a symlink escape masked by .. and a decoy" do
     tmp = Path.join(System.tmp_dir!(), "omega-host-skills-tree-#{:erlang.unique_integer([:positive])}")
@@ -445,18 +458,65 @@ defmodule OmegaHost.SkillsTest do
     end
   end
 
+  # Mirrors skills.build positive_command_call?/2: only strong
+  # boundaries (. ! ? paragraph "but") end negation scope.
+  defp positive_command_call?(text, pattern) do
+    Enum.any?(Regex.scan(pattern, text, return: :index), fn [{start, _len} | _] ->
+      sentence =
+        text
+        |> binary_part(0, start)
+        |> String.split(~r/[.!?]|\bbut\b|\n\s*\n/i)
+        |> List.last()
+
+      not Regex.match?(~r/(?:\bnot\b|\bnever\b|n't)/i, sentence || "")
+    end)
+  end
+
+  # Mirrors skills.build body_link_targets/1: normalize (backslash,
+  # repeated percent-decoding, query/fragment strip) before checks.
   defp body_link_targets(text) do
     markdown =
       Regex.scan(~r/\]\(([^)\s]+)\)/, text) |> Enum.map(fn [_, t] -> t end)
 
     backticked =
-      Regex.scan(~r/`((?:\.\.\/)+[\w.\/-]+\.(?:md|json))`/, text)
+      Regex.scan(~r/`([^`\s]+)`/, text)
       |> Enum.map(fn [_, t] -> t end)
+      |> Enum.filter(&(decoded_link(&1) |> String.starts_with?("../")))
 
     (markdown ++ backticked)
-    |> Enum.map(fn t -> t |> String.split("#") |> hd() end)
-    |> Enum.filter(&(String.ends_with?(&1, ".md") or String.ends_with?(&1, ".json")))
-    |> Enum.reject(&String.contains?(&1, "://"))
-    |> Enum.reject(&String.starts_with?(&1, "/"))
+    |> Enum.map(&normalize_link_target/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp normalize_link_target(target) do
+    path = decoded_link(target)
+
+    cond do
+      path == "" or String.contains?(path, "://") or String.starts_with?(path, "/") ->
+        nil
+
+      String.ends_with?(path, ".md") or String.ends_with?(path, ".json") ->
+        path
+
+      true ->
+        nil
+    end
+  end
+
+  defp decoded_link(target) do
+    target
+    |> String.replace("\\", "/")
+    |> percent_decode_all()
+    |> String.split(["#", "?"])
+    |> hd()
+  end
+
+  defp percent_decode_all(text),
+    do: Enum.reduce(1..3, text, fn _, acc -> decode_percent(acc) end)
+
+  defp decode_percent(text) do
+    Regex.replace(~r/%([0-9A-Fa-f]{2})/, text, fn _, hex ->
+      <<String.to_integer(hex, 16)>>
+    end)
   end
 end
