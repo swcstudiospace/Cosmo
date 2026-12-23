@@ -1,0 +1,199 @@
+defmodule OmegaHost.DataMesh.Registry do
+  @moduledoc """
+  The Data Mesh Continuum's registry store (W1 design §3): the two
+  additive ledger tables the mesh adds to the kernel's four.
+
+  The kernel schema rule is obeyed (SPEC §9, the Learning Store's
+  pattern): **additive only** — new tables, never altered columns on
+  `continuum_graphs` / `continuum_transitions` / `continuum_receipts`
+  / `continuum_snapshots`. Every DDL statement is
+  `CREATE TABLE IF NOT EXISTS`, so `ensure_tables/0` is idempotent.
+
+    * `continuum_data_products` — one row per data product:
+      `product_id, owner, domain, description, graph_id,
+      registered_at`. The `graph_id` is the product's continuum
+      graph, `data-mesh/<product>`.
+    * `continuum_data_contracts` — one row per quality-contract
+      version: `contract_id, product_id, dataset, version,
+      contract_ref, declared_at`. The contract *body* stays an
+      artefact; `contract_ref` is its registry entry — the artefact
+      path plus the `sha256:` of its content, composed by
+      `contract_row/1`.
+
+  Both tables are **insert-only**: this module exposes no update and
+  no delete. A corrected registration is a new row (a new product id
+  or a new contract version), never an edit — the registry is
+  append-only like the ledger it sits beside (conformance K2).
+  Timestamps are host-supplied ISO-8601 strings, the ledger's
+  standing convention.
+  """
+
+  alias OmegaHost.Continuum
+  alias OmegaHost.Continuum.Ledger
+
+  @ddl [
+    """
+    CREATE TABLE IF NOT EXISTS continuum_data_products (
+        product_id    VARCHAR NOT NULL,
+        owner         VARCHAR,
+        domain        VARCHAR,
+        description   VARCHAR,
+        graph_id      VARCHAR,
+        registered_at VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS continuum_data_contracts (
+        contract_id VARCHAR NOT NULL,
+        product_id  VARCHAR,
+        dataset     VARCHAR,
+        version     VARCHAR,
+        contract_ref VARCHAR,
+        declared_at VARCHAR
+    )
+    """
+  ]
+
+  def ddl, do: @ddl
+
+  @doc "The registry's table names, in DDL order."
+  def tables, do: ["continuum_data_products", "continuum_data_contracts"]
+
+  @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS)."
+  def ensure_tables do
+    Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
+      case Ledger.exec(stmt) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  # ------------------------------------------------------------------
+  # Pure row builders (the shape the inserts write; testable with the
+  # plane disabled, per the census §7.3 constraint)
+
+  @doc """
+  Build a `continuum_data_products` row from registration attrs.
+  `graph_id` is derived from the product id when not supplied:
+  `data-mesh/<product_id>`.
+  """
+  def product_row(attrs) do
+    product_id = attrs["product_id"]
+
+    %{
+      "product_id" => product_id,
+      "owner" => attrs["owner"] || "",
+      "domain" => attrs["domain"] || "",
+      "description" => attrs["description"] || "",
+      "graph_id" => attrs["graph_id"] || "data-mesh/" <> to_string(product_id),
+      "registered_at" => attrs["registered_at"] || Continuum.iso_now()
+    }
+  end
+
+  @doc """
+  Build a `continuum_data_contracts` row from declaration attrs.
+  `contract_ref` is composed from the artefact path and the sha256
+  of the contract artefact's content: `"<path> sha256:<hex>"` — the
+  body itself stays an artefact, never a ledger row.
+  """
+  def contract_row(attrs) do
+    %{
+      "contract_id" => attrs["contract_id"],
+      "product_id" => attrs["product_id"],
+      "dataset" => attrs["dataset"],
+      "version" => to_string(attrs["version"]),
+      "contract_ref" =>
+        attrs["contract_ref"] ||
+          "#{attrs["contract_path"]} sha256:#{attrs["contract_sha256"]}",
+      "declared_at" => attrs["declared_at"] || Continuum.iso_now()
+    }
+  end
+
+  # ------------------------------------------------------------------
+  # Writes — insert only. There is deliberately no update/delete in
+  # this module: the registry is append-only (K2).
+
+  @doc "Insert one product registration row (append-only)."
+  def insert_product(row) do
+    Ledger.exec(
+      "INSERT INTO continuum_data_products (product_id, owner, domain, description, graph_id, registered_at) " <>
+        "VALUES (#{lit(row["product_id"])}, #{lit(row["owner"])}, #{lit(row["domain"])}, " <>
+        "#{lit(row["description"])}, #{lit(row["graph_id"])}, #{lit(row["registered_at"])})"
+    )
+  end
+
+  @doc "Insert one contract-version registry row (append-only)."
+  def insert_contract(row) do
+    Ledger.exec(
+      "INSERT INTO continuum_data_contracts (contract_id, product_id, dataset, version, contract_ref, declared_at) " <>
+        "VALUES (#{lit(row["contract_id"])}, #{lit(row["product_id"])}, #{lit(row["dataset"])}, " <>
+        "#{lit(row["version"])}, #{lit(row["contract_ref"])}, #{lit(row["declared_at"])})"
+    )
+  end
+
+  # ------------------------------------------------------------------
+  # Reads
+
+  @doc "Fetch one product registration: `{:ok, row} | :none | {:error, _}`."
+  def fetch_product(product_id) do
+    case Ledger.query(
+           "SELECT product_id, owner, domain, description, graph_id, registered_at " <>
+             "FROM continuum_data_products WHERE product_id = #{lit(product_id)}"
+         ) do
+      {:ok, [row | _]} -> {:ok, product_from_row(row)}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "Fetch one contract-version registry row: `{:ok, row} | :none | {:error, _}`."
+  def fetch_contract(contract_id) do
+    case Ledger.query(
+           "SELECT contract_id, product_id, dataset, version, contract_ref, declared_at " <>
+             "FROM continuum_data_contracts WHERE contract_id = #{lit(contract_id)}"
+         ) do
+      {:ok, [row | _]} -> {:ok, contract_from_row(row)}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "Every registered product row (the mesh catalogue read)."
+  def list_products(limit \\ 500) do
+    case Ledger.query(
+           "SELECT product_id, owner, domain, description, graph_id, registered_at " <>
+             "FROM continuum_data_products LIMIT #{limit}"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &product_from_row/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp product_from_row([product_id, owner, domain, description, graph_id, registered_at]) do
+    %{
+      "product_id" => product_id,
+      "owner" => owner,
+      "domain" => domain,
+      "description" => description,
+      "graph_id" => graph_id,
+      "registered_at" => registered_at
+    }
+  end
+
+  defp contract_from_row([contract_id, product_id, dataset, version, contract_ref, declared_at]) do
+    %{
+      "contract_id" => contract_id,
+      "product_id" => product_id,
+      "dataset" => dataset,
+      "version" => version,
+      "contract_ref" => contract_ref,
+      "declared_at" => declared_at
+    }
+  end
+
+  # ------------------------------------------------------------------
+
+  defp lit(nil), do: "NULL"
+  defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
+end
