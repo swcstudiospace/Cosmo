@@ -1,19 +1,19 @@
 {
-  "briefHash": "6a14f5d5cf468a3487723c112413d87f160a1c435cfdd856a9a3b78d9c45225e",
+  "briefHash": "3df3080b276bbb3a7c3ff244660200819671be50156d2107873818dfef470394",
   "verdict": {
-    "briefHash": "6a14f5d5cf468a3487723c112413d87f160a1c435cfdd856a9a3b78d9c45225e",
+    "briefHash": "3df3080b276bbb3a7c3ff244660200819671be50156d2107873818dfef470394",
     "repo": "swcstudiospace/Cosmo",
     "pr": 203,
-    "headSha": "02bf84285c7f9dd45404589357dfe90cb00fc918",
+    "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 4,
+      "openMajors": 5,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 2,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,16 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "02bf84285c7f9dd45404589357dfe90cb00fc918",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/event_currents/registry.ex"
-        },
-        "title": "Public Registry.insert_stream/1 and the authorised==nil branch in EventCurrents.owner_authenticated?/2 both let a stream be squatted permanently: the facade schema-digest and credential fixes do not c",
-        "body": "Public Registry.insert_stream/1 and the authorised==nil branch in EventCurrents.owner_authenticated?/2 both let a stream be squatted permanently: the facade schema-digest and credential fixes do not cover the registry entry point, and remediation is owner-locked.\n\nChain: 1. Attacker calls public Registry.insert_stream/1 directly (validate_stream_row/1 checks only shape, first-token subject pattern and schema_ref regex, never owner_authenticated?/2 or a credential), or calls define_stream/2 with any one valid owner credential for a stream_id absent from compile-time :event_currents_stream_owners (authorised==nil passes). 2. Attacker sets stream_id to the victim stream, subject_pattern to '<victim>.>' (passes the first-token check), and, via the direct registry path, schema_ref to 'evil.json sha256:<fabricated 64-hex>' (passes the format regex; the facade's drop-unverified-digest fix is bypassed). 3. UNIQUE(stream_id)/insert_stream_checked makes the row permanent; the legitimate define_stream fails with :stream_already_defined. 4. bind_live_input/2 and Checkpoint.seed_pattern_checked/1 trust the registry row, so victim epochs verify only against the attacker's pattern/schema provenance. 5. undefine_stream/3 cannot remediate: for a direct insert there is no graph row so owner_authorized?(nil,_) is always false, and via define_stream it requires sha256(attacker owner) plus the attacker's owner_token, neither held by the victim.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: authentication exists only in EventCurrents.default_define_stream/2 while Registry.insert_stream/1 is public and unauthenticated, and Registry.validate_stream_row/1 accepts any regex-shaped schema_ref\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Security (major): Checkpoint.independent_position_ok?/4 trusts caller-supplied opts[:observed_position] (if is_map(cached), do: {:ok, cached}) without invoking the trusted observer or any provenance c",
+        "body": "Security (major): Checkpoint.independent_position_ok?/4 trusts caller-supplied opts[:observed_position] (if is_map(cached), do: {:ok, cached}) without invoking the trusted observer or any provenance check. seed_evidence/4 is public and verify_and_land/3 forwards caller opts to it, so in the supported {mod,fun,arity} trust-root mode (any caller can build the external fun &Mod.fun/arity with env [] passing trusted_observer?/1) a caller can supply a forged verification (claimed==observed, window_start = proven predecessor or 0) plus an observed_position echoing it, mint outcome/receipt/checkpoint rows, and then pass EventCurrents.land/2 (its reverify recomputes from the receipt detail and never re-reads the observer): forged proven delivery with no independent read, contrary to seed_evidence's stated F-15 guarantee that a caller-built map alone never suffices.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "02bf84285c7f9dd45404589357dfe90cb00fc918",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/event_currents/registry.ex"
-        },
-        "title": "Direct public Registry.insert_checkpoint/1 with a missing window_start, raced against seed_evidence/4, can leave an orphan proven checkpoint that becomes the predecessor for later epochs although its ",
-        "body": "Direct public Registry.insert_checkpoint/1 with a missing window_start, raced against seed_evidence/4, can leave an orphan proven checkpoint that becomes the predecessor for later epochs although its epoch never LANDs and its outcome/receipt are compensated away.\n\nChain: 1. A genuine verifier pass is being seeded: Checkpoint.seed_evidence/4 writes outcome and receipt rows, then inserts the checkpoint row via write_evidence/4. 2. In that window, or with a caller-known receipt_id, attacker calls public Registry.insert_checkpoint/1 for the same epoch/receipt with row['window_start'] absent (Registry.checkpoint_row/1 defaults it to nil). verifier_bound?/1 passes against the just-written outcome/receipt, and atomic_insert_checkpoint/2 builds an empty window_guard for non-integer window_start, so only the consumer_seq >= candidate check applies - no exact-predecessor requirement. 3. The attacker's checkpoint row is inserted; the seeder's own insert then fails as already recorded, and seed compensation (do_rollback_evidence with written.checkpoint=false) deletes the outcome/receipt but not the attacker's checkpoint row. 4. latest_checkpoint_for/1 and seed_previous/1 now treat the orphan row as the proven predecessor, so a successor epoch with window_start equal to the orphan's consumer_seq passes monotonicity and can seed and LAND on top of an epoch that never landed, skipping/reordering the proven sequence downstream consumers rely on.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: atomic_insert_checkpoint/2 window_guard is empty when window_start is not an integer, and write_evidence/4 compensation deletes only rows flagged as written by that call (checkpoint:false on insert failure)\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Security: the pure LAND path remains caller-forgeable: EventCurrents.drive_machine/4 forwards opts to Checkpoint.land/3, whose :resolve_fun/:policy_fun/:outcome_fun are caller-injected; live_checkpoin",
+        "body": "Security: the pure LAND path remains caller-forgeable: EventCurrents.drive_machine/4 forwards opts to Checkpoint.land/3, whose :resolve_fun/:policy_fun/:outcome_fun are caller-injected; live_checkpoint_bound?/2 returns true when Ledger.enabled?() is false; cleanup_seeded/5 no-ops for an injected :seed_fun returning :ok; and outcome_bound?/3's strict check only regex-matches checkpoint:.+@consumer_seq=<digits> without binding the cited epoch/seq to this node or row. Fabricated funs produce a landed machine/record with no evidence rows ever written, indistinguishable in shape from a verified landing.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -67,16 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "02bf84285c7f9dd45404589357dfe90cb00fc918",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
-        },
-        "title": "Caller-injected resolve/policy/outcome/seed seams in the pure LAND path compose with the plane-disabled no-op checkpoint binding to manufacture a landed machine record with no evidence rows ever writt",
-        "body": "Caller-injected resolve/policy/outcome/seed seams in the pure LAND path compose with the plane-disabled no-op checkpoint binding to manufacture a landed machine record with no evidence rows ever written.\n\nChain: 1. Checkpoint.land/3 accepts caller :resolve_fun, :policy_fun and :outcome_fun and passes them to LandGuard.check/3 and outcome_bound?/3; EventCurrents.drive_machine/4 forwards its opts into Checkpoint.land/3 for LAND events. 2. live_checkpoint_bound?/2 returns true whenever Ledger.enabled?() is false, so no registry/receipt binding is consulted in that posture. 3. Checkpoint.verify_and_land/3 additionally accepts a caller :seed_fun; cleanup_seeded/5 no-ops for an injected seed, so a seed returning :ok without writing anything is accepted and never compensated. 4. Beneficiary supplies resolve_fun returning {:ok,id} for any ref, outcome_fun returning a fabricated verifier-pass outcome bound to the node citing a checkpoint ref, policy_fun returning outcome-typed, and seed_fun returning :ok. 5. land/3 passes all layers and Machine.send LANDs, producing history/records indistinguishable in shape from a genuinely verified landing (the same records conformance replay consumes via drive_machine/4) while no receipt, outcome or checkpoint row exists for the ref.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: live_checkpoint_bound?/2 short-circuits to true when the ledger is disabled and verify_and_land/3 cleanup_seeded/5 no-ops for injected seeds, both in checkpoint.ex\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Correctness: Checkpoint.verify_and_land/3 violates its {:refused, why, machine} / {:error, reason, machine} contract on cleanup paths: the pass-path cleanup branches and the BLOCK consume_seed_capabil",
+        "body": "Correctness: Checkpoint.verify_and_land/3 violates its {:refused, why, machine} / {:error, reason, machine} contract on cleanup paths: the pass-path cleanup branches and the BLOCK consume_seed_capability branch return rollback_evidence/consume_seed_capability's raw {:error, _} / {:refused, _} 2-tuples (via cleanup_seeded/5) instead of the 3-tuples returned by neighbouring branches, so callers pattern-matching on the machine tuple will raise CaseClauseError.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -88,16 +76,92 @@
         "id": "F-4",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "02bf84285c7f9dd45404589357dfe90cb00fc918",
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Security/correctness race: Registry.insert_checkpoint/1 is public and seed compensation is keyed to rows the seeder wrote (written.checkpoint). If a competing direct insert for the same receipt wins b",
+        "body": "Security/correctness race: Registry.insert_checkpoint/1 is public and seed compensation is keyed to rows the seeder wrote (written.checkpoint). If a competing direct insert for the same receipt wins between Driver.seed_receipt and the seeder's checkpoint insert (supplying the correct window_start/seqs from the receipt detail, now required by verifier_bound?/1), the seeder fails already-recorded, do_rollback_evidence deletes its outcome/receipt but leaves the competitor's checkpoint row because written.checkpoint is false; latest_checkpoint_for/1 and seed_previous/1 then treat that orphan row, whose outcome/receipt are gone and whose epoch never LANDed, as the proven predecessor for successors.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Correctness (minor): Registry.scoped_subscription_sql/2 only matches stored forms present in its input: a bare sub-<consumer> argument yields forms=[bare] and stream_hint=nil (so no stream prefix), mi",
+        "body": "Correctness (minor): Registry.scoped_subscription_sql/2 only matches stored forms present in its input: a bare sub-<consumer> argument yields forms=[bare] and stream_hint=nil (so no stream prefix), missing canonical full-form rows inserted via checkpoint_row/1 and matching legacy bare rows across streams, whereas a full-form argument matches both forms. checkpoints_for/2, latest_checkpoint_for/1 and predecessor_for/3 called with the bare form (accepted by validate_checkpoint_row/1 and used in the tests) therefore return wrong or empty results.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/registry.ex"
+        },
+        "title": "Orphan proven checkpoint left by a raced public Registry.insert_checkpoint/1 becomes the trusted predecessor for successors although its own outcome/receipt are compensated away and it never LANDs.",
+        "body": "Orphan proven checkpoint left by a raced public Registry.insert_checkpoint/1 becomes the trusted predecessor for successors although its own outcome/receipt are compensated away and it never LANDs.\n\nChain: 1. Checkpoint.seed_evidence/4 writes outcome and receipt rows in write_evidence/4, then inserts the checkpoint row. 2. A co-resident caller polls the just-written receipt and calls public Registry.insert_checkpoint/1 for the same epoch/receipt with window_start and sequences copied from the receipt detail; verifier_bound?/1 passes against the genuine outcome/receipt and the atomic window guard passes. 3. The seeder's own checkpoint insert fails as already recorded, so write_evidence/4 reports written.checkpoint=false and do_rollback_evidence/5 deletes only the outcome/receipt rows, leaving the attacker's checkpoint row. 4. No seed cap was minted for the orphan (store_seed_cap/3 is reached only after a successful checkpoint insert), so capability-gated rollback cannot remove it. 5. Registry.latest_checkpoint_for/1, Checkpoint.seed_previous/1 and EventCurrents.real_previous/1 trust the checkpoint row alone, so a successor epoch with window_start equal to the orphan consumer_seq seeds and LANDs on top of an epoch that never landed; the orphan also permanently occupies the epoch UNIQUE/subscription-consumer_seq slot and blocks undefine_stream/3 via stream_in_use.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: write_evidence/4 in checkpoint.ex sets checkpoint:false on insert failure and do_rollback_evidence/5 deletes only flagged rows, while latest_checkpoint_for/1 and seed_previous/1 read checkpoint rows with no receipt/outcome existence check\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
         },
-        "title": "Verifier independence collapses when the trusted-observer trust root is a {module,function} tuple and the same observer fun is read twice: tuple mode ignores captures/arguments, and seed_evidence re-i",
-        "body": "Verifier independence collapses when the trusted-observer trust root is a {module,function} tuple and the same observer fun is read twice: tuple mode ignores captures/arguments, and seed_evidence re-invokes the identical fun rather than an independent source.\n\nChain: 1. Host configures @trusted_observer as a {mod,name} tuple; trusted_observer?/1 then matches only Function.info(fun,:module) and :name (arity nil in the 2-tuple branch, captured environment never compared), so a fun from the same MFA with beneficiary-controlled captures passes. 2. Beneficiary advances its own consumer acknowledgements on the flow plane without processing payloads, so the plane read itself reports consumer_seq at the claimed window_end. 3. EventCurrents.independent_observed/3 strips caller claimed/observed but accepts beneficiary-chosen epoch_node_id, stream_subject and subscription (subject checked only against stream prefix/pattern), and the trusted fun returns the manipulated ack position. 4. Checkpoint.seed_evidence/4 calls the identical observer fun again in independent_position_ok?/3, which echoes the same manipulated position, and reverify_evidence/4 recomputes from the same detail, so every layer corroborates the first compromised read. 5. The pass seeds outcome/receipt/checkpoint rows and the epoch LANDs as proven delivery for messages that were acked and discarded.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: independent_position_ok?/3 in Checkpoint.seed_evidence/4 re-invokes the same opts observer fun used by independent_observed/3 rather than a distinct source, and the tuple branch of trusted_observer?/1 checks only module/name\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Caller-injected resolve/policy/outcome/seed seams in the pure LAND path compose with the plane-disabled no-op checkpoint binding to manufacture a landed machine record and snapshot with no evidence ro",
+        "body": "Caller-injected resolve/policy/outcome/seed seams in the pure LAND path compose with the plane-disabled no-op checkpoint binding to manufacture a landed machine record and snapshot with no evidence rows ever written.\n\nChain: 1. EventCurrents.drive_machine/4 forwards caller opts into Checkpoint.land/3, which accepts caller :resolve_fun, :policy_fun and :outcome_fun. 2. With the ledger disabled, live_checkpoint_bound?/2 short-circuits to true and trusted-observer checks are skipped. 3. Checkpoint.verify_and_land/3 additionally accepts a caller :seed_fun, and cleanup_seeded/5 no-ops for an injected seed. 4. The caller supplies resolve_fun returning {:ok,id} for any ref, outcome_fun returning a fabricated verifier-pass outcome bound to the node citing checkpoint:<node>@consumer_seq=<n>, policy_fun returning outcome-typed, and seed_fun returning :ok writing nothing. 5. land/3 passes all layers and Machine.send LANDs; the resulting machine, history records and persisted_snapshot (restored as landed by Machine.from_persisted_snapshot/1) are indistinguishable in shape from a genuinely verified landing and replayable through drive_machine/4, while no receipt, outcome or checkpoint row exists.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: conformance_test.exs land_opts/2 fabricates resolve/policy/outcome funs to LAND through drive_machine/4, and K8 tests restore a landed state from persisted_snapshot/1 alone\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "d3933a8bdd3c1e4a8c8bc6ea5303ca85933736cf",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/registry.ex"
+        },
+        "title": "Unauthenticated public Registry.delete_seed_cap/1 defeats capability-gated rollback, leaving aborted seeded pass evidence landable later without a fresh independent verification.",
+        "body": "Unauthenticated public Registry.delete_seed_cap/1 defeats capability-gated rollback, leaving aborted seeded pass evidence landable later without a fresh independent verification.\n\nChain: 1. A genuine verification is seeded by Checkpoint.seed_evidence/4, which mints a per-evidence capability and persists only its hash via Registry.store_seed_cap/3; the capability is held only by the facade's local seed_capability. 2. A co-resident caller that learns the receipt_id (from the receipts table or a caller-supplied :receipt_id opt) repeatedly calls public Registry.delete_seed_cap/1, which executes an unconditional DELETE by receipt_id with no capability or ownership check. 3. When the subsequent LAND attempt fails, EventCurrents.surface_rollback/4 calls Checkpoint.rollback_evidence/3, which refuses because seed_cap_valid?/3 is now false, so the outcome, receipt and checkpoint rows are never compensated. 4. The stale pass remains bound: EventCurrents.land/2 reverifies from the frozen receipt detail against the predecessor excluding the epoch's own row, which still reproduces exactly. 5. After resuming/activating the node, the caller LANDs the epoch with the aborted attempt's evidence and no fresh trusted-observer read, defeating the append-only compensation invariant that a pass that did not land cannot be reused.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Checkpoint.rollback_evidence/3 refuses when seed_cap_valid?/3 fails and deletes evidence only after capability validation, while Registry.delete_seed_cap/1 is the registry's sole public delete and checks nothing\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -114,8 +178,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 2 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -125,7 +189,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "4 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -140,7 +204,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -244,17 +308,17 @@
         }
       ]
     },
-    "synthesisAt": 1798056075179,
-    "signature": "8d590c642287914e3a6816082a365baa89c64b29106d838bc0d58a6d3b2b899d"
+    "synthesisAt": 1798056613959,
+    "signature": "324179ab646ecd0004c016e598d776170f379469f15ba7abdd5703a787c548ea"
   },
   "panelScore": {
-    "score": 3,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 4,
+    "openMajors": 5,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -262,10 +326,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
+    "openMajors": 0,
     "openMinors": 5,
     "openNits": 0,
     "minorDeduction": 2,
@@ -291,28 +355,27 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
       "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Caller-injected resolve/policy/outcome/seed seams in the pure LAND path compose with the plane-disabled no-op checkpoint",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Verifier independence collapses when the trusted-observer trust root is a {module,function} tuple and the same observer ",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Direct public Registry.insert_checkpoint/1 with a missing window_start, raced against seed_evidence/4, can leave an orph",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Public Registry.insert_stream/1 and the authorised==nil branch in EventCurrents.owner_authenticated?/2 both let a stream"
+      "omega_host/lib/omega_host/event_currents/registry.ex|security|Orphan proven checkpoint left by a raced public Registry.insert_checkpoint/1 becomes the trusted predecessor for success",
+      "omega_host/lib/omega_host/event_currents/registry.ex|security|Unauthenticated public Registry.delete_seed_cap/1 defeats capability-gated rollback, leaving aborted seeded pass evidenc",
+      "|correctness|Correctness (minor): Registry.scoped_subscription_sql/2 only matches stored forms present in its input: a bare sub-<cons",
+      "|correctness|Correctness: Checkpoint.verify_and_land/3 violates its {:refused, why, machine} / {:error, reason, machine} contract on ",
+      "|correctness|Security (major): Checkpoint.independent_position_ok?/4 trusts caller-supplied opts[:observed_position] (if is_map(cache",
+      "|correctness|Security/correctness race: Registry.insert_checkpoint/1 is public and seed compensation is keyed to rows the seeder wrot",
+      "|correctness|Security: the pure LAND path remains caller-forgeable: EventCurrents.drive_machine/4 forwards opts to Checkpoint.land/3,"
     ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/event_currents.ex|security|Any credentialed owner can permanently squat an unmapped stream_id: owner_authenticated?/2 accepts any owner when :event",
-      "omega_host/lib/omega_host/event_currents.ex|security|owner_authenticated?/2 passes when the compile-time :event_currents_stream_owners map has no entry for the stream_id (is",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|The trusted observer is read twice with exact equality required: verify_and_land_epoch/3 reads it in independent_observe",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|consume_seed_capability/2 returns {:refused, _} when a cap row is registered but the capability is invalid, but the BLOC",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|When the host configures the trusted observer as a {module, function} tuple, trusted_observer?/1 sets arity to nil and s",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|trusted_observer?/1 tuple mode compares only Function.info module/name (and arity only for a 3-tuple; a 2-tuple ignores ",
-      "omega_host/lib/omega_host/event_currents/registry.ex|correctness|verifier_bound?/1 never checks row[\"window_start\"] against the receipt detail[\"window_start\"], and atomic_insert_checkpo",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Registry.atomic_insert_checkpoint/2 builds an empty window_guard when row[\"window_start\"] is not an integer, leaving onl",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Registry.insert_stream/1 is public and validates only row shape before insert_stream_checked/1, with none of the owner c",
-      "omega_host/test/event_currents/event_currents_test.exs|test-quality|drive_machine/4 now routes LAND through Checkpoint.land/3, which for currents epochs requires a resolvable ref and a str"
+      "omega_host/lib/omega_host/event_currents.ex|correctness|In the BLOCK path of land_verified_epoch/3, Driver.transition/2 has already committed the held transition when Checkpoin",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.land/3, reached through EventCurrents.drive_machine/5, does not enforce the only-epochs-LAND rule in the plan",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.seed_evidence/4 trusts a caller-supplied observed_position without invoking the trusted observer: independent",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Seed compensation can leave an orphan proven checkpoint: write_evidence/4 writes outcome and receipt before the checkpoi",
+      "omega_host/lib/omega_host/event_currents/registry.ex|security|Public Registry.insert_checkpoint/1 plus internally-consistent forged outcome/receipt rows let an epoch LAND as independ"
     ]
   },
   "perLens": [
@@ -325,9 +388,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 5,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -339,7 +402,7 @@
     },
     {
       "lens": "security",
-      "raised": 4,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -353,7 +416,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-203-02bf84285c7f",
+    "runId": "ci-swcstudiospace/Cosmo-203-d3933a8bdd3c",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

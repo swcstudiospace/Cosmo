@@ -741,8 +741,8 @@ defmodule OmegaHost.EventCurrents do
                       # seed capability must not survive to delete it.
                       case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
                         :ok -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
-                        {:error, _} = error -> error
-                        {:refused, _} = refused -> refused
+                        {:error, _} = error -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(error)}}
+                        {:refused, _} = refused -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(refused)}}
                       end
 
                     other ->

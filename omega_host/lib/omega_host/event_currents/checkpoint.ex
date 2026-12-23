@@ -481,7 +481,18 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
             case insert_checkpoint_row(verification["checkpoint"]) do
               :ok -> {:ok, %{written | checkpoint: not is_nil(verification["checkpoint"])}}
-              {:error, _} = error -> {:error, error, written}
+              {:error, _} = error ->
+                # F-3: a concurrent insert for this same receipt may
+                # have won; mark its row written so compensation
+                # deletes it with this call's outcome/receipt rather
+                # than orphaning a proven checkpoint.
+                orphan? =
+                  case Registry.fetch_checkpoint(node_id) do
+                    {:ok, row} -> row["receipt_id"] == receipt_id
+                    _ -> false
+                  end
+
+                {:error, error, if(orphan?, do: %{written | checkpoint: true}, else: written)}
             end
 
           {:error, _} = error ->
@@ -550,24 +561,20 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       # facade's first read), verify against that read instead of
       # re-reading a consumer that may have advanced in between.
       # The trusted-fun check above still gates this path.
-      cached = Keyword.get(opts, :observed_position)
-
+      # F-2: never shortcut to a caller-supplied cached position —
+      # the trusted observer is always invoked for this seed.
       result =
-        if is_map(cached) do
-          {:ok, cached}
-        else
-          try do
-            case Function.info(fun, :arity) do
-              {:arity, 2} -> fun.(node_id, input)
-              {:arity, 1} -> fun.(input)
-              {:arity, 0} -> fun.()
-              {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
-            end
-          rescue
-            e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
-          catch
-            kind, term -> {:error, {:observer_caught, kind, term}}
+        try do
+          case Function.info(fun, :arity) do
+            {:arity, 2} -> fun.(node_id, input)
+            {:arity, 1} -> fun.(input)
+            {:arity, 0} -> fun.()
+            {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
           end
+        rescue
+          e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
+        catch
+          kind, term -> {:error, {:observer_caught, kind, term}}
         end
 
       # F-75: accept the same contract as independent_observed/3 —
@@ -1118,6 +1125,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       not is_binary(evidence_ref) or evidence_ref == "" ->
         {:refused, "empty evidence ref", machine}
 
+      currents_node?(node_id) and is_nil(epoch_parts(node_id)) ->
+        {:refused, "only epoch nodes LAND in event currents (#{node_id} is not an epoch node)", machine}
+
       resolve_fun.(evidence_ref) == :unresolvable ->
         {:refused, "evidence ref does not resolve", machine}
 
@@ -1128,7 +1138,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               not outcome_bound?(node_id, evidence_ref, opts) ->
                 {:refused, "evidence outcome is not bound to node #{node_id}", machine}
 
-              not live_checkpoint_bound?(node_id, evidence_ref) ->
+              not live_checkpoint_bound?(node_id, evidence_ref, opts) ->
                 {:refused, "no proven checkpoint row bound to #{node_id} under this evidence ref", machine}
 
               true ->
@@ -1141,6 +1151,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       end
     end
   end
+
+  defp currents_node?(node_id) when is_binary(node_id) do
+    case String.split(node_id, "/") do
+      ["event-currents", stream, _leaf] -> Registry.valid_segment?(stream)
+      _ -> false
+    end
+  end
+
+  defp currents_node?(_node_id), do: false
 
   defp land_on_machine(machine, evidence_ref, at) do
     case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
@@ -1218,7 +1237,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # checkpoint row under the same receipt — an orphaned seeded pass
   # with no matching (or a mismatched) checkpoint row cannot LAND.
   # Plane-disabled pure seams keep the injected behaviour.
-  defp live_checkpoint_bound?(node_id, evidence_ref) do
+  defp live_checkpoint_bound?(node_id, evidence_ref, opts) do
     if Ledger.enabled?() do
       with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
            {:ok, row} <- Registry.fetch_checkpoint(node_id),
@@ -1255,9 +1274,66 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         _ -> false
       end
     else
-      true
+      pure_checkpoint_bound?(node_id, evidence_ref, opts)
     end
   end
+
+  # Plane-disabled pure path: a currents epoch LANDs only when a
+  # checkpoint row + receipt + outcome mutually bind (the injected
+  # :checkpoint_fun/:receipt_fun seams, defaulting to the registry/
+  # ledger lookups which fail closed when disabled). Fabricated
+  # outcome-only evidence therefore cannot land an epoch; a
+  # non-currents node keeps the kernel existence behaviour.
+  defp pure_checkpoint_bound?(node_id, evidence_ref, opts) do
+    cond do
+      not currents_node?(node_id) ->
+        true
+
+      is_nil(epoch_parts(node_id)) ->
+        false
+
+      true ->
+        checkpoint_fun = Keyword.get(opts, :checkpoint_fun, &Registry.fetch_checkpoint/1)
+        receipt_fun = Keyword.get(opts, :receipt_fun, &Ledger.fetch_receipt/1)
+        outcome_fun = Keyword.get(opts, :outcome_fun, &Store.fetch_outcome/1)
+
+        with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
+             {:ok, row} <- checkpoint_fun.(node_id),
+             true <-
+               is_map(row) and row["receipt_id"] == id and row["epoch_node_id"] == node_id and
+                 non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]),
+             {stream, consumer} <- epoch_parts(node_id),
+             true <- row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"],
+             {:ok, receipt} <- receipt_fun.(id),
+             {:ok, detail} <- receipt_detail(receipt),
+             true <-
+               receipt["tool"] == @tool and receipt["outcome"] == "pass" and
+                 receipt["correlation_id"] == node_id and detail["epoch_node_id"] == node_id and
+                 detail["observed_stream_seq"] == row["stream_seq"] and
+                 detail["observed_consumer_seq"] == row["consumer_seq"] and
+                 is_integer(detail["window_start"]) and detail["window_start"] >= 0 and
+                 detail["window_end"] == detail["observed_consumer_seq"] and
+                 is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")),
+             {:ok, outcome} <- outcome_fun.(id),
+             true <-
+               ("checkpoint:#{node_id}@consumer_seq=#{row["consumer_seq"]}") in
+                 (outcome["evidence_refs"] || []) do
+          true
+        else
+          _ -> false
+        end
+    end
+  end
+
+  defp receipt_detail(receipt) when is_map(receipt) do
+    case receipt["detail"] do
+      %{} = detail -> {:ok, detail}
+      binary when is_binary(binary) -> Jason.decode(binary)
+      _ -> :error
+    end
+  end
+
+  defp receipt_detail(_receipt), do: :error
 
   defp guard_opts(opts) do
     []
