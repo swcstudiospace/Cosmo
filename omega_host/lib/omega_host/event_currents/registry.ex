@@ -50,7 +50,8 @@ defmodule OmegaHost.EventCurrents.Registry do
         stream_seq    BIGINT,
         consumer_seq  BIGINT,
         checkpoint_at VARCHAR,
-        receipt_id    VARCHAR
+        receipt_id    VARCHAR,
+        UNIQUE (subscription, consumer_seq)
     )
     """
   ]
@@ -109,13 +110,39 @@ defmodule OmegaHost.EventCurrents.Registry do
   def checkpoint_row(attrs) do
     %{
       "epoch_node_id" => attrs["epoch_node_id"],
-      "subscription" => attrs["subscription"],
+      # F-32: store the full subscription node id (stream-scoped),
+      # never the bare sub-<consumer> shared across streams.
+      "subscription" => full_subscription(attrs["epoch_node_id"], attrs["subscription"]),
       "stream_seq" => attrs["stream_seq"],
       "consumer_seq" => attrs["consumer_seq"],
       "checkpoint_at" => attrs["checkpoint_at"] || Continuum.iso_now(),
       "receipt_id" => attrs["receipt_id"]
     }
   end
+
+  @doc "The full subscription node id for an epoch/subscription pair (F-32); a bare `sub-<consumer>` is scoped to the epoch's stream."
+  def full_subscription(epoch_node_id, subscription) when is_binary(subscription) do
+    case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+$/, to_string(epoch_node_id)) do
+      [_, stream, consumer] ->
+        bare = "sub-" <> consumer
+        if subscription == bare or subscription == "event-currents/#{stream}/#{bare}", do: "event-currents/#{stream}/#{bare}", else: subscription
+
+      _ ->
+        subscription
+    end
+  end
+
+  def full_subscription(_epoch_node_id, subscription), do: subscription
+
+  @doc "The bare `sub-<consumer>` leaf of a subscription id (full node id or bare)."
+  def bare_subscription(subscription) when is_binary(subscription) do
+    case String.split(subscription, "/") do
+      ["event-currents", _stream, leaf] -> leaf
+      _ -> subscription
+    end
+  end
+
+  def bare_subscription(subscription), do: subscription
 
   # ------------------------------------------------------------------
   # Writes — insert only. There is deliberately no update/delete in
@@ -127,7 +154,8 @@ defmodule OmegaHost.EventCurrents.Registry do
   # composed. Anything else yields no schema ref.
   defp composed_schema_ref(attrs) do
     cond do
-      is_binary(attrs["schema_content"]) ->
+      # F-37: never interpolate a non-binary/absent path into the ref.
+      is_binary(attrs["schema_content"]) and is_binary(attrs["schema_path"]) and attrs["schema_path"] != "" ->
         digest =
           :crypto.hash(:sha256, attrs["schema_content"])
           |> Base.encode16(case: :lower)
@@ -189,56 +217,57 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be non-negative integers, and a bound verifier receipt/outcome must already exist (F-1)."
   def insert_checkpoint(row) do
+    row = %{row | "subscription" => full_subscription(row["epoch_node_id"], row["subscription"])}
+
     with :ok <- validate_checkpoint_row(row),
          {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
          {:ok, consumer_seq} <- num(row["consumer_seq"], :consumer_seq),
          :ok <- non_negative(stream_seq, :stream_seq),
          :ok <- non_negative(consumer_seq, :consumer_seq),
          :ok <- checkpoint_absent(row["epoch_node_id"]),
-         :ok <- verifier_bound?(row),
-         :ok <- consumer_monotonic?(row, consumer_seq) do
-      Ledger.exec(
-        "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
-          "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, " <>
-          "#{consumer_seq}, #{lit(row["checkpoint_at"])}, #{lit(row["receipt_id"])})"
-      )
+         :ok <- verifier_bound?(row) do
+      atomic_insert_checkpoint(row, stream_seq, consumer_seq)
+    end
+  end
+
+  # F-36: check-and-insert in ONE statement — the INSERT executes
+  # only when no proven row for this (stream-scoped) subscription
+  # already has consumer_seq >= candidate, so concurrent seeders
+  # cannot both pass against the same predecessor. The
+  # UNIQUE(subscription, consumer_seq) constraint is the backstop.
+  defp atomic_insert_checkpoint(row, stream_seq, consumer_seq) do
+    scope = scoped_subscription_sql(row["subscription"], row["epoch_node_id"])
+
+    sql =
+      "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
+        "SELECT #{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, #{consumer_seq}, " <>
+        "#{lit(row["checkpoint_at"])}, #{lit(row["receipt_id"])} " <>
+        "WHERE NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq >= #{consumer_seq})"
+
+    case Ledger.exec(sql) do
+      :ok ->
+        case fetch_checkpoint(row["epoch_node_id"]) do
+          {:ok, _inserted} -> :ok
+          _ -> {:error, :checkpoint_not_monotonic}
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
   defp validate_checkpoint_row(row) do
-    expected_subscription =
-      case Regex.run(~r/^event-currents\/[^\s\/]+\/epoch-(.+)-\d+$/, to_string(row["epoch_node_id"])) do
-        [_, consumer] -> "sub-" <> consumer
+    expected =
+      case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+$/, to_string(row["epoch_node_id"])) do
+        [_, stream, consumer] -> {"sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"}
         _ -> nil
       end
 
     cond do
-      is_nil(expected_subscription) -> {:error, :invalid_epoch_node_id}
-      row["subscription"] != expected_subscription -> {:error, :subscription_mismatch}
+      is_nil(expected) -> {:error, :invalid_epoch_node_id}
+      row["subscription"] not in Tuple.to_list(expected) -> {:error, :subscription_mismatch}
       not (is_binary(row["receipt_id"]) and row["receipt_id"] != "") -> {:error, :invalid_receipt_id}
       true -> :ok
-    end
-  end
-
-  # F-4: a new proven row must strictly advance its subscription's
-  # proven consumer_seq (checked after verifier_bound? so the
-  # plane-disabled :unproven_checkpoint posture is unchanged).
-  defp consumer_monotonic?(row, consumer_seq_literal) do
-    consumer_seq = consumer_seq_literal |> Integer.parse() |> elem(0)
-
-    case latest_checkpoint_for(row["subscription"]) do
-      {:ok, previous} ->
-        if is_integer(previous["consumer_seq"]) and consumer_seq > previous["consumer_seq"] do
-          :ok
-        else
-          {:error, :checkpoint_not_monotonic}
-        end
-
-      :none ->
-        :ok
-
-      {:error, _} ->
-        {:error, :checkpoint_predecessor_unreadable}
     end
   end
 
@@ -350,7 +379,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp checkpoints_query(subscription, limit_clause) do
     case Ledger.query(
            "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-             "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} " <>
+             "FROM continuum_current_checkpoints WHERE #{scoped_subscription_sql(subscription, nil)} " <>
              "ORDER BY consumer_seq ASC, epoch_node_id ASC #{limit_clause}"
          ) do
       {:ok, rows} -> {:ok, Enum.map(rows, &checkpoint_from_row/1)}
@@ -361,7 +390,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp checkpoints_pages(subscription, offset, acc) do
     case Ledger.query(
            "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-             "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} " <>
+             "FROM continuum_current_checkpoints WHERE #{scoped_subscription_sql(subscription, nil)} " <>
              "ORDER BY consumer_seq ASC, epoch_node_id ASC LIMIT 500 OFFSET #{offset}"
          ) do
       {:ok, rows} when length(rows) == 500 ->
@@ -379,7 +408,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   def latest_checkpoint_for(subscription) do
     case Ledger.query(
            "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-             "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} ORDER BY consumer_seq DESC, epoch_node_id DESC LIMIT 1"
+             "FROM continuum_current_checkpoints WHERE #{scoped_subscription_sql(subscription, nil)} ORDER BY consumer_seq DESC, epoch_node_id DESC LIMIT 1"
          ) do
       {:ok, [row | _]} -> {:ok, checkpoint_from_row(row)}
       {:ok, []} -> :none
@@ -397,7 +426,7 @@ defmodule OmegaHost.EventCurrents.Registry do
       {:ok, seq} ->
         case Ledger.query(
                "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} " <>
+                 "FROM continuum_current_checkpoints WHERE #{scoped_subscription_sql(subscription, exclude_epoch_node_id)} " <>
                  "AND epoch_node_id != #{lit(exclude_epoch_node_id)} AND consumer_seq < #{seq} " <>
                  "ORDER BY consumer_seq DESC, epoch_node_id DESC LIMIT 1"
              ) do
@@ -410,6 +439,31 @@ defmodule OmegaHost.EventCurrents.Registry do
         error
     end
   end
+
+  # F-32: a subscription scope matches its stored forms (full node
+  # id and legacy bare leaf) AND, when a stream is derivable, only
+  # epochs of that stream — same-named consumers on other streams
+  # never share a predecessor sequence.
+  defp scoped_subscription_sql(subscription, epoch_hint) do
+    forms = Enum.uniq([subscription, bare_subscription(subscription)])
+    sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
+    stream = stream_hint(subscription) || stream_hint(epoch_hint)
+
+    if stream do
+      sub_sql <> " AND epoch_node_id LIKE #{lit("event-currents/#{stream}/%")}"
+    else
+      sub_sql
+    end
+  end
+
+  defp stream_hint(value) when is_binary(value) do
+    case String.split(value, "/") do
+      ["event-currents", stream, _leaf] when stream != "" -> stream
+      _ -> nil
+    end
+  end
+
+  defp stream_hint(_value), do: nil
 
   defp valid_limit(limit) when is_integer(limit) and limit >= 0, do: {:ok, limit}
 

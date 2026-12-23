@@ -229,6 +229,7 @@ defmodule OmegaHost.EventCurrentsTest do
 
     assert Enum.at(ddl, 0) =~ "continuum_current_streams"
     assert Enum.at(ddl, 1) =~ "continuum_current_checkpoints"
+    assert Enum.at(ddl, 1) =~ "UNIQUE (subscription, consumer_seq)"
   end
 
   test "registry surface is insert-only: no update or delete functions exist" do
@@ -415,6 +416,36 @@ defmodule OmegaHost.EventCurrentsTest do
     assert hd(rows2) == hd(rows1)
     assert length(rows2) == 2
     assert Checkpoint.monotone_sequence?(rows2)
+  end
+
+  test "F-37: non-binary or missing schema_path with content is invalid_schema_path, never a crash or leading-space ref" do
+    assert {:error, :invalid_schema_path} =
+             EventCurrents.define_stream(
+               %{"stream_id" => "orders", "schema_path" => %{"x" => 1}, "schema_content" => "{}"},
+               persist_fun: fn _ -> :ok end
+             )
+
+    assert {:error, :invalid_schema_path} =
+             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_content" => "{}"}, persist_fun: fn _ -> :ok end)
+
+    assert {:error, :invalid_schema_path} =
+             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_path" => 123}, persist_fun: fn _ -> :ok end)
+
+    assert Registry.stream_row(%{"stream_id" => "orders", "schema_path" => %{}, "schema_content" => "{}"})["schema_ref"] == ""
+  end
+
+  test "F-32: checkpoint_row scopes a bare subscription to the epoch stream's full node id" do
+    row =
+      Registry.checkpoint_row(%{
+        "epoch_node_id" => "event-currents/payments/epoch-billing-3",
+        "subscription" => "sub-billing",
+        "stream_seq" => 1,
+        "consumer_seq" => 2,
+        "receipt_id" => "r-pay"
+      })
+
+    assert row["subscription"] == "event-currents/payments/sub-billing"
+    assert Registry.bare_subscription(row["subscription"]) == "sub-billing"
   end
 
   test "F-5/F-7: non-binary schema_content errors (no crash); dotted/wildcard segments rejected" do

@@ -109,7 +109,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     # receipts/registry rows, not in any machine field.
     row = v["checkpoint"]
     assert row["epoch_node_id"] == @node
-    assert row["subscription"] == "sub-billing"
+    assert row["subscription"] == "event-currents/orders/sub-billing"
     assert row["stream_seq"] == 500
     assert row["consumer_seq"] == 100
     assert row["receipt_id"] == "currents-ckpt-1"

@@ -196,6 +196,13 @@ defmodule OmegaHost.EventCurrents do
       not is_nil(attrs["subject_pattern"]) and not is_binary(attrs["subject_pattern"]) ->
         {:error, :invalid_subject_pattern}
 
+      not is_nil(attrs["schema_path"]) and not is_binary(attrs["schema_path"]) ->
+        {:error, :invalid_schema_path}
+
+      is_binary(attrs["schema_content"]) and
+          not (is_binary(attrs["schema_path"]) and attrs["schema_path"] != "") ->
+        {:error, :invalid_schema_path}
+
       true ->
         do_define_stream(attrs, opts)
     end
@@ -259,7 +266,7 @@ defmodule OmegaHost.EventCurrents do
       host_policy: policy_exists?(@host_graph)
     }
 
-    with :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], row["owner"] || ""),
+    with :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], owner_hash(row["owner"] || "")),
          :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-event-currents"),
          :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-event-currents"),
          {:ok, _seeded} <-
@@ -637,7 +644,7 @@ defmodule OmegaHost.EventCurrents do
   # Surface compensation failure instead of proceeding as if a
   # pass that did not land had been cleanly discarded (F-14).
   defp surface_rollback(receipt_id, node_id, other) do
-    case Checkpoint.rollback_evidence(receipt_id, node_id) do
+    case Checkpoint.rollback_evidence(receipt_id, node_id, Checkpoint.seed_capability(receipt_id)) do
       :ok -> other
       {:error, _} = error -> error
       {:refused, _} = refused -> refused
@@ -649,7 +656,7 @@ defmodule OmegaHost.EventCurrents do
   # values are derived from it), never a different epoch.
   defp bind_live_input(node_id, input) do
     {stream, consumer} = Checkpoint.epoch_parts(node_id)
-    subscription = "sub-" <> consumer
+    subscription = "event-currents/#{stream}/sub-#{consumer}"
     subject = input["stream_subject"]
 
     stream_row =
@@ -671,7 +678,7 @@ defmodule OmegaHost.EventCurrents do
       input["epoch_node_id"] not in [nil, node_id] ->
         {:refused, "checkpoint epoch_node_id #{inspect(input["epoch_node_id"])} is not bound to node #{node_id}"}
 
-      input["subscription"] not in [nil, subscription] ->
+      input["subscription"] not in [nil, subscription, "sub-" <> consumer] ->
         {:refused, "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id}"}
 
       not (is_nil(subject) or (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
@@ -736,14 +743,36 @@ defmodule OmegaHost.EventCurrents do
       not Registry.valid_segment?(stream_id) ->
         {:error, :invalid_stream_id}
 
-      not is_binary(owner) or owner == "" ->
+      not (is_nil(owner) or is_binary(owner)) ->
         {:error, :stream_owner_required}
 
       not Ledger.enabled?() ->
         {:error, :ledger_disabled}
 
       true ->
-        do_undefine_stream(stream_id, owner)
+        do_undefine_stream(stream_id, owner || "")
+    end
+  end
+
+  # F-35: the graph row stores sha256(owner), never the readable
+  # owner string, so reading graphs() does not disclose the secret.
+  defp owner_hash(""), do: ""
+  defp owner_hash(owner) when is_binary(owner), do: Base.encode16(:crypto.hash(:sha256, owner), case: :lower)
+  defp owner_hash(_owner), do: ""
+
+  # Authorized when: supplied owner hashes to the stored hash; or
+  # the stream is ownerless (stored "") and the caller explicitly
+  # supplies no owner (the remediation path for default-defined
+  # streams); or a legacy plain-text stored owner is matched
+  # exactly (disabled once the stored value is a sha256 hex digest,
+  # so the hash itself cannot be replayed as the owner).
+  defp owner_authorized?(stored, supplied) do
+    cond do
+      stored in [nil, ""] -> supplied == ""
+      supplied == "" -> false
+      stored == owner_hash(supplied) -> true
+      Regex.match?(~r/^[0-9a-f]{64}$/, to_string(stored)) -> false
+      true -> stored == supplied
     end
   end
 
@@ -767,7 +796,7 @@ defmodule OmegaHost.EventCurrents do
     cond do
       match?({:error, _}, Registry.fetch_stream(stream_id)) -> {:error, :stream_not_defined}
       Registry.fetch_stream(stream_id) == :none -> {:error, :stream_not_defined}
-      graph_owner != owner -> {:error, :stream_owner_mismatch}
+      not owner_authorized?(graph_owner, owner) -> {:error, :stream_owner_mismatch}
       true ->
         failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
         if failures == [], do: :ok, else: {:error, {:undefine_failed, length(failures)}}
