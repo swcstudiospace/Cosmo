@@ -436,6 +436,9 @@ defmodule OmegaHost.DataMesh do
           not binding_ok?(opts, :expected_schema_hash, :schema_content) ->
             {:refused, "expected_schema_hash or schema_content is required to bind LAND evidence"}
 
+          not land_authorized?(opts) ->
+            {:refused, "land authorization required"}
+
           true ->
             case registered_product_refusal(node_id, opts) do
               why when is_binary(why) ->
@@ -625,6 +628,8 @@ defmodule OmegaHost.DataMesh do
         _ ->
           "evidence receipt #{receipt_id} could not be verified for #{node_id}"
       end
+    else
+      "evidence receipt #{receipt_id} could not be verified for #{node_id}: ledger plane is disabled"
     end
   end
 
@@ -691,8 +696,8 @@ defmodule OmegaHost.DataMesh do
     product = product_of(node_id)
 
     dataset =
-      case Regex.run(~r{\Adata-mesh/[^/]+/release-(.+?)-v[1-9][0-9]*\z}, to_string(node_id)) do
-        [_, d] -> d
+      case release_node_parts(node_id) do
+        {_product, d, _version} -> d
         _ -> nil
       end
 

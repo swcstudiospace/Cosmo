@@ -483,11 +483,15 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     refute_received {:revoked, _}
   end
 
-  test "F-34: huge <= threshold is vacuous; untrusted measurements never pass" do
-    weak = Jason.encode!(%{"checks" => [%{"name" => "m", "metric" => "m", "op" => "<=", "threshold" => 1_000_000_000_000}]})
-    cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{"m" => 1}))
+  test "F-34/F-67: huge freshness threshold is vacuous; error_count >= 0 is not; untrusted never passes" do
+    weak = Jason.encode!(%{"checks" => [%{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 1_000_000_000}]})
+    cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{"freshness_minutes" => 12}))
     assert cert["verdict"] == "fail"
     assert "vacuous-contract-check" in cert["failing"]
+
+    legit = Jason.encode!(%{"checks" => [%{"name" => "errors", "metric" => "error_count", "op" => ">=", "threshold" => 0}]})
+    legit_cert = Certifier.certify(Map.put(input(), "contract_content", legit), trusted_opts(%{"error_count" => 3}))
+    refute "vacuous-contract-check" in legit_cert["failing"]
 
     untrusted = Certifier.certify(input(), Keyword.delete(trusted_opts(), :measurement_fun))
     assert untrusted["verdict"] == "fail"

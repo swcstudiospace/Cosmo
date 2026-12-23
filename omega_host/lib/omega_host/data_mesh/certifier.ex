@@ -132,8 +132,13 @@ defmodule OmegaHost.DataMesh.Certifier do
   """
   def certify(input, opts \\ []) do
     input = if is_map(input), do: input, else: %{}
-    # F-7: an unparseable caller timestamp is never trusted — stamp now.
-    at = if parse_iso(input["at"]) == :error, do: Continuum.iso_now(), else: input["at"]
+    # F-7/F-66: caller timestamp honoured only behind test seams;
+    # on the live plane the certifier stamps now, never a
+    # caller-supplied past/future time that would shift expiry.
+    at =
+      if seams_allowed?() and parse_iso(input["at"]) != :error,
+        do: input["at"],
+        else: Continuum.iso_now()
     contract = if is_map(input["contract"]), do: input["contract"], else: %{}
     contract_id = contract["contract_id"] || input["contract_id"]
     contract_version = contract["version"] || input["contract_version"]
@@ -356,8 +361,6 @@ defmodule OmegaHost.DataMesh.Certifier do
       ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
       metric == "freshness_minutes" and op in ["<=", "<"] -> t >= 1_000_000_000
-      op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      op in ["<=", "<"] -> t >= 1_000_000_000_000
       true -> false
     end
   end
@@ -785,6 +788,14 @@ defmodule OmegaHost.DataMesh.Certifier do
           do: cert,
           else: Map.put(cert, "_proof", "")
 
+      # F-70: a true->false flip must downgrade the stored checks/
+      # verdict too, so the receipt never carries pass checks beside
+      # a cleared proof / self-scored outcome.
+      cert =
+        if orig_verified == true and (cert["detail"] || {})["contract_verified"] == false,
+          do: downgrade_unregistered(cert),
+          else: cert
+
       # F-2: carry the certify proof into the stored receipt detail
       # so ledger readers can re-validate provenance offline.
       receipt_detail = Map.put(cert["detail"] || %{}, "_proof", cert["_proof"])
@@ -805,6 +816,19 @@ defmodule OmegaHost.DataMesh.Certifier do
       :ok
     end
     end
+  end
+
+  defp downgrade_unregistered(cert) do
+    checks =
+      Enum.map(cert["checks"] || [], fn c ->
+        if is_map(c) and c["name"] == "contract-registered", do: %{c | "result" => "fail"}, else: c
+      end)
+
+    synthetic = Enum.filter(cert["failing"] || [], &(&1 in ["vacuous-contract-check", "measurements-untrusted"]))
+    failing = (for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]) ++ synthetic
+    verdict = if failing == [], do: "pass", else: "fail"
+    detail = Map.put(cert["detail"] || %{}, "checks", checks)
+    %{cert | "checks" => checks, "detail" => detail, "failing" => failing, "verdict" => verdict, "outcome" => verdict}
   end
 
   # F-1 write-time recompute: replace detail["contract_verified"]
@@ -929,6 +953,11 @@ defmodule OmegaHost.DataMesh.Certifier do
 
       resolve_fun.(evidence_ref) == :unresolvable ->
         {:refused, "evidence ref does not resolve", machine}
+
+      Machine.state(machine) != "active" ->
+        # F-65: a non-landable machine refuses before any consuming
+        # check, so its evidence stays retryable after RESUME/ACTIVATE.
+        {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
 
       true ->
         # F-30: bound check first (same order as the live facade),
@@ -1141,9 +1170,14 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp valid_scored_at(at) do
-    case parse_iso(at) do
-      {:ok, _, _} -> at
-      _ -> Continuum.iso_now()
+    # F-66: live, scored_at is seeding time (now), never cert["at"].
+    if seams_allowed?() do
+      case parse_iso(at) do
+        {:ok, _, _} -> at
+        _ -> Continuum.iso_now()
+      end
+    else
+      Continuum.iso_now()
     end
   end
 

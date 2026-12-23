@@ -241,10 +241,19 @@ defmodule OmegaHost.DataMesh.Registry do
   # inside the row map is never accepted.
   # F-59: fail closed on missing registrar token regardless of
   # plane state; the seam lives only behind the explicit test opt-in.
+  # F-69: the seam is unavailable outside an explicit :test build —
+  # a stray app-env flag on a disabled live plane never authorizes.
+  defp test_seams_allowed? do
+    not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
+      Code.ensure_loaded?(Mix) and Mix.env() == :test
+  rescue
+    _ -> false
+  end
+
   defp insert_authorized?(_row, opts, _kind) do
     cond do
       registrar_token_ok?(Keyword.get(opts, :registrar_token)) -> :ok
-      Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and not Ledger.enabled?() -> :ok
+      test_seams_allowed?() -> :ok
       true -> {:error, "registrar authorization required"}
     end
   end
