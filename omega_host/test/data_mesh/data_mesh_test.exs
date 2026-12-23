@@ -169,12 +169,24 @@ defmodule OmegaHost.DataMeshTest do
         "dataset" => "events",
         "version" => 2,
         "contract_path" => "contracts/c.json",
-        "contract_sha256" => "abc123",
+        "contract_sha256" => String.duplicate("a", 64),
         "declared_at" => "2026-12-24T00:00:00.000Z"
       })
 
-    assert contract["contract_ref"] == "contracts/c.json sha256:abc123"
+    assert contract["contract_ref"] == "contracts/c.json sha256:" <> String.duplicate("a", 64)
     assert contract["version"] == "2"
+
+    # F-4: a short/hand-made digest is refused, never composed.
+    assert_raise ArgumentError, ~r/64-hex/, fn ->
+      Registry.contract_row(%{
+        "contract_id" => "c-1",
+        "product_id" => "orders",
+        "dataset" => "events",
+        "version" => 2,
+        "contract_path" => "contracts/c.json",
+        "contract_sha256" => "abc123"
+      })
+    end
   end
 
   # ----------------------------------------------------------------

@@ -274,7 +274,16 @@ defmodule OmegaHost.DataMesh do
   the node is touched — the harness `land` composition). Any other
   node type is refused outright: only release nodes LAND.
   """
-  def land(node_id, evidence_ref) do
+  def land(node_id, evidence_ref), do: land(node_id, evidence_ref, [])
+
+  @doc """
+  `land/2` with options: `:owner` (must own the registered product,
+  F-7), `:expected_data_hash` / `:expected_schema_hash` or
+  `:data_content` / `:schema_content` (the content actually being
+  released, compared against the outcome/receipt hashes, F-6), and
+  `:evidence_ttl_seconds` for outcome expiry.
+  """
+  def land(node_id, evidence_ref, opts) do
     cond do
       not release_node?(node_id) ->
         {:refused, "only release nodes LAND in the data mesh (#{node_id} is a #{node_type(node_id) || "unknown"} node)"}
@@ -283,34 +292,143 @@ defmodule OmegaHost.DataMesh do
         {:refused, "empty evidence ref"}
 
       true ->
-        case LandGuard.check(node_id, evidence_ref) do
-          :ok ->
-            case bound_outcome_mismatch(node_id, evidence_ref) do
-              nil -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
-              why -> {:refused, why}
-            end
+        case registered_product_refusal(node_id, opts) do
+          why when is_binary(why) ->
+            {:refused, why}
 
-          {:refused, _why} = refused ->
-            refused
+          nil ->
+            case LandGuard.check(node_id, evidence_ref) do
+              :ok ->
+                case bound_outcome_mismatch(node_id, evidence_ref, opts) do
+                  nil ->
+                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+                      {:ok, record} = ok ->
+                        # F-6: single-use — a successful standalone
+                        # LAND consumes its evidence; it cannot be
+                        # replayed to land different content.
+                        consume_evidence_ref(evidence_ref)
+                        ok
+
+                      other ->
+                        other
+                    end
+
+                  why ->
+                    {:refused, why}
+                end
+
+              {:refused, _why} = refused ->
+                refused
+            end
         end
     end
+  end
+
+  defp consume_evidence_ref(evidence_ref) do
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      id when is_binary(id) -> Certifier.revoke_evidence(id)
+      _ -> :ok
+    end
+  end
+
+  # F-7: the registry is the ownership record — on the live plane a
+  # release lands only for a registered product, and only for its
+  # registered owner when a caller owner is supplied. Fail-closed.
+  defp registered_product_refusal(node_id, opts) do
+    if Ledger.enabled?() do
+      product = product_of(node_id)
+
+      case Registry.fetch_product(product) do
+        {:ok, row} ->
+          caller = opts[:owner]
+
+          if is_binary(caller) and caller != "" and row["owner"] not in [nil, "", caller] do
+            "caller #{caller} does not own data product #{product} (owner #{row["owner"]})"
+          end
+
+        _ ->
+          "data product #{inspect(product)} is not registered"
+      end
+    end
+  end
+
+  # F-3/F-8: the live facade never forwards caller-injected seams.
+  defp strip_caller_seams(opts, node_id) do
+    opts
+    |> Keyword.drop([
+      :measurement_fun,
+      :contract_fun,
+      :policy_fun,
+      :outcome_fun,
+      :resolve_fun,
+      :seed_fun,
+      :revoke_fun,
+      :persist_fun
+    ])
+    |> Keyword.put(:node_id, node_id)
   end
 
   # LAND evidence must be bound to this node: any episode/node/
   # artefact binding (or mesh node ref in evidence_refs) naming a
   # different node refuses the replay of another node's receipt.
-  defp bound_outcome_mismatch(node_id, evidence_ref) do
+  defp bound_outcome_mismatch(node_id, evidence_ref, opts \\ []) do
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       nil ->
         "evidence ref does not name an outcome bound to #{node_id}"
 
       id ->
         case Store.fetch_outcome(id) do
-          {:ok, outcome} -> Certifier.outcome_binding_mismatch(outcome, node_id)
-          _ -> "evidence outcome #{id} could not be verified as bound to #{node_id}"
+          {:ok, outcome} ->
+            Certifier.outcome_binding_mismatch(outcome, node_id) ||
+              Certifier.outcome_hash_mismatch(outcome, opts) ||
+              Certifier.outcome_expired(outcome, opts) ||
+              receipt_mismatch(id, node_id, opts)
+
+          _ ->
+            "evidence outcome #{id} could not be verified as bound to #{node_id}"
         end
     end
   end
+
+  # F-6: the receipt detail behind the outcome must agree with the
+  # node and with the hashes actually being released (when given).
+  defp receipt_mismatch(receipt_id, node_id, opts) do
+    if Ledger.enabled?() do
+      case Ledger.fetch_receipt(receipt_id) do
+        {:ok, %{"detail" => detail_json}} ->
+          with {:ok, detail} <- Jason.decode(to_string(detail_json)) do
+            cond do
+              detail["node_id"] not in [nil, node_id] ->
+                "evidence receipt is bound to #{detail["node_id"]}, not #{node_id}"
+
+              mismatch_hash(detail["data_hash"], opts[:expected_data_hash] || hash_content(opts[:data_content])) ->
+                "evidence receipt data_hash does not match the content being released"
+
+              mismatch_hash(detail["schema_sha256"], opts[:expected_schema_hash] || hash_content(opts[:schema_content])) ->
+                "evidence receipt schema_sha256 does not match the content being released"
+
+              true ->
+                nil
+            end
+          else
+            _ -> "evidence receipt detail could not be verified for #{node_id}"
+          end
+
+        _ ->
+          "evidence receipt #{receipt_id} could not be verified for #{node_id}"
+      end
+    end
+  end
+
+  defp hash_content(content) when is_binary(content) and content != "", do: Certifier.schema_hash(content)
+  defp hash_content(_), do: nil
+
+  defp mismatch_hash(cited, expected) when is_binary(expected) do
+    normalize = fn h -> if is_binary(h), do: if(String.starts_with?(h, "sha256:"), do: h, else: "sha256:" <> h) end
+    normalize.(cited) != normalize.(expected)
+  end
+
+  defp mismatch_hash(_, _), do: false
 
   @doc """
   Certify a live release candidate and drive its node (design §4):
@@ -326,6 +444,17 @@ defmodule OmegaHost.DataMesh do
     * a non-release node is refused before anything is written.
   """
   def certify_and_land(node_id, input, opts \\ []) do
+    # F-7: registered-product/owner gate before anything is written;
+    # F-3/F-8: caller seams are stripped, never forwarded.
+    safe_opts = strip_caller_seams(opts, node_id)
+
+    case registered_product_refusal(node_id, opts) do
+      why when is_binary(why) -> {:refused, why}
+      nil -> certify_and_land_checked(node_id, input, safe_opts)
+    end
+  end
+
+  defp certify_and_land_checked(node_id, input, opts) do
     if release_node?(node_id) do
       # Receipt id is always server-generated; a caller :receipt_id
       # is ignored so ids cannot be pre-seeded/reused.
@@ -333,23 +462,38 @@ defmodule OmegaHost.DataMesh do
       receipt_id = Certifier.receipt_id()
       ref = Certifier.evidence_ref(receipt_id)
 
+      hash_opts =
+        Keyword.merge(opts,
+          expected_data_hash: cert["detail"]["data_hash"],
+          expected_schema_hash: cert["detail"]["schema_sha256"]
+        )
+
       case Certifier.seed_evidence(receipt_id, cert, node_id) do
         :ok ->
           if cert["verdict"] == "pass" do
-            case LandGuard.check(node_id, ref) do
-              :ok ->
-                case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
-                  {:ok, record} ->
-                    {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+            case bound_outcome_mismatch(node_id, ref, hash_opts) do
+              nil ->
+                case LandGuard.check(node_id, ref) do
+                  :ok ->
+                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
+                      {:ok, record} ->
+                        # F-6: single-use — the minted evidence is consumed by its LAND.
+                        Certifier.revoke_evidence(receipt_id)
+                        {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
 
-                  other ->
+                      other ->
+                        Certifier.revoke_evidence(receipt_id)
+                        other
+                    end
+
+                  {:refused, _why} = refused ->
                     Certifier.revoke_evidence(receipt_id)
-                    other
+                    refused
                 end
 
-              {:refused, _why} = refused ->
+              why ->
                 Certifier.revoke_evidence(receipt_id)
-                refused
+                {:refused, why}
             end
           else
             case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do

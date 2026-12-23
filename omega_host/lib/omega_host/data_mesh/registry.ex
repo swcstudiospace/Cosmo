@@ -136,11 +136,23 @@ defmodule OmegaHost.DataMesh.Registry do
   def contract_row(attrs) do
     # Never store a caller-supplied ref taken on trust: the ref is
     # composed only from a path plus a sha256 digest (computed from
-    # content by register_contract/2). No digest, no row.
+    # content by register_contract/2). No digest, no row. The digest
+    # must be exactly 64 hex chars — a short/hand-made string such as
+    # "abc123" is refused, never composed into a contract_ref (F-4).
     digest =
       case attrs["contract_sha256"] do
-        digest when is_binary(digest) and digest != "" -> String.replace_prefix(digest, "sha256:", "")
-        _ -> raise ArgumentError, "contract_sha256 is required: a contract_ref is never taken on trust"
+        digest when is_binary(digest) and digest != "" ->
+          hex = digest |> String.replace_prefix("sha256:", "") |> String.downcase()
+
+          if Regex.match?(~r/\A[0-9a-f]{64}\z/, hex) do
+            hex
+          else
+            raise ArgumentError,
+                  "invalid contract_sha256 #{inspect(digest)}: must be a 64-hex sha256 digest"
+          end
+
+        _ ->
+          raise ArgumentError, "contract_sha256 is required: a contract_ref is never taken on trust"
       end
 
     path =
@@ -150,9 +162,9 @@ defmodule OmegaHost.DataMesh.Registry do
       end
 
     %{
-      "contract_id" => attrs["contract_id"],
-      "product_id" => attrs["product_id"],
-      "dataset" => attrs["dataset"],
+      "contract_id" => valid_segment!(attrs["contract_id"], "contract"),
+      "product_id" => valid_segment!(attrs["product_id"], "product"),
+      "dataset" => valid_segment!(attrs["dataset"], "dataset"),
       "version" => valid_version!(attrs["version"]),
       "contract_ref" => "#{path} sha256:#{digest}",
       "declared_at" => attrs["declared_at"] || Continuum.iso_now()
@@ -163,8 +175,29 @@ defmodule OmegaHost.DataMesh.Registry do
   # Writes — insert only. There is deliberately no update/delete in
   # this module: the registry is append-only (K2).
 
-  @doc "Insert one product registration row (append-only; a duplicate product_id is rejected)."
+  @doc """
+  Insert one product registration row (append-only; a duplicate product_id is rejected).
+  The row is rebuilt through `product_row/1` first, so a hand-built row
+  with a forged `graph_id` (or an invalid product id) is refused here
+  exactly as `product_row/1` refuses it — inserts never bypass the
+  row builders (F-4).
+  """
   def insert_product(row) do
+    case rebuild_product(row) do
+      {:ok, row} -> do_insert_product(row)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp rebuild_product(row) when is_map(row) do
+    {:ok, product_row(row)}
+  rescue
+    e in ArgumentError -> {:error, e.message}
+  end
+
+  defp rebuild_product(_row), do: {:error, "product row must be a map"}
+
+  defp do_insert_product(row) do
     case fetch_product(row["product_id"]) do
       {:ok, _existing} ->
         {:error, "duplicate product_id: #{row["product_id"]}"}
@@ -181,8 +214,55 @@ defmodule OmegaHost.DataMesh.Registry do
     end
   end
 
-  @doc "Insert one contract-version registry row (append-only; a duplicate contract version is rejected)."
+  @doc """
+  Insert one contract-version registry row (append-only; a duplicate contract version is rejected).
+  The row is rebuilt through `contract_row/1` (parsing its composed
+  `contract_ref` back into path + digest) first, so a hand-built row
+  with a non-64-hex digest or a forged identity is refused here
+  exactly as `contract_row/1` refuses it — direct inserts cannot
+  persist a fake-digest row bypassing `register_contract/2` (F-4).
+  """
   def insert_contract(row) do
+    case rebuild_contract(row) do
+      {:ok, rebuilt} -> do_insert_contract(rebuilt)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp rebuild_contract(%{"contract_ref" => ref} = row) when is_binary(ref) do
+    case Regex.run(~r/\A(.+) sha256:([0-9a-fA-F]{64})\z/, ref) do
+      [_, path, hex] ->
+        rebuilt =
+          contract_row(%{
+            "contract_id" => row["contract_id"],
+            "product_id" => row["product_id"],
+            "dataset" => row["dataset"],
+            "version" => row["version"],
+            "contract_path" => path,
+            "contract_sha256" => hex,
+            "declared_at" => row["declared_at"]
+          })
+
+        if rebuilt["contract_ref"] == ref and
+             rebuilt["contract_id"] == row["contract_id"] and
+             rebuilt["product_id"] == row["product_id"] and
+             rebuilt["dataset"] == row["dataset"] and
+             rebuilt["version"] == to_string(row["version"]) do
+          {:ok, rebuilt}
+        else
+          {:error, "contract row does not match its composed contract_ref"}
+        end
+
+      _ ->
+        {:error, "invalid contract_ref #{inspect(ref)}: must be \"<path> sha256:<64-hex>\""}
+    end
+  rescue
+    e in ArgumentError -> {:error, e.message}
+  end
+
+  defp rebuild_contract(_row), do: {:error, "contract row must carry a valid contract_ref"}
+
+  defp do_insert_contract(row) do
     case fetch_contract_version(row["contract_id"], row["product_id"], row["dataset"], row["version"]) do
       {:ok, _existing} ->
         {:error,
@@ -231,13 +311,25 @@ defmodule OmegaHost.DataMesh.Registry do
     end
   end
 
-  @doc "Fetch one contract-version registry row: `{:ok, row} | :none | {:error, _}`."
+  @doc """
+  Fetch a contract row by contract_id alone: `{:ok, row} | :none | {:error, _}`.
+
+  The contracts table's primary key is composite
+  `(contract_id, product_id, dataset, version)`, so one contract_id
+  may legitimately exist under several products/datasets. Selecting
+  by contract_id alone would return an arbitrary product's row; this
+  lookup therefore fails closed with `{:error, "ambiguous ..."}`
+  when more than one row matches, and callers must use the exact
+  `fetch_contract_version/4` (F-5).
+  """
   def fetch_contract(contract_id) do
     case Ledger.query(
            "SELECT contract_id, product_id, dataset, version, contract_ref, declared_at " <>
-             "FROM continuum_data_contracts WHERE contract_id = #{lit(contract_id)}"
+             "FROM continuum_data_contracts WHERE contract_id = #{lit(contract_id)} " <>
+             "ORDER BY product_id, dataset, version"
          ) do
-      {:ok, [row | _]} -> {:ok, contract_from_row(row)}
+      {:ok, [row]} -> {:ok, contract_from_row(row)}
+      {:ok, [_ | _]} -> {:error, "ambiguous contract_id #{inspect(contract_id)}: use fetch_contract_version/4"}
       {:ok, []} -> :none
       {:error, _} = error -> error
     end

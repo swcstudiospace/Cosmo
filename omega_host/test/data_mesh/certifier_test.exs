@@ -187,6 +187,50 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert cert["detail"]["schema_sha256"] == nil
   end
 
+  test "F-1: a forged cert map claiming verified/trusted flags is stamped self, not verifier" do
+    forged = %{
+      "tool" => "data-mesh.certify",
+      "outcome" => "pass",
+      "verdict" => "pass",
+      "checks" => [],
+      "failing" => [],
+      "at" => "2026-12-24T00:00:00.000Z",
+      "detail" => %{"contract_verified" => true, "measurements_trusted" => true}
+    }
+
+    assert Certifier.outcome_attrs(forged, "mesh-cert-forged", @node)["scorer_kind"] == "self"
+  end
+
+  test "F-2: certify without a node-bound release node never verifies the contract" do
+    cert = Certifier.certify(input(), Keyword.delete(trusted_opts(), :node_id))
+    assert cert["verdict"] == "fail"
+    assert cert["detail"]["contract_verified"] == false
+    assert "contract-registered" in cert["failing"]
+  end
+
+  test "F-2: certify with a caller-named product mismatching the node fails closed" do
+    mismatched = put_in(input()["contract"]["product_id"], "other-product")
+    cert = Certifier.certify(mismatched, trusted_opts())
+    assert cert["detail"]["contract_verified"] == false
+    assert "contract-registered" in cert["failing"]
+  end
+
+  test "F-6: land refuses an outcome minted for different data content" do
+    m = active_machine()
+    ref = "ledger://receipts/mesh-cert-x"
+    opts = fixed_guard(outcome(%{})) ++ [expected_data_hash: Certifier.schema_hash("other-data")]
+    assert {:refused, why, ^m} = Certifier.land(m, ref, opts)
+    assert why =~ "data_hash"
+  end
+
+  test "F-6: land refuses an expired outcome" do
+    m = active_machine()
+    ref = "ledger://receipts/mesh-cert-x"
+    opts = fixed_guard(outcome(%{"scored_at" => "2026-12-20T00:00:00.000Z"})) ++ [at: "2026-12-24T00:00:00.000Z"]
+    assert {:refused, why, ^m} = Certifier.land(m, ref, opts)
+    assert why =~ "expired"
+  end
+
   test "outcome_attrs: the certifier scores as verifier, the outcome id is the receipt id" do
     cert = Certifier.certify(input(), trusted_opts())
     attrs = Certifier.outcome_attrs(cert, "mesh-cert-1", @node)
