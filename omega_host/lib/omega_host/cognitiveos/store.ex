@@ -240,14 +240,36 @@ defmodule OmegaHost.Cognitiveos.Store do
   def accrue_evidence(store, view, sup_id, cut, batch) do
     with {:ok, sup} <- fetch_superposition(store, sup_id),
          :ok <- accrue_guards(store, view, sup, batch, cut) do
-      weights = Kernel.apply_batch(current_weights(store, sup_id), batch)
-      snapshot_seq = latest_snapshot(store, sup_id)["snapshot_seq"] + 1
-      store = write_snapshot(store, sup_id, snapshot_seq, cut, batch, weights)
-      {:ok, store, fetch_snapshot(store, sup_id, snapshot_seq) |> elem(1)}
+      try do
+        weights = Kernel.apply_batch(current_weights(store, sup_id), batch)
+        snapshot_seq = latest_snapshot(store, sup_id)["snapshot_seq"] + 1
+        store = write_snapshot(store, sup_id, snapshot_seq, cut, batch, weights)
+        {:ok, store, fetch_snapshot(store, sup_id, snapshot_seq) |> elem(1)}
+      rescue
+        ArgumentError -> {:refusal, "invalid_current_weights"}
+      end
     else
       :error -> {:refusal, "superposition_not_found"}
       {:refusal, _} = refusal -> refusal
     end
+  end
+
+  # The kernel raises on a corrupted current vector (zero total,
+  # non-integer/negative weights, branch mismatch); the store must
+  # refuse instead of crashing its callers.
+  defp valid_current_weights?(store, sup) do
+    weights = current_weights(store, sup["superposition_id"])
+    branch_ids = sup["branches"] |> Enum.map(& &1["branch_id"]) |> MapSet.new()
+
+    is_list(weights) and weights != [] and
+      Enum.all?(weights, fn
+        {id, w} when is_binary(id) and is_integer(w) and w >= 0 -> true
+        _other -> false
+      end) and
+      MapSet.new(Enum.map(weights, &elem(&1, 0))) == branch_ids and
+      Enum.sum(Enum.map(weights, &elem(&1, 1))) > 0
+  rescue
+    _ -> false
   end
 
   defp accrue_guards(store, view, sup, batch, cut \\ nil) do
@@ -287,6 +309,9 @@ defmodule OmegaHost.Cognitiveos.Store do
 
       not valid_cut?(cut) ->
         {:refusal, "invalid_cut"}
+
+      not valid_current_weights?(store, sup) ->
+        {:refusal, "invalid_current_weights"}
 
       true ->
         :ok
@@ -506,12 +531,20 @@ defmodule OmegaHost.Cognitiveos.Store do
             "transition_seq=#{seq}" <>
             if(kind == "land", do: " evidence_ref=#{evidence_ref}", else: "")
 
-        store =
-          store
-          |> seed_receipt(receipt_id, "cognitiveos.emergence", kind, detail)
-          |> put_in([Access.key(:emergences), emergence_id], record)
+        # Validate the record's canonical encodability before it is
+        # seeded/stored: a bad question/spacetime value is a named
+        # refusal here, not a raise later in Tables encoding after
+        # the driver transition has already been recorded.
+        if canonical?(record) do
+          store =
+            store
+            |> seed_receipt(receipt_id, "cognitiveos.emergence", kind, detail)
+            |> put_in([Access.key(:emergences), emergence_id], record)
 
-        {:ok, store, record}
+          {:ok, store, record}
+        else
+          {:refusal, "invalid_transition_payload"}
+        end
     end
   end
 
@@ -611,18 +644,46 @@ defmodule OmegaHost.Cognitiveos.Store do
             "branches" => prior["branches"]
           }
 
-          store =
-            store
-            |> put_in([Access.key(:superpositions), sup_id], sup)
-            |> write_snapshot(sup_id, 0, opened_cut, [], restored)
+          # Pre-apply every extra batch on the restored weights
+          # before writing the new generation: a batch that zeroes
+          # the total (or a corrupted prior vector) refuses here,
+          # never mid-write leaving a partial generation behind.
+          planned =
+            cond do
+              not valid_current_weights?(store, prior) ->
+                {:refusal, "invalid_current_weights"}
 
-          {store, _seq} =
-            Enum.reduce(extra_batches, {store, 0}, fn {cut, batch}, {st, s} ->
-              weights = Kernel.apply_batch(current_weights(st, sup_id), batch)
-              {write_snapshot(st, sup_id, s + 1, cut, batch, weights), s + 1}
-            end)
+              true ->
+                try do
+                  {:ok,
+                   Enum.scan(extra_batches, restored, fn {_cut, batch}, w ->
+                     Kernel.apply_batch(w, batch)
+                   end)}
+                rescue
+                  ArgumentError -> {:refusal, "invalid_extra_batch"}
+                end
+            end
 
-          {:ok, store, sup}
+          case planned do
+            {:refusal, _} = refusal ->
+              refusal
+
+            {:ok, planned_weights} ->
+              store =
+                store
+                |> put_in([Access.key(:superpositions), sup_id], sup)
+                |> write_snapshot(sup_id, 0, opened_cut, [], restored)
+
+              store =
+                extra_batches
+                |> Enum.zip(planned_weights)
+                |> Enum.with_index(1)
+                |> Enum.reduce(store, fn {{{cut, batch}, weights}, idx}, st ->
+                  write_snapshot(st, sup_id, idx, cut, batch, weights)
+                end)
+
+              {:ok, store, sup}
+          end
         end
     end
   end

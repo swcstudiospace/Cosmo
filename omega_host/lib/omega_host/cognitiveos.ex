@@ -176,26 +176,30 @@ defmodule OmegaHost.Cognitiveos do
         "transition_seq=#{record["transition_seq"]} emergence_id=#{record["emergence_id"]}" <>
         if(record["kind"] == "land", do: " evidence_ref=#{record["evidence_ref"]}", else: "")
 
-    with :ok <- Tables.ensure_tables() do
-      case Tables.insert_superposition(sup) do
-        outcome when outcome in [:inserted, :already_recorded] ->
-          # Emergence row before the receipt: every step is
-          # idempotent (`:already_recorded`), so a retry after any
-          # failure rewrites the missing rows without duplicating.
-          with :ok <- insert_all_snapshots(store, sup_id),
-               :ok <- insert_emergence_row(record),
-               {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail) do
-            :ok
-          end
-
-        {:error, _} = error ->
-          error
-
-        other ->
-          {:error, other}
-      end
+    # Pre-build (canonically encode) every row before any durable
+    # write, so a non-canonical payload fails before partial writes.
+    try do
+      _ = Tables.superposition_row(sup)
+      _ = Enum.map(Store.snapshots_for(store, sup_id), &Tables.snapshot_row/1)
+      _ = Tables.emergence_row(record)
+    rescue
+      e in ArgumentError -> {:error, {:invalid_row, e.message}}
     else
-      {:error, _} = error -> error
+      _rows ->
+        # Receipt first (idempotent delete+insert): no durable
+        # emergence row ever exists without its receipt. A retry
+        # after any later failure re-seeds the same receipt id and
+        # rewrites the missing rows (`:already_recorded` no-ops).
+        with :ok <- Tables.ensure_tables(),
+             {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail),
+             outcome when outcome in [:inserted, :already_recorded] <- Tables.insert_superposition(sup),
+             :ok <- insert_all_snapshots(store, sup_id),
+             :ok <- insert_emergence_row(record) do
+          :ok
+        else
+          {:error, _} = error -> error
+          other -> {:error, other}
+        end
     end
   end
 

@@ -184,4 +184,59 @@ defmodule OmegaHost.Cognitiveos.ReviewFindingsTest do
     assert {:ok, _store, record} = Store.emerge_at_gate(store, view, sup_id, %{"seq" => 4}, nil, "bogus", "rcpt")
     assert record["spacetime_collapse_id"] == nil
   end
+
+  test "round5: zero-total current weights refuse accrue/resuperpose, never raise" do
+    {store, sup} = opened()
+    sup_id = sup["superposition_id"]
+
+    zeroed =
+      put_in(store.snapshots[{sup_id, 0}]["weights"], [
+        %{"branch_id" => sup_id <> "/gate-review", "weight" => 0},
+        %{"branch_id" => sup_id <> "/land-direct", "weight" => 0}
+      ])
+
+    assert {:refusal, "invalid_current_weights"} =
+             Store.accrue_evidence(zeroed, full_view(), sup_id, [["g/n", 2]], [item(sup_id, 2, 1)])
+
+    view =
+      full_view(%{transitions: %{{"g/n", 6} => %{"event" => "REPROPOSE", "cut" => [["g/n", 6]]}}})
+
+    assert {:refusal, "invalid_current_weights"} =
+             Store.resuperpose(zeroed, view, "g/n", %{"seq" => 6}, [{[["g/n", 6]], [item(sup_id, 2, 1)]}])
+
+    assert Enum.map(Store.superpositions(zeroed), & &1["generation"]) == [1]
+  end
+
+  test "round5: empty-string SQL literal is '' (distinct from NULL)" do
+    {_store, sup} = opened()
+    sql = Tables.insert_superposition_sql(%{sup | "graph_id" => ""})
+    assert sql =~ ", ''"
+    refute sql =~ "unhex('')"
+  end
+
+  test "round5: live open/accrue failures retain state and retry" do
+    rt = Runtime.new(live: true)
+    assert {:error, _reason, rt2} = Runtime.open_phase(rt, "g/n", specs(), graph_id: "g")
+    assert Runtime.superposition_for(rt2, "g/n") != nil
+    assert {:ok, _rt3, _sup} = Runtime.retry_open_phase(%{rt2 | live: false}, "g/n")
+
+    {store, sup} = opened()
+    sup_id = sup["superposition_id"]
+    rt = %{Runtime.new() | store: Store.seed_receipt(store, "r1", "tool", "ok", "d")}
+    rt = Runtime.note_evidence(rt, "g/n", item(sup_id, 2, 1))
+    assert {:error, _reason, rt2} = Runtime.accrue(%{rt | live: true}, "g/n", [item(sup_id, 2, 1)])
+    assert Runtime.pending_evidence(rt2, "g/n") != []
+    assert Store.latest_snapshot(Runtime.store(rt2), sup_id)["snapshot_seq"] == 1
+    assert {:ok, rt3, snapshot} = Runtime.retry_accrue(%{rt2 | live: false}, "g/n")
+    assert snapshot["snapshot_seq"] == 1
+    assert Runtime.pending_evidence(rt3, "g/n") == []
+  end
+
+  test "round5: non-canonical emergence payload refuses in the store" do
+    {store, sup} = opened()
+    view = %{transitions: %{{"g/n", 4} => %{"event" => "GATE", "question" => 1.5}}}
+
+    assert {:refusal, "invalid_transition_payload"} =
+             Store.emerge_at_gate(store, view, sup["superposition_id"], %{"seq" => 4}, nil, nil, "rcpt")
+  end
 end

@@ -211,21 +211,22 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   def fetch_superposition(superposition_id) do
     case Ledger.query(fetch_superposition_sql(superposition_id)) do
-      {:ok, [[id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, branches_json] | _]} ->
-        {:ok,
-         %{
-           "superposition_id" => id,
-           "graph_id" => graph_id,
-           "node_id" => node_id,
-           "generation" => to_int_or(generation),
-           "supersedes" => supersedes,
-           "opened_at_cut_json" => opened_at_cut_json,
-           "opened_seq" => to_int_or(opened_seq),
-           "branches_json" => branches_json
-         }}
+      {:ok, rows} ->
+        fetch_single(rows, superposition_id, fn [id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, branches_json] ->
+          %{
+            "superposition_id" => id,
+            "graph_id" => graph_id,
+            "node_id" => node_id,
+            "generation" => to_int_or(generation),
+            "supersedes" => supersedes,
+            "opened_at_cut_json" => opened_at_cut_json,
+            "opened_seq" => to_int_or(opened_seq),
+            "branches_json" => branches_json
+          }
+        end)
 
-      {:ok, []} -> :none
-      {:error, _} = error -> error
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -255,18 +256,19 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   def fetch_snapshot(superposition_id, snapshot_seq) when is_integer(snapshot_seq) do
     case Ledger.query(fetch_snapshot_sql(superposition_id, snapshot_seq)) do
-      {:ok, [[id, seq, cut_json, batch_json, weights_json] | _]} ->
-        {:ok,
-         %{
-           "superposition_id" => id,
-           "snapshot_seq" => to_int_or(seq),
-           "cut_json" => cut_json,
-           "batch_json" => batch_json,
-           "weights_json" => weights_json
-         }}
+      {:ok, rows} ->
+        fetch_single(rows, {superposition_id, snapshot_seq}, fn [id, seq, cut_json, batch_json, weights_json] ->
+          %{
+            "superposition_id" => id,
+            "snapshot_seq" => to_int_or(seq),
+            "cut_json" => cut_json,
+            "batch_json" => batch_json,
+            "weights_json" => weights_json
+          }
+        end)
 
-      {:ok, []} -> :none
-      {:error, _} = error -> error
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -298,28 +300,29 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   def fetch_emergence(emergence_id) do
     case Ledger.query(fetch_emergence_sql(emergence_id)) do
-      {:ok, [[id, sup_id, node_id, graph_id, kind, transition_seq, emerged_branch_id, emerged_state, question, evidence_ref, weights_json, decision_trace_json, spacetime_collapse_id, spacetime_assembly_id, emergence_receipt_id] | _]} ->
-        {:ok,
-         %{
-           "emergence_id" => id,
-           "superposition_id" => sup_id,
-           "node_id" => node_id,
-           "graph_id" => graph_id,
-           "kind" => kind,
-           "transition_seq" => to_int_or(transition_seq),
-           "emerged_branch_id" => emerged_branch_id,
-           "emerged_state" => emerged_state,
-           "question" => question,
-           "evidence_ref" => evidence_ref,
-           "weights_json" => weights_json,
-           "decision_trace_json" => decision_trace_json,
-           "spacetime_collapse_id" => spacetime_collapse_id,
-           "spacetime_assembly_id" => spacetime_assembly_id,
-           "emergence_receipt_id" => emergence_receipt_id
-         }}
+      {:ok, rows} ->
+        fetch_single(rows, emergence_id, fn [id, sup_id, node_id, graph_id, kind, transition_seq, emerged_branch_id, emerged_state, question, evidence_ref, weights_json, decision_trace_json, spacetime_collapse_id, spacetime_assembly_id, emergence_receipt_id] ->
+          %{
+            "emergence_id" => id,
+            "superposition_id" => sup_id,
+            "node_id" => node_id,
+            "graph_id" => graph_id,
+            "kind" => kind,
+            "transition_seq" => to_int_or(transition_seq),
+            "emerged_branch_id" => emerged_branch_id,
+            "emerged_state" => emerged_state,
+            "question" => question,
+            "evidence_ref" => evidence_ref,
+            "weights_json" => weights_json,
+            "decision_trace_json" => decision_trace_json,
+            "spacetime_collapse_id" => spacetime_collapse_id,
+            "spacetime_assembly_id" => spacetime_assembly_id,
+            "emergence_receipt_id" => emergence_receipt_id
+          }
+        end)
 
-      {:ok, []} -> :none
-      {:error, _} = error -> error
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -354,27 +357,49 @@ defmodule OmegaHost.Cognitiveos.Tables do
   def fetch_report(superposition_id, snapshot_seq, report_kind)
       when is_integer(snapshot_seq) do
     case Ledger.query(fetch_report_sql(superposition_id, snapshot_seq, report_kind)) do
-      {:ok, [[id, seq, kind, report_json] | _]} ->
-        {:ok,
-         %{
-           "superposition_id" => id,
-           "snapshot_seq" => to_int_or(seq),
-           "report_kind" => kind,
-           "report_json" => report_json
-         }}
+      {:ok, rows} ->
+        fetch_single(rows, {superposition_id, snapshot_seq, report_kind}, fn [id, seq, kind, report_json] ->
+          %{
+            "superposition_id" => id,
+            "snapshot_seq" => to_int_or(seq),
+            "report_kind" => kind,
+            "report_json" => report_json
+          }
+        end)
 
-      {:ok, []} -> :none
-      {:error, _} = error -> error
+      {:error, _} = error ->
+        error
     end
   end
 
   def fetch_report(_superposition_id, snapshot_seq, _report_kind),
     do: {:error, {:invalid_snapshot_seq, snapshot_seq}}
 
+  # Databend has no PK, so duplicate rows for one key are possible; a
+  # second, conflicting row must surface instead of being ignored
+  # behind the first. Identical duplicates collapse to that row.
+  defp fetch_single([], _key, _convert), do: :none
+
+  defp fetch_single([first | _rest] = rows, key, convert) do
+    try do
+      converted = Enum.map(rows, convert)
+      first_converted = hd(converted)
+
+      if Enum.all?(converted, &(&1 == first_converted)) do
+        {:ok, first_converted}
+      else
+        {:error, {:conflicting_duplicate_row, key}}
+      end
+    rescue
+      e -> {:error, {:malformed_row, {key, Exception.message(e)}}}
+    end
+  end
+
+  # Strict: only a true integer (or its exact decimal text) converts.
+  # A float or partial numeric string passes through unchanged, so it
+  # can never `==` the intended integer row on the insert path.
   defp to_int_or(value) when is_integer(value), do: value
   defp to_int_or(nil), do: nil
-
-  defp to_int_or(value) when is_float(value), do: trunc(value)
 
   defp to_int_or(value) when is_binary(value) do
     case Integer.parse(value) do
@@ -479,6 +504,10 @@ defmodule OmegaHost.Cognitiveos.Tables do
   # node/graph/branch/question/JSON values cannot break out of the
   # literal or be corrupted by escape-rule mismatches.
   defp lit(nil), do: "NULL"
+
+  # Empty string is an ordinary SQL literal: unhex('') may be rejected
+  # or read back as NULL, collapsing "" with nil on the fetch compare.
+  defp lit(""), do: "''"
 
   defp lit(value) when is_binary(value) do
     hex = value |> Base.encode16(case: :lower)

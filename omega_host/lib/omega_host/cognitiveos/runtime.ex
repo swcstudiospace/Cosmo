@@ -213,7 +213,11 @@ defmodule OmegaHost.Cognitiveos.Runtime do
         if rt.live do
           case persist_superposition(updated_rt, sup) do
             :ok -> {:ok, updated_rt, sup}
-            {:error, reason} -> {:error, reason, rt}
+            # Keep the opened superposition in the returned runtime:
+            # a partial Tables write is durable, so discarding it
+            # would re-open generation 1 against those rows.
+            # `retry_open_phase/2` re-persists idempotently.
+            {:error, reason} -> {:error, reason, updated_rt}
           end
         else
           {:ok, updated_rt, sup}
@@ -221,6 +225,29 @@ defmodule OmegaHost.Cognitiveos.Runtime do
 
       {:refusal, why} ->
         {:refusal, why, rt}
+    end
+  end
+
+  @doc """
+  Retry live persistence for the node's already-opened
+  superposition (e.g. after `open_phase/4` returned
+  `{:error, _, rt}` with the superposition retained). Idempotent:
+  Tables inserts already recorded are `:already_recorded` no-ops.
+  """
+  def retry_open_phase(rt, node_id) do
+    case Store.open_superposition_for(rt.store, node_id) do
+      nil ->
+        {:error, {:no_open_superposition, node_id}, rt}
+
+      sup ->
+        if rt.live do
+          case persist_superposition(rt, sup) do
+            :ok -> {:ok, rt, sup}
+            {:error, reason} -> {:error, reason, rt}
+          end
+        else
+          {:ok, rt, sup}
+        end
     end
   end
 
@@ -300,7 +327,11 @@ defmodule OmegaHost.Cognitiveos.Runtime do
             if updated_rt.live do
               case Tables.insert_snapshot(snapshot) do
                 outcome when outcome in [:ok, :already_recorded] -> {:ok, updated_rt, snapshot}
-                {:error, reason} -> {:error, reason, rt}
+                # Keep the validated snapshot (and restore pending,
+                # so the node still reads stale) — `retry_accrue/2`
+                # persists this exact snapshot instead of deriving a
+                # new seq that could conflict with a partial write.
+                {:error, reason} -> {:error, reason, %{updated_rt | pending: rt.pending}}
               end
             else
               {:ok, updated_rt, snapshot}
@@ -309,6 +340,32 @@ defmodule OmegaHost.Cognitiveos.Runtime do
           {:refusal, why} ->
             {:refusal, why, rt}
         end
+    end
+  end
+
+  @doc """
+  Retry live persistence of the latest snapshot after `accrue/4`
+  returned `{:error, _, rt}` with that snapshot retained. Persists
+  the exact recorded snapshot (no new seq is derived), then clears
+  its pending evidence.
+  """
+  def retry_accrue(rt, node_id) do
+    with sup when not is_nil(sup) <- Store.open_superposition_for(rt.store, node_id),
+         snapshot when not is_nil(snapshot) <-
+           Store.latest_snapshot(rt.store, sup["superposition_id"]) do
+      if rt.live do
+        case Tables.insert_snapshot(snapshot) do
+          outcome when outcome in [:ok, :already_recorded] ->
+            {:ok, clear_pending(rt, node_id, snapshot["batch"]), snapshot}
+
+          {:error, reason} ->
+            {:error, reason, rt}
+        end
+      else
+        {:ok, clear_pending(rt, node_id, snapshot["batch"]), snapshot}
+      end
+    else
+      _ -> {:error, {:no_snapshot_to_retry, node_id}, rt}
     end
   end
 
@@ -575,8 +632,16 @@ defmodule OmegaHost.Cognitiveos.Runtime do
 
         case result do
           {:ok, store, record} ->
-            record = Map.put(record, "tables_row", Tables.emergence_row(record))
-            {:ok, %{rt | store: store}, %{base | "emergence" => record}}
+            # A non-canonical payload surfaces here as an error on the
+            # pre-emergence runtime (transition already registered, so
+            # a corrected retry is possible) instead of raising out
+            # of the attach and losing the distinction.
+            try do
+              record = Map.put(record, "tables_row", Tables.emergence_row(record))
+              {:ok, %{rt | store: store}, %{base | "emergence" => record}}
+            rescue
+              e in ArgumentError -> {:error, {:invalid_transition_payload, e.message}, rt}
+            end
 
           {:refusal, why} ->
             {:ok, rt, %{base | "emergence_refusal" => why}}
