@@ -88,7 +88,11 @@ defmodule OmegaHostWeb.HarnessLive do
     {:noreply, socket |> report(op, result) |> load(socket.assigns.selected)}
   end
 
-  def handle_event("answer_gate", %{"node_id" => node_id, "decision" => decision} = params, socket) do
+  def handle_event(
+        "answer_gate",
+        %{"node_id" => node_id, "decision" => decision} = params,
+        socket
+      ) do
     result = Harness.answer_gate(node_id, decision, params["note"] || "", principal(socket))
     {:noreply, socket |> report("answer_gate", result) |> load(socket.assigns.selected)}
   end
@@ -186,8 +190,7 @@ defmodule OmegaHostWeb.HarnessLive do
       <div class="cx-page-head">
         <h1>Harness</h1>
         <p class="cx-sub">
-          Continuum operations in the kernel vocabulary, over the harness seam
-          {Harness.seam_version()}. Steering is operator-only; gates are answered
+          Continuum operations in the kernel vocabulary, over the harness seam {Harness.seam_version()}. Steering is operator-only; gates are answered
           through the HITL relay. LAND is two-layer evidence-guarded — an empty or
           unresolvable evidence ref is refused and the refusal is ledgered.
         </p>

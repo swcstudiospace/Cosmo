@@ -103,24 +103,40 @@ defmodule OmegaHost.KeptTools do
               {:error, _} -> "error"
             end
 
-          Telemetry.record(tool, outcome, "forged tool (promoted), elapsed_ms=#{elapsed}", args["correlation"] || "")
+          Telemetry.record(
+            tool,
+            outcome,
+            "forged tool (promoted), elapsed_ms=#{elapsed}",
+            args["correlation"] || ""
+          )
         end
 
         result
 
       :shadow ->
         if Ledger.enabled?() do
-          Telemetry.record(tool, "refused", "forged tool in shadow — trial path only (design §5.1)", args["correlation"] || "")
+          Telemetry.record(
+            tool,
+            "refused",
+            "forged tool in shadow — trial path only (design §5.1)",
+            args["correlation"] || ""
+          )
         end
 
-        {:error, "forged tool in shadow: #{tool} — invocable only through the forge trial path until promoted"}
+        {:error,
+         "forged tool in shadow: #{tool} — invocable only through the forge trial path until promoted"}
 
       _ ->
         # A refusal is an invocation too (K13): the Python gate ledgered
         # every GATE_REFUSAL, and a closed surface that refuses silently
         # would repeat the census defect. Record it, then refuse.
         if Ledger.enabled?() do
-          Telemetry.record(tool, "refused", "unknown or archived tool — the kept surface is closed", args["correlation"] || "")
+          Telemetry.record(
+            tool,
+            "refused",
+            "unknown or archived tool — the kept surface is closed",
+            args["correlation"] || ""
+          )
         end
 
         {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
@@ -142,7 +158,10 @@ defmodule OmegaHost.KeptTools do
     cargo =
       case Exec.cmd("cargo", ["test", "--release"], 240,
              cd: Path.join(root, "native/omega_native"),
-             env: [{"PATH", System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}]
+             env: [
+               {"PATH",
+                System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
+             ]
            ) do
         {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
         {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
@@ -154,7 +173,12 @@ defmodule OmegaHost.KeptTools do
 
   defp dispatch("qua_secret_scan", _args) do
     root = app_root()
-    scan_roots = [Path.join(root, "lib"), Path.join(root, "native/omega_native/src"), Path.join(root, "scripts")]
+
+    scan_roots = [
+      Path.join(root, "lib"),
+      Path.join(root, "native/omega_native/src"),
+      Path.join(root, "scripts")
+    ]
 
     findings =
       Enum.flat_map(scan_roots, fn dir ->
@@ -241,8 +265,11 @@ defmodule OmegaHost.KeptTools do
 
   defp dispatch("lead_receipt_check", args) do
     case Ledger.receipt_check(args["ref"] || "") do
-      {:ok, receipt} -> {:ok, %{"tool" => "lead_receipt_check", "valid" => true, "receipt" => receipt}}
-      {:error, why} -> {:ok, %{"tool" => "lead_receipt_check", "valid" => false, "reason" => why}}
+      {:ok, receipt} ->
+        {:ok, %{"tool" => "lead_receipt_check", "valid" => true, "receipt" => receipt}}
+
+      {:error, why} ->
+        {:ok, %{"tool" => "lead_receipt_check", "valid" => false, "reason" => why}}
     end
   end
 
@@ -266,7 +293,8 @@ defmodule OmegaHost.KeptTools do
          end),
        "selected" => nil,
        "select_error" => "no coding plan is on the allowlist",
-       "note" => "mirrors the estate truth (harness prerequisite P-1): allowlisting a plan is the owner's act, by card."
+       "note" =>
+         "mirrors the estate truth (harness prerequisite P-1): allowlisting a plan is the owner's act, by card."
      }}
   end
 
@@ -291,7 +319,8 @@ defmodule OmegaHost.KeptTools do
            "source" => "OmegaHost.Continuum.Reconciler (supervised, in-host)"
          }
        ],
-       "note" => "the host's only scheduled job is its own reconciler; no external cron is claimed."
+       "note" =>
+         "the host's only scheduled job is its own reconciler; no external cron is claimed."
      }}
   end
 
@@ -356,7 +385,8 @@ defmodule OmegaHost.KeptTools do
       {:ok,
        %{
          "tool" => "ult_ship_assess",
-         "derived" => "host-derived from ult_status + ult_sessions_list (labelled, not the Python tool's internals)",
+         "derived" =>
+           "host-derived from ult_status + ult_sessions_list (labelled, not the Python tool's internals)",
          "service_reachable" => true,
          "sessions" => sessions["sessions"],
          "by_status" => sessions["by_status"],
@@ -397,11 +427,15 @@ defmodule OmegaHost.KeptTools do
 
     if is_map(spec) do
       case OmegaHost.Forge.Spec.validate_job(spec) do
-        {:ok, job} -> forge_trial(job, args["files"])
-        {:error, errors} -> {:error, "forge_run: malformed spec: " <> Enum.join(List.wrap(errors), "; ")}
+        {:ok, job} ->
+          forge_trial(job, args["files"])
+
+        {:error, errors} ->
+          {:error, "forge_run: malformed spec: " <> Enum.join(List.wrap(errors), "; ")}
       end
     else
-      {:error, "forge_run requires a spec object (the forge job: kind, name, capability, answers_gap, category, risk_class, contract, verification_plan)"}
+      {:error,
+       "forge_run requires a spec object (the forge job: kind, name, capability, answers_gap, category, risk_class, contract, verification_plan)"}
     end
   end
 
@@ -447,13 +481,15 @@ defmodule OmegaHost.KeptTools do
            "tool" => "forge_run",
            "candidate_id" => info["graph_id"],
            "state" => "gated",
-           "verification_outcome" => "not run — the propose gate (#{job["risk_class"]}) awaits an owner answer before the write stage may open",
+           "verification_outcome" =>
+             "not run — the propose gate (#{job["risk_class"]}) awaits an owner answer before the write stage may open",
            "registry_state" => "unregistered (quarantined)",
            "promoted" => false
          }}
 
       {:error, :ledger_disabled} ->
-        {:error, "forge_run: continuum ledger disabled in this environment — nothing was forged (no silent forging)"}
+        {:error,
+         "forge_run: continuum ledger disabled in this environment — nothing was forged (no silent forging)"}
 
       {:error, errors} when is_list(errors) ->
         {:error, "forge_run: malformed spec: " <> Enum.join(errors, "; ")}

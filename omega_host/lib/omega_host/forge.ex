@@ -167,7 +167,10 @@ defmodule OmegaHost.Forge do
 
   defp refuse_proposal(job, errors) do
     if Ledger.enabled?() do
-      graph_id = if is_binary(job["kind"]) and is_binary(job["name"]), do: graph_id(job), else: "lc-forge-invalid"
+      graph_id =
+        if is_binary(job["kind"]) and is_binary(job["name"]),
+          do: graph_id(job),
+          else: "lc-forge-invalid"
 
       seed(
         "fref",
@@ -186,11 +189,19 @@ defmodule OmegaHost.Forge do
 
     with :ok <- Store.ensure_tables(),
          :ok <- LStore.ensure_tables(),
-         :ok <- Ledger.register_graph(graph_id, "Forge #{job["kind"]} #{job["name"]}", "omega-forge"),
+         :ok <-
+           Ledger.register_graph(graph_id, "Forge #{job["kind"]} #{job["name"]}", "omega-forge"),
          :ok <- LStore.declare_policy(graph_id, "outcome-typed"),
-         {:ok, spec_id} <- seed("fspec", "learning.forge.spec", "recorded", Jason.encode!(job), graph_id),
+         {:ok, spec_id} <-
+           seed("fspec", "learning.forge.spec", "recorded", Jason.encode!(job), graph_id),
          {:ok, val_id} <-
-           seed("fval", "learning.forge.validate", "pass", "Factory write-time validation passed (spec + job)", graph_id),
+           seed(
+             "fval",
+             "learning.forge.validate",
+             "pass",
+             "Factory write-time validation passed (spec + job)",
+             graph_id
+           ),
          :ok <- propose_stage_nodes(graph_id) do
       evidence = ["ledger://receipts/" <> spec_id, "ledger://receipts/" <> val_id]
       node = stage_node(graph_id, "propose")
@@ -205,10 +216,22 @@ defmodule OmegaHost.Forge do
       # MatchError.)
       case Harness.node(node) do
         {:ok, %{"state" => "landed"}} ->
-          {:ok, %{"graph_id" => graph_id, "stage" => "propose", "state" => "landed", "already_proposed" => true}}
+          {:ok,
+           %{
+             "graph_id" => graph_id,
+             "stage" => "propose",
+             "state" => "landed",
+             "already_proposed" => true
+           }}
 
         {:ok, %{"state" => "gated"}} ->
-          {:gated, %{"graph_id" => graph_id, "stage" => "propose", "node_id" => node, "already_proposed" => true}}
+          {:gated,
+           %{
+             "graph_id" => graph_id,
+             "stage" => "propose",
+             "node_id" => node,
+             "already_proposed" => true
+           }}
 
         _ ->
           do_propose_fresh(job, graph_id, node, evidence)
@@ -220,9 +243,22 @@ defmodule OmegaHost.Forge do
     with {:ok, _} <- Harness.activate(node) do
       if (job["risk_class"] || "R0") == "R0" do
         with {:ok, outcome} <-
-               record_stage_outcome(graph_id, "propose", "verifier", "forge-spec-validator", "pass", evidence),
+               record_stage_outcome(
+                 graph_id,
+                 "propose",
+                 "verifier",
+                 "forge-spec-validator",
+                 "pass",
+                 evidence
+               ),
              {:ok, _} <- Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"]) do
-          {:ok, %{"graph_id" => graph_id, "stage" => "propose", "state" => "landed", "outcome_id" => outcome["outcome_id"]}}
+          {:ok,
+           %{
+             "graph_id" => graph_id,
+             "stage" => "propose",
+             "state" => "landed",
+             "outcome_id" => outcome["outcome_id"]
+           }}
         end
       else
         question =
@@ -231,7 +267,13 @@ defmodule OmegaHost.Forge do
 
         case Harness.gate(node, question) do
           {:ok, gated} ->
-            {:gated, %{"graph_id" => graph_id, "stage" => "propose", "node_id" => node, "relay_receipt" => gated["relay_receipt"]}}
+            {:gated,
+             %{
+               "graph_id" => graph_id,
+               "stage" => "propose",
+               "node_id" => node,
+               "relay_receipt" => gated["relay_receipt"]
+             }}
 
           other ->
             other
@@ -259,9 +301,22 @@ defmodule OmegaHost.Forge do
         if decision == "approve" do
           with {:ok, ref} <- answer_receipt_ref(node),
                {:ok, outcome} <-
-                 record_stage_outcome(graph_id, "propose", "gate", "hitl-relay/forge-propose", "pass", [ref]),
+                 record_stage_outcome(
+                   graph_id,
+                   "propose",
+                   "gate",
+                   "hitl-relay/forge-propose",
+                   "pass",
+                   [ref]
+                 ),
                {:ok, _} <- Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"]) do
-            {:ok, %{"graph_id" => graph_id, "stage" => "propose", "state" => "landed", "outcome_id" => outcome["outcome_id"]}}
+            {:ok,
+             %{
+               "graph_id" => graph_id,
+               "stage" => "propose",
+               "state" => "landed",
+               "outcome_id" => outcome["outcome_id"]
+             }}
           end
         else
           {:held, %{"graph_id" => graph_id, "stage" => "propose", "state" => "held"}}
@@ -312,7 +367,10 @@ defmodule OmegaHost.Forge do
               "fart",
               "learning.forge.artefact",
               "staged",
-              Jason.encode!(%{"candidate_ref" => ref, "files" => files |> Map.keys() |> Enum.sort()}),
+              Jason.encode!(%{
+                "candidate_ref" => ref,
+                "files" => files |> Map.keys() |> Enum.sort()
+              }),
               graph_id
             )
 
@@ -431,7 +489,9 @@ defmodule OmegaHost.Forge do
       attempts = count_receipts(graph_id, "learning.forge.verify")
 
       if attempts >= @max_verify_entries do
-        reason = "verify attempts exhausted (spec max_entries=#{@max_verify_entries}) — owner decision required"
+        reason =
+          "verify attempts exhausted (spec max_entries=#{@max_verify_entries}) — owner decision required"
+
         {:ok, _} = Harness.hold(stage_node(graph_id, "write"), reason)
         {:ok, _} = Harness.hold(stage_node(graph_id, "verify"), reason)
         {:error, :verify_attempts_exhausted}
@@ -443,12 +503,25 @@ defmodule OmegaHost.Forge do
         report = Verifier.verify_candidate(job, staging_dir(graph_id))
 
         {:ok, report_id} =
-          seed("fver", "learning.forge.verify", report["verdict"], Jason.encode!(report), graph_id)
+          seed(
+            "fver",
+            "learning.forge.verify",
+            report["verdict"],
+            Jason.encode!(report),
+            graph_id
+          )
 
         {:ok, outcome} =
-          record_stage_outcome(graph_id, "verify", "verifier", "forge-verify", report["verdict"], [
-            "ledger://receipts/" <> report_id
-          ])
+          record_stage_outcome(
+            graph_id,
+            "verify",
+            "verifier",
+            "forge-verify",
+            report["verdict"],
+            [
+              "ledger://receipts/" <> report_id
+            ]
+          )
 
         run =
           Runs.new_run(%{
@@ -542,7 +615,12 @@ defmodule OmegaHost.Forge do
         {:ok, _} = Harness.hold(node, reason)
 
         {:held_external_gate,
-         %{"graph_id" => graph_id, "node_id" => node, "handoff_receipt" => handoff_id, "reason" => reason}}
+         %{
+           "graph_id" => graph_id,
+           "node_id" => node,
+           "handoff_receipt" => handoff_id,
+           "reason" => reason
+         }}
       else
         question =
           "§7.4 registration (category #{job["category"]}, risk #{job["risk_class"] || "R0"}): register forged tool " <>
@@ -550,8 +628,16 @@ defmodule OmegaHost.Forge do
             "through the forge trial path, §7.4-per-use until promotion. Approve?"
 
         case Harness.gate(node, question) do
-          {:ok, gated} -> {:gated, %{"graph_id" => graph_id, "node_id" => node, "relay_receipt" => gated["relay_receipt"]}}
-          other -> other
+          {:ok, gated} ->
+            {:gated,
+             %{
+               "graph_id" => graph_id,
+               "node_id" => node,
+               "relay_receipt" => gated["relay_receipt"]
+             }}
+
+          other ->
+            other
         end
       end
     end
@@ -567,7 +653,14 @@ defmodule OmegaHost.Forge do
           if decision == "approve" do
             with {:ok, ref} <- answer_receipt_ref(node),
                  {:ok, outcome} <-
-                   record_stage_outcome(graph_id, "register", "gate", "hitl-relay/§7.4-register", "pass", [ref]) do
+                   record_stage_outcome(
+                     graph_id,
+                     "register",
+                     "gate",
+                     "hitl-relay/§7.4-register",
+                     "pass",
+                     [ref]
+                   ) do
               now = OmegaHost.Continuum.iso_now()
 
               :ok =
@@ -649,7 +742,11 @@ defmodule OmegaHost.Forge do
         Registry.run_contained(mod, args)
       end
 
-    outcome = case result do {:ok, _} -> "ok"; {:error, _} -> "error" end
+    outcome =
+      case result do
+        {:ok, _} -> "ok"
+        {:error, _} -> "error"
+      end
 
     if Ledger.enabled?() do
       Telemetry.record(row["artefact_id"], outcome, "forge trial (shadow)", correlation)
@@ -742,12 +839,22 @@ defmodule OmegaHost.Forge do
               "Promote forged #{job["kind"]} #{job["name"]} v#{job["version"]} out of shadow? " <>
                 "Shadow evidence: #{evidence["shadow_count"]} scored outcomes #{inspect(evidence["shadow_outcomes"])}; " <>
                 "efficacy n=#{evidence["efficacy_n"]} (#{evidence["efficacy_state"]})" <>
-                if(evidence["waiver"], do: "; established threshold waived by #{evidence["waiver"]["by"]}: #{evidence["waiver"]["reason"]}", else: "") <>
+                if(evidence["waiver"],
+                  do:
+                    "; established threshold waived by #{evidence["waiver"]["by"]}: #{evidence["waiver"]["reason"]}",
+                  else: ""
+                ) <>
                 ". Promotion makes it invocable on the production path under its §7.4 category (#{job["category"]})."
 
             case Harness.gate(node, question) do
               {:ok, gated} ->
-                {:gated, %{"graph_id" => graph_id, "node_id" => node, "relay_receipt" => gated["relay_receipt"], "evidence" => evidence}}
+                {:gated,
+                 %{
+                   "graph_id" => graph_id,
+                   "node_id" => node,
+                   "relay_receipt" => gated["relay_receipt"],
+                   "evidence" => evidence
+                 }}
 
               other ->
                 other
@@ -776,7 +883,14 @@ defmodule OmegaHost.Forge do
 
             with {:ok, ref} <- answer_receipt_ref(node),
                  {:ok, outcome} <-
-                   record_stage_outcome(graph_id, "promote", "gate", "hitl-relay/forge-promote", "pass", [ref | shadow_refs]) do
+                   record_stage_outcome(
+                     graph_id,
+                     "promote",
+                     "gate",
+                     "hitl-relay/forge-promote",
+                     "pass",
+                     [ref | shadow_refs]
+                   ) do
               if job["kind"] == "tool" do
                 target_dir = Path.join(promoted_root(), job["name"])
                 File.mkdir_p!(target_dir)
@@ -857,8 +971,16 @@ defmodule OmegaHost.Forge do
               "Reason: #{reason}. Archiving is restorable; nothing is deleted."
 
           case Harness.gate(node, question) do
-            {:ok, gated} -> {:gated, %{"graph_id" => graph_id, "node_id" => node, "relay_receipt" => gated["relay_receipt"]}}
-            other -> other
+            {:ok, gated} ->
+              {:gated,
+               %{
+                 "graph_id" => graph_id,
+                 "node_id" => node,
+                 "relay_receipt" => gated["relay_receipt"]
+               }}
+
+            other ->
+              other
           end
       end
     end
@@ -875,7 +997,14 @@ defmodule OmegaHost.Forge do
           if decision == "approve" do
             with {:ok, ref} <- answer_receipt_ref(node),
                  {:ok, outcome} <-
-                   record_stage_outcome(graph_id, "retire", "gate", "hitl-relay/forge-retire", "pass", [ref]) do
+                   record_stage_outcome(
+                     graph_id,
+                     "retire",
+                     "gate",
+                     "hitl-relay/forge-retire",
+                     "pass",
+                     [ref]
+                   ) do
               true = Outcome.can_retire?(outcome)
               now = OmegaHost.Continuum.iso_now()
 
@@ -883,7 +1012,8 @@ defmodule OmegaHost.Forge do
                 Store.upsert_registry(%{
                   row
                   | "state" => "archived",
-                    "note" => "retired through the gate; archiving is restorable, nothing deleted",
+                    "note" =>
+                      "retired through the gate; archiving is restorable, nothing deleted",
                     "updated_at" => now
                 })
 
@@ -951,7 +1081,10 @@ defmodule OmegaHost.Forge do
   # depending on the caller; read both shapes without Access
   # raising on the other.
   defp opt(opts, key) when is_list(opts), do: Keyword.get(opts, key)
-  defp opt(opts, key) when is_map(opts), do: Map.get(opts, Atom.to_string(key)) || Map.get(opts, key)
+
+  defp opt(opts, key) when is_map(opts),
+    do: Map.get(opts, Atom.to_string(key)) || Map.get(opts, key)
+
   defp opt(_, _), do: nil
 
   defp require_stage(states, stage) do
@@ -1032,7 +1165,9 @@ defmodule OmegaHost.Forge do
     case LStore.list_efficacy() do
       {:ok, records} ->
         records
-        |> Enum.filter(&(&1["artefact_kind"] == kind and &1["artefact_id"] == id and &1["version"] != version))
+        |> Enum.filter(
+          &(&1["artefact_kind"] == kind and &1["artefact_id"] == id and &1["version"] != version)
+        )
         |> Enum.sort_by(& &1["n"], :desc)
         |> case do
           [parent | _] -> {:ok, parent}

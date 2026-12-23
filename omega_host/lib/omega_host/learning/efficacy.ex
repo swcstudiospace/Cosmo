@@ -82,9 +82,14 @@ defmodule OmegaHost.Learning.Efficacy do
     db = factor * (1.0 - score)
 
     per_class =
-      Map.update(record["per_class"] || %{}, task_class, %{"alpha" => 1.0 + da, "beta" => 1.0 + db, "n" => 1}, fn t ->
-        %{"alpha" => t["alpha"] + da, "beta" => t["beta"] + db, "n" => t["n"] + 1}
-      end)
+      Map.update(
+        record["per_class"] || %{},
+        task_class,
+        %{"alpha" => 1.0 + da, "beta" => 1.0 + db, "n" => 1},
+        fn t ->
+          %{"alpha" => t["alpha"] + da, "beta" => t["beta"] + db, "n" => t["n"] + 1}
+        end
+      )
 
     updated = %{
       record

@@ -53,8 +53,14 @@ defmodule OmegaHost.Forge.Runs do
       |> check(run["verdict"] in @verdicts, "verdict must be one of #{inspect(@verdicts)}")
       |> check(run["direction"] in ~w(higher lower), "direction must be higher|lower")
       |> check(is_number(run["metric_value"]), "metric_value must be a number")
-      |> check(is_binary(run["metric_name"]) and run["metric_name"] != "", "metric_name is required")
-      |> check(is_binary(run["candidate_ref"]) and run["candidate_ref"] != "", "candidate_ref is required")
+      |> check(
+        is_binary(run["metric_name"]) and run["metric_name"] != "",
+        "metric_name is required"
+      )
+      |> check(
+        is_binary(run["candidate_ref"]) and run["candidate_ref"] != "",
+        "candidate_ref is required"
+      )
 
     case errors do
       [] -> {:ok, run}

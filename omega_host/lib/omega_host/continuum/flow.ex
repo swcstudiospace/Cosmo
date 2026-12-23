@@ -41,7 +41,12 @@ defmodule OmegaHost.Continuum.Flow do
   """
   def publish_transition(node_id, seq, record) do
     payload = Map.merge(record, %{"node_id" => node_id, "seq" => seq})
-    GenServer.call(__MODULE__, {:publish_transition, "continuum.machine." <> node_id, payload}, 30_000)
+
+    GenServer.call(
+      __MODULE__,
+      {:publish_transition, "continuum.machine." <> node_id, payload},
+      30_000
+    )
   end
 
   @doc """

@@ -53,7 +53,8 @@ defmodule OmegaHost.Learning.Episodes do
   `state:` (`"closed"` default, `"closed-held"` for hold-age
   closes, §1.1).
   """
-  def close_episode(episode_id, opts \\ []), do: GenServer.call(__MODULE__, {:close, episode_id, opts}, 120_000)
+  def close_episode(episode_id, opts \\ []),
+    do: GenServer.call(__MODULE__, {:close, episode_id, opts}, 120_000)
 
   @doc "The live (in-process) view of an open episode, or the ledger row for a closed one."
   def get_episode(episode_id), do: GenServer.call(__MODULE__, {:get, episode_id})
@@ -74,7 +75,7 @@ defmodule OmegaHost.Learning.Episodes do
 
     ep = %{
       "episode_id" => episode_id,
-      "graph_ids" => Enum.uniq([graph_id | (attrs["graph_ids"] || [])]),
+      "graph_ids" => Enum.uniq([graph_id | attrs["graph_ids"] || []]),
       "opened_at" => Continuum.iso_now(),
       "closed_at" => nil,
       "state" => "open",
@@ -91,7 +92,8 @@ defmodule OmegaHost.Learning.Episodes do
     result =
       if Ledger.enabled?() do
         with :ok <- Store.ensure_tables(),
-             :ok <- Ledger.register_graph(graph_id, "Learning episode " <> episode_id, ep["surface"]),
+             :ok <-
+               Ledger.register_graph(graph_id, "Learning episode " <> episode_id, ep["surface"]),
              :ok <- Store.declare_policy(graph_id, "outcome-typed"),
              :ok <- Store.insert_episode(ep),
              :ok <-
@@ -147,7 +149,9 @@ defmodule OmegaHost.Learning.Episodes do
   def handle_cast({:note, episode_id, tool, outcome}, state) do
     case Map.fetch(state, episode_id) do
       {:ok, entry} ->
-        noted = entry.noted ++ [%{"tool" => tool, "outcome" => outcome, "at" => Continuum.iso_now()}]
+        noted =
+          entry.noted ++ [%{"tool" => tool, "outcome" => outcome, "at" => Continuum.iso_now()}]
+
         {:noreply, Map.put(state, episode_id, %{entry | noted: noted})}
 
       :error ->
@@ -240,7 +244,9 @@ defmodule OmegaHost.Learning.Episodes do
           {:ok, rows} ->
             rows
             |> Enum.filter(&String.starts_with?(&1["receipt_id"], "tele-"))
-            |> Enum.map(fn r -> %{"tool" => r["tool"], "outcome" => r["outcome"], "at" => r["ts"]} end)
+            |> Enum.map(fn r ->
+              %{"tool" => r["tool"], "outcome" => r["outcome"], "at" => r["ts"]}
+            end)
 
           _ ->
             []
@@ -336,7 +342,13 @@ defmodule OmegaHost.Learning.Episodes do
       node_name = "outcome-" <> (outcome["outcome_id"] || "none")
       ref = "ledger://receipts/" <> outcome["outcome_id"]
 
-      with {:ok, _} <- Harness.propose(graph_id, node_name, "Outcome " <> outcome["outcome_id"], ep["surface"]),
+      with {:ok, _} <-
+             Harness.propose(
+               graph_id,
+               node_name,
+               "Outcome " <> outcome["outcome_id"],
+               ep["surface"]
+             ),
            {:ok, _} <- Harness.activate(graph_id <> "/" <> node_name) do
         case Harness.land(graph_id <> "/" <> node_name, ref) do
           {:ok, _} -> "landed"

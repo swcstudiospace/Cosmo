@@ -22,7 +22,6 @@ defmodule OmegaHost.Continuum.Driver do
   conformance violation and fails the drive loudly.
   """
 
-
   alias OmegaHost.Continuum
   alias OmegaHost.Continuum.{Flow, Ledger, Machine, Node}
 
@@ -34,7 +33,8 @@ defmodule OmegaHost.Continuum.Driver do
       {:ok,
        %{
          "receipt" => receipt_id,
-         "resolves" => Ledger.resolve_evidence("ledger://receipts/" <> receipt_id) != :unresolvable
+         "resolves" =>
+           Ledger.resolve_evidence("ledger://receipts/" <> receipt_id) != :unresolvable
        }}
     end
   end
@@ -132,7 +132,11 @@ defmodule OmegaHost.Continuum.Driver do
 
       {:ok, 0} ->
         {:ok, _pid} =
-          Node.ensure_node(node_id, node_spec["title"] || node_id, node_spec["owner"] || scenario["owner"] || "")
+          Node.ensure_node(
+            node_id,
+            node_spec["title"] || node_id,
+            node_spec["owner"] || scenario["owner"] || ""
+          )
 
         driven =
           Enum.map(node_spec["events"] || [], fn raw_event ->

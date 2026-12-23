@@ -36,8 +36,14 @@ defmodule OmegaHost.Learning.ContentPolicy do
     down = String.downcase(text)
 
     []
-    |> add_if(String.length(text) < @min_clause, "#{field}: too short to state a fact (min #{@min_clause} chars)")
-    |> add_if(not String.contains?(text, " "), "#{field}: a title, not a factual clause (no space)")
+    |> add_if(
+      String.length(text) < @min_clause,
+      "#{field}: too short to state a fact (min #{@min_clause} chars)"
+    )
+    |> add_if(
+      not String.contains?(text, " "),
+      "#{field}: a title, not a factual clause (no space)"
+    )
     |> add_if(
       Enum.any?(@placeholders, &String.contains?(down, &1)),
       "#{field}: contains placeholder text"

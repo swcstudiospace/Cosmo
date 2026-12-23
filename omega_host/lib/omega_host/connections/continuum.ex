@@ -40,7 +40,11 @@ defmodule OmegaHost.Connections.Continuum do
     node_id = node_id(name)
 
     with :ok <-
-           Ledger.register_graph(@graph, "Omega Host — the five connections (Wave 4)", "omega-host"),
+           Ledger.register_graph(
+             @graph,
+             "Omega Host — the five connections (Wave 4)",
+             "omega-host"
+           ),
          {:ok, receipt_id} <- seed(name, result) do
       drive(node_id, result, receipt_id)
     end

@@ -77,7 +77,9 @@ defmodule OmegaHost.Learning.Lessons do
   defp check_slug(reasons, _slug), do: ["slug must be lesson:<lowercase-slug>" | reasons]
 
   defp check_trigger(reasons, kind) when kind in @triggers, do: reasons
-  defp check_trigger(reasons, _kind), do: ["trigger_kind must be one of §4.3's closed set" | reasons]
+
+  defp check_trigger(reasons, _kind),
+    do: ["trigger_kind must be one of §4.3's closed set" | reasons]
 
   defp check_body(reasons, body) do
     case ContentPolicy.check_body(body) do
@@ -118,7 +120,10 @@ defmodule OmegaHost.Learning.Lessons do
   @doc "The relations-bank document_id for one link (§4.1 shapes)."
   def document_id(lesson_id, "learned-from", target), do: "lessonrel:#{lesson_id}:from:#{target}"
   def document_id(lesson_id, "applies-to", target), do: "lessonrel:#{lesson_id}:applies:#{target}"
-  def document_id(lesson_id, "supersedes", target), do: "lessonrel:#{lesson_id}:supersedes:#{target}"
+
+  def document_id(lesson_id, "supersedes", target),
+    do: "lessonrel:#{lesson_id}:supersedes:#{target}"
+
   def document_id(lesson_id, "about", target), do: "lessonrel:#{lesson_id}:about:#{target}"
 
   @doc "Follow a supersedes chain over an in-memory lesson list (pure): newest first, cycle-safe."
@@ -226,7 +231,10 @@ defmodule OmegaHost.Learning.Lessons do
       end
 
     applies =
-      Enum.map(lesson["task_classes"] ++ lesson["capability_tags"], &row(id, "applies-to", &1, now))
+      Enum.map(
+        lesson["task_classes"] ++ lesson["capability_tags"],
+        &row(id, "applies-to", &1, now)
+      )
 
     supersedes =
       if lesson["supersedes"], do: [row(id, "supersedes", lesson["supersedes"], now)], else: []

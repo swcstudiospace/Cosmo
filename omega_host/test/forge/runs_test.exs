@@ -35,7 +35,10 @@ defmodule OmegaHost.Forge.RunsTest do
     }
 
     assert {:error, _} = base |> Map.put("verdict", "shrug") |> Runs.new_run() |> Runs.validate()
-    assert {:error, _} = base |> Map.put("metric_value", "three") |> Runs.new_run() |> Runs.validate()
+
+    assert {:error, _} =
+             base |> Map.put("metric_value", "three") |> Runs.new_run() |> Runs.validate()
+
     assert {:error, _} = base |> Map.delete("candidate_ref") |> Runs.new_run() |> Runs.validate()
   end
 

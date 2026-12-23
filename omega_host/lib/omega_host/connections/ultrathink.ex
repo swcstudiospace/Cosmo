@@ -65,7 +65,6 @@ defmodule OmegaHost.Connections.Ultrathink do
     end
   end
 
-
   @doc """
   Call any of the connector's 9 admitted planning-loop tools by name
   (Wave 5 — the kept Ultrathink reads ride this). Same surface, same
@@ -117,8 +116,11 @@ defmodule OmegaHost.Connections.Ultrathink do
     end
   end
 
-  defp summarise_call(name, %{"result" => %{"structuredContent" => %{"error" => error} = structured}}) do
-    {:error, "#{name}: tool error #{inspect(error)} — #{inspect(structured["errors"] || structured["detail"] || "")}"}
+  defp summarise_call(name, %{
+         "result" => %{"structuredContent" => %{"error" => error} = structured}
+       }) do
+    {:error,
+     "#{name}: tool error #{inspect(error)} — #{inspect(structured["errors"] || structured["detail"] || "")}"}
   end
 
   defp summarise_call(name, %{"result" => %{"structuredContent" => structured}})
@@ -126,7 +128,9 @@ defmodule OmegaHost.Connections.Ultrathink do
     {:ok, Map.put(structured, "tool", name)}
   end
 
-  defp summarise_call(name, %{"result" => %{"content" => [%{"type" => "text", "text" => text} | _]}}) do
+  defp summarise_call(name, %{
+         "result" => %{"content" => [%{"type" => "text", "text" => text} | _]}
+       }) do
     {:ok, %{"tool" => name, "text" => String.slice(text, 0, 1000)}}
   end
 
@@ -185,12 +189,16 @@ defmodule OmegaHost.Connections.Ultrathink do
 
     texts = if candidates == [], do: [String.trim(body)], else: candidates
 
-    Enum.find_value(texts, {:error, "ultrathink_sessions: no decodable JSON-RPC in response"}, fn text ->
-      case Jason.decode(text) do
-        {:ok, decoded} -> {:ok, decoded}
-        {:error, _} -> nil
+    Enum.find_value(
+      texts,
+      {:error, "ultrathink_sessions: no decodable JSON-RPC in response"},
+      fn text ->
+        case Jason.decode(text) do
+          {:ok, decoded} -> {:ok, decoded}
+          {:error, _} -> nil
+        end
       end
-    end)
+    )
   end
 
   defp check_rpc_error(%{"error" => error}),

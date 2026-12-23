@@ -31,15 +31,32 @@ defmodule OmegaHostWeb.HarnessController do
             opts
           )
 
-        "activate" -> Harness.activate(params["node_id"], opts)
-        "gate" -> Harness.gate(params["node_id"], params["question"] || "", opts)
-        "hold" -> Harness.hold(params["node_id"], params["reason"] || "", opts)
-        "block" -> Harness.block(params["node_id"], params["reason"] || "", opts)
-        "resume" -> Harness.resume(params["node_id"], opts)
-        "repropose" -> Harness.repropose(params["node_id"], params["note"] || "", opts)
-        "land" -> Harness.land(params["node_id"], params["evidence_ref"], opts)
-        "steer" -> Harness.steer_intent(params["node_id"], params["intent"] || "", opts)
-        other -> {:error, "unknown continuum operation: #{other}"}
+        "activate" ->
+          Harness.activate(params["node_id"], opts)
+
+        "gate" ->
+          Harness.gate(params["node_id"], params["question"] || "", opts)
+
+        "hold" ->
+          Harness.hold(params["node_id"], params["reason"] || "", opts)
+
+        "block" ->
+          Harness.block(params["node_id"], params["reason"] || "", opts)
+
+        "resume" ->
+          Harness.resume(params["node_id"], opts)
+
+        "repropose" ->
+          Harness.repropose(params["node_id"], params["note"] || "", opts)
+
+        "land" ->
+          Harness.land(params["node_id"], params["evidence_ref"], opts)
+
+        "steer" ->
+          Harness.steer_intent(params["node_id"], params["intent"] || "", opts)
+
+        other ->
+          {:error, "unknown continuum operation: #{other}"}
       end
 
     respond(conn, result)
@@ -135,7 +152,10 @@ defmodule OmegaHostWeb.HarnessController do
   end
 
   def workpool_release(conn, %{"manifest" => manifest, "binding" => binding} = params) do
-    respond(conn, Workpool.release(manifest, binding, params["reason"] || "released by omega-host"))
+    respond(
+      conn,
+      Workpool.release(manifest, binding, params["reason"] || "released by omega-host")
+    )
   end
 
   def workpool_complete(conn, %{"manifest" => manifest, "binding" => binding, "result" => result}) do
@@ -146,7 +166,11 @@ defmodule OmegaHostWeb.HarnessController do
   # Dispatch-wait
 
   def dispatch_wait(conn, %{"prompt" => prompt} = params) do
-    opts = [window_ms: params["window_ms"] || 600_000, title: params["title"] || "omega-host W5 dispatch-wait hello"]
+    opts = [
+      window_ms: params["window_ms"] || 600_000,
+      title: params["title"] || "omega-host W5 dispatch-wait hello"
+    ]
+
     respond(conn, DispatchWait.start_wait(prompt, opts))
   end
 
@@ -184,6 +208,7 @@ defmodule OmegaHostWeb.HarnessController do
 
   defp present(value) when is_list(value), do: Enum.map(value, &present/1)
   defp present(value) when is_tuple(value), do: value |> Tuple.to_list() |> present()
+
   defp present(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: Atom.to_string(value)
 

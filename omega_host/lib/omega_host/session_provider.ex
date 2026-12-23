@@ -16,7 +16,6 @@ defmodule OmegaHost.SessionProvider do
     * `OMEGA_BRIDGE_TOKEN_PATH` — default `~/.omega-bridge/bridge-token`
   """
 
-
   @default_url "http://127.0.0.1:18743"
   @poll_interval_ms 5_000
 
@@ -50,7 +49,6 @@ defmodule OmegaHost.SessionProvider do
       await_completion(url, token, dispatch_id, timeout)
     end
   end
-
 
   @doc """
   Submit one dispatch through the bridge surface and return its id

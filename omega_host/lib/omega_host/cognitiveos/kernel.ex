@@ -63,6 +63,7 @@ defmodule OmegaHost.Cognitiveos.Kernel do
         # larger fractional remainder first: r_a/d_a vs r_b/d_b
         left = r_a * d_b
         right = r_b * d_a
+
         cond do
           left > right -> true
           left < right -> false

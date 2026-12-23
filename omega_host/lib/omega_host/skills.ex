@@ -118,7 +118,6 @@ defmodule OmegaHost.Skills do
     _ -> :ok
   end
 
-
   # Resolve by unique id ("core/omega-python") first; a bare name
   # resolves only when exactly one pack carries it (two names —
   # omega-commands, omega-prime — exist in two packs each, as they

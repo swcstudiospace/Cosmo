@@ -250,7 +250,9 @@ defmodule OmegaHost.Continuum.Reconciler do
             "first_divergence=#{inspect(r["first_divergence"])}"
         end)
 
-      Logger.error("reconciler: DIVERGENCE — graphs held: #{inspect(report["held_graphs"])} — #{divergent}")
+      Logger.error(
+        "reconciler: DIVERGENCE — graphs held: #{inspect(report["held_graphs"])} — #{divergent}"
+      )
     end
 
     :ok

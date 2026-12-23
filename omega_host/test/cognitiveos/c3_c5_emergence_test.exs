@@ -17,12 +17,29 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
 
   defp open do
     specs = [
-      %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
-      %{"slug" => "hold-rework", "candidate_state" => "held", "label" => "Hold for rework", "seed_weight" => 3},
-      %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 2}
+      %{
+        "slug" => "gate-review",
+        "candidate_state" => "gated",
+        "label" => "Gate review path",
+        "seed_weight" => 5
+      },
+      %{
+        "slug" => "hold-rework",
+        "candidate_state" => "held",
+        "label" => "Hold for rework",
+        "seed_weight" => 3
+      },
+      %{
+        "slug" => "land-direct",
+        "candidate_state" => "landed",
+        "label" => "Direct landing path",
+        "seed_weight" => 2
+      }
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+    {:ok, store, sup} =
+      Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+
     {store, sup}
   end
 
@@ -41,19 +58,42 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
   end
 
   defp gate_view do
-    %{transitions: %{{"g/n", 4} => %{"event" => "GATE", "question" => "Proceed?", "evidence_ref" => nil}}}
+    %{
+      transitions: %{
+        {"g/n", 4} => %{"event" => "GATE", "question" => "Proceed?", "evidence_ref" => nil}
+      }
+    }
   end
 
   defp land_view(extra \\ %{}) do
     Map.merge(
-      %{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "ledger://receipts/r-land"}}},
+      %{
+        transitions: %{
+          {"g/n", 5} => %{
+            "event" => "LAND",
+            "question" => nil,
+            "evidence_ref" => "ledger://receipts/r-land"
+          }
+        }
+      },
       extra
     )
   end
 
   test "C3: gate emergence is keyed to the GATE transition, question verbatim" do
     {store, sup} = open()
-    {:ok, store, record} = Store.emerge_at_gate(store, gate_view(), sup["superposition_id"], %{"seq" => 4}, nil, nil, "rcpt-gate")
+
+    {:ok, store, record} =
+      Store.emerge_at_gate(
+        store,
+        gate_view(),
+        sup["superposition_id"],
+        %{"seq" => 4},
+        nil,
+        nil,
+        "rcpt-gate"
+      )
+
     assert record["emergence_id"] == "g/n@4:emerge:gate"
     assert record["question"] == "Proceed?"
     assert record["evidence_ref"] == nil
@@ -65,9 +105,30 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
 
   test "C3: no emergence without a real transition of the matching kind" do
     {store, sup} = open()
-    assert {:refusal, "no_such_transition"} = Store.emerge_at_gate(store, %{}, sup["superposition_id"], %{"seq" => 4}, nil, nil, "r")
+
+    assert {:refusal, "no_such_transition"} =
+             Store.emerge_at_gate(
+               store,
+               %{},
+               sup["superposition_id"],
+               %{"seq" => 4},
+               nil,
+               nil,
+               "r"
+             )
+
     # A LAND transition does not authorise a gate emergence.
-    assert {:refusal, "no_such_transition"} = Store.emerge_at_gate(store, land_view(), sup["superposition_id"], %{"seq" => 5}, nil, nil, "r")
+    assert {:refusal, "no_such_transition"} =
+             Store.emerge_at_gate(
+               store,
+               land_view(),
+               sup["superposition_id"],
+               %{"seq" => 5},
+               nil,
+               nil,
+               "r"
+             )
+
     assert Store.emergences(store) == []
   end
 
@@ -75,7 +136,15 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
     {store, sup} = open()
     # Designate the landed branch at a gate.
     assert {:refusal, "candidate_state_mismatch"} =
-             Store.emerge_at_gate(store, gate_view(), sup["superposition_id"], %{"seq" => 4}, sup["superposition_id"] <> "/land-direct", nil, "r")
+             Store.emerge_at_gate(
+               store,
+               gate_view(),
+               sup["superposition_id"],
+               %{"seq" => 4},
+               sup["superposition_id"] <> "/land-direct",
+               nil,
+               "r"
+             )
   end
 
   test "C3: a designated gate emergence records entry_kind designated" do
@@ -84,9 +153,22 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
       %{"slug" => "gated-b", "candidate_state" => "gated", "label" => "B", "seed_weight" => 9}
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+    {:ok, store, sup} =
+      Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+
     designated = sup["superposition_id"] <> "/gated-a"
-    {:ok, _store, record} = Store.emerge_at_gate(store, gate_view(), sup["superposition_id"], %{"seq" => 4}, designated, nil, "r")
+
+    {:ok, _store, record} =
+      Store.emerge_at_gate(
+        store,
+        gate_view(),
+        sup["superposition_id"],
+        %{"seq" => 4},
+        designated,
+        nil,
+        "r"
+      )
+
     assert record["emerged_branch_id"] == designated
     entry = Enum.find(record["decision_trace"], &(&1["branch_id"] == designated))
     assert entry["entry_kind"] == "designated"
@@ -94,8 +176,28 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
 
   test "C3: a duplicate emergence id is refused" do
     {store, sup} = open()
-    {:ok, store, _} = Store.emerge_at_gate(store, gate_view(), sup["superposition_id"], %{"seq" => 4}, nil, nil, "r")
-    assert {:refusal, "duplicate_emergence"} = Store.emerge_at_gate(store, gate_view(), sup["superposition_id"], %{"seq" => 4}, nil, nil, "r2")
+
+    {:ok, store, _} =
+      Store.emerge_at_gate(
+        store,
+        gate_view(),
+        sup["superposition_id"],
+        %{"seq" => 4},
+        nil,
+        nil,
+        "r"
+      )
+
+    assert {:refusal, "duplicate_emergence"} =
+             Store.emerge_at_gate(
+               store,
+               gate_view(),
+               sup["superposition_id"],
+               %{"seq" => 4},
+               nil,
+               nil,
+               "r2"
+             )
   end
 
   test "C5: land emergence succeeds when current and settled, citing spacetime when present" do
@@ -104,7 +206,15 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
     spacetime = %{"collapse_id" => "g/n@5:land", "assembly_id" => "sha256:abc"}
 
     {:ok, store, record} =
-      Store.emerge_at_land(store, land_view(), sup["superposition_id"], %{"seq" => 5}, nil, spacetime, "rcpt-land")
+      Store.emerge_at_land(
+        store,
+        land_view(),
+        sup["superposition_id"],
+        %{"seq" => 5},
+        nil,
+        spacetime,
+        "rcpt-land"
+      )
 
     assert record["kind"] == "land"
     assert record["emerged_branch_id"] == sup["superposition_id"] <> "/land-direct"
@@ -122,26 +232,72 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
   test "C5: stale superposition refuses the LAND emergence (driver-layer rule)" do
     {store, sup} = open()
     store = boost_land(store, sup["superposition_id"])
-    assert {:refusal, "stale_superposition"} = Store.emerge_at_land(store, land_view(%{current: false}), sup["superposition_id"], %{"seq" => 5}, nil, nil, "r")
+
+    assert {:refusal, "stale_superposition"} =
+             Store.emerge_at_land(
+               store,
+               land_view(%{current: false}),
+               sup["superposition_id"],
+               %{"seq" => 5},
+               nil,
+               nil,
+               "r"
+             )
+
     assert Store.emergences(store) == []
   end
 
   test "C5: unsettled superposition refuses the LAND emergence" do
     {store, sup} = open()
     store = boost_land(store, sup["superposition_id"])
-    assert {:refusal, "unsettled_superposition"} = Store.emerge_at_land(store, land_view(%{settled: false}), sup["superposition_id"], %{"seq" => 5}, nil, nil, "r")
+
+    assert {:refusal, "unsettled_superposition"} =
+             Store.emerge_at_land(
+               store,
+               land_view(%{settled: false}),
+               sup["superposition_id"],
+               %{"seq" => 5},
+               nil,
+               nil,
+               "r"
+             )
   end
 
   test "C5: a non-canonical evidence ref is refused on form" do
     {store, sup} = open()
-    view = %{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "receipts/r-land"}}}
-    assert {:refusal, "bad_evidence_ref"} = Store.emerge_at_land(store, view, sup["superposition_id"], %{"seq" => 5}, nil, nil, "r")
+
+    view = %{
+      transitions: %{
+        {"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "receipts/r-land"}
+      }
+    }
+
+    assert {:refusal, "bad_evidence_ref"} =
+             Store.emerge_at_land(
+               store,
+               view,
+               sup["superposition_id"],
+               %{"seq" => 5},
+               nil,
+               nil,
+               "r"
+             )
   end
 
   test "a land-emerged superposition is closed to accrual and further emergence (I8)" do
     {store, sup} = open()
     store = boost_land(store, sup["superposition_id"])
-    {:ok, store, _} = Store.emerge_at_land(store, land_view(), sup["superposition_id"], %{"seq" => 5}, nil, nil, "rcpt-land")
+
+    {:ok, store, _} =
+      Store.emerge_at_land(
+        store,
+        land_view(),
+        sup["superposition_id"],
+        %{"seq" => 5},
+        nil,
+        nil,
+        "rcpt-land"
+      )
 
     item = %{
       "evidence_id" => "ev/late",
@@ -152,6 +308,7 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
       "note" => nil
     }
 
-    assert {:refusal, "superposition_closed"} = Store.accrue_evidence(store, %{}, sup["superposition_id"], [["g/n", 6]], [item])
+    assert {:refusal, "superposition_closed"} =
+             Store.accrue_evidence(store, %{}, sup["superposition_id"], [["g/n", 6]], [item])
   end
 end

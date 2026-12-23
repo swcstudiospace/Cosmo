@@ -77,7 +77,12 @@ defmodule OmegaHost.ForgeTest do
     ]
 
     assert {:error, :insufficient_shadow_outcomes, evidence} =
-             Forge.assess_promotion(outcomes, %{"n" => 9, "state" => "established"}, nil, "2026-06-01T00:00:00Z")
+             Forge.assess_promotion(
+               outcomes,
+               %{"n" => 9, "state" => "established"},
+               nil,
+               "2026-06-01T00:00:00Z"
+             )
 
     assert evidence["shadow_count"] == 2
   end

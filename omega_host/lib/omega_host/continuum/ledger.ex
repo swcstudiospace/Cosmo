@@ -14,7 +14,6 @@ defmodule OmegaHost.Continuum.Ledger do
   returned (the W2 token discipline).
   """
 
-
   alias OmegaHost.Continuum
 
   # ------------------------------------------------------------------
@@ -151,7 +150,9 @@ defmodule OmegaHost.Continuum.Ledger do
   def resolve_evidence(ref) when is_binary(ref) do
     case Regex.run(~r{^ledger://receipts/(.+)$}, ref) do
       [_, receipt_id] ->
-        case query("SELECT receipt_id FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}") do
+        case query(
+               "SELECT receipt_id FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}"
+             ) do
           {:ok, [_row | _]} -> {:ok, receipt_id}
           _ -> :unresolvable
         end
@@ -220,7 +221,9 @@ defmodule OmegaHost.Continuum.Ledger do
   @doc "`{:ok, {state_column, snapshot_map}} | :none | {:error, _}`."
   def fetch_snapshot_row(node_id) do
     if enabled?() do
-      case query("SELECT state, snapshot FROM continuum_snapshots WHERE node_id = #{lit(node_id)}") do
+      case query(
+             "SELECT state, snapshot FROM continuum_snapshots WHERE node_id = #{lit(node_id)}"
+           ) do
         {:ok, [[state, raw] | _]} ->
           case Jason.decode(raw) do
             {:ok, snapshot} -> {:ok, {state, snapshot}}
@@ -269,7 +272,9 @@ defmodule OmegaHost.Continuum.Ledger do
     like = lit(prefix <> "%")
 
     with {:ok, from_transitions} <-
-           query("SELECT node_id FROM continuum_transitions WHERE node_id LIKE #{like} GROUP BY node_id"),
+           query(
+             "SELECT node_id FROM continuum_transitions WHERE node_id LIKE #{like} GROUP BY node_id"
+           ),
          {:ok, from_snapshots} <-
            query("SELECT node_id FROM continuum_snapshots WHERE node_id LIKE #{like}") do
       nodes =
@@ -304,7 +309,6 @@ defmodule OmegaHost.Continuum.Ledger do
         error
     end
   end
-
 
   # ------------------------------------------------------------------
   # Receipt reads + the receipt check (Wave 5: the harness's layer-2
@@ -448,7 +452,12 @@ defmodule OmegaHost.Continuum.Ledger do
 
   @doc "Ledger table counts — the durable journal's shape."
   def counts do
-    tables = ["continuum_graphs", "continuum_transitions", "continuum_snapshots", "continuum_receipts"]
+    tables = [
+      "continuum_graphs",
+      "continuum_transitions",
+      "continuum_snapshots",
+      "continuum_receipts"
+    ]
 
     Enum.reduce_while(tables, {:ok, %{}}, fn table, {:ok, acc} ->
       case query("SELECT count() FROM " <> table) do

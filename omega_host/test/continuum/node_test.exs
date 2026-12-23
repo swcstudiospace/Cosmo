@@ -20,7 +20,9 @@ defmodule OmegaHost.Continuum.NodeTest do
     id = unique_id("events")
     {:ok, _pid} = Node.ensure_node(id, "Events test", "w3-tests")
 
-    assert {:ok, record} = Node.send_event(id, %{"type" => "ACTIVATE", "at" => "2026-12-23T00:00:00.000Z"})
+    assert {:ok, record} =
+             Node.send_event(id, %{"type" => "ACTIVATE", "at" => "2026-12-23T00:00:00.000Z"})
+
     assert record["to"] == "active"
 
     assert {:refused, "active"} = Node.send_event(id, %{"type" => "ACTIVATE"})
@@ -41,9 +43,16 @@ defmodule OmegaHost.Continuum.NodeTest do
     new_pid =
       Enum.reduce_while(1..50, nil, fn _, _ ->
         case Node.whereis(id) do
-          nil -> Process.sleep(100); {:cont, nil}
-          ^pid -> Process.sleep(100); {:cont, nil}
-          other -> {:halt, other}
+          nil ->
+            Process.sleep(100)
+            {:cont, nil}
+
+          ^pid ->
+            Process.sleep(100)
+            {:cont, nil}
+
+          other ->
+            {:halt, other}
         end
       end)
 
@@ -60,7 +69,13 @@ defmodule OmegaHost.Continuum.NodeTest do
     id = unique_id("restore")
     {:ok, _pid} = Node.ensure_node(id, "Restore test", "w3-tests")
     {:ok, _} = Node.send_event(id, %{"type" => "ACTIVATE", "at" => "2026-12-23T00:00:00.000Z"})
-    {:ok, _} = Node.send_event(id, %{"type" => "GATE", "question" => "q?", "at" => "2026-12-23T00:00:01.000Z"})
+
+    {:ok, _} =
+      Node.send_event(id, %{
+        "type" => "GATE",
+        "question" => "q?",
+        "at" => "2026-12-23T00:00:01.000Z"
+      })
 
     snapshot = Node.persisted_snapshot(id)
     assert snapshot["value"] == "gated"

@@ -319,7 +319,17 @@ defmodule OmegaHost.Cognitiveos.Store do
   def emerge_at_gate(store, view, sup_id, %{"seq" => seq}, designated, spacetime, receipt_id) do
     with {:ok, sup} <- fetch_superposition(store, sup_id),
          {:ok, transition} <- fetch_transition(view, sup["node_id"], seq, "GATE") do
-      emerge(store, sup, "gate", seq, transition["question"], nil, designated, spacetime, receipt_id)
+      emerge(
+        store,
+        sup,
+        "gate",
+        seq,
+        transition["question"],
+        nil,
+        designated,
+        spacetime,
+        receipt_id
+      )
     else
       :error -> {:refusal, "superposition_not_found"}
       :no_transition -> {:refusal, "no_such_transition"}
@@ -411,7 +421,13 @@ defmodule OmegaHost.Cognitiveos.Store do
                 entry(bid, "emerged", weights_by_id[bid], "argmax")
 
               designated != nil ->
-                entry(bid, "not_emerged", weights_by_id[bid], "designated branch " <> emerged_id <> " emerged; argmax was branch " <> argmax_id)
+                entry(
+                  bid,
+                  "not_emerged",
+                  weights_by_id[bid],
+                  "designated branch " <>
+                    emerged_id <> " emerged; argmax was branch " <> argmax_id
+                )
 
               true ->
                 entry(bid, "not_emerged", weights_by_id[bid], "argmax was branch " <> emerged_id)

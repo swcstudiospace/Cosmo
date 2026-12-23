@@ -59,7 +59,9 @@ defmodule OmegaHost.BoundedSurfaceTest do
   # forge_run
 
   test "forge_run refuses a malformed spec with the validation errors" do
-    assert {:error, why} = KeptTools.run("forge_run", %{"spec" => %{"kind" => "tool", "name" => "x"}})
+    assert {:error, why} =
+             KeptTools.run("forge_run", %{"spec" => %{"kind" => "tool", "name" => "x"}})
+
     assert why =~ "malformed spec"
     assert why =~ "capability"
   end
@@ -98,14 +100,30 @@ defmodule OmegaHost.BoundedSurfaceTest do
 
   test "dispatch validates seat, task and idempotency_key" do
     assert {:error, why} =
-             KeptTools.run("dispatch", %{"seat" => "nobody", "task" => "work", "idempotency_key" => "k1"})
+             KeptTools.run("dispatch", %{
+               "seat" => "nobody",
+               "task" => "work",
+               "idempotency_key" => "k1"
+             })
 
     assert why =~ "unknown seat"
 
-    assert {:error, why} = KeptTools.run("dispatch", %{"seat" => "ember", "task" => "", "idempotency_key" => "k1"})
+    assert {:error, why} =
+             KeptTools.run("dispatch", %{
+               "seat" => "ember",
+               "task" => "",
+               "idempotency_key" => "k1"
+             })
+
     assert why =~ "task"
 
-    assert {:error, why} = KeptTools.run("dispatch", %{"seat" => "ember", "task" => "work", "idempotency_key" => ""})
+    assert {:error, why} =
+             KeptTools.run("dispatch", %{
+               "seat" => "ember",
+               "task" => "work",
+               "idempotency_key" => ""
+             })
+
     assert why =~ "idempotency_key"
   end
 
@@ -124,6 +142,12 @@ defmodule OmegaHost.BoundedSurfaceTest do
     assert OmegaHost.Dispatch.max_in_flight() == 3
     assert OmegaHost.Dispatch.max_per_hour() == 10
     assert OmegaHost.Dispatch.roster_seats() == ["ember", "wonder", "haiku", "spark"]
-    assert OmegaHost.Dispatch.in_flight_states() == ["QUEUED", "CLAIMED", "RUNNING", "WAITING_HITL"]
+
+    assert OmegaHost.Dispatch.in_flight_states() == [
+             "QUEUED",
+             "CLAIMED",
+             "RUNNING",
+             "WAITING_HITL"
+           ]
   end
 end

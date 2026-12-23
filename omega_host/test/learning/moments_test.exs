@@ -50,7 +50,10 @@ defmodule OmegaHost.Learning.MomentsTest do
 
   test "validate refuses an applicability outside the closed task-class list" do
     bad =
-      Map.put(@lesson, "applicability", %{"task_classes" => ["astrology"], "capability_tags" => []})
+      Map.put(@lesson, "applicability", %{
+        "task_classes" => ["astrology"],
+        "capability_tags" => []
+      })
 
     assert {:error, reasons} = Moments.validate(attrs(%{"lesson" => bad}))
     assert Enum.any?(reasons, &String.contains?(&1, "task_classes"))
@@ -63,7 +66,11 @@ defmodule OmegaHost.Learning.MomentsTest do
 
   test "entitlement: broadcast is pullable by anyone; targeted only by target or source" do
     broadcast = %{"target" => %{"kind" => "broadcast"}, "source_surface" => "omega-host"}
-    targeted = %{"target" => %{"kind" => "surface", "surface" => "kanbanos"}, "source_surface" => "omega-host"}
+
+    targeted = %{
+      "target" => %{"kind" => "surface", "surface" => "kanbanos"},
+      "source_surface" => "omega-host"
+    }
 
     assert Moments.entitled?(broadcast, "anyone")
     assert Moments.entitled?(targeted, "kanbanos")
@@ -103,6 +110,7 @@ defmodule OmegaHost.Learning.MomentsTest do
     assert ref["moment_id"] == "tm-1798022000000-abc123"
     assert ref["via"] == "realm-lessons_search"
 
-    assert :no_moment_ref = RealmPull.map_search_hit(%{"name" => "plain-note", "excerpt" => "nothing here"})
+    assert :no_moment_ref =
+             RealmPull.map_search_hit(%{"name" => "plain-note", "excerpt" => "nothing here"})
   end
 end
