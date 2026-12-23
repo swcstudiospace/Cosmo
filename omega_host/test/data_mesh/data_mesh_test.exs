@@ -1,0 +1,245 @@
+defmodule OmegaHost.DataMeshTest do
+  @moduledoc """
+  The Data Mesh facade + registry (design §1.1, §3, §5): graph-per-
+  product identity, node constructors, the only-release-lands rule,
+  the append-only registry shape, and version immutability —
+  corrections are new version nodes, landed history never reopens.
+  """
+  use ExUnit.Case, async: true
+
+  alias OmegaHost.Continuum.Machine
+  alias OmegaHost.DataMesh
+  alias OmegaHost.DataMesh.{Certifier, Registry}
+
+  @product "orders"
+  @release "data-mesh/orders/release-events-v1"
+
+  # ----------------------------------------------------------------
+  # Identity
+
+  test "graph and node ids follow the design's shapes exactly" do
+    assert DataMesh.graph_id(@product) == "data-mesh/orders"
+    assert DataMesh.product_node(@product) == "data-mesh/orders/product"
+    assert DataMesh.dataset_node(@product, "events") == "data-mesh/orders/dataset-events"
+    assert DataMesh.schema_node(@product, "events", 1) == "data-mesh/orders/schema-events-v1"
+    assert DataMesh.contract_node(@product, "events", 3) == "data-mesh/orders/contract-events-v3"
+    assert DataMesh.release_node(@product, "events", 1) == @release
+    assert DataMesh.host_graph() == "data-mesh"
+    assert DataMesh.evidence_policy() == "outcome-typed"
+  end
+
+  test "node_type, product_of and release_node? parse mesh node ids" do
+    assert DataMesh.node_type(DataMesh.product_node(@product)) == "product"
+    assert DataMesh.node_type(DataMesh.dataset_node(@product, "events")) == "dataset"
+    assert DataMesh.node_type(DataMesh.schema_node(@product, "events", 1)) == "schema"
+    assert DataMesh.node_type(DataMesh.contract_node(@product, "events", 1)) == "contract"
+    assert DataMesh.node_type(@release) == "release"
+    assert DataMesh.node_type("other-graph/node") == nil
+    assert DataMesh.product_of(@release) == "orders"
+    assert DataMesh.product_of("other-graph/node") == nil
+    assert DataMesh.release_node?(@release)
+    refute DataMesh.release_node?(DataMesh.product_node(@product))
+    assert DataMesh.node_types() == ~w(product dataset schema contract release)
+  end
+
+  test "node_spec carries the node type in the machine context's existing title field" do
+    spec = DataMesh.node_spec(@release, "mesh-tests")
+    assert spec["id"] == @release
+    assert spec["title"] == "release: release-events-v1"
+    assert spec["owner"] == "mesh-tests"
+  end
+
+  # ----------------------------------------------------------------
+  # Only release nodes LAND
+
+  test "land refuses every non-release node type before any guard or driver runs" do
+    for node <- [
+          DataMesh.product_node(@product),
+          DataMesh.dataset_node(@product, "events"),
+          DataMesh.schema_node(@product, "events", 1),
+          DataMesh.contract_node(@product, "events", 1)
+        ] do
+      assert {:refused, why} = DataMesh.land(node, "ledger://receipts/whatever")
+      assert why =~ "only release nodes LAND"
+    end
+  end
+
+  test "land refuses an empty ref on a release node" do
+    assert {:refused, "empty evidence ref"} = DataMesh.land(@release, "")
+    assert {:refused, "empty evidence ref"} = DataMesh.land(@release, nil)
+  end
+
+  test "certify_and_land refuses a non-release node before writing anything" do
+    assert {:refused, why} = DataMesh.certify_and_land(DataMesh.dataset_node(@product, "events"), %{})
+    assert why =~ "only release nodes"
+  end
+
+  # ----------------------------------------------------------------
+  # Registration (persistence injected — plane-disabled suite)
+
+  test "register_product builds the registry row with the derived graph id" do
+    test_pid = self()
+    persist = fn row -> send(test_pid, {:persisted, row}); :ok end
+
+    assert {:ok, row} =
+             DataMesh.register_product(
+               %{"product_id" => "orders", "owner" => "data-team", "domain" => "sales"},
+               persist_fun: persist
+             )
+
+    assert_received {:persisted, ^row}
+    assert row["graph_id"] == "data-mesh/orders"
+    assert row["owner"] == "data-team"
+    assert row["domain"] == "sales"
+    assert row["registered_at"] =~ "T"
+  end
+
+  test "register_contract composes contract_ref from the artefact path and its computed sha256" do
+    content = ~s({"checks":[{"name":"completeness"}]})
+    test_pid = self()
+    persist = fn row -> send(test_pid, {:persisted, row}); :ok end
+
+    assert {:ok, row} =
+             DataMesh.register_contract(
+               %{
+                 "contract_id" => "orders-events-quality-v3",
+                 "product_id" => "orders",
+                 "dataset" => "events",
+                 "version" => 3,
+                 "contract_path" => "contracts/orders/events-v3.json",
+                 "contract_content" => content
+               },
+               persist_fun: persist
+             )
+
+    assert_received {:persisted, ^row}
+    assert row["contract_ref"] == "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)
+    assert row["version"] == "3"
+  end
+
+  # ----------------------------------------------------------------
+  # Registry shape: additive DDL, insert-only surface
+
+  test "registry DDL is exactly the two additive tables, IF NOT EXISTS, no alterations" do
+    ddl = Registry.ddl()
+    assert length(ddl) == 2
+    assert Registry.tables() == ["continuum_data_products", "continuum_data_contracts"]
+
+    for stmt <- ddl do
+      assert stmt =~ "CREATE TABLE IF NOT EXISTS"
+      refute stmt =~ "ALTER"
+      refute stmt =~ "DROP"
+    end
+
+    assert Enum.at(ddl, 0) =~ "continuum_data_products"
+    assert Enum.at(ddl, 1) =~ "continuum_data_contracts"
+  end
+
+  test "registry surface is insert-only: no update or delete functions exist" do
+    names = Registry.__info__(:functions) |> Enum.map(fn {name, _arity} -> Atom.to_string(name) end)
+    assert "insert_product" in names
+    assert "insert_contract" in names
+    refute Enum.any?(names, &String.starts_with?(&1, "update"))
+    refute Enum.any?(names, &String.starts_with?(&1, "delete"))
+  end
+
+  test "registry row builders carry the design's columns" do
+    product =
+      Registry.product_row(%{
+        "product_id" => "orders",
+        "owner" => "data-team",
+        "domain" => "sales",
+        "description" => "Order events",
+        "registered_at" => "2026-12-24T00:00:00.000Z"
+      })
+
+    assert product == %{
+             "product_id" => "orders",
+             "owner" => "data-team",
+             "domain" => "sales",
+             "description" => "Order events",
+             "graph_id" => "data-mesh/orders",
+             "registered_at" => "2026-12-24T00:00:00.000Z"
+           }
+
+    contract =
+      Registry.contract_row(%{
+        "contract_id" => "c-1",
+        "product_id" => "orders",
+        "dataset" => "events",
+        "version" => 2,
+        "contract_path" => "contracts/c.json",
+        "contract_sha256" => "abc123",
+        "declared_at" => "2026-12-24T00:00:00.000Z"
+      })
+
+    assert contract["contract_ref"] == "contracts/c.json sha256:abc123"
+    assert contract["version"] == "2"
+  end
+
+  # ----------------------------------------------------------------
+  # Lifecycle through the facade's pure driver
+
+  test "full release path: proposed → active → gated → active → landed" do
+    events = [
+      %{"type" => "ACTIVATE"},
+      %{"type" => "GATE", "question" => "accept breaking schema?"},
+      %{"type" => "GATE_APPROVE", "note" => "accepted"},
+      %{"type" => "LAND", "evidenceRef" => "ledger://receipts/mesh-cert-x"}
+    ]
+
+    assert {:ok, machine, records} =
+             DataMesh.drive_machine(@release, "release: release-events-v1", "mesh-tests", events)
+
+    assert Machine.state(machine) == "landed"
+    assert Enum.map(records, & &1["event"]) == ["ACTIVATE", "GATE", "GATE_APPROVE", "LAND"]
+    assert machine["context"]["evidenceRef"] == "ledger://receipts/mesh-cert-x"
+  end
+
+  test "drive_machine halts at the first refusal with the machine unchanged by it" do
+    events = [%{"type" => "ACTIVATE"}, %{"type" => "LAND", "evidenceRef" => ""}]
+
+    assert {:refused, %{"type" => "LAND"}, machine} =
+             DataMesh.drive_machine(@release, "release: release-events-v1", "mesh-tests", events)
+
+    assert Machine.state(machine) == "active"
+    assert length(Machine.history(machine)) == 1
+  end
+
+  # ----------------------------------------------------------------
+  # Version immutability: corrections are new nodes
+
+  test "a landed version is immutable and its correction is a new node with its own history" do
+    v1 = DataMesh.release_node(@product, "events", 1)
+    v2 = DataMesh.correction_release(@product, "events", 1)
+    assert v2 == "data-mesh/orders/release-events-v2"
+    refute v1 == v2
+
+    {:ok, landed_v1, _} =
+      DataMesh.drive_machine(v1, "release: release-events-v1", "mesh-tests", [
+        %{"type" => "ACTIVATE"},
+        %{"type" => "LAND", "evidenceRef" => "ledger://receipts/mesh-cert-v1"}
+      ])
+
+    v1_history = Machine.history(landed_v1)
+    assert length(v1_history) == 2
+
+    # Driving the correction (v2) through its own lifecycle leaves
+    # v1's history untouched, and v1 itself accepts no event at all.
+    {:ok, landed_v2, _} =
+      DataMesh.drive_machine(v2, "release: release-events-v2", "mesh-tests", [
+        %{"type" => "ACTIVATE"},
+        %{"type" => "LAND", "evidenceRef" => "ledger://receipts/mesh-cert-v2"}
+      ])
+
+    assert Machine.state(landed_v2) == "landed"
+    assert Machine.history(landed_v1) == v1_history
+
+    for event <- Machine.events() do
+      payload = Map.merge(%{"type" => event}, %{"evidenceRef" => "ledger://receipts/x", "reason" => "x"})
+      assert :refused = Machine.send(landed_v1, payload)
+    end
+
+    assert Machine.history(landed_v1) == v1_history
+  end
+end

@@ -1,0 +1,271 @@
+defmodule OmegaHost.DataMesh.CertifierTest do
+  @moduledoc """
+  The certifier's pure core and the three-layer LAND guard it feeds
+  (design §4): schema hash computed, never trusted; contract checks
+  evaluated over supplied measurements; a pass produces
+  outcome-typed evidence a release can LAND on; a fail BLOCKs the
+  release — held, never a failed state.
+
+  The plane lookups are injected (the K11 test's shape), so every
+  layer is proven in the plane-disabled suite.
+  """
+  use ExUnit.Case, async: true
+
+  alias OmegaHost.Continuum.Machine
+  alias OmegaHost.DataMesh.Certifier
+  alias OmegaHost.Learning.LandGuard
+
+  @node "data-mesh/orders/release-events-v1"
+  @schema ~s({"type":"object","properties":{"id":{"type":"string"}}})
+
+  defp contract(threshold \\ 0.99) do
+    %{
+      "contract_id" => "orders-events-quality",
+      "version" => 3,
+      "checks" => [
+        %{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => threshold},
+        %{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 60}
+      ]
+    }
+  end
+
+  defp input(measurements \\ %{"completeness_ratio" => 0.995, "freshness_minutes" => 12}) do
+    %{
+      "schema_path" => "schemas/orders/events-v1.json",
+      "schema_content" => @schema,
+      "contract" => contract(),
+      "measurements" => measurements,
+      "row_count" => 42_000,
+      "data_content" => "the-data",
+      "at" => "2026-12-24T00:00:00.000Z"
+    }
+  end
+
+  defp active_machine do
+    m = Machine.new(@node, "release: release-events-v1", "mesh-tests")
+    {:ok, m, _} = Machine.send(m, %{"type" => "ACTIVATE", "at" => "2026-12-24T00:00:00.000Z"})
+    m
+  end
+
+  # An in-memory evidence store behind the certifier's seams: seeded
+  # receipts resolve, seeded outcomes are fetchable, everything else
+  # is unresolvable / absent — the ledger's behaviour, in miniature.
+  defp memory_seams do
+    {:ok, agent} = Agent.start_link(fn -> %{"receipts" => %{}, "outcomes" => %{}} end)
+
+    seed = fn receipt_id, cert ->
+      outcome = Certifier.outcome_attrs(cert, receipt_id, @node)
+
+      Agent.update(agent, fn s ->
+        %{
+          s
+          | "receipts" => Map.put(s["receipts"], receipt_id, cert),
+            "outcomes" => Map.put(s["outcomes"], receipt_id, outcome)
+        }
+      end)
+
+      :ok
+    end
+
+    resolve = fn ref ->
+      case LandGuard.outcome_id_from_ref(ref) do
+        id when is_binary(id) ->
+          if Agent.get(agent, &Map.has_key?(&1["receipts"], id)), do: {:ok, id}, else: :unresolvable
+
+        _ ->
+          :unresolvable
+      end
+    end
+
+    outcome_fun = fn id ->
+      case Agent.get(agent, &Map.fetch(&1["outcomes"], id)) do
+        {:ok, outcome} -> {:ok, outcome}
+        :error -> :none
+      end
+    end
+
+    [
+      seed_fun: seed,
+      resolve_fun: resolve,
+      outcome_fun: outcome_fun,
+      policy_fun: fn _graph -> "outcome-typed" end
+    ]
+  end
+
+  # ----------------------------------------------------------------
+  # Pure core
+
+  test "schema_hash is the sha256 of the content, computed not trusted" do
+    expected = "sha256:" <> Base.encode16(:crypto.hash(:sha256, @schema), case: :lower)
+    assert Certifier.schema_hash(@schema) == expected
+  end
+
+  test "evaluate_check: operators, thresholds, and the missing-measurement failure" do
+    check = %{"name" => "c", "metric" => "m", "op" => ">=", "threshold" => 10}
+    assert Certifier.evaluate_check(check, %{"m" => 10})["result"] == "pass"
+    assert Certifier.evaluate_check(check, %{"m" => 9})["result"] == "fail"
+    assert Certifier.evaluate_check(%{check | "op" => "<="}, %{"m" => 10})["result"] == "pass"
+    assert Certifier.evaluate_check(%{check | "op" => "=="}, %{"m" => 10})["result"] == "pass"
+    assert Certifier.evaluate_check(%{check | "op" => ">"}, %{"m" => 10})["result"] == "fail"
+
+    missing = Certifier.evaluate_check(check, %{})
+    assert missing["result"] == "fail"
+    assert missing["measured"] == nil
+    assert missing["threshold"] == 10
+  end
+
+  test "certify passes when the schema is present and every check passes, and cites the evidence" do
+    cert = Certifier.certify(input())
+    assert cert["verdict"] == "pass"
+    assert cert["outcome"] == "pass"
+    assert cert["failing"] == []
+    assert cert["tool"] == "data-mesh.certify"
+
+    detail = cert["detail"]
+    assert detail["schema"] == "schemas/orders/events-v1.json"
+    assert detail["schema_sha256"] == Certifier.schema_hash(@schema)
+    assert detail["contract_id"] == "orders-events-quality"
+    assert detail["contract_version"] == 3
+    assert detail["row_count"] == 42_000
+    assert detail["data_hash"] == Certifier.schema_hash("the-data")
+    assert detail["certified_at"] == "2026-12-24T00:00:00.000Z"
+    assert Enum.all?(detail["checks"], &(&1["result"] == "pass"))
+  end
+
+  test "certify fails on a failing check and names it" do
+    cert = Certifier.certify(input(%{"completeness_ratio" => 0.5, "freshness_minutes" => 12}))
+    assert cert["verdict"] == "fail"
+    assert cert["failing"] == ["completeness"]
+    assert Certifier.block_reason(cert) == "quality checks failed: completeness"
+  end
+
+  test "certify fails when the schema artefact is absent — an unmeasured release never certifies" do
+    cert = Certifier.certify(Map.delete(input(), "schema_content"))
+    assert cert["verdict"] == "fail"
+    assert "schema-hash" in cert["failing"]
+    assert cert["detail"]["schema_sha256"] == nil
+  end
+
+  test "outcome_attrs: the certifier scores as verifier, the outcome id is the receipt id" do
+    cert = Certifier.certify(input())
+    attrs = Certifier.outcome_attrs(cert, "mesh-cert-1", @node)
+    assert attrs["outcome_id"] == "mesh-cert-1"
+    assert attrs["scorer_kind"] == "verifier"
+    assert attrs["scorer_id"] == "data-mesh.certifier"
+    assert attrs["verdict"] == "pass"
+    assert attrs["evidence_refs"] == [Certifier.schema_hash(@schema)]
+    assert {:ok, validated} = OmegaHost.Learning.Outcome.validate(attrs)
+    assert validated["score"] == 1.0
+  end
+
+  # ----------------------------------------------------------------
+  # The three-layer LAND guard over a pure machine
+
+  defp fixed_guard(outcome_result, policy \\ "outcome-typed") do
+    [
+      resolve_fun: fn _ref -> {:ok, "mesh-cert-x"} end,
+      policy_fun: fn _graph -> policy end,
+      outcome_fun: fn _id -> outcome_result end
+    ]
+  end
+
+  defp outcome(overrides) do
+    {:ok, Map.merge(%{"verdict" => "pass", "scorer_kind" => "verifier"}, overrides)}
+  end
+
+  test "land: an empty ref is refused at the machine layer, machine unchanged" do
+    m = active_machine()
+    assert {:refused, "empty evidence ref", ^m} = Certifier.land(m, "")
+    assert {:refused, "empty evidence ref", ^m} = Certifier.land(m, nil)
+  end
+
+  test "land: a fabricated ref is refused at the driver layer, machine unchanged" do
+    m = active_machine()
+    opts = [resolve_fun: fn _ref -> :unresolvable end]
+    assert {:refused, "evidence ref does not resolve", ^m} = Certifier.land(m, "ledger://receipts/nope", opts)
+    assert {:refused, _, ^m} = Certifier.land(m, "sha256:deadbeef", opts)
+  end
+
+  test "land: a real ref with verifier-pass outcome-typed evidence lands" do
+    m = active_machine()
+
+    assert {:ok, landed, record} =
+             Certifier.land(m, "ledger://receipts/mesh-cert-x", fixed_guard(outcome(%{})))
+
+    assert Machine.state(landed) == "landed"
+    assert record["event"] == "LAND"
+    assert record["note"] == "ledger://receipts/mesh-cert-x"
+    assert landed["context"]["evidenceRef"] == "ledger://receipts/mesh-cert-x"
+  end
+
+  test "land: fail, self-pass, partial and bare-receipt evidence are all refused on an outcome-typed graph" do
+    m = active_machine()
+    ref = "ledger://receipts/mesh-cert-x"
+
+    assert {:refused, why, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "fail"})))
+    assert why =~ "A-1"
+    assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"scorer_kind" => "self"})))
+    assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "partial"})))
+    assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(:none))
+    assert Machine.state(m) == "active"
+    assert length(Machine.history(m)) == 1
+  end
+
+  test "land: a graph with no outcome-typed policy keeps the existence policy exactly" do
+    m = active_machine()
+    assert {:ok, landed, _record} = Certifier.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+    assert Machine.state(landed) == "landed"
+  end
+
+  # ----------------------------------------------------------------
+  # Certify + land / block
+
+  test "certify_and_land: a passing certification seeds evidence and lands the release" do
+    m = active_machine()
+    opts = [receipt_id: "mesh-cert-pass-1"] ++ memory_seams()
+
+    assert {:ok, landed, result} = Certifier.certify_and_land(m, input(), opts)
+    assert Machine.state(landed) == "landed"
+    assert result["evidence_ref"] == "ledger://receipts/mesh-cert-pass-1"
+    assert result["certification"]["verdict"] == "pass"
+    assert result["record"]["event"] == "LAND"
+  end
+
+  test "certify_and_land: a failing certification BLOCKs the release — held with origin, never failed" do
+    m = active_machine()
+    opts = [receipt_id: "mesh-cert-fail-1"] ++ memory_seams()
+    bad = input(%{"completeness_ratio" => 0.5, "freshness_minutes" => 12})
+
+    assert {:blocked, held, result} = Certifier.certify_and_land(m, bad, opts)
+    assert Machine.state(held) == "held"
+    assert held["context"]["holdOrigin"] == "active"
+    assert held["context"]["holdReason"] == "quality checks failed: completeness"
+    assert result["record"]["event"] == "BLOCK"
+    assert result["record"]["origin"] == "active"
+    assert result["certification"]["verdict"] == "fail"
+
+    # The block is a hold, not an end: RESUME returns to active and a
+    # fixed candidate certifies and lands.
+    {:ok, resumed, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:01:00.000Z"})
+    assert Machine.state(resumed) == "active"
+
+    opts2 = [receipt_id: "mesh-cert-pass-2"] ++ memory_seams()
+    assert {:ok, landed, _} = Certifier.certify_and_land(resumed, input(), opts2)
+    assert Machine.state(landed) == "landed"
+  end
+
+  test "certify_and_land: a BLOCK out of a gate keeps the gate question and the gated origin" do
+    m = active_machine()
+    {:ok, gated, _} = Machine.send(m, %{"type" => "GATE", "question" => "accept the contract?", "at" => "2026-12-24T00:00:30.000Z"})
+
+    opts = [receipt_id: "mesh-cert-fail-gated"] ++ memory_seams()
+    bad = input(%{"completeness_ratio" => 0.1, "freshness_minutes" => 12})
+
+    assert {:blocked, held, _result} = Certifier.certify_and_land(gated, bad, opts)
+    assert held["context"]["holdOrigin"] == "gated"
+    assert held["context"]["gateQuestion"] == "accept the contract?"
+
+    {:ok, back, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:02:00.000Z"})
+    assert Machine.state(back) == "gated"
+  end
+end
