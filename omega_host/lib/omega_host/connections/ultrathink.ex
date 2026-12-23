@@ -50,7 +50,11 @@ defmodule OmegaHost.Connections.Ultrathink do
     echo "no Ultrathink connector key readable in $1"
     exit 3
   }
-  nl=$(printf '\\n')
+  # A literal newline: $(printf '\n') would be stripped empty
+  # by command substitution, which also strips $lines' own
+  # trailing newlines -- harmless, grep output needs none.
+  nl='
+'
   case "$lines" in
     *"$nl"*) line=${lines##*"$nl"} ;;
     *) line=$lines ;;
