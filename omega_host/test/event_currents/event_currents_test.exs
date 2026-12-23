@@ -205,7 +205,7 @@ defmodule OmegaHost.EventCurrentsTest do
                persist_fun: fn _ -> :ok end
              )
 
-    assert row["schema_ref"] == ""
+    assert row["schema_ref"] == "schemas/y.json sha256:" <> String.duplicate("a", 64)
     input = %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}}
     assert {:refused, why} = EventCurrents.verify_and_land_epoch(@epoch, input, observe_fun: fn _, _, _ -> %{} end)
     assert why =~ "position read failed"
@@ -254,7 +254,7 @@ defmodule OmegaHost.EventCurrentsTest do
     assert stream == %{
              "stream_id" => "orders",
              "subject_pattern" => "orders.>",
-             "schema_ref" => "",
+             "schema_ref" => "schemas/orders/events.json sha256:" <> String.duplicate("a", 64),
              "retention" => "limits",
              "graph_id" => "event-currents/orders",
              "owner" => "",
@@ -459,5 +459,13 @@ defmodule OmegaHost.EventCurrentsTest do
     refute Registry.valid_segment?("a*")
     refute Registry.valid_segment?("a>")
     assert Registry.valid_segment?("orders-1_east")
+  end
+
+  test "F-44/F-48/F-50: reference-only schema keeps binding; bad retention/owner/defined_at rejected early; negative predecessor seq fails closed" do
+    assert {:error, :invalid_retention} = EventCurrents.define_stream(%{"stream_id" => "z", "retention" => 123}, persist_fun: fn _ -> :ok end)
+    assert {:error, :invalid_owner} = EventCurrents.define_stream(%{"stream_id" => "z", "owner" => 123}, persist_fun: fn _ -> :ok end)
+    assert {:error, :invalid_defined_at} = EventCurrents.define_stream(%{"stream_id" => "z", "defined_at" => 123}, persist_fun: fn _ -> :ok end)
+    assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", -5, @epoch)
+    assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", "-5", @epoch)
   end
 end

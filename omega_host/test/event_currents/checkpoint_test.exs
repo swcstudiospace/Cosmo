@@ -390,4 +390,17 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert v["verdict"] == "fail"
     assert v["checkpoint"] == nil
   end
+
+  test "F-41/F-45/F-49: disabled seed fails closed; extra seq keys fail; policy failure does not downgrade" do
+    v = Checkpoint.verify(input(%{"receipt_id" => "r-f41"}))
+    assert {:error, :ledger_disabled} = Checkpoint.seed_evidence("r-f41", v, @node)
+
+    junk = input(%{"claimed" => %{"stream_seq" => 500, "consumer_seq" => 100, "junk" => 1}, "observed" => %{"stream_seq" => 500, "consumer_seq" => 100, "junk" => 1}})
+    assert Checkpoint.verify(junk)["verdict"] == "fail"
+    assert "claimed-matches-observed" in Checkpoint.verify(junk)["failing"]
+
+    m = active_machine()
+    raising = [resolve_fun: fn _ -> {:ok, "x"} end, policy_fun: fn _ -> raise "down" end, outcome_fun: fn _ -> :none end]
+    assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/x", raising)
+  end
 end

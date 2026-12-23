@@ -199,6 +199,15 @@ defmodule OmegaHost.EventCurrents do
       not is_nil(attrs["schema_path"]) and not is_binary(attrs["schema_path"]) ->
         {:error, :invalid_schema_path}
 
+      not is_nil(attrs["retention"]) and not is_binary(attrs["retention"]) ->
+        {:error, :invalid_retention}
+
+      not is_nil(attrs["owner"]) and not is_binary(attrs["owner"]) ->
+        {:error, :invalid_owner}
+
+      not is_nil(attrs["defined_at"]) and not is_binary(attrs["defined_at"]) ->
+        {:error, :invalid_defined_at}
+
       is_binary(attrs["schema_content"]) and
           not (is_binary(attrs["schema_path"]) and attrs["schema_path"] != "") ->
         {:error, :invalid_schema_path}
@@ -221,12 +230,17 @@ defmodule OmegaHost.EventCurrents do
         |> Map.put("schema_sha256", digest)
         |> Map.delete("schema_ref")
       else
-        # No content to hash: a caller schema_ref/digest/path is never
-        # taken on trust.
-        attrs
-        |> Map.delete("schema_ref")
-        |> Map.delete("schema_sha256")
-        |> Map.delete("schema_path")
+        # F-44: no content — keep a reference-only binding only when
+        # path + valid 64-hex digest are present; else drop all.
+        if is_binary(attrs["schema_path"]) and attrs["schema_path"] != "" and
+             is_binary(attrs["schema_sha256"]) and Regex.match?(~r/^[0-9a-f]{64}$/, attrs["schema_sha256"]) do
+          Map.delete(attrs, "schema_ref")
+        else
+          attrs
+          |> Map.delete("schema_ref")
+          |> Map.delete("schema_sha256")
+          |> Map.delete("schema_path")
+        end
       end
 
     row = Registry.stream_row(attrs)
@@ -609,7 +623,9 @@ defmodule OmegaHost.EventCurrents do
                 Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
                   Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
-              with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id, observe_fun: observe_fun) do
+              seed_opts = if is_function(observe_fun), do: [observe_fun: observe_fun], else: []
+
+              with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do
                   result =
                     case LandGuard.check(node_id, ref) do
@@ -727,7 +743,8 @@ defmodule OmegaHost.EventCurrents do
         if Ledger.enabled?() do
           {:refused, "cannot read the proven predecessor checkpoint for #{input["subscription"]}"}
         else
-          {:ok, input}
+          # F-46: never trust caller previous when unreadable.
+          {:ok, Map.put(input, "previous", nil)}
         end
     end
   end

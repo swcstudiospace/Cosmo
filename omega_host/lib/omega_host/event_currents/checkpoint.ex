@@ -78,6 +78,16 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp previous_seqs_ok?(%{} = p), do: non_neg_int?(p["consumer_seq"]) and (is_nil(p["stream_seq"]) or non_neg_int?(p["stream_seq"]))
   defp previous_seqs_ok?(_), do: false
 
+  defp seq_maps_match?(claimed, observed) do
+    norm = fn m -> Map.new(m, fn {k, v} -> {to_string(k), v} end) end
+    c = norm.(claimed)
+    o = norm.(observed)
+
+    Map.keys(c) |> Enum.sort() == ["consumer_seq", "stream_seq"] and
+      Map.keys(o) |> Enum.sort() == ["consumer_seq", "stream_seq"] and
+      c == o
+  end
+
   def monotonicity_check(nil, window_start, consumer_seq) do
     if non_neg_int?(window_start) and non_neg_int?(consumer_seq),
       do: :ok,
@@ -198,7 +208,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       },
       %{
         "name" => "claimed-matches-observed",
-        "result" => if(claimed == observed and observed != %{}, do: "pass", else: "fail")
+        # F-45: exact two-field seq maps only — smuggled extra keys
+        # on either side fail here, matching reverify's extraction.
+        "result" => if(seq_maps_match?(claimed, observed), do: "pass", else: "fail")
       },
       %{"name" => "window-complete", "result" => if(gap == 0, do: "pass", else: "fail")},
       %{
@@ -369,9 +381,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   `continuum_receipts` receipt (`tool: "event-currents.checkpoint"`)
   and the `continuum_outcomes` row whose id is the receipt id, plus
   — on a pass — the proven checkpoint registry row. Written by the
-  verifier, never the consumer. With the plane disabled this is a
-  no-op `:ok` (the unit suite's posture, as in
-  `OmegaHost.Learning.record_outcome/1`); live, any write failure is
+  verifier, never the consumer. With the plane disabled this fails
+  closed with `{:error, :ledger_disabled}` (F-41) — never `:ok`, so
+  no caller can mistake unminted evidence for a verified seed; the
+  pure suite injects `:seed_fun` instead. Live, any write failure is
   an error, never a silent pass.
   """
   def seed_evidence(receipt_id, verification, node_id), do: seed_evidence(receipt_id, verification, node_id, [])
@@ -382,7 +395,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         {:error, :evidence_not_bound_to_target}
 
       not Ledger.enabled?() ->
-        :ok
+        {:error, :ledger_disabled}
 
       true ->
         # Every check below runs before any write; a failure there
@@ -455,16 +468,19 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # with the verification detail — a caller-built map alone never
   # suffices on the live plane (F-15).
   defp independent_position_ok?(verification, node_id, opts) do
-    fun = Keyword.get(opts, :observe_fun)
+    fun =
+      Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
+        Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
     if is_function(fun) do
       detail = verification["detail"] || %{}
 
+      # F-42: hand the observer no claimed/observed positions to
+      # echo — only target identity; it must read its own source.
       input = %{
         "epoch_node_id" => node_id,
         "stream_subject" => detail["stream_subject"],
-        "subscription" => detail["subscription"],
-        "claimed" => %{"stream_seq" => detail["claimed_stream_seq"], "consumer_seq" => detail["claimed_consumer_seq"]}
+        "subscription" => detail["subscription"]
       }
 
       result =
@@ -772,11 +788,24 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp restore_outcome(nil, _written, _receipt_id), do: :ok
 
   defp restore_outcome(row, _written, receipt_id) do
-    case Store.fetch_outcome(receipt_id) do
-      {:ok, _existing} -> :ok
-      _ -> Store.insert_outcome(row)
+    # F-47: re-validate binding/verdict before resurrecting proof.
+    valid? =
+      is_map(row) and row["outcome_id"] == receipt_id and row["node_id"] == hole_node(row) and
+        row["episode_id"] == row["node_id"] and row["verdict"] == "pass" and
+        row["scorer_kind"] in ["verifier", "gate"]
+
+    cond do
+      not valid? -> {:error, :outcome_restore_invalid}
+      match?({:ok, _existing}, Store.fetch_outcome(receipt_id)) -> :ok
+      true ->
+        case Outcome.validate(row) do
+          {:ok, validated} -> Store.insert_outcome(validated)
+          {:error, _} = e -> e
+        end
     end
   end
+
+  defp hole_node(row), do: row["node_id"]
 
   defp restore_receipt(nil, _written, _node_id), do: :ok
 
@@ -794,10 +823,20 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp restore_checkpoint(nil, _receipt_id), do: :ok
 
   defp restore_checkpoint(row, receipt_id) do
+    # F-47: re-validate non-negativity, subscription and receipt
+    # binding before resurrecting a captured checkpoint row.
+    valid? =
+      is_map(row) and non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]) and
+        row["receipt_id"] == receipt_id and
+        (case epoch_parts(row["epoch_node_id"]) do
+           {stream, consumer} -> row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"]
+           _ -> false
+         end)
+
     case Registry.fetch_checkpoint(row["epoch_node_id"]) do
       {:ok, _existing} -> :ok
       _ ->
-        if is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"]) do
+        if valid? do
           case Ledger.exec(
                  "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
                    "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{row["stream_seq"]}, " <>
@@ -916,24 +955,45 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp outcome_bound?(node_id, evidence_ref, opts) do
     outcome_fun = Keyword.get(opts, :outcome_fun, &Store.fetch_outcome/1)
     policy_fun = Keyword.get(opts, :policy_fun, &Store.policy/1)
-    outcome_typed = (try do policy_fun.(Continuum.graph_of(node_id)) rescue _ -> nil end) == "outcome-typed"
+
+    # F-49: fail closed — a policy lookup failure must not downgrade
+    # to existence policy; it demands a verifier/gate pass outcome.
+    {outcome_typed, policy_unknown} =
+      try do
+        p = policy_fun.(Continuum.graph_of(node_id))
+        {p == "outcome-typed", false}
+      rescue
+        _ -> {false, true}
+      catch
+        _, _ -> {false, true}
+      end
+
+    fetch = fn id ->
+      try do
+        outcome_fun.(id)
+      rescue
+        _ -> :error
+      catch
+        _, _ -> :error
+      end
+    end
 
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       nil ->
-        not outcome_typed
+        not outcome_typed and not policy_unknown
 
       id ->
-        case outcome_fun.(id) do
+        case fetch.(id) do
           {:ok, outcome} ->
             Enum.all?(~w(node_id episode_id artefact_ref), fn field ->
               value = outcome[field]
               is_nil(value) or value == "" or value == node_id
             end) and
-              (not outcome_typed or
+              (not outcome_typed and not policy_unknown or
                  (outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"]))
 
           _ ->
-            not outcome_typed
+            not outcome_typed and not policy_unknown
         end
     end
   end
@@ -1032,7 +1092,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
                 Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
-            seed_evidence(id, v, node_id, Keyword.put(opts, :observe_fun, observe_fun))
+            # F-42: only forward a real observer fun, never nil.
+            seed_opts = if is_function(observe_fun), do: Keyword.put(opts, :observe_fun, observe_fun), else: Keyword.delete(opts, :observe_fun)
+            seed_evidence(id, v, node_id, seed_opts)
           end)
         injected_seed = Keyword.has_key?(opts, :seed_fun)
 

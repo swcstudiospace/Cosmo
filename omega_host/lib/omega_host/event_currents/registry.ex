@@ -90,14 +90,10 @@ defmodule OmegaHost.EventCurrents.Registry do
       "stream_id" => stream_id,
       "subject_pattern" => attrs["subject_pattern"] || "",
       "schema_ref" => composed_schema_ref(attrs),
-      "retention" => attrs["retention"] || "",
-      # The graph id is always derived from the stream id — a
-      # caller-supplied graph_id is never taken on trust.
+      "retention" => if(is_binary(attrs["retention"]), do: attrs["retention"], else: ""),
       "graph_id" => "event-currents/" <> to_string(stream_id),
-      # Carried so the graph is registered under its real owner;
-      # undefine_stream/2 requires that owner to match exactly (F-23).
       "owner" => if(is_binary(attrs["owner"]), do: attrs["owner"], else: ""),
-      "defined_at" => attrs["defined_at"] || Continuum.iso_now()
+      "defined_at" => if(is_binary(attrs["defined_at"]), do: attrs["defined_at"], else: Continuum.iso_now())
     }
   end
 
@@ -154,13 +150,15 @@ defmodule OmegaHost.EventCurrents.Registry do
   # composed. Anything else yields no schema ref.
   defp composed_schema_ref(attrs) do
     cond do
-      # F-37: never interpolate a non-binary/absent path into the ref.
       is_binary(attrs["schema_content"]) and is_binary(attrs["schema_path"]) and attrs["schema_path"] != "" ->
-        digest =
-          :crypto.hash(:sha256, attrs["schema_content"])
-          |> Base.encode16(case: :lower)
-
+        digest = :crypto.hash(:sha256, attrs["schema_content"]) |> Base.encode16(case: :lower)
         "#{attrs["schema_path"]} sha256:#{digest}"
+
+      # F-44: reference-only definition — valid path + valid 64-hex
+      # caller digest (when no content to hash) keeps its binding.
+      is_binary(attrs["schema_path"]) and attrs["schema_path"] != "" and
+          is_binary(attrs["schema_sha256"]) and valid_sha256?(attrs["schema_sha256"]) ->
+        "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}"
 
       true ->
         ""
@@ -236,6 +234,15 @@ defmodule OmegaHost.EventCurrents.Registry do
   # cannot both pass against the same predecessor. The
   # UNIQUE(subscription, consumer_seq) constraint is the backstop.
   defp atomic_insert_checkpoint(row, stream_seq, consumer_seq) do
+    # F-43: fail closed when the epoch carries no stream to scope by.
+    if is_nil(stream_hint(row["epoch_node_id"]) || stream_hint(row["subscription"])) do
+      {:error, :invalid_epoch_node_id}
+    else
+      do_atomic_insert_checkpoint(row, stream_seq, consumer_seq)
+    end
+  end
+
+  defp do_atomic_insert_checkpoint(row, stream_seq, consumer_seq) do
     scope = scoped_subscription_sql(row["subscription"], row["epoch_node_id"])
 
     sql =
@@ -447,7 +454,8 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp scoped_subscription_sql(subscription, epoch_hint) do
     forms = Enum.uniq([subscription, bare_subscription(subscription)])
     sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
-    stream = stream_hint(subscription) || stream_hint(epoch_hint)
+    # F-43: epoch hint stream is mandatory/authoritative when present.
+    stream = stream_hint(epoch_hint) || stream_hint(subscription)
 
     if stream do
       sub_sql <> " AND epoch_node_id LIKE #{lit("event-currents/#{stream}/%")}"
@@ -507,11 +515,13 @@ defmodule OmegaHost.EventCurrents.Registry do
   # literal may pass: integers as-is, binaries only when they parse
   # wholesale as an integer; anything else is rejected, never verbatim.
   defp num(nil, field), do: {:error, {:invalid_integer, field}}
-  defp num(value, _field) when is_integer(value), do: {:ok, Integer.to_string(value)}
+  # F-50: sequences must be >= 0 — negatives fail closed, never SQL.
+  defp num(value, _field) when is_integer(value) and value >= 0, do: {:ok, Integer.to_string(value)}
+  defp num(value, field) when is_integer(value), do: {:error, {:invalid_integer, field}}
 
   defp num(value, field) when is_binary(value) do
     case Integer.parse(value) do
-      {n, ""} -> {:ok, Integer.to_string(n)}
+      {n, ""} when n >= 0 -> {:ok, Integer.to_string(n)}
       _ -> {:error, {:invalid_integer, field}}
     end
   end
