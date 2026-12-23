@@ -1,0 +1,289 @@
+defmodule OmegaHost.DataMesh do
+  @moduledoc """
+  The Data Mesh Continuum (W1 design, built in W3): a domain layer
+  on the existing continuum kernel. It adds **no state and no
+  event** — the travellers (data products, datasets, schema
+  versions, quality contracts, releases) move through the kernel's
+  five states on its nine events, driven through
+  `OmegaHost.Continuum.Driver` under the SPEC §6 discipline, exactly
+  like every other continuum in this host.
+
+  ## Shape
+
+  One graph per data product: graph id `data-mesh/<product>`, node
+  ids `<graph>/<node>` in the design's shapes —
+
+    * `product`   — `data-mesh/<product>/product`
+    * `dataset`   — `data-mesh/<product>/dataset-<name>`
+    * `schema`    — `data-mesh/<product>/schema-<dataset>-v<n>`
+    * `contract`  — `data-mesh/<product>/contract-<dataset>-v<n>`
+    * `release`   — `data-mesh/<product>/release-<dataset>-v<n>`
+
+  Node type is carried in the node id and in the registry row
+  (`OmegaHost.DataMesh.Registry`), and in the machine context's
+  existing `title` (see `node_spec/3`) — the kernel context shape is
+  unchanged, and no kernel module is modified.
+
+  One host convention shapes the wiring: `Continuum.graph_of/1`
+  takes a node id's **first segment** as its ledger graph key, so
+  every mesh node carries the ledger graph key `data-mesh`, and the
+  mesh's outcome-typed evidence policy is declared on that key as
+  well as on each product graph — that is what makes the *default*
+  `OmegaHost.Learning.LandGuard` lookup (the one the harness's own
+  LAND path uses) enforce the policy for every mesh node. The
+  product graph remains the mesh's conformance scope: the
+  `data-mesh/` prefix.
+
+  ## Rules the layer enforces
+
+    * **Only `release` nodes LAND** (`land/2`, `certify_and_land/3`
+      refuse any other node type before any guard runs). A product
+      or dataset is landed *by* its release, citing the same
+      receipt — it never LANDs itself.
+    * **Quality failure is a BLOCK**, never a state: a failed
+      certification holds the release (origin recorded), and the
+      release is RESUMEd, re-certified and landed once fixed.
+    * **Landed versions are immutable**: no event exits `landed`
+      (kernel), and a correction is a new version node
+      (`schema_node/3` / `release_node/3` at `v<n+1>`) — the landed
+      node's history is never reopened.
+    * **LAND evidence is outcome-typed** (design §4, proposed K11):
+      mesh graphs are born `evidence_policy: "outcome-typed"`, so a
+      release lands only on a certifier-written outcome with
+      `verdict = pass` and `scorer_kind ∈ {verifier, gate}`.
+  """
+
+  alias OmegaHost.Continuum
+  alias OmegaHost.Continuum.{Driver, Ledger, Machine}
+  alias OmegaHost.DataMesh.{Certifier, Registry}
+  alias OmegaHost.Learning.{LandGuard, Store}
+
+  @host_graph "data-mesh"
+  @evidence_policy "outcome-typed"
+  @node_types ~w(product dataset schema contract release)
+
+  # ------------------------------------------------------------------
+  # Identity: graph + node constructors (design §1.1)
+
+  @doc "The product's graph id: `data-mesh/<product>`."
+  def graph_id(product), do: @host_graph <> "/" <> product
+
+  @doc "The host ledger graph key every mesh node carries (`Continuum.graph_of/1`)."
+  def host_graph, do: @host_graph
+
+  @doc "The evidence policy mesh graphs are born with (design §4)."
+  def evidence_policy, do: @evidence_policy
+
+  @doc "The five mesh node types."
+  def node_types, do: @node_types
+
+  def product_node(product), do: graph_id(product) <> "/product"
+  def dataset_node(product, name), do: graph_id(product) <> "/dataset-" <> name
+
+  def schema_node(product, dataset, version),
+    do: graph_id(product) <> "/schema-" <> dataset <> "-v" <> Integer.to_string(version)
+
+  def contract_node(product, dataset, version),
+    do: graph_id(product) <> "/contract-" <> dataset <> "-v" <> Integer.to_string(version)
+
+  def release_node(product, dataset, version),
+    do: graph_id(product) <> "/release-" <> dataset <> "-v" <> Integer.to_string(version)
+
+  @doc "The product a mesh node id belongs to (its graph's second segment), or nil."
+  def product_of(node_id) do
+    case String.split(node_id, "/") do
+      [@host_graph, product, _node] -> product
+      _ -> nil
+    end
+  end
+
+  @doc "The mesh node type a node id names (`product|dataset|schema|contract|release`), or nil."
+  def node_type(node_id) do
+    leaf = node_id |> String.split("/") |> List.last()
+
+    cond do
+      leaf == "product" -> "product"
+      String.starts_with?(leaf, "dataset-") -> "dataset"
+      String.starts_with?(leaf, "schema-") -> "schema"
+      String.starts_with?(leaf, "contract-") -> "contract"
+      String.starts_with?(leaf, "release-") -> "release"
+      true -> nil
+    end
+  end
+
+  @doc "True when the node id names a `release` node — the only kind that LANDs."
+  def release_node?(node_id), do: node_type(node_id) == "release"
+
+  @doc """
+  The correction of a release: the **next version's** node id. A
+  landed version is immutable, so a correction is always a new node
+  at `v<n+1>` — never a reopening of the landed node.
+  """
+  def correction_release(product, dataset, version), do: release_node(product, dataset, version + 1)
+
+  @doc """
+  A driver-scenario node spec for a mesh node: the id, a title that
+  carries the node type in the machine context's existing `title`
+  field (`"<type>: <leaf>"`), and the owner. Node creation is
+  `Machine.new/3` via the driver — a node exists in `proposed` from
+  creation (design §2).
+  """
+  def node_spec(node_id, owner) do
+    leaf = node_id |> String.split("/") |> List.last()
+    %{"id" => node_id, "title" => "#{node_type(node_id)}: #{leaf}", "owner" => owner}
+  end
+
+  # ------------------------------------------------------------------
+  # Registration (registry + graph + policy)
+
+  @doc """
+  Register a data product in the mesh: the registry row, the
+  continuum graph, and the graph's outcome-typed evidence policy
+  (declared on the product graph and on the host graph key — see
+  the moduledoc). Returns `{:ok, row}` or `{:error, reason}`.
+
+  The persistence step is injectable (`:persist_fun`, receiving the
+  registry row) so the pure shape is testable with the plane
+  disabled; the default writes through the ledger.
+  """
+  def register_product(attrs, opts \\ []) do
+    row = Registry.product_row(attrs)
+    persist = Keyword.get(opts, :persist_fun, &default_register_product/1)
+
+    case persist.(row) do
+      :ok -> {:ok, row}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp default_register_product(row) do
+    with :ok <- Registry.ensure_tables(),
+         :ok <- Ledger.register_graph(row["graph_id"], "Data product " <> row["product_id"], row["owner"]),
+         :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-data-mesh"),
+         :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-data-mesh"),
+         :ok <- Registry.insert_product(row) do
+      :ok
+    end
+  end
+
+  @doc """
+  Declare a quality-contract version in the registry: the row's
+  `contract_ref` is composed from the artefact path and the sha256
+  of its content (computed here via the certifier's hash, never
+  taken on trust). Persistence injectable as in
+  `register_product/2`. Returns `{:ok, row}` or `{:error, reason}`.
+  """
+  def register_contract(attrs, opts \\ []) do
+    attrs =
+      if attrs["contract_content"] do
+        Map.put(attrs, "contract_sha256", Certifier.schema_hash(attrs["contract_content"]))
+      else
+        attrs
+      end
+
+    row = Registry.contract_row(attrs)
+    persist = Keyword.get(opts, :persist_fun, &Registry.insert_contract/1)
+
+    case persist.(row) do
+      :ok -> {:ok, row}
+      {:error, _} = error -> error
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Lifecycle — pure machine driving (the conformance core)
+
+  @doc """
+  Drive a fresh mesh node machine through `events` (pure). Returns
+  `{:ok, machine, records}` or `{:refused, event, machine}` at the
+  first refusal — the machine is returned unchanged by that event,
+  as the kernel guarantees.
+  """
+  def drive_machine(node_id, title, owner, events) do
+    machine = Machine.new(node_id, title, owner)
+
+    Enum.reduce_while(events, {:ok, machine, []}, fn event, {:ok, m, records} ->
+      event = Map.put_new(event, "at", Continuum.iso_now())
+
+      case Machine.send(m, event) do
+        {:ok, next, record} -> {:cont, {:ok, next, records ++ [record]}}
+        :refused -> {:halt, {:refused, event, m}}
+      end
+    end)
+  end
+
+  # ------------------------------------------------------------------
+  # Lifecycle — live driver wiring (SPEC §6 via the existing Driver)
+
+  @doc "Drive one kernel event on a live mesh node through the Driver."
+  def transition(node_id, event), do: Driver.transition(node_id, event)
+
+  @doc "BLOCK a live mesh node with a reason (a hold, never terminal)."
+  def block(node_id, reason), do: transition(node_id, %{"type" => "BLOCK", "reason" => reason})
+
+  @doc """
+  LAND a live mesh **release** node under the three evidence layers
+  (machine guard in the Driver's pre-check order, ledger resolution
+  in the Driver, and the outcome-typed guard here, evaluated before
+  the node is touched — the harness `land` composition). Any other
+  node type is refused outright: only release nodes LAND.
+  """
+  def land(node_id, evidence_ref) do
+    cond do
+      not release_node?(node_id) ->
+        {:refused, "only release nodes LAND in the data mesh (#{node_id} is a #{node_type(node_id) || "unknown"} node)"}
+
+      not is_binary(evidence_ref) or evidence_ref == "" ->
+        {:refused, "empty evidence ref"}
+
+      true ->
+        case LandGuard.check(node_id, evidence_ref) do
+          :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
+          {:refused, _why} = refused -> refused
+        end
+    end
+  end
+
+  @doc """
+  Certify a live release candidate and drive its node (design §4):
+
+    * certification **pass** — the certifier seeds its evidence
+      receipt + outcome, the outcome-typed guard is checked, and the
+      release LANDs through the Driver:
+      `{:ok, record, %{"evidence_ref" => ref, "certification" => cert}}`;
+    * certification **fail** — the evidence is seeded and the
+      release is BLOCKed with the failing checks as the reason:
+      `{:blocked, record, %{...}}` — held, origin recorded, ready to
+      RESUME and re-certify;
+    * a non-release node is refused before anything is written.
+  """
+  def certify_and_land(node_id, input, opts \\ []) do
+    if release_node?(node_id) do
+      cert = Certifier.certify(input)
+      receipt_id = Keyword.get(opts, :receipt_id, Certifier.receipt_id())
+      ref = Certifier.evidence_ref(receipt_id)
+
+      with :ok <- Certifier.seed_evidence(receipt_id, cert, node_id) do
+        if cert["verdict"] == "pass" do
+          case LandGuard.check(node_id, ref) do
+            :ok ->
+              case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
+                {:ok, record} -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+                other -> other
+              end
+
+            {:refused, _why} = refused ->
+              refused
+          end
+        else
+          case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
+            {:ok, record} -> {:blocked, record, %{"evidence_ref" => ref, "certification" => cert}}
+            other -> other
+          end
+        end
+      end
+    else
+      {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})"}
+    end
+  end
+end
