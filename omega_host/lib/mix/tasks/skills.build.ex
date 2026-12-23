@@ -206,8 +206,7 @@ defmodule Mix.Tasks.Skills.Build do
           expanded = Path.expand(path, skill_dir)
 
           unless Path.type(path) == :relative and
-                   (expanded == skill_dir or String.starts_with?(expanded, skill_dir <> "/")) and
-                   File.regular?(expanded) do
+                   contained_in_skill_dir?(skill_dir, expanded) do
             raise "skill at #{rel} referenced_files entry #{inspect(path)} must be a relative path resolving to a regular file inside #{rel}; got #{inspect(expanded)}"
           end
 
@@ -218,14 +217,86 @@ defmodule Mix.Tasks.Skills.Build do
 
     if doc["pack"] == "commands" do
       body_text = body |> Map.values() |> Enum.join("\n")
+      # Strip HTML comments first: a mention inside <!-- ... --> is
+      # not an instruction. The required form is the exact positive
+      # call (tool, server and command), with a boundary after the
+      # command so /omega-<name>-foo does not satisfy /omega-<name>,
+      # and not placed under a negation.
+      stripped = Regex.replace(~r/<!--.*?-->/s, body_text, "")
       expected_command = "/omega-" <> doc["name"]
 
-      unless String.contains?(body_text, expected_command) do
-        raise "skill at #{rel} is a commands-pack skill but its body does not call #{expected_command} on the omega-prime MCP server"
+      pattern =
+        ~r/Call\s+the\s+`?omega_command`?\s+tool\s+of\s+the\s+`?omega-prime`?\s+MCP\s+server\s+with\s+`?command`?\s+set\s+to\s+`?#{Regex.escape(expected_command)}`?(?![A-Za-z0-9_-])/
+
+      unless positive_command_call?(stripped, pattern) do
+        raise "skill at #{rel} is a commands-pack skill but its body does not call #{expected_command} on the omega-prime MCP server via the `omega_command` tool"
       end
     end
 
     :ok
+  end
+
+  # True when the pattern matches and the match is not under a
+  # negation in its sentence ("Never call ...", "do not Call ...").
+  defp positive_command_call?(text, pattern) do
+    case Regex.run(pattern, text, return: :index) do
+      [{start, _len} | _] ->
+        prefix = binary_part(text, 0, start)
+        sentence = prefix |> String.split(~r/[.\n]/) |> List.last()
+        not Regex.match?(~r/\b(?:not|never|don't)\b/i, sentence || "")
+
+      _ ->
+        false
+    end
+  end
+
+  # Containment on real paths: Path.expand/2 is lexical only and
+  # File.regular?/1 follows symlinks, so a symlink inside the skill
+  # directory pointing outside the skills tree would otherwise pass.
+  defp contained_in_skill_dir?(skill_dir, expanded) do
+    with {:ok, real_dir} <- canonical_path(skill_dir),
+         {:ok, real_file} <- canonical_path(expanded),
+         true <- File.regular?(real_file) do
+      real_file == real_dir or String.starts_with?(real_file, real_dir <> "/")
+    else
+      _ -> false
+    end
+  end
+
+  defp canonical_path(path, depth \\ 0)
+  defp canonical_path(_path, depth) when depth > 40, do: {:error, :eloop}
+
+  defp canonical_path(path, depth) do
+    canonical_parts(Path.split(Path.expand(path)), "/", depth)
+  end
+
+  defp canonical_parts([], acc, _depth), do: {:ok, acc}
+  defp canonical_parts(["/" | rest], _acc, depth), do: canonical_parts(rest, "/", depth)
+
+  defp canonical_parts([part | rest], acc, depth) do
+    candidate = Path.join(acc, part)
+
+    case File.lstat(candidate) do
+      {:ok, %{type: :symlink}} ->
+        case File.read_link(candidate) do
+          {:ok, target} ->
+            base =
+              if Path.type(target) == :absolute,
+                do: target,
+                else: Path.join(Path.dirname(candidate), target)
+
+            canonical_path(Path.join([Path.expand(base) | rest]), depth + 1)
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+
+      {:ok, _stat} ->
+        canonical_parts(rest, candidate, depth)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp existing_entries(manifest_path) do

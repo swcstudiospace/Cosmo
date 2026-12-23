@@ -99,10 +99,12 @@ All 111 carried skills converted to the SKILL.json shape and the
   lead-pack, security-secrets-handling, security-supply-chain,
   verification-receipts — the commands/core desk twins). Resolved by
   pack-scoped ids: all 111 ids are globally unique (asserted by the
-  converter and by `mix skills.build`); bare-name resolution restores
-  the pre-de-prefix targets for the seven core/commands twins
-  (bare -> core, legacy `omega-` -> commands), while `commands` and
-  `prime` (collisions before de-prefixing too) remain id-only.
+  converter and by `mix skills.build`); bare-name resolution for the
+  seven core/commands twins sends both the bare form and the legacy
+  `omega-` form to the core entry (same canonical name, core-first —
+  never the commands-pack stub, reachable only by its explicit
+  `commands/<name>` id), while `commands` and `prime` (collisions
+  before de-prefixing too) remain id-only.
 - **Serving:** `OmegaHost.Skills.read` is format-agnostic (bytes +
   manifest hash), so the reader change is documentation-level: the
   moduledoc and resolution comments now describe the SKILL.json

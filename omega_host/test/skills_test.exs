@@ -115,12 +115,13 @@ defmodule OmegaHost.SkillsTest do
 
       if entry["pack"] == "commands" do
         body_text = doc["body"] |> Map.values() |> Enum.join("\n")
+        stripped = Regex.replace(~r/<!--.*?-->/s, body_text, "")
 
-        assert body_text =~ "`omega-prime` MCP server",
-               "#{entry["id"]} must call the `omega-prime` MCP server"
+        pattern =
+          ~r/Call\s+the\s+`?omega_command`?\s+tool\s+of\s+the\s+`?omega-prime`?\s+MCP\s+server\s+with\s+`?command`?\s+set\s+to\s+`?#{Regex.escape("/omega-" <> entry["name"])}`?(?![A-Za-z0-9_-])/
 
-        assert body_text =~ "/omega-#{entry["name"]}",
-               "#{entry["id"]} body must call exactly /omega-#{entry["name"]} (server commands were not renamed)"
+        assert Regex.match?(pattern, stripped),
+               "#{entry["id"]} body must contain the exact `omega_command` call to `/omega-#{entry["name"]}` on the `omega-prime` MCP server"
       end
     end
 
@@ -180,6 +181,92 @@ defmodule OmegaHost.SkillsTest do
         refute File.exists?(Path.join(tmp, "priv/skills/manifest.json"))
         File.write!(Path.join(tmp, "priv/skills/manifest.json"), "not json")
         assert_raise RuntimeError, ~r/refusing to rewrite/, fn -> Mix.Tasks.Skills.Build.run([]) end
+      end)
+    after
+      File.rm_rf!(tmp)
+    end
+  end
+
+  test "skills.build refuses commands bodies without the exact call and symlink-escaping referenced_files" do
+    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-build-#{:erlang.unique_integer([:positive])}")
+
+    try do
+      core_dir = Path.join(tmp, "priv/skills/core/widget")
+      cmd_dir = Path.join(tmp, "priv/skills/commands/audit")
+      File.mkdir_p!(core_dir)
+      File.mkdir_p!(cmd_dir)
+      File.write!(Path.join(tmp, "outside.txt"), "secret")
+      File.mkdir_p!(Path.join(tmp, "outside-dir"))
+      File.write!(Path.join(tmp, "outside-dir/secret.txt"), "secret")
+      File.ln_s!(Path.join(tmp, "outside.txt"), Path.join(core_dir, "escape.txt"))
+      File.ln_s!(Path.join(tmp, "outside-dir"), Path.join(core_dir, "escape-dir"))
+      File.write!(Path.join(core_dir, "real.txt"), "ok")
+      File.ln_s!("real.txt", Path.join(core_dir, "alias.txt"))
+
+      write_core = fn refs ->
+        doc = %{
+          "name" => "widget",
+          "id" => "core/widget",
+          "pack" => "core",
+          "body" => %{"content" => "<content>x</content>"},
+          "referenced_files" => refs
+        }
+
+        File.write!(Path.join(core_dir, "SKILL.json"), Jason.encode!(doc))
+      end
+
+      write_cmd = fn body ->
+        doc = %{
+          "name" => "audit",
+          "id" => "commands/audit",
+          "pack" => "commands",
+          "body" => %{"content" => body},
+          "referenced_files" => []
+        }
+
+        File.write!(Path.join(cmd_dir, "SKILL.json"), Jason.encode!(doc))
+      end
+
+      valid =
+        "<content>Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`, followed by a space and the user's arguments.</content>"
+
+      bad_bodies = [
+        "<content><!-- Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit` --></content>",
+        "<content>Do not call the `omega_command` tool on the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit-foo`.</content>",
+        "<content>Call `/omega-audit` on the `omega-prime` MCP server.</content>"
+      ]
+
+      File.cd!(tmp, fn ->
+        write_cmd.(valid)
+        write_core.([%{"path" => "escape.txt"}])
+
+        assert_raise RuntimeError, ~r/relative path/, fn ->
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
+        write_core.([%{"path" => "escape-dir/secret.txt"}])
+
+        assert_raise RuntimeError, ~r/relative path/, fn ->
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
+        write_core.([%{"path" => "alias.txt"}])
+        Mix.Tasks.Skills.Build.run(["--force"])
+        assert File.exists?(Path.join(tmp, "priv/skills/manifest.json"))
+        write_core.([])
+
+        for body <- bad_bodies do
+          write_cmd.(body)
+
+          assert_raise RuntimeError, ~r/does not call/, fn ->
+            Mix.Tasks.Skills.Build.run(["--force"])
+          end
+        end
+
+        write_cmd.(valid)
+        Mix.Tasks.Skills.Build.run(["--force"])
       end)
     after
       File.rm_rf!(tmp)
