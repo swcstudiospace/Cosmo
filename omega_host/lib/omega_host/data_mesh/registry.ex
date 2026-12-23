@@ -419,7 +419,11 @@ defmodule OmegaHost.DataMesh.Registry do
     has_bound_content =
       is_binary(attrs["contract_content"]) and attrs["contract_content"] != ""
 
-    if unverifiable_ref_only and not has_bound_content do
+    # F-42: identity-only contracts can never certify, so approval
+    # must not register them either (dead path removed at both layers).
+    if OmegaHost.DataMesh.Certifier.identity_only_contract?(checks) do
+      {:error, "identity-only contracts enforce no quality and cannot be registered: add a quality check"}
+    else if unverifiable_ref_only and not has_bound_content do
       {:error,
        "contract_content bound to contract_sha256 is required to register a contract: " <>
          "a ref-only row cannot be screened or rebuilt"}
@@ -432,6 +436,7 @@ defmodule OmegaHost.DataMesh.Registry do
       else
         :ok
       end
+    end
     end
   end
 

@@ -375,12 +375,18 @@ defmodule OmegaHost.DataMesh do
     # can shadow the other at either layer.
     checks = from_content ++ direct
 
-    if Certifier.permissive_contract?(checks) and not approval_authorized?(opts) do
+    # F-42: identity-only contracts can never certify (certify/2
+    # excludes them from approval), so registering one — even with
+    # approval — is a dead path; refuse it outright at both layers.
+    if Certifier.identity_only_contract?(checks) do
+      {:error, "identity-only contracts enforce no quality and cannot be registered: add a quality check"}
+    else if Certifier.permissive_contract?(checks) and not approval_authorized?(opts) do
       {:error,
        "contract approval authorization required to register a permissive contract: " <>
          "a second credential (opts[:contract_approval_token]) is required in addition to the registrar token"}
     else
       :ok
+    end
     end
   end
 

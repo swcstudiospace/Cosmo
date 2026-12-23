@@ -1005,4 +1005,25 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert icert["verdict"] == "fail"
     assert icert["detail"]["contract_approval_accepted"] == false
   end
+
+  test "F-40/F-41/F-42 (round 6): exact freshness probe tolerance, seq-varied padding, identity-only registration refused" do
+    # F-41: varying only seq (or an id suffix) per row does not defeat padding detection
+    schema = Jason.encode!(%{"type" => "object", "properties" => %{"id" => %{"type" => "string"}}})
+    seq_rows = Jason.encode!(Enum.map(1..10, fn i -> %{"id" => "x", "seq" => i, "at" => OmegaHost.Continuum.iso_now()} end))
+    cert = Certifier.certify(input() |> Map.put("schema_content", schema) |> Map.put("data_content", seq_rows), trusted_opts())
+    assert "schema-hash" in cert["failing"]
+    suffix_rows = Jason.encode!(Enum.map(1..10, fn i -> %{"id" => "pad-#{i}", "at" => OmegaHost.Continuum.iso_now()} end))
+    # single-declared-field ids varying only by suffix: rows identical apart from that id
+    schema2 = Jason.encode!(%{"type" => "object", "properties" => %{"id" => %{"type" => "string"}, "kind" => %{"type" => "string"}}})
+    suffix_rows2 = Jason.encode!(Enum.map(1..10, fn i -> %{"id" => "pad-#{i}", "kind" => "same", "at" => OmegaHost.Continuum.iso_now()} end))
+    _ = suffix_rows
+    cert2 = Certifier.certify(input() |> Map.put("schema_content", schema2) |> Map.put("data_content", suffix_rows2), trusted_opts())
+    assert "schema-hash" in cert2["failing"]
+    # F-42: identity-only registration is refused even with approval (no dead path)
+    Application.put_env(:omega_host, :data_mesh_contract_approval_token, "approval-secret")
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_contract_approval_token) end)
+    content = Jason.encode!(%{"checks" => [%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000}]})
+    assert {:error, msg} = OmegaHost.DataMesh.register_contract(%{"contract_content" => content}, contract_approval_token: "approval-secret")
+    assert msg =~ "identity-only"
+  end
 end

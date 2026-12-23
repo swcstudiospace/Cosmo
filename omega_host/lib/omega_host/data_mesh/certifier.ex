@@ -423,14 +423,40 @@ defmodule OmegaHost.DataMesh.Certifier do
   defp declared_type_ok?("array", v), do: is_list(v)
   defp declared_type_ok?(_other, _value), do: true
 
-  # F-39: padding signature — every row identical once timestamp
-  # fields are dropped (repeated id+declared-field rows).
+  # F-39/F-41: padding signature — every row identical once timestamp
+  # fields are dropped, and also once seq-like / suffix-varying
+  # identifier fields are dropped (varying seq or an id suffix per
+  # row must not defeat padding detection).
   defp padded_rows?(rows) when is_list(rows) and length(rows) >= 2 do
     ts = ["at", "timestamp", "updated_at", "created_at", "time", "ts"]
+    seq_names = ["seq", "sequence", "index", "row_number", "row_num", "n", "num", "number"]
 
-    rows
+    str_rows =
+      Enum.map(rows, fn
+        %{} = row -> Map.new(row, fn {k, v} -> {to_string(k), v} end)
+        other -> other
+      end)
+
+    suffix_varying =
+      if Enum.all?(str_rows, &is_map/1) do
+        keys = str_rows |> Enum.flat_map(&Map.keys/1) |> Enum.uniq()
+
+        Enum.filter(keys, fn k ->
+          vals = Enum.map(str_rows, &Map.get(&1, k))
+
+          k in seq_names or
+            (Enum.all?(vals, &is_binary/1) and length(Enum.uniq(vals)) == length(vals) and
+               vals |> Enum.map(&Regex.replace(~r/[-_]?\d+\z/, &1, "")) |> Enum.uniq() |> length() == 1 and
+               not Enum.all?(vals, &(Regex.replace(~r/[-_]?\d+\z/, &1, "") == &1))) or
+            (Enum.all?(vals, &is_integer/1) and length(Enum.uniq(vals)) == length(vals))
+        end)
+      else
+        []
+      end
+
+    str_rows
     |> Enum.map(fn
-      %{} = row -> row |> Map.drop(ts) |> Map.drop(Enum.map(ts, &String.to_atom/1))
+      %{} = row -> row |> Map.drop(ts) |> Map.drop(suffix_varying)
       other -> other
     end)
     |> Enum.uniq()
@@ -488,6 +514,16 @@ defmodule OmegaHost.DataMesh.Certifier do
     # Agent.get/2 it and forge proofs. App-env secret only (test
     # config sets a test value); absent secret fails closed (nil).
     case Application.get_env(:omega_host, :data_mesh_certifier_secret) do
+      # F-44: the repo-known test secret is forgeable — honoured only
+      # in the test env (Mix.env/0), never if test config leaks into
+      # a prod-like boot.
+      "data-mesh-test-certifier-secret" ->
+        try do
+          if Mix.env() == :test, do: "data-mesh-test-certifier-secret", else: nil
+        rescue
+          _ -> nil
+        end
+
       s when is_binary(s) and s != "" -> s
       _ -> nil
     end
@@ -1317,27 +1353,32 @@ defmodule OmegaHost.DataMesh.Certifier do
       {clean, dirty} =
         case data_rows(_data) do
           {:ok, rows} when rows != [] and Enum.all?(rows, &is_map/1) ->
-            rows = Enum.take(rows, 25)
+            # F-40: random subset size/order and per-cell random filler/
+            # blanking/jitter — never a recognisable fixed-size copy.
+            cap = min(length(rows), 25)
+            take_n = if cap < 2, do: cap, else: Enum.random(2..cap)
+            rows = rows |> Enum.shuffle() |> Enum.take(take_n)
 
             clean_rows =
-              Enum.map(Enum.with_index(rows), fn {row, i} ->
+              Enum.map(rows, fn row ->
                 Map.new(row, fn {k, v} ->
                   cond do
-                    to_string(k) in ts_keys -> {k, now_dt |> DateTime.add(-:rand.uniform(600), :second) |> DateTime.to_iso8601()}
-                    is_nil(v) or v == "" -> {k, "x-#{i}"}
+                    to_string(k) in ts_keys -> {k, now_dt |> DateTime.add(-:rand.uniform(900), :second) |> DateTime.to_iso8601()}
+                    is_nil(v) or v == "" -> {k, Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}
                     true -> {k, v}
                   end
                 end)
               end)
 
             dirty_rows =
-              Enum.map(Enum.with_index(rows), fn {row, i} ->
+              Enum.map(rows, fn row ->
                 first_key = row |> Map.keys() |> Enum.find(&(to_string(&1) not in ts_keys))
+                blank? = :rand.uniform(2) == 1
 
                 Map.new(row, fn {k, v} ->
                   cond do
-                    to_string(k) in ts_keys -> {k, old_dt |> DateTime.add(-:rand.uniform(1800), :second) |> DateTime.to_iso8601()}
-                    k == first_key and rem(i, 2) == 1 -> {k, ""}
+                    to_string(k) in ts_keys -> {k, old_dt |> DateTime.add(-:rand.uniform(3600), :second) |> DateTime.to_iso8601()}
+                    k == first_key and blank? -> {k, ""}
                     true -> {k, v}
                   end
                 end)
@@ -1415,7 +1456,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     cond do
       String.contains?(m, "fresh") or String.contains?(m, "stale") or
-          String.contains?(m, "age") or String.contains?(m, "recency") -> 0.05
+          String.contains?(m, "age") or String.contains?(m, "recency") -> 0.0
       String.contains?(m, "byte") or String.contains?(m, "size") -> max(1.0, abs(value) * 0.02)
       String.contains?(m, "count") or String.contains?(m, "error") -> 0.0
       true -> max(0.02, abs(value) * 0.02)

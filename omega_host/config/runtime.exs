@@ -28,6 +28,11 @@ end
 if config_env() == :prod do
   # F-5: prod must configure a durable certifier proof secret —
   # fail closed at boot instead of silently minting per-boot proofs.
+  # F-44: reject the repo-known test secret in prod (forgeable).
+  if System.get_env("DATA_MESH_CERTIFIER_SECRET") == "data-mesh-test-certifier-secret" do
+    raise "DATA_MESH_CERTIFIER_SECRET is the known test secret; configure a private durable secret for prod."
+  end
+
   secret =
     if (secret = System.get_env("DATA_MESH_CERTIFIER_SECRET")) not in [nil, ""] do
       secret

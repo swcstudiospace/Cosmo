@@ -116,10 +116,10 @@ defmodule OmegaHost.Continuum.Ledger do
         {:error, {:transport, reason}}
     end
   else
-    # F-7: normalize the missing-password shape to the transport
-    # shape callers pattern-match ({:error, {:transport, _}}), with
-    # the missing-password reason preserved inside.
-    {:error, reason} -> {:error, {:transport, reason}}
+    # F-43: preserve the {:missing_databend_password, path, reason}
+    # shape verbatim — do not rewrap it as {:transport, _}, which
+    # breaks callers matching the missing-password shape.
+    {:error, reason} -> {:error, reason}
   end
   end
 
