@@ -180,7 +180,7 @@ def main(argv):
             _kw["user"] = _seat_user
         proc = subprocess.run(cmd, capture_output=True, env=child_env,
                               stdin=subprocess.DEVNULL, timeout=timeout,
-                              cwd="/tmp", **_kw)
+                              cwd=os.getcwd(), **_kw)
         rc, out_b, err_b = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as exc:
         rc, out_b, err_b = 124, exc.stdout or b"", b"host_exec: timeout\n"

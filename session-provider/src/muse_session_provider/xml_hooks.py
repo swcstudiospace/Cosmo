@@ -249,8 +249,8 @@ _XML_SCHEMA = None
 def _xml_schema():
     global _XML_SCHEMA
     if _XML_SCHEMA is None:
-        from lxml import etree
         try:
+            from lxml import etree
             _XML_SCHEMA = etree.XMLSchema(
                 etree.parse(str(SCHEMAS_DIR / "prompt-1.0.xsd")))
         except Exception as e:  # missing/unparseable schema: fail closed

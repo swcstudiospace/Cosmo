@@ -109,9 +109,16 @@ def load_cache():
                     p = json.loads(payload_s)
                 except (ValueError, TypeError):
                     continue
-                CACHE[did]["stats"] = p
-                if p.get("summary_xml") is not None:
-                    CACHE[did]["summary_xml"] = p["summary_xml"]
+                # F-40: recovered stats must match the stored stats:
+                # summary_xml (and the emit-added envelope fields)
+                # ride beside stats, never nested inside it.
+                _stats = dict(p)
+                _sx = _stats.pop("summary_xml", None)
+                _stats.pop("xml", None)
+                _stats.pop("schema_version", None)
+                CACHE[did]["stats"] = _stats
+                if _sx is not None:
+                    CACHE[did]["summary_xml"] = _sx
     except Exception:  # noqa: BLE001
         pass
     return len(rows)

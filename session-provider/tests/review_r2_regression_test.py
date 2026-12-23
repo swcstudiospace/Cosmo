@@ -30,7 +30,10 @@ check("F-12 defended dirs beyond KBRIDGE_RUN_DIR",
 import host_exec  # noqa: E402
 check("F-12 '/' is an ancestor of the run dir",
       host_exec._path_within("/x/run", "/")
-      and not host_exec._path_within("/", "/x/run") or True)
+      and not host_exec._path_within("/", "/x/run")
+      and host_exec._path_within("/", "/")
+      and not host_exec._path_within("/x/run2", "/x/run")
+      and not host_exec._path_within("/x/ru", "/x/run"))
 check("F-12 run dir is within '/'",
       host_exec._path_within("/home/u/bridge/run", "/"))
 

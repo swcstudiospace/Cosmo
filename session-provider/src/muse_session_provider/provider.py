@@ -318,9 +318,9 @@ class ProviderService:
                  link=None, flow_tracker=None, replay_events_fn=None,
                  check_write_ceiling_fn=None):
         self.ledger = ledger
-        self.flow = flow if flow is not None else flow_tracker
+        self.flow = flow
         self.link = link
-        self.flow_tracker = flow_tracker if flow_tracker is not None else flow
+        self.flow_tracker = flow_tracker
         self._replay_events = replay_events_fn
         self._check_write_ceiling = check_write_ceiling_fn
         # F-1: bind constructor adapters/responder here (not in the
@@ -416,7 +416,10 @@ class ProviderService:
                        "kill_switch_engaged": kill_switch_engaged()},
             "auth": "tailnet + bridge token (no API key)",
             "transport": {"mode": "reverse-dial",
-                          "endpoint": self._link().endpoint() if self._link() else None,
+                          "endpoint": (self._link().endpoint()
+                                       if callable(getattr(
+                                           self._link(), "endpoint", None))
+                                       else None),
                           "link_state": getattr(self._link(), "state", None) if self._link() else None,
                           "note": "The bridge dials OUT to the KanbanOS "
                                   "endpoint on the Mac (Ove 2026-12-21 03:17): "
@@ -609,13 +612,21 @@ class ProviderService:
                  "tool_surface": tool_surface, "fulfilment": fulfilment}
             # The prompt is work content, not a bridge record field: it rides
             # the dispatch event payload to the claiming seat, never a receipt.
-            persist_dispatch(d)
-            emit_event(d["dispatch_id"], "job.stage", "bridge",
-                       {"status": "QUEUED", "stage": "queued", "version": 1})
+            # F-38: hash and build the intent payload BEFORE persisting,
+            # and emit both events before persist_dispatch — a failure
+            # in canonical_prompt_hash (e.g. lxml unavailable) or either
+            # emit must leave no QUEUED row that a duplicate_suppressed
+            # retry would return without an intent event.
+            try:
+                _phash = canonical_prompt_hash(prompt_xml)
+            except Exception as e:  # noqa: BLE001
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"prompt hash unavailable (fail-closed): {e}", 503)
             intent_payload = {
                 "prompt": prompt, "prompt_xml": prompt_xml,
-                "prompt_sha256": canonical_prompt_hash(prompt_xml),
-                "structure_hash": canonical_prompt_hash(prompt_xml),
+                "prompt_sha256": _phash,
+                "structure_hash": _phash,
                 "tier": tier, "reason": reason,
                 "title": d["title"], "board_ref": d["board_ref"],
                 "correlation_id": correlation, "priority": priority,
@@ -627,8 +638,11 @@ class ProviderService:
             if quarantine:
                 intent_payload["quarantine"] = {
                     "flagged": True, "patterns": quarantine}
+            emit_event(d["dispatch_id"], "job.stage", "bridge",
+                       {"status": "QUEUED", "stage": "queued", "version": 1})
             emit_event(d["dispatch_id"], "dispatch.intent", principal,
                        intent_payload)
+            persist_dispatch(d)
         return 202, {"outcome": "ok", "dispatch_id": d["dispatch_id"],
                      "status": "QUEUED", "stage": "queued",
                      "priority": priority,
@@ -976,13 +990,11 @@ class ProviderService:
             options = body.get("options") or []
             if questions:
                 options = {"questions": questions, "options": options}
-            self._plane().query(
-                "INSERT INTO hitl VALUES ("
-                f"'{sql_escape(hitl_id)}','{sql_escape(dispatch_id)}','{sql_escape(question)}',"
-                f"'{sql_escape(json.dumps(options))}','OPEN','',"
-                f"'{now_iso()}','','')", database=DB_NAME)
-            transition(d, status="WAITING_HITL", stage="hitl",
-                       plane=self._plane())
+            # F-37: emit hitl.question BEFORE persisting the OPEN row
+            # or the WAITING_HITL transition — a failed emit leaves
+            # nothing behind and the raise is retryable, instead of
+            # an orphan OPEN row a dedupe retry would return without
+            # ever emitting the question.
             ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
                             {"hitl_id": hitl_id, "question": question,
                              "question_xml": question_xml,
@@ -991,6 +1003,22 @@ class ProviderService:
                              "template": template or None,
                              "questions": questions,
                              "timeout_s": HITL_TIMEOUT_S})
+            self._plane().query(
+                "INSERT INTO hitl VALUES ("
+                f"'{sql_escape(hitl_id)}','{sql_escape(dispatch_id)}','{sql_escape(question)}',"
+                f"'{sql_escape(json.dumps(options))}','OPEN','',"
+                f"'{now_iso()}','','')", database=DB_NAME)
+            try:
+                transition(d, status="WAITING_HITL", stage="hitl",
+                           plane=self._plane())
+            except Exception:
+                try:
+                    self._plane().query(
+                        "DELETE FROM hitl WHERE hitl_id="
+                        f"'{sql_escape(hitl_id)}'", database=DB_NAME)
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
         return 201, {"outcome": "parked", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, "error_code": "PARKED_HITL",
                      "detail": "work parked for a human decision (CONTRACT §9)",
@@ -1274,10 +1302,14 @@ class ProviderService:
             # the load_cache recovery payload) count that event;
             # stats/summary_xml ride the transition into CACHE.
             stats = dispatch_stats(dispatch_id, d, plane=self._plane())
+            # F-40: count the dispatch.stats event itself in the
+            # stored stats, and emit exactly the stored stats (plus
+            # summary_xml beside them) — no recompute after the emit,
+            # so CACHE and the load_cache recovery agree.
+            stats = {**stats, "events": stats["events"] + 1}
             emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
                        {**stats,
                         "summary_xml": summary_xml_s})
-            stats = dispatch_stats(dispatch_id, d, plane=self._plane())
             _done = {"stats": stats}
             if summary_xml_s is not None:
                 _done["summary_xml"] = summary_xml_s
