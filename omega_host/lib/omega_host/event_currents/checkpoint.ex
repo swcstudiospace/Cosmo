@@ -1999,13 +1999,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 if verification["verdict"] == "pass" do
                   case land(machine, ref, opts) do
                     {:ok, landed, record} ->
-                      # F-2: landed — consume the seed cap (never roll
-                      # back landed evidence); surface consume failure
-                      # in the result map, keeping {:ok,_,_} truth.
-                      case consume_seed_capability(receipt_id, seed_cap) do
-                        :ok -> {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
-                        consume_error -> {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
-                      end
+                      # F-52: land/3 already revoked the seed cap on
+                      # landing (revoke_seed_capability_after_landing/2),
+                      # so consuming it again here would spuriously
+                      # surface {:error, :seed_capability_missing} on
+                      # every successful live pass. Landed — never roll
+                      # back landed evidence; nothing further to consume.
+                      {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
                     {:refused, why, unchanged} ->
                       # F-87/F-6: normalised to {:refused,_,_} contract.

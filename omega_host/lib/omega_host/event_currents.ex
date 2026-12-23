@@ -853,20 +853,18 @@ defmodule OmegaHost.EventCurrents do
 
                   case result do
                     {:ok, record} ->
-                      # F-2/F-1: landed — never roll back; consume the
-                      # seed cap so it cannot authorise rollback of
-                      # landed evidence. Consume failure is surfaced in
-                      # the result map, not as a refusal of a landed epoch.
-                      case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
-                        :ok -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
-                        consume_error -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
-                      end
+                      # F-52: land/2 already revoked the seed cap after
+                      # landing (revoke_seed_capability_after_landing/2),
+                      # so consuming it again here would spuriously
+                      # surface {:error, :seed_capability_missing} on
+                      # every successful live pass. Landed — never roll
+                      # back; nothing further to consume.
+                      {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
 
                     {:refused, {:evidence_lost_after_land, _node, record, _other}} = lost ->
                       # F-12: post-LAND evidence loss is an error, never
                       # a clean ok (seed cap already revoked by land/2;
                       # never roll back a landed epoch).
-                      _ = Checkpoint.consume_seed_capability(receipt_id, seed_capability)
                       {:error, {:evidence_lost_after_land, record, %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => inspect(lost)}}}
 
                     other ->

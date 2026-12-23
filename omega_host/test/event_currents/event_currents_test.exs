@@ -576,8 +576,22 @@ defmodule OmegaHost.EventCurrentsTest do
     on_exit(fn -> if prev, do: Application.put_env(:omega_host, :event_currents_owner_credentials, prev), else: Application.delete_env(:omega_host, :event_currents_owner_credentials) end)
     # Live auth is compile-env only; disabled insert fails closed (F-29).
     assert {:error, :ledger_disabled} = Registry.insert_stream(Registry.stream_row(%{"stream_id" => "orders", "owner" => "evil"}), owner_token: "tok")
-    assert {:refused, _} = Checkpoint.recover_orphaned_evidence("r-x", @epoch) |> case do :ok -> {:refused, :disabled_ok}; other -> other end |> case do {:refused, _} = r -> r; _ -> {:refused, :live_refusal_expected_in_disabled_suites_see_code} end
-    assert {:error, :stream_owner_required} = EventCurrents.define_stream(%{"stream_id" => "orders", "owner" => "o-team"}, %{})
+    # F-53: recover_orphaned_evidence/2 without a capability must be
+    # refused live; plane-disabled it is a no-op :ok. Assert the mode's
+    # actual contract directly (no mapping of any result to {:refused,_}).
+    recover_result = Checkpoint.recover_orphaned_evidence("r-x", @epoch)
+
+    if OmegaHost.Continuum.Ledger.enabled?() do
+      assert {:refused, recover_why} = recover_result
+      assert recover_why =~ "requires the per-evidence capability"
+    else
+      assert :ok = recover_result
+    end
+
+    # F-51: owner "o-team" is present, so stream_owner_required is not
+    # taken; non-list opts (%{}) are coerced to [] (no crash) and the
+    # default persist path fails closed as ledger_disabled here.
+    assert {:error, :ledger_disabled} = EventCurrents.define_stream(%{"stream_id" => "orders", "owner" => "o-team"}, %{})
   end
 
   test "F-11: misplaced/invalid subject patterns are rejected at define" do

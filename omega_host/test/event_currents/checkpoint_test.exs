@@ -526,7 +526,11 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     # F-41: snake_case evidence_ref cannot bypass the Driver pre-check.
     assert {:refused, _} = OmegaHost.Continuum.Driver.transition(@node, %{"type" => "LAND", "evidence_ref" => "ledger://receipts/r-bin"})
     assert Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => "100", "consumer_seq" => 100}}))["verdict"] == "fail"
-    assert {:refused, :never_land_non_epoch} = {:refused, :never_land_non_epoch}
+    # F-54: a non-epoch currents node never LANDs (Checkpoint.land layer).
+    sub = Machine.new("event-currents/orders/sub-billing", "subscription: sub-billing", "currents-tests")
+    {:ok, sub, _} = Machine.send(sub, %{"type" => "ACTIVATE", "at" => @at})
+    assert {:refused, land_why, ^sub} = Checkpoint.land(sub, "ledger://receipts/currents-ckpt-x", fixed_guard(outcome(%{})))
+    assert land_why =~ "only epoch nodes LAND"
   end
 
   test "F-62: fail outcome on existence-policy graph is refused when an outcome row exists" do
