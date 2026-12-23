@@ -38,6 +38,16 @@ DENY_SUBSTRINGS = ("operator-token", "host-exec-token", "seat-token",
                    "host-exec", "operator_token", "run/", "token")
 
 
+def _path_prefix(p):
+    # Root-safe prefix: '/' already ends with os.sep, so '/' + os.sep
+    # must not become '//' (F-12).
+    return p if p.endswith(os.sep) else p + os.sep
+
+
+def _path_within(path, root):
+    return path == root or path.startswith(_path_prefix(root))
+
+
 def _sign(secret, canon):
     return hmac.new(secret.encode(), canon.encode(),
                     hashlib.sha256).hexdigest()
@@ -79,21 +89,44 @@ def main(argv):
     allowed = {a.strip() for a in DEFAULT_ALLOWLIST.split(",")
                if a.strip()}
     joined = " ".join(cmd).lower()
-    run_dir = os.path.abspath(os.environ.get(
-        "KBRIDGE_RUN_DIR", str(Path.home() / "workspace" / "harness"
-                               / "kanbanos-bridge" / "run")))
+    _default_run = str(Path.home() / "workspace" / "harness"
+                       / "kanbanos-bridge" / "run")
+    _home_run = str(Path(os.environ.get(
+        "KBRIDGE_HOME", str(Path.home() / "workspace" / "harness"
+                            / "kanbanos-bridge"))) / "run")
+    # F-12: defend every plausible run dir, not only the seat- (or
+    # launcher-) supplied KBRIDGE_RUN_DIR: a fake KBRIDGE_RUN_DIR
+    # must not un-defend the real bridge home, and the real secret
+    # file's directory is defended too.
+    _defended = []
+    for _cand in (os.environ.get("KBRIDGE_RUN_DIR", ""), _home_run,
+                  _default_run,
+                  str(Path(os.environ.get(
+                      "KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()).parent)
+                  if os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
+                  else ""):
+        if _cand:
+            _real = os.path.realpath(os.path.expanduser(_cand))
+            if _real not in _defended:
+                _defended.append(_real)
+    defended_dirs = tuple(_defended)
+
     def _arg_refuses(arg):
         a = str(arg).lower().strip(" \t'\"`")
         if any(s in a for s in DENY_SUBSTRINGS):
+            return True
+        # F-11: rg --pre runs an arbitrary preprocessor command.
+        if a == "--pre" or a.startswith("--pre="):
             return True
         if a in ("-c", "-e", "--exec", "--config", "-p") \
                 or a.startswith(("--pythonpath=", "--eval=")):
             return True
         ap = os.path.realpath(os.path.expanduser(str(arg)))
-        # Refuse the run dir, anything under it, AND any ancestor of
-        # it (recursive rg/grep on an ancestor would read run/).
-        return (ap == run_dir or ap.startswith(run_dir + os.sep)
-                or run_dir.startswith(ap + os.sep))
+        # Refuse a defended run dir, anything under it, AND any
+        # ancestor of it (recursive rg/grep on an ancestor would
+        # read run/); root-safe via _path_within (F-12).
+        return any(_path_within(ap, d) or _path_within(d, ap)
+                   for d in defended_dirs)
     if tool not in allowed or any(_arg_refuses(a) for a in cmd[1:]) \
             or "/" in cmd[0]:
         print(f"host_exec: command refused by allowlist/denylist: {tool}",

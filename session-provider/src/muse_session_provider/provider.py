@@ -49,7 +49,8 @@ from .seat_contract import (SEAT_CONTRACT_MISSING, SEAT_CONTRACT_OK,
 from .store import (CACHE, STORE_LOCK, kill_switch_engaged, load_cache,
                     persist_dispatch, sync_payload)
 from .xml_hooks import (HOOK_COUNTERS, XML_HOOK_VERSION,
-                        PromptStructureError, _xattr, _xml_field,
+                        PromptStructureError, _xattr, _xml_check_representable,
+                        _xml_check_value, _xml_field,
                         canonical_prompt_hash, note_hook_refusal,
                         scan_quarantine, structure_prompt,
                         xml_event_envelope)
@@ -533,6 +534,20 @@ class ProviderService:
                                or body.get("tool_surface") or "").strip()
             fulfilment = ("kanbanos-session"
                           if tool_surface == "kanbanos" else "")
+            # F-13: neither field is structure_prompt metadata, so
+            # validate XML-representability BEFORE persisting —
+            # else emit_event(dispatch.intent) fails uncaught and
+            # leaves a permanently QUEUED poisoned dispatch.
+            try:
+                for _c in req_caps:
+                    _xml_check_representable(
+                        _c, "required_capabilities")
+                if tool_surface:
+                    _xml_check_representable(tool_surface, "tool_surface")
+            except PromptStructureError as e:
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"dispatch field refused by the XML hook: {e}", 400)
             dispatch_id = "dsp-" + uuid.uuid4().hex[:12]
             # Inbound XML hook: the prompt is restructured BEFORE the
             # dispatch exists. An unstructurable prompt is refused
@@ -653,10 +668,22 @@ class ProviderService:
             queued = [d for d in CACHE.values()
                       if d["status"] == "QUEUED"
                       and _dispatch_fulfilment(d) != "kanbanos-session"]
-            queued.sort(key=lambda d: (
-                rank.get(_dispatch_meta(d)[0], 1), d["created_at"]))
+            # F-15: skip candidates whose meta is unreadable
+            # (fail-closed still applies to _claim for that one
+            # dispatch) instead of aborting the whole claim-next.
+            _scored = []
+            for _d in queued:
+                try:
+                    _queued_meta = _dispatch_meta(_d)
+                except Refusal:
+                    continue
+                _scored.append((rank.get(_queued_meta[0], 1),
+                                _d["created_at"], _d, _queued_meta))
+            _scored.sort(key=lambda t: (t[0], t[1]))
+            queued = [t[2] for t in _scored]
+            _meta_by_id = {t[2]["dispatch_id"]: t[3] for t in _scored}
             for d in queued:
-                _prio, req_caps = _dispatch_meta(d)
+                _prio, req_caps = _meta_by_id[d["dispatch_id"]]
                 if all(c in caps for c in req_caps):
                     token = _issue_claim(d, seat_id)
                     return 200, {"outcome": "ok",
@@ -869,6 +896,26 @@ class ProviderService:
                     "PAYLOAD_TOO_LARGE",
                     f"hitl question over the {MAX_STEER_BYTES}-byte "
                     f"ceiling", 413)
+            # F-16: validate EVERY question (id/text) plus options/
+            # default before any INSERT/transition — emit_event
+            # would otherwise fail after the OPEN row is persisted.
+            for _q in (questions or []):
+                if len(str(_q["text"]).encode()) > MAX_STEER_BYTES:
+                    raise Refusal(
+                        "PAYLOAD_TOO_LARGE",
+                        f"hitl question over the {MAX_STEER_BYTES}-byte "
+                        f"ceiling", 413)
+            try:
+                _xml_check_value(
+                    {"questions": questions, "options": body.get("options"),
+                     "default": body.get("default"),
+                     "template": template or None}, "hitl.question")
+            except PromptStructureError as e:
+                note_hook_refusal("hitl-question")
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"question refused by the XML structuring hook: {e}",
+                    400)
             # Dedupe (feature 30): identical question text already
             # OPEN on this dispatch returns the existing hitl_id.
             dup = PLANE.rows(

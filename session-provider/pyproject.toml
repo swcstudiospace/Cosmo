@@ -19,4 +19,4 @@ where = ["src"]
 # resolves them package-locally (see xml_hooks._schemas_dir);
 # the component-level schemas/ copy serves the checkout layout.
 [tool.setuptools.package-data]
-muse_session_provider = ["schemas/*.xsd"]
+muse_session_provider = ["schemas/*.xsd", "SEAT-CONTRACT.md"]

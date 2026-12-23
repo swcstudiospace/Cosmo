@@ -93,7 +93,7 @@ check("F-7 allowlist fixed, safe PATH, ancestor refusal",
       "KBRIDGE_HOST_EXEC_ALLOWLIST" not in hx
       and 'os.environ.get("PATH"' not in hx
       and "SAFE_PATH" in hx
-      and "run_dir.startswith(ap + os.sep)" in hx)
+      and "_path_within(d, ap)" in hx)
 
 unit = read("deploy/harness-kanbanos-bridge.service")
 check("F-8 unit sets PYTHONPATH + KBRIDGE_LAUNCHER",

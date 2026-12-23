@@ -257,7 +257,12 @@ def _xml_schema():
 def _safe_parse(xml_text):
     """Parse untrusted XML with entities/DTD expansion disabled
     (F-15): no network, no entity resolution, DTDs rejected."""
-    if re.search(r"<!\s*(DOCTYPE|ENTITY)", str(xml_text), re.I):
+    # F-18: scan only markup outside CDATA/comments — a literal
+    # <!DOCTYPE inside the CDATA <raw> section is verbatim prompt
+    # text, safely encoded, not a real DTD.
+    _scan = re.sub(r"<!\[CDATA\[.*?\]\]>", "", str(xml_text), flags=re.S)
+    _scan = re.sub(r"<!--.*?-->", "", _scan, flags=re.S)
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", _scan, re.I):
         raise PromptStructureError("XML DTD/entity declarations are refused")
     from lxml import etree
     parser = etree.XMLParser(resolve_entities=False, no_network=True,

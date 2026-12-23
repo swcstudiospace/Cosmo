@@ -79,9 +79,19 @@ def sweep_hitl_expiry():
             continue
         if now > exp:
             with STORE_LOCK:
+                # F-14: re-check OPEN under STORE_LOCK (answers are
+                # taken under the same lock) and guard the UPDATE,
+                # so an answer landing after the outer SELECT is
+                # never overwritten with EXPIRED.
+                _cur = PLANE.rows(
+                    "SELECT status FROM hitl WHERE hitl_id="
+                    f"'{sql_escape(hid)}'")
+                if not _cur or _cur[0][0] != "OPEN":
+                    continue
                 PLANE.query(
                     f"UPDATE hitl SET status='EXPIRED' "
-                    f"WHERE hitl_id='{sql_escape(hid)}'", database=DB_NAME)
+                    f"WHERE hitl_id='{sql_escape(hid)}' AND status='OPEN'",
+                    database=DB_NAME)
                 emit_event(did, "hitl.expired", "bridge",
                            {"hitl_id": hid, "timeout_s": HITL_TIMEOUT_S})
             log_event("hitl_expired", hitl_id=hid, dispatch_id=did)
