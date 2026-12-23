@@ -211,15 +211,24 @@ defmodule OmegaHost.DataMesh.Certifier do
       "result" => if(registered, do: "pass", else: "fail")
     }
 
-    expected_schema = opts[:expected_schema_hash] || input["expected_schema_hash"] || input["expected_schema_sha256"]
-    expected_data = opts[:expected_data_hash] || input["expected_data_hash"] || input["expected_data_sha256"]
+    # F-34: presence (not truthiness) decides — false/0/non-binary
+    # expected values are present-but-invalid and fail closed, never
+    # skipped via `||` fallthrough to a vacuous absent check.
+    expected_schema_status = expected_status(opts, input, :expected_schema_hash, ["expected_schema_hash", "expected_schema_sha256"])
+    expected_data_status = expected_status(opts, input, :expected_data_hash, ["expected_data_hash", "expected_data_sha256"])
+    expected_matches = fn
+      :absent, _measured -> true
+      {:ok, norm}, measured -> norm == measured
+      :invalid, _measured -> false
+    end
+
     data_hash = hash_or_nil(input["data_content"])
 
     schema_check =
       case input["schema_content"] do
         content when is_binary(content) and content != "" ->
           measured = schema_hash(content)
-          ok = (is_binary(input["schema_path"]) and input["schema_path"] != "") and (is_nil(expected_schema) or normalize_hash(expected_schema) == measured)
+          ok = (is_binary(input["schema_path"]) and input["schema_path"] != "") and expected_matches.(expected_schema_status, measured)
           %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => measured, "result" => if(ok, do: "pass", else: "fail")}
 
         _ ->
@@ -228,10 +237,12 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     # Data must be present and hashed here; a supplied data_hash is
     # only a claim to check against the computed hash, never a substitute.
+    data_hash_claim_ok =
+      not Map.has_key?(input, "data_hash") or normalize_hash(input["data_hash"]) == data_hash
+
     data_ok =
       is_binary(input["data_content"]) and input["data_content"] != "" and is_binary(data_hash) and
-        (is_nil(input["data_hash"]) or normalize_hash(input["data_hash"]) == data_hash) and
-        (is_nil(expected_data) or normalize_hash(expected_data) == data_hash)
+        data_hash_claim_ok and expected_matches.(expected_data_status, data_hash)
 
     data_check = %{"name" => "data-hash", "metric" => "data_sha256", "op" => "present", "threshold" => nil, "measured" => data_hash, "result" => if(data_ok, do: "pass", else: "fail")}
 
@@ -249,6 +260,13 @@ defmodule OmegaHost.DataMesh.Certifier do
     # F-3/F-12: a vacuous contract check (>= threshold <= 0 can never
     # fail a non-negative metric) certifies nothing — fail closed.
     failing = if Enum.any?(contract_checks, &vacuous_check?/1), do: failing ++ ["vacuous-contract-check"], else: failing
+    # F-34: a pass over contract checks requires trusted measurements;
+    # unmeasured/untrusted values certify nothing (also covers checks
+    # whose measured values happen to pass vacuously).
+    failing =
+      if is_list(checks_source) and checks_source != [] and not measurements_trusted,
+        do: failing ++ ["measurements-untrusted"],
+        else: failing
     verdict = if failing == [], do: "pass", else: "fail"
 
     detail = %{
@@ -298,21 +316,29 @@ defmodule OmegaHost.DataMesh.Certifier do
         s
 
       _ ->
-        name = __MODULE__.SecretAgent
+        # F-35: no durable app-env secret on the live plane means no
+        # proof (fail closed to self-scored) — per-boot ephemeral
+        # proofs would silently lose the verifier stamp at restart.
+        # The Agent fallback exists only on the plane-disabled path.
+        if Ledger.enabled?() do
+          nil
+        else
+          name = __MODULE__.SecretAgent
 
-        pid =
-          case Process.whereis(name) do
-            nil ->
-              case Agent.start(fn -> :crypto.strong_rand_bytes(32) end, name: name) do
-                {:ok, pid} -> pid
-                {:error, {:already_started, pid}} -> pid
-              end
+          pid =
+            case Process.whereis(name) do
+              nil ->
+                case Agent.start(fn -> :crypto.strong_rand_bytes(32) end, name: name) do
+                  {:ok, pid} -> pid
+                  {:error, {:already_started, pid}} -> pid
+                end
 
-            pid ->
-              pid
-          end
+              pid ->
+                pid
+            end
 
-        Agent.get(pid, & &1)
+          Agent.get(pid, & &1)
+        end
     end
   rescue
     _ -> nil
@@ -320,6 +346,8 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   defp vacuous_check?(%{"op" => ">=", "threshold" => t}) when is_number(t), do: t <= 0
   defp vacuous_check?(%{"op" => ">", "threshold" => t}) when is_number(t), do: t < 0
+  defp vacuous_check?(%{"op" => "<=", "threshold" => t}) when is_number(t), do: t >= 1_000_000_000_000
+  defp vacuous_check?(%{"op" => "<", "threshold" => t}) when is_number(t), do: t >= 1_000_000_000_000
   defp vacuous_check?(_), do: false
 
   defp cert_proof(cert) do
@@ -358,12 +386,35 @@ defmodule OmegaHost.DataMesh.Certifier do
   defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
     da = :crypto.hash(:sha256, a)
     db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+    Enum.zip(:binary.bin_to_list(da), :binary.bin_to_list(db))
+    |> Enum.reduce(0, fn {x, y}, acc -> :erlang.bxor(acc, :erlang.bxor(x, y)) end) == 0
   rescue
     _ -> false
   end
 
   defp secure_compare(_, _), do: false
+
+  # F-34: first *present* source wins (opts key first, then input keys);
+  # present-but-invalid (non-binary/false/0/malformed) is :invalid.
+  defp expected_status(opts, input, key, input_keys) do
+    cond do
+      opt_present?(opts, key) ->
+        hash_status_value(opt_value(opts, key))
+
+      true ->
+        case Enum.find(input_keys, &Map.has_key?(input, &1)) do
+          nil -> :absent
+          found -> hash_status_value(input[found])
+        end
+    end
+  end
+
+  defp hash_status_value(value) do
+    case normalize_hash(value) do
+      h when is_binary(h) -> if valid_hash_string?(h), do: {:ok, h}, else: :invalid
+      _ -> :invalid
+    end
+  end
 
   defp hash_or_nil(content) when is_binary(content) and content != "", do: schema_hash(content)
   defp hash_or_nil(_), do: nil
@@ -387,7 +438,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   alias OmegaHost.DataMesh.Registry
 
   defp node_product_dataset(node_id) when is_binary(node_id) do
-    case Regex.run(~r{\Adata-mesh/([^/]+)/release-(.+)-v[1-9][0-9]*\z}, node_id) do
+    case Regex.run(~r{\Adata-mesh/([^/]+)/release-(.+?)-v[1-9][0-9]*\z}, node_id) do
       [_, product, dataset] -> {product, dataset}
       _ -> {nil, nil}
     end
@@ -633,7 +684,8 @@ defmodule OmegaHost.DataMesh.Certifier do
       pass == (failing == []) and is_list(cert["failing"]) and failing == cert["failing"] and
       detail["checks"] == cert["checks"] and mandatory_ok and contract_checks_ok and
       "schema-hash" in names and "data-hash" in names and "contract-registered" in names and
-      (detail["contract_verified"] != true or registered_pass) and hashes_ok and node_ok
+      (detail["contract_verified"] != true or registered_pass) and hashes_ok and node_ok and
+      parse_iso(cert["at"]) != :error and parse_iso(detail["certified_at"]) != :error
   rescue
     _ -> false
   end
@@ -656,7 +708,17 @@ defmodule OmegaHost.DataMesh.Certifier do
       # time — contract_verified is replaced by a fresh lookup for
       # the node-derived product/dataset, so a forged cert map
       # claiming verified=true is downgraded to self-scored here.
+      # F-36: capture pre-recompute provenance; if recompute flips
+      # contract_verified the original proof (bound to the old value)
+      # must not carry over — clear it so the stamp downgrades.
+      orig_verified = (cert["detail"] || {})["contract_verified"]
+      orig_proof_valid = proof_valid?(cert)
       cert = recompute_contract_verified(cert, node_id)
+
+      cert =
+        if (cert["detail"] || {})["contract_verified"] == orig_verified and orig_proof_valid,
+          do: cert,
+          else: Map.put(cert, "_proof", "")
 
       # F-2: carry the certify proof into the stored receipt detail
       # so ledger readers can re-validate provenance offline.
@@ -706,7 +768,10 @@ defmodule OmegaHost.DataMesh.Certifier do
           end
 
         expected_hex == String.downcase(hex) and (is_nil(ref_path) or ref_path == path) and
-          detail["node_id"] in [nil, node_id]
+          detail["node_id"] == node_id and detail["product_id"] == product and
+          detail["dataset"] == dataset and row["contract_id"] == detail["contract_id"] and
+          row["product_id"] == product and row["dataset"] == dataset and
+          to_string(row["version"]) == to_string(detail["contract_version"])
       else
         _ -> false
       end
@@ -780,7 +845,8 @@ defmodule OmegaHost.DataMesh.Certifier do
     # conformance path; live, resolution always hits the ledger.
     resolve_fun =
       if(seams_allowed?(), do: Keyword.get(opts, :resolve_fun, &Ledger.resolve_evidence/1), else: &Ledger.resolve_evidence/1)
-    at = Keyword.get(opts, :at, Continuum.iso_now())
+    # F-29: caller :at is a disabled-plane seam only; live land uses now.
+    at = if(seams_allowed?(), do: Keyword.get(opts, :at, Continuum.iso_now()), else: Continuum.iso_now())
 
     cond do
       not OmegaHost.DataMesh.release_node?(node_id) ->
@@ -793,30 +859,38 @@ defmodule OmegaHost.DataMesh.Certifier do
         {:refused, "evidence ref does not resolve", machine}
 
       true ->
-        case LandGuard.check(node_id, evidence_ref, guard_opts(opts)) do
-          :ok ->
-            case bound_mismatch(evidence_ref, node_id, opts) do
-              nil ->
-                # F-24: consume evidence BEFORE the machine LANDs, so a
-                # revoke failure refuses with the machine unchanged
-                # instead of leaving a landed node with replayable evidence.
-                case consume_evidence(evidence_ref, opts) do
-                  :ok ->
-                    case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
-                      {:ok, landed, record} -> {:ok, landed, record}
-                      :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
-                    end
+        # F-30: bound check first (same order as the live facade),
+        # then LandGuard; either refusal consumes the single-use
+        # evidence (checked). A non-landable machine state refuses
+        # BEFORE consumption so the attempt stays retryable (F-28).
+        case bound_mismatch(evidence_ref, node_id, opts) do
+          nil ->
+            case LandGuard.check(node_id, evidence_ref, guard_opts(opts)) do
+              :ok ->
+                if Machine.state(machine) != "active" do
+                  {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                else
+                  # F-24/F-28: consume before Machine.send only after
+                  # every pre-check (incl. landable state) passed, so
+                  # the send cannot refuse with evidence destroyed.
+                  case consume_evidence(evidence_ref, opts) do
+                    :ok ->
+                      case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+                        {:ok, landed, record} -> {:ok, landed, record}
+                        :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                      end
 
-                  {:error, _} = e ->
-                    {:error, e, machine}
+                    {:error, _} = e ->
+                      {:error, e, machine}
+                  end
                 end
 
-              why ->
-                {:refused, why, machine}
+              {:refused, why} ->
+                refuse_consuming(evidence_ref, opts, why, machine)
             end
 
-          {:refused, why} ->
-            {:refused, why, machine}
+          why ->
+            refuse_consuming(evidence_ref, opts, why, machine)
         end
     end
   end
@@ -833,6 +907,15 @@ defmodule OmegaHost.DataMesh.Certifier do
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       id when is_binary(id) -> revoke_checked(fun, id)
       _ -> :ok
+    end
+  end
+
+  # F-30: a guard/binding refusal consumes single-use evidence;
+  # a consume failure surfaces as an error, never a silent refusal.
+  defp refuse_consuming(evidence_ref, opts, why, machine) do
+    case consume_evidence(evidence_ref, opts) do
+      :ok -> {:refused, why, machine}
+      {:error, _} = e -> {:error, e, machine}
     end
   end
 
@@ -943,10 +1026,12 @@ defmodule OmegaHost.DataMesh.Certifier do
   """
   def outcome_expired(outcome, opts \\ []) do
     ttl = effective_ttl(opts)
-    at = Keyword.get(opts, :at, Continuum.iso_now())
+    # F-29/F-41: caller :at honoured only on the disabled plane;
+    # structs/DateTimes parse directly (no to_string coercion).
+    at = if(seams_allowed?(), do: Keyword.get(opts, :at, Continuum.iso_now()), else: Continuum.iso_now())
 
     with {:ok, scored, _} <- parse_iso(outcome["scored_at"]),
-         {:ok, now, _} <- parse_iso(to_string(at)) do
+         {:ok, now, _} <- parse_iso(at) do
       diff = DateTime.diff(now, scored, :second)
 
       cond do
@@ -970,9 +1055,11 @@ defmodule OmegaHost.DataMesh.Certifier do
   # trusted app-env ceiling may only lower/raise within 1..86400
   # via :data_mesh_evidence_ttl_seconds handled by cap below.
   defp effective_ttl(opts) do
-    requested = Keyword.get(opts, :evidence_ttl_seconds, 3600)
     max_ttl = trusted_ttl_cap()
-    if is_integer(requested) and requested >= 0, do: min(requested, max_ttl), else: max_ttl
+    # F-29/F-41: caller TTL is a disabled-plane seam only; live uses
+    # the trusted cap. Requested 0/invalid never means "always expired".
+    requested = if(seams_allowed?(), do: Keyword.get(opts, :evidence_ttl_seconds, max_ttl), else: max_ttl)
+    if is_integer(requested) and requested >= 1, do: min(requested, max_ttl), else: max_ttl
   end
 
   defp trusted_ttl_cap do
@@ -992,6 +1079,15 @@ defmodule OmegaHost.DataMesh.Certifier do
   defp parse_iso(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, dt, _} -> {:ok, dt, 0}
+      _ -> :error
+    end
+  end
+
+  defp parse_iso(%DateTime{} = dt), do: {:ok, dt, 0}
+
+  defp parse_iso(%NaiveDateTime{} = ndt) do
+    case DateTime.from_naive(ndt, "Etc/UTC") do
+      {:ok, dt} -> {:ok, dt, 0}
       _ -> :error
     end
   end
@@ -1076,16 +1172,23 @@ defmodule OmegaHost.DataMesh.Certifier do
       seed_fun = if(seams_allowed?(), do: Keyword.get(opts, :seed_fun, default_seed), else: default_seed)
       revoke_fun = if(seams_allowed?(), do: Keyword.get(opts, :revoke_fun, default_revoke), else: default_revoke)
 
+      # F-40: expected hashes derive independently from caller opts /
+      # input content hashes — never copied from the cert just minted.
+      expected_data =
+        if opt_present?(opts, :expected_data_hash), do: opts[:expected_data_hash], else: hash_or_nil(input["data_content"])
+
+      expected_schema =
+        if opt_present?(opts, :expected_schema_hash),
+          do: opts[:expected_schema_hash],
+          else: hash_or_nil(input["schema_content"])
+
       land_opts =
         if seams_allowed?() do
           Keyword.take(opts, [:resolve_fun, :policy_fun, :outcome_fun, :revoke_fun, :at, :evidence_ttl_seconds])
         else
-          Keyword.take(opts, [:at, :evidence_ttl_seconds]) ++ [revoke_fun: default_revoke]
+          [revoke_fun: default_revoke]
         end
-        |> Keyword.merge(
-          expected_data_hash: cert["detail"]["data_hash"],
-          expected_schema_hash: cert["detail"]["schema_sha256"]
-        )
+        |> Keyword.merge(expected_data_hash: expected_data, expected_schema_hash: expected_schema)
 
       case seed_fun.(receipt_id, cert) do
         :ok ->

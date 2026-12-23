@@ -143,9 +143,9 @@ defmodule OmegaHost.DataMesh do
     cond do
       leaf == "product" -> "product"
       Regex.match?(~r/\Adataset-(.+)\z/, leaf) -> "dataset"
-      Regex.match?(~r/\Aschema-(.+)-v[1-9][0-9]*\z/, leaf) -> "schema"
-      Regex.match?(~r/\Acontract-(.+)-v[1-9][0-9]*\z/, leaf) -> "contract"
-      Regex.match?(~r/\Arelease-(.+)-v[1-9][0-9]*\z/, leaf) -> "release"
+      Regex.match?(~r/\Aschema-(.+?)-v[1-9][0-9]*\z/, leaf) -> "schema"
+      Regex.match?(~r/\Acontract-(.+?)-v[1-9][0-9]*\z/, leaf) -> "contract"
+      Regex.match?(~r/\Arelease-(.+?)-v[1-9][0-9]*\z/, leaf) -> "release"
       true -> nil
     end
   end
@@ -219,7 +219,12 @@ defmodule OmegaHost.DataMesh do
 
   defp do_register_product(attrs, opts) do
     row = Registry.product_row(attrs)
-    persist = Keyword.get(opts, :persist_fun, fn row -> default_register_product(row, opts) end)
+    # F-37: caller persist_fun is a disabled-plane test seam only;
+    # on the live plane registration always uses the trusted default.
+    persist =
+      if Ledger.enabled?(),
+        do: fn row -> default_register_product(row, opts) end,
+        else: Keyword.get(opts, :persist_fun, fn row -> default_register_product(row, opts) end)
 
     case persist.(row) do
       :ok -> {:ok, row}
@@ -276,7 +281,10 @@ defmodule OmegaHost.DataMesh do
           |> Map.delete("contract_ref")
 
         row = Registry.contract_row(attrs)
-        persist = Keyword.get(opts, :persist_fun, fn row -> Registry.insert_contract(row, opts) end)
+        persist =
+          if Ledger.enabled?(),
+            do: fn row -> Registry.insert_contract(row, opts) end,
+            else: Keyword.get(opts, :persist_fun, fn row -> Registry.insert_contract(row, opts) end)
 
         case persist.(row) do
           :ok -> {:ok, row}
@@ -328,38 +336,12 @@ defmodule OmegaHost.DataMesh do
   the node is touched — the harness `land` composition). Any other
   node type is refused outright: only release nodes LAND.
   """
-  # F-19: land/2 derives owner + expected hashes from the registry/
-  # receipt so the documented 2-arity form is reachable on the live
-  # plane; land/3 remains the stronger caller-content binding.
+  # F-31: land/2 must not derive owner/hashes from the receipt or
+  # registry itself (self-referential binding is no binding). The
+  # 2-arity form refuses until the caller supplies independent
+  # content binding via land/3.
   def land(node_id, evidence_ref) do
-    land(node_id, evidence_ref, derived_land_opts(node_id, evidence_ref))
-  end
-
-  defp derived_land_opts(node_id, evidence_ref) do
-    if release_node?(node_id) and is_binary(evidence_ref) and evidence_ref != "" do
-      owner_opts =
-        case Registry.fetch_product(product_of(node_id)) do
-          {:ok, %{"owner" => owner}} when is_binary(owner) and owner != "" -> [owner: owner]
-          _ -> []
-        end
-
-      hash_opts =
-        with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
-             {:ok, %{"detail" => detail_json}} <- Ledger.fetch_receipt(id),
-             {:ok, detail} <- Jason.decode(to_string(detail_json)),
-             true <- Certifier.valid_hash_string?(detail["data_hash"]),
-             true <- Certifier.valid_hash_string?(detail["schema_sha256"]) do
-          [expected_data_hash: detail["data_hash"], expected_schema_hash: detail["schema_sha256"]]
-        else
-          _ -> []
-        end
-
-      Keyword.merge(owner_opts, hash_opts)
-    else
-      []
-    end
-  rescue
-    _ -> []
+    land(node_id, evidence_ref, [])
   end
 
   defp binding_ok?(opts, exp_key, content_key) do
@@ -386,48 +368,61 @@ defmodule OmegaHost.DataMesh do
         {:refused, "empty evidence ref"}
 
       true ->
-        case registered_product_refusal(node_id, opts) do
-          why when is_binary(why) ->
-            {:refused, why}
-
-          nil when not binding_ok?(opts, :expected_data_hash, :data_content) ->
+        cond do
+          not binding_ok?(opts, :expected_data_hash, :data_content) ->
             {:refused, "expected_data_hash or data_content is required to bind LAND evidence"}
 
-          nil when not binding_ok?(opts, :expected_schema_hash, :schema_content) ->
+          not binding_ok?(opts, :expected_schema_hash, :schema_content) ->
             {:refused, "expected_schema_hash or schema_content is required to bind LAND evidence"}
 
-          nil ->
-            case LandGuard.check(node_id, evidence_ref) do
-              :ok ->
+          true ->
+            case registered_product_refusal(node_id, opts) do
+              why when is_binary(why) ->
+                {:refused, why}
+
+              nil ->
+                # F-28/F-30: bound check first, then LandGuard (same
+                # order everywhere); either refusal consumes the
+                # single-use evidence (checked). Driver LAND needs
+                # only the receipt (verified just above), so the
+                # outcome+receipt are consumed AFTER a successful
+                # Driver transition, checked — a Driver refusal
+                # leaves evidence retryable, a consume failure is loud.
                 case bound_outcome_mismatch(node_id, evidence_ref, opts) do
                   nil ->
-                    # F-24: consume the outcome BEFORE Driver LAND
-                    # (receipt still resolves for its pre-check); a
-                    # consume failure refuses untouched, and after
-                    # landing the outcome is already unreplayable.
-                    case consume_outcome_ref(evidence_ref) do
+                    case LandGuard.check(node_id, evidence_ref) do
                       :ok ->
-                        case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
-                          {:ok, record} ->
-                            _ = consume_receipt_ref(evidence_ref)
-                            {:ok, record}
+                        if Ledger.resolve_evidence(evidence_ref) == :unresolvable do
+                          {:refused, "evidence ref does not resolve"}
+                        else
+                          case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+                            {:ok, record} ->
+                              case consume_evidence_ref(evidence_ref) do
+                                :ok -> {:ok, record}
+                                _ -> {:error, :revoke_failed}
+                              end
 
-                          other ->
-                            other
+                            other ->
+                              other
+                          end
                         end
 
-                      {:error, _} ->
-                        {:error, :revoke_failed}
+                      {:refused, why} ->
+                        refuse_consuming_live(evidence_ref, why)
                     end
 
                   why ->
-                    {:refused, why}
+                    refuse_consuming_live(evidence_ref, why)
                 end
-
-              {:refused, _why} = refused ->
-                refused
             end
         end
+    end
+  end
+
+  defp refuse_consuming_live(evidence_ref, why) do
+    case consume_evidence_ref(evidence_ref) do
+      :ok -> {:refused, why}
+      _ -> {:error, :revoke_failed}
     end
   end
 
@@ -497,12 +492,12 @@ defmodule OmegaHost.DataMesh do
           caller = opts[:owner]
           owner = row["owner"]
 
-          # F-19: caller owner is optional (land/2 and
-          # certify_and_land/3 without :owner remain reachable);
-          # when supplied it must match the registered owner.
+          # F-32: caller owner is required and must match the
+          # registered owner — omitting :owner never lands for any
+          # registered product.
           cond do
             owner in [nil, ""] -> "data product #{product} has no registered owner"
-            caller in [nil, ""] -> nil
+            caller in [nil, ""] -> "owner is required to land data product #{product}"
             owner != caller -> "caller #{inspect(caller)} does not own data product #{product} (owner #{owner})"
             true -> nil
           end
@@ -524,9 +519,7 @@ defmodule OmegaHost.DataMesh do
       :resolve_fun,
       :seed_fun,
       :revoke_fun,
-      :persist_fun,
-      :evidence_ttl_seconds,
-      :at
+      :persist_fun
     ])
     |> Keyword.put(:node_id, node_id)
   end
@@ -619,13 +612,20 @@ defmodule OmegaHost.DataMesh do
     * a non-release node is refused before anything is written.
   """
   def certify_and_land(node_id, input, opts \\ []) do
-    # F-7: registered-product/owner gate before anything is written;
-    # F-3/F-8: caller seams are stripped, never forwarded.
+    # F-7/F-29: release check first, then the registered-product/owner
+    # gate evaluated on the *stripped* opts (never the caller's raw
+    # opts); caller seams are stripped, never forwarded.
     safe_opts = strip_caller_seams(opts, node_id)
 
-    case registered_product_refusal(node_id, opts) do
-      why when is_binary(why) -> {:refused, why}
-      nil -> certify_and_land_checked(node_id, input, safe_opts)
+    cond do
+      not release_node?(node_id) ->
+        {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})"}
+
+      true ->
+        case registered_product_refusal(node_id, safe_opts) do
+          why when is_binary(why) -> {:refused, why}
+          nil -> certify_and_land_checked(node_id, input, safe_opts)
+        end
     end
   end
 
@@ -636,7 +636,7 @@ defmodule OmegaHost.DataMesh do
     product = product_of(node_id)
 
     dataset =
-      case Regex.run(~r{\Adata-mesh/[^/]+/release-(.+)-v[1-9][0-9]*\z}, to_string(node_id)) do
+      case Regex.run(~r{\Adata-mesh/[^/]+/release-(.+?)-v[1-9][0-9]*\z}, to_string(node_id)) do
         [_, d] -> d
         _ -> nil
       end
@@ -677,12 +677,13 @@ defmodule OmegaHost.DataMesh do
       # F-5: expected hashes are derived independently from the
       # caller-supplied content/expected opts — never copied from
       # the cert being checked (self-referential binding).
+      # F-33: never fall back to the cert's own hashes — absent
+      # caller/content hashes stay absent and bound_outcome_mismatch
+      # refuses via missing_expected_hash.
       hash_opts =
         Keyword.merge(opts,
-          expected_data_hash:
-            first_valid_hash([opts[:expected_data_hash], hash_content(input["data_content"]), cert["detail"]["data_hash"]]),
-          expected_schema_hash:
-            first_valid_hash([opts[:expected_schema_hash], hash_content(input["schema_content"]), cert["detail"]["schema_sha256"]])
+          expected_data_hash: first_valid_hash([opts[:expected_data_hash], hash_content(input["data_content"])]),
+          expected_schema_hash: first_valid_hash([opts[:expected_schema_hash], hash_content(input["schema_content"])])
         )
 
       case Certifier.seed_evidence(receipt_id, cert, node_id) do
@@ -698,8 +699,10 @@ defmodule OmegaHost.DataMesh do
                       :ok ->
                         case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
                           {:ok, record} ->
-                            _ = Certifier.revoke_receipt(receipt_id)
-                            {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+                            case revoke_checked(receipt_id) do
+                              :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+                              {:error, _} -> {:error, :revoke_failed}
+                            end
 
                           other ->
                             _ = revoke_checked(receipt_id)

@@ -254,4 +254,18 @@ defmodule OmegaHost.DataMeshTest do
 
     assert Machine.history(landed_v1) == v1_history
   end
+
+  # F-31/F-38/F-43: land/2 is no longer a self-referential bypass,
+  # and registry fetch paths validate before SQL interpolation.
+  test "F-31: land/2 without caller content binding is refused" do
+    assert {:refused, why} = DataMesh.land(@release, "ledger://receipts/mesh-cert-x")
+    assert why =~ "expected_data_hash"
+  end
+
+  test "F-38: fetch paths reject SQL-metachar segments before querying" do
+    assert {:error, why} = Registry.fetch_product("bad'id")
+    assert why =~ "invalid"
+    assert {:error, _} = Registry.fetch_contract_version("c-1", "orders", "events", "bad'version")
+    assert {:error, _} = Registry.fetch_contract("bad;id")
+  end
 end

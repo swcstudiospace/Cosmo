@@ -369,7 +369,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     ref = "ledger://receipts/mesh-cert-x"
 
     assert {:refused, why, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "fail"})))
-    assert why =~ "A-1"
+    assert why =~ "verdict is not pass"
     assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"scorer_kind" => "self"})))
     assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "partial"})))
     assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(:none))
@@ -463,5 +463,40 @@ defmodule OmegaHost.DataMesh.CertifierTest do
 
     {:ok, back, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:02:00.000Z"})
     assert Machine.state(back) == "gated"
+  end
+
+  # F-28/F-30/F-34/F-41/F-43: consumption semantics, vacuous/untrusted
+  # checks, TTL floor and DateTime `at` parsing.
+  test "F-30: a bound refusal consumes evidence; a non-active machine refuses without consuming" do
+    test_pid = self()
+    spy = fn id -> send(test_pid, {:revoked, id}); :ok end
+    m = active_machine()
+    ref = "ledger://receipts/mesh-cert-x"
+    opts = fixed_guard(outcome(%{"verdict" => "fail"})) ++ [revoke_fun: spy]
+    assert {:refused, _, ^m} = Certifier.land(m, ref, opts)
+    assert_received {:revoked, "mesh-cert-x"}
+
+    proposed = Machine.new(@node, "release: release-events-v1", "mesh-tests")
+    opts2 = fixed_guard(outcome(%{})) ++ [revoke_fun: spy]
+    assert {:refused, why, ^proposed} = Certifier.land(proposed, ref, opts2)
+    assert why =~ "state"
+    refute_received {:revoked, _}
+  end
+
+  test "F-34: huge <= threshold is vacuous; untrusted measurements never pass" do
+    weak = Jason.encode!(%{"checks" => [%{"name" => "m", "metric" => "m", "op" => "<=", "threshold" => 1_000_000_000_000}]})
+    cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{"m" => 1}))
+    assert cert["verdict"] == "fail"
+    assert "vacuous-contract-check" in cert["failing"]
+
+    untrusted = Certifier.certify(input(), Keyword.delete(trusted_opts(), :measurement_fun))
+    assert untrusted["verdict"] == "fail"
+    assert "measurements-untrusted" in untrusted["failing"]
+  end
+
+  test "F-41: TTL 0 falls back to the cap; DateTime/NaiveDateTime at parses" do
+    {:ok, fresh} = outcome(%{})
+    assert Certifier.outcome_expired(fresh, at: DateTime.utc_now(), evidence_ttl_seconds: 0) == nil
+    assert Certifier.outcome_expired(fresh, at: NaiveDateTime.utc_now()) == nil
   end
 end

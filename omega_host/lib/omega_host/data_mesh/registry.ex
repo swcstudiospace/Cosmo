@@ -269,11 +269,20 @@ defmodule OmegaHost.DataMesh.Registry do
         {:error, "duplicate product_id: #{row["product_id"]}"}
 
       :none ->
-        Ledger.exec(
-          "INSERT INTO continuum_data_products (product_id, owner, domain, description, graph_id, registered_at) " <>
-            "VALUES (#{lit(row["product_id"])}, #{lit(row["owner"])}, #{lit(row["domain"])}, " <>
-            "#{lit(row["description"])}, #{lit(row["graph_id"])}, #{lit(row["registered_at"])})"
-        )
+        # F-39: a concurrent insert may win the race between fetch
+        # and exec — map the PK violation to the duplicate message.
+        case Ledger.exec(
+               "INSERT INTO continuum_data_products (product_id, owner, domain, description, graph_id, registered_at) " <>
+                 "VALUES (#{lit(row["product_id"])}, #{lit(row["owner"])}, #{lit(row["domain"])}, " <>
+                 "#{lit(row["description"])}, #{lit(row["graph_id"])}, #{lit(row["registered_at"])})"
+             ) do
+          :ok -> :ok
+          {:error, _} = error ->
+            case fetch_product(row["product_id"]) do
+              {:ok, _existing} -> {:error, "duplicate product_id: #{row["product_id"]}"}
+              _ -> error
+            end
+        end
 
       {:error, _} = error ->
         error
@@ -360,30 +369,60 @@ defmodule OmegaHost.DataMesh.Registry do
          "duplicate contract version: #{row["contract_id"]} #{row["product_id"]}/#{row["dataset"]}@#{row["version"]}"}
 
       :none ->
-        Ledger.exec(
-          "INSERT INTO continuum_data_contracts (contract_id, product_id, dataset, version, contract_ref, declared_at) " <>
-            "VALUES (#{lit(row["contract_id"])}, #{lit(row["product_id"])}, #{lit(row["dataset"])}, " <>
-            "#{lit(row["version"])}, #{lit(row["contract_ref"])}, #{lit(row["declared_at"])})"
-        )
+        case Ledger.exec(
+               "INSERT INTO continuum_data_contracts (contract_id, product_id, dataset, version, contract_ref, declared_at) " <>
+                 "VALUES (#{lit(row["contract_id"])}, #{lit(row["product_id"])}, #{lit(row["dataset"])}, " <>
+                 "#{lit(row["version"])}, #{lit(row["contract_ref"])}, #{lit(row["declared_at"])})"
+             ) do
+          :ok -> :ok
+          {:error, _} = error ->
+            case fetch_contract_version(row["contract_id"], row["product_id"], row["dataset"], row["version"]) do
+              {:ok, _existing} ->
+                {:error,
+                 "duplicate contract version: #{row["contract_id"]} #{row["product_id"]}/#{row["dataset"]}@#{row["version"]}"}
+
+              _ ->
+                error
+            end
+        end
 
       {:error, _} = error ->
         error
     end
   end
 
+  # F-38: fetch args are validated as segments/versions BEFORE any
+  # lit() interpolation — escaping alone is never the only guard.
+  defp fetch_segment(value, label) do
+    {:ok, valid_segment!(value, label)}
+  rescue
+    e in ArgumentError -> {:error, e.message}
+  end
+
+  defp fetch_version(value) do
+    {:ok, valid_version!(value)}
+  rescue
+    e in ArgumentError -> {:error, e.message}
+  end
+
   @doc "Fetch the exact contract-version row by its full primary key."
   def fetch_contract_version(contract_id, product_id, dataset, version) do
-    where =
-      "contract_id = #{lit(contract_id)} AND product_id = #{lit(product_id)} " <>
-        "AND dataset = #{lit(dataset)} AND version = #{lit(version)}"
+    with {:ok, contract_id} <- fetch_segment(contract_id, "contract"),
+         {:ok, product_id} <- fetch_segment(product_id, "product"),
+         {:ok, dataset} <- fetch_segment(dataset, "dataset"),
+         {:ok, version} <- fetch_version(version) do
+      where =
+        "contract_id = #{lit(contract_id)} AND product_id = #{lit(product_id)} " <>
+          "AND dataset = #{lit(dataset)} AND version = #{lit(version)}"
 
-    case Ledger.query(
-           "SELECT contract_id, product_id, dataset, version, contract_ref, declared_at " <>
-             "FROM continuum_data_contracts WHERE #{where}"
-         ) do
-      {:ok, [row | _]} -> {:ok, contract_from_row(row)}
-      {:ok, []} -> :none
-      {:error, _} = error -> error
+      case Ledger.query(
+             "SELECT contract_id, product_id, dataset, version, contract_ref, declared_at " <>
+               "FROM continuum_data_contracts WHERE #{where}"
+           ) do
+        {:ok, [row | _]} -> {:ok, contract_from_row(row)}
+        {:ok, []} -> :none
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -392,13 +431,15 @@ defmodule OmegaHost.DataMesh.Registry do
 
   @doc "Fetch one product registration: `{:ok, row} | :none | {:error, _}`."
   def fetch_product(product_id) do
-    case Ledger.query(
-           "SELECT product_id, owner, domain, description, graph_id, registered_at " <>
-             "FROM continuum_data_products WHERE product_id = #{lit(product_id)}"
-         ) do
-      {:ok, [row | _]} -> {:ok, product_from_row(row)}
-      {:ok, []} -> :none
-      {:error, _} = error -> error
+    with {:ok, product_id} <- fetch_segment(product_id, "product") do
+      case Ledger.query(
+             "SELECT product_id, owner, domain, description, graph_id, registered_at " <>
+               "FROM continuum_data_products WHERE product_id = #{lit(product_id)}"
+           ) do
+        {:ok, [row | _]} -> {:ok, product_from_row(row)}
+        {:ok, []} -> :none
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -414,15 +455,17 @@ defmodule OmegaHost.DataMesh.Registry do
   `fetch_contract_version/4` (F-5).
   """
   def fetch_contract(contract_id) do
-    case Ledger.query(
-           "SELECT contract_id, product_id, dataset, version, contract_ref, declared_at " <>
-             "FROM continuum_data_contracts WHERE contract_id = #{lit(contract_id)} " <>
-             "ORDER BY product_id, dataset, version"
-         ) do
-      {:ok, [row]} -> {:ok, contract_from_row(row)}
-      {:ok, [_ | _]} -> {:error, "ambiguous contract_id #{inspect(contract_id)}: use fetch_contract_version/4"}
-      {:ok, []} -> :none
-      {:error, _} = error -> error
+    with {:ok, contract_id} <- fetch_segment(contract_id, "contract") do
+      case Ledger.query(
+             "SELECT contract_id, product_id, dataset, version, contract_ref, declared_at " <>
+               "FROM continuum_data_contracts WHERE contract_id = #{lit(contract_id)} " <>
+               "ORDER BY product_id, dataset, version"
+           ) do
+        {:ok, [row]} -> {:ok, contract_from_row(row)}
+        {:ok, [_ | _]} -> {:error, "ambiguous contract_id #{inspect(contract_id)}: use fetch_contract_version/4"}
+        {:ok, []} -> :none
+        {:error, _} = error -> error
+      end
     end
   end
 
