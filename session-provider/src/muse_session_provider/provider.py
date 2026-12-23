@@ -1,0 +1,984 @@
+"""The session provider (census §6 provider.py): the dispatch-lifecycle
+read models and ProviderService — the route logic extracted from
+bridge.py's Handler, behind the 12 census interfaces. PLANE/NATS are
+the bound Ledger/Flow adapters; LINK/FLOW are the injected status
+providers (I-8/I-9); replay_events and check_write_ceiling are
+host callables bound by bind_host (I-11's replay leg, the shared
+POST ceiling)."""
+import base64
+import collections
+import hashlib
+import json
+import os
+import queue
+import re
+import socket
+import ssl
+import struct
+import threading
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as _xml_escape
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+import urllib.request
+import urllib.error
+
+
+from .config import (AEDT, CONTRACT_VERSION, DB_NAME, FLOW_LAGGED_PENDING,
+                     HITL_STALE_S, HITL_TIMEOUT_S, IN_FLIGHT_STATES,
+                     MAX_EVENT_BYTES, MAX_IN_FLIGHT, MAX_PER_HOUR,
+                     MAX_PROMPT_BYTES, MAX_STEER_BYTES, PLUGIN_ID,
+                     PROVIDER_ID, ROSTER, RUN, STARTED_AT, TERMINAL_STATES,
+                     BRIDGE_VERSION)
+from .health import PLANE_STATE
+from .events import emit_event
+from .hitl import hitl_summary, render_hitl_template
+from .ledger import sql_escape
+from .receipts import write_audit
+from .runtime import _SHUTDOWN, ID_RE, Refusal, log, log_event, now_iso
+from .seat_contract import (SEAT_CONTRACT_MISSING, SEAT_CONTRACT_OK,
+                            require_seat_contract)
+from .store import (CACHE, STORE_LOCK, kill_switch_engaged, load_cache,
+                    persist_dispatch, sync_payload)
+from .xml_hooks import (HOOK_COUNTERS, XML_HOOK_VERSION,
+                        PromptStructureError, _xattr, _xml_field,
+                        canonical_prompt_hash, note_hook_refusal,
+                        scan_quarantine, structure_prompt)
+
+PLANE = None            # Ledger adapter — bound by bind_host()
+NATS = None             # Flow adapter — bound by bind_host()
+LINK = None             # link status provider (I-8) — bound by bind_host()
+FLOW = None             # flow status provider (I-9) — bound by bind_host()
+replay_events = None    # host callable — bound by bind_host()
+check_write_ceiling = None  # host callable — bound by bind_host()
+
+def session_context(dispatch_id):
+    """Every structured prompt of a session, in order (features
+    7/23): the dispatch's prompt_xml, steering text_xmls, HITL
+    question_xmls and answer_xmls, read from the event ledger."""
+    rows = PLANE.rows(
+        "SELECT seq, event_class, payload FROM events "
+        f"WHERE dispatch_id='{dispatch_id}' ORDER BY seq ASC LIMIT 500")
+    kinds = {"dispatch.intent": ("dispatch", "prompt_xml"),
+             "steering.intent": ("steering", "text_xml"),
+             "hitl.question": ("hitl-question", "question_xml"),
+             "hitl.answer": ("hitl-answer", "answer_xml")}
+    out = []
+    for seq, cls, payload_s in rows:
+        if cls not in kinds:
+            continue
+        kind, key = kinds[cls]
+        try:
+            p = json.loads(payload_s)
+        except ValueError:
+            continue
+        if p.get(key):
+            out.append({"kind": kind, "seq": int(seq), "xml": p[key]})
+    return out
+
+
+def dispatch_stats(dispatch_id, d):
+    """Terminal statistics (feature 26), computed from the ledger:
+    event counts by class and wall-clock duration."""
+    rows = PLANE.rows(
+        "SELECT event_class, count(*) FROM events "
+        f"WHERE dispatch_id='{dispatch_id}' GROUP BY event_class")
+    counts = {r[0]: int(r[1]) for r in rows}
+    duration = None
+    try:
+        duration = int(time.time()
+                       - datetime.fromisoformat(d["created_at"]).timestamp())
+    except (ValueError, TypeError, KeyError):
+        pass
+    return {"events": sum(counts.values()),
+            "tool_calls": counts.get("tool_call", 0),
+            "steerings": counts.get("steering.intent", 0),
+            "hitl_questions": counts.get("hitl.question", 0),
+            "hitl_answers": counts.get("hitl.answer", 0),
+            "duration_s": duration}
+
+
+def _dispatch_meta(d):
+    """(priority, required_capabilities) for a dispatch record: from
+    the record when present, else read back from the intent event
+    (the record is rebuilt from the dispatches table on boot, which
+    does not carry them) and cached on the record."""
+    if "priority" in d and "required_capabilities" in d:
+        return d.get("priority") or "normal", \
+            d.get("required_capabilities") or []
+    priority, caps = "normal", []
+    try:
+        rows = PLANE.rows(
+            "SELECT payload FROM events WHERE dispatch_id='"
+            + d["dispatch_id"]
+            + "' AND event_class='dispatch.intent' "
+              "ORDER BY seq ASC LIMIT 1")
+        if rows:
+            p = json.loads(rows[0][0])
+            priority = p.get("priority") or "normal"
+            caps = p.get("required_capabilities") or []
+    except Exception:  # noqa: BLE001
+        pass
+    d["priority"], d["required_capabilities"] = priority, caps
+    return priority, caps
+
+
+def in_flight_count():
+    return sum(1 for d in CACHE.values() if d["status"] in IN_FLIGHT_STATES)
+
+
+def hourly_count():
+    cutoff = datetime.now(AEDT) - timedelta(hours=1)
+    n = 0
+    for d in CACHE.values():
+        try:
+            created = datetime.fromisoformat(d["created_at"])
+        except (ValueError, TypeError):
+            continue
+        if created >= cutoff:
+            n += 1
+    return n
+
+
+def transition(d, status=None, stage=None, **fields):
+    if status:
+        d["status"] = status
+    if stage:
+        d["stage"] = stage
+    d.update(fields)
+    d["version"] = int(d["version"]) + 1
+    d["updated_at"] = now_iso()
+    persist_dispatch(d)
+    emit_event(d["dispatch_id"], "job.stage", "bridge",
+               {"status": d["status"], "stage": d["stage"],
+                "version": d["version"]})
+    return d
+
+
+
+class ProviderService:
+    """The session-provider route logic (census §6 provider.py).
+
+    Owns the dispatch lifecycle routes and returns (status, obj) —
+    no HTTP types (I-12). Replaces the bare-Handler shim (R-8): the
+    HTTP shell and the link both call handle_post on an instance of
+    this class. GET routes that answer through a responder get one
+    bound at construction (the Handler passes itself); POST routes
+    never touch the responder.
+
+    Host legs arrive through the constructor (the Ledger/Flow
+    adapters) and through bind_host's module injection (LINK, FLOW,
+    replay_events) — the census's injected status providers (R-3).
+    """
+
+    def __init__(self, responder=None, ledger=None, flow=None):
+        self.ledger = ledger
+        self.flow = flow
+        if responder is not None:
+            self._send_json = responder._send_json
+            self._send_xml = responder._send_xml
+
+    def _scopes(self):
+        """Per-principal route scopes (scope audit, programme addition):
+        the authorisation
+        surface, readable by the operator, with the refusal count."""
+        refusals = None
+        try:
+            rows = PLANE.rows(
+                "SELECT count(*) FROM receipts WHERE outcome='refused'")
+            refusals = int(rows[0][0])
+        except Exception:  # noqa: BLE001
+            pass
+        self._send_json(200, {
+            "principals": {
+                "kanbanos": {
+                    "routes": ["POST /dispatch", "POST /dispatch/<id>/steer",
+                               "POST /dispatch/<id>/hitl/<hid>/answer",
+                               "GET /sync", "GET /dispatch/<id>",
+                               "GET /dispatch/<id>/events", "GET /health",
+                               "GET /metrics", "GET /provider",
+                               "GET /link"],
+                    "denied": ["POST /sync/conflict (operator only)",
+                               "POST /flow/* (operator only)",
+                               "POST /dispatch/*/claim (seat only)"]},
+                "operator": {
+                    "routes": ["every route, incl. POST /sync/conflict, "
+                               "POST /flow/pause, POST /flow/resume, "
+                               "POST /link/*, GET /security/scopes, "
+                               "GET /health/history"]},
+                "claude-seat": {
+                    "routes": ["POST /dispatch/<id>/claim",
+                               "POST /dispatch/claim-next",
+                               "POST /dispatch/<id>/events",
+                               "POST /dispatch/<id>/hitl",
+                               "POST /dispatch/<id>/complete",
+                               "GET /dispatch/<id> (own claims)"]}},
+            "gate_refusals_total": refusals, "ts": now_iso()})
+
+
+    def _provider(self):
+        self._send_json(200, {
+            "provider_id": PROVIDER_ID, "kind": "session",
+            "async": True, "semantics": "store-and-forward",
+            "note": "Whole Muse sessions on the Muse app token pool. "
+                    "Dispatch is asynchronous: queued, claimed by a Muse "
+                    "seat, executed, streamed back. No synchronous "
+                    "chat-completions endpoint exists for the app pool.",
+            "contract_version": CONTRACT_VERSION,
+            "streaming": {
+                "inbound": "every session prompt — dispatch, steering, "
+                           "HITL answer — is restructured by the "
+                           "bridge's XML hook into a tagged document "
+                           "carried beside the verbatim prose "
+                           "(prompt_xml / text_xml / answer_xml)",
+                "outbound": "every event payload carries a "
+                            "bridge-generated `xml` envelope for "
+                            "mechanical parsing",
+                "hook_version": XML_HOOK_VERSION,
+                "counters": {k: dict(v) for k, v in HOOK_COUNTERS.items()},
+                "fail_closed": True},
+            "seat_contract": {"ok": SEAT_CONTRACT_OK,
+                              "missing_verbs": SEAT_CONTRACT_MISSING},
+            "roster": ROSTER,
+            "bounds": {"max_in_flight": MAX_IN_FLIGHT,
+                       "max_per_hour": MAX_PER_HOUR,
+                       "kill_switch": "run/DISPATCH.PAUSED",
+                       "kill_switch_engaged": kill_switch_engaged()},
+            "auth": "tailnet + bridge token (no API key)",
+            "transport": {"mode": "reverse-dial",
+                          "endpoint": LINK.endpoint(),
+                          "link_state": LINK.state,
+                          "note": "The bridge dials OUT to the KanbanOS "
+                                  "endpoint on the Mac (Ove 2026-12-21 03:17): "
+                                  "this VM's Tailscale client is outbound-"
+                                  "only and cannot Serve. Frames queue on "
+                                  "the bridge plane while the link is down "
+                                  "and flush in order when it rises."},
+            "health": "READY" if all(PLANE_STATE[k] for k in ("nats", "databend")) else "DEGRADED"})
+
+
+    def _get_dispatch(self, dispatch_id):
+        d = self._dispatch_or_404(dispatch_id)
+        rows = PLANE.rows(
+            "SELECT hitl_id, question, status, asked_at FROM hitl "
+            f"WHERE dispatch_id='{dispatch_id}' AND status='OPEN'")
+        out = dict(d)
+        out["version"] = int(out["version"])
+        open_hitl = []
+        for r in rows:
+            try:
+                age = int(time.time()
+                          - datetime.fromisoformat(r[3]).timestamp())
+            except (ValueError, TypeError):
+                age = None
+            open_hitl.append({
+                "hitl_id": r[0], "question": r[1], "age_s": age,
+                "stale": bool(age is not None and HITL_STALE_S
+                              and age > HITL_STALE_S)})
+        out["open_hitl"] = open_hitl
+        self._send_json(200, out)
+
+
+    def _get_events(self, dispatch_id, after, limit, cls=None,
+                    fmt="json"):
+        self._dispatch_or_404(dispatch_id)
+        clause = f" AND event_class='{sql_escape(cls)}'" if cls else ""
+        rows = PLANE.rows(
+            "SELECT seq, event_class, author, payload, ts FROM events "
+            f"WHERE dispatch_id='{dispatch_id}' AND seq > {int(after)}"
+            f"{clause} "
+            f"ORDER BY seq ASC LIMIT {int(limit)}")
+        events = [{"seq": int(r[0]), "class": r[1], "author": r[2],
+                   "payload": json.loads(r[3]), "ts": r[4]} for r in rows]
+        if fmt == "xml":
+            parts = [f'<events dispatch_id="{_xattr(dispatch_id)}" '
+                     f'count="{len(events)}">']
+            for e in events:
+                fields = "".join(
+                    _xml_field(k, e["payload"][k])
+                    for k in sorted(e["payload"], key=str)
+                    if k != "xml")
+                parts.append(
+                    f'<event seq="{e["seq"]}" '
+                    f'class="{_xattr(e["class"])}" '
+                    f'author="{_xattr(e["author"])}" '
+                    f'ts="{_xattr(e["ts"])}">{fields}</event>')
+            parts.append("</events>")
+            return self._send_xml(200, "".join(parts))
+        last = events[-1]["seq"] if events else int(after)
+        self._send_json(200, {"dispatch_id": dispatch_id, "events": events,
+                              "last_seq": last})
+
+
+    def _create_dispatch(self, principal, body):
+        if _SHUTDOWN.is_set():
+            raise Refusal("UPSTREAM_ERROR",
+                          "bridge is draining for shutdown (feature 50)",
+                          503)
+        if principal not in ("kanbanos", "operator"):
+            raise Refusal("GATE_REFUSAL",
+                          f"principal {principal} may not dispatch")
+        cv = str(body.get("contract_version", ""))
+        if not cv.startswith("1."):
+            raise Refusal("VERSION_MISMATCH",
+                          f"contract_version {cv or '(absent)'} has no common "
+                          f"major with bridge contract {CONTRACT_VERSION}")
+        if body.get("tool") != "session.dispatch":
+            raise Refusal("UPSTREAM_ERROR",
+                          "tool must be 'session.dispatch'", 400)
+        args = body.get("arguments") or {}
+        prompt = str(args.get("prompt", "")).strip()
+        if not prompt:
+            raise Refusal("UPSTREAM_ERROR", "arguments.prompt is required", 400)
+        if len(prompt.encode()) > MAX_PROMPT_BYTES:
+            raise Refusal(
+                "PAYLOAD_TOO_LARGE",
+                f"prompt is {len(prompt.encode())} bytes over the "
+                f"{MAX_PROMPT_BYTES}-byte ceiling", 413)
+        tier = str(args.get("tier", "ember")).lower()
+        if tier not in {r["tier"] for r in ROSTER}:
+            raise Refusal("UPSTREAM_ERROR", f"unknown tier: {tier}", 400)
+        reason = str(args.get("reason", "")).strip()
+        if tier == "wonder" and not reason:
+            raise Refusal("GATE_REFUSAL",
+                          "wonder is escalation-only: the dispatch must name "
+                          "its reason (OWNERSHIP governance)")
+        correlation = str(body.get("correlation_id", "")).strip() \
+            or "corr-" + uuid.uuid4().hex[:12]
+        idem = str(body.get("idempotency_key", "")).strip()
+        with STORE_LOCK:
+            if idem:
+                for d in CACHE.values():
+                    if d["idempotency_key"] == idem:
+                        return 200, {"outcome": "ok", "duplicate_suppressed": True,
+                                     "dispatch_id": d["dispatch_id"],
+                                     "status": d["status"],
+                                     "correlation_id": d["correlation_id"]}
+            if kill_switch_engaged():
+                raise Refusal("GATE_REFUSAL",
+                              "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
+            if LINK._depth > FLOW_LAGGED_PENDING:
+                raise Refusal(
+                    "FLOW_LAGGED",
+                    f"event flow lagged: {LINK._depth} events pending "
+                    f"over the {FLOW_LAGGED_PENDING} threshold; "
+                    f"dispatch refused until the flow drains", 503)
+            if in_flight_count() >= MAX_IN_FLIGHT:
+                raise Refusal("GATE_REFUSAL",
+                              f"in-flight bound reached ({MAX_IN_FLIGHT})")
+            if hourly_count() >= MAX_PER_HOUR:
+                raise Refusal("GATE_REFUSAL",
+                              f"hourly dispatch bound reached ({MAX_PER_HOUR})")
+            title = str(args.get("title", ""))[:200]
+            board_ref = str(args.get("board_ref", ""))[:200]
+            priority = str(args.get("priority", "normal")).lower()
+            priority = {"expedite": "high", "background": "low"}.get(
+                priority, priority)
+            if priority not in ("high", "normal", "low"):
+                raise Refusal("UPSTREAM_ERROR",
+                              f"unknown priority: {priority}", 400)
+            req_caps = args.get("required_capabilities") or []
+            if not isinstance(req_caps, list) or not all(
+                    isinstance(c, str) for c in req_caps):
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    "required_capabilities must be a list of strings", 400)
+            quarantine = scan_quarantine(prompt)
+            dispatch_id = "dsp-" + uuid.uuid4().hex[:12]
+            # Inbound XML hook: the prompt is restructured BEFORE the
+            # dispatch exists. An unstructurable prompt is refused
+            # here and creates nothing — the §5.4 receipt written by
+            # the POST path is its only record (fail-closed).
+            try:
+                prompt_xml = structure_prompt("dispatch", prompt, {
+                    "dispatch_id": dispatch_id,
+                    "correlation_id": correlation, "tier": tier,
+                    "caller": principal, "title": title,
+                    "reason": reason, "board_ref": board_ref},
+                    parts=args.get("parts"),
+                    attachments=args.get("attachments"),
+                    quarantine=quarantine)
+            except PromptStructureError as e:
+                note_hook_refusal("dispatch")
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"prompt refused by the XML structuring hook: {e}",
+                    400)
+            ts = now_iso()
+            d = {"dispatch_id": dispatch_id,
+                 "correlation_id": correlation, "idempotency_key": idem,
+                 "caller": principal, "title": title,
+                 "tier": tier, "reason": reason,
+                 "board_ref": board_ref,
+                 "status": "QUEUED", "stage": "queued", "claimed_by": "",
+                 "version": 1, "created_at": ts, "updated_at": ts,
+                 "completed_at": "", "summary": "",
+                 "priority": priority, "required_capabilities": req_caps}
+            # The prompt is work content, not a bridge record field: it rides
+            # the dispatch event payload to the claiming seat, never a receipt.
+            persist_dispatch(d)
+            emit_event(d["dispatch_id"], "job.stage", "bridge",
+                       {"status": "QUEUED", "stage": "queued", "version": 1})
+            intent_payload = {
+                "prompt": prompt, "prompt_xml": prompt_xml,
+                "prompt_sha256": canonical_prompt_hash(prompt_xml),
+                "structure_hash": canonical_prompt_hash(prompt_xml),
+                "tier": tier, "reason": reason,
+                "title": d["title"], "board_ref": d["board_ref"],
+                "correlation_id": correlation, "priority": priority,
+                "required_capabilities": req_caps}
+            if quarantine:
+                intent_payload["quarantine"] = {
+                    "flagged": True, "patterns": quarantine}
+            emit_event(d["dispatch_id"], "dispatch.intent", principal,
+                       intent_payload)
+        return 202, {"outcome": "ok", "dispatch_id": d["dispatch_id"],
+                     "status": "QUEUED", "stage": "queued",
+                     "priority": priority,
+                     "correlation_id": correlation,
+                     "note": "async store-and-forward: poll GET /dispatch/<id> "
+                             "or subscribe to its events; a caller deadline "
+                             "reports stage state and never kills the session "
+                             "(CONTRACT §12)"}
+
+
+    def _claim(self, dispatch_id, principal, body):
+        require_seat_contract()
+        if principal != "claude-seat":
+            raise Refusal("GATE_REFUSAL", "only the seat principal may claim")
+        seat_id = str(body.get("seat_id", "")).strip()
+        if not seat_id or not ID_RE.match(seat_id):
+            raise Refusal("UPSTREAM_ERROR", "seat_id required", 400)
+        with STORE_LOCK:
+            d = self._dispatch_or_404(dispatch_id)
+            if kill_switch_engaged():
+                raise Refusal("GATE_REFUSAL",
+                              "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
+            if d["status"] != "QUEUED":
+                raise Refusal("GATE_REFUSAL",
+                              f"dispatch not claimable: status {d['status']} "
+                              f"(claimed_by {d['claimed_by'] or 'none'})")
+            _prio, req_caps = _dispatch_meta(d)
+            caps = body.get("capabilities") or []
+            missing = [c for c in req_caps if c not in caps]
+            if missing:
+                raise Refusal(
+                    "CAPABILITY_MISMATCH",
+                    f"seat lacks required capabilities: "
+                    f"{', '.join(missing)}", 403)
+            transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id)
+        return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
+                     "status": "CLAIMED", "claimed_by": seat_id,
+                     "context_prompts": session_context(dispatch_id)}
+
+
+    def _claim_next(self, principal, body):
+        require_seat_contract()
+        """Claim the highest-priority claimable dispatch (feature
+        28): high before normal before low, oldest first
+        inside a class, capability-gated seats skipped (capability
+        gate: programme addition).
+        Check-and-set is atomic under STORE_LOCK (feature 25)."""
+        if principal != "claude-seat":
+            raise Refusal("GATE_REFUSAL", "only the seat principal may claim")
+        seat_id = str(body.get("seat_id", "")).strip()
+        if not seat_id or not ID_RE.match(seat_id):
+            raise Refusal("UPSTREAM_ERROR", "seat_id required", 400)
+        caps = body.get("capabilities") or []
+        rank = {"high": 0, "normal": 1, "low": 2}
+        with STORE_LOCK:
+            if kill_switch_engaged():
+                raise Refusal(
+                    "GATE_REFUSAL",
+                    "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
+            queued = [d for d in CACHE.values() if d["status"] == "QUEUED"]
+            queued.sort(key=lambda d: (
+                rank.get(_dispatch_meta(d)[0], 1), d["created_at"]))
+            for d in queued:
+                _prio, req_caps = _dispatch_meta(d)
+                if all(c in caps for c in req_caps):
+                    transition(d, status="CLAIMED", stage="claimed",
+                               claimed_by=seat_id)
+                    return 200, {"outcome": "ok",
+                                 "dispatch_id": d["dispatch_id"],
+                                 "status": "CLAIMED", "claimed_by": seat_id,
+                                 "priority": _prio,
+                                 "context_prompts": session_context(
+                                     d["dispatch_id"])}
+            raise Refusal(
+                "GATE_REFUSAL",
+                "no claimable dispatch (queue empty or capabilities "
+                "unmatched)", 409)
+
+
+    def _release(self, dispatch_id, principal, body):
+        """Release a claim (feature 24): the dispatch returns to
+        QUEUED and another seat may claim it with full context.
+        Only the claiming seat may release its own claim."""
+        if principal != "claude-seat":
+            raise Refusal("GATE_REFUSAL", "only the seat principal "
+                          "may release")
+        with STORE_LOCK:
+            d = self._dispatch_or_404(dispatch_id)
+            seat_id = str(body.get("seat_id", "")).strip()
+            if not seat_id or seat_id != d["claimed_by"]:
+                raise Refusal("GATE_REFUSAL",
+                              "only the claiming seat may release")
+            if d["status"] in TERMINAL_STATES:
+                raise Refusal("GATE_REFUSAL",
+                              f"dispatch is terminal ({d['status']})")
+            if d["status"] == "QUEUED":
+                raise Refusal("GATE_REFUSAL", "dispatch is not claimed")
+            transition(d, status="QUEUED", stage="released",
+                       claimed_by="")
+            emit_event(dispatch_id, "seat.released", seat_id,
+                       {"reason": str(body.get("reason", ""))[:200]})
+        return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
+                     "status": "QUEUED"}
+
+
+    def _require_claimant(self, dispatch_id, principal, body):
+        if principal != "claude-seat":
+            raise Refusal("GATE_REFUSAL", "seat principal required")
+        d = self._dispatch_or_404(dispatch_id)
+        seat_id = str(body.get("seat_id", "")).strip()
+        if not seat_id or seat_id != d["claimed_by"]:
+            raise Refusal("GATE_REFUSAL",
+                          "only the claiming seat may write to this dispatch")
+        if d["status"] in TERMINAL_STATES:
+            raise Refusal("GATE_REFUSAL",
+                          f"dispatch is terminal ({d['status']})")
+        return d
+
+
+    def _append_event(self, dispatch_id, principal, body):
+        require_seat_contract()
+        with STORE_LOCK:
+            d = self._require_claimant(dispatch_id, principal, body)
+            cls = str(body.get("class", "")).strip()
+            if cls not in ("session.event", "tool_call", "job.stage",
+                           "session.heartbeat"):
+                raise Refusal("UPSTREAM_ERROR",
+                              f"class must be a session event class, got {cls}", 400)
+            payload = body.get("payload") or {}
+            if not isinstance(payload, dict):
+                raise Refusal("UPSTREAM_ERROR", "payload must be an object", 400)
+            if len(json.dumps(payload).encode()) > MAX_EVENT_BYTES:
+                raise Refusal(
+                    "PAYLOAD_TOO_LARGE",
+                    f"event payload over the {MAX_EVENT_BYTES}-byte "
+                    f"ceiling", 413)
+            if d["status"] == "CLAIMED":
+                transition(d, status="RUNNING", stage="running")
+            ev = emit_event(dispatch_id, cls, d["claimed_by"], payload)
+        return 201, {"outcome": "ok", "dispatch_id": dispatch_id, **ev}
+
+
+    def _steer(self, dispatch_id, principal, body):
+        if principal not in ("kanbanos", "operator"):
+            raise Refusal("GATE_REFUSAL",
+                          "steering arrives from the host face or the operator")
+        text = str(body.get("text", "")).strip()
+        if not text:
+            raise Refusal("UPSTREAM_ERROR", "text is required", 400)
+        if len(text.encode()) > MAX_STEER_BYTES:
+            raise Refusal(
+                "PAYLOAD_TOO_LARGE",
+                f"steering text is {len(text.encode())} bytes over "
+                f"the {MAX_STEER_BYTES}-byte ceiling", 413)
+        with STORE_LOCK:
+            d = self._dispatch_or_404(dispatch_id)
+            if d["status"] in TERMINAL_STATES:
+                raise Refusal("GATE_REFUSAL",
+                              f"dispatch is terminal ({d['status']})")
+            # Inbound XML hook: steering is a session prompt too
+            # (owner, 2026-12-22 19:52). Unstructurable text is
+            # refused and appends no event.
+            try:
+                text_xml = structure_prompt("steering", text, {
+                    "dispatch_id": dispatch_id, "author": principal})
+            except PromptStructureError as e:
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"steering text refused by the XML structuring "
+                    f"hook: {e}", 400)
+            ev = emit_event(dispatch_id, "steering.intent", principal,
+                            {"text": text, "text_xml": text_xml})
+            write_audit(principal, "steer", dispatch_id)
+        return 201, {"outcome": "ok", "dispatch_id": dispatch_id, **ev,
+                     "note": "recorded as a bridge intent; the owning seat "
+                             "applies or refuses it (OWNERSHIP L2)"}
+
+
+    def _hitl_raise(self, dispatch_id, principal, body):
+        require_seat_contract()
+        with STORE_LOCK:
+            d = self._require_claimant(dispatch_id, principal, body)
+            question = str(body.get("question", "")).strip()
+            template = str(body.get("template", "")).strip()
+            if template:
+                question = render_hitl_template(
+                    template, body.get("params") or {})
+            questions = body.get("questions") or None
+            if questions:
+                if not isinstance(questions, list) or not all(
+                        isinstance(q, dict) and q.get("id")
+                        and isinstance(q.get("text"), str)
+                        for q in questions):
+                    raise Refusal(
+                        "UPSTREAM_ERROR",
+                        "questions must be a list of {id, text} objects",
+                        400)
+                if not question:
+                    question = str(questions[0]["text"])
+            if not question:
+                raise Refusal("UPSTREAM_ERROR", "question is required", 400)
+            # Dedupe (feature 30): identical question text already
+            # OPEN on this dispatch returns the existing hitl_id.
+            dup = PLANE.rows(
+                "SELECT hitl_id FROM hitl WHERE dispatch_id="
+                f"'{dispatch_id}' AND status='OPEN' AND question="
+                f"'{sql_escape(question)}' LIMIT 1")
+            if dup:
+                return 200, {"outcome": "parked",
+                             "dispatch_id": dispatch_id,
+                             "hitl_id": dup[0][0],
+                             "deduplicated": True,
+                             "error_code": "PARKED_HITL",
+                             "detail": "identical question already open "
+                                       "(feature 30 dedupe)"}
+            hitl_id = "hitl-" + uuid.uuid4().hex[:12]
+            try:
+                question_xml = structure_prompt(
+                    "hitl-question", question,
+                    {"dispatch_id": dispatch_id, "hitl_id": hitl_id})
+            except PromptStructureError as e:
+                note_hook_refusal("hitl-question")
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"question refused by the XML structuring hook: {e}",
+                    400)
+            options = body.get("options") or []
+            if questions:
+                options = {"questions": questions, "options": options}
+            PLANE.query(
+                "INSERT INTO hitl VALUES ("
+                f"'{hitl_id}','{dispatch_id}','{sql_escape(question)}',"
+                f"'{sql_escape(json.dumps(options))}','OPEN','',"
+                f"'{now_iso()}','','')", database=DB_NAME)
+            transition(d, status="WAITING_HITL", stage="hitl")
+            ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
+                            {"hitl_id": hitl_id, "question": question,
+                             "question_xml": question_xml,
+                             "options": options,
+                             "default": body.get("default"),
+                             "template": template or None,
+                             "questions": questions,
+                             "timeout_s": HITL_TIMEOUT_S})
+        return 201, {"outcome": "parked", "dispatch_id": dispatch_id,
+                     "hitl_id": hitl_id, "error_code": "PARKED_HITL",
+                     "detail": "work parked for a human decision (CONTRACT §9)",
+                     "template": template or None,
+                     "questions": questions,
+                     **ev}
+
+
+    def _hitl_answer(self, dispatch_id, hitl_id, principal, body):
+        if principal not in ("kanbanos", "operator"):
+            raise Refusal("GATE_REFUSAL",
+                          "HITL answers arrive from the host face or the operator")
+        answer = str(body.get("answer", "")).strip()
+        answers = body.get("answers") or None
+        if not answer and not answers:
+            raise Refusal("UPSTREAM_ERROR", "answer is required", 400)
+        with STORE_LOCK:
+            d = self._dispatch_or_404(dispatch_id)
+            rows = PLANE.rows(
+                "SELECT status, question, asked_at, options, answer "
+                "FROM hitl WHERE hitl_id="
+                f"'{sql_escape(hitl_id)}' AND dispatch_id='{dispatch_id}'")
+            if not rows:
+                raise Refusal("UPSTREAM_ERROR", f"no such hitl: {hitl_id}", 404)
+            if rows[0][0] != "OPEN":
+                raise Refusal("GATE_REFUSAL", f"hitl already {rows[0][0]}")
+            if HITL_TIMEOUT_S:
+                try:
+                    asked_ts = datetime.fromisoformat(rows[0][2]).timestamp()
+                except (ValueError, TypeError):
+                    asked_ts = None
+                if asked_ts is not None and \
+                        time.time() > asked_ts + HITL_TIMEOUT_S:
+                    PLANE.query(
+                        "UPDATE hitl SET status='EXPIRED' WHERE hitl_id="
+                        f"'{sql_escape(hitl_id)}'", database=DB_NAME)
+                    emit_event(dispatch_id, "hitl.expired", "bridge",
+                               {"hitl_id": hitl_id,
+                                "timeout_s": HITL_TIMEOUT_S})
+                    raise Refusal(
+                        "HITL_EXPIRED",
+                        f"hitl {hitl_id} expired after {HITL_TIMEOUT_S}s; "
+                        f"the seat must raise a fresh question", 403)
+            stored_options = rows[0][3]
+            multi = None
+            try:
+                parsed_options = json.loads(stored_options or "[]")
+                if isinstance(parsed_options, dict) \
+                        and parsed_options.get("questions"):
+                    multi = parsed_options["questions"]
+            except ValueError:
+                multi = None
+            if multi:
+                return self._hitl_answer_multi(
+                    d, dispatch_id, hitl_id, principal, body, answers,
+                    multi, rows[0][4])
+            # Inbound XML hook: a HITL answer is a session prompt
+            # too. It is structured BEFORE the answer is recorded —
+            # a refusal leaves the question OPEN and unanswered.
+            try:
+                answer_xml = structure_prompt("hitl-answer", answer, {
+                    "dispatch_id": dispatch_id, "hitl_id": hitl_id,
+                    "answered_by": principal, "question": rows[0][1]})
+            except PromptStructureError as e:
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"HITL answer refused by the XML structuring "
+                    f"hook: {e}", 400)
+            answered_at = now_iso()
+            write_audit(principal, "hitl_answer", dispatch_id, hitl_id)
+            PLANE.query(
+                "UPDATE hitl SET status='ANSWERED', "
+                f"answer='{sql_escape(answer)}', answered_at='{answered_at}', "
+                f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}'",
+                database=DB_NAME)
+            if d["status"] == "WAITING_HITL":
+                transition(d, status="RUNNING", stage="hitl-answered")
+            ev = emit_event(dispatch_id, "hitl.answer", principal,
+                            {"hitl_id": hitl_id, "answer": answer,
+                             "answer_xml": answer_xml,
+                             "answered_by": principal,
+                             "answered_at": answered_at,
+                             "answer_sha256": hashlib.sha256(
+                                 answer.encode()).hexdigest(),
+                             "channel": str(body.get("_channel", "http"))})
+        return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
+                     "hitl_id": hitl_id, **ev}
+
+
+    def _hitl_answer_multi(self, d, dispatch_id, hitl_id, principal,
+                           body, answers, questions, stored_answer):
+        """Multi-question HITL (feature 30): answers arrive per
+        question id, in any order, across calls; the hitl completes
+        only when every question is answered. Each answer text is
+        structured by the XML hook before it is recorded (a refusal
+        records nothing). Called under STORE_LOCK."""
+        if not isinstance(answers, dict) or not answers:
+            raise Refusal(
+                "UPSTREAM_ERROR",
+                "a multi-question hitl takes an answers object keyed "
+                "by question id", 400)
+        known = {str(q["id"]) for q in questions}
+        unknown = [k for k in answers if k not in known]
+        if unknown:
+            raise Refusal("UPSTREAM_ERROR",
+                          f"unknown question ids: {', '.join(unknown)}",
+                          400)
+        try:
+            merged = json.loads(stored_answer) if stored_answer else {}
+            if not isinstance(merged, dict):
+                merged = {}
+        except ValueError:
+            merged = {}
+        channel = str(body.get("_channel", "http"))
+        ev = {}
+        for qid, text in answers.items():
+            text = str(text).strip()
+            if not text:
+                raise Refusal("UPSTREAM_ERROR",
+                              f"answer for {qid} is empty", 400)
+            try:
+                answer_xml = structure_prompt("hitl-answer", text, {
+                    "dispatch_id": dispatch_id, "hitl_id": hitl_id,
+                    "answered_by": principal,
+                    "question": next(
+                        q["text"] for q in questions
+                        if str(q["id"]) == qid)})
+            except PromptStructureError as e:
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    f"HITL answer refused by the XML structuring "
+                    f"hook: {e}", 400)
+            merged[qid] = text
+            ev = emit_event(
+                dispatch_id, "hitl.answer.partial", principal,
+                {"hitl_id": hitl_id, "question_id": qid, "answer": text,
+                 "answer_xml": answer_xml, "answered_by": principal,
+                 "answer_sha256": hashlib.sha256(
+                     text.encode()).hexdigest(), "channel": channel})
+        complete = all(str(q["id"]) in merged for q in questions)
+        answered_at = now_iso()
+        if complete:
+            PLANE.query(
+                "UPDATE hitl SET status='ANSWERED', "
+                f"answer='{sql_escape(json.dumps(merged))}', "
+                f"answered_at='{answered_at}', "
+                f"answered_by='{principal}' "
+                f"WHERE hitl_id='{sql_escape(hitl_id)}'",
+                database=DB_NAME)
+            if d["status"] == "WAITING_HITL":
+                transition(d, status="RUNNING", stage="hitl-answered")
+            ev = emit_event(
+                dispatch_id, "hitl.answer", principal,
+                {"hitl_id": hitl_id, "answers": merged,
+                 "answered_by": principal, "answered_at": answered_at,
+                 "channel": channel})
+            return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
+                         "hitl_id": hitl_id, "complete": True, **ev}
+        PLANE.query(
+            "UPDATE hitl SET "
+            f"answer='{sql_escape(json.dumps(merged))}' "
+            f"WHERE hitl_id='{sql_escape(hitl_id)}'",
+            database=DB_NAME)
+        return 200, {"outcome": "partial", "dispatch_id": dispatch_id,
+                     "hitl_id": hitl_id, "complete": False,
+                     "answered": sorted(merged), **ev}
+
+
+    def _complete(self, dispatch_id, principal, body):
+        require_seat_contract()
+        with STORE_LOCK:
+            d = self._require_claimant(dispatch_id, principal, body)
+            outcome = str(body.get("outcome", "completed")).lower()
+            if outcome not in ("completed", "failed"):
+                raise Refusal("UPSTREAM_ERROR",
+                              "outcome must be completed|failed", 400)
+            summary = str(body.get("summary", ""))[:1000]
+            summary_xml = body.get("summary_xml")
+            if summary_xml is not None:
+                try:
+                    ET.fromstring(str(summary_xml))
+                except ET.ParseError as e:
+                    raise Refusal(
+                        "UPSTREAM_ERROR",
+                        f"summary_xml is not well-formed XML: {e}", 400)
+            transition(d, status=outcome.upper(), stage="done",
+                       completed_at=now_iso(), summary=summary)
+            stats = dispatch_stats(dispatch_id, d)
+            d["stats"] = stats
+            if summary_xml is not None:
+                d["summary_xml"] = str(summary_xml)
+            emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
+                       {**stats,
+                        "summary_xml": str(summary_xml)
+                        if summary_xml is not None else None})
+        return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
+                     "status": outcome.upper(), "stats": stats}
+
+
+    def _cancel(self, dispatch_id, principal, body):
+        if principal not in ("kanbanos", "operator"):
+            raise Refusal("GATE_REFUSAL", "only the host face or operator cancels")
+        with STORE_LOCK:
+            d = self._dispatch_or_404(dispatch_id)
+            if d["status"] in TERMINAL_STATES:
+                raise Refusal("GATE_REFUSAL",
+                              f"dispatch is terminal ({d['status']})")
+            transition(d, status="CANCELLED", stage="cancelled",
+                       completed_at=now_iso(),
+                       summary=str(body.get("reason", "cancelled by caller"))[:1000])
+            write_audit(principal, "cancel", dispatch_id,
+                        str(body.get("reason", ""))[:200])
+        return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
+                     "status": "CANCELLED"}
+
+
+    def _conflict(self, principal, body):
+        if principal != "operator":
+            raise Refusal(
+                "GATE_REFUSAL",
+                "conflict reports are operator-only (the last ungated "
+                "write route, closed by feature 42)", 403)
+        dispatch_id = str(body.get("dispatch_id", "")).strip()
+        detail = str(body.get("detail", "")).strip()
+        if not dispatch_id or not detail:
+            raise Refusal("UPSTREAM_ERROR",
+                          "dispatch_id and detail are required", 400)
+        conflict_id = "cnf-" + uuid.uuid4().hex[:12]
+        PLANE.query(
+            "INSERT INTO conflicts VALUES ("
+            f"'{conflict_id}','{sql_escape(dispatch_id)}',"
+            f"'{sql_escape(detail)}','{principal}','{now_iso()}')",
+            database=DB_NAME)
+        write_audit(principal, "conflict", dispatch_id, detail)
+        return 201, {"outcome": "ok", "conflict_id": conflict_id,
+                     "note": "divergence recorded as a conflict item; never "
+                             "auto-merged (OWNERSHIP L2 rule 5)"}
+
+
+    def _dispatch_or_404(self, dispatch_id):
+        if not ID_RE.match(dispatch_id or ""):
+            raise Refusal("UPSTREAM_ERROR", "malformed dispatch id", 400)
+        d = CACHE.get(dispatch_id)
+        if d is None:
+            raise Refusal("UPSTREAM_ERROR", f"no such dispatch: {dispatch_id}", 404)
+        return d
+
+
+    def handle_post(self, path, principal, body):
+        if path == "/dispatch":
+            return self._create_dispatch(principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/claim$", path)
+        if m:
+            return self._claim(m.group(1), principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/events$", path)
+        if m:
+            return self._append_event(m.group(1), principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/steer$", path)
+        if m:
+            return self._steer(m.group(1), principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/hitl$", path)
+        if m:
+            return self._hitl_raise(m.group(1), principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/hitl/([A-Za-z0-9_-]+)/answer$", path)
+        if m:
+            return self._hitl_answer(m.group(1), m.group(2), principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/complete$", path)
+        if m:
+            return self._complete(m.group(1), principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/cancel$", path)
+        if m:
+            return self._cancel(m.group(1), principal, body)
+        if path == "/dispatch/claim-next":
+            return self._claim_next(principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/release$", path)
+        if m:
+            return self._release(m.group(1), principal, body)
+        m = re.match(r"^/dispatch/([A-Za-z0-9_-]+)/replay$", path)
+        if m:
+            if principal not in ("kanbanos", "operator"):
+                raise Refusal("GATE_REFUSAL",
+                              "replay is a host-face/operator action")
+            n = replay_events(m.group(1),
+                              int(body.get("from_seq", 1)))
+            return 200, {"outcome": "ok",
+                         "dispatch_id": m.group(1), "republished": n}
+        if path == "/flow/pause":
+            if principal != "operator":
+                raise Refusal("GATE_REFUSAL",
+                              "flow control is operator-only", 403)
+            FLOW.paused.set()
+            log_event("flow_paused", by=principal)
+            return 200, {"outcome": "ok", "flow": FLOW.status()}
+        if path == "/flow/resume":
+            if principal != "operator":
+                raise Refusal("GATE_REFUSAL",
+                              "flow control is operator-only", 403)
+            FLOW.paused.clear()
+            log_event("flow_resumed", by=principal)
+            return 200, {"outcome": "ok", "flow": FLOW.status()}
+        if path == "/sync/conflict":
+            return self._conflict(principal, body)
+        raise Refusal("UPSTREAM_ERROR", f"no such route: {path}", 404)
+
