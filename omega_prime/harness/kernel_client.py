@@ -37,10 +37,14 @@ Contract translations implemented here (normative for this client):
     registration. The ledger registry holds ONE continuum_graphs row
     per graph_id: insert if absent; title/owner are empty (the seam
     row carries none).
-(c) upsert_snapshot: the seam's snapshot dict is stored as JSON in
-    continuum_snapshots.snapshot; the state column is
-    ``snapshot["state"]``; graph_id is derived from the node id's
-    first segment (``node_id.split("/")[0]``).
+(c) upsert_snapshot: the client tracks the transitions it has
+    inserted per node and passes them with the snapshot; the bridge
+    derives the KERNEL persisted snapshot by replaying them through
+    the XState phase machine and stores that (state column from the
+    replayed actor) — the artefact every other continuum writer
+    stores and the shape restore/reconcile read. (Harness W5 fix: as
+    first shipped, the seam's own cache dict was stored, which has no
+    context.history; the kit's K2/K8/K9 failed on it.)
 (d) get_receipt: returns the continuum_receipts row as a dict, or
     None when no such receipt exists (the binding's LAND evidence
     resolver relies on None == does-not-resolve).
@@ -58,6 +62,7 @@ import json
 import os
 import subprocess
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +75,26 @@ PROTOCOL_METHODS = ("tables_available", "insert_graph",
                     "get_receipt", "publish")
 
 
+def _iso(at: Any) -> str:
+    try:
+        return datetime.fromtimestamp(float(at), tz=UTC).isoformat()
+    except (TypeError, ValueError):
+        return str(at)
+
+
+def _note_for(event: str, payload: dict) -> str:
+    """The ledger's plain note for a transition (mirrors the bridge's
+    seam-insert-transition mapping): question for GATE, reason for the
+    hold family, the evidence ref for LAND, else the payload note."""
+    if event == "GATE":
+        return str(payload.get("question") or "")
+    if event in ("HOLD", "BLOCK", "GATE_REJECT"):
+        return str(payload.get("reason") or "")
+    if event == "LAND":
+        return str(payload.get("evidence_ref") or "")
+    return str(payload.get("note") or "")
+
+
 class KernelClientError(RuntimeError):
     """The bridge seam mode failed (plane unreachable, bad output...)."""
 
@@ -79,6 +104,9 @@ class KernelClient:
 
     def __init__(self, bridge: Path | None = None):
         self.bridge = Path(bridge) if bridge else BRIDGE
+        # Per-node transition log (event/at/note), for the bridge's
+        # kernel-snapshot derivation in upsert_snapshot.
+        self._transitions: dict[str, list[dict]] = {}
 
     # -- plumbing (stubbed in unit tests via _call) ---------------------
     def _call(self, mode: str, obj: Any = None,
@@ -125,12 +153,20 @@ class KernelClient:
     def insert_transition(self, row: dict) -> Any:
         """Translation (a): ledger seq = seam 0-based seq + 1."""
         translated = {**row, "seq": int(row["seq"]) + 1}
-        return self._call("seam-insert-transition", translated)
+        result = self._call("seam-insert-transition", translated)
+        payload = dict(row.get("payload") or {})
+        self._transitions.setdefault(row["node_id"], []).append(
+            {"event": row["event"], "at": _iso(row.get("at")),
+             "note": _note_for(row["event"], payload)})
+        return result
 
     def upsert_snapshot(self, snapshot: dict) -> Any:
-        """Translation (c): snapshot dict stored as JSON; the bridge
-        derives the state column and graph_id per the contract."""
-        return self._call("seam-upsert-snapshot", snapshot)
+        """Translation (c): the tracked transitions ride along; the
+        bridge derives and stores the kernel persisted snapshot."""
+        body = dict(snapshot)
+        body["transitions"] = list(
+            self._transitions.get(snapshot["node_id"], []))
+        return self._call("seam-upsert-snapshot", body)
 
     def get_receipt(self, receipt_id: str) -> dict | None:
         """Translation (d): the receipt row as a dict, or None."""

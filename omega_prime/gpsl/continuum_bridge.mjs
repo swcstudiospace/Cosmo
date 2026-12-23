@@ -219,20 +219,64 @@ if (mode === 'ensure-schema') {
   const row = JSON.parse(readFileSync(process.argv[3], 'utf8'));
   const payload = row.payload ?? {};
   const atIso = typeof row.at === 'number' ? new Date(row.at * 1000).toISOString() : String(row.at ?? now());
-  const origin = payload.origin_state ?? payload.origin ?? null;
+  // origin_state: an explicit payload origin wins; for the hold-family
+  // events the origin is the state the node was held FROM (SPEC S4.2) —
+  // the seam record's payload carries no origin key, so derive it from
+  // from_state, as every other continuum writer does. (Harness W5 fix:
+  // as first shipped, this mode left origin_state NULL on every
+  // HOLD/BLOCK/GATE_REJECT row and the kit's K4/K6 failed on it.)
+  const origin = payload.origin_state ?? payload.origin
+    ?? (['HOLD', 'BLOCK', 'GATE_REJECT'].includes(row.event) ? row.from_state : null);
   const evidenceRef = payload.evidence_ref ?? payload.evidenceRef ?? null;
-  sql(`INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(row.node_id)}', '${esc(row.graph_id ?? graphOf(row.node_id))}', ${Number(row.seq)}, '${esc(row.from_state)}', '${esc(row.to_state)}', '${esc(row.event)}', ${origin ? `'${esc(origin)}'` : 'NULL'}, ${evidenceRef ? `'${esc(evidenceRef)}'` : 'NULL'}, '${esc(atIso)}', '${esc(JSON.stringify(payload))}')`);
+  // note is the PLAIN note (the ledger's established semantics — the
+  // kit's replay maps note -> question/reason/evidenceRef): question
+  // for GATE, reason for the hold family, the ref for LAND.
+  const note = row.event === 'GATE' ? (payload.question ?? '')
+    : ['HOLD', 'BLOCK', 'GATE_REJECT'].includes(row.event) ? (payload.reason ?? '')
+    : row.event === 'LAND' ? (evidenceRef ?? '')
+    : (payload.note ?? '');
+  sql(`INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(row.node_id)}', '${esc(row.graph_id ?? graphOf(row.node_id))}', ${Number(row.seq)}, '${esc(row.from_state)}', '${esc(row.to_state)}', '${esc(row.event)}', ${origin ? `'${esc(origin)}'` : 'NULL'}, ${evidenceRef ? `'${esc(evidenceRef)}'` : 'NULL'}, '${esc(atIso)}', '${esc(note)}')`);
   console.log(JSON.stringify({ inserted: true, node_id: row.node_id, seq: Number(row.seq) }));
 } else if (mode === 'seam-upsert-snapshot') {
-  // Contract translation (c): the seam snapshot dict is stored as JSON;
-  // the state column is snapshot["state"]; graph_id is the node id's
-  // first segment.
+  // Contract translation (c): graph_id is the node id's first segment.
+  // When the client supplies the node's recorded transitions, the
+  // stored snapshot is the KERNEL persisted snapshot derived by
+  // replaying them through the XState phase machine — the artefact
+  // every other continuum writer stores (SPEC S4.4) and the shape
+  // restore/reconcile read. (Harness W5 fix: as first shipped, this
+  // mode stored the seam's own cache dict, which has no
+  // context.history — the kit's K2/K8/K9 failed on it.) Without
+  // transitions, the caller's dict is stored as given (legacy path).
   const snap = JSON.parse(readFileSync(process.argv[3], 'utf8'));
   const nodeId = snap.node_id;
   validateNodeId(nodeId);
+  let state = snap.state, gateQuestion = snap.gate_question ?? '',
+      holdReason = snap.hold_reason ?? '', holdOrigin = snap.hold_origin ?? '',
+      stored = JSON.stringify(snap),
+      kernelVersion = snap.seam_version ?? KERNEL_VERSION;
+  if (Array.isArray(snap.transitions)) {
+    const actor = createActor(phaseStateMachine, {
+      input: { nodeId, title: nodeId, owner: 'harness-seam' } }).start();
+    for (const t of snap.transitions) {
+      const ev = { type: t.event, at: t.at };
+      if (t.event === 'GATE') ev.question = t.note;
+      if (t.event === 'GATE_APPROVE' && t.note) ev.note = t.note;
+      if (t.event === 'GATE_REJECT' || t.event === 'HOLD' || t.event === 'BLOCK') ev.reason = t.note;
+      if (t.event === 'REPROPOSE' && t.note) ev.note = t.note;
+      if (t.event === 'LAND') ev.evidenceRef = t.note;
+      actor.send(ev);
+    }
+    const s = actor.getSnapshot();
+    state = String(s.value);
+    gateQuestion = s.context.gateQuestion ?? '';
+    holdReason = s.context.holdReason ?? '';
+    holdOrigin = s.context.holdOrigin ?? '';
+    stored = JSON.stringify(actor.getPersistedSnapshot());
+    kernelVersion = `${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`;
+  }
   sql(`DELETE FROM continuum_snapshots WHERE node_id = '${esc(nodeId)}'`);
-  sql(`INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES ('${esc(nodeId)}', '${esc(graphOf(nodeId))}', '${esc(snap.state)}', '${esc(snap.gate_question ?? '')}', '${esc(snap.hold_reason ?? '')}', '${esc(snap.hold_origin ?? '')}', '${esc(JSON.stringify(snap))}', '${esc(snap.seam_version ?? KERNEL_VERSION)}', '${now()}')`);
-  console.log(JSON.stringify({ upserted: true, node_id: nodeId, state: snap.state }));
+  sql(`INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES ('${esc(nodeId)}', '${esc(graphOf(nodeId))}', '${esc(state)}', '${esc(gateQuestion)}', '${esc(holdReason)}', '${esc(holdOrigin)}', '${esc(stored)}', '${esc(kernelVersion)}', '${now()}')`);
+  console.log(JSON.stringify({ upserted: true, node_id: nodeId, state }));
 } else if (mode === 'seam-get-receipt') {
   const id = process.argv[3];
   const rows = sqlRows(`SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail FROM continuum_receipts WHERE receipt_id = '${esc(id)}'`);

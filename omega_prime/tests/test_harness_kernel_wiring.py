@@ -147,3 +147,33 @@ def test_land_with_unresolvable_ref_refused(kernel_harness):
         harness.continuum_land("operator", "g-w5/n2",
                                "ledger://receipts/rcpt-does-not-exist")
     assert harness.continuum_node("operator", "g-w5/n2")["state"] == "active"
+
+
+def test_kernel_client_tracks_transitions_for_snapshot_derivation():
+    # The bridge derives the kernel persisted snapshot by replaying the
+    # transitions the client passes with upsert_snapshot — so the
+    # client must track them, with the ledger's plain-note mapping.
+    from omega_prime.harness.kernel_client import KernelClient
+
+    client = KernelClient()
+    calls: list[tuple[str, dict]] = []
+
+    def fake_call(mode, obj=None, extra=None):
+        calls.append((mode, obj))
+        return {"ok": True}
+
+    client._call = fake_call  # type: ignore[method-assign]
+    client.insert_transition({
+        "node_id": "g/n", "seq": 0, "event": "ACTIVATE",
+        "from_state": "proposed", "to_state": "active", "at": 1700000000.0,
+        "payload": {}})
+    client.insert_transition({
+        "node_id": "g/n", "seq": 1, "event": "GATE",
+        "from_state": "active", "to_state": "gated", "at": 1700000001.0,
+        "payload": {"question": "proceed?"}})
+    client.upsert_snapshot({"node_id": "g/n", "state": "gated"})
+    mode, body = calls[-1]
+    assert mode == "seam-upsert-snapshot"
+    assert [t["event"] for t in body["transitions"]] == ["ACTIVATE", "GATE"]
+    assert body["transitions"][1]["note"] == "proceed?"
+    assert body["transitions"][0]["at"].startswith("2023-11-14T22:13:20")
