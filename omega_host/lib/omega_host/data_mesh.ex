@@ -122,8 +122,11 @@ defmodule OmegaHost.DataMesh do
   @doc "The product a mesh node id belongs to (its graph's second segment), or nil."
   def product_of(node_id) when is_binary(node_id) do
     case String.split(node_id, "/") do
-      [@host_graph, product, _node] when product != "" -> product
-      _ -> nil
+      [@host_graph, product, _node] when product != "" ->
+        if valid_dataset_segment?(product), do: product, else: nil
+
+      _ ->
+        nil
     end
   end
 
@@ -132,8 +135,11 @@ defmodule OmegaHost.DataMesh do
   @doc "The mesh node type a node id names (`product|dataset|schema|contract|release`), or nil."
   def node_type(node_id) when is_binary(node_id) do
     case String.split(node_id, "/") do
-      [@host_graph, product, leaf] when product != "" and leaf != "" -> leaf_type(leaf)
-      _ -> nil
+      [@host_graph, product, leaf] when product != "" and leaf != "" ->
+        if valid_dataset_segment?(product), do: leaf_type(leaf), else: nil
+
+      _ ->
+        nil
     end
   end
 
@@ -271,7 +277,7 @@ defmodule OmegaHost.DataMesh do
   # runtime-disabled plane.
   def test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
-      Code.ensure_loaded?(Mix) and Mix.env() == :test
+      config_env() == :test
   rescue
     _ -> false
   end
@@ -563,7 +569,7 @@ defmodule OmegaHost.DataMesh do
         end
 
       _ ->
-        :ok
+        {:error, :revoke_failed}
     end
   rescue
     _ -> {:error, :revoke_failed}
@@ -594,16 +600,14 @@ defmodule OmegaHost.DataMesh do
   # requires a real secret: opts[:land_token] or opts[:registrar_token]
   # constant-time-matched against app env. Fail-closed.
   defp land_authorized?(opts) do
-    supplied = Enum.find([opts[:land_token], opts[:registrar_token]], &is_binary/1)
+    token_ok = fn supplied, expected ->
+      is_binary(supplied) and supplied != "" and is_binary(expected) and expected != "" and
+        secure_compare(supplied, expected)
+    end
 
-    tokens =
-      [
-        Application.get_env(:omega_host, :data_mesh_land_token),
-        Application.get_env(:omega_host, :data_mesh_registrar_token)
-      ]
-      |> Enum.filter(&(is_binary(&1) and &1 != ""))
-
-    is_binary(supplied) and supplied != "" and Enum.any?(tokens, &secure_compare(supplied, &1))
+    land_ok = token_ok.(opts[:land_token], Application.get_env(:omega_host, :data_mesh_land_token))
+    registrar_ok = token_ok.(opts[:registrar_token], Application.get_env(:omega_host, :data_mesh_registrar_token))
+    land_ok or registrar_ok
   end
 
   defp registered_product_refusal(node_id, opts) do
@@ -821,26 +825,17 @@ defmodule OmegaHost.DataMesh do
               nil ->
                 case LandGuard.check(node_id, ref) do
                   :ok ->
-                    # F-24: consume outcome before LAND (receipt still
-                    # resolves for Driver pre-check).
-                    case Certifier.revoke_outcome(receipt_id) do
-                      :ok ->
-                        case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
-                          {:ok, record} ->
-                            # F-57: node already landed terminally —
-                            # surface cleanup failure distinctly, never
-                            # as if the LAND did not happen.
-                            case revoke_checked(receipt_id) do
-                              :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
-                              {:error, _} -> {:landed_cleanup_failed, record, %{"evidence_ref" => ref, "certification" => cert, "cleanup_failed" => true}}
-                            end
-
-                          other ->
-                            revoke_or(receipt_id, other)
+                    # Consume only after a successful Driver LAND (as
+                    # land/3): Driver's pre-check re-checks the outcome.
+                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
+                      {:ok, record} ->
+                        case revoke_checked(receipt_id) do
+                          :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+                          {:error, _} -> {:landed_cleanup_failed, record, %{"evidence_ref" => ref, "certification" => cert, "cleanup_failed" => true}}
                         end
 
-                      _ ->
-                        revoke_or(receipt_id, {:refused, "evidence outcome could not be consumed before LAND"})
+                      other ->
+                        revoke_or(receipt_id, other)
                     end
 
                   {:refused, _why} = refused ->

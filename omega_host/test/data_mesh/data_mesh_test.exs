@@ -292,6 +292,13 @@ defmodule OmegaHost.DataMeshTest do
       "contract_sha256" => String.duplicate("a", 64)
     }
 
+    # F-7/F-11: dotted product segments parse to nil; digest-smuggling paths are refused.
+    assert DataMesh.product_of("data-mesh/./release-x-v1") == nil
+    assert DataMesh.node_type("data-mesh/./release-x-v1") == nil
+    assert_raise ArgumentError, ~r/contract_path/, fn ->
+      Registry.contract_row(Map.put(base, "contract_path", "a sha256:" <> String.duplicate("a", 64)))
+    end
+
     assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", %{"at" => "x"})) end
     assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", ["2026-01-01"])) end
     assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", "bad'quote")) end

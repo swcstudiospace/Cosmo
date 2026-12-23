@@ -531,6 +531,32 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert "vacuous-contract-check" in cert2["failing"]
   end
 
+  test "F-2/F-4/F-5/F-6/F-8/F-12 regression: path required, scalar/text unmeasurable, empty measurer untrusted, evidence_refs alone unbound, novel vacuous metrics fail" do
+    # F-2: omitting contract_path no longer counts as registered.
+    cert = Certifier.certify(Map.delete(input(), "contract_path"), trusted_opts())
+    assert cert["detail"]["contract_verified"] == false
+    # F-4: scalar JSON and plain text are not measurable rows.
+    assert Certifier.default_measurer("42", contract()["checks"]) == :error
+    assert Certifier.default_measurer("line one\nline two", contract()["checks"]) == :error
+    # F-5: a measurer returning %{} is not trusted.
+    empty = Certifier.certify(input(), trusted_opts(%{}) |> Keyword.put(:measurement_fun, fn _ -> %{} end))
+    assert empty["detail"]["measurements_trusted"] == false
+    assert empty["verdict"] == "fail"
+    # F-6: node_id only in evidence_refs does not bind the outcome.
+    spoof = %{"episode_id" => "", "node_id" => "", "artefact_ref" => "", "evidence_refs" => [@node]}
+    assert Certifier.outcome_binding_mismatch(spoof, @node) =~ "not bound"
+    # F-8: a non-ledger ref cannot be consumed silently.
+    m = active_machine()
+    assert {:error, {:error, :revoke_failed}, ^m} =
+             Certifier.land(m, "bare-receipt-ref", resolve_fun: fn _ -> {:ok, "x"} end)
+    # F-12: novel metric names cannot evade vacuity (availability >= 0; freshness_score huge cap).
+    for {metric, op, threshold} <- [{"availability", ">=", 0}, {"freshness_score", "<=", 999_999_999}] do
+      weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold}]})
+      c = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{metric => 1}))
+      assert "vacuous-contract-check" in c["failing"]
+    end
+  end
+
   test "F-73: shipped default measurer certifies JSON rows with timestamps, no configured fun" do
     now = OmegaHost.Continuum.iso_now()
     data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])

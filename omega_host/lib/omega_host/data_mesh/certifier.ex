@@ -359,6 +359,13 @@ defmodule OmegaHost.DataMesh.Certifier do
     percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
     freshness? = String.contains?(m, "freshness") or String.ends_with?(m, "_minutes") or String.ends_with?(m, "_age") or String.contains?(m, "staleness")
 
+    count_metric? =
+      m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or
+        String.contains?(m, "row_count")
+
+    large_domain? =
+      String.contains?(m, "bytes") or String.contains?(m, "size")
+
     cond do
       ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
@@ -366,6 +373,11 @@ defmodule OmegaHost.DataMesh.Certifier do
       percent? and op in ["<=", "<"] -> if(op == "<=", do: t >= 100, else: t > 100)
       freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
       freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      # Generic fail-closed: a lower bound at/below zero on any non-count
+      # metric, or an upper bound >= 1e6 on any non-large-domain metric,
+      # is tautological regardless of the metric's (novel) name.
+      not count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      not count_metric? and not large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
       true -> false
     end
   end
@@ -467,8 +479,13 @@ defmodule OmegaHost.DataMesh.Certifier do
   # F-54: the single anchored contract_ref parser — '<path> sha256:<64-hex>'.
   def parse_contract_ref(ref) when is_binary(ref) do
     case Regex.run(~r/\A(.+) sha256:([0-9a-fA-F]{64})\z/, ref) do
-      [_, path, hex] -> {:ok, path, String.downcase(hex)}
-      _ -> :error
+      [_, path, hex] ->
+        if String.contains?(path, " sha256:") or Regex.match?(~r/\s/, path),
+          do: :error,
+          else: {:ok, path, String.downcase(hex)}
+
+      _ ->
+        :error
     end
   end
 
@@ -498,7 +515,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # ephemeral proof secret, or verifier stamping.
   def test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
-      Code.ensure_loaded?(Mix) and Mix.env() == :test
+      config_env() == :test
   rescue
     _ -> false
   end
@@ -521,48 +538,59 @@ defmodule OmegaHost.DataMesh.Certifier do
   closed). Wired as the app-env default in config/runtime.exs.
   """
   def default_measurer(data, checks) when is_binary(data) and data != "" do
-    {rows, completeness, errors, count} = measure_rows(data)
+    case measure_rows(data) do
+      :error ->
+        :error
 
-    base =
-      %{
-        "completeness_ratio" => completeness,
-        "completeness" => completeness,
-        "row_count" => count,
-        "record_count" => count,
-        "error_count" => errors,
-        "data_size_bytes" => byte_size(data),
-        "size_bytes" => byte_size(data)
-      }
-      |> maybe_freshness(rows)
+      {rows, completeness, errors, count} ->
+        base =
+          %{
+            "completeness_ratio" => completeness,
+            "completeness" => completeness,
+            "row_count" => count,
+            "record_count" => count,
+            "error_count" => errors,
+            "data_size_bytes" => byte_size(data),
+            "size_bytes" => byte_size(data)
+          }
+          |> maybe_freshness(rows)
 
-    requested =
-      (checks || []) |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
+        requested =
+          (checks || []) |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
 
-    if Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
+        if Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
+    end
   end
 
   def default_measurer(_, _), do: :error
 
+  # Only structured JSON rows are measurable: a list of maps, a
+  # %{"rows" => [maps]} document, or a single map row. Scalar JSON
+  # and non-JSON text are unmeasurable (:error), never 1.0-complete.
   defp measure_rows(data) do
     case Jason.decode(data) do
       {:ok, rows} when is_list(rows) -> json_rows_stats(rows)
       {:ok, %{"rows" => rows}} when is_list(rows) -> json_rows_stats(rows)
-      {:ok, %{} = row} -> json_rows_stats([row])
-      {:ok, scalar} -> {[scalar], if(is_nil(scalar), do: 0.0, else: 1.0), 0, 1}
-      _ ->
-        lines = String.split(data, "\n")
-        nonblank = Enum.count(lines, &(String.trim(&1) != ""))
-        total = max(length(lines), 1)
-        {lines, nonblank / total, total - nonblank, nonblank}
+      {:ok, %{} = row} when map_size(row) > 0 -> json_rows_stats([row])
+      _ -> :error
     end
   end
 
   defp json_rows_stats(rows) do
-    cells = Enum.flat_map(rows, fn r -> if(is_map(r), do: Map.values(r), else: [r]) end)
-    filled = Enum.count(cells, &(&1 not in [nil, ""]))
-    completeness = if cells == [], do: 0.0, else: filled / length(cells)
-    errors = Enum.count(rows, &(&1 not in [nil, ""]) |> Kernel.not())
-    {rows, completeness, errors, length(rows)}
+    if rows == [] or not Enum.all?(rows, &is_map/1) do
+      :error
+    else
+      cells = Enum.flat_map(rows, &Map.values/1)
+
+      if cells == [] do
+        :error
+      else
+        filled = Enum.count(cells, &(&1 not in [nil, ""]))
+        completeness = filled / length(cells)
+        errors = Enum.count(rows, &(&1 not in [nil, ""]) |> Kernel.not())
+        {rows, completeness, errors, length(rows)}
+      end
+    end
   end
 
   defp maybe_freshness(base, rows) do
@@ -627,10 +655,27 @@ defmodule OmegaHost.DataMesh.Certifier do
         _ -> :unsupported
       end
 
-    case result do
-      {:ok, m} when is_map(m) -> {stringify_meas(m), true}
-      m when is_map(m) -> {stringify_meas(m), true}
-      _ -> {%{}, false}
+    candidate =
+      case result do
+        {:ok, m} when is_map(m) -> m
+        m when is_map(m) and m != %{} -> m
+        _ -> nil
+      end
+
+    case candidate do
+      nil ->
+        {%{}, false}
+
+      m ->
+        meas = stringify_meas(m)
+
+        requested =
+          (checks || [])
+          |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end)
+          |> Enum.filter(&is_binary/1)
+
+        trusted = meas != %{} and Enum.all?(requested, &Map.has_key?(meas, &1))
+        if(trusted, do: {meas, true}, else: {%{}, false})
     end
   rescue
     _ -> {%{}, false}
@@ -674,8 +719,8 @@ defmodule OmegaHost.DataMesh.Certifier do
             {digest_ok, path_ok} =
               case parse_contract_ref(ref) do
                 {:ok, row_path, hex} ->
-                  {(is_binary(path) and path != "" and row_path != path) |> Kernel.not() and
-                     sha == "sha256:" <> hex, not (is_binary(path) and path != "") or row_path == path}
+                  {sha == "sha256:" <> hex,
+                   is_binary(path) and path != "" and row_path == path}
 
                 _ ->
                   {false, false}
@@ -707,9 +752,10 @@ defmodule OmegaHost.DataMesh.Certifier do
     refs = outcome["evidence_refs"] || []
     ref_mismatch = is_list(refs) and Enum.find(refs, fn r -> is_binary(r) and String.starts_with?(r, "data-mesh/") and r != node_id end)
 
+    # Only typed binding fields count: free-form evidence_refs are
+    # caller-influenced and never establish binding on their own.
     bound_present =
-      Enum.any?(["episode_id", "node_id", "artefact_ref"], fn k -> outcome[k] == node_id end) or
-        (is_list(refs) and node_id in refs)
+      Enum.any?(["episode_id", "node_id", "artefact_ref"], fn k -> outcome[k] == node_id end)
 
     cond do
       bound -> "evidence outcome is bound to #{outcome[bound]} via #{bound}, not #{node_id}"
@@ -948,38 +994,26 @@ defmodule OmegaHost.DataMesh.Certifier do
     detail = cert["detail"] || %{}
     {product, dataset} = node_product_dataset(node_id)
 
+    expected_hex =
+      detail["contract_sha256"] |> to_string() |> String.replace_prefix("sha256:", "") |> String.downcase()
+
     verified =
       with true <- is_binary(product) and is_binary(dataset) and is_binary(detail["contract_id"]),
-           {:ok, row} <-
-             fetch_registered_row(
+           true <- is_binary(detail["contract_version"]) or is_integer(detail["contract_version"]),
+           {:ok, path, hex} <- parse_contract_ref(to_string(detail["contract_ref"] || "")),
+           true <- hex == expected_hex and Regex.match?(~r/\A[0-9a-f]{64}\z/, expected_hex),
+           true <-
+             verify_registered_contract(
                [],
                detail["contract_id"],
+               detail["contract_version"],
+               "sha256:" <> expected_hex,
                product,
                dataset,
-               detail["contract_version"],
-               nil
+               path
              ),
-           {:ok, path, hex} <- parse_contract_ref(row["contract_ref"] || "") do
-        expected_hex =
-          detail["contract_sha256"] |> to_string() |> String.replace_prefix("sha256:", "") |> String.downcase()
-
-        ref_ok =
-          case detail["contract_ref"] do
-            r when is_binary(r) and r != "" ->
-              case parse_contract_ref(r) do
-                {:ok, p, h} -> p == path and h == expected_hex
-                _ -> String.downcase(r) == "sha256:" <> expected_hex
-              end
-
-            _ ->
-              true
-          end
-
-        expected_hex == hex and ref_ok and
-          detail["node_id"] == node_id and detail["product_id"] == product and
-          detail["dataset"] == dataset and row["contract_id"] == detail["contract_id"] and
-          row["product_id"] == product and row["dataset"] == dataset and
-          to_string(row["version"]) == to_string(detail["contract_version"])
+           true <- detail["node_id"] == node_id and detail["product_id"] == product and detail["dataset"] == dataset do
+        true
       else
         _ -> false
       end
@@ -1119,7 +1153,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       id when is_binary(id) -> revoke_checked(fun, id)
-      _ -> :ok
+      _ -> {:error, :revoke_failed}
     end
   end
 

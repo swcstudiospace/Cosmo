@@ -181,8 +181,16 @@ defmodule OmegaHost.DataMesh.Registry do
     # F-10: free-text paths are validated, never lit()-escaped alone.
     path =
       case attrs["contract_path"] do
-        path when is_binary(path) and path != "" -> valid_text!(path, "contract_path")
-        _ -> raise ArgumentError, "contract_path is required to compose contract_ref"
+        path when is_binary(path) and path != "" ->
+          if Regex.match?(~r/\s/, path) or String.contains?(path, "sha256:") do
+            raise ArgumentError,
+                  "invalid contract_path #{inspect(path)}: must not contain whitespace or a digest"
+          end
+
+          valid_text!(path, "contract_path")
+
+        _ ->
+          raise ArgumentError, "contract_path is required to compose contract_ref"
       end
 
     # F-49: declared_at is validated like every other free-text field;
@@ -245,7 +253,7 @@ defmodule OmegaHost.DataMesh.Registry do
   # a stray app-env flag on a disabled live plane never authorizes.
   defp test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
-      Code.ensure_loaded?(Mix) and Mix.env() == :test
+      config_env() == :test
   rescue
     _ -> false
   end
@@ -328,8 +336,11 @@ defmodule OmegaHost.DataMesh.Registry do
 
   defp rebuild_contract(%{"contract_ref" => ref} = row) when is_binary(ref) do
     case Regex.run(~r/\A(.+) sha256:([0-9a-fA-F]{64})\z/, ref) do
-      [_, path, hex] ->
-        rebuilt =
+      [_, path, hex] when not is_nil(path) ->
+        if String.contains?(path, " sha256:") or Regex.match?(~r/\s/, path) do
+          {:error, "invalid contract_ref #{inspect(ref)}: path must not contain whitespace or a digest"}
+        else
+          rebuilt =
           contract_row(%{
             "contract_id" => row["contract_id"],
             "product_id" => row["product_id"],
@@ -348,6 +359,7 @@ defmodule OmegaHost.DataMesh.Registry do
           {:ok, rebuilt}
         else
           {:error, "contract row does not match its composed contract_ref"}
+        end
         end
 
       _ ->
