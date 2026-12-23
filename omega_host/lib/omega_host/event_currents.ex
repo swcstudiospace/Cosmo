@@ -205,6 +205,10 @@ defmodule OmegaHost.EventCurrents do
       not is_nil(attrs["owner"]) and not is_binary(attrs["owner"]) ->
         {:error, :invalid_owner}
 
+      # F-57: ownerless definitions are deletable by anyone — require an owner.
+      not (is_binary(attrs["owner"]) and attrs["owner"] != "") ->
+        {:error, :stream_owner_required}
+
       not is_nil(attrs["defined_at"]) and not is_binary(attrs["defined_at"]) ->
         {:error, :invalid_defined_at}
 
@@ -523,6 +527,8 @@ defmodule OmegaHost.EventCurrents do
          true <- detail["epoch_node_id"] == node_id,
          true <- detail["observed_stream_seq"] == row["stream_seq"],
          true <- detail["observed_consumer_seq"] == row["consumer_seq"],
+         # F-67: window must be complete in the detail itself.
+         true <- is_integer(detail["window_start"]) and detail["window_end"] == detail["observed_consumer_seq"],
          true <- is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
       :ok
     else
@@ -628,9 +634,10 @@ defmodule OmegaHost.EventCurrents do
               with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do
                   result =
-                    case LandGuard.check(node_id, ref) do
-                      :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref})
-                      {:refused, _why} = refused -> refused
+                    # F-63: re-run the bound-evidence re-verification after seeding.
+                    with :ok <- LandGuard.check(node_id, ref),
+                         :ok <- checkpoint_evidence_bound?(node_id, ref) do
+                      Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref})
                     end
 
                   case result do
@@ -720,8 +727,11 @@ defmodule OmegaHost.EventCurrents do
   defp real_previous(input) do
     case Registry.latest_checkpoint_for(input["subscription"]) do
       {:ok, row} ->
-        previous = if is_integer(row["consumer_seq"]), do: row, else: nil
-
+        # F-64: corrupt predecessor row is refused, never downgraded to genesis.
+        if not is_integer(row["consumer_seq"]) do
+          {:refused, "proven predecessor checkpoint for #{input["subscription"]} has an unreadable consumer_seq"}
+        else
+        previous = row
         caller = input["previous"]
 
         if is_nil(caller) or
@@ -730,6 +740,7 @@ defmodule OmegaHost.EventCurrents do
           {:ok, Map.put(input, "previous", previous)}
         else
           {:refused, "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
+        end
         end
 
       :none ->
@@ -785,7 +796,8 @@ defmodule OmegaHost.EventCurrents do
   # so the hash itself cannot be replayed as the owner).
   defp owner_authorized?(stored, supplied) do
     cond do
-      stored in [nil, ""] -> supplied == ""
+      # F-57: ownerless streams are never undeletable-by-anyone; fail closed.
+      stored in [nil, ""] -> false
       supplied == "" -> false
       stored == owner_hash(supplied) -> true
       Regex.match?(~r/^[0-9a-f]{64}$/, to_string(stored)) -> false
@@ -810,9 +822,20 @@ defmodule OmegaHost.EventCurrents do
         "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(gid)}'"
       ]
 
+    # F-58: never delete the definition under proven progress.
+    in_use? =
+      case Ledger.query(
+             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE epoch_node_id LIKE #{Ledger.esc("event-currents/" <> stream_id <> "/%") |> then(&"\'" <> &1 <> "\'")}"
+           ) do
+        {:ok, [[count]]} when is_integer(count) -> count > 0
+        {:ok, [[count]]} -> to_string(count) not in ["0", ""]
+        _ -> true
+      end
+
     cond do
       match?({:error, _}, Registry.fetch_stream(stream_id)) -> {:error, :stream_not_defined}
       Registry.fetch_stream(stream_id) == :none -> {:error, :stream_not_defined}
+      in_use? -> {:error, :stream_in_use}
       not owner_authorized?(graph_owner, owner) -> {:error, :stream_owner_mismatch}
       true ->
         failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))

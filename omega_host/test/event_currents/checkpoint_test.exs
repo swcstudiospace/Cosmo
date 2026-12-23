@@ -403,4 +403,14 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     raising = [resolve_fun: fn _ -> {:ok, "x"} end, policy_fun: fn _ -> raise "down" end, outcome_fun: fn _ -> :none end]
     assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/x", raising)
   end
+
+  test "F-62: fail outcome on existence-policy graph is refused when an outcome row exists" do
+    m = active_machine()
+    opts = fixed_guard(outcome(%{"verdict" => "fail"}), nil)
+    assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/currents-ckpt-x", opts)
+  end
+
+  test "F-55: seed_capability is nil for unknown receipt; rollback/2 needs a capability live" do
+    assert Checkpoint.seed_capability("no-such-receipt") == nil
+  end
 end

@@ -468,4 +468,15 @@ defmodule OmegaHost.EventCurrentsTest do
     assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", -5, @epoch)
     assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", "-5", @epoch)
   end
+
+  test "F-57/F-59: ownerless define refused; % segment refused" do
+    assert {:error, :stream_owner_required} =
+             EventCurrents.define_stream(%{"stream_id" => "noowner"}, persist_fun: fn _ -> :ok end)
+
+    assert {:error, :invalid_stream_id} =
+             EventCurrents.define_stream(%{"stream_id" => "a%", "owner" => "o"}, persist_fun: fn _ -> :ok end)
+
+    refute Registry.valid_segment?("a%")
+    assert {:error, :stream_owner_required} = EventCurrents.define_stream(%{"stream_id" => "x2", "owner" => ""}, persist_fun: fn _ -> :ok end)
+  end
 end

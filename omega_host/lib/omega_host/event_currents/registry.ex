@@ -53,13 +53,20 @@ defmodule OmegaHost.EventCurrents.Registry do
         receipt_id    VARCHAR,
         UNIQUE (subscription, consumer_seq)
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS continuum_current_seed_caps (
+        receipt_id VARCHAR NOT NULL PRIMARY KEY,
+        node_id    VARCHAR,
+        cap_hash   VARCHAR
+    )
     """
   ]
 
   def ddl, do: @ddl
 
   @doc "The registry's table names, in DDL order."
-  def tables, do: ["continuum_current_streams", "continuum_current_checkpoints"]
+  def tables, do: ["continuum_current_streams", "continuum_current_checkpoints", "continuum_current_seed_caps"]
 
   @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS)."
   def ensure_tables do
@@ -112,8 +119,41 @@ defmodule OmegaHost.EventCurrents.Registry do
       "stream_seq" => attrs["stream_seq"],
       "consumer_seq" => attrs["consumer_seq"],
       "checkpoint_at" => attrs["checkpoint_at"] || Continuum.iso_now(),
-      "receipt_id" => attrs["receipt_id"]
+      "receipt_id" => attrs["receipt_id"],
+      # F-65: expected predecessor seq at insert time (not a stored column).
+      "window_start" => attrs["window_start"]
     }
+  end
+
+  @doc "Persist sha256(capability) for a seeded receipt so rollback authorization works cross-process (F-55)."
+  def store_seed_cap(receipt_id, node_id, capability) do
+    hash = Base.encode16(:crypto.hash(:sha256, capability), case: :lower)
+
+    Ledger.exec(
+      "INSERT INTO continuum_current_seed_caps (receipt_id, node_id, cap_hash) VALUES (" <>
+        "#{lit(receipt_id)}, #{lit(node_id)}, #{lit(hash)}) " <>
+        "ON CONFLICT(receipt_id) DO UPDATE SET node_id = excluded.node_id, cap_hash = excluded.cap_hash"
+    )
+  end
+
+  @doc "True when `capability` hashes to the stored seed cap for this receipt/node."
+  def seed_cap_valid?(receipt_id, node_id, capability) when is_binary(capability) and capability != "" do
+    hash = Base.encode16(:crypto.hash(:sha256, capability), case: :lower)
+
+    case Ledger.query(
+           "SELECT cap_hash FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
+         ) do
+      {:ok, [[stored]]} -> stored == hash
+      {:ok, []} -> false
+      _ -> false
+    end
+  end
+
+  def seed_cap_valid?(_r, _n, _c), do: false
+
+  @doc "Delete the persisted seed cap for a receipt (on successful rollback only)."
+  def delete_seed_cap(receipt_id) do
+    Ledger.exec("DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)}")
   end
 
   @doc "The full subscription node id for an epoch/subscription pair (F-32); a bare `sub-<consumer>` is scoped to the epoch's stream."
@@ -167,9 +207,9 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   defp valid_sha256?(value), do: Regex.match?(~r/^[0-9a-f]{64}$/, value)
 
-  @doc "True for a single id segment: non-empty binary with no `/`, whitespace, `.`, or NATS wildcards `*`/`>`."
+  @doc "True for a single id segment: non-empty binary with no `/`, whitespace, `.`, NATS wildcards `*`/`>`, or SQL `LIKE` wildcards `%`/`_` handled by escaping — `%` and `\\` are forbidden outright (F-59/F-60)."
   def valid_segment?(value) when is_binary(value) do
-    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>]/, value)
+    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>%\\]/, value)
   end
 
   def valid_segment?(_value), do: false
@@ -245,11 +285,24 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp do_atomic_insert_checkpoint(row, stream_seq, consumer_seq) do
     scope = scoped_subscription_sql(row["subscription"], row["epoch_node_id"])
 
+    # F-65: when window_start is known, the predecessor at insert time
+    # must be exactly it (no intermediate seq slipped in), not merely < candidate.
+    window_guard =
+      case row["window_start"] do
+        ws when is_integer(ws) ->
+          " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq} AND consumer_seq > #{ws})" <>
+            " AND (EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq = #{ws})" <>
+            if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq})", else: "") <> ")"
+
+        _ ->
+          ""
+      end
+
     sql =
       "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
         "SELECT #{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, #{consumer_seq}, " <>
         "#{lit(row["checkpoint_at"])}, #{lit(row["receipt_id"])} " <>
-        "WHERE NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq >= #{consumer_seq})"
+        "WHERE NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq >= #{consumer_seq})" <> window_guard
 
     case Ledger.exec(sql) do
       :ok ->
@@ -302,8 +355,10 @@ defmodule OmegaHost.EventCurrents.Registry do
          true <- receipt["correlation_id"] == epoch,
          {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
          true <- detail["epoch_node_id"] == epoch,
-         true <- to_int(detail["observed_stream_seq"]) == to_int(row["stream_seq"]) and
-                   to_int(detail["observed_consumer_seq"]) == to_int(row["consumer_seq"]),
+         # F-66: detail seqs must be integers, never float-truncated.
+         true <- is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and
+                   detail["observed_stream_seq"] == to_int(row["stream_seq"]) and
+                   detail["observed_consumer_seq"] == to_int(row["consumer_seq"]),
          true <- is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
       :ok
     else
@@ -458,7 +513,14 @@ defmodule OmegaHost.EventCurrents.Registry do
     stream = stream_hint(epoch_hint) || stream_hint(subscription)
 
     if stream do
-      sub_sql <> " AND epoch_node_id LIKE #{lit("event-currents/#{stream}/%")}"
+      # F-59: escape LIKE wildcards in the stream segment.
+      escaped =
+        stream
+        |> String.replace("\\", "\\\\")
+        |> String.replace("%", "\\%")
+        |> String.replace("_", "\\_")
+
+      sub_sql <> " AND epoch_node_id LIKE #{lit("event-currents/#{escaped}/%")} ESCAPE '\\'"
     else
       sub_sql
     end
