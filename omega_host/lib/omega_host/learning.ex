@@ -169,6 +169,49 @@ defmodule OmegaHost.Learning do
   end
 
   # ------------------------------------------------------------------
+  # Teachable Moments (§3 — Wave 5)
+
+  alias OmegaHost.Learning.{Lessons, Moments}
+
+  @doc "Mint a Teachable Moment (validate → resolve evidence → ledger → announce). See `Moments.mint/1`."
+  def mint_moment(attrs), do: Moments.mint(attrs)
+
+  @doc "Pull a moment's body under governance — the delivery is ledgered before the body is released."
+  def pull_moment(moment_id, puller_surface), do: Moments.pull(moment_id, puller_surface)
+
+  @doc "The ACP file-drop leg for a moment (marked transport, never the governed path)."
+  def file_drop_moment(moment_id, workspace_root), do: Moments.file_drop(moment_id, workspace_root)
+
+  @doc "Receiver obligations 1–2 for a pulled moment: verify its evidence, file the received receipt."
+  def file_teachable_receipt(moment, receiver_surface), do: Moments.verify_and_file(moment, receiver_surface)
+
+  @doc "Receiver obligation 3 (act): ledger the application; a scored receiver episode credits the source downstream."
+  def record_teachable_application(moment, receiver_episode_id, opts \\ []),
+    do: Moments.record_application(moment, receiver_episode_id, opts)
+
+  @doc "Receiver obligation 3 (decline): ledger the decline with its reason."
+  def record_teachable_decline(moment, receiver_surface, reason),
+    do: Moments.record_decline(moment, receiver_surface, reason)
+
+  # ------------------------------------------------------------------
+  # Learnt Lessons (§4 — Wave 5)
+
+  @doc "Mint a Learnt Lesson with its relationship links. See `Lessons.mint/1`."
+  def mint_lesson(attrs), do: Lessons.mint(attrs)
+
+  @doc "The episode-close review (§4.3): fail/partial closes mint from a draft; an unsurprising pass mints nothing."
+  def review_episode(episode_id, draft \\ nil), do: Lessons.review_episode(episode_id, draft)
+
+  @doc "One lesson with its link rows."
+  def fetch_lesson(lesson_id), do: Lessons.fetch(lesson_id)
+
+  @doc "The supersedes chain for a lesson, newest first."
+  def lesson_chain(lesson_id), do: Lessons.fetch_chain(lesson_id)
+
+  @doc "The lesson leg of the task-start read (§4.4): lessons applying to the given classes/tags."
+  def consult_lessons(tags), do: Lessons.consult_lessons(tags)
+
+  # ------------------------------------------------------------------
   # Efficacy (§2)
 
   @doc """

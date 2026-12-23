@@ -44,6 +44,17 @@ defmodule OmegaHost.Continuum.Flow do
     GenServer.call(__MODULE__, {:publish_transition, "continuum.machine." <> node_id, payload}, 30_000)
   end
 
+  @doc """
+  Publish one event to an arbitrary subject in the stream's
+  `continuum.>` space with a JetStream ack (the teachable
+  announce, Learning Continuum Wave 5: `continuum.teachable.*`).
+  Payloads are refs, never bodies (taxonomy: what does NOT go
+  on the flow). Returns `{:ok, seq}` or `{:error, reason}`.
+  """
+  def publish_event(subject, payload) do
+    GenServer.call(__MODULE__, {:publish_event, subject, payload}, 30_000)
+  end
+
   @doc "Publish a graph-level announcement (taxonomy: `continuum.graph.<graph_id>`)."
   def announce(graph_id, kind, detail) do
     payload = %{
@@ -103,6 +114,14 @@ defmodule OmegaHost.Continuum.Flow do
   end
 
   def handle_call({:publish_transition, subject, payload}, _from, %{conn: conn} = state) do
+    {:reply, js_publish(conn, subject, Jason.encode!(payload)), state}
+  end
+
+  def handle_call({:publish_event, _subject, _payload}, _from, %{conn: nil} = state) do
+    {:reply, {:error, :flow_unavailable}, state}
+  end
+
+  def handle_call({:publish_event, subject, payload}, _from, %{conn: conn} = state) do
     {:reply, js_publish(conn, subject, Jason.encode!(payload)), state}
   end
 
