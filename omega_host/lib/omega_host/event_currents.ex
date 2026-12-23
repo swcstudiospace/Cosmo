@@ -183,17 +183,29 @@ defmodule OmegaHost.EventCurrents do
   registry row) so the pure shape is testable with the plane
   disabled; the default writes through the ledger.
   """
-  def define_stream(attrs, opts \\ []) do
-    if Registry.valid_segment?(attrs["stream_id"]) do
-      do_define_stream(attrs, opts)
-    else
-      {:error, :invalid_stream_id}
+  def define_stream(attrs, opts \\ [])
+
+  def define_stream(attrs, opts) when is_map(attrs) do
+    cond do
+      not Registry.valid_segment?(attrs["stream_id"]) ->
+        {:error, :invalid_stream_id}
+
+      not is_nil(attrs["schema_content"]) and not is_binary(attrs["schema_content"]) ->
+        {:error, :invalid_schema_content}
+
+      not is_nil(attrs["subject_pattern"]) and not is_binary(attrs["subject_pattern"]) ->
+        {:error, :invalid_subject_pattern}
+
+      true ->
+        do_define_stream(attrs, opts)
     end
   end
 
+  def define_stream(_attrs, _opts), do: {:error, :invalid_stream_id}
+
   defp do_define_stream(attrs, opts) do
     attrs =
-      if attrs["schema_content"] do
+      if is_binary(attrs["schema_content"]) do
         digest =
           :crypto.hash(:sha256, attrs["schema_content"])
           |> Base.encode16(case: :lower)
@@ -265,8 +277,10 @@ defmodule OmegaHost.EventCurrents do
       :ok
     else
       other ->
-        compensate_define(row, pre_existing)
-        other
+        case compensate_define(row, pre_existing) do
+          :ok -> other
+          {:error, _} = compensation_error -> compensation_error
+        end
     end
   end
 
@@ -274,30 +288,29 @@ defmodule OmegaHost.EventCurrents do
   # the define receipt, and any graph/policy rows this call created
   # (rows that pre-existed — incl. the shared host policy — stand).
   defp compensate_define(row, pre_existing) do
-    Ledger.exec(
-      "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
-        "AND graph_id = '#{Ledger.esc(row["graph_id"])}'"
-    )
+    # Check every delete; surface compensation failure instead of
+    # silently leaving partial state. Graph/policy rows are only
+    # deleted when this call created them (pre_existing snapshot);
+    # the shared host policy is never deleted when pre-existing.
+    deletes =
+      [
+        "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
+          "AND graph_id = '#{Ledger.esc(row["graph_id"])}'",
+        "DELETE FROM continuum_receipts WHERE receipt_id = " <>
+          "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
+          "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
+      ] ++
+        (if pre_existing.graph, do: [], else: ["DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"]) ++
+        (if pre_existing.stream_policy,
+           do: [],
+           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"]) ++
+        (if pre_existing.host_policy,
+           do: [],
+           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(@host_graph)}'"])
 
-    Ledger.exec(
-      "DELETE FROM continuum_receipts WHERE receipt_id = " <>
-        "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
-        "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
-    )
+    failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
 
-    unless pre_existing.graph do
-      Ledger.exec("DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'")
-    end
-
-    unless pre_existing.stream_policy do
-      Ledger.exec("DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'")
-    end
-
-    unless pre_existing.host_policy do
-      Ledger.exec("DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(@host_graph)}'")
-    end
-
-    :ok
+    if failures == [], do: :ok, else: {:error, {:compensation_failed, length(failures)}}
   end
 
   defp graph_exists?(graph_id) do
@@ -419,7 +432,8 @@ defmodule OmegaHost.EventCurrents do
   # predecessor (excluding this epoch's own row) and require an
   # exact reproduction, so a forged/regressed pass cannot LAND.
   defp reverified_checkpoint(node_id, row, receipt) do
-    with {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
+    with {:ok, subject_pattern} <- registered_subject_pattern(node_id),
+         {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
          {:ok, previous} <- proven_predecessor(row, node_id),
          :ok <-
            Checkpoint.reverify_evidence(
@@ -436,7 +450,7 @@ defmodule OmegaHost.EventCurrents do
              },
              row["receipt_id"],
              previous,
-             subject_pattern: registered_subject_pattern(node_id)
+             subject_pattern: subject_pattern
            ) do
       :ok
     else
@@ -454,14 +468,15 @@ defmodule OmegaHost.EventCurrents do
 
   defp registered_subject_pattern(node_id) do
     case stream_of(node_id) && Registry.fetch_stream(stream_of(node_id)) do
-      {:ok, stream_row} -> stream_row["subject_pattern"]
-      _ -> nil
+      {:ok, stream_row} -> {:ok, stream_row["subject_pattern"]}
+      _ -> if Ledger.enabled?(), do: {:error, :stream_not_defined}, else: {:ok, nil}
     end
   end
 
   defp bound_row?(row, node_id, receipt_id) do
     if row["epoch_node_id"] == node_id and row["receipt_id"] == receipt_id and
-         is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"]) do
+         is_integer(row["stream_seq"]) and row["stream_seq"] >= 0 and
+         is_integer(row["consumer_seq"]) and row["consumer_seq"] >= 0 do
       :ok
     else
       {:refused, "no proven checkpoint row for #{node_id} under receipt #{receipt_id}"}

@@ -138,9 +138,9 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   defp valid_sha256?(value), do: Regex.match?(~r/^[0-9a-f]{64}$/, value)
 
-  @doc "True for a single id segment: non-empty binary with no `/`, whitespace, or `.`/`..`."
+  @doc "True for a single id segment: non-empty binary with no `/`, whitespace, `.`, or NATS wildcards `*`/`>`."
   def valid_segment?(value) when is_binary(value) do
-    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/]/, value)
+    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>]/, value)
   end
 
   def valid_segment?(_value), do: false

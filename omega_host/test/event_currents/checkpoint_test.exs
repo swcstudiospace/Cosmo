@@ -369,4 +369,25 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     {:ok, back, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:02:00.000Z"})
     assert Machine.state(back) == "gated"
   end
+
+  test "F-1/F-4: '>' requires a token; negative sequences never pass" do
+    refute Checkpoint.subject_matches_pattern?("orders", "orders.>")
+    refute Checkpoint.subject_matches_pattern?("", ">")
+    refute Checkpoint.subject_matches_pattern?("orders..events", "orders.>")
+    assert Checkpoint.subject_matches_pattern?("orders.events", "orders.>")
+    assert Checkpoint.subject_matches_pattern?("orders.events.v1", "orders.>")
+
+    v =
+      Checkpoint.verify(
+        input(%{
+          "window_start" => -1,
+          "window_end" => -1,
+          "claimed" => %{"stream_seq" => -5, "consumer_seq" => -1},
+          "observed" => %{"stream_seq" => -5, "consumer_seq" => -1}
+        })
+      )
+
+    assert v["verdict"] == "fail"
+    assert v["checkpoint"] == nil
+  end
 end

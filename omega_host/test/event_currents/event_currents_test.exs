@@ -411,4 +411,17 @@ defmodule OmegaHost.EventCurrentsTest do
     assert length(rows2) == 2
     assert Checkpoint.monotone_sequence?(rows2)
   end
+
+  test "F-5/F-7: non-binary schema_content errors (no crash); dotted/wildcard segments rejected" do
+    assert {:error, :invalid_schema_content} =
+             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_content" => 123}, persist_fun: fn _ -> :ok end)
+
+    assert {:error, :invalid_stream_id} =
+             EventCurrents.define_stream(%{"stream_id" => "orders.>"}, persist_fun: fn _ -> :ok end)
+
+    refute Registry.valid_segment?("a.b")
+    refute Registry.valid_segment?("a*")
+    refute Registry.valid_segment?("a>")
+    assert Registry.valid_segment?("orders-1_east")
+  end
 end

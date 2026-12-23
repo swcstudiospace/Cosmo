@@ -72,12 +72,29 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   greater than the predecessor's (no regression, no re-delivery
   counted twice). Returns `:ok` or `{:refused, why}`.
   """
-  def monotonicity_check(nil, _window_start, _consumer_seq), do: :ok
+  defp non_neg_int?(v), do: is_integer(v) and v >= 0
+
+  defp previous_seqs_ok?(nil), do: true
+  defp previous_seqs_ok?(%{} = p), do: non_neg_int?(p["consumer_seq"]) and (is_nil(p["stream_seq"]) or non_neg_int?(p["stream_seq"]))
+  defp previous_seqs_ok?(_), do: false
+
+  def monotonicity_check(nil, window_start, consumer_seq) do
+    if non_neg_int?(window_start) and non_neg_int?(consumer_seq),
+      do: :ok,
+      else: {:refused, "[PROPOSED checkpoint monotonicity] sequences must be non-negative integers"}
+  end
 
   def monotonicity_check(previous, window_start, consumer_seq) do
     prev_seq = previous["consumer_seq"]
 
     cond do
+      not (is_integer(window_start) and window_start >= 0 and is_integer(consumer_seq) and
+             consumer_seq >= 0 and is_integer(prev_seq) and prev_seq >= 0) ->
+        {:refused,
+         "[PROPOSED checkpoint monotonicity] sequences must be non-negative integers: " <>
+           "window_start=#{inspect(window_start)} consumer_seq=#{inspect(consumer_seq)} previous=#{inspect(prev_seq)}"}
+
+
       window_start != prev_seq ->
         {:refused,
          "[PROPOSED checkpoint monotonicity] window start #{inspect(window_start)} does not equal " <>
@@ -102,7 +119,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     rows
     |> Enum.map(& &1["consumer_seq"])
     |> Enum.chunk_every(2, 1, :discard)
-    |> Enum.all?(fn [a, b] -> is_integer(a) and is_integer(b) and b > a end)
+    |> Enum.all?(fn [a, b] -> is_integer(a) and a >= 0 and is_integer(b) and b >= 0 and b > a end) and
+      Enum.all?(rows, fn r -> is_integer(r["consumer_seq"]) and r["consumer_seq"] >= 0 end)
   end
 
   # ------------------------------------------------------------------
@@ -155,16 +173,18 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       %{
         "name" => "window-bounds",
         "result" =>
-          if(is_integer(window_start) and is_integer(window_end) and window_end >= window_start,
-            do: "pass",
-            else: "fail"
-          )
+          if(is_integer(window_start) and window_start >= 0 and is_integer(window_end) and
+               window_end >= 0 and window_end >= window_start,
+             do: "pass",
+             else: "fail"
+           )
       },
       %{
         "name" => "integer-sequences",
         "result" =>
-          if(is_integer(claimed["stream_seq"]) and is_integer(claimed["consumer_seq"]) and
-               is_integer(observed["stream_seq"]) and is_integer(observed["consumer_seq"]),
+          if(non_neg_int?(claimed["stream_seq"]) and non_neg_int?(claimed["consumer_seq"]) and
+               non_neg_int?(observed["stream_seq"]) and non_neg_int?(observed["consumer_seq"]) and
+               previous_seqs_ok?(input["previous"]),
              do: "pass",
              else: "fail"
            )
@@ -275,13 +295,17 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   def subject_matches_pattern?(subject, pattern) when is_binary(subject) and is_binary(pattern) do
     s = String.split(subject, ".")
     p = String.split(pattern, ".")
-    match_tokens(s, p)
+
+    subject != "" and pattern != "" and
+      Enum.all?(s, &(&1 != "")) and Enum.all?(p, &(&1 != "")) and
+      match_tokens(s, p)
   end
 
   def subject_matches_pattern?(_, _), do: false
 
   defp match_tokens([], []), do: true
-  defp match_tokens(_, [">"]), do: true
+  # `>` requires at least one subject token (NATS semantics).
+  defp match_tokens([_ | _], [">"]), do: true
   defp match_tokens([x | xs], [t | ts]) when t == "*" or t == x, do: match_tokens(xs, ts)
   defp match_tokens(_, _), do: false
 
@@ -349,12 +373,14 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
            :ok <- Store.ensure_tables(),
            :ok <- evidence_binding_ok?(verification, node_id),
            {:ok, previous} <- seed_previous(node_id),
+           {:ok, subject_pattern} <- seed_pattern_checked(verification["detail"]),
            :ok <-
              reverify_evidence(verification, receipt_id, previous,
-               subject_pattern: seed_subject_pattern(verification["detail"])
+               subject_pattern: subject_pattern
              ),
            :ok <- checkpoint_writable?(node_id),
            {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
+           :ok <- seed_preflight_ok?(verification, {:ok, previous}),
            :ok <- Store.insert_outcome(validated),
            {:ok, _seeded} <-
              Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id),
@@ -391,15 +417,24 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   end
 
   defp seed_subject_pattern(detail) do
+    case seed_pattern_checked(detail) do
+      {:ok, pattern} -> pattern
+      _ -> nil
+    end
+  end
+
+  # Fail closed on the live plane: a missing/unreadable stream must
+  # not drop pattern binding (nil would be treated as "no pattern").
+  defp seed_pattern_checked(detail) do
     case detail && epoch_parts(detail["epoch_node_id"]) do
       {stream, _consumer} ->
         case Registry.fetch_stream(stream) do
-          {:ok, row} -> row["subject_pattern"]
-          _ -> nil
+          {:ok, row} -> {:ok, row["subject_pattern"]}
+          _ -> if Ledger.enabled?(), do: {:error, :stream_not_defined}, else: {:ok, nil}
         end
 
       _ ->
-        nil
+        if Ledger.enabled?(), do: {:error, :evidence_not_bound_to_target}, else: {:ok, nil}
     end
   end
 
@@ -464,18 +499,40 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   def reverify_evidence(_verification, _receipt_id, _previous, _opts),
     do: {:error, :evidence_not_reverified}
 
-  # All binding/validation happens before any write; rows are then
-  # written checkpoint-first so a duplicate/unproven row fails
-  # before receipt/outcome exist, and any later failure rolls the
-  # already-written rows back — no reusable pass evidence is left
-  # for an epoch that never landed.
+  # All binding/validation and insert preflight (duplicate,
+  # monotonicity, non-negative) happens before any write — the
+  # checkpoint row itself must follow its verifier receipt/outcome
+  # (Registry.verifier_bound?/1), so any later insert failure rolls
+  # the already-written rows back — no reusable pass evidence is
+  # left for an epoch that never landed.
+  defp seed_preflight_ok?(verification, {:ok, previous}) do
+    row = verification["checkpoint"]
+    detail = verification["detail"] || %{}
+
+    cond do
+      not is_nil(row) and
+          not (non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"])) ->
+        {:error, :invalid_checkpoint_sequences}
+
+      not is_nil(row) and not is_nil(previous) and
+          not (non_neg_int?(previous["consumer_seq"]) and
+                 row["consumer_seq"] > previous["consumer_seq"] and
+                 detail["window_start"] == previous["consumer_seq"]) ->
+        {:error, :checkpoint_not_monotonic}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp seed_preflight_ok?(_verification, _other), do: {:error, :predecessor_unreadable}
   defp evidence_binding_ok?(verification, node_id) do
     detail = verification["detail"] || %{}
 
     checkpoint_ok =
       case verification["checkpoint"] do
         nil -> verification["verdict"] != "pass"
-        %{} = row -> row["epoch_node_id"] == node_id and is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"])
+        %{} = row -> row["epoch_node_id"] == node_id and non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"])
       end
 
     if detail["epoch_node_id"] == node_id and checkpoint_ok do
@@ -501,6 +558,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       not_landed =
         case Ledger.fetch_snapshot(node_id) do
           {:ok, snap} -> not (snap["status"] == "done" or snap["value"] == "landed")
+          # Unpersisted node: no snapshot row means it cannot be landed.
+          :none -> true
           _ -> false
         end
 
@@ -570,9 +629,6 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
       true ->
         case LandGuard.check(node_id, evidence_ref, guard_opts(opts)) do
-          :ok when not is_nil(node_id) and false ->
-            {:refused, "unreachable", machine}
-
           :ok ->
             cond do
               not outcome_bound?(node_id, evidence_ref, opts) ->
@@ -605,10 +661,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # with no outcome row keep the kernel's behaviour.)
   defp outcome_bound?(node_id, evidence_ref, opts) do
     outcome_fun = Keyword.get(opts, :outcome_fun, &Store.fetch_outcome/1)
+    policy_fun = Keyword.get(opts, :policy_fun, &Store.policy/1)
+    outcome_typed = (try do policy_fun.(Continuum.graph_of(node_id)) rescue _ -> nil end) == "outcome-typed"
 
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       nil ->
-        true
+        not outcome_typed
 
       id ->
         case outcome_fun.(id) do
@@ -616,10 +674,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             Enum.all?(~w(node_id episode_id artefact_ref), fn field ->
               value = outcome[field]
               is_nil(value) or value == "" or value == node_id
-            end)
+            end) and
+              (not outcome_typed or
+                 (outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"]))
 
           _ ->
-            true
+            not outcome_typed
         end
     end
   end
@@ -633,9 +693,33 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
            {:ok, row} <- Registry.fetch_checkpoint(node_id),
            true <- row["receipt_id"] == id,
-           true <- is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"]),
+           true <- non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]),
            {_stream, consumer} <- epoch_parts(node_id),
-           true <- row["subscription"] == "sub-" <> consumer do
+           true <- row["subscription"] == "sub-" <> consumer,
+           {:ok, receipt} <- Ledger.fetch_receipt(id),
+           true <- receipt["tool"] == @tool and receipt["outcome"] == "pass" and
+                     receipt["correlation_id"] == node_id,
+           {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
+           true <- detail["epoch_node_id"] == node_id and
+                     detail["observed_stream_seq"] == row["stream_seq"] and
+                     detail["observed_consumer_seq"] == row["consumer_seq"] and
+                     detail["window_start"] != nil and detail["window_end"] == detail["observed_consumer_seq"] and
+                     is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")),
+           {:ok, previous} <-
+             (case Registry.predecessor_for(row["subscription"], row["consumer_seq"], node_id) do
+                {:ok, p} -> {:ok, p}
+                :none -> {:ok, nil}
+                {:error, _} -> {:error, :predecessor_unreadable}
+              end),
+           {:ok, pattern} <- seed_pattern_checked(detail),
+           :ok <-
+             reverify_evidence(
+               %{"tool" => receipt["tool"], "outcome" => receipt["outcome"], "verdict" => receipt["outcome"],
+                 "checks" => detail["checks"],
+                 "failing" => for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
+                 "gap" => detail["gap"], "detail" => detail, "checkpoint" => row, "at" => detail["verified_at"]},
+               id, previous, subject_pattern: pattern
+             ) do
         true
       else
         _ -> false
