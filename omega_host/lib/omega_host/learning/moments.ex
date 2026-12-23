@@ -389,12 +389,7 @@ defmodule OmegaHost.Learning.Moments do
   end
 
   defp do_verify_and_file(moment, receiver_surface) do
-    broken =
-      if Ledger.enabled?() do
-        Enum.reject(moment["evidence_refs"] || [], &(Ledger.resolve_evidence(&1) != :unresolvable))
-      else
-        []
-      end
+    broken = Enum.reject(moment["evidence_refs"] || [], &(Ledger.resolve_evidence(&1) != :unresolvable))
 
     content =
       case ContentPolicy.check_body(moment["lesson"] || %{}) do
@@ -409,21 +404,17 @@ defmodule OmegaHost.Learning.Moments do
         true -> "accepted"
       end
 
-    if Ledger.enabled?() do
-      detail =
-        Jason.encode!(%{
-          "moment_id" => moment["moment_id"],
-          "receiver" => receiver_surface,
-          "verdict" => verdict,
-          "broken_refs" => broken
-        })
+    detail =
+      Jason.encode!(%{
+        "moment_id" => moment["moment_id"],
+        "receiver" => receiver_surface,
+        "verdict" => verdict,
+        "broken_refs" => broken
+      })
 
-      case Ledger.seed_receipt(new_id("tmr"), "learning.teachable.received", verdict, detail, moment["moment_id"]) do
-        :ok -> {:ok, verdict}
-        {:error, _} = error -> error
-      end
-    else
-      {:ok, verdict}
+    case Ledger.seed_receipt(new_id("tmr"), "learning.teachable.received", verdict, detail, moment["moment_id"]) do
+      :ok -> {:ok, verdict}
+      {:error, _} = error -> error
     end
   end
 

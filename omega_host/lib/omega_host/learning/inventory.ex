@@ -62,7 +62,7 @@ defmodule OmegaHost.Learning.Inventory do
 
   @doc "The entry whose declared tags contain `tag`, or `:none` (pure over a snapshot). Archived entries are never a present capability."
   def match_tag(%{"entries" => entries}, tag) do
-    case Enum.find(entries, &(tag in &1["tags"] and &1["state"] != "archived")) do
+    case Enum.find(entries, &(tag in &1["tags"] and &1["state"] not in ["archived", "shadow"])) do
       nil -> :none
       entry -> {:ok, entry}
     end

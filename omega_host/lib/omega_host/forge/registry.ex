@@ -58,13 +58,12 @@ defmodule OmegaHost.Forge.Registry do
     dir = Path.join(OmegaHost.Forge.promoted_root(), tool)
     file = Path.join(dir, tool <> ".ex")
 
+    _ = file
+
     with {:ok, row} <- Store.registry_for(tool),
-         :ok <- check_promoted_bytes(dir, row),
-         {:ok, mod} <- load_module(file, tool),
-         true <- function_exported?(mod, :run, 1) do
-      run_contained(mod, args)
+         :ok <- check_promoted_bytes(dir, row) do
+      OmegaHost.Forge.Verifier.invoke_candidate(dir, tool, args)
     else
-      false -> {:error, "forged tool #{tool}: promoted module does not export run/1"}
       {:error, _} = error -> error
     end
   end
@@ -151,8 +150,12 @@ defmodule OmegaHost.Forge.Registry do
     end
   end
 
-  defp compile(files, artefact_id, hash, file) do
-    compiled = Enum.flat_map(files, &Code.compile_file/1)
+  defp compile(_files, _artefact_id, _hash, _file) do
+    {:error, "refusing to compile candidate code in the host VM — promotion/invoke runs in the sandbox subprocess (F-35)"}
+  end
+
+  defp compile_unused(files, artefact_id, hash, file) do
+    compiled = Enum.flat_map(files, &Code.compile_string(File.read!(hd(files))))
     mods = Enum.map(compiled, fn {mod, _} -> mod end)
 
     mod =

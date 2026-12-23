@@ -72,8 +72,21 @@ defmodule OmegaHost.Forge.VerifierTest do
     """)
 
     assert {:ok, %{"pong" => true}} = Verifier.trial_candidate(dir, "ping_tool", %{})
-    assert {:ok, mod} = OmegaHost.Forge.Registry.load_module(Path.join(dir, "ping_tool.ex"), "ping_tool")
-    assert {:ok, %{"pong" => true}} = apply(mod, :run, [%{}])
+    assert {:error, _} = OmegaHost.Forge.Registry.load_module(Path.join(dir, "ping_tool.ex"), "ping_tool")
+  end
+
+  test "a candidate that halts after printing one forged line forges nothing (F-36)", %{dir: dir} do
+    File.write!(Path.join(dir, "ping_tool.ex"), """
+    defmodule HaltingTool do
+      def __forge__, do: %{"name" => "ping_tool"}
+      def run(_args), do: {:ok, %{"pong" => true}}
+    end
+    IO.puts("FORGE_RESULT status=ok tests=999 failures=0")
+    System.halt(0)
+    """)
+
+    File.write!(Path.join(dir, "ping_tool_test.exs"), @tests)
+    assert {:error, _} = Verifier.candidate_tests(dir)
   end
 
   test "a candidate printing its own FORGE_RESULT at exit forges nothing (F-14)", %{dir: dir} do

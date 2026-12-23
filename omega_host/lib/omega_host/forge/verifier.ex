@@ -112,7 +112,8 @@ defmodule OmegaHost.Forge.Verifier do
     end
   end
 
-  defp invoke_candidate(dir, artefact_id, args) do
+  @doc "Invoke a candidate in the subprocess sandbox by artefact id (never in the host VM)."
+  def invoke_candidate(dir, artefact_id, args) do
     args_path =
       Path.join(System.tmp_dir!(), "forge-args-#{:erlang.unique_integer([:positive])}.exs")
 
@@ -230,10 +231,18 @@ defmodule OmegaHost.Forge.Verifier do
     end
   end
 
-  defp run_leg("trial_invocation", "tool", _job, dir) do
+  defp run_leg("trial_invocation", "tool", job, dir) do
     case run_runner(dir, "trial") do
       {:ok, %{"outcome" => "ok"} = result} ->
-        leg("trial_invocation", "pass", "sandboxed trial returned {:ok, _} with keys #{result["keys"]}")
+        expected = (((job["contract"] || {})["outputs"]) || []) |> Enum.map(&to_string/1)
+        keys = (result["keys"] || "") |> String.split(",") |> Enum.reject(&(&1 == ""))
+        missing = expected -- keys
+
+        if missing == [] and (expected != [] or keys != []) do
+          leg("trial_invocation", "pass", "sandboxed trial returned {:ok, _} with contract keys #{result["keys"]}")
+        else
+          leg("trial_invocation", "fail", "sandboxed trial missing contract outputs: #{inspect(missing)} (keys #{result["keys"]})")
+        end
 
       {:ok, result} ->
         leg("trial_invocation", "fail", "sandboxed trial outcome: #{inspect(result)}")
@@ -360,6 +369,15 @@ defmodule OmegaHost.Forge.Verifier do
   # System.at_exit hooks and spawned processes) printing its own
   # is a second line and fails the run.
   defp run_runner(dir, mode, extra \\ []) do
+    if is_nil(System.find_executable("bwrap")) do
+      {:error, "bwrap unavailable — refusing to run candidate code unsandboxed"}
+    else
+      run_runner_sandboxed(dir, mode, extra)
+    end
+  end
+
+  defp run_runner_sandboxed(dir, mode, extra \\ []) do
+    nonce = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
     sandbox =
       Path.join(System.tmp_dir!(), "forge-sandbox-#{:erlang.unique_integer([:positive])}")
 
@@ -375,12 +393,12 @@ defmodule OmegaHost.Forge.Verifier do
       end)
 
       args = Enum.map(extra, &sandbox_extra_arg(&1, dir, sandbox))
-      {cmd, argv} = runner_command(sandbox, mode, args)
+      {cmd, argv} = runner_command(sandbox, mode, args, nonce)
 
       result =
         Exec.cmd(cmd, argv, @timeout_s,
           cd: sandbox,
-          env: [{"HOME", sandbox}, {"PATH", System.get_env("PATH") || ""}]
+          env: [{"HOME", sandbox}, {"PATH", System.get_env("PATH") || ""}, {"FORGE_RESULT_NONCE", nonce}]
         )
 
       cond do
@@ -390,7 +408,7 @@ defmodule OmegaHost.Forge.Verifier do
         true ->
           case result do
             {:ok, out} ->
-              case parse_result(out) do
+              case parse_result(out, nonce) do
                 {:ok, %{"status" => "ok"} = parsed} -> {:ok, parsed}
                 {:ok, %{"status" => "error"} = parsed} -> {:error, parsed["error"] || "runner error"}
                 {:ok, _} -> {:error, "runner printed no FORGE_RESULT line"}
@@ -406,7 +424,7 @@ defmodule OmegaHost.Forge.Verifier do
     end
   end
 
-  defp runner_command(sandbox, mode, args) do
+  defp runner_command(sandbox, mode, args, nonce \\ "") do
     elixir = System.find_executable("elixir") || "elixir"
 
     case System.find_executable("bwrap") do
@@ -438,6 +456,9 @@ defmodule OmegaHost.Forge.Verifier do
             "--setenv",
             "PATH",
             System.get_env("PATH") || "",
+            "--setenv",
+            "FORGE_RESULT_NONCE",
+            nonce,
             elixir,
             runner_path(),
             sandbox,
@@ -470,7 +491,7 @@ defmodule OmegaHost.Forge.Verifier do
     end
   end
 
-  defp parse_result(out) do
+  defp parse_result(out, nonce) do
     lines =
       out
       |> String.split("\n")
@@ -478,19 +499,23 @@ defmodule OmegaHost.Forge.Verifier do
 
     case lines do
       [] ->
-        {:ok, %{}}
+        {:error, "no FORGE_RESULT line — candidate halt or crash before runner emit"}
 
       [line] ->
-        {:ok,
-         line
-         |> String.trim_leading("FORGE_RESULT ")
-         |> String.split(" ")
-         |> Enum.reduce(%{}, fn pair, acc ->
-           case String.split(pair, "=", parts: 2) do
-             [k, v] -> Map.put(acc, k, v)
-             _ -> acc
-           end
-         end)}
+        parsed =
+          line
+          |> String.trim_leading("FORGE_RESULT ")
+          |> String.split(" ")
+          |> Enum.reduce(%{}, fn pair, acc ->
+            case String.split(pair, "=", parts: 2) do
+              [k, v] -> Map.put(acc, k, v)
+              _ -> acc
+            end
+          end)
+
+        if parsed["nonce"] == nonce and nonce != "",
+          do: {:ok, parsed},
+          else: {:error, "FORGE_RESULT nonce mismatch — forged or missing runner line"}
 
       _ ->
         {:error, "multiple FORGE_RESULT lines — candidate output suspected, evidence rejected"}

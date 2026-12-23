@@ -21,10 +21,13 @@
 [dir, mode | rest] = System.argv()
 
 emitted = :atomics.new(1, [])
+nonce = System.get_env("FORGE_RESULT_NONCE") || ""
+System.delete_env("FORGE_RESULT_NONCE")
 
 emit = fn kv ->
   if :atomics.get(emitted, 1) == 1, do: raise("FORGE_RESULT already emitted")
   :atomics.put(emitted, 1, 1)
+  kv = Map.put(kv, "nonce", nonce)
   line = Enum.map_join(kv, " ", fn {k, v} -> "#{k}=#{v}" end)
   IO.puts("FORGE_RESULT " <> line)
 end

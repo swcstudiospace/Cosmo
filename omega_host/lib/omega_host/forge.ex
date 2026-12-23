@@ -346,8 +346,50 @@ defmodule OmegaHost.Forge do
         {:error, "a skill candidate must stage SKILL.md"}
 
       true ->
-        :ok
+        if symlink_escape?(job, files) do
+          {:error, "candidate path escapes staging via a symlinked component"}
+        else
+          :ok
+        end
     end
+  end
+
+  defp symlink_escape?(job, files) do
+    dir = Path.expand(staging_dir(graph_id(job)))
+
+    Enum.any?(Map.keys(files), fn rel ->
+      target = Path.expand(Path.join(dir, rel))
+
+      components =
+        dir
+        |> Path.split()
+        |> Enum.reduce_while([], fn part, acc ->
+          path = Path.join(acc ++ [part])
+          {:cont, acc ++ [part]}
+          |> then(fn _ -> {:cont, acc ++ [part]} end)
+          |> case do
+            _ -> {:cont, acc ++ [part]}
+          end
+        end)
+
+      _ = components
+
+      prefix_ok? = String.starts_with?(target, dir <> "/")
+
+      symlinked? =
+        rel
+        |> String.split("/")
+        |> Enum.reduce_while(dir, fn part, acc_dir ->
+          p = Path.join(acc_dir, part)
+
+          case File.lstat(p) do
+            {:ok, %File.Stat{type: :symlink}} -> {:halt, true}
+            _ -> {:cont, p}
+          end
+        end)
+
+      not prefix_ok? or symlinked? == true
+    end)
   end
 
   @doc """
@@ -575,14 +617,23 @@ defmodule OmegaHost.Forge do
             graph_id
           )
 
-        reason =
-          "skill registration completes in Substrate's propose→PR pipeline (human merge, design §5.1); " <>
-            "host leg registered in shadow — held on that gate, not landed"
+        {:ok, outcome} =
+          record_stage_outcome(graph_id, "register", "verifier", "forge-skill-host-leg", "pass", [
+            "ledger://receipts/" <> handoff_id
+          ])
 
-        {:ok, _} = Harness.hold(node, reason)
+        {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
 
-        {:held_external_gate,
-         %{"graph_id" => graph_id, "node_id" => node, "handoff_receipt" => handoff_id, "reason" => reason}}
+        {:ok,
+         %{
+           "graph_id" => graph_id,
+           "node_id" => node,
+           "stage" => "register",
+           "state" => "landed",
+           "registry_state" => "shadow",
+           "external_handoff_receipt" => handoff_id,
+           "outcome_id" => outcome["outcome_id"]
+         }}
       else
         question =
           "§7.4 registration (category #{job["category"]}, risk #{job["risk_class"] || "R0"}): register forged tool " <>
@@ -599,7 +650,11 @@ defmodule OmegaHost.Forge do
 
   @doc "Consume the register gate's answer (tools): approve registers in shadow and lands the stage; reject leaves it held, unregistered."
   def register_answer(graph_id, decision, note \\ "") do
-    with {:ok, job} <- job_for(graph_id) do
+    with {:ok, job} <- job_for(graph_id),
+         :ok <-
+           if(decision == "approve",
+             do: verified_ref_for(graph_id) |> elem(0) |> then(fn :ok -> :ok; _ -> verified_ref_for(graph_id) |> elem(1) |> then(&{:error, &1}) end),
+             else: :ok) do
       node = stage_node(graph_id, "register")
 
       case Harness.answer_gate(node, decision, note) do
@@ -810,29 +865,31 @@ defmodule OmegaHost.Forge do
     with {:ok, job} <- job_for(graph_id),
          {:ok, row} <- registry_row(graph_id, job),
          :ok <- require_shadow(row),
-         :ok <- require_registered_candidate(row, graph_id) do
+         :ok <- require_registered_candidate(row, graph_id),
+         :ok <-
+           if(decision == "approve",
+             do: reassess_promotion(graph_id, job, row),
+             else: :ok) do
       node = stage_node(graph_id, "promote")
 
       case Harness.answer_gate(node, decision, note) do
         {:ok, _} ->
           if decision == "approve" do
-            # Re-check at answer time (not gate-open time): the row
-            # must still be in shadow, and the shadow evidence is
-            # reassessed now — a retirement in between wins.
             with {:ok, fresh_row} <- registry_row(graph_id, job),
                  :ok <- require_shadow(fresh_row),
+                 :ok <- require_registered_candidate(fresh_row, graph_id),
                  :ok <- reassess_promotion(graph_id, job, fresh_row) do
               do_promote_approve(graph_id, job, fresh_row, decision, note)
             end
           else
             {:held, %{"graph_id" => graph_id, "stage" => "promote", "state" => "held"}}
           end
-        end
       end
     end
   end
 
   defp do_promote_approve(graph_id, job, row, _decision, _note) do
+            node = stage_node(graph_id, "promote")
             {:ok, outcomes} = Store.outcomes_for_artefact(job["name"])
 
             shadow_refs =
@@ -941,27 +998,30 @@ defmodule OmegaHost.Forge do
             with {:ok, ref} <- answer_receipt_ref(node),
                  {:ok, outcome} <-
                    record_stage_outcome(graph_id, "retire", "gate", "hitl-relay/forge-retire", "pass", [ref]) do
-              true = Outcome.can_retire?(outcome)
-              now = OmegaHost.Continuum.iso_now()
+              if Outcome.can_retire?(outcome) do
+                now = OmegaHost.Continuum.iso_now()
 
-              :ok =
-                Store.upsert_registry(%{
-                  row
-                  | "state" => "archived",
-                    "note" => "retired through the gate; archiving is restorable, nothing deleted",
-                    "updated_at" => now
-                })
+                :ok =
+                  Store.upsert_registry(%{
+                    row
+                    | "state" => "archived",
+                      "note" => "retired through the gate; archiving is restorable, nothing deleted",
+                      "updated_at" => now
+                  })
 
-              {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
+                {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
 
-              {:ok,
-               %{
-                 "graph_id" => graph_id,
-                 "stage" => "retire",
-                 "state" => "landed",
-                 "registry_state" => "archived",
-                 "outcome_id" => outcome["outcome_id"]
-               }}
+                {:ok,
+                 %{
+                   "graph_id" => graph_id,
+                   "stage" => "retire",
+                   "state" => "landed",
+                   "registry_state" => "archived",
+                   "outcome_id" => outcome["outcome_id"]
+                 }}
+              else
+                {:error, {:cannot_retire, outcome["outcome_id"]}}
+              end
             end
           else
             {:held, %{"graph_id" => graph_id, "stage" => "retire", "state" => "held"}}
@@ -1078,8 +1138,22 @@ defmodule OmegaHost.Forge do
   defp require_shadow(%{"state" => "shadow"}), do: :ok
   defp require_shadow(row), do: {:error, {:not_in_shadow, row["state"]}}
 
+  defp bound_shadow_outcomes(outcomes, job, row) do
+    Enum.filter(outcomes, fn outcome ->
+      tele_ok? =
+        case Ledger.receipts_for_correlation(outcome["episode_id"], 200) do
+          {:ok, rows} -> Enum.any?(rows, &(&1["tool"] == job["name"]))
+          _ -> false
+        end
+
+      tele_ok? and (outcome["artefact_version"] in [nil, row["version"]]) and
+        (outcome["content_sha256"] in [nil, row["content_sha256"]])
+    end)
+  end
+
   defp reassess_promotion(graph_id, job, row) do
     with {:ok, outcomes} <- Store.outcomes_for_artefact(job["name"]) do
+      outcomes = bound_shadow_outcomes(outcomes, job, row)
       efficacy =
         case LStore.fetch_efficacy(job["kind"], job["name"], job["version"]) do
           {:ok, rec} -> rec
