@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0.0",
+  "name": "cli-anything-godot",
+  "description": "Agent-native CLI for Godot project management, scenes, exports, and GDScript execution via Godot 4 headless mode. Converted on intake from the cli-anything-godot 1.0.0 package SKILL.md (CLI-Anything, Apache-2.0).",
+  "body": {
+    "instructions": "<instructions># Godot Engine CLI\n\nAgent-native CLI for the Godot game engine. Manage projects, scenes, exports, and GDScript execution from the command line.\n\n## Installation\n\n```bash\npip install git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=godot/agent-harness\n```\n\n## Requirements\n\n- Godot 4.x on PATH (or set GODOT_BIN env var)\n\n## Commands\n\n### Project Management\n\n```bash\n# Create a new Godot project\ncli-anything-godot project create &lt;path&gt; [--name \"My Game\"]\n\n# Get project info (name, features, main scene)\ncli-anything-godot --json -p &lt;project&gt; project info\n\n# List all scenes\ncli-anything-godot --json -p &lt;project&gt; project scenes\n\n# List all scripts\ncli-anything-godot --json -p &lt;project&gt; project scripts\n\n# List all resources\ncli-anything-godot --json -p &lt;project&gt; project resources\n\n# Re-import project resources\ncli-anything-godot -p &lt;project&gt; project reimport\n```\n\n### Scene Operations\n\n```bash\n# Create a new scene with root node type\ncli-anything-godot -p &lt;project&gt; scene create scenes/Level1.tscn --root-type Node3D\n\n# Read scene structure (nodes, resources, connections)\ncli-anything-godot --json -p &lt;project&gt; scene read scenes/Level1.tscn\n\n# Add a child node to a scene\ncli-anything-godot -p &lt;project&gt; scene add-node scenes/Level1.tscn --name Player --type CharacterBody3D --parent .\n```\n\n### GDScript Execution\n\n```bash\n# Run a GDScript file (must extend SceneTree)\ncli-anything-godot -p &lt;project&gt; script run tools/build_navmesh.gd\n\n# Run inline GDScript code\ncli-anything-godot -p &lt;project&gt; script inline 'print(ProjectSettings.get_setting(\"application/config/name\"))'\n\n# Validate GDScript syntax\ncli-anything-godot -p &lt;project&gt; script validate scripts/player.gd\n```\n\n### Export\n\n```bash\n# List configured export presets\ncli-anything-godot --json -p &lt;project&gt; export presets\n\n# Export all presets\ncli-anything-godot -p &lt;project&gt; export build\n\n# Export a specific preset\ncli-anything-godot -p &lt;project&gt; export build --preset \"Windows Desktop\" --output build/game.exe\n```\n\n### Engine\n\n```bash\n# Check Godot availability and binary path\ncli-anything-godot --json engine status\n\n# Get engine version\ncli-anything-godot engine version\n```\n\n## JSON Mode\n\nAdd `--json` flag to any command for structured JSON output suitable for agent consumption:\n\n```bash\ncli-anything-godot --json -p ./my-game project info\n```\n\n## Interactive REPL\n\n```bash\ncli-anything-godot -p ./my-game session\n```</instructions>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T02:15:09.818175+11:00",
+    "converted_from": "/home/administrator/external-tools/cli-anything/venv/lib/python3.14/site-packages/cli_anything/godot/skills/SKILL.md",
+    "source_pack": "cli-anything-hub"
+  },
+  "referenced_files": [],
+  "links": [],
+  "tags": [
+    "host-priv-skills",
+    "core",
+    "cli-anything"
+  ]
+}
