@@ -8,11 +8,13 @@ name: host-ci
 # Python shelving (2026-12-23), every CI gate on this repo served the
 # Python build and no job ran the host suite at all.
 #
-# Runner: the estate pool serves the ubuntu-latest label (the same
-# routing omega-ci-smoke.yml proves end to end). Elixir/OTP and Cargo
-# come from the runner image, mirroring the estate server where elixir
-# and cargo are on PATH; the toolchain step fails loudly if either is
-# missing rather than letting the gate pass vacuously.
+# Runner: GitHub-hosted ubuntu-latest (the estate CI flip, 2026-12-24).
+# Elixir/OTP are NOT in the GitHub runner image, so the setup-beam step
+# installs the estate production toolchain (Elixir 1.20.5 / OTP 29,
+# matching the estate server; mix.exs floor is ~> 1.17). Cargo comes
+# from the runner image / $HOME/.cargo. The toolchain step still fails
+# loudly if anything is missing rather than letting the gate pass
+# vacuously.
 # Fork pull requests never reach the pool (job-level same-repository guard).
 
 on:
@@ -38,6 +40,11 @@ jobs:
         working-directory: omega_host
     steps:
       - uses: actions/checkout@v7
+      - name: setup Elixir/OTP
+        uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.20.5"
+          otp-version: "29"
       - name: toolchain
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
