@@ -93,21 +93,32 @@ def _claim_token_hash(d, plane=None):
         plane = PLANE
     if not d.get("claimed_by"):
         return ""
-    h = d.get("claim_token_hash") or ""
-    if h:
-        return h
+    # F-61: never trust a cached hash — verify against the latest
+    # seat.claimed for the CURRENT claimant and no later release.
     try:
         rows = plane.rows(
-            "SELECT payload FROM events WHERE dispatch_id='"
+            "SELECT seq, payload FROM events WHERE dispatch_id='"
             + sql_escape(d["dispatch_id"]) + "' AND event_class='seat.claimed' "
             "ORDER BY seq DESC LIMIT 1")
-        if rows:
-            h = json.loads(rows[0][0]).get("claim_token_hash", "") or ""
-            if h:
-                d["claim_token_hash"] = h
+        if not rows:
+            return ""
+        _seq, _p = int(rows[0][0]), json.loads(rows[0][1])
+        if _p.get("seat_id") != d["claimed_by"]:
+            return ""
+        _rel = plane.rows(
+            "SELECT seq FROM events WHERE dispatch_id='"
+            + sql_escape(d["dispatch_id"]) + "' AND event_class='seat.released' "
+            f"AND seq > {_seq} ORDER BY seq DESC LIMIT 1")
+        if _rel:
+            return ""
+        h = _p.get("claim_token_hash", "") or ""
+        if h and d.get("claim_token_hash") not in ("", h):
+            return ""
+        if h:
+            d["claim_token_hash"] = h
+        return h
     except Exception:  # noqa: BLE001
-        pass
-    return h
+        return ""
 
 
 def _check_claim_token(d, body, plane=None):
@@ -295,13 +306,19 @@ def transition(d, status=None, stage=None, plane=None, nats=None, **fields):
     d["version"] = int(_old["version"]) + 1
     d["updated_at"] = now_iso()
     try:
+        # F-61: persist first so CACHE/row/ledger never disagree for
+        # a reclaim racing the emit; roll back both on emit failure.
+        persist_dispatch(d, plane=plane)
         emit_event(d["dispatch_id"], "job.stage", "bridge",
                    {"status": d["status"], "stage": d["stage"],
                     "version": d["version"]}, plane=plane, nats=nats)
-        persist_dispatch(d, plane=plane)
     except Exception:
         d.clear()
         d.update(_old)
+        try:
+            persist_dispatch(d, plane=plane)
+        except Exception:  # noqa: BLE001
+            pass
         raise
     return d
 
@@ -1033,9 +1050,17 @@ class ProviderService:
                 try:
                     self._plane().query(
                         "DELETE FROM hitl WHERE hitl_id="
-                        f"'{sql_escape(hitl_id)}'", database=DB_NAME)
-                except Exception:  # noqa: BLE001
-                    pass
+                        f"'{sql_escape(hitl_id)}' AND status='OPEN'",
+                        database=DB_NAME)
+                except Exception as _del_e:  # noqa: BLE001 — F-68: surface it
+                    log_event("hitl_compensating_delete_failed",
+                              hitl_id=hitl_id, dispatch_id=dispatch_id,
+                              error=str(_del_e))
+                    raise Refusal(
+                        "UPSTREAM_ERROR",
+                        "hitl raise failed and compensating delete "
+                        "failed; orphan OPEN row may remain "
+                        f"({hitl_id}): {_del_e}", 503)
                 raise
         return 201, {"outcome": "parked", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, "error_code": "PARKED_HITL",
@@ -1121,12 +1146,13 @@ class ProviderService:
                              "answer_sha256": hashlib.sha256(
                                  answer.encode()).hexdigest(),
                              "channel": str(body.get("_channel", "http"))})
-            write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())
             self._plane().query(
                 "UPDATE hitl SET status='ANSWERED', "
                 f"answer='{sql_escape(answer)}', answered_at='{answered_at}', "
-                f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}'",
+                f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}' "
+                "AND status='OPEN'",
                 database=DB_NAME)
+            write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())
             if d["status"] == "WAITING_HITL":
                 # F-6: resume only when no other OPEN hitl remains
                 # on this dispatch (this one is now ANSWERED).
@@ -1222,18 +1248,22 @@ class ProviderService:
             raise Refusal(
                 "UPSTREAM_ERROR",
                 f"HITL answer refused by the XML structuring hook: {e}", 400)
+        # F-57: scan by dispatch+class only; match on PARSED JSON —
+        # never LIKE on serialized spacing/key order, never swallow.
         _seen = set()
         try:
             for _r in self._plane().rows(
                     "SELECT payload FROM events WHERE dispatch_id='"
                     f"{sql_escape(dispatch_id)}' AND "
-                    "event_class='hitl.answer.partial' AND payload LIKE "
-                    f"'%\"hitl_id\": \"{sql_escape(hitl_id)}\"%' "
-                    "ORDER BY seq ASC"):
+                    "event_class='hitl.answer.partial' ORDER BY seq ASC"):
                 _p = json.loads(_r[0])
-                _seen.add((_p.get("question_id"), _p.get("answer_sha256")))
-        except Exception:  # noqa: BLE001 — dedupe is best-effort
-            pass
+                if _p.get("hitl_id") == hitl_id:
+                    _seen.add((_p.get("question_id"), _p.get("answer_sha256")))
+        except Refusal:
+            raise
+        except Exception as _e:  # noqa: BLE001
+            raise Refusal("UPSTREAM_ERROR",
+                          f"hitl dedupe scan failed (fail-closed): {_e}", 503)
         # F-5: emit BEFORE audit/UPDATE: a failed emit/update leaves
         # the hitl OPEN/retryable, never ANSWERED-and-lost.
         ev = {}
@@ -1244,33 +1274,29 @@ class ProviderService:
                             principal, _pl)
         if complete:
             _found = None
+            _merged_snapshot = dict(merged)
             try:
-                # F-51: no LIMIT 500 — a final answer emitted >500
-                # events ago must still dedupe. Narrow by hitl_id in
-                # SQL instead, then compare answers exactly.
                 for _r in self._plane().rows(
                         "SELECT seq, payload, ts FROM events WHERE "
                         f"dispatch_id='{sql_escape(dispatch_id)}' AND "
-                        "event_class='hitl.answer' AND payload LIKE "
-                        f"'%\"hitl_id\": \"{sql_escape(hitl_id)}\"%' "
-                        "ORDER BY seq DESC"):
+                        "event_class='hitl.answer' ORDER BY seq DESC"):
                     _p = json.loads(_r[1])
                     if _p.get("hitl_id") == hitl_id \
-                            and _p.get("answers") == merged:
+                            and _p.get("answers") == _merged_snapshot:
                         _found = {"seq": int(_r[0]), "ts": _r[2]}
                         break
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as _e:  # noqa: BLE001 — F-57 fail-closed
+                raise Refusal("UPSTREAM_ERROR",
+                              f"hitl final dedupe scan failed: {_e}", 503)
             ev = _found or emit_event(
                 dispatch_id, "hitl.answer", principal, _final)
-        write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())  # F-9
         if complete:
             self._plane().query(
                 "UPDATE hitl SET status='ANSWERED', "
                 f"answer='{sql_escape(json.dumps(merged))}', "
                 f"answered_at='{answered_at}', "
                 f"answered_by='{principal}' "
-                f"WHERE hitl_id='{sql_escape(hitl_id)}'",
+                f"WHERE hitl_id='{sql_escape(hitl_id)}' AND status='OPEN'",
                 database=DB_NAME)
         else:
             self._plane().query(
@@ -1278,6 +1304,7 @@ class ProviderService:
                 f"answer='{sql_escape(json.dumps(merged))}' "
                 f"WHERE hitl_id='{sql_escape(hitl_id)}'",
                 database=DB_NAME)
+        write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())  # F-9, after UPDATE (F-58)
         if complete:
             if d["status"] == "WAITING_HITL":
                 # F-6: resume only when no other OPEN hitl remains.
@@ -1339,6 +1366,7 @@ class ProviderService:
                 _done["summary_xml"] = summary_xml_s
             transition(d, status=outcome.upper(), stage="done",
                        completed_at=now_iso(), summary=summary,
+                       claim_token_hash="",
                        plane=self._plane(), **_done)
             try:
                 (RUN / "seat-claims" / (re.sub(
@@ -1432,12 +1460,17 @@ class ProviderService:
                           "per-principal write ceiling reached", 429)
 
     def handle_post(self, path, principal, body):
-        # F-47/F-48: publish this instance's legs for the duration
-        # of the call so emit_event/transition paths threading no
-        # explicit plane still land on this instance, never on a
-        # module global overwritten by another instance.
-        _events_mod.PLANE_CTX.set(self._plane())
-        _events_mod.NATS_CTX.set(self._nats())
+        # F-59: publish per-call contextvars and RESET on exit so
+        # nested/next calls on this thread never inherit stale legs.
+        _ptok = _events_mod.PLANE_CTX.set(self._plane())
+        _ntok = _events_mod.NATS_CTX.set(self._nats())
+        try:
+            return self._handle_post_inner(path, principal, body)
+        finally:
+            _events_mod.PLANE_CTX.reset(_ptok)
+            _events_mod.NATS_CTX.reset(_ntok)
+
+    def _handle_post_inner(self, path, principal, body):
         self._enforce_write_ceiling(principal, path)
         if path == "/dispatch":
             return self._create_dispatch(principal, body)

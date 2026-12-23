@@ -58,8 +58,10 @@ def write_audit(principal, action, dispatch_id, detail="", plane=None):
             f"'{sql_escape(dispatch_id)}',"
             f"'{sql_escape(str(detail)[:300])}')",
             database=DB_NAME)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001 — F-58: never swallow silently
+        log(f"audit write failed (principal={principal} action={action} "
+            f"dispatch={dispatch_id}): {e}")
+        raise
 
 
 def write_receipt(correlation_id, caller, tool, outcome, duration_ms,

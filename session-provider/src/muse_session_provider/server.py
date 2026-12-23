@@ -14,7 +14,17 @@ from pathlib import Path
 
 def main():
     launcher = os.environ.get("KBRIDGE_LAUNCHER", "").strip()
-    if launcher and Path(launcher).exists():
+    # F-64: only the canonical host launcher under KBRIDGE_HOME is
+    # trusted — a seat-influenced env override must not exec arbitrary
+    # scripts as the service user.
+    _home = Path(os.environ.get(
+        "KBRIDGE_HOME",
+        str(Path.home() / "workspace" / "harness" / "kanbanos-bridge")))
+    _expected = (_home / "bridge.py").resolve()
+    if launcher and Path(launcher).exists() \
+            and Path(launcher).resolve() == _expected \
+            and Path(launcher).is_file() \
+            and not Path(launcher).is_symlink():
         # F-49: forward our own argv — discarding it silently dropped
         # every flag the service manager/installer passed through.
         os.execv(sys.executable,

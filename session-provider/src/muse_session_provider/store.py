@@ -104,7 +104,10 @@ def load_cache():
             "SELECT dispatch_id, payload FROM events "
             "WHERE event_class='dispatch.stats' ORDER BY seq ASC")
         for did, payload_s in srows or []:
-            if did in CACHE:
+            # F-66: only terminal dispatches recover stats — a failed
+            # _complete may have emitted stats for a non-terminal row.
+            if did in CACHE and CACHE[did].get("status") in (
+                    "COMPLETED", "FAILED", "CANCELLED"):
                 try:
                     p = json.loads(payload_s)
                 except (ValueError, TypeError):

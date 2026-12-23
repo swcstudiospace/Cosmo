@@ -197,9 +197,24 @@ def main(argv):
         .replace("<", "\\u003c") +
         "\n</seat_dispatch>\n"
     )
-    SEATS_DIR.mkdir(parents=True, exist_ok=True)
+    # F-62: refuse a symlinked seats dir; create seat file
+    # O_EXCL|O_NOFOLLOW at 0o600 (never follow a planted symlink,
+    # never leak the prompt world-readable).
+    if SEATS_DIR.is_symlink():
+        return fail("seats dir is a symlink; refusing to write")
+    SEATS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if SEATS_DIR.is_symlink() or not SEATS_DIR.is_dir():
+        return fail("seats dir is not a real directory; refusing to write")
     out_path = SEATS_DIR / f"{dispatch_id}.seat.md"
-    out_path.write_text(text)
+    _flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        _fd = os.open(out_path, _flags, 0o600)
+    except FileExistsError:
+        return fail(f"seat file already exists (possible symlink plant): {out_path}")
+    try:
+        os.write(_fd, text.encode())
+    finally:
+        os.close(_fd)
     digest = hashlib.sha256(text.encode()).hexdigest()
     print(json.dumps({"ok": True, "dispatch_id": dispatch_id,
                       "seat_id": seat_id, "path": str(out_path),

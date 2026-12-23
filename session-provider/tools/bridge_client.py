@@ -32,8 +32,19 @@ def save_claim_token(dispatch_id, tok):
     (tmp file opened O_CREAT|O_EXCL 600, then os.replace) for seat.py /
     host_exec.py; never printed."""
     p = claim_token_path(dispatch_id)
+    # F-63: validate parent — a pre-planted symlink/foreign/writable
+    # seat-claims dir must not redirect claim secrets.
+    import stat as _stat
+    if p.parent.is_symlink():
+        raise RuntimeError("seat-claims dir is a symlink; refusing to write claim token")
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _st = p.parent.lstat()
+    if _stat.S_ISLNK(_st.st_mode) or not _stat.S_ISDIR(_st.st_mode) \
+            or _st.st_uid != os.geteuid() or (_st.st_mode & 0o077):
+        raise RuntimeError("seat-claims dir is not a 0o700 dir owned by this uid; refusing")
     tmp = p.with_name(p.name + f".tmp{os.getpid()}")
+    if tmp.is_symlink():
+        raise RuntimeError("claim-token tmp path is a symlink; refusing")
     # F-24: O_EXCL (+O_NOFOLLOW where available) — a pre-planted
     # symlink/file at the predictable tmp path must fail, never be
     # followed/truncated, instead of leaking the claim secret.
@@ -43,7 +54,14 @@ def save_claim_token(dispatch_id, tok):
         os.write(fd, (tok + "\n").encode())
     finally:
         os.close(fd)
-    os.replace(tmp, p)
+    try:
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
     try:
         p.chmod(0o600)
     except OSError:

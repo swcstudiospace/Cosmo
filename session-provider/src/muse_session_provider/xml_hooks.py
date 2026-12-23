@@ -303,15 +303,25 @@ def _safe_parse(xml_text):
     # crafted nesting and hide a real DOCTYPE; use the markup-aware
     # scan above plus a parser-level check (docinfo.doctype) after
     # parsing with DTD loading/entities disabled.
-    if _markup_declares_dtd(str(xml_text)):
+    # F-65: hard size/depth ceilings regardless of DTD tricks
+    # (parameter entities, encoding variants) — parser limits alone
+    # do not bound stored-payload attacks.
+    _raw = str(xml_text)
+    if len(_raw.encode()) > 1_000_000:
+        raise PromptStructureError("XML document exceeds size ceiling")
+    if _markup_declares_dtd(_raw):
         raise PromptStructureError("XML DTD/entity declarations are refused")
     from lxml import etree
     parser = etree.XMLParser(resolve_entities=False, no_network=True,
                              load_dtd=False, dtd_validation=False,
-                             huge_tree=False)
-    doc = etree.fromstring(str(xml_text).encode(), parser=parser)
+                             huge_tree=False,
+                             max_depth=64)
+    doc = etree.fromstring(_raw.encode(), parser=parser)
     if doc.getroottree().docinfo.doctype:
         raise PromptStructureError("XML DTD/entity declarations are refused")
+    for _el in doc.iter():
+        if len(list(_el.iterancestors())) > 64:
+            raise PromptStructureError("XML document exceeds depth ceiling")
     return doc
 
 

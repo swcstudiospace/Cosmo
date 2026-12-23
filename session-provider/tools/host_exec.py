@@ -159,6 +159,26 @@ def main(argv):
               file=sys.stderr)
         return 70
     cmd = [resolved] + cmd[1:]
+    # F-55: same-uid children can read run/ secrets directly, so the
+    # denylist cannot separate principals. Fail closed unless the
+    # child will run as a distinct uid (root dropping privileges).
+    _seat_user_req = os.environ.get("KBRIDGE_HOST_EXEC_USER", "").strip()
+    if not _seat_user_req or os.geteuid() != 0:
+        print("host_exec: refused — KBRIDGE_HOST_EXEC_USER (distinct "
+              "seat uid) unset or wrapper not root; same-uid execution "
+              "would expose run/ secrets (F-55)", file=sys.stderr)
+        return 70
+    try:
+        import pwd as _pwd2
+        _seat_uid = _pwd2.getpwnam(_seat_user_req).pw_uid
+    except Exception:
+        print(f"host_exec: refused — unknown seat user "
+              f"{_seat_user_req!r} (F-55)", file=sys.stderr)
+        return 70
+    if _seat_uid == os.geteuid():
+        print("host_exec: refused — seat uid equals wrapper uid "
+              "(F-55)", file=sys.stderr)
+        return 70
     secret = host_exec_secret()
     if not secret:
         print("host_exec: wrapper secret unavailable; command NOT run "

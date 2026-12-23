@@ -43,10 +43,10 @@ health_gate() {  # port -> 0 when /health answers READY
 doctor() {
   local gaps=0
   echo "doctor: BASE=$BASE"
-  python3 -m py_compile "$BASE/src/muse_session_provider/provider.py" \
+  python3 -m py_compile "$SRC_DIR/muse_session_provider/provider.py" \
     && echo "ok: muse_session_provider compiles" || { echo "GAP: muse_session_provider does not compile"; gaps=$((gaps+1)); }
   for f in schemas/prompt-1.0.xsd schemas/event-1.0.xsd; do
-    [ -s "$BASE/$f" ] && echo "ok: $f present" || { echo "GAP: $f missing"; gaps=$((gaps+1)); }
+    [ -s "$SRC_DIR/../$f" ] && echo "ok: $f present" || { echo "GAP: $f missing"; gaps=$((gaps+1)); }
   done
   if [ -s "$BASE/run/bridge.env" ]; then
     for k in KBRIDGE_DB_URL KBRIDGE_NATS_HOST; do
@@ -77,7 +77,7 @@ doctor() {
 }
 
 newest_backup() {
-  ls -td "$BASE"/muse_session_provider.bak-* 2>/dev/null | head -1
+  ls -td "$(dirname "$SRC_DIR")"/muse_session_provider.bak-* "$BASE"/muse_session_provider.bak-* 2>/dev/null | head -1
 }
 
 rollback() {
@@ -88,8 +88,8 @@ rollback() {
     return 1
   fi
   echo "rollback: restoring $bak"
-  rm -rf "$BASE/src/muse_session_provider"
-  cp -a "$bak" "$BASE/src/muse_session_provider"
+  rm -rf "$SRC_DIR/muse_session_provider"
+  cp -a "$bak" "$SRC_DIR/muse_session_provider"
   systemctl restart harness-kanbanos-bridge.service
   if health_gate 18743 30 >/dev/null; then
     echo "rollback: live bridge READY on the restored build"
@@ -102,8 +102,8 @@ rollback() {
 canary() {
   local port="$1" ts bak canary_log canary_pid
   ts="$(date +%Y%m%d-%H%M%S)"
-  bak="$BASE/muse_session_provider.bak-$ts"
-  cp -a "$BASE/src/muse_session_provider" "$bak"
+  bak="$(dirname "$SRC_DIR")/muse_session_provider.bak-$ts"
+  cp -a "$SRC_DIR/muse_session_provider" "$bak"
   echo "canary: backup at $bak"
   canary_log="$BASE/logs/canary-$ts.log"
   (
@@ -114,7 +114,7 @@ canary() {
     KBRIDGE_PORT="$port" KBRIDGE_LINK_ENABLED=0 \
     KBRIDGE_TAILNET_IP="" KBRIDGE_RUN_DIR="$BASE/run" \
     PYTHONPATH="$SRC_DIR" \
-    KBRIDGE_LAUNCHER="${KBRIDGE_LAUNCHER:-$BASE/bridge.py}" \
+    KBRIDGE_LAUNCHER="$BASE/bridge.py" \
       python3 -m muse_session_provider.server
   ) >"$canary_log" 2>&1 &
   canary_pid=$!
@@ -216,10 +216,10 @@ TUNNEL_HOST="$(python3 -c "from urllib.parse import urlparse; import os; print(u
   # F-49: only bind a launcher that exists; a phantom bridge.py path
   # made the service exit 78 with nothing started. The host launcher
   # is VM-provided — warn loudly when it is absent instead.
-  if [ -f "${KBRIDGE_LAUNCHER:-$BASE/bridge.py}" ]; then
-    echo "KBRIDGE_LAUNCHER=${KBRIDGE_LAUNCHER:-$BASE/bridge.py}"
+  if [ -f "$BASE/bridge.py" ]; then
+    echo "KBRIDGE_LAUNCHER=$BASE/bridge.py"
   else
-    echo "WARNING: no host launcher at ${KBRIDGE_LAUNCHER:-$BASE/bridge.py} — muse_session_provider.server will refuse to serve (78) until the host bridge launcher is installed" >&2
+    echo "WARNING: no host launcher at $BASE/bridge.py — muse_session_provider.server will refuse to serve (78) until the host bridge launcher is installed" >&2
   fi
   if [ -n "$LINK_TLS_NAME" ]; then
     echo "KBRIDGE_LINK_TLS_NAME=$LINK_TLS_NAME"

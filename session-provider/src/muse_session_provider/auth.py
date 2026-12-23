@@ -82,6 +82,8 @@ def load_host_exec_secret():
         return ""
 
 
+import hmac as _hmac
+_TOKENS_LOCK = threading.Lock()
 TOKENS = load_tokens()
 
 
@@ -93,8 +95,15 @@ def principal_for(handler):
         tok = auth[7:].strip()
         if not tok:  # F-1: 'Bearer ' with nothing after it is no credential
             return None
+        # F-60: atomic snapshot swap under lock; constant-time
+        # compare over the snapshot (never the live global mid-loop).
         global TOKENS
-        TOKENS = load_tokens()  # token rotation without restart
-        return TOKENS.get(tok)
+        with _TOKENS_LOCK:
+            TOKENS = load_tokens()
+            _snap = TOKENS
+        for _known, _principal in _snap.items():
+            if _hmac.compare_digest(_known, tok):
+                return _principal
+        return None
     return None
 

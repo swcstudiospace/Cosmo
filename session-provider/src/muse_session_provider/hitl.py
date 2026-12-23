@@ -93,7 +93,8 @@ def sweep_hitl_expiry():
                     f"WHERE hitl_id='{sql_escape(hid)}' AND status='OPEN'",
                     database=DB_NAME)
                 emit_event(did, "hitl.expired", "bridge",
-                           {"hitl_id": hid, "timeout_s": HITL_TIMEOUT_S})
+                           {"hitl_id": hid, "timeout_s": HITL_TIMEOUT_S},
+                           plane=PLANE)
             log_event("hitl_expired", hitl_id=hid, dispatch_id=did)
             n += 1
     return n
@@ -161,7 +162,7 @@ def sweep_hitl_reminders():
         with STORE_LOCK:
             emit_event(did, "session.event", "bridge",
                        {"kind": "hitl_reminder", "hitl_id": hid,
-                        "age_s": int(age)})
+                        "age_s": int(age)}, plane=PLANE)
         log_event("hitl_reminder", hitl_id=hid, dispatch_id=did,
                   age_s=int(age))
         n += 1

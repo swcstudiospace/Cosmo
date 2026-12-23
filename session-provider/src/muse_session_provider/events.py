@@ -47,23 +47,27 @@ def emit_event(dispatch_id, cls, author, payload, plane=None, nats=None):
         PLANE_CTX.get() if PLANE_CTX.get() is not None else PLANE)
     _nats = nats if nats is not None else (
         NATS_CTX.get() if NATS_CTX.get() is not None else NATS)
-    with STORE_LOCK:
-        rows = _plane.rows(
-            f"SELECT max(seq) AS m FROM events WHERE dispatch_id='{sql_escape(dispatch_id)}'")
-        seq = int((rows[0][0] if rows and rows[0][0] is not None else 0)) + 1
-        ts = now_iso()
-        # Outbound XML hook: stamp the envelope before anything
-        # persists, so the Databend row, the JetStream copy and the
-        # link frame all carry the same payload. A payload that
-        # cannot be enveloped does not post (fail-closed).
-        payload = dict(payload)
-        payload.setdefault("schema_version", "1")
-        payload["xml"] = xml_event_envelope(
-            dispatch_id, cls, author, seq, ts, payload)
-        _plane.query(
-            "INSERT INTO events VALUES ("
-            f"'{sql_escape(dispatch_id)}',{seq},'{sql_escape(cls)}','{sql_escape(author)}',"
-            f"'{sql_escape(json.dumps(payload))}','{ts}')", database=DB_NAME)
+    # F-66: retry seq allocation+insert on cross-instance collision.
+    for _attempt in range(5):
+        with STORE_LOCK:
+            rows = _plane.rows(
+                f"SELECT max(seq) AS m FROM events WHERE dispatch_id='{sql_escape(dispatch_id)}'")
+            seq = int((rows[0][0] if rows and rows[0][0] is not None else 0)) + 1
+            ts = now_iso()
+            payload = dict(payload)
+            payload.setdefault("schema_version", "1")
+            payload["xml"] = xml_event_envelope(
+                dispatch_id, cls, author, seq, ts, payload)
+            try:
+                _plane.query(
+                    "INSERT INTO events VALUES ("
+                    f"'{sql_escape(dispatch_id)}',{seq},'{sql_escape(cls)}','{sql_escape(author)}',"
+                    f"'{sql_escape(json.dumps(payload))}','{ts}')", database=DB_NAME)
+            except Exception:
+                if _attempt >= 4:
+                    raise
+                continue
+            break
     ack = _nats.js_publish(f"kb.event.{dispatch_id}",
                           {"dispatch_id": dispatch_id, "seq": seq, "class": cls,
                            "author": author, "payload": payload, "ts": ts})
