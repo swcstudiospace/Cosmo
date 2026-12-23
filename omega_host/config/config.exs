@@ -70,6 +70,8 @@ config :omega_host, OmegaHost.Connections,
 # The connector surface (repoint serving leg): the bearer token lives
 # in a file on the host (mode 600, generated on the host, never
 # printed); only its path lives in config. Absent file = no surface.
+# No default principal (F-60): the operator must explicitly
+# configure `principal:` or per-token `token_principals:` (a map
+# from token string to principal); absent both, dispatch refuses.
 config :omega_host, OmegaHost.ConnectorSurface,
-  token_path: "~/.omega-host/connector-token",
-  principal: "connector"
+  token_path: "~/.omega-host/connector-token"

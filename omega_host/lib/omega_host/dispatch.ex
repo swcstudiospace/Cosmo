@@ -112,6 +112,7 @@ defmodule OmegaHost.Dispatch do
          :ok <- check_kill_switch(),
          {:ok, caller} <- validate_caller(Keyword.get(opts, :caller) || Keyword.get(opts, :principal)),
          :ok <- check_authenticated_caller(caller, opts),
+         :ok <- check_seat_allowlist(caller, seat),
          :ok <- require_ledger() do
       idem = String.trim(idempotency_key)
       reason = reason_for(seat, opts)
@@ -124,7 +125,7 @@ defmodule OmegaHost.Dispatch do
       with_origination_lock(fn ->
         case prepare_origination(seat, task, idem, caller, reason) do
           {:ok, {:duplicate, receipt}} -> {:ok, receipt}
-          {:ok, {:prepared, prepared}} -> publish_prepared(prepared)
+          {:ok, {:prepared, prepared}} -> publish_if_lock_owned(prepared)
           {:error, _} = error -> error
         end
       end)
@@ -193,6 +194,65 @@ defmodule OmegaHost.Dispatch do
       _ ->
         {:error, "dispatch: authenticated caller is malformed"}
     end
+  end
+
+  # F-60: per-principal seat allowlist. App-env
+  # `OmegaHost.Dispatch, principal_seats: %{principal => [seats]}`:
+  # when configured it is closed (principal/seat must be listed);
+  # wonder additionally always requires an explicit listing, even
+  # when no map is configured. The kill switch remains
+  # operator-engaged (unset = open) by design.
+  @doc false
+  def check_seat_allowlist(caller, seat, allowed_map \\ :config) do
+    allowed =
+      case allowed_map do
+        :config -> Application.get_env(:omega_host, __MODULE__, []) |> Keyword.get(:principal_seats)
+        m -> m
+      end
+
+    seats_for = fn ->
+      if is_map(allowed),
+        do: Map.get(allowed, caller) || Map.get(allowed, safe_atom(caller)),
+        else: nil
+    end
+
+    cond do
+      is_map(allowed) ->
+        if seat in (seats_for.() || []),
+          do: :ok,
+          else: {:error, "dispatch: principal #{inspect(caller)} is not allowlisted for seat #{inspect(seat)} (principal_seats configured)"}
+
+      seat == "wonder" ->
+        {:error, "dispatch: the wonder (escalation-only) seat requires the principal to be explicitly allowlisted for wonder (principal_seats)"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp safe_atom(nil), do: nil
+
+  defp safe_atom(s) do
+    String.to_existing_atom(s)
+  rescue
+    ArgumentError -> nil
+  end
+
+  # F-58 fencing: never publish if the :global lock expired/was
+  # lost mid-prepare (partition); preserve as publish_pending.
+  defp publish_if_lock_owned(prepared) do
+    if lock_still_owned?() do
+      publish_prepared(prepared)
+    else
+      mark_result = mark_publish_pending(prepared.dispatch_id)
+      note("publish_preserved", "origination lock lost before publish for #{prepared.dispatch_id}; rows preserved as publish_pending (mark: #{inspect(mark_result)})", prepared.correlation_id)
+      {:error, publish_preserved_error(:lock_lost, mark_result, prepared.dispatch_id)}
+    end
+  end
+
+  @doc false
+  def lock_still_owned? do
+    catch(:global.whereis_name({__MODULE__.OriginationLock, :cluster})) == self()
   end
 
   @lock_timeout_ms 30_000
@@ -499,7 +559,11 @@ defmodule OmegaHost.Dispatch do
   # publish_pending (F-48): reporting success for it would claim an
   # origination whose events were never published.
   @doc false
-  def duplicate_incomplete?(stage, event_count), do: stage != "publish_pending" and event_count < 2
+  # F-57: publish_pending is always incomplete — its intent was
+  # never confirmed delivered, so a duplicate receipt must not be
+  # reported as success regardless of how many events persisted.
+  def duplicate_incomplete?(stage, event_count),
+    do: stage == "publish_pending" or event_count < 2
 
   @doc false
   def duplicate_result(duplicate, event_count) do
@@ -794,10 +858,14 @@ defmodule OmegaHost.Dispatch do
   # (timeout, transport error) may mean the stream stored the
   # copy, so it is treated as ambiguous and the rows are preserved
   # (as publish_pending above).
-  defp ambiguous_publish_error?(:flow_unavailable), do: false
-  defp ambiguous_publish_error?(:bad_ack), do: false
-  defp ambiguous_publish_error?({:jetstream, _}), do: false
-  defp ambiguous_publish_error?(_reason), do: true
+  # F-59: :bad_ack is NOT definite — an unrecognised ack shape may
+  # mean the stream stored the copy with an ack we did not parse.
+  # Only a proven non-publish (no connection, or JetStream's own
+  # error ack rejecting the publish) is definite.
+  @doc false
+  def ambiguous_publish_error?(:flow_unavailable), do: false
+  def ambiguous_publish_error?({:jetstream, _}), do: false
+  def ambiguous_publish_error?(_reason), do: true
 
   defp next_seq(dispatch_id) do
     case Ledger.query("SELECT max(seq) AS m FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}'") do
@@ -857,18 +925,41 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
+  # F-56: count by parsed instant in Elixir, not lexicographic
+  # string comparison — rows written with different offsets/forms
+  # (Z vs +11:00) miscompare as strings and would undercount.
+  # Unparseable timestamps count toward the bound (fail-closed).
   defp count_last_hour do
-    cutoff =
-      DateTime.utc_now()
-      |> DateTime.add(11 * 3600 - 3600)
-      |> format_aedt()
+    case Ledger.query("SELECT created_at FROM dispatches") do
+      {:ok, rows} ->
+        stamps = Enum.map(rows, fn [ts | _] -> ts; row -> row end)
+        {:ok, count_within_hour(stamps, DateTime.utc_now())}
 
-    case Ledger.query("SELECT count() FROM dispatches WHERE created_at >= '#{cutoff}'") do
-      {:ok, [[n] | _]} -> {:ok, to_int(n)}
-      {:ok, []} -> {:ok, 0}
-      {:error, _} = error -> error
+      {:error, _} = error ->
+        error
     end
   end
+
+  @doc false
+  def count_within_hour(created_ats, now_dt) do
+    cutoff = DateTime.add(now_dt, -3600)
+
+    Enum.count(created_ats, fn ts ->
+      case parse_instant(ts) do
+        {:ok, dt} -> DateTime.compare(dt, cutoff) != :lt
+        :error -> true
+      end
+    end)
+  end
+
+  defp parse_instant(ts) when is_binary(ts) do
+    case DateTime.from_iso8601(ts) do
+      {:ok, dt, _offset} -> {:ok, dt}
+      _ -> :error
+    end
+  end
+
+  defp parse_instant(_), do: :error
 
   @doc """
   SQL string-literal escaping for the ledger HTTP endpoint:
@@ -878,15 +969,18 @@ defmodule OmegaHost.Dispatch do
   Caller/title/reason values are additionally validated
   representable before they ever reach here.
   """
+  # F-61: exactly the provider's form. The \0/\n/\r/\t renderings
+  # assumed the endpoint interprets backslash escapes; under
+  # literal-backslash semantics they corrupt stored bytes (a real
+  # newline becomes two characters, breaking payload JSON /
+  # prompt_sha256). Control/NUL chars outside \t\n\r are refused
+  # upstream by check_representable, and Jason escapes controls
+  # inside JSON payloads, so literal pass-through is safe here.
   def sql_escape(s) do
     s
     |> to_string()
     |> String.replace("\\", "\\\\")
     |> String.replace("'", "''")
-    |> String.replace(<<0>>, "\\0")
-    |> String.replace("\n", "\\n")
-    |> String.replace("\r", "\\r")
-    |> String.replace("\t", "\\t")
   end
 
   defp lit(value), do: "'#{sql_escape(value)}'"

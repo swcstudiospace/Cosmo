@@ -33,9 +33,12 @@ defmodule OmegaHostWeb.Plugs.ConnectorAuth do
         case get_req_header(conn, "authorization") do
           ["Bearer " <> presented] ->
             if Plug.Crypto.secure_compare(presented, expected) do
-              # The authenticated principal for this surface (F-33):
-              # token-derived, never caller-supplied in tool args.
-              assign(conn, :connector_principal, configured_principal())
+              # The authenticated principal for this surface (F-33/F-60):
+              # derived from the presented token / explicit operator
+              # config, never caller-supplied in tool args, and never
+              # a hardcoded default — unconfigured means nil, and the
+              # dispatch tool refuses a nil principal.
+              assign(conn, :connector_principal, configured_principal(presented))
             else
               unauthorized(conn)
             end
@@ -53,9 +56,20 @@ defmodule OmegaHostWeb.Plugs.ConnectorAuth do
     |> halt()
   end
 
-  defp configured_principal do
-    Application.get_env(:omega_host, OmegaHost.ConnectorSurface, [])
-    |> Keyword.get(:principal, "connector")
+  # F-60: no hardcoded default principal. Per-token mapping wins
+  # (`token_principals: %{token => principal}`); otherwise an
+  # explicitly configured `principal:`; otherwise nil (dispatch
+  # then refuses — read tools are unaffected).
+  defp configured_principal(presented) do
+    cfg = Application.get_env(:omega_host, OmegaHost.ConnectorSurface, [])
+
+    principal =
+      case Keyword.get(cfg, :token_principals) do
+        m when is_map(m) -> Map.get(m, presented)
+        _ -> Keyword.get(cfg, :principal)
+      end
+
+    if is_binary(principal) and String.trim(principal) != "", do: String.trim(principal), else: nil
   end
 
   defp expected_token do

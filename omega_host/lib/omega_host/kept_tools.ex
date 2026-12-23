@@ -443,6 +443,12 @@ defmodule OmegaHost.KeptTools do
       |> put_opt(:reason, args["reason"])
 
     case OmegaHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"], opts) do
+      # F-57: a publish_pending receipt is not a delivered intent —
+      # never report it as a successful invocation.
+      {:ok, %{"publish_pending" => true} = receipt} ->
+        {:error,
+         "dispatch: origination #{receipt["dispatch_id"]} is publish_pending (ambiguous/partial publish, NON-CLAIMABLE) — not a successful dispatch; preserved for reconciliation/republish"}
+
       {:ok, receipt} -> {:ok, receipt}
       {:error, reason} when is_binary(reason) -> {:error, reason}
       {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
@@ -556,9 +562,14 @@ defmodule OmegaHost.KeptTools do
   @doc """
   Host-side risk classification for `forge_run`: the caller's
   declared `risk_class` can never lower the floor derived here from
-  the category's effect and from supplying candidate files (host-side
-  write of candidate code is at least R1, so it reaches the owner
-  gate at propose instead of steering straight into write/verify).
+  the category's effect and from supplying candidate files.
+  Supplying candidate files floors at R2 regardless of the declared
+  category/contract text (F-55): the host writes the files and
+  `verify` may execute them, so no caller declaration — and no
+  substring scan of contract text or file contents, which a
+  synonym/obfuscation bypasses — can route caller code host-side
+  without the owner gate at propose. Classification by declaration
+  is not trusted where execution is the effect.
   """
   def effective_forge_job(job, files) do
     rank = %{"R0" => 0, "R1" => 1, "R2" => 2}
@@ -600,7 +611,10 @@ defmodule OmegaHost.KeptTools do
       end
 
     floor = max(category_floor, effect_floor)
-    floor = if is_map(files) and map_size(files) > 0, do: max(floor, 1), else: floor
+    # F-55: candidate files are host-executed by verify, so they
+    # floor at R2 unconditionally — declared category/contract text
+    # (and any substring scan of it or of file contents) never lowers it.
+    floor = if is_map(files) and map_size(files) > 0, do: max(floor, 2), else: floor
     effective = max(floor, Map.get(rank, job["risk_class"], 0))
     Map.put(job, "risk_class", "R#{effective}")
   end

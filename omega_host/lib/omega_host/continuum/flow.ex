@@ -202,7 +202,17 @@ defmodule OmegaHost.Continuum.Flow do
     case Gnat.request(conn, subject, body, receive_timeout: 10_000) do
       {:ok, %{body: ack}} ->
         case Jason.decode(ack) do
-          {:ok, %{"stream" => ^stream, "seq" => seq}} -> {:ok, seq}
+          # F-59: accept the ack when the stream matches
+          # case-insensitively; a seq-bearing ack from another
+          # stream, or any unrecognised shape, is :bad_ack — which
+          # callers must treat as ambiguous (not proof of
+          # non-storage), never as a definite failure.
+          {:ok, %{"stream" => ack_stream, "seq" => seq}}
+          when is_integer(seq) and is_binary(ack_stream) ->
+            if String.downcase(ack_stream) == String.downcase(stream),
+              do: {:ok, seq},
+              else: {:error, :bad_ack}
+
           {:ok, %{"error" => error}} -> {:error, {:jetstream, error}}
           _ -> {:error, :bad_ack}
         end

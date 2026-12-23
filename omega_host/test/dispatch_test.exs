@@ -150,9 +150,34 @@ defmodule OmegaHost.DispatchTest do
     assert why =~ "UTF-8"
   end
 
-  test "sql_escape also renders control characters as escapes (F-38)" do
-    assert Dispatch.sql_escape("a" <> <<0>> <> "b") == "a\\0b"
-    assert Dispatch.sql_escape("a\nb") == "a\\nb"
+  test "sql_escape is exactly the provider form: controls pass through literally (F-61)" do
+    assert Dispatch.sql_escape("a\nb") == "a\nb"
+    assert Dispatch.sql_escape("a\tb") == "a\tb"
+    # Jason-escaped payload round-trips through the doubled backslash:
+    assert Dispatch.sql_escape(Jason.encode!(%{"p" => "a\nb"})) == ~S({"p":"a\\nb"})
+  end
+
+  test "hourly bound counts by instant across offsets/formats, fail-closed (F-56)" do
+    now = ~U[2026-12-24 12:00:00Z]
+    stamps = ["2026-12-24T23:30:00+11:00", "2026-12-24T12:30:00Z", "2026-12-24T09:00:00Z", "garbage"]
+    # 12:30Z (+11:00 form = 23:30) and 12:30Z are within the hour; 09:00Z is not; garbage counts.
+    assert Dispatch.count_within_hour(stamps, now) == 3
+  end
+
+  test "bad_ack is ambiguous, only proven non-publishes are definite (F-59)" do
+    assert Dispatch.ambiguous_publish_error?(:bad_ack)
+    assert Dispatch.ambiguous_publish_error?(:timeout)
+    refute Dispatch.ambiguous_publish_error?(:flow_unavailable)
+    refute Dispatch.ambiguous_publish_error?({:jetstream, %{"err_code" => 100}})
+  end
+
+  test "seat allowlist: wonder always needs an explicit listing (F-60)" do
+    assert {:error, why} = Dispatch.check_seat_allowlist("operator", "wonder", nil)
+    assert why =~ "allowlisted for wonder"
+    assert :ok = Dispatch.check_seat_allowlist("operator", "ember", nil)
+    assert :ok = Dispatch.check_seat_allowlist("operator", "wonder", %{"operator" => ["wonder"]})
+    assert {:error, _} = Dispatch.check_seat_allowlist("operator", "ember", %{"operator" => ["wonder"]})
+    assert {:error, _} = Dispatch.check_seat_allowlist("other", "ember", %{"operator" => ["ember"]})
   end
 
   test "caller must match the authenticated principal when one is supplied (F-33)" do
@@ -173,10 +198,10 @@ defmodule OmegaHost.DispatchTest do
     assert receipt["duplicate_suppressed"] == true
     assert {:error, why} = Dispatch.duplicate_result(complete, 1)
     assert why =~ "incomplete"
-    assert {:ok, {:duplicate, pending_receipt}} =
-             Dispatch.duplicate_result(%{complete | "stage" => "publish_pending"}, 1)
-
-    assert pending_receipt["publish_pending"] == true
+    # F-57: publish_pending is incomplete even with both events
+    # persisted — its intent was never confirmed delivered.
+    assert {:error, why} = Dispatch.duplicate_result(%{complete | "stage" => "publish_pending"}, 2)
+    assert why =~ "publish_pending"
   end
 
   test "publish_preserved_error only claims publish_pending when marking succeeded (F-49)" do

@@ -74,6 +74,20 @@ defmodule OmegaHostWeb.ConnectorControllerTest do
     assert body["result"]["tool"] == "qua_secret_scan"
   end
 
+  test "dispatch refuses when no principal is configured, proceeds to the ledger gate when one is (F-60)", %{conn: conn} do
+    args = %{"seat" => "ember", "task" => "work", "idempotency_key" => "k-f60"}
+    conn = conn |> put_req_header("authorization", "Bearer " <> @token) |> post("/connector/tools/run", %{"tool" => "dispatch", "args" => args})
+    assert json_response(conn, 422)["error"] =~ "authenticated"
+
+    Application.put_env(:omega_host, OmegaHost.ConnectorSurface,
+      token_path: Application.get_env(:omega_host, OmegaHost.ConnectorSurface)[:token_path],
+      token_principals: %{@token => "alice"}
+    )
+
+    conn = build_conn() |> put_req_header("authorization", "Bearer " <> @token) |> post("/connector/tools/run", %{"tool" => "dispatch", "args" => args})
+    assert json_response(conn, 422)["error"] =~ "ledger disabled"
+  end
+
   test "an archived tool is refused by the surface, not served", %{conn: conn} do
     conn =
       conn

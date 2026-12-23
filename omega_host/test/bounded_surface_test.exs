@@ -190,7 +190,10 @@ defmodule OmegaHost.BoundedSurfaceTest do
     assert {:error, why} = KeptTools.run("forge_run", %{"spec" => spec, "files" => %{"../evil.ex" => "x"}})
     assert why =~ "relative paths"
 
-    assert KeptTools.effective_forge_job(spec, %{"ledger_peek2.ex" => "x"})["risk_class"] == "R1"
+    # F-55: candidate files floor at R2 regardless of declared
+    # category/contract — verify may execute them host-side.
+    assert KeptTools.effective_forge_job(spec, %{"ledger_peek2.ex" => "x"})["risk_class"] == "R2"
+    assert KeptTools.effective_forge_job(spec, %{"ledger_peek2.ex" => "alias :os _"})["risk_class"] == "R2"
     # F-32: trial_invocation in the verification plan floors a
     # "read" job at R1 even with no files; unknown category fails
     # closed at R2; contract effects override a lying category.
