@@ -9,7 +9,10 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   The plane lookups are injected (the K11 test's shape), so every
   layer is proven in the plane-disabled suite.
   """
-  use ExUnit.Case, async: true
+  # F-14: async: false — app-env measurer tests below mutate global
+  # :data_mesh_measurement_fun, which would leak into concurrent
+  # per-test opts measurers (app env takes precedence).
+  use ExUnit.Case, async: false
 
   alias OmegaHost.Continuum.Machine
   alias OmegaHost.DataMesh.Certifier
@@ -808,7 +811,10 @@ defmodule OmegaHost.DataMesh.CertifierTest do
           {"accuracy_pct", 10, 10, true},
           {"freshness_minutes", 9999, 9999, true},
           {"error_count", 5000, 5000, true},
-          {"error_count", 0, 0, false}
+          {"error_count", 0, 0, false},
+          {"error_count", 50, 50, true},
+          {"freshness_minutes", 60, 60, true},
+          {"freshness_minutes", 0, 0, false}
         ] do
       check = %{"name" => "c", "metric" => metric, "op" => "==", "threshold" => threshold}
       assert Certifier.permissive_check?(check) == weak?, "#{metric}==#{threshold}"
@@ -838,6 +844,50 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     good_hex = strong |> Certifier.schema_hash() |> String.replace_prefix("sha256:", "")
 
     assert OmegaHost.DataMesh.Registry.contract_row(Map.merge(base, %{"contract_sha256" => good_hex, "contract_content" => strong}))["contract_ref"] =~ good_hex
+
+    # F-11: strong shadow checks with no bound content + a weak digest.
+    assert_raise ArgumentError, ~r/bound/, fn ->
+      OmegaHost.DataMesh.Registry.contract_row(
+        Map.merge(base, %{
+          "contract_sha256" => weak_hex,
+          "checks" => [%{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99}]
+        })
+      )
+    end
+  end
+
+  test "F-13: approved permissive contract certifies only with the approval credential" do
+    weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.5}]})
+    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(weak)}
+    base = [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"completeness_ratio" => 0.6} end]
+    refute Certifier.certify(Map.put(input(), "contract_content", weak), base)["verdict"] == "pass"
+    Application.put_env(:omega_host, :data_mesh_contract_approval_token, "approval-secret")
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_contract_approval_token) end)
+    cert = Certifier.certify(Map.put(input(), "contract_content", weak), base ++ [contract_approval_token: "approval-secret"])
+    assert cert["verdict"] == "pass"
+    assert cert["detail"]["contract_approval_accepted"] == true
+    assert Certifier.outcome_attrs(cert, "mesh-cert-f13", @node)["scorer_kind"] == "verifier"
+  end
+
+  def offset_measurer(data, checks) do
+    {:ok, m} = Certifier.default_measurer(data, checks)
+    rows = case Jason.decode(data) do {:ok, r} when is_list(r) -> r; _ -> [] end
+    probe? = rows != [] and Enum.all?(rows, &(&1["seq"]))
+    if probe? do
+      off = if m["completeness_ratio"] >= 1.0, do: 0.6, else: -0.6
+      {:ok, Map.update(m, "freshness_minutes", 12, &(&1 + off))}
+    else
+      {:ok, m |> Map.put("completeness_ratio", 0.99) |> Map.put("freshness_minutes", 0)}
+    end
+  end
+
+  test "F-12: freshness-offset probe wrapper is untrusted" do
+    Application.put_env(:omega_host, :data_mesh_measurement_fun, &offset_measurer/2)
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_measurement_fun) end)
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "", "at" => now}])
+    cert = Certifier.certify(Map.put(input(), "data_content", data), node_id: @node, contract_fun: fn _ -> {:ok, registered_row()} end)
+    assert cert["detail"]["measurements_trusted"] == false
   end
 
   test "F-4-round1: identity-only contracts are permissive and never certify; no-required schema rejects blank JSON rows" do

@@ -186,6 +186,16 @@ defmodule OmegaHost.DataMesh.Registry do
     # — screening strong shadow content while the ref carries a weak
     # contract's digest never registers (rebuild_contract/1 forwards
     # contract_content here, so direct inserts are bound too).
+    # F-11: direct checks are screened then discarded (only the
+    # digest persists), so checks without bound content are an
+    # unverifiable shadow: strong shadow checks + a weak contract's
+    # digest must never register. Content must bind every check.
+    if is_list(attrs["checks"]) and attrs["checks"] != [] and
+         not (is_binary(attrs["contract_content"]) and attrs["contract_content"] != "") do
+      raise ArgumentError,
+            "contract checks require contract_content bound to contract_sha256: screened checks cannot be registered unbound"
+    end
+
     case attrs["contract_content"] do
       content when is_binary(content) and content != "" ->
         computed = "sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)

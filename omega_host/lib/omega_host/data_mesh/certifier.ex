@@ -296,7 +296,16 @@ defmodule OmegaHost.DataMesh.Certifier do
     # F-3/F-12: a vacuous contract check (>= threshold <= 0 can never
     # fail a non-negative metric) certifies nothing — fail closed.
     failing = if Enum.any?(contract_checks, &vacuous_check?/1), do: failing ++ ["vacuous-contract-check"], else: failing
-    failing = if permissive_contract?(contract_checks), do: failing ++ ["permissive-contract-check"], else: failing
+    # F-13: a permissive contract registered through the approval
+    # path certifies when the same second credential is presented
+    # here; without it the permissive failure stands.
+    contract_approval_accepted =
+      permissive_contract?(contract_checks) and contract_approval_authorized?(opts, input)
+
+    failing =
+      if permissive_contract?(contract_checks) and not contract_approval_accepted,
+        do: failing ++ ["permissive-contract-check"],
+        else: failing
     # F-34: a pass over contract checks requires trusted measurements;
     # unmeasured/untrusted values certify nothing (also covers checks
     # whose measured values happen to pass vacuously).
@@ -318,6 +327,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       "product_id" => expected_product,
       "dataset" => expected_dataset,
       "measurements_trusted" => measurements_trusted,
+      "contract_approval_accepted" => contract_approval_accepted,
       "checks" => checks,
       # Measurer-derived only (never caller input["row_count"]): the
       # proof-bound detail must agree with the hashed data_content.
@@ -468,18 +478,11 @@ defmodule OmegaHost.DataMesh.Certifier do
     large_domain? =
       String.contains?(m, "bytes") or String.contains?(m, "size")
 
-    lower_better_count? =
-      String.contains?(m, "error") or String.contains?(m, "defect") or
-        String.contains?(m, "bad_row") or String.contains?(m, "invalid")
-
     cond do
-      # Wrong-direction (F-1): an inverted bound on a higher-better
-      # quality metric passes only on dirty payloads, and on a
-      # lower-better freshness/error metric passes only on stale/dirty
-      # payloads — either way it certifies nothing.
-      (percent? or ratio?) and op in ["<=", "<"] -> true
-      freshness? and op in [">=", ">"] -> true
-      lower_better_count? and op in [">=", ">"] -> true
+      # F-9: no unconditional wrong-direction clause — an upper bound
+      # on a percent/ratio metric (accuracy_pct <= 95) is not vacuous
+      # regardless of direction; only the threshold-aware domain
+      # tautologies below (t >= domain max) are vacuous.
       # Equality to the dirty floor (0) on a higher-better metric
       # certifies nothing; other weak equalities are permissive.
       (percent? or ratio?) and op == "==" -> t <= 0
@@ -550,11 +553,16 @@ defmodule OmegaHost.DataMesh.Certifier do
         String.contains?(m, "bad_row") or String.contains?(m, "invalid")
 
     cond do
-      # Wrong-direction (F-1): mirrored so registration screening and
-      # certification both refuse inverted bounds.
-      (percent? or ratio?) and op in ["<=", "<"] -> true
-      freshness? and op in [">=", ">"] -> true
-      lower_better_count? and op in [">=", ">"] -> true
+      # F-9: vacuous checks are reported as vacuous only, never also
+      # permissive (completeness_ratio >= 0 fails with exactly
+      # ["vacuous-contract-check"]).
+      vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) -> false
+      # F-9: threshold-aware wrong direction — no unconditional clause
+      # for percent/ratio upper bounds (accuracy_pct <= 95 is neither
+      # vacuous nor permissive); an inverted lower-better bound is
+      # permissive only above the vacuous floor (t > 0).
+      freshness? and op in [">=", ">"] -> if(op == ">=", do: t > 0, else: t >= 0)
+      lower_better_count? and op in [">=", ">"] -> if(op == ">=", do: t > 0, else: t >= 0)
       percent? and op in [">=", ">"] -> t < 90
       ratio? and op in [">=", ">"] -> t < 0.9
       # Threshold-aware equality (F-1): weak equalities are permissive
@@ -562,8 +570,12 @@ defmodule OmegaHost.DataMesh.Certifier do
       # (completeness_ratio==1.0, error_count==0, freshness==0) are not.
       percent? and op == "==" -> t < 90
       ratio? and op == "==" -> t < 0.9
-      freshness? and op == "==" -> t > freshness_ceiling
-      lower_better_count? and op == "==" -> t > @count_ceiling
+      # F-10: any positive equality on a lower-better metric passes
+      # only on exactly that dirty/stale value (error_count == 50,
+      # freshness_minutes == 60) and fails clean 0 — permissive;
+      # only == 0 is strong.
+      freshness? and op == "==" -> t > 0
+      lower_better_count? and op == "==" -> t > 0
       large? and op == "==" -> t > @large_ceiling
       op == "==" and not count? and not large? and not freshness? -> t < 90
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
@@ -614,7 +626,7 @@ defmodule OmegaHost.DataMesh.Certifier do
        detail["schema_sha256"], detail["data_hash"], detail["contract_sha256"], detail["contract_ref"],
        detail["contract_id"], detail["contract_version"], detail["node_id"], detail["product_id"],
        detail["dataset"], detail["measurements_trusted"], detail["schema"], detail["row_count"],
-       detail["certified_at"], detail["contract_verified"]}
+       detail["certified_at"], detail["contract_verified"], detail["contract_approval_accepted"]}
 
     case proof_secret() do
       s when is_binary(s) ->
@@ -644,6 +656,16 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp secure_compare(_, _), do: false
+
+  # F-13: the second contract-approval credential (app env
+  # :data_mesh_contract_approval_token), presented via opts or input.
+  defp contract_approval_authorized?(opts, input) do
+    token = Application.get_env(:omega_host, :data_mesh_contract_approval_token)
+    supplied = opts[:contract_approval_token] || opts[:approval_token] || input["contract_approval_token"] || input["approval_token"]
+    is_binary(token) and token != "" and is_binary(supplied) and secure_compare(supplied, token)
+  rescue
+    _ -> false
+  end
 
   # F-34: first *present* source wins (opts key first, then input keys);
   # present-but-invalid (non-binary/false/0/malformed) is :invalid.
@@ -1144,15 +1166,21 @@ defmodule OmegaHost.DataMesh.Certifier do
       token = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
       old = DateTime.utc_now() |> DateTime.add(-(2 * 86_400 + :rand.uniform(3_600)), :second) |> DateTime.to_iso8601()
 
+      # F-12: probes must not be recognizable by an id/at-only keyset,
+      # uniform timestamps, or a 4–7 row count — per-row jittered
+      # stamps, an extra field, and a wider row-count range.
       mk_rows = fn n, at, blank_even? ->
+        {:ok, base, _} = DateTime.from_iso8601(at)
+
         Enum.map(1..n, fn i ->
           id = if blank_even? and rem(i, 2) == 0, do: "", else: token <> "-" <> Integer.to_string(i)
-          %{"id" => id, "at" => at}
+          stamp = base |> DateTime.add(-:rand.uniform(1800), :second) |> DateTime.to_iso8601()
+          %{"id" => id, "at" => stamp, "seq" => i}
         end)
       end
 
-      clean = Jason.encode!(mk_rows.(3 + :rand.uniform(4), now, false))
-      dirty = Jason.encode!(mk_rows.(3 + :rand.uniform(4), old, true))
+      clean = Jason.encode!(mk_rows.(2 + :rand.uniform(8), now, false))
+      dirty = Jason.encode!(mk_rows.(2 + :rand.uniform(8), old, true))
 
       with {:ok, dc} <- default_measurer(clean, checks),
            {:ok, dd} <- default_measurer(dirty, checks),
@@ -1212,7 +1240,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     cond do
       String.contains?(m, "fresh") or String.contains?(m, "stale") or
-          String.contains?(m, "age") or String.contains?(m, "recency") -> 1.0
+          String.contains?(m, "age") or String.contains?(m, "recency") -> 0.05
       String.contains?(m, "byte") or String.contains?(m, "size") -> max(1.0, abs(value) * 0.02)
       String.contains?(m, "count") or String.contains?(m, "error") -> 0.0
       true -> max(0.02, abs(value) * 0.02)
@@ -1405,7 +1433,7 @@ defmodule OmegaHost.DataMesh.Certifier do
           else: acc
       end)
       |> then(fn acc ->
-        if permissive_contract?(contract_check_entries),
+        if permissive_contract?(contract_check_entries) and detail["contract_approval_accepted"] != true,
           do: acc ++ ["permissive-contract-check"],
           else: acc
       end)
