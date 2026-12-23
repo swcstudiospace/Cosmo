@@ -428,7 +428,12 @@ defmodule OmegaHost.DataMesh.Certifier do
   # identifier fields are dropped (varying seq or an id suffix per
   # row must not defeat padding detection).
   defp padded_rows?(rows) when is_list(rows) and length(rows) >= 2 do
-    ts = ["at", "timestamp", "updated_at", "created_at", "time", "ts"]
+    # F-49: timestamps are real data — homogeneous time-series rows
+    # differing only in a timestamp are not padding, so timestamp
+    # fields are never dropped. Identifier-like fields (seq names,
+    # suffix-varying ids, any all-unique-valued field such as a
+    # random nonce) are dropped below, so varying one per row
+    # cannot defeat padding detection either.
     seq_names = ["seq", "sequence", "index", "row_number", "row_num", "n", "num", "number"]
 
     str_rows =
@@ -446,8 +451,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
           k in seq_names or
             (Enum.all?(vals, &is_binary/1) and length(Enum.uniq(vals)) == length(vals) and
-               vals |> Enum.map(&Regex.replace(~r/[-_]?\d+\z/, &1, "")) |> Enum.uniq() |> length() == 1 and
-               not Enum.all?(vals, &(Regex.replace(~r/[-_]?\d+\z/, &1, "") == &1))) or
+               length(vals) > 1) or
             (Enum.all?(vals, &is_integer/1) and length(Enum.uniq(vals)) == length(vals))
         end)
       else
@@ -456,7 +460,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     str_rows
     |> Enum.map(fn
-      %{} = row -> row |> Map.drop(ts) |> Map.drop(suffix_varying)
+      %{} = row -> Map.drop(row, suffix_varying)
       other -> other
     end)
     |> Enum.uniq()
@@ -691,9 +695,13 @@ defmodule OmegaHost.DataMesh.Certifier do
       # permissive at any threshold, not only below 90. (Lower-better
       # counts already handled above: ==0 is strong, >0 permissive;
       # freshness ==0 strong likewise.)
-      count? and op == "==" -> true
-      (m in @identity_metrics) and op == "==" -> true
-      not recognized? -> true
+      # F-48: only identity counts (row/record/num_rows) are padding
+      # at any equality threshold. A generic exact-count contract
+      # (valid_count == 5000) is strong; only equality to the dirty
+      # floor 0 on a non-lower-better count is weak. Lower-better
+      # (error_count == 0) and freshness == 0 were handled above.
+      (m in @identity_metrics or m == "num_rows") and op == "==" -> true
+      count? and op == "==" -> t == 0
       op == "==" and not count? and not large? and not freshness? -> t < 90
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
       # F-27: exactly at the ceiling is permissive, not vacuous.
@@ -706,6 +714,11 @@ defmodule OmegaHost.DataMesh.Certifier do
       # rule by name alone. Unknown-metric floors below the percent
       # quality bar (90) are permissive regardless of name fragments.
       op in [">=", ">"] and not count? and not large? and not freshness? -> t < 90
+      # F-50: unrecognized metrics fall through to the generic
+      # threshold clauses above, so a strong bound on a novel metric
+      # (p95_latency <= 500, custom_sla >= 95) is not permissive;
+      # only an otherwise-unclassified op on one fails closed.
+      not recognized? -> true
       true -> false
     end
   end
@@ -1451,15 +1464,32 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   defp probe_default_derived?(_, _, _, _, _), do: false
 
+  # F-46: tolerances calibrated to probe construction — clean rows
+  # are stamped within 900s and dirty rows within 3600s of their
+  # anchors, and freshness is whole minutes, so an honest measurer
+  # (newest-stamp or minute-boundary differences) can differ by up
+  # to 15m on fresh probes and 61m on stale ones. Ratio/percent
+  # values over known probe rows are deterministic rationals, so
+  # they get a tight bound, not 2% of value.
   defp probe_tolerance(metric, value) do
     m = String.downcase(to_string(metric))
+    v = if is_number(value), do: abs(value), else: 0.0
 
     cond do
       String.contains?(m, "fresh") or String.contains?(m, "stale") or
-          String.contains?(m, "age") or String.contains?(m, "recency") -> 0.0
-      String.contains?(m, "byte") or String.contains?(m, "size") -> max(1.0, abs(value) * 0.02)
-      String.contains?(m, "count") or String.contains?(m, "error") -> 0.0
-      true -> max(0.02, abs(value) * 0.02)
+          String.contains?(m, "age") or String.contains?(m, "recency") ->
+        cond do
+          String.contains?(m, "second") or String.ends_with?(m, "_secs") -> 3661.0
+          String.contains?(m, "hour") or String.ends_with?(m, "_hrs") -> 2.0
+          String.contains?(m, "day") -> 1.0
+          v <= 120 -> 16.0
+          true -> 61.0
+        end
+
+      String.contains?(m, "byte") or String.contains?(m, "size") -> max(1.0, v * 0.02)
+      String.contains?(m, "count") or String.contains?(m, "error") -> 1.0
+      String.contains?(m, "percent") or String.ends_with?(m, "_pct") -> max(0.5, v * 0.005)
+      true -> max(0.005, v * 0.005)
     end
   end
 
@@ -1717,9 +1747,16 @@ defmodule OmegaHost.DataMesh.Certifier do
             c["result"] in ["pass", "fail"]
 
           true ->
-            is_map(c) and is_binary(c["name"]) and c["name"] != "" and is_number(c["measured"]) and
-              is_number(c["threshold"]) and measured_in_domain?(c["metric"], c["measured"]) and c["op"] in [">=", "<=", ">", "<", "=="] and
-              (c["result"] == "pass") == compare(c["op"], c["measured"], c["threshold"])
+            # F-47: mirror evaluate_check/2 exactly — an unmeasured /
+            # out-of-domain / non-number value is a legitimate "fail"
+            # (e.g. the measurements-untrusted path), never inconsistent.
+            pass? =
+              is_number(c["measured"]) and is_number(c["threshold"]) and
+                measured_in_domain?(c["metric"], c["measured"]) and
+                compare(c["op"], c["measured"], c["threshold"])
+
+            is_map(c) and is_binary(c["name"]) and c["name"] != "" and
+              c["result"] == if(pass?, do: "pass", else: "fail")
         end
       end)
 

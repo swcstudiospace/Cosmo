@@ -56,17 +56,19 @@ if config_env() == :dev do
     # F-8: runtime.exs runs after config/*.exs, so the app-env ledger
     # config is final here; DATA_MESH_LEDGER_ENABLED=false is an
     # explicit dev opt-out evaluated at the same final point.
-    # F-32: only an *explicitly* enabled dev plane raises — the
-    # Ledger.enabled?/0 default of true must not crash existing dev
-    # boots that never configured the ledger or the secret.
+    # F-53: Ledger.enabled?/0 defaults to true, so a dev boot is
+    # ledger-enabled unless explicitly opted out (env "false" or
+    # app-env enabled: false) — mirror that default here instead
+    # of treating "never configured" as disabled; otherwise every
+    # live certification fails closed silently at runtime.
     ledger_enabled =
       cond do
         System.get_env("DATA_MESH_LEDGER_ENABLED") == "false" -> false
         System.get_env("DATA_MESH_LEDGER_ENABLED") == "true" -> true
         true ->
           case Application.get_env(:omega_host, OmegaHost.Continuum.Ledger) do
-            cfg when is_list(cfg) -> Keyword.get(cfg, :enabled, false) == true
-            _ -> false
+            cfg when is_list(cfg) -> Keyword.get(cfg, :enabled, true) == true
+            _ -> true
           end
       end
 

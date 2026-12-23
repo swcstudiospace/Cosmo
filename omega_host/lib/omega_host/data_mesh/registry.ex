@@ -237,13 +237,21 @@ defmodule OmegaHost.DataMesh.Registry do
         value -> valid_text!(value, "declared_at")
       end
 
+    # F-51: retain the bound content (and any direct checks) on the
+    # returned row so a row produced here is insertable as-is via
+    # insert_contract/2 — rebuild_contract/1 forwards them and can
+    # re-bind them to the digest instead of raising "bound content
+    # required". Persistence is unaffected: do_insert_contract/2
+    # writes only the registry columns.
     %{
       "contract_id" => valid_segment!(attrs["contract_id"], "contract"),
       "product_id" => valid_segment!(attrs["product_id"], "product"),
       "dataset" => valid_segment!(attrs["dataset"], "dataset"),
       "version" => valid_version!(attrs["version"]),
       "contract_ref" => "#{path} sha256:#{digest}",
-      "declared_at" => declared_at
+      "declared_at" => declared_at,
+      "contract_content" => attrs["contract_content"],
+      "checks" => attrs["checks"]
     }
   end
 
