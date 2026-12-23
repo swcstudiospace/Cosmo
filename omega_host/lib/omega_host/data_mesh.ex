@@ -159,13 +159,16 @@ defmodule OmegaHost.DataMesh do
 
   def parse_versioned_leaf(_, _), do: nil
 
-  @doc "Shared release parser: `{product, dataset, version}` or nil (F-60)."
+  @doc "Shared release parser: `{product, dataset, version}` (integer version) or nil (F-60/F-78)."
   def release_node_parts(node_id) when is_binary(node_id) do
     case String.split(node_id, "/") do
       [@host_graph, product, leaf] when product != "" ->
         case parse_versioned_leaf(leaf, "release") do
-          {dataset, version} -> if valid_dataset_segment?(product), do: {product, dataset, version}
-          _ -> nil
+          {dataset, version} ->
+            if valid_dataset_segment?(product), do: {product, dataset, String.to_integer(version)}
+
+          _ ->
+            nil
         end
 
       _ ->
@@ -205,6 +208,13 @@ defmodule OmegaHost.DataMesh do
   landed version is immutable, so a correction is always a new node
   at `v<n+1>` — never a reopening of the landed node.
   """
+  def correction_release(product, dataset, version) when is_binary(version) do
+    case Integer.parse(version) do
+      {n, ""} when n >= 1 -> release_node(product, dataset, n + 1)
+      _ -> raise ArgumentError, "invalid version #{inspect(version)}: must be a positive integer"
+    end
+  end
+
   def correction_release(product, dataset, version), do: release_node(product, dataset, version + 1)
 
   @doc """
@@ -251,10 +261,14 @@ defmodule OmegaHost.DataMesh do
     _ -> false
   end
 
-  # F-53/F-59: explicit test-only opt-in (app env), never inferred
-  # from a runtime-disabled plane.
+  # F-53/F-59/F-75: explicit test-only opt-in (app env + :test build,
+  # mirroring Registry.test_seams_allowed?/0), never inferred from a
+  # runtime-disabled plane.
   def test_seams_allowed? do
-    not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true
+    not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
+      Code.ensure_loaded?(Mix) and Mix.env() == :test
+  rescue
+    _ -> false
   end
 
   defp product_registration_refusal(opts) do
@@ -376,11 +390,54 @@ defmodule OmegaHost.DataMesh do
   # ------------------------------------------------------------------
   # Lifecycle — live driver wiring (SPEC §6 via the existing Driver)
 
-  @doc "Drive one kernel event on a live mesh node through the Driver."
-  def transition(node_id, event), do: Driver.transition(node_id, event)
+  @doc """
+  Drive one kernel event on a live mesh node through the Driver.
+  F-72: LAND events are refused here outright — only `land/3` (land
+  token, content binding, bound verdict/expiry checks, single-use
+  consumption) may land a release — and BLOCK events require the
+  `block/3` credential path.
+  """
+  def transition(node_id, event, opts \\ []) do
+    type = event_type(event)
 
-  @doc "BLOCK a live mesh node with a reason (a hold, never terminal)."
-  def block(node_id, reason), do: transition(node_id, %{"type" => "BLOCK", "reason" => reason})
+    cond do
+      type == "LAND" ->
+        {:refused, "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
+
+      type == "BLOCK" ->
+        block(node_id, event["reason"] || event[:reason], opts)
+
+      true ->
+        Driver.transition(node_id, event)
+    end
+  end
+
+  defp event_type(event) when is_map(event) do
+    case event["type"] || event[:type] do
+      t when is_binary(t) -> String.upcase(t)
+      t when is_atom(t) and not is_nil(t) -> t |> Atom.to_string() |> String.upcase()
+      _ -> nil
+    end
+  end
+
+  defp event_type(_), do: nil
+
+  @doc """
+  BLOCK a live mesh node with a reason (a hold, never terminal).
+  F-72: on the live plane this requires the land/registrar credential
+  (`opts[:land_token]` / `opts[:registrar_token]`), fail-closed like
+  `land/3`; the certifier's internal BLOCK path uses the Driver
+  directly after seeding fail evidence.
+  """
+  def block(node_id, reason, opts \\ [])
+
+  def block(node_id, reason, opts) do
+    if land_authorized?(opts) do
+      Driver.transition(node_id, %{"type" => "BLOCK", "reason" => reason})
+    else
+      {:refused, "block authorization required"}
+    end
+  end
 
   @doc """
   LAND a live mesh **release** node under the three evidence layers
@@ -778,7 +835,7 @@ defmodule OmegaHost.DataMesh do
                         end
 
                       _ ->
-                        {:error, :revoke_failed}
+                        revoke_or(receipt_id, {:refused, "evidence outcome could not be consumed before LAND"})
                     end
 
                   {:refused, _why} = refused ->

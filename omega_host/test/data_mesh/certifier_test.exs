@@ -518,4 +518,26 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert cert["failing"] == ["vacuous-contract-check"]
     assert Certifier.outcome_attrs(cert, "mesh-cert-vacuous", @node)["scorer_kind"] == "verifier"
   end
+
+  test "F-76: renamed vacuous metrics (completeness >= 0, freshness_minutes <= 5_000_000) fail closed" do
+    weak1 = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => "completeness", "op" => ">=", "threshold" => 0}]})
+    cert1 = Certifier.certify(Map.put(input(), "contract_content", weak1), trusted_opts(%{"completeness" => 0.5}))
+    assert cert1["verdict"] == "fail"
+    assert "vacuous-contract-check" in cert1["failing"]
+
+    weak2 = Jason.encode!(%{"checks" => [%{"name" => "f", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 5_000_000}]})
+    cert2 = Certifier.certify(Map.put(input(), "contract_content", weak2), trusted_opts(%{"freshness_minutes" => 12}))
+    assert cert2["verdict"] == "fail"
+    assert "vacuous-contract-check" in cert2["failing"]
+  end
+
+  test "F-73: shipped default measurer certifies JSON rows with timestamps, no configured fun" do
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
+    opts = [node_id: @node, contract_fun: fn _contract_id -> {:ok, registered_row()} end]
+    cert = Certifier.certify(Map.put(input(), "data_content", data), opts)
+    assert cert["detail"]["measurements_trusted"] == true
+    assert cert["verdict"] == "pass"
+    assert Certifier.outcome_attrs(cert, "mesh-cert-default", @node)["scorer_kind"] == "verifier"
+  end
 end

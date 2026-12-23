@@ -308,4 +308,20 @@ defmodule OmegaHost.DataMeshTest do
     assert {:error, _} = Registry.fetch_contract_version("c-1", "orders", "events", "bad'version")
     assert {:error, _} = Registry.fetch_contract("bad;id")
   end
+
+  test "F-72: transition/2 refuses LAND outright; block/2 requires a credential" do
+    assert {:refused, why} = DataMesh.transition(@release, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/x"})
+    assert why =~ "land/3"
+    assert {:refused, why2} = DataMesh.transition(@release, %{"type" => "BLOCK", "reason" => "x"})
+    assert why2 =~ "authorization"
+    assert {:refused, why3} = DataMesh.block(@release, "x")
+    assert why3 =~ "authorization"
+  end
+
+  test "F-78: release_node_parts returns an integer version feeding correction_release/3" do
+    assert {"orders", "events", 1} = DataMesh.release_node_parts(@release)
+    {product, dataset, version} = DataMesh.release_node_parts(@release)
+    assert DataMesh.correction_release(product, dataset, version) == "data-mesh/orders/release-events-v2"
+    assert DataMesh.correction_release(@product, "events", "1") == "data-mesh/orders/release-events-v2"
+  end
 end

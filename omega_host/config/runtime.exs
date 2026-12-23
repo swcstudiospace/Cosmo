@@ -20,6 +20,17 @@ if System.get_env("PHX_SERVER") do
   config :omega_host, OmegaHostWeb.Endpoint, server: true
 end
 
+# Data-mesh live certification wiring (F-73): a shipped trusted
+# measurer and (when set) a durable certifier proof secret, so the
+# live pass path is reachable as shipped. Test env keeps its seams.
+if config_env() in [:dev, :prod] do
+  config :omega_host, :data_mesh_measurement_fun, &OmegaHost.DataMesh.Certifier.default_measurer/2
+
+  if secret = System.get_env("DATA_MESH_CERTIFIER_SECRET") do
+    config :omega_host, :data_mesh_certifier_secret, secret
+  end
+end
+
 config :omega_host, OmegaHostWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 

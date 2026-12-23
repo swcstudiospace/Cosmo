@@ -321,46 +321,51 @@ defmodule OmegaHost.DataMesh.Certifier do
         s
 
       _ ->
-        # F-35: no durable app-env secret on the live plane means no
-        # proof (fail closed to self-scored) — per-boot ephemeral
-        # proofs would silently lose the verifier stamp at restart.
-        # The Agent fallback exists only on the plane-disabled path.
-        if not test_seams_allowed?() do
-          nil
-        else
-          name = __MODULE__.SecretAgent
+        # F-73: a durable app-env secret is preferred, but its absence
+        # must not make the live pass path unreachable — fall back to
+        # a per-boot strong-random secret (proofs minted and consumed
+        # by seed_evidence/3 in the same boot stay valid; after a
+        # restart old cert maps simply fail proof validation and are
+        # stamped self-scored, never silently trusted).
+        name = __MODULE__.SecretAgent
 
-          pid =
-            case Process.whereis(name) do
-              nil ->
-                case Agent.start(fn -> :crypto.strong_rand_bytes(32) end, name: name) do
-                  {:ok, pid} -> pid
-                  {:error, {:already_started, pid}} -> pid
-                end
+        pid =
+          case Process.whereis(name) do
+            nil ->
+              case Agent.start(fn -> :crypto.strong_rand_bytes(32) end, name: name) do
+                {:ok, pid} -> pid
+                {:error, {:already_started, pid}} -> pid
+              end
 
-              pid ->
-                pid
-            end
+            pid ->
+              pid
+          end
 
-          Agent.get(pid, & &1)
-        end
+        Agent.get(pid, & &1)
     end
   rescue
     _ -> nil
   end
 
-  # F-62: heuristic denylist bounded by declared metric domains:
-  # ratio metrics live in [0,1]; freshness_minutes thresholds at
-  # >=1e9 minutes (~1900 years) measure nothing. Not a proof of
-  # meaningfulness for other metrics/thresholds.
-  @ratio_metrics ~w(completeness_ratio coverage_ratio accuracy_ratio freshness_ratio quality_ratio pass_ratio)
-  defp vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) do
-    ratio? = is_binary(metric) and (metric in @ratio_metrics or String.ends_with?(metric, "_ratio"))
+  # F-62/F-76: heuristic denylist bounded by declared metric domains,
+  # keyed on metric families (not exact names) so a renamed metric
+  # (`completeness >= 0`) cannot evade it: ratio-family metrics live
+  # in [0,1], percent-family in [0,100], freshness/age durations are
+  # non-negative with meaningful ceilings far below 1e6 minutes.
+  @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate)
+  defp vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) and is_binary(metric) do
+    m = String.downcase(metric)
+    ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
+    percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
+    freshness? = String.contains?(m, "freshness") or String.ends_with?(m, "_minutes") or String.ends_with?(m, "_age") or String.contains?(m, "staleness")
 
     cond do
       ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
-      metric == "freshness_minutes" and op in ["<=", "<"] -> t >= 1_000_000_000
+      percent? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      percent? and op in ["<=", "<"] -> if(op == "<=", do: t >= 100, else: t > 100)
+      freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
+      freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       true -> false
     end
   end
@@ -492,15 +497,120 @@ defmodule OmegaHost.DataMesh.Certifier do
   # alone never re-opens measurement/contract/guard seams, the
   # ephemeral proof secret, or verifier stamping.
   def test_seams_allowed? do
-    not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true
+    not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
+      Code.ensure_loaded?(Mix) and Mix.env() == :test
+  rescue
+    _ -> false
   end
 
   defp seams_allowed?, do: test_seams_allowed?()
 
   defp trusted_measurement_fun(opts) do
     Application.get_env(:omega_host, :data_mesh_measurement_fun) ||
-      if(seams_allowed?(), do: opts[:measurement_fun])
+      if(seams_allowed?(), do: opts[:measurement_fun]) ||
+      &default_measurer/2
   end
+
+  @doc """
+  The shipped trusted measurer (F-73): derives measurements honestly
+  from the data content itself — completeness (filled-cell ratio over
+  JSON rows, or non-blank-line ratio over text), row/record and error
+  counts, byte size, and freshness from embedded timestamps. Returns
+  `{:ok, measurements}` only when every requested contract metric
+  could actually be measured; otherwise `:error` (untrusted, fail
+  closed). Wired as the app-env default in config/runtime.exs.
+  """
+  def default_measurer(data, checks) when is_binary(data) and data != "" do
+    {rows, completeness, errors, count} = measure_rows(data)
+
+    base =
+      %{
+        "completeness_ratio" => completeness,
+        "completeness" => completeness,
+        "row_count" => count,
+        "record_count" => count,
+        "error_count" => errors,
+        "data_size_bytes" => byte_size(data),
+        "size_bytes" => byte_size(data)
+      }
+      |> maybe_freshness(rows)
+
+    requested =
+      (checks || []) |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
+
+    if Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
+  end
+
+  def default_measurer(_, _), do: :error
+
+  defp measure_rows(data) do
+    case Jason.decode(data) do
+      {:ok, rows} when is_list(rows) -> json_rows_stats(rows)
+      {:ok, %{"rows" => rows}} when is_list(rows) -> json_rows_stats(rows)
+      {:ok, %{} = row} -> json_rows_stats([row])
+      {:ok, scalar} -> {[scalar], if(is_nil(scalar), do: 0.0, else: 1.0), 0, 1}
+      _ ->
+        lines = String.split(data, "\n")
+        nonblank = Enum.count(lines, &(String.trim(&1) != ""))
+        total = max(length(lines), 1)
+        {lines, nonblank / total, total - nonblank, nonblank}
+    end
+  end
+
+  defp json_rows_stats(rows) do
+    cells = Enum.flat_map(rows, fn r -> if(is_map(r), do: Map.values(r), else: [r]) end)
+    filled = Enum.count(cells, &(&1 not in [nil, ""]))
+    completeness = if cells == [], do: 0.0, else: filled / length(cells)
+    errors = Enum.count(rows, &(&1 not in [nil, ""]) |> Kernel.not())
+    {rows, completeness, errors, length(rows)}
+  end
+
+  defp maybe_freshness(base, rows) do
+    stamps =
+      Enum.flat_map(rows, fn
+        %{} = row ->
+          Enum.flat_map(["at", "timestamp", "updated_at", "created_at", "time", "ts"], fn k ->
+            case row_value(row, k) do
+              nil -> []
+              v -> [v]
+            end
+          end)
+
+        _ ->
+          []
+      end)
+      |> Enum.map(&stamp_to_datetime/1)
+      |> Enum.filter(&match?({:ok, _}, &1))
+      |> Enum.map(fn {:ok, dt} -> dt end)
+
+    case stamps do
+      [] ->
+        base
+
+      _ ->
+        newest = Enum.max_by(stamps, &DateTime.to_unix(&1, :second))
+        minutes = max(DateTime.diff(DateTime.utc_now(), newest, :second), 0) / 60
+        Map.merge(base, %{"freshness_minutes" => minutes, "freshness" => minutes})
+    end
+  end
+
+  defp row_value(row, key), do: row[key] || row[String.to_atom(key)]
+
+  defp stamp_to_datetime(v) when is_binary(v) do
+    case parse_iso(v) do
+      {:ok, dt, _} -> {:ok, dt}
+      _ -> :error
+    end
+  end
+
+  defp stamp_to_datetime(n) when is_integer(n) and n > 0 do
+    sec = if n > 100_000_000_000, do: div(n, 1000), else: n
+    {:ok, DateTime.from_unix!(sec)}
+  rescue
+    _ -> :error
+  end
+
+  defp stamp_to_datetime(_), do: :error
 
   defp trusted_contract_fun(opts) do
     Application.get_env(:omega_host, :data_mesh_contract_fun) ||
@@ -841,11 +951,13 @@ defmodule OmegaHost.DataMesh.Certifier do
     verified =
       with true <- is_binary(product) and is_binary(dataset) and is_binary(detail["contract_id"]),
            {:ok, row} <-
-             Registry.fetch_contract_version(
+             fetch_registered_row(
+               [],
                detail["contract_id"],
                product,
                dataset,
-               to_string(detail["contract_version"])
+               detail["contract_version"],
+               nil
              ),
            {:ok, path, hex} <- parse_contract_ref(row["contract_ref"] || "") do
         expected_hex =
