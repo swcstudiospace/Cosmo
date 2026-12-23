@@ -210,33 +210,34 @@ defmodule OmegaHost.DataMesh.Registry do
   # token (app env :data_mesh_registrar_token via
   # opts[:registrar_token] or row["registrar_token"]); the
   # plane-disabled pure path is unaffected.
-  defp registrar_token_ok?(supplied) do
+  defp registrar_token_ok?(supplied) when is_binary(supplied) do
     token = Application.get_env(:omega_host, :data_mesh_registrar_token)
-    is_binary(token) and token != "" and supplied == token
+    is_binary(token) and token != "" and secure_compare(supplied, token)
   end
 
-  defp insert_authorized?(row, opts, kind) do
+  defp registrar_token_ok?(_), do: false
+
+  defp secure_compare(a, b) do
+    da = :crypto.hash(:sha256, a)
+    db = :crypto.hash(:sha256, b)
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+  rescue
+    _ -> false
+  end
+
+  # F-22: the owner string is not a credential (it is stored and
+  # returned by fetch_product/1), so owner-only authorization never
+  # suffices; only the registrar token (via opts, constant-time
+  # compared) authorizes inserts on the live plane. A token carried
+  # inside the row map is never accepted.
+  defp insert_authorized?(_row, opts, _kind) do
     if not Ledger.enabled?() do
       :ok
     else
-      supplied = Keyword.get(opts, :registrar_token) || (is_map(row) && row["registrar_token"])
-
-      cond do
-        registrar_token_ok?(supplied) ->
-          :ok
-
-        kind == :contract ->
-          owner = Keyword.get(opts, :owner)
-
-          with {:ok, product} <- fetch_product(row["product_id"]),
-               true <- is_binary(owner) and owner != "" and product["owner"] == owner do
-            :ok
-          else
-            _ -> {:error, "registrar or registered product owner authorization required"}
-          end
-
-        true ->
-          {:error, "registrar authorization required"}
+      if registrar_token_ok?(Keyword.get(opts, :registrar_token)) do
+        :ok
+      else
+        {:error, "registrar authorization required"}
       end
     end
   end

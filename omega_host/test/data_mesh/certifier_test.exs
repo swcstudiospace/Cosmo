@@ -238,11 +238,43 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert why =~ "expected"
   end
 
-  test "F-1: revoke failure after LAND surfaces as an error" do
+  test "F-24: revoke failure surfaces before LAND, machine unchanged" do
     m = active_machine()
     opts = fixed_guard(outcome(%{})) ++ [revoke_fun: fn _id -> {:error, :revoke_failed} end]
-    assert {:error, {:error, :revoke_failed}, landed} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
-    assert Machine.state(landed) == "landed"
+    assert {:error, {:error, :revoke_failed}, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
+    assert Machine.state(m) == "active"
+  end
+
+  test "F-18: non-binary expected hashes are refused, never skipped" do
+    m = active_machine()
+    opts = fixed_guard(outcome(%{})) |> Keyword.put(:expected_data_hash, 123) |> Keyword.put(:expected_schema_hash, 456)
+    assert {:refused, why, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
+    assert why =~ "hash"
+    assert Certifier.outcome_hash_mismatch(elem(outcome(%{}), 1), expected_data_hash: 123) =~ "invalid"
+  end
+
+  test "F-21: missing/garbage scored_at never lands; huge caller TTL cannot disable expiry" do
+    m = active_machine()
+    {_, no_ts} = outcome(%{})
+    assert {:refused, why, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", fixed_guard({:ok, Map.delete(no_ts, "scored_at")}))
+    assert why =~ "expired"
+    assert {:refused, _, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", fixed_guard(outcome(%{"scored_at" => "garbage"})))
+    old = outcome(%{"scored_at" => "2026-12-20T00:00:00.000Z"})
+    assert {:refused, why2, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", fixed_guard(old) ++ [at: "2026-12-24T00:00:00.000Z", evidence_ttl_seconds: 999_999_999])
+    assert why2 =~ "expired"
+    assert Certifier.outcome_expired(%{"scored_at" => "garbage"}, at: "2026-12-24T00:00:00.000Z") =~ "expired"
+    attrs = Certifier.outcome_attrs(%{"verdict" => "fail", "at" => "garbage", "detail" => %{}}, "x1", @node)
+    assert {:ok, _, _} = DateTime.from_iso8601(attrs["scored_at"])
+  end
+
+  test "F-23: BLOCK consumes fail evidence and returns no evidence_ref" do
+    m = active_machine()
+    test_pid = self()
+    bad = %{"completeness_ratio" => 0.5, "freshness_minutes" => 12}
+    opts = memory_seams(bad) |> Keyword.put(:revoke_fun, fn id -> send(test_pid, {:revoked, id}); :ok end)
+    assert {:blocked, _held, result} = Certifier.certify_and_land(m, input(bad), opts)
+    refute Map.has_key?(result, "evidence_ref")
+    assert_received {:revoked, _id}
   end
 
   test "F-7: a far-future scored_at outcome is refused" do
@@ -295,6 +327,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
 
   defp outcome(overrides) do
     bound = %{
+      "scored_at" => OmegaHost.Continuum.iso_now(),
       "verdict" => "pass",
       "scorer_kind" => "verifier",
       "episode_id" => @node,

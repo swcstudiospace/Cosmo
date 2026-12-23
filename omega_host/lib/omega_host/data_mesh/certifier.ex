@@ -571,7 +571,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       "scorer_id" => @scorer_id,
       "verdict" => cert["verdict"],
       "evidence_refs" => evidence,
-      "scored_at" => cert["at"],
+      "scored_at" => valid_scored_at(cert["at"]),
       "supersedes" => nil
     }
   end
@@ -730,6 +730,28 @@ defmodule OmegaHost.DataMesh.Certifier do
     _ -> {:error, :revoke_failed}
   end
 
+  @doc "Delete only the outcome row (consumes the replayable credential; the receipt may still resolve for the Driver pre-check)."
+  def revoke_outcome(receipt_id) do
+    if Ledger.enabled?() do
+      Ledger.exec("DELETE FROM continuum_outcomes WHERE outcome_id = '#{Ledger.esc(to_string(receipt_id))}'")
+    else
+      :ok
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+
+  @doc "Delete only the receipt row (cleanup after the outcome is consumed and the node has landed)."
+  def revoke_receipt(receipt_id) do
+    if Ledger.enabled?() do
+      Ledger.exec("DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc(to_string(receipt_id))}'")
+    else
+      :ok
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+
   # ------------------------------------------------------------------
   # The LAND guard, composed over a pure machine (the conformance
   # core — the same three layers, in the same order, that the live
@@ -775,15 +797,18 @@ defmodule OmegaHost.DataMesh.Certifier do
           :ok ->
             case bound_mismatch(evidence_ref, node_id, opts) do
               nil ->
-                case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
-                  {:ok, landed, record} ->
-                    # F-1: revoke failure surfaces; evidence must not
-                    # silently remain replayable after a LAND.
-                    case consume_evidence(evidence_ref, opts) do
-                      :ok -> {:ok, landed, record}
-                      {:error, _} = e -> {:error, e, landed}
+                # F-24: consume evidence BEFORE the machine LANDs, so a
+                # revoke failure refuses with the machine unchanged
+                # instead of leaving a landed node with replayable evidence.
+                case consume_evidence(evidence_ref, opts) do
+                  :ok ->
+                    case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+                      {:ok, landed, record} -> {:ok, landed, record}
+                      :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
                     end
-                  :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+
+                  {:error, _} = e ->
+                    {:error, e, machine}
                 end
 
               why ->
@@ -823,30 +848,86 @@ defmodule OmegaHost.DataMesh.Certifier do
     refs = if is_list(refs), do: Enum.map(refs, &normalize_hash/1), else: []
 
     expected = [
-      {"data_hash", opts[:expected_data_hash] || hash_or_nil(opts[:data_content])},
-      {"schema_hash", opts[:expected_schema_hash] || hash_or_nil(opts[:schema_content])}
+      {"data_hash", :expected_data_hash, :data_content},
+      {"schema_hash", :expected_schema_hash, :schema_content}
     ]
 
-    Enum.find_value(expected, fn {label, exp} ->
-      exp = normalize_hash(exp)
+    Enum.find_value(expected, fn {label, exp_key, content_key} ->
       cited = outcome[label] || outcome[String.replace(label, "_hash", "_sha256")]
 
-      # F-11: a present cited hash that disagrees refuses even if the
-      # expected hash appears somewhere in evidence_refs.
-      if is_binary(exp) and
-           ((is_binary(cited) and normalize_hash(cited) != exp) or exp not in refs) do
-        "evidence outcome is not bound to the expected #{label} #{exp}"
+      case expected_hash_status(opts, exp_key, content_key) do
+        :invalid ->
+          "evidence outcome is not bound to the expected #{label}: supplied expected hash/content is invalid"
+
+        :absent ->
+          nil
+
+        {:ok, exp} ->
+          # F-11: a present cited hash that disagrees refuses even if the
+          # expected hash appears somewhere in evidence_refs.
+          if (is_binary(cited) and normalize_hash(cited) != exp) or exp not in refs do
+            "evidence outcome is not bound to the expected #{label} #{exp}"
+          end
       end
     end)
   end
 
-  defp missing_expected_hash(opts) do
-    data = opts[:expected_data_hash] || hash_or_nil(opts[:data_content])
-    schema = opts[:expected_schema_hash] || hash_or_nil(opts[:schema_content])
-    if is_binary(data) and is_binary(schema), do: nil, else: "expected data_hash and schema_hash (or content) are required to bind LAND evidence to the content being released"
+  def missing_expected_hash(opts) do
+    case {expected_hash_status(opts, :expected_data_hash, :data_content),
+          expected_hash_status(opts, :expected_schema_hash, :schema_content)} do
+      {{:ok, _}, {:ok, _}} ->
+        nil
+
+      {:invalid, _} ->
+        "expected_data_hash must be a sha256 hash string to bind LAND evidence"
+
+      {_, :invalid} ->
+        "expected_schema_hash must be a sha256 hash string to bind LAND evidence"
+
+      _ ->
+        "expected data_hash and schema_hash (or content) are required to bind LAND evidence to the content being released"
+    end
   end
 
-  defp outcome_verdict_mismatch(outcome) do
+  # {:ok, normalized} | :absent | :invalid — a present-but-invalid
+  # expected hash/content is never silently treated as absent (F-18).
+  def expected_hash_status(opts, exp_key, content_key) do
+    cond do
+      opt_present?(opts, exp_key) ->
+        case normalize_hash(opt_value(opts, exp_key)) do
+          h when is_binary(h) -> if valid_hash_string?(h), do: {:ok, h}, else: :invalid
+          _ -> :invalid
+        end
+
+      opt_present?(opts, content_key) ->
+        case opt_value(opts, content_key) do
+          c when is_binary(c) and c != "" -> {:ok, hash_or_nil(c)}
+          nil -> :absent
+          _ -> :invalid
+        end
+
+      true ->
+        :absent
+    end
+  end
+
+  def opt_present?(opts, key) when is_list(opts), do: Keyword.has_key?(opts, key)
+  def opt_present?(opts, key) when is_map(opts), do: Map.has_key?(opts, key)
+  def opt_present?(_, _), do: false
+
+  def opt_value(opts, key) when is_list(opts) or is_map(opts), do: opts[key]
+  def opt_value(_, _), do: nil
+
+  def valid_hash_string?(value) when is_binary(value) do
+    case normalize_hash(value) do
+      "sha256:" <> hex -> Regex.match?(~r/\A[0-9a-fA-F]{64}\z/, hex)
+      _ -> false
+    end
+  end
+
+  def valid_hash_string?(_), do: false
+
+  def outcome_verdict_mismatch(outcome) do
     cond do
       outcome["verdict"] != "pass" -> "evidence outcome verdict is not pass"
       outcome["scorer_kind"] not in ["verifier", "gate"] -> "evidence outcome scorer_kind is not verifier/gate"
@@ -861,7 +942,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   claim is made (the binding checks still apply) (F-6).
   """
   def outcome_expired(outcome, opts \\ []) do
-    ttl = Keyword.get(opts, :evidence_ttl_seconds, 3600)
+    ttl = effective_ttl(opts)
     at = Keyword.get(opts, :at, Continuum.iso_now())
 
     with {:ok, scored, _} <- parse_iso(outcome["scored_at"]),
@@ -878,10 +959,34 @@ defmodule OmegaHost.DataMesh.Certifier do
           "evidence outcome expired (scored_at #{outcome["scored_at"]}, ttl #{ttl}s)"
       end
     else
-      _ -> nil
+      _ -> "evidence outcome expired: scored_at is missing or unparseable"
     end
   rescue
-    _ -> nil
+    _ -> "evidence outcome expired: scored_at could not be verified"
+  end
+
+  # Caller-supplied TTL is capped at the default maximum: an
+  # arbitrarily large TTL must never disable expiry (F-21). A
+  # trusted app-env ceiling may only lower/raise within 1..86400
+  # via :data_mesh_evidence_ttl_seconds handled by cap below.
+  defp effective_ttl(opts) do
+    requested = Keyword.get(opts, :evidence_ttl_seconds, 3600)
+    max_ttl = trusted_ttl_cap()
+    if is_integer(requested) and requested >= 0, do: min(requested, max_ttl), else: max_ttl
+  end
+
+  defp trusted_ttl_cap do
+    case Application.get_env(:omega_host, :data_mesh_evidence_ttl_seconds) do
+      n when is_integer(n) and n >= 1 and n <= 86_400 -> n
+      _ -> 3600
+    end
+  end
+
+  defp valid_scored_at(at) do
+    case parse_iso(at) do
+      {:ok, _, _} -> at
+      _ -> Continuum.iso_now()
+    end
   end
 
   defp parse_iso(value) when is_binary(value) do
@@ -1000,7 +1105,11 @@ defmodule OmegaHost.DataMesh.Certifier do
 
             case Machine.send(machine, block) do
               {:ok, held, record} ->
-                {:blocked, held, %{"record" => record, "evidence_ref" => ref, "certification" => cert}}
+                # F-23: fail evidence is consumed, never left resolvable.
+                case revoke_checked(revoke_fun, receipt_id) do
+                  :ok -> {:blocked, held, %{"record" => record, "certification" => cert}}
+                  {:error, _} = e -> {:error, e, held}
+                end
 
               :refused ->
                 case revoke_checked(revoke_fun, receipt_id) do

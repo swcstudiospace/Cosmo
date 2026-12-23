@@ -192,7 +192,16 @@ defmodule OmegaHost.DataMesh do
   # alternatively be authorized by the registered product owner.
   defp registrar_authorized?(opts) do
     token = Application.get_env(:omega_host, :data_mesh_registrar_token)
-    is_binary(token) and token != "" and opts[:registrar_token] == token
+    supplied = opts[:registrar_token]
+    is_binary(token) and token != "" and is_binary(supplied) and secure_compare(supplied, token)
+  end
+
+  defp secure_compare(a, b) do
+    da = :crypto.hash(:sha256, a)
+    db = :crypto.hash(:sha256, b)
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+  rescue
+    _ -> false
   end
 
   defp product_registration_refusal(opts) do
@@ -239,17 +248,11 @@ defmodule OmegaHost.DataMesh do
   """
   # F-4: live contract registration requires the registrar token or
   # the registered product's owner (opts[:owner] matching the row).
-  defp contract_registration_refusal(attrs, opts) do
+  # F-22: owner is not a credential (stored/returned by fetch), so
+  # contract registration requires the registrar token only.
+  defp contract_registration_refusal(_attrs, opts) do
     if Ledger.enabled?() and not registrar_authorized?(opts) do
-      owner_ok =
-        with {:ok, product} <- Registry.fetch_product(attrs["product_id"]),
-             owner when is_binary(owner) and owner != "" <- opts[:owner] do
-          product["owner"] == owner
-        else
-          _ -> false
-        end
-
-      if owner_ok, do: nil, else: "registrar or registered product owner authorization required to register a contract"
+      "registrar authorization required to register a contract"
     end
   end
 
@@ -325,7 +328,47 @@ defmodule OmegaHost.DataMesh do
   the node is touched — the harness `land` composition). Any other
   node type is refused outright: only release nodes LAND.
   """
-  def land(node_id, evidence_ref), do: land(node_id, evidence_ref, [])
+  # F-19: land/2 derives owner + expected hashes from the registry/
+  # receipt so the documented 2-arity form is reachable on the live
+  # plane; land/3 remains the stronger caller-content binding.
+  def land(node_id, evidence_ref) do
+    land(node_id, evidence_ref, derived_land_opts(node_id, evidence_ref))
+  end
+
+  defp derived_land_opts(node_id, evidence_ref) do
+    if release_node?(node_id) and is_binary(evidence_ref) and evidence_ref != "" do
+      owner_opts =
+        case Registry.fetch_product(product_of(node_id)) do
+          {:ok, %{"owner" => owner}} when is_binary(owner) and owner != "" -> [owner: owner]
+          _ -> []
+        end
+
+      hash_opts =
+        with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
+             {:ok, %{"detail" => detail_json}} <- Ledger.fetch_receipt(id),
+             {:ok, detail} <- Jason.decode(to_string(detail_json)),
+             true <- Certifier.valid_hash_string?(detail["data_hash"]),
+             true <- Certifier.valid_hash_string?(detail["schema_sha256"]) do
+          [expected_data_hash: detail["data_hash"], expected_schema_hash: detail["schema_sha256"]]
+        else
+          _ -> []
+        end
+
+      Keyword.merge(owner_opts, hash_opts)
+    else
+      []
+    end
+  rescue
+    _ -> []
+  end
+
+  defp binding_ok?(opts, exp_key, content_key) do
+    cond do
+      Certifier.opt_present?(opts, exp_key) -> Certifier.valid_hash_string?(opts[exp_key])
+      Certifier.opt_present?(opts, content_key) -> is_binary(opts[content_key]) and opts[content_key] != ""
+      true -> false
+    end
+  end
 
   @doc """
   `land/2` with options: `:owner` (must own the registered product,
@@ -347,10 +390,10 @@ defmodule OmegaHost.DataMesh do
           why when is_binary(why) ->
             {:refused, why}
 
-          nil when is_nil(opts[:expected_data_hash]) and is_nil(opts[:data_content]) ->
+          nil when not binding_ok?(opts, :expected_data_hash, :data_content) ->
             {:refused, "expected_data_hash or data_content is required to bind LAND evidence"}
 
-          nil when is_nil(opts[:expected_schema_hash]) and is_nil(opts[:schema_content]) ->
+          nil when not binding_ok?(opts, :expected_schema_hash, :schema_content) ->
             {:refused, "expected_schema_hash or schema_content is required to bind LAND evidence"}
 
           nil ->
@@ -358,17 +401,23 @@ defmodule OmegaHost.DataMesh do
               :ok ->
                 case bound_outcome_mismatch(node_id, evidence_ref, opts) do
                   nil ->
-                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
-                      {:ok, record} ->
-                        # F-1/F-6: single-use — revoke failure after
-                        # LAND surfaces as an error, never discarded.
-                        case consume_evidence_ref(evidence_ref) do
-                          :ok -> {:ok, record}
-                          {:error, _} -> {:error, :revoke_failed}
+                    # F-24: consume the outcome BEFORE Driver LAND
+                    # (receipt still resolves for its pre-check); a
+                    # consume failure refuses untouched, and after
+                    # landing the outcome is already unreplayable.
+                    case consume_outcome_ref(evidence_ref) do
+                      :ok ->
+                        case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+                          {:ok, record} ->
+                            _ = consume_receipt_ref(evidence_ref)
+                            {:ok, record}
+
+                          other ->
+                            other
                         end
 
-                      other ->
-                        other
+                      {:error, _} ->
+                        {:error, :revoke_failed}
                     end
 
                   why ->
@@ -380,6 +429,31 @@ defmodule OmegaHost.DataMesh do
             end
         end
     end
+  end
+
+  defp consume_outcome_ref(evidence_ref) do
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      id when is_binary(id) ->
+        case Certifier.revoke_outcome(id) do
+          :ok -> :ok
+          {:error, _} = e -> e
+          _ -> {:error, :revoke_failed}
+        end
+
+      _ ->
+        :ok
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+
+  defp consume_receipt_ref(evidence_ref) do
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      id when is_binary(id) -> Certifier.revoke_receipt(id)
+      _ -> :ok
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
   end
 
   defp consume_evidence_ref(evidence_ref) do
@@ -423,10 +497,14 @@ defmodule OmegaHost.DataMesh do
           caller = opts[:owner]
           owner = row["owner"]
 
+          # F-19: caller owner is optional (land/2 and
+          # certify_and_land/3 without :owner remain reachable);
+          # when supplied it must match the registered owner.
           cond do
             owner in [nil, ""] -> "data product #{product} has no registered owner"
-            caller in [nil, ""] -> "owner is required to land a data-mesh release"
-            owner != caller -> "caller #{caller} does not own data product #{product} (owner #{owner})"
+            caller in [nil, ""] -> nil
+            owner != caller -> "caller #{inspect(caller)} does not own data product #{product} (owner #{owner})"
+            true -> nil
           end
 
         _ ->
@@ -446,7 +524,9 @@ defmodule OmegaHost.DataMesh do
       :resolve_fun,
       :seed_fun,
       :revoke_fun,
-      :persist_fun
+      :persist_fun,
+      :evidence_ttl_seconds,
+      :at
     ])
     |> Keyword.put(:node_id, node_id)
   end
@@ -463,6 +543,8 @@ defmodule OmegaHost.DataMesh do
         case Store.fetch_outcome(id) do
           {:ok, outcome} ->
             Certifier.outcome_binding_mismatch(outcome, node_id) ||
+              Certifier.outcome_verdict_mismatch(outcome) ||
+              Certifier.missing_expected_hash(opts) ||
               Certifier.outcome_hash_mismatch(outcome, opts) ||
               Certifier.outcome_expired(outcome, opts) ||
               receipt_mismatch(id, node_id, opts)
@@ -485,10 +567,10 @@ defmodule OmegaHost.DataMesh do
               detail["node_id"] != node_id ->
                 "evidence receipt is bound to #{inspect(detail["node_id"])}, not #{node_id}"
 
-              mismatch_hash(detail["data_hash"], opts[:expected_data_hash] || hash_content(opts[:data_content])) ->
+              mismatch_hash(detail["data_hash"], expected_for(opts, :expected_data_hash, :data_content)) ->
                 "evidence receipt data_hash does not match the content being released"
 
-              mismatch_hash(detail["schema_sha256"], opts[:expected_schema_hash] || hash_content(opts[:schema_content])) ->
+              mismatch_hash(detail["schema_sha256"], expected_for(opts, :expected_schema_hash, :schema_content)) ->
                 "evidence receipt schema_sha256 does not match the content being released"
 
               true ->
@@ -512,7 +594,16 @@ defmodule OmegaHost.DataMesh do
     normalize.(cited) != normalize.(expected)
   end
 
-  defp mismatch_hash(_, _), do: false
+  # F-18: a present-but-invalid expected hash is a mismatch, never a skip.
+  defp mismatch_hash(_, _), do: true
+
+  defp expected_for(opts, exp_key, content_key) do
+    if Certifier.opt_present?(opts, exp_key), do: opts[exp_key], else: hash_content(opts[content_key])
+  end
+
+  defp first_valid_hash(values) do
+    Enum.find_value(values, fn v -> if Certifier.valid_hash_string?(v), do: v end)
+  end
 
   @doc """
   Certify a live release candidate and drive its node (design §4):
@@ -589,10 +680,9 @@ defmodule OmegaHost.DataMesh do
       hash_opts =
         Keyword.merge(opts,
           expected_data_hash:
-            opts[:expected_data_hash] || hash_content(input["data_content"]) || cert["detail"]["data_hash"],
+            first_valid_hash([opts[:expected_data_hash], hash_content(input["data_content"]), cert["detail"]["data_hash"]]),
           expected_schema_hash:
-            opts[:expected_schema_hash] || hash_content(input["schema_content"]) ||
-              cert["detail"]["schema_sha256"]
+            first_valid_hash([opts[:expected_schema_hash], hash_content(input["schema_content"]), cert["detail"]["schema_sha256"]])
         )
 
       case Certifier.seed_evidence(receipt_id, cert, node_id) do
@@ -602,17 +692,22 @@ defmodule OmegaHost.DataMesh do
               nil ->
                 case LandGuard.check(node_id, ref) do
                   :ok ->
-                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
-                      {:ok, record} ->
-                        # F-1: single-use revoke failure surfaces.
-                        case revoke_checked(receipt_id) do
-                          :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
-                          {:error, _} -> {:error, :revoke_failed}
+                    # F-24: consume outcome before LAND (receipt still
+                    # resolves for Driver pre-check).
+                    case Certifier.revoke_outcome(receipt_id) do
+                      :ok ->
+                        case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
+                          {:ok, record} ->
+                            _ = Certifier.revoke_receipt(receipt_id)
+                            {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+
+                          other ->
+                            _ = revoke_checked(receipt_id)
+                            other
                         end
 
-                      other ->
-                        _ = revoke_checked(receipt_id)
-                        other
+                      _ ->
+                        {:error, :revoke_failed}
                     end
 
                   {:refused, _why} = refused ->
@@ -627,7 +722,11 @@ defmodule OmegaHost.DataMesh do
           else
             case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
               {:ok, record} ->
-                {:blocked, record, %{"evidence_ref" => ref, "certification" => cert}}
+                # F-23: fail evidence is consumed, never left resolvable.
+                case revoke_checked(receipt_id) do
+                  :ok -> {:blocked, record, %{"certification" => cert}}
+                  {:error, _} -> {:error, :revoke_failed}
+                end
 
               other ->
                 _ = revoke_checked(receipt_id)
