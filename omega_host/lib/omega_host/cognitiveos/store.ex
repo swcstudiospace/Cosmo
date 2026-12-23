@@ -69,12 +69,19 @@ defmodule OmegaHost.Cognitiveos.Store do
   # OpenSuperposition (§4.2, §9)
 
   @doc "The deterministic superposition id: `node_id ++ \"#s\" ++ generation` (§2)."
-  def superposition_id(node_id, generation),
+  def superposition_id(node_id, generation) when is_binary(node_id) and is_integer(generation),
     do: node_id <> "#s" <> Integer.to_string(generation)
 
+  def superposition_id(node_id, generation),
+    do: raise(ArgumentError, "superposition_id requires binary node_id and integer generation, got: #{inspect({node_id, generation})}")
+
   @doc "The deterministic emergence id: `node_id ++ \"@\" ++ seq ++ \":emerge:\" ++ kind` (§2.1)."
+  def emergence_id(node_id, transition_seq, kind)
+      when is_binary(node_id) and is_integer(transition_seq) and is_binary(kind),
+      do: node_id <> "@" <> Integer.to_string(transition_seq) <> ":emerge:" <> kind
+
   def emergence_id(node_id, transition_seq, kind),
-    do: node_id <> "@" <> Integer.to_string(transition_seq) <> ":emerge:" <> kind
+    do: raise(ArgumentError, "emergence_id requires binary node_id/kind and integer seq, got: #{inspect({node_id, transition_seq, kind})}")
 
   @doc """
   `OpenSuperposition(store, view, node_id, graph_id, cut, opened_seq,
@@ -86,6 +93,15 @@ defmodule OmegaHost.Cognitiveos.Store do
   `duplicate_branch`.
   """
   def open_superposition(store, view, node_id, graph_id, cut, opened_seq, branch_specs) do
+    cond do
+      not (is_binary(node_id) and node_id != "") -> {:refusal, "invalid_node_id"}
+      not is_binary(graph_id) -> {:refusal, "invalid_graph_id"}
+      not (is_integer(opened_seq) and opened_seq >= 0) -> {:refusal, "invalid_opened_seq"}
+      true -> open_superposition_checked(store, view, node_id, graph_id, cut, opened_seq, branch_specs)
+    end
+  end
+
+  defp open_superposition_checked(store, view, node_id, graph_id, cut, opened_seq, branch_specs) do
     generation = next_generation(store, node_id)
     sup_id = superposition_id(node_id, generation)
 
@@ -246,7 +262,7 @@ defmodule OmegaHost.Cognitiveos.Store do
         store = write_snapshot(store, sup_id, snapshot_seq, cut, batch, weights)
         {:ok, store, fetch_snapshot(store, sup_id, snapshot_seq) |> elem(1)}
       rescue
-        ArgumentError -> {:refusal, "invalid_current_weights"}
+        _ -> {:refusal, "invalid_current_weights"}
       end
     else
       :error -> {:refusal, "superposition_not_found"}
@@ -266,6 +282,8 @@ defmodule OmegaHost.Cognitiveos.Store do
         {id, w} when is_binary(id) and is_integer(w) and w >= 0 -> true
         _other -> false
       end) and
+      length(Enum.uniq(Enum.map(weights, &elem(&1, 0)))) == length(weights) and
+      length(weights) == MapSet.size(branch_ids) and
       MapSet.new(Enum.map(weights, &elem(&1, 0))) == branch_ids and
       Enum.sum(Enum.map(weights, &elem(&1, 1))) > 0
   rescue
@@ -304,6 +322,9 @@ defmodule OmegaHost.Cognitiveos.Store do
       Enum.any?(batch, &(not resolves.(provenance_id(&1)))) ->
         {:refusal, "unresolvable_provenance"}
 
+      Enum.any?(batch, &(not provenance_hash_ok?(&1))) ->
+        {:refusal, "unresolvable_provenance"}
+
       not canonical?(batch) ->
         {:refusal, "invalid_batch"}
 
@@ -321,6 +342,17 @@ defmodule OmegaHost.Cognitiveos.Store do
   defp provenance_id(%{"provenance" => %{} = provenance}), do: provenance["id"]
   defp provenance_id(_item), do: nil
 
+  # F72: when a hash is cited it must bind to the id (hash_raw(id),
+  # the fixture convention); an absent hash stays resolvable by id.
+  defp provenance_hash_ok?(%{"provenance" => %{} = provenance}) do
+    case provenance["hash"] do
+      nil -> true
+      hash -> is_binary(provenance["id"]) and hash == Canonical.hash_raw(provenance["id"])
+    end
+  end
+
+  defp provenance_hash_ok?(_item), do: true
+
   defp canonical?(term) do
     Canonical.encode(term)
     true
@@ -331,11 +363,12 @@ defmodule OmegaHost.Cognitiveos.Store do
   # A cut is a list of [node_id, seq] pairs (binary node, non-negative
   # integer seq); nil/tuples/float seqs are not cuts even when canonical.
   defp valid_cut?(cut) when is_list(cut) do
-    canonical?(cut) and
+    cut != [] and canonical?(cut) and
       Enum.all?(cut, fn
         [node_id, seq] when is_binary(node_id) and is_integer(seq) and seq >= 0 -> true
         _other -> false
-      end)
+      end) and
+      length(cut) == length(Enum.uniq(Enum.map(cut, &hd/1)))
   end
 
   defp valid_cut?(_cut), do: false
@@ -476,10 +509,11 @@ defmodule OmegaHost.Cognitiveos.Store do
   # the same guard accrue/resuperpose apply — never a raise from
   # argmax over unchecked values.
   defp emerge(store, sup, kind, seq, question, evidence_ref, designated, spacetime, receipt_id) do
-    if valid_current_weights?(store, sup) and is_binary(sup["node_id"]) and is_integer(seq) do
-      emerge_checked(store, sup, kind, seq, question, evidence_ref, designated, spacetime, receipt_id)
-    else
-      {:refusal, "invalid_current_weights"}
+    cond do
+      not is_integer(seq) -> {:refusal, "no_such_transition"}
+      not is_binary(sup["node_id"]) -> {:refusal, "invalid_superposition"}
+      not valid_current_weights?(store, sup) -> {:refusal, "invalid_current_weights"}
+      true -> emerge_checked(store, sup, kind, seq, question, evidence_ref, designated, spacetime, receipt_id)
     end
   end
 
@@ -507,6 +541,9 @@ defmodule OmegaHost.Cognitiveos.Store do
 
       Map.has_key?(store.emergences, emergence_id) ->
         {:refusal, "duplicate_emergence"}
+
+      Enum.any?(sup["branches"], &(not Map.has_key?(weights_by_id, &1["branch_id"]))) ->
+        {:refusal, "invalid_current_weights"}
 
       true ->
         trace =
@@ -680,7 +717,7 @@ defmodule OmegaHost.Cognitiveos.Store do
                      Kernel.apply_batch(w, batch)
                    end)}
                 rescue
-                  ArgumentError -> {:refusal, "invalid_extra_batch"}
+                  _ -> {:refusal, "invalid_extra_batch"}
                 end
             end
 
@@ -742,7 +779,14 @@ defmodule OmegaHost.Cognitiveos.Store do
       "report" => report
     }
 
-    %{store | reports: store.reports ++ [row]}
+    valid? =
+      is_binary(sup_id) and sup_id != "" and is_integer(snapshot_seq) and snapshot_seq >= 0 and
+        is_binary(report_kind) and report_kind != "" and canonical?(report)
+
+    exists? =
+      Enum.any?(store.reports, &(&1["superposition_id"] == sup_id and &1["snapshot_seq"] == snapshot_seq and &1["report_kind"] == report_kind))
+
+    if valid? and not exists?, do: %{store | reports: store.reports ++ [row]}, else: store
   end
 
   def reports(store), do: store.reports

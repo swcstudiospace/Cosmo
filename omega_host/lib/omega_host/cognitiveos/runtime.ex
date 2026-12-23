@@ -496,6 +496,20 @@ defmodule OmegaHost.Cognitiveos.Runtime do
   # kernel transition is never driven — a named refusal in the run
   # record, never a mirrored transition or emergence.
   defp land_precheck(rt, node_id, %{"type" => "LAND"}, opts) do
+    case superposition_for(rt, node_id) do
+      nil ->
+        :ok
+
+      latest ->
+        case Store.status(rt.store, latest) do
+          "land_emerged" -> {:refusal, "superposition_closed"}
+          "resuperposed" -> {:refusal, "superposition_superseded"}
+          _ -> land_precheck_open(rt, node_id, opts)
+        end
+    end
+  end
+
+  defp land_precheck_open(rt, node_id, opts) do
     case Store.open_superposition_for(rt.store, node_id) do
       nil ->
         :ok
@@ -734,7 +748,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
         outcome when outcome in [:inserted, :already_recorded] ->
           Enum.reduce_while(Store.snapshots_for(rt.store, sup_id), :ok, fn snapshot, :ok ->
             case Tables.insert_snapshot(snapshot) do
-              outcome when outcome in [:ok, :already_recorded] -> {:cont, :ok}
+              outcome when outcome in [:ok, :already_recorded, :inserted] -> {:cont, :ok}
               {:error, _} = error -> {:halt, error}
               other -> {:halt, {:error, other}}
             end
@@ -774,14 +788,14 @@ defmodule OmegaHost.Cognitiveos.Runtime do
   def readout(rt, node_id) do
     case superposition_for(rt, node_id) do
       nil -> {:error, "no_superposition"}
-      sup -> {:ok, report(rt, sup)}
+      sup -> report(rt, sup)
     end
   end
 
   @doc "The level report for one superposition by id (any generation)."
   def readout_for_superposition(rt, sup_id) do
     case Store.fetch_superposition(rt.store, sup_id) do
-      {:ok, sup} -> {:ok, report(rt, sup)}
+      {:ok, sup} -> report(rt, sup)
       :error -> {:error, "superposition_not_found"}
     end
   end
@@ -806,13 +820,26 @@ defmodule OmegaHost.Cognitiveos.Runtime do
       |> Enum.filter(&(&1["graph_id"] == graph_id))
       |> Enum.group_by(& &1["node_id"])
       |> Enum.map(fn {_node, sups} -> sups |> Enum.sort_by(& &1["generation"]) |> List.last() end)
-      |> Enum.map(&report(rt, &1))
+      |> Enum.map(fn sup ->
+        case report(rt, sup) do
+          {:ok, report} -> report
+          {:error, _} -> %{"node_id" => sup["node_id"], "superposition_id" => sup["superposition_id"], "error" => "invalid_weights"}
+        end
+      end)
       |> Enum.sort_by(& &1["node_id"])
 
     %{"graph_id" => graph_id, "nodes" => nodes}
   end
 
   defp report(rt, sup) do
+    try do
+      report_checked(rt, sup)
+    rescue
+      e -> {:error, {:invalid_weights, Exception.message(e)}}
+    end
+  end
+
+  defp report_checked(rt, sup) do
     sup_id = sup["superposition_id"]
     node_id = sup["node_id"]
 
@@ -846,7 +873,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
 
     distinct_transition_seqs =
       history
-      |> Enum.filter(&(&1["snapshot_seq"] in window_seqs))
+      |> Enum.take(-5)
       |> Enum.map(fn snap ->
         case snap["cut"] do
           cut when is_list(cut) ->
@@ -861,6 +888,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
         end
       end)
       |> Enum.reject(&is_nil/1)
+      |> Enum.filter(&is_integer/1)
       |> Enum.uniq()
       |> length()
 
@@ -879,9 +907,10 @@ defmodule OmegaHost.Cognitiveos.Runtime do
         ])
       )
 
-    %{
-      "node_id" => node_id,
-      "graph_id" => sup["graph_id"],
+    {:ok,
+     %{
+       "node_id" => node_id,
+       "graph_id" => sup["graph_id"],
       "superposition_id" => sup_id,
       "generation" => sup["generation"],
       "status" => Store.status(rt.store, sup),
@@ -904,7 +933,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
       },
       "snapshots" => per_snapshot,
       "emergences" => emergences
-    }
+     }}
   end
 
   # ------------------------------------------------------------------
@@ -924,7 +953,9 @@ defmodule OmegaHost.Cognitiveos.Runtime do
   end
 
   defp receipt_resolves?(rt, id) do
-    Store.fetch_receipt(rt.store, id) != :error or MapSet.member?(rt.external_receipts, id)
+    # F71: externally supplied ids are never trusted; only receipts
+    # recorded in this runtime's store resolve provenance.
+    Store.fetch_receipt(rt.store, id) != :error
   end
 
   defp landed_nodes(rt, exclude_transition) do

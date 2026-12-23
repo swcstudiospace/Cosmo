@@ -37,6 +37,14 @@ defmodule OmegaHost.Cognitiveos.Canonical do
   def encode(value) when is_map(value) do
     keys = value |> Map.keys() |> Enum.sort()
 
+    Enum.each(keys, fn
+      key when is_binary(key) ->
+        :ok
+
+      other_keys ->
+        raise ArgumentError, "non-canonical map key (object keys must be strings): #{inspect(other_keys)}"
+    end)
+
     body =
       Enum.map_join(keys, ",", fn key ->
         encode(key) <> ":" <> encode(Map.fetch!(value, key))

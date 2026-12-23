@@ -239,4 +239,65 @@ defmodule OmegaHost.Cognitiveos.ReviewFindingsTest do
     assert {:refusal, "invalid_transition_payload"} =
              Store.emerge_at_gate(store, view, sup["superposition_id"], %{"seq" => 4}, nil, nil, "rcpt")
   end
+
+  test "round7: malformed current weights refuse accrue/emerge, never raise (F-61/F-70)" do
+    {store, sup} = opened()
+    sup_id = sup["superposition_id"]
+    corrupt = put_in(store.snapshots[{sup_id, 0}]["weights"], [%{"branch_id" => sup_id <> "/gate-review"}])
+    assert {:refusal, "invalid_current_weights"} = Store.accrue_evidence(corrupt, full_view(), sup_id, [["g/n", 2]], [item(sup_id, 2, 1)])
+
+    dup =
+      put_in(store.snapshots[{sup_id, 0}]["weights"], [
+        %{"branch_id" => sup_id <> "/gate-review", "weight" => 500_000_000},
+        %{"branch_id" => sup_id <> "/gate-review", "weight" => 500_000_000}
+      ])
+
+    view = %{transitions: %{{"g/n", 4} => %{"event" => "GATE", "question" => "Q?"}}}
+    assert {:refusal, "invalid_current_weights"} = Store.emerge_at_gate(dup, view, sup_id, %{"seq" => 4}, nil, nil, "rcpt")
+  end
+
+  test "round7: corrupt weights make Runtime.readout an error tuple (F-62/F-75)" do
+    {store, sup} = opened()
+    sup_id = sup["superposition_id"]
+    corrupt = put_in(store.snapshots[{sup_id, 0}]["weights"], [%{"branch_id" => "a", "weight" => 1.5}])
+    rt = %{Runtime.new() | store: corrupt}
+    assert {:error, {:invalid_weights, _}} = Runtime.readout(rt, "g/n")
+    assert_raise ArgumentError, fn -> Kernel.ln_ratio(1.5, 1) end
+    assert_raise ArgumentError, fn -> Kernel.coherence_report([{"a", 1.5}]) end
+    assert_raise ArgumentError, fn -> Kernel.apply_batch([{"a", 1_000_000_000}], [%{"target_branch_id" => "nope", "factor" => %{"num" => 2, "den" => 1}}]) end
+  end
+
+  test "round7: open validation, empty/duplicate cuts, provenance hash binding (F-67/F-72/F-76)" do
+    {store, sup} = opened()
+    sup_id = sup["superposition_id"]
+    assert {:refusal, "invalid_node_id"} = Store.open_superposition(Store.new(), full_view(), nil, "g", [["g/n", 1]], 1, specs())
+    assert {:refusal, "invalid_graph_id"} = Store.open_superposition(Store.new(), full_view(), "g/n", nil, [["g/n", 1]], 1, specs())
+    assert {:refusal, "invalid_opened_seq"} = Store.open_superposition(Store.new(), full_view(), "g/n", "g", [["g/n", 1]], 1.5, specs())
+    assert {:refusal, "invalid_cut"} = Store.accrue_evidence(store, full_view(), sup_id, [], [item(sup_id, 2, 1)])
+    assert {:refusal, "invalid_cut"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2], ["g/n", 3]], [item(sup_id, 2, 1)])
+
+    bad_hash = put_in(item(sup_id, 2, 1)["provenance"]["hash"], "sha256:wrong")
+    assert {:refusal, "unresolvable_provenance"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [bad_hash])
+  end
+
+  test "round7: external receipts never resolve; report kinds are explicit and deduped (F-68/F-71)" do
+    {store, sup} = opened()
+    sup_id = sup["superposition_id"]
+    rt = %{Runtime.new(external_receipts: MapSet.new(["forged"])) | store: store}
+    forged = put_in(item(sup_id, 2, 1, "forged")["provenance"], %{"id" => "forged", "hash" => Canonical.hash_raw("forged"), "kind" => "receipt"})
+    assert {:refusal, "unresolvable_provenance", _rt} = Runtime.accrue(rt, "g/n", [forged])
+
+    s1 = Store.record_report(store, sup_id, 0, "coherence", %{"v" => 1})
+    s2 = Store.record_report(s1, sup_id, 0, "coherence", %{"v" => 1})
+    s3 = Store.record_report(s2, sup_id, 0, "level", %{"v" => 2})
+    assert length(Store.reports(s3)) == 2
+    assert {:error, {:report_kind_required, _}} = Tables.fetch_report(sup_id, 0)
+    assert {:error, _} = Tables.insert_report(%{"superposition_id" => sup_id, "snapshot_seq" => 0, "report_kind" => nil, "report" => %{}})
+  end
+
+  test "round7: canonical integer keys, recorded_at fetch, Ledger contract errors (F-66/F-74/F-78)" do
+    assert_raise ArgumentError, fn -> Canonical.encode(%{1 => "a"}) end
+    assert Tables.fetch_superposition_sql("s") =~ "recorded_at"
+    assert {:error, _} = Tables.ensure_tables()
+  end
 end

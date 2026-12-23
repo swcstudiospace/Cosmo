@@ -163,7 +163,7 @@ defmodule OmegaHost.Cognitiveos do
 
       {:ok, _sup} ->
         if is_integer(seq),
-          do: {:refusal, "superposition_not_found"},
+          do: {:refusal, "invalid_superposition"},
           else: {:refusal, "no_such_transition"}
     end
   end
@@ -184,6 +184,7 @@ defmodule OmegaHost.Cognitiveos do
       _ = Tables.emergence_row(record)
     rescue
       e in ArgumentError -> {:error, {:invalid_row, e.message}}
+      e -> {:error, {:persist_failed, Exception.message(e)}}
     else
       _rows ->
         # Receipt first (idempotent delete+insert): no durable
@@ -209,12 +210,20 @@ defmodule OmegaHost.Cognitiveos do
             other -> {:error, other}
           end
         rescue
-          e in ArgumentError -> {:error, {:invalid_row, e.message}}
+          e -> {:error, {:persist_failed, Exception.message(e)}}
         end
     end
   end
 
   defp insert_emergence_row(record) do
+    try do
+      insert_emergence_row_checked(record)
+    rescue
+      e -> {:error, {:persist_failed, Exception.message(e)}}
+    end
+  end
+
+  defp insert_emergence_row_checked(record) do
     case Tables.insert_emergence(record) do
       outcome when outcome in [:ok, :already_recorded, :inserted] -> :ok
       {:error, _} = error -> error
@@ -223,6 +232,14 @@ defmodule OmegaHost.Cognitiveos do
   end
 
   defp insert_all_snapshots(store, sup_id) do
+    try do
+      insert_all_snapshots_checked(store, sup_id)
+    rescue
+      e -> {:error, {:persist_failed, Exception.message(e)}}
+    end
+  end
+
+  defp insert_all_snapshots_checked(store, sup_id) do
     Enum.reduce_while(Store.snapshots_for(store, sup_id), :ok, fn snapshot, :ok ->
       case Tables.insert_snapshot(snapshot) do
         outcome when outcome in [:ok, :already_recorded] -> {:cont, :ok}

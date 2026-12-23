@@ -93,13 +93,23 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS)."
   def ensure_tables do
-    Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
-      case Ledger.exec(stmt) do
-        :ok -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
+    try do
+      Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
+        case normalize_exec(Ledger.exec(stmt)) do
+          :ok -> {:cont, :ok}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+    rescue
+      e -> {:error, {:ledger_error, Exception.message(e)}}
+    end
   end
+
+  # F73/F78: pin the Ledger.exec return contract at this seam.
+  defp normalize_exec(:ok), do: :ok
+  defp normalize_exec({:ok, _}), do: :ok
+  defp normalize_exec({:error, _} = error), do: error
+  defp normalize_exec(other), do: {:error, other}
 
   # ------------------------------------------------------------------
   # Pure row builders (the shape the inserts write; testable with the
@@ -184,6 +194,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
         insert_superposition_checked(sup)
       rescue
         e in ArgumentError -> {:error, {:invalid_row, e.message}}
+        e -> {:error, {:ledger_error, Exception.message(e)}}
       end
     end
   end
@@ -193,13 +204,12 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
     case fetch_superposition(sup["superposition_id"]) do
       {:ok, existing} ->
-        if existing == row,
+        if Map.delete(existing, "recorded_at") == row,
           do: :already_recorded,
           else: {:error, {:conflicting_row, sup["superposition_id"]}}
 
       :none ->
-        Ledger.exec(insert_superposition_sql(sup))
-        |> case do
+        case normalize_exec(Ledger.exec(insert_superposition_sql(sup))) do
           :ok -> :inserted
           {:error, _} = error -> error
         end
@@ -213,7 +223,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
       when is_binary(superposition_id) and String.valid?(superposition_id) do
     case Ledger.query(fetch_superposition_sql(superposition_id)) do
       {:ok, rows} ->
-        fetch_single(rows, superposition_id, fn [id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, branches_json] ->
+        fetch_single(rows, superposition_id, fn [id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, branches_json, recorded_at] ->
           %{
             "superposition_id" => id,
             "graph_id" => graph_id,
@@ -222,7 +232,8 @@ defmodule OmegaHost.Cognitiveos.Tables do
             "supersedes" => supersedes,
             "opened_at_cut_json" => opened_at_cut_json,
             "opened_seq" => to_int_or(opened_seq),
-            "branches_json" => branches_json
+            "branches_json" => branches_json,
+            "recorded_at" => recorded_at
           }
         end)
 
@@ -247,13 +258,14 @@ defmodule OmegaHost.Cognitiveos.Tables do
                  {:conflicting_row, {snapshot["superposition_id"], snapshot["snapshot_seq"]}}}
 
           :none ->
-            Ledger.exec(insert_snapshot_sql(snapshot))
+            normalize_exec(Ledger.exec(insert_snapshot_sql(snapshot)))
 
           {:error, _} = error ->
             error
         end
       rescue
         e in ArgumentError -> {:error, {:invalid_row, e.message}}
+        e -> {:error, {:ledger_error, Exception.message(e)}}
       end
     end
   end
@@ -293,6 +305,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
         insert_emergence_checked(record)
       rescue
         e in ArgumentError -> {:error, {:invalid_row, e.message}}
+        e -> {:error, {:ledger_error, Exception.message(e)}}
       end
     end
   end
@@ -304,7 +317,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
           do: :already_recorded,
           else: {:error, {:conflicting_row, record["emergence_id"]}}
 
-      :none -> Ledger.exec(insert_emergence_sql(record))
+      :none -> normalize_exec(Ledger.exec(insert_emergence_sql(record)))
       {:error, _} = error -> error
     end
   end
@@ -355,25 +368,25 @@ defmodule OmegaHost.Cognitiveos.Tables do
                   {report["superposition_id"], report["snapshot_seq"], report["report_kind"]}}}
 
           :none ->
-            Ledger.exec(insert_report_sql(report))
+            normalize_exec(Ledger.exec(insert_report_sql(report)))
 
           {:error, _} = error ->
             error
         end
       rescue
         e in ArgumentError -> {:error, {:invalid_row, e.message}}
+        e -> {:error, {:ledger_error, Exception.message(e)}}
       end
     end
   end
 
   def fetch_report(superposition_id, snapshot_seq),
-    do: fetch_report(superposition_id, snapshot_seq, nil)
+    do: {:error, {:report_kind_required, {superposition_id, snapshot_seq}}}
 
   def fetch_report(superposition_id, snapshot_seq, report_kind)
       when is_binary(superposition_id) and String.valid?(superposition_id) and
              is_integer(snapshot_seq) and
-             (is_nil(report_kind) or
-                (is_binary(report_kind) and String.valid?(report_kind))) do
+             is_binary(report_kind) and String.valid?(report_kind) and report_kind != "" do
     case Ledger.query(fetch_report_sql(superposition_id, snapshot_seq, report_kind)) do
       {:ok, rows} ->
         fetch_single(rows, {superposition_id, snapshot_seq, report_kind}, fn [id, seq, kind, report_json] ->
@@ -436,6 +449,10 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
+  defp to_int_or(value) when is_float(value) do
+    if value == trunc(value), do: trunc(value), else: value
+  end
+
   defp to_int_or(value), do: value
 
   defp valid_int_fields(map, fields) when is_map(map) do
@@ -469,7 +486,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   def fetch_superposition_sql(superposition_id) do
     "SELECT superposition_id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, " <>
-      "branches_json FROM continuum_cognitiveos_superpositions " <>
+      "branches_json, recorded_at FROM continuum_cognitiveos_superpositions " <>
       "WHERE superposition_id = #{lit(superposition_id)}"
   end
 

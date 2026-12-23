@@ -117,6 +117,10 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   item maps with string keys (`target_branch_id`, `factor` as
   `%{"num" => n, "den" => d}`). Returns the new weight vector.
   """
+  def apply_batch(weights, batch) when not is_list(batch) do
+    raise ArgumentError, "apply_batch batch must be a list, got: #{inspect(batch)}"
+  end
+
   def apply_batch(weights, batch) do
     Enum.each(weights, fn
       {id, w} when is_binary(id) and is_integer(w) and w >= 0 ->
@@ -140,6 +144,15 @@ defmodule OmegaHost.Cognitiveos.Kernel do
 
       other ->
         raise ArgumentError, "apply_batch factors must be integer {num >= 0, den > 0}, got: #{inspect(other)}"
+    end)
+
+    Enum.each(batch, fn item ->
+      target = if is_map(item), do: item["target_branch_id"]
+
+      unless is_binary(target) and target in weight_ids do
+        raise ArgumentError,
+              "apply_batch target_branch_id must be a known binary branch id, got: #{inspect(target)}"
+      end
     end)
 
     factors =
@@ -168,9 +181,31 @@ defmodule OmegaHost.Cognitiveos.Kernel do
     |> normalise()
   end
 
+  # F75: every measure/argmax entry point validates its vector and
+  # raises ArgumentError (never Arithmetic/FunctionClause) on corrupt
+  # input, so callers can rescue one error class.
+  defp validate_weights!(weights) when is_list(weights) do
+    Enum.each(weights, fn
+      {id, w} when is_binary(id) and is_integer(w) and w >= 0 -> :ok
+      other -> raise ArgumentError, "weights must be {binary branch_id, integer weight >= 0} pairs, got: #{inspect(other)}"
+    end)
+
+    ids = Enum.map(weights, &elem(&1, 0))
+
+    if length(Enum.uniq(ids)) != length(ids) do
+      raise ArgumentError, "weight branch ids must be unique, got duplicates in: #{inspect(ids)}"
+    end
+
+    weights
+  end
+
+  defp validate_weights!(other),
+    do: raise(ArgumentError, "weights must be a list of {branch_id, weight} pairs, got: #{inspect(other)}")
+
   @doc "The argmax branch of a weight vector: highest weight, ties by branch_id ascending (§5.2)."
   def argmax(weights) do
     weights
+    |> validate_weights!()
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.reduce(nil, fn {id, w}, best ->
       cond do
@@ -186,10 +221,11 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   # `weights` is [{branch_id, weight}].
 
   def concentration([]), do: 0
-  def concentration(weights), do: weights |> Enum.map(&elem(&1, 1)) |> Enum.max()
+  def concentration(weights), do: weights |> validate_weights!() |> Enum.map(&elem(&1, 1)) |> Enum.max()
 
   @doc "round_half_even(num / den) for non-negative integers."
-  def div_round_half_even(num, den) do
+  def div_round_half_even(num, den)
+      when is_integer(num) and is_integer(den) and num >= 0 and den > 0 do
     q = div(num, den)
     r = rem(num, den)
     twice = 2 * r
@@ -201,8 +237,12 @@ defmodule OmegaHost.Cognitiveos.Kernel do
     end
   end
 
+  def div_round_half_even(num, den),
+    do: raise(ArgumentError, "div_round_half_even requires integer num >= 0 and den > 0, got: #{inspect({num, den})}")
+
   @doc "N_eff at scale 10^6 (§6.1): round_half_even(10^6 x SCALE^2 / sum w_i^2)."
   def neff_micro(weights) do
+    weights = validate_weights!(weights)
     sum_sq = Enum.reduce(weights, 0, fn {_id, w}, acc -> acc + w * w end)
     if sum_sq == 0, do: 0, else: div_round_half_even(1_000_000 * @scale * @scale, sum_sq)
   end
@@ -229,15 +269,15 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   def ln_two, do: ln_from_z(div(@ln_scale, 3))
 
   @doc "The normative ln of the positive rational num/den, at 10^18 fixed point (§6.1)."
-  def ln_ratio(num, den) when num <= 0 or den <= 0,
-    do: raise(ArgumentError, "ln_ratio requires positive num and den")
-
-  def ln_ratio(num, den) do
+  def ln_ratio(num, den) when is_integer(num) and is_integer(den) and num > 0 and den > 0 do
     {n, d, e} = scale_to_mantissa(num, den, 0)
     m_fixed = div(n * @ln_scale, d)
     z = div((m_fixed - @ln_scale) * @ln_scale, m_fixed + @ln_scale)
     ln_from_z(z) + e * ln_two()
   end
+
+  def ln_ratio(num, den),
+    do: raise(ArgumentError, "ln_ratio requires positive integer num and den, got: #{inspect({num, den})}")
 
   defp scale_to_mantissa(n, d, e) when n < d, do: scale_to_mantissa(n * 2, d, e - 1)
   defp scale_to_mantissa(n, d, e) when n >= 2 * d, do: scale_to_mantissa(n, d * 2, e + 1)
@@ -249,6 +289,7 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   H_micro = round_half_even(10^6 x (-sum) / ln n).
   """
   def h_micro(weights) do
+    weights = validate_weights!(weights)
     n = length(weights)
 
     if n < 2 do
@@ -392,7 +433,14 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   end
 
   @doc "A canonical weight-vector list back to [{branch_id, weight}] tuples."
-  def weights_from_vector(vector) do
-    Enum.map(vector, fn %{"branch_id" => id, "weight" => w} -> {id, w} end)
+  def weights_from_vector(vector) when is_list(vector) do
+    Enum.map(vector, fn
+      %{"branch_id" => id, "weight" => w} when is_binary(id) and is_integer(w) and w >= 0 -> {id, w}
+      other -> raise ArgumentError, "malformed weight vector row: #{inspect(other)}"
+    end)
+    |> validate_weights!()
   end
+
+  def weights_from_vector(other),
+    do: raise(ArgumentError, "weight vector must be a list, got: #{inspect(other)}")
 end
