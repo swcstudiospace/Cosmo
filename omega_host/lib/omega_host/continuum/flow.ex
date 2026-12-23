@@ -55,6 +55,18 @@ defmodule OmegaHost.Continuum.Flow do
     GenServer.call(__MODULE__, {:publish_event, subject, payload}, 30_000)
   end
 
+  @doc """
+  Publish one event to a subject in the bridge stream's `kb.>`
+  space (`KANBANOS_BRIDGE`) on the same plane connection, waiting
+  for the JetStream ack for THAT stream (Cosmo Tool Manipulation
+  W3: the `dispatch` tool's flow copy — the production bridge
+  consumes origination events from this stream). Returns
+  `{:ok, stream_seq}` or `{:error, reason}`.
+  """
+  def publish_bridge_event(subject, payload) do
+    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload}, 30_000)
+  end
+
   @doc "Publish a graph-level announcement (taxonomy: `continuum.graph.<graph_id>`)."
   def announce(graph_id, kind, detail) do
     payload = %{
@@ -125,6 +137,14 @@ defmodule OmegaHost.Continuum.Flow do
     {:reply, js_publish(conn, subject, Jason.encode!(payload)), state}
   end
 
+  def handle_call({:publish_bridge_event, _subject, _payload}, _from, %{conn: nil} = state) do
+    {:reply, {:error, :flow_unavailable}, state}
+  end
+
+  def handle_call({:publish_bridge_event, subject, payload}, _from, %{conn: conn} = state) do
+    {:reply, js_publish(conn, subject, Jason.encode!(payload), "KANBANOS_BRIDGE"), state}
+  end
+
   def handle_call({:announce, _subject, _payload}, _from, %{conn: nil} = state) do
     {:reply, {:error, :flow_unavailable}, state}
   end
@@ -178,11 +198,11 @@ defmodule OmegaHost.Continuum.Flow do
   # JetStream publish with ack: publish to the subject with an inbox
   # reply; the server's reply is the ack (`{"stream":…, "seq":…}`) or
   # an API error. A timeout or an error ack is a failed publish.
-  defp js_publish(conn, subject, body) do
+  defp js_publish(conn, subject, body, stream \\ @stream) do
     case Gnat.request(conn, subject, body, receive_timeout: 10_000) do
       {:ok, %{body: ack}} ->
         case Jason.decode(ack) do
-          {:ok, %{"stream" => @stream, "seq" => seq}} -> {:ok, seq}
+          {:ok, %{"stream" => ^stream, "seq" => seq}} -> {:ok, seq}
           {:ok, %{"error" => error}} -> {:error, {:jetstream, error}}
           _ -> {:error, :bad_ack}
         end
