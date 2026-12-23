@@ -160,13 +160,36 @@ defmodule OmegaHost.Learning.Store do
       end)
 
     # Tables created before the artefact version/content binding
-    # existed gain the columns additively (best-effort: fresh
-    # tables already carry them from the DDL above).
-    for col <- ["artefact_version", "content_sha256"] do
-      _ = Ledger.exec("ALTER TABLE continuum_outcomes ADD COLUMN IF NOT EXISTS #{col} VARCHAR")
-    end
+    # existed gain the columns additively (fresh tables already
+    # carry them from the DDL above). Verified by probe: a failed
+    # ALTER (e.g. IF NOT EXISTS unsupported) must surface here, not
+    # as an obscure insert_outcome error later.
+    alter_result =
+      Enum.reduce_while(["artefact_version", "content_sha256"], :ok, fn col, :ok ->
+        case Ledger.exec("ALTER TABLE continuum_outcomes ADD COLUMN IF NOT EXISTS #{col} VARCHAR") do
+          :ok ->
+            {:cont, :ok}
 
-    result
+          _ ->
+            case Ledger.exec("ALTER TABLE continuum_outcomes ADD COLUMN #{col} VARCHAR") do
+              :ok -> {:cont, :ok}
+              {:error, _} = error -> {:halt, error}
+            end
+        end
+      end)
+
+    probe =
+      Ledger.query(
+        "SELECT artefact_version, content_sha256 FROM continuum_outcomes LIMIT 0"
+      )
+
+    case {result, alter_result, probe} do
+      {:ok, :ok, {:ok, _}} -> :ok
+      {:error, _, _} = error -> error
+      {_, {:error, _} = error, _} -> error
+      {_, _, {:error, _} = error} -> error
+      _ -> :ok
+    end
   end
 
   # ------------------------------------------------------------------

@@ -389,7 +389,10 @@ defmodule OmegaHost.Forge do
           end
         end)
 
-      not prefix_ok? or symlinked? == true
+      staging_is_symlink? =
+        match?({:ok, %File.Stat{type: :symlink}}, File.lstat(dir))
+
+      staging_is_symlink? or not prefix_ok? or symlinked? == true
     end)
   end
 
@@ -412,8 +415,9 @@ defmodule OmegaHost.Forge do
     with {:ok, dir} <- confined_staging_dir(graph_id),
          {:ok, job} <- job_for(graph_id),
          {:ok, _probe} <- validate_metric(graph_id, job, metric),
+         {:ok, ref_before_reset} <- {:ok, Verifier.candidate_ref(dir)},
          :ok <- reset_candidate(dir) do
-      settle_candidate(graph_id, metric, "discard")
+      settle_candidate(graph_id, metric, "discard", ref_before_reset)
     end
   end
 
@@ -479,7 +483,7 @@ defmodule OmegaHost.Forge do
     end
   end
 
-  defp settle_candidate(graph_id, metric, verdict) do
+  defp settle_candidate(graph_id, metric, verdict, ref_override \\ nil) do
     # Validate the metric and the full run record BEFORE any
     # commit: an invalid metric (or a non-map metric) must leave
     # the candidate uncommitted with no run-ledger row, exactly
@@ -492,7 +496,7 @@ defmodule OmegaHost.Forge do
         Runs.new_run(%{
           "graph_id" => graph_id,
           "artefact" => job["name"],
-          "candidate_ref" => Verifier.candidate_ref(dir),
+          "candidate_ref" => ref_override || Verifier.candidate_ref(dir),
           "metric_name" => metric["metric_name"],
           "metric_value" => metric["metric_value"],
           "direction" => metric["direction"] || "higher",
@@ -510,7 +514,12 @@ defmodule OmegaHost.Forge do
 
         run = Map.put(probe_run, "commit_ref", commit_ref)
 
-        with {:ok, run} <- Runs.validate(run),
+        with :ok <-
+               if(verdict == "keep" and not (is_binary(commit_ref) and commit_ref != ""),
+                 do: {:error, {:keep_without_commit, graph_id}},
+                 else: :ok
+               ),
+             {:ok, run} <- Runs.validate(run),
              :ok <- Store.insert_run(run),
              {:ok, _} <-
                seed("frun", "learning.forge.run", verdict, Jason.encode!(run), graph_id) do
@@ -679,9 +688,11 @@ defmodule OmegaHost.Forge do
   def register_answer(graph_id, decision, note \\ "") do
     with {:ok, job} <- job_for(graph_id),
          :ok <-
-           if(decision == "approve",
-             do: verified_ref_for(graph_id) |> elem(0) |> then(fn :ok -> :ok; _ -> verified_ref_for(graph_id) |> elem(1) |> then(&{:error, &1}) end),
-             else: :ok) do
+           case {decision, verified_ref_for(graph_id)} do
+             {"approve", {:ok, _}} -> :ok
+             {"approve", {:error, _} = error} -> error
+             _other -> :ok
+           end do
       node = stage_node(graph_id, "register")
 
       case Harness.answer_gate(node, decision, note) do
@@ -1237,13 +1248,25 @@ defmodule OmegaHost.Forge do
         is_binary(row["content_sha256"]) and row["content_sha256"] != ""
 
     Enum.filter(outcomes, fn outcome ->
-      tele_ok? =
+      tele_ids =
         case Ledger.receipts_for_correlation(outcome["episode_id"], 200) do
-          {:ok, rows} -> Enum.any?(rows, &(&1["tool"] == job["name"]))
-          _ -> false
+          {:ok, rows} ->
+            rows
+            |> Enum.filter(&(&1["tool"] == job["name"] and is_binary(&1["receipt_id"])))
+            |> Enum.map(& &1["receipt_id"])
+
+          _ ->
+            []
         end
 
-      bound? and tele_ok? and outcome["artefact_version"] == row["version"] and
+      cited_tele? =
+        Enum.any?(tele_ids, &("ledger://receipts/" <> &1 in (outcome["evidence_refs"] || [])))
+
+      # The scorer must be verifier/gate (never self/downstream
+      # caller assertion) and the outcome must cite the actual
+      # trial telemetry receipt — not merely share its episode.
+      bound? and cited_tele? and outcome["scorer_kind"] in ["verifier", "gate"] and
+        outcome["artefact_version"] == row["version"] and
         outcome["content_sha256"] == row["content_sha256"]
     end)
   end
@@ -1270,7 +1293,7 @@ defmodule OmegaHost.Forge do
         Enum.find_value(rows, fn r ->
           if r["tool"] == "learning.forge.promote_waiver" do
             case Jason.decode(r["detail"] || "") do
-              {:ok, %{"by" => _} = waiver} -> waiver
+              {:ok, %{"by" => _} = waiver} -> if(valid_waiver?(waiver), do: waiver, else: nil)
               _ -> nil
             end
           end

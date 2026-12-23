@@ -56,6 +56,7 @@ defmodule OmegaHost.KeptTools do
   def run(tool, args \\ %{})
 
   def run(tool, args) when tool in @tools do
+    args = if is_map(args), do: args, else: %{}
     started = System.monotonic_time(:millisecond)
     result = dispatch(tool, args)
     elapsed = System.monotonic_time(:millisecond) - started
@@ -78,6 +79,7 @@ defmodule OmegaHost.KeptTools do
     # promoted forged tool is invocable on this production path; a
     # shadow one is refused here — the forge trial path is its only
     # door until promotion. Both outcomes ledger telemetry (K13).
+    args = if is_map(args), do: args, else: %{}
     case OmegaHost.Forge.Registry.production_state(tool) do
       :promoted ->
         started = System.monotonic_time(:millisecond)

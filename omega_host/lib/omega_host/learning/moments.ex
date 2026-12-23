@@ -144,7 +144,11 @@ defmodule OmegaHost.Learning.Moments do
   its source (the source reads its own moment back). Everything
   else is a refusal, ledgered by the caller.
   """
-  def entitled?(%{"target" => %{"kind" => "broadcast"}}, _puller), do: true
+  def entitled?(%{"target" => %{"kind" => "broadcast"}}, puller)
+      when is_binary(puller) and puller != "",
+      do: true
+
+  def entitled?(%{"target" => %{"kind" => "broadcast"}}, _puller), do: false
 
   def entitled?(%{"target" => %{"kind" => "surface", "surface" => target}, "source_surface" => source}, puller) do
     puller == target or puller == source
@@ -319,7 +323,12 @@ defmodule OmegaHost.Learning.Moments do
   to an agent — ACP's catalogue is frozen at six tools and has
   no push (§3.2 leg 4, census P-ES-16).
   """
-  def file_drop(moment_id, workspace_root, requester_surface \\ nil) do
+  def file_drop(moment_id, workspace_root, requester_surface \\ nil)
+      when is_binary(moment_id) and is_binary(workspace_root) do
+    if not Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9-]*$/, moment_id) or
+         Path.expand(workspace_root) == "/" do
+      {:error, :invalid_file_drop_target}
+    else
     if Ledger.enabled?() do
       case Store.fetch_teachable(moment_id) do
         {:ok, moment} ->
@@ -366,6 +375,7 @@ defmodule OmegaHost.Learning.Moments do
       end
     else
       {:error, :ledger_disabled}
+    end
     end
   end
 
@@ -500,7 +510,7 @@ defmodule OmegaHost.Learning.Moments do
             "learning.teachable.applied",
             "learning.teachable.received",
             "learning.teachable.delivered"
-          ] and String.contains?(r["detail"] || "", moment_id)
+          ] and receipt_cites_moment?(r["detail"], moment_id)
         end)
 
       _ ->
@@ -519,10 +529,27 @@ defmodule OmegaHost.Learning.Moments do
   def cites_moment?(episode, moment_id) when is_map(episode) and is_binary(moment_id) do
     shape_text = Jason.encode!(episode["task_shape"] || %{})
     refs_text = Jason.encode!(episode["evidence_refs"] || [])
-    String.contains?(shape_text, moment_id) or String.contains?(refs_text, moment_id)
+    token?(shape_text, moment_id) or token?(refs_text, moment_id)
   rescue
     _ -> false
   end
+
+  # Exact-token match: tm-123 does not cite-match tm-1234, and a
+  # moment_id embedded in prose still matches as a whole token.
+  defp token?(text, moment_id) do
+    text
+    |> String.split(~r/[^A-Za-z0-9-]+/)
+    |> Enum.member?(moment_id)
+  end
+
+  defp receipt_cites_moment?(detail, moment_id) when is_binary(detail) do
+    case Jason.decode(detail) do
+      {:ok, %{"moment_id" => id}} -> id == moment_id
+      _ -> token?(detail, moment_id)
+    end
+  end
+
+  defp receipt_cites_moment?(_detail, _moment_id), do: false
 
   def cites_moment?(_, _), do: false
 

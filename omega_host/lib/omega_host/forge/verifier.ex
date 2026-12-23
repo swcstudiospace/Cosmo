@@ -154,14 +154,19 @@ defmodule OmegaHost.Forge.Verifier do
     |> Base.encode16(case: :lower)
   end
 
-  @doc "Every regular file staged under `dir` (the candidate's bytes)."
+  @doc "Every regular file staged under `dir` (the candidate's bytes). Symlinks and any `.git` component (file or directory, at any depth) are excluded — checked on the relative path, so a forge root under a `.git` checkout does not poison the set."
   def staged_files(dir) do
     if File.dir?(dir) do
       dir
       |> Path.join("**/*")
       |> Path.wildcard()
-      |> Enum.filter(&File.regular?/1)
-      |> Enum.reject(&String.contains?(&1, "/.git/"))
+      |> Enum.filter(fn file ->
+        rel = Path.relative_to(file, dir)
+        parts = Path.split(rel)
+
+        File.regular?(file) and ".git" not in parts and
+          match?({:ok, %File.Stat{type: :regular}}, File.lstat(file))
+      end)
     else
       []
     end
@@ -238,10 +243,12 @@ defmodule OmegaHost.Forge.Verifier do
         keys = (result["keys"] || "") |> String.split(",") |> Enum.reject(&(&1 == ""))
         missing = expected -- keys
 
-        if missing == [] and (expected != [] or keys != []) do
+        extra = keys -- expected
+
+        if expected != [] and missing == [] and extra == [] do
           leg("trial_invocation", "pass", "sandboxed trial returned {:ok, _} with contract keys #{result["keys"]}")
         else
-          leg("trial_invocation", "fail", "sandboxed trial missing contract outputs: #{inspect(missing)} (keys #{result["keys"]})")
+          leg("trial_invocation", "fail", "sandboxed trial keys must match contract outputs exactly: missing #{inspect(missing)}, extra #{inspect(extra)} (keys #{result["keys"]})")
         end
 
       {:ok, result} ->
@@ -400,11 +407,29 @@ defmodule OmegaHost.Forge.Verifier do
     runner_before = file_sha256(runner_path())
 
     try do
+      expected_ref = candidate_ref(dir)
+
       Enum.each(staged_files(dir), fn file ->
         rel = Path.relative_to(file, dir)
         dest = Path.join(sandbox, rel)
         File.mkdir_p!(Path.dirname(dest))
         File.cp!(file, dest)
+      end)
+
+      # The sandbox copy must be byte-identical to what was hashed
+      # outside: a substitution between the caller's hash check and
+      # this copy (or a staged symlink planted after it) refuses
+      # instead of executing different bytes.
+      if candidate_ref(sandbox) != expected_ref do
+        raise "sandbox copy does not match staged bytes — refusing to run substituted candidate"
+      end
+
+      # The candidate runs as nobody (see runner_command): its
+      # sandbox must be writable by that uid, and only by it.
+      File.chmod!(sandbox, 0o777)
+
+      Enum.each(Path.wildcard(Path.join(sandbox, "**/*")), fn p ->
+        if File.dir?(p), do: File.chmod!(p, 0o777), else: File.chmod!(p, 0o666)
       end)
 
       args = Enum.map(extra, &sandbox_extra_arg(&1, dir, sandbox))
@@ -438,7 +463,9 @@ defmodule OmegaHost.Forge.Verifier do
               {:error, "runner exit #{e.exit}: #{e.output}"}
           end
       end
-    after
+  rescue
+    e in RuntimeError -> {:error, e.message}
+  after
       File.rm_rf!(sandbox)
     end
   end
@@ -454,9 +481,14 @@ defmodule OmegaHost.Forge.Verifier do
         argv =
           [
             "--unshare-all",
+            "--unshare-pid",
             "--die-with-parent",
-            "--proc",
-            "/proc",
+            "--uid",
+            "65534",
+            "--gid",
+            "65534",
+            "--cap-drop",
+            "ALL",
             "--dev",
             "/dev"
           ] ++

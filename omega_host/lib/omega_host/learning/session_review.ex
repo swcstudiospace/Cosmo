@@ -369,12 +369,12 @@ defmodule OmegaHost.Learning.SessionReview do
           {:gated, result} ->
             %{"action" => candidate["action"], "skill" => candidate["skill"], "forge" => Map.put(result, "gated", true)}
 
-          # A re-review of an episode whose candidate was
-          # already proposed in an earlier pass: the proposal
-          # stands in the forge — that is the review's outcome,
-          # not an error (and a close hook must never crash on it).
+          # Forge.propose_job never returns {:refused, _} (it
+          # returns {:ok,_}/{:gated,_}/{:error,_}); an already-
+          # proposed candidate comes back {:ok, %{already_proposed:
+          # true}} above. Anything else is a real error — surface it.
           {:refused, why} ->
-            %{"action" => candidate["action"], "skill" => candidate["skill"], "forge" => "already-proposed", "detail" => why}
+            %{"action" => candidate["action"], "skill" => candidate["skill"], "error" => inspect(why)}
 
           {:error, reason} ->
             %{"action" => candidate["action"], "skill" => candidate["skill"], "error" => inspect(reason)}

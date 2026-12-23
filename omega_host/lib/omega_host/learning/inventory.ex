@@ -98,7 +98,10 @@ defmodule OmegaHost.Learning.Inventory do
       {:ok, rows} ->
         entries =
           rows
-          |> Enum.reject(&(&1["state"] == "archived"))
+          # Shadow artefacts are not present capabilities (match_tag
+          # excludes them); keep snapshot entries/tags/hash consistent
+          # with that — a shadow tool never advertises its tag.
+          |> Enum.reject(&(&1["state"] in ["archived", "shadow"]))
           |> Enum.map(fn row ->
             %{
               "ref" => row["artefact_kind"] <> ":" <> row["artefact_id"],

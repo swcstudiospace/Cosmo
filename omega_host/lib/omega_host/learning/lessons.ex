@@ -86,7 +86,11 @@ defmodule OmegaHost.Learning.Lessons do
 
   defp check_trust(reasons, %{"trust" => "high", "trigger_kind" => "owner-ruling"}), do: reasons
 
-  defp check_trust(reasons, %{"trust" => trust}) when trust in ["standard", "low"], do: reasons
+  # Caller-supplied trust is never stored (mint derives it); any
+  # supplied value other than high-for-owner-ruling is refused so a
+  # caller cannot even appear to assert standard/low trust.
+  defp check_trust(reasons, %{"trust" => trust}) when trust in ["standard", "low"],
+    do: ["trust is derived at mint (§4.2) — do not supply standard/low" | reasons]
 
   defp check_trust(reasons, attrs) do
     if is_map(attrs) and not Map.has_key?(attrs, "trust") do
@@ -226,8 +230,16 @@ defmodule OmegaHost.Learning.Lessons do
 
   defp episode_scored?(episode_id) do
     case Store.outcomes_for_episode(episode_id) do
-      {:ok, outcomes} -> Enum.any?(outcomes, &(&1["score"] != nil))
-      _ -> false
+      {:ok, outcomes} ->
+        # Provenance without proof is low (§4.2): a self-scored
+        # outcome is no proof — only verifier/gate/downstream
+        # scored outcomes earn standard trust.
+        Enum.any?(outcomes, fn o ->
+          OmegaHost.Learning.Outcome.scored?(o) and o["scorer_kind"] != "self"
+        end)
+
+      _ ->
+        false
     end
   end
 

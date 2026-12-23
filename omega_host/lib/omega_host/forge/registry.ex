@@ -56,9 +56,7 @@ defmodule OmegaHost.Forge.Registry do
   """
   def invoke(tool, args) do
     dir = Path.join(OmegaHost.Forge.promoted_root(), tool)
-    file = Path.join(dir, tool <> ".ex")
-
-    _ = file
+    args = if is_map(args), do: args, else: %{}
 
     with {:ok, row} <- Store.registry_for(tool),
          :ok <- check_promoted_bytes(dir, row) do
@@ -83,8 +81,8 @@ defmodule OmegaHost.Forge.Registry do
       not (is_binary(expected) and expected != "") ->
         {:error, "forged tool #{row["artefact_id"]}: no content_sha256 on registry row — refusing to load"}
 
-      File.dir?(Path.join(dir, ".git")) ->
-        {:error, "forged tool #{row["artefact_id"]}: promoted dir carries a .git — refusing to load"}
+      File.exists?(Path.join(dir, ".git")) ->
+        {:error, "forged tool #{row["artefact_id"]}: promoted dir carries a .git (file or directory) — refusing to load"}
 
       promoted_ref(dir) != expected ->
         {:error, "forged tool #{row["artefact_id"]}: promoted bytes do not match registry content_sha256 — refusing to load"}
@@ -99,8 +97,10 @@ defmodule OmegaHost.Forge.Registry do
       dir
       |> Path.join("**/*")
       |> Path.wildcard()
-      |> Enum.filter(&File.regular?/1)
-      |> Enum.reject(&String.contains?(&1, "/.git/"))
+      |> Enum.filter(fn file ->
+        ".git" not in Path.split(Path.relative_to(file, dir)) and
+          match?({:ok, %File.Stat{type: :regular}}, File.lstat(file))
+      end)
       |> Enum.sort()
       |> Enum.reduce(:crypto.hash_init(:sha256), fn file, acc ->
         :crypto.hash_update(acc, Path.relative_to(file, dir) <> "\0" <> File.read!(file))
@@ -152,26 +152,6 @@ defmodule OmegaHost.Forge.Registry do
 
   defp compile(_files, _artefact_id, _hash, _file) do
     {:error, "refusing to compile candidate code in the host VM — promotion/invoke runs in the sandbox subprocess (F-35)"}
-  end
-
-  defp compile_unused(files, artefact_id, hash, file) do
-    compiled = Enum.flat_map(files, &Code.compile_string(File.read!(hd(files))))
-    mods = Enum.map(compiled, fn {mod, _} -> mod end)
-
-    mod =
-      Enum.find(mods, fn m ->
-        function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id
-      end)
-
-    if mod do
-      :persistent_term.put({:forge_loaded, file}, hash)
-      :persistent_term.put({:forge_module, file}, mod)
-      {:ok, mod}
-    else
-      {:error, "no module compiled from #{file}"}
-    end
-  rescue
-    e -> {:error, "candidate failed to compile: #{Exception.message(e)}"}
   end
 
   @doc "Invoke a loaded candidate module's run/1 under a timeout, containing raises/exits. Unlinked monitored spawn: a raising candidate cannot kill the caller via an exit signal."

@@ -57,14 +57,26 @@ defmodule OmegaHost.Forge.Store do
 
   def ddl, do: @ddl
 
-  @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS)."
+  @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS). Pre-existing forge_runs tables from before `flagged` existed gain the column, verified by a probe before returning :ok."
   def ensure_tables do
-    Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
-      case Ledger.exec(stmt) do
-        :ok -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
+    with :ok <-
+           Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
+             case Ledger.exec(stmt) do
+               :ok -> {:cont, :ok}
+               {:error, _} = error -> {:halt, error}
+             end
+           end) do
+      _ =
+        case Ledger.exec("ALTER TABLE continuum_forge_runs ADD COLUMN IF NOT EXISTS flagged VARCHAR") do
+          :ok -> :ok
+          _ -> Ledger.exec("ALTER TABLE continuum_forge_runs ADD COLUMN flagged VARCHAR")
+        end
+
+      case Ledger.query("SELECT flagged FROM continuum_forge_runs LIMIT 0") do
+        {:ok, _} -> :ok
+        {:error, _} = error -> error
       end
-    end)
+    end
   end
 
   # ------------------------------------------------------------------

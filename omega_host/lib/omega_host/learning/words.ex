@@ -181,8 +181,20 @@ defmodule OmegaHost.Learning.Words do
     end
   end
 
+  defp downcase_or_nil(nil), do: nil
+  defp downcase_or_nil(s) when is_binary(s), do: String.downcase(s)
+  defp downcase_or_nil(other), do: other
+
   defp same_registration?(prior, valid) do
-    norm = fn s -> %{"hash" => (s || %{})["hash"], "slash" => (s || %{})["slash"]} end
+    # Spellings resolve case-insensitively (see resolve/2 and
+    # check_uniqueness/2), so idempotency compares them the same way:
+    # re-registering with a case-variant spelling is a no-op.
+    norm = fn s ->
+      %{
+        "hash" => downcase_or_nil((s || %{})["hash"]),
+        "slash" => downcase_or_nil((s || %{})["slash"])
+      }
+    end
 
     norm.(prior["spellings"]) == norm.(valid["spellings"]) and
       prior["capability"] == valid["capability"] and
