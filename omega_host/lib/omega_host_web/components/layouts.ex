@@ -48,7 +48,7 @@ defmodule OmegaHostWeb.Layouts do
             <a href="https://phoenixframework.org/" class="btn btn-ghost">Website</a>
           </li>
           <li>
-            <a href="https://github.com/phoenixframework/phoenix" class="btn btn-ghost">GitHub</a>
+            <a href="https://github.com/phoenixframework/phoenix">GitHub</a>
           </li>
           <li>
             <a href="https://phoenix.hexdocs.pm/overview.html" class="btn btn-primary">
@@ -66,6 +66,59 @@ defmodule OmegaHostWeb.Layouts do
     </main>
 
     <.flash_group flash={@flash} />
+    """
+  end
+
+  @doc """
+  The console layout (Wave 6): the Omega Prime console face's own
+  chrome — brand, the four pages' navigation, and the flash group.
+  The pages themselves are LiveViews over the host's live surfaces;
+  this layout is deliberately self-styled (the tree has no asset
+  pipeline; `app.css` carries the console styles).
+  """
+  attr :flash, :map, required: true, doc: "the map of flash messages"
+  attr :active, :atom, default: nil, doc: "the current console page"
+  attr :inner_content, :any, required: true, doc: "the rendered page (LiveView layout assign)"
+
+  def console(assigns) do
+    ~H"""
+    <div class="cx-shell">
+      <header class="cx-header">
+        <div class="cx-brand">
+          <span class="cx-brand-mark">Ω</span>
+          <span class="cx-brand-name">Omega Prime</span>
+          <span class="cx-brand-sub">console · rust + phoenix host</span>
+        </div>
+        <nav class="cx-nav">
+          <.cx_nav_link href="/console" active={@active == :continuum}>Continuum</.cx_nav_link>
+          <.cx_nav_link href="/console/connections" active={@active == :connections}>
+            Connections
+          </.cx_nav_link>
+          <.cx_nav_link href="/console/harness" active={@active == :harness}>Harness</.cx_nav_link>
+          <.cx_nav_link href="/console/telemetry" active={@active == :telemetry}>
+            Telemetry
+          </.cx_nav_link>
+        </nav>
+      </header>
+
+      <main class="cx-main">
+        {@inner_content}
+      </main>
+
+      <.flash_group flash={@flash} />
+    </div>
+    """
+  end
+
+  attr :href, :string, required: true
+  attr :active, :boolean, default: false
+  slot :inner_block, required: true
+
+  defp cx_nav_link(assigns) do
+    ~H"""
+    <a href={@href} class={["cx-nav-link", @active && "cx-nav-active"]}>
+      {render_slot(@inner_block)}
+    </a>
     """
   end
 

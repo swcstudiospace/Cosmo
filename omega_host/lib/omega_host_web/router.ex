@@ -58,6 +58,18 @@ defmodule OmegaHostWeb.Router do
   scope "/", OmegaHostWeb do
     pipe_through :browser
 
+    # The console face (Wave 6): LiveViews over the host's own
+    # surfaces — continuum, connections, harness, telemetry. The
+    # Agent Tasks Space remains the programme's record; this face
+    # is the product surface and is wired to nothing outside the
+    # host.
+    live_session :console, layout: {OmegaHostWeb.Layouts, :console} do
+      live "/console", ContinuumLive
+      live "/console/connections", ConnectionsLive
+      live "/console/harness", HarnessLive
+      live "/console/telemetry", TelemetryLive
+    end
+
     get "/", PageController, :home
   end
 end
