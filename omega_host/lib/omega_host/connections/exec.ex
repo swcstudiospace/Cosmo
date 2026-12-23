@@ -46,8 +46,13 @@ defmodule OmegaHost.Connections.Exec do
   """
   def shell(script, timeout_s, opts \\ []) do
     {args, opts} = Keyword.pop(opts, :args, [])
-    argv = [Integer.to_string(timeout_s), "sh", "-c", script, "sh" | args]
-    run("timeout", argv, opts)
+
+    if is_list(args) and Enum.all?(args, &is_binary/1) do
+      argv = [Integer.to_string(timeout_s), "sh", "-c", script, "sh" | args]
+      run("timeout", argv, opts)
+    else
+      {:error, %{exit: -1, output: ":args must be a list of strings"}}
+    end
   end
 
   defp run(executable, argv, opts) do

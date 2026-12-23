@@ -23,6 +23,7 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
 
     argv_log = Path.join(dir, "argv.log")
     stdin_log = Path.join(dir, "stdin.log")
+    stdin_reads_log = Path.join(dir, "stdin-reads.log")
     env_file = Path.join(dir, "ultrathink.env")
     File.write!(env_file, "OTHER=1\nULTRATHINK_CONNECTOR_KEY=#{@key}\n")
 
@@ -38,6 +39,8 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     # does, and fails when it is not asked to.
     stub!(dir, "curl", """
     printf '%s\\n' "$@" >> '#{argv_log}'
+    # The reads log is per invocation: one request, one curl run.
+    printf '' > '#{stdin_reads_log}'
     previous=''
     seen=''
     for argument in "$@"; do
@@ -49,6 +52,7 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
       if [ "$previous" = '-H' ] && [ "$argument" = '@-' ]; then
         # A second read of stdin would mean a second header source.
         [ -n "$seen" ] && exit 65
+        printf 'read\\n' >> '#{stdin_reads_log}'
         cat > '#{stdin_log}'
         seen=1
       fi
@@ -72,7 +76,14 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
       File.rm_rf!(dir)
     end)
 
-    %{dir: dir, config: config, env_file: env_file, argv_log: argv_log, stdin_log: stdin_log}
+    %{
+      dir: dir,
+      config: config,
+      env_file: env_file,
+      argv_log: argv_log,
+      stdin_log: stdin_log,
+      stdin_reads_log: stdin_reads_log
+    }
   end
 
   test "read/0 sends the key on stdin and never as an argument", context do
@@ -198,12 +209,18 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     refute File.read!(context.argv_log) =~ "curl"
   end
 
-  defp assert_key_only_on_stdin(%{argv_log: argv_log, stdin_log: stdin_log}) do
+  defp assert_key_only_on_stdin(%{
+         argv_log: argv_log,
+         stdin_log: stdin_log,
+         stdin_reads_log: stdin_reads_log
+       }) do
     argv = File.read!(argv_log)
     refute argv =~ @key
     assert argv =~ "-H\n@-\n"
     assert argv =~ "\n600\n"
     assert File.read!(stdin_log) == "x-connector-key: #{@key}\n"
+    # Exactly one read of stdin: one header source, one header line.
+    assert File.read!(stdin_reads_log) == "read\n"
   end
 
   defp configure(config, overrides) do

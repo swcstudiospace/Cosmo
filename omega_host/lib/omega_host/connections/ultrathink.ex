@@ -40,7 +40,9 @@ defmodule OmegaHost.Connections.Ultrathink do
   # rejected (exit 3) rather than sent, so an inline comment fails closed
   # and no CR/LF can inject extra headers through the `printf` below.
   # `LC_ALL=C` makes the character classes mean ASCII on every host. The
-  # `grep` runs on its own so its failure is not hidden behind `tail`.
+  # `grep` runs on its own so its failure is not hidden behind a
+  # pipeline, and the last assignment is taken with parameter
+  # expansion, not a pipe, for the same reason.
   @request_script """
   export LC_ALL=C
   cr=$(printf '\\r')
@@ -48,7 +50,11 @@ defmodule OmegaHost.Connections.Ultrathink do
     echo "no Ultrathink connector key readable in $1"
     exit 3
   }
-  line=$(printf '%s\\n' "$lines" | tail -n 1)
+  nl=$(printf '\\n')
+  case "$lines" in
+    *"$nl"*) line=${lines##*"$nl"} ;;
+    *) line=$lines ;;
+  esac
   line=${line%"$cr"}
   key=${line#*=}
   key=$(printf '%s' "$key" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
@@ -162,15 +168,27 @@ defmodule OmegaHost.Connections.Ultrathink do
   # exclusive create, or any later write failure, comes back to post/1
   # as {:error, reason} and is reported in that shape.
   defp write_private(path, contents) do
-    with :ok <- File.write(path, "", [:exclusive]) do
-      with :ok <- File.chmod(path, 0o600),
-           :ok <- File.write(path, contents) do
-        :ok
-      else
-        error ->
-          File.rm(path)
-          error
-      end
+    case File.open(path, [:write, :exclusive]) do
+      {:ok, io} ->
+        result =
+          with :ok <- File.chmod(path, 0o600),
+               :ok <- IO.binwrite(io, contents) do
+            :ok
+          end
+
+        File.close(io)
+
+        case result do
+          :ok ->
+            :ok
+
+          error ->
+            File.rm(path)
+            error
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
