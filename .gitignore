@@ -70,5 +70,6 @@ omega_prime/memory/USER.md
 .planning/grokbot_*.lock
 
 .DS_Store
-sidecar/reports/*
-!sidecar/reports/.gitkeep
+
+# Rust NIF build artifacts (regenerable; never tracked)
+omega_host/native/**/target/
