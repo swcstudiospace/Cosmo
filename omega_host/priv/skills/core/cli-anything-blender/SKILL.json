@@ -7,9 +7,15 @@
   },
   "provenance": {
     "converted_at": "2026-12-24T02:15:09.818175+11:00",
-    "converted_from": "/home/administrator/external-tools/cli-anything/venv/lib/python3.14/site-packages/cli_anything/blender/skills/SKILL.md",
+    "converted_from": "cli_anything/blender/skills/SKILL.md (cli-anything-blender 1.0.0 package)",
     "source_pack": "cli-anything-hub"
   },
+  "triggers": [
+    "cli-anything-blender",
+    "blender cli",
+    "blender scene editing",
+    "drive blender from the command line"
+  ],
   "referenced_files": [],
   "links": [],
   "tags": [
