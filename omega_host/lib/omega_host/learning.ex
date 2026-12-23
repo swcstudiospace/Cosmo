@@ -169,6 +169,105 @@ defmodule OmegaHost.Learning do
   end
 
   # ------------------------------------------------------------------
+  # Teachable Moments (§3 — Wave 5)
+
+  alias OmegaHost.Learning.{Lessons, Moments}
+
+  @doc "Mint a Teachable Moment (validate → resolve evidence → ledger → announce). See `Moments.mint/1`."
+  def mint_moment(attrs), do: Moments.mint(attrs)
+
+  @doc "Pull a moment's body under governance — the delivery is ledgered before the body is released."
+  def pull_moment(moment_id, puller_surface), do: Moments.pull(moment_id, puller_surface)
+
+  @doc "The ACP file-drop leg for a moment (marked transport, never the governed path)."
+  def file_drop_moment(moment_id, workspace_root), do: Moments.file_drop(moment_id, workspace_root)
+
+  @doc "Receiver obligations 1–2 for a pulled moment: verify its evidence, file the received receipt."
+  def file_teachable_receipt(moment, receiver_surface), do: Moments.verify_and_file(moment, receiver_surface)
+
+  @doc "Receiver obligation 3 (act): ledger the application; a scored receiver episode credits the source downstream."
+  def record_teachable_application(moment, receiver_episode_id, opts \\ []),
+    do: Moments.record_application(moment, receiver_episode_id, opts)
+
+  @doc "Receiver obligation 3 (decline): ledger the decline with its reason."
+  def record_teachable_decline(moment, receiver_surface, reason),
+    do: Moments.record_decline(moment, receiver_surface, reason)
+
+  # ------------------------------------------------------------------
+  # Learnt Lessons (§4 — Wave 5)
+
+  @doc "Mint a Learnt Lesson with its relationship links. See `Lessons.mint/1`."
+  def mint_lesson(attrs), do: Lessons.mint(attrs)
+
+  @doc "The episode-close review (§4.3): fail/partial closes mint from a draft; an unsurprising pass mints nothing."
+  def review_episode(episode_id, draft \\ nil), do: Lessons.review_episode(episode_id, draft)
+
+  @doc "One lesson with its link rows."
+  def fetch_lesson(lesson_id), do: Lessons.fetch(lesson_id)
+
+  @doc "The supersedes chain for a lesson, newest first."
+  def lesson_chain(lesson_id), do: Lessons.fetch_chain(lesson_id)
+
+  @doc "The lesson leg of the task-start read (§4.4): lessons applying to the given classes/tags."
+  def consult_lessons(tags), do: Lessons.consult_lessons(tags)
+
+  # ------------------------------------------------------------------
+  # Self-suggestion (§6 — Wave 6)
+
+  alias OmegaHost.Learning.{Inventory, SessionReview, Suggest, Words}
+  alias OmegaHost.Learning.Words.Parser
+
+  @doc "The capability inventory snapshot the §6 detector matches against (§6.1)."
+  def inventory_snapshot, do: Inventory.snapshot()
+
+  @doc "Detect over one episode and raise every new gap as a suggestion node (§6.2)."
+  def suggest_for_episode(episode, phase \\ :close), do: Suggest.raise_for_episode(episode, phase)
+
+  @doc "Episode-open suggestion hook (§6.1) — fail-soft, called by `Episodes` at the open seam."
+  def on_episode_open(episode), do: Suggest.on_episode_open(episode)
+
+  @doc "Episode-close suggestion hook (§6.1) — fail-soft, called by `Episodes` at the close seam."
+  def on_episode_close(episode), do: Suggest.on_episode_close(episode)
+
+  @doc "Convert one raised suggestion into a forge proposal (§6 → §5). R2/word/review actions refuse as themselves."
+  def suggestion_to_forge_proposal(suggestion), do: Suggest.to_forge_proposal(suggestion)
+
+  # ------------------------------------------------------------------
+  # Skills-from-sessions (Hermes pattern, §9/W6 — Wave 6)
+
+  @doc "The session review of one closed episode: lesson leg + skill-candidate leg, receipted."
+  def review_session(episode_id), do: SessionReview.review_episode(episode_id)
+
+  @doc "The review pass over the whole closed-episode history."
+  def review_closed_episodes, do: SessionReview.review_closed_episodes()
+
+  # ------------------------------------------------------------------
+  # Magic Words (addendum — Wave 6)
+
+  @doc "Register one Magic Word (validation + spelling uniqueness + efficacy birth). See `Words.register/1`."
+  def register_word(attrs), do: Words.register(attrs)
+
+  @doc "Every registered Magic Word."
+  def list_words, do: Words.list()
+
+  @doc "Resolve one prose spelling (`#Word` or `/word`) to its registered word, or `:unknown` (inert)."
+  def resolve_word(spelling) do
+    case Words.list() do
+      {:ok, words} -> Words.resolve(words, spelling)
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "Seed the registry from the addendum's settled examples (idempotent)."
+  def seed_words, do: Words.seed()
+
+  @doc "Parse a prompt against the registry: scoped clauses, inert words, the parse receipt (§addendum 1–3)."
+  def parse_prompt(prompt, opts \\ []), do: Parser.parse_prompt(prompt, opts)
+
+  @doc "The registry export the main seat mirrors for the Muse surface."
+  def words_export, do: Words.export()
+
+  # ------------------------------------------------------------------
   # Efficacy (§2)
 
   @doc """

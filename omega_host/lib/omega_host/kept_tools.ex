@@ -74,14 +74,45 @@ defmodule OmegaHost.KeptTools do
   end
 
   def run(tool, args) do
-    # A refusal is an invocation too (K13): the Python gate ledgered
-    # every GATE_REFUSAL, and a closed surface that refuses silently
-    # would repeat the census defect. Record it, then refuse.
-    if Ledger.enabled?() do
-      Telemetry.record(tool, "refused", "unknown or archived tool — the kept surface is closed", args["correlation"] || "")
-    end
+    # Forged artefacts (Learning Continuum W4, design §5.1): a
+    # promoted forged tool is invocable on this production path; a
+    # shadow one is refused here — the forge trial path is its only
+    # door until promotion. Both outcomes ledger telemetry (K13).
+    case OmegaHost.Forge.Registry.production_state(tool) do
+      :promoted ->
+        started = System.monotonic_time(:millisecond)
+        result = OmegaHost.Forge.Registry.invoke(tool, args)
+        elapsed = System.monotonic_time(:millisecond) - started
 
-    {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
+        if Ledger.enabled?() do
+          outcome =
+            case result do
+              {:ok, _} -> "ok"
+              {:error, _} -> "error"
+            end
+
+          Telemetry.record(tool, outcome, "forged tool (promoted), elapsed_ms=#{elapsed}", args["correlation"] || "")
+        end
+
+        result
+
+      :shadow ->
+        if Ledger.enabled?() do
+          Telemetry.record(tool, "refused", "forged tool in shadow — trial path only (design §5.1)", args["correlation"] || "")
+        end
+
+        {:error, "forged tool in shadow: #{tool} — invocable only through the forge trial path until promoted"}
+
+      _ ->
+        # A refusal is an invocation too (K13): the Python gate ledgered
+        # every GATE_REFUSAL, and a closed surface that refuses silently
+        # would repeat the census defect. Record it, then refuse.
+        if Ledger.enabled?() do
+          Telemetry.record(tool, "refused", "unknown or archived tool — the kept surface is closed", args["correlation"] || "")
+        end
+
+        {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
+    end
   end
 
   # ------------------------------------------------------------------

@@ -109,8 +109,16 @@ defmodule OmegaHost.Learning.Episodes do
       end
 
     case result do
-      {:ok, _} -> {:reply, {:ok, ep}, Map.put(state, episode_id, %{ep: ep, noted: []})}
-      {:error, _} = error -> {:reply, error, state}
+      {:ok, _} ->
+        # §6.1's open seam (Wave 6): the gap detector runs over
+        # the opening episode's shape — the Plume shape, the gap
+        # named before the stall. Fail-soft by design; the hook's
+        # own module guarantees it.
+        OmegaHost.Learning.Suggest.on_episode_open(ep)
+        {:reply, {:ok, ep}, Map.put(state, episode_id, %{ep: ep, noted: []})}
+
+      {:error, _} = error ->
+        {:reply, error, state}
     end
   end
 
@@ -207,6 +215,18 @@ defmodule OmegaHost.Learning.Episodes do
       "satellite" => satellite,
       "write" => write_result
     }
+
+    # The close seams (Wave 6, discharging R-W5-6's entry
+    # points): the session review (lesson leg + skill leg) runs
+    # first, while the episode's effective outcome is exactly
+    # the one it closed with; the §6 detector's close pass runs
+    # after it. Both hooks are fail-soft — a review or detector
+    # failure can never fail a close — and both ledger their
+    # own receipts, so the wiring is auditable from the ledger.
+    if write_result == :ok do
+      OmegaHost.Learning.SessionReview.review_episode(episode_id)
+      OmegaHost.Learning.Suggest.on_episode_close(closed)
+    end
 
     {{:ok, result}, %{entry | ep: closed}}
   end

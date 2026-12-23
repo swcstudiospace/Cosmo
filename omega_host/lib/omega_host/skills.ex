@@ -60,8 +60,15 @@ defmodule OmegaHost.Skills do
   Load one carried file by name — the load proof. Returns the
   file's bytes plus its manifest entry, so the caller can verify
   the sha256 of what was served against the manifest.
+
+  A successful load of a *skill* is an invocation, and is
+  recorded as one (Learning Continuum W6, discharging the W3
+  remainder): `Learning.record_skill_invocation/2` writes the
+  `tele-` row under the caller's correlation, so skill efficacy
+  (§2) has real load data instead of a function nobody called.
+  The recording is telemetry — it never fails the load.
   """
-  def read(name) do
+  def read(name, correlation \\ "") do
     case list() do
       {:ok, entries} ->
         case find_entry(entries, name) do
@@ -73,8 +80,12 @@ defmodule OmegaHost.Skills do
 
             if String.starts_with?(path, root()) and File.regular?(path) do
               case File.read(path) do
-                {:ok, content} -> {:ok, %{"entry" => entry, "content" => content}}
-                {:error, reason} -> {:error, "carried file unreadable: #{inspect(reason)}"}
+                {:ok, content} ->
+                  note_invocation(entry, correlation)
+                  {:ok, %{"entry" => entry, "content" => content}}
+
+                {:error, reason} ->
+                  {:error, "carried file unreadable: #{inspect(reason)}"}
               end
             else
               {:error, "carried path escapes the skills root"}
@@ -84,6 +95,27 @@ defmodule OmegaHost.Skills do
       {:error, _} = error ->
         error
     end
+  end
+
+  # Skill loads are invocations (census gap 6). The invocable
+  # packs count — core, redteam, prime-agent skills and the
+  # commands pack (a loaded command definition is an invoked
+  # procedure; the W3 telemetry precedent recorded exactly
+  # `skill:omega-verification-receipts`, a commands-pack entry).
+  # Prompts and the roster are served data of other kinds —
+  # loaded by the harness itself, not invoked per task — and
+  # the episode join tallies `skill:<name>` rows.
+  defp note_invocation(%{"pack" => pack} = entry, correlation)
+       when pack in ["core", "redteam", "prime-agent", "commands"],
+       do: record_skill(entry, correlation)
+
+  defp note_invocation(_entry, _correlation), do: :ok
+
+  defp record_skill(entry, correlation) do
+    OmegaHost.Learning.record_skill_invocation(entry["name"], correlation)
+    :ok
+  rescue
+    _ -> :ok
   end
 
 

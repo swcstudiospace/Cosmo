@@ -21,6 +21,20 @@ defmodule OmegaHost.Learning.Store do
       schema rule, so the declaration lives in this companion
       table; a graph with no row here keeps the existence policy,
       byte-for-byte.
+    * `continuum_teachables` — Teachable Moments minted host-side
+      (Wave 5, §3): the design mints them into Substrate memory
+      through `memory_write`, a write the host's Substrate
+      connection does not admit (see `Learning.Boundaries`), so
+      the moment's durable home is this table until the relay is
+      admitted; `substrate_ref` stays NULL meanwhile.
+    * `continuum_lessons` + `continuum_lesson_links` — Learnt
+      Lessons and their relationship links (Wave 5, §4), minted
+      host-side under the same boundary; the links carry the
+      relations-bank `document_id` shapes so the host rows and
+      the future retained episodes agree by construction.
+    * `continuum_words` — the Magic Word registry (Wave 6,
+      addendum): one payload-JSON row per registered word, the
+      vocabulary both surfaces parse against.
 
   Every write is delete + insert by key, the ledger's existing
   snapshot convention (Databend enforces no primary keys).
@@ -83,6 +97,50 @@ defmodule OmegaHost.Learning.Store do
         evidence_policy VARCHAR,
         declared_at     VARCHAR,
         declared_by     VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS continuum_teachables (
+        moment_id        VARCHAR NOT NULL,
+        slug             VARCHAR,
+        minted_at        VARCHAR,
+        source_surface   VARCHAR,
+        source_episode_id VARCHAR,
+        target_kind      VARCHAR,
+        target_surface   VARCHAR,
+        payload          VARCHAR,
+        substrate_ref    VARCHAR,
+        forwarding       VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS continuum_lessons (
+        lesson_id        VARCHAR NOT NULL,
+        slug             VARCHAR,
+        minted_at        VARCHAR,
+        trigger_kind     VARCHAR,
+        source_episode_id VARCHAR,
+        body             VARCHAR,
+        trust            VARCHAR,
+        supersedes       VARCHAR,
+        substrate_ref    VARCHAR,
+        forwarding       VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS continuum_lesson_links (
+        document_id VARCHAR NOT NULL,
+        lesson_id   VARCHAR,
+        kind        VARCHAR,
+        target_ref  VARCHAR,
+        created_at  VARCHAR
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS continuum_words (
+        word_id       VARCHAR NOT NULL,
+        payload       VARCHAR,
+        registered_at VARCHAR
     )
     """
   ]
@@ -149,30 +207,40 @@ defmodule OmegaHost.Learning.Store do
              "task_shape, invocations, duration_ms, outcome_refs, evidence_refs FROM continuum_episodes " <>
              "WHERE episode_id = #{lit(episode_id)}"
          ) do
-      {:ok, [[id, graphs, opened, closed, state, surface, principal, class, shape, inv, dur, outs, ev] | _]} ->
-        {:ok,
-         %{
-           "episode_id" => id,
-           "graph_ids" => decode(graphs, []),
-           "opened_at" => opened,
-           "closed_at" => closed,
-           "state" => state,
-           "surface" => surface,
-           "principal" => principal,
-           "task_class" => class,
-           "task_shape" => decode(shape, %{}),
-           "invocations" => decode(inv, []),
-           "duration_ms" => to_int(dur),
-           "outcome_refs" => decode(outs, []),
-           "evidence_refs" => decode(ev, [])
-         }}
-
-      {:ok, []} ->
-        :none
-
-      {:error, _} = error ->
-        error
+      {:ok, [row | _]} -> {:ok, episode_row(row)}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
     end
+  end
+
+  @doc "Every episode row (the session review's history pass reads these)."
+  def list_episodes(limit \\ 500) do
+    case Ledger.query(
+           "SELECT episode_id, graph_ids, opened_at, closed_at, state, surface, principal, task_class, " <>
+             "task_shape, invocations, duration_ms, outcome_refs, evidence_refs FROM continuum_episodes " <>
+             "LIMIT #{limit}"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &episode_row/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp episode_row([id, graphs, opened, closed, state, surface, principal, class, shape, inv, dur, outs, ev]) do
+    %{
+      "episode_id" => id,
+      "graph_ids" => decode(graphs, []),
+      "opened_at" => opened,
+      "closed_at" => closed,
+      "state" => state,
+      "surface" => surface,
+      "principal" => principal,
+      "task_class" => class,
+      "task_shape" => decode(shape, %{}),
+      "invocations" => decode(inv, []),
+      "duration_ms" => to_int(dur),
+      "outcome_refs" => decode(outs, []),
+      "evidence_refs" => decode(ev, [])
+    }
   end
 
   # ------------------------------------------------------------------
@@ -282,6 +350,231 @@ defmodule OmegaHost.Learning.Store do
       "state" => state,
       "per_class" => decode(per_class, %{})
     }
+  end
+
+  # ------------------------------------------------------------------
+  # Teachable Moments (§3 — Wave 5)
+
+  def insert_teachable(m) do
+    payload =
+      Map.take(m, [
+        "moment_id",
+        "slug",
+        "minted_at",
+        "source_surface",
+        "source_episode_id",
+        "target",
+        "lesson",
+        "evidence_refs",
+        "provenance",
+        "trust",
+        "reverify_after",
+        "supersedes",
+        "memory_id",
+        "forwarding"
+      ])
+
+    target = m["target"] || %{}
+
+    with :ok <- Ledger.exec("DELETE FROM continuum_teachables WHERE moment_id = #{lit(m["moment_id"])}") do
+      Ledger.exec(
+        "INSERT INTO continuum_teachables (moment_id, slug, minted_at, source_surface, source_episode_id, " <>
+          "target_kind, target_surface, payload, substrate_ref, forwarding) VALUES (" <>
+          "#{lit(m["moment_id"])}, #{lit(m["slug"])}, #{lit(m["minted_at"])}, #{lit(m["source_surface"])}, " <>
+          "#{lit(m["source_episode_id"])}, #{lit(target["kind"])}, #{lit(target["surface"])}, " <>
+          "#{lit(Jason.encode!(payload))}, #{lit(m["substrate_ref"])}, #{lit(Jason.encode!(m["forwarding"] || %{}))})"
+      )
+    end
+  end
+
+  def fetch_teachable(moment_id) do
+    case Ledger.query(
+           "SELECT payload, substrate_ref FROM continuum_teachables WHERE moment_id = #{lit(moment_id)}"
+         ) do
+      {:ok, [[payload, substrate_ref] | _]} ->
+        moment = decode(payload, %{})
+        {:ok, Map.put(moment, "substrate_ref", substrate_ref)}
+
+      {:ok, []} ->
+        :none
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def list_teachables(limit \\ 500) do
+    case Ledger.query("SELECT payload, substrate_ref FROM continuum_teachables LIMIT #{limit}") do
+      {:ok, rows} ->
+        {:ok,
+         Enum.map(rows, fn [payload, substrate_ref] ->
+           payload |> decode(%{}) |> Map.put("substrate_ref", substrate_ref)
+         end)}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Learnt Lessons + links (§4 — Wave 5)
+
+  def insert_lesson(l) do
+    body =
+      Map.take(l, [
+        "lesson_id",
+        "slug",
+        "minted_at",
+        "trigger_kind",
+        "source_episode_id",
+        "body",
+        "task_classes",
+        "capability_tags",
+        "artefact_refs",
+        "trust",
+        "supersedes"
+      ])
+
+    with :ok <- Ledger.exec("DELETE FROM continuum_lessons WHERE lesson_id = #{lit(l["lesson_id"])}") do
+      Ledger.exec(
+        "INSERT INTO continuum_lessons (lesson_id, slug, minted_at, trigger_kind, source_episode_id, " <>
+          "body, trust, supersedes, substrate_ref, forwarding) VALUES (" <>
+          "#{lit(l["lesson_id"])}, #{lit(l["slug"])}, #{lit(l["minted_at"])}, #{lit(l["trigger_kind"])}, " <>
+          "#{lit(l["source_episode_id"])}, #{lit(Jason.encode!(body))}, #{lit(l["trust"])}, " <>
+          "#{lit(l["supersedes"])}, #{lit(l["substrate_ref"])}, #{lit(l["forwarding"])})"
+      )
+    end
+  end
+
+  def fetch_lesson(lesson_id) do
+    case Ledger.query(
+           "SELECT body, substrate_ref, forwarding FROM continuum_lessons WHERE lesson_id = #{lit(lesson_id)}"
+         ) do
+      {:ok, [[body, substrate_ref, forwarding] | _]} ->
+        lesson =
+          body
+          |> decode(%{})
+          |> Map.put("substrate_ref", substrate_ref)
+          |> Map.put("forwarding", forwarding)
+
+        {:ok, lesson}
+
+      {:ok, []} ->
+        :none
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def fetch_lesson_by_slug(slug) do
+    case Ledger.query(
+           "SELECT body, substrate_ref, forwarding FROM continuum_lessons WHERE slug = #{lit(slug)}"
+         ) do
+      {:ok, [[body, substrate_ref, forwarding] | _]} ->
+        lesson =
+          body
+          |> decode(%{})
+          |> Map.put("substrate_ref", substrate_ref)
+          |> Map.put("forwarding", forwarding)
+
+        {:ok, lesson}
+
+      {:ok, []} ->
+        :none
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def list_lessons(limit \\ 500) do
+    case Ledger.query("SELECT body, substrate_ref, forwarding FROM continuum_lessons LIMIT #{limit}") do
+      {:ok, rows} ->
+        {:ok,
+         Enum.map(rows, fn [body, substrate_ref, forwarding] ->
+           body
+           |> decode(%{})
+           |> Map.put("substrate_ref", substrate_ref)
+           |> Map.put("forwarding", forwarding)
+         end)}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  def insert_lesson_link(link) do
+    with :ok <-
+           Ledger.exec("DELETE FROM continuum_lesson_links WHERE document_id = #{lit(link["document_id"])}") do
+      Ledger.exec(
+        "INSERT INTO continuum_lesson_links (document_id, lesson_id, kind, target_ref, created_at) VALUES (" <>
+          "#{lit(link["document_id"])}, #{lit(link["lesson_id"])}, #{lit(link["kind"])}, " <>
+          "#{lit(link["target_ref"])}, #{lit(link["created_at"])})"
+      )
+    end
+  end
+
+  def links_for_lesson(lesson_id) do
+    case Ledger.query(
+           "SELECT document_id, lesson_id, kind, target_ref, created_at FROM continuum_lesson_links " <>
+             "WHERE lesson_id = #{lit(lesson_id)}"
+         ) do
+      {:ok, rows} ->
+        {:ok,
+         Enum.map(rows, fn [doc, lid, kind, target, at] ->
+           %{
+             "document_id" => doc,
+             "lesson_id" => lid,
+             "kind" => kind,
+             "target_ref" => target,
+             "created_at" => at
+           }
+         end)}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Magic Words (§addendum — Wave 6)
+
+  def insert_word(w) do
+    payload =
+      Map.take(w, [
+        "word_id",
+        "spellings",
+        "capability",
+        "capability_tags",
+        "description",
+        "version",
+        "registered_by",
+        "registered_at",
+        "state"
+      ])
+
+    with :ok <- Ledger.exec("DELETE FROM continuum_words WHERE word_id = #{lit(w["word_id"])}") do
+      Ledger.exec(
+        "INSERT INTO continuum_words (word_id, payload, registered_at) VALUES (" <>
+          "#{lit(w["word_id"])}, #{lit(Jason.encode!(payload))}, #{lit(w["registered_at"])})"
+      )
+    end
+  end
+
+  def fetch_word(word_id) do
+    case Ledger.query("SELECT payload FROM continuum_words WHERE word_id = #{lit(word_id)}") do
+      {:ok, [[payload] | _]} -> {:ok, decode(payload, %{})}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
+  end
+
+  def list_words(limit \\ 500) do
+    case Ledger.query("SELECT payload FROM continuum_words LIMIT #{limit}") do
+      {:ok, rows} -> {:ok, Enum.map(rows, fn [payload] -> decode(payload, %{}) end)}
+      {:error, _} = error -> error
+    end
   end
 
   # ------------------------------------------------------------------
