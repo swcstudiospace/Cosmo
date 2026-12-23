@@ -69,6 +69,11 @@ defmodule OmegaHost.Connections.Ultrathink do
       exit 3
       ;;
   esac
+  # The pipeline's exit status is curl's (the last command), which is
+  # the status that matters: printf is a shell builtin writing one
+  # short line, and its only realistic failure -- a broken pipe -- is
+  # also a curl failure. The key was validated non-empty above, before
+  # this pipeline runs.
   printf 'x-connector-key: %s\\n' "$key" |
     sudo -n curl -s -m 90 #{@tls_flags} -X POST \\
       -H 'Content-Type: application/json' \\
@@ -153,7 +158,9 @@ defmodule OmegaHost.Connections.Ultrathink do
 
   # Creates the file exclusively under an unguessable name and restricts
   # it while it is still empty, so no other local user can pre-plant the
-  # path or read the body.
+  # path or read the body. Nothing here raises: a collision on the
+  # exclusive create, or any later write failure, comes back to post/1
+  # as {:error, reason} and is reported in that shape.
   defp write_private(path, contents) do
     with :ok <- File.write(path, "", [:exclusive]) do
       with :ok <- File.chmod(path, 0o600),
