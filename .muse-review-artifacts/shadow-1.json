@@ -1,1 +1,302 @@
-{}
+{
+  "briefHash": "3be353570f6f11fe5cbfe3482285b5a5b83671b12eb1d8131c821377d99947ac",
+  "verdict": {
+    "briefHash": "3be353570f6f11fe5cbfe3482285b5a5b83671b12eb1d8131c821377d99947ac",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 204,
+    "headSha": "6c1eaa7304d3551b8c71c44c46451100dc714f3b",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "6c1eaa7304d3551b8c71c44c46451100dc714f3b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/game-development/SKILL.json",
+          "lineStart": 7,
+          "side": "RIGHT"
+        },
+        "title": "Godot mutating operations (reimport/export) must run from a fresh per-run writable copy of the verified snapshot, but that copy necessarily sits in nobody-writable space and is only re-checked by a sa",
+        "body": "Godot mutating operations (reimport/export) must run from a fresh per-run writable copy of the verified snapshot, but that copy necessarily sits in nobody-writable space and is only re-checked by a same-path manifest before launch. The PR itself states that a same-path re-hash is NOT sufficient against a persistent nobody daemon because unshare -n provides no pid/mount/filesystem isolation and timeout does not kill daemonized children. The Blender flow closes this with a host-owned read-only snapshot executed directly; the Godot mutating flow reopens it, so reviewed-code gating can be bypassed for reimport/export.\n\nChain: 1) Attacker supplies a Blender .blend-cli.json (or Godot project) and the agent runs BW-wrapped harness commands as nobody with a 120s timeout and unshare -n only. 2) Code surviving the timeout as a persistent nobody daemon remains alive after the wrapper exits (no pid namespace), a threat the PR explicitly acknowledges. 3) Agent later follows the Godot workflow: hashes/reviews the snapshot also",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent in-diff signal: blender-social-video step 6 TOCTOU binding and the cli-anything-godot SAFETY GATE both state a persistent nobody daemon survives timeout under unshare -n, same-path re-hash is insufficient, and only a host-owned snapshot bound at copy time may be executed; the Godot per-run writable copy for mutating operations has no equivalent binding.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "1 parts across 4 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798065010535,
+    "signature": "5436fb3dfc7b84936695f7ab4b084033533e7d8624e58f828876e14f5b41f014"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 2,
+    "openMajors": 6,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_host/priv/skills/core/game-development/skill.json|security|Godot mutating operations (reimport/export) must run from a fresh per-run writable copy of the verified snapshot, but th"
+    ],
+    "incumbentOnly": [
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|Anchoring verification is ineffective: `sha256sum \"$EXT/seam.lock\" \"$EXT/seam.attest\" | sha256sum` hashes filenames as p",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|BW wrapper uses `sudo env -i ... timeout 120 $B ...` where $B expands to $EXT/venv/bin/cli-anything-blender whose sheban",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|Render filepath grep pattern includes `bpy[.]ops[.]render[.]render` etc but rejects only listed patterns; allowlisted bp",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|Step 7 encode: symlink gate checks frame_%04d.png glob but ffmpeg pattern frame_%04d.png will skip missing numbers and r",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|Preflight `find \"$EXT/venv/lib\" -print0` enumerates files but `test ! -w` as nobody on a symlink tests target writabilit",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|The NOBODY-CANNOT-WRITE-$EXT preflight enumerates pip, python*, wheels, and every file under $EXT/venv/lib, but never $E",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|Wheel install binds snapshot with mktemp (0600 in /tmp) then chmod 0400 and installs as host user via venv pip, but pip ",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|correctness|F-5 anchor snippet: `A_TMP=$(mktemp); chmod 600 \"$A_TMP\"; tr -d '\\r' < \"$A\" | awk '{print}' > \"$A_TMP\"` — in JSON this b",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|security|Same pip-integrity gap: godot install executes $EXT/venv/bin/pip as host user having only checked test -x, never sha256 ",
+      "omega_host/priv/skills/core/game-development/skill.json|correctness|Godot TOCTOU snapshot: copy-verify per file requires sha256 source and copy back-to-back, but if daemon swaps source bet",
+      "omega_host/priv/skills/core/game-development/skill.json|correctness|JSON validity/schema risk: body fields use non-standard keys (workflow, delivery-specs, godot-workflow, blender-assets) ",
+      "omega_host/priv/skills/core/game-development/skill.json|security|For mutating Godot operations the snapshot TOCTOU binding is replaced by a fresh per-run writable copy verified by manif"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-204-6c1eaa7304d3",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
