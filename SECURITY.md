@@ -96,9 +96,12 @@ locked dependency graph. The runner's own `pip` is not part of the audit.
 The lockfile also includes `pillow==13.0.0`, required by `pyrit` and `reportlab`.
 [CVE-2026-137940](https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9) (GHSA-rr9w-vmjp-9cg9)
 crashes the process when `ImageMath` divides, or takes a modulo, by -1 on a
-mode-`I` image from an untrusted source, and no fixed release exists. No Omega
-Prime module imports Pillow, and neither `pyrit` 1.1.0 nor `reportlab` 5.0.1
-references `ImageMath`. This exception is temporary: the supply-chain workflow
+mode-`I` image from an untrusted source, and no fixed release exists. Several
+locked packages load images with Pillow (`pyrit`, `transformers` and others), but
+on 2026-12-23 a search of the Python source of every other locked package, and of
+this repository, found no reference to `ImageMath`, the only affected module.
+No Omega Prime module imports Pillow. Repeat that search when the lock changes
+while the exception is active. This exception is temporary: the supply-chain workflow
 ignores the advisory only before 2027-01-22 (UTC). Upgrade Pillow and remove the
 exception as soon as a fixed release is published. If none exists by that date,
 the audit fails until the exception is reviewed and re-dated.

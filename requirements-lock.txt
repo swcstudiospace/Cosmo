@@ -17,7 +17,7 @@ APScheduler==3.11.3
 art==6.5
 ast_serialize==0.12.1
 attrs==26.1.0
-av==19.0.1
+av==19.0.2
 azure-ai-contentsafety==1.0.0
 azure-core==1.41.0
 azure-identity==1.26.0
@@ -139,6 +139,7 @@ truststore==0.10.5
 typer==0.27.2
 typing-inspection==0.4.4
 typing_extensions==4.16.0
+tzdata==2026.6
 tzlocal==5.4.5
 urllib3==2.8.0
 uvicorn==0.54.0
