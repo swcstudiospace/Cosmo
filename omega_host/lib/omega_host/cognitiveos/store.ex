@@ -125,6 +125,9 @@ defmodule OmegaHost.Cognitiveos.Store do
       length(branches) < 2 or length(branches) > 9 ->
         {:refusal, "branch_count"}
 
+      not valid_cut?(cut) ->
+        {:refusal, "invalid_cut"}
+
       Enum.any?(branches, &(not is_integer(&1["seed_weight"]) or &1["seed_weight"] < 1)) ->
         {:refusal, "zero_seed_weight"}
 
@@ -282,7 +285,7 @@ defmodule OmegaHost.Cognitiveos.Store do
       not canonical?(batch) ->
         {:refusal, "invalid_batch"}
 
-      not canonical?(cut) ->
+      not valid_cut?(cut) ->
         {:refusal, "invalid_cut"}
 
       true ->
@@ -299,6 +302,18 @@ defmodule OmegaHost.Cognitiveos.Store do
   rescue
     ArgumentError -> false
   end
+
+  # A cut is a list of [node_id, seq] pairs (binary node, non-negative
+  # integer seq); nil/tuples/float seqs are not cuts even when canonical.
+  defp valid_cut?(cut) when is_list(cut) do
+    canonical?(cut) and
+      Enum.all?(cut, fn
+        [node_id, seq] when is_binary(node_id) and is_integer(seq) and seq >= 0 -> true
+        _other -> false
+      end)
+  end
+
+  defp valid_cut?(_cut), do: false
 
   defp degenerate?(%{"num" => num, "den" => den})
        when is_integer(num) and is_integer(den),
@@ -558,6 +573,9 @@ defmodule OmegaHost.Cognitiveos.Store do
 
       Enum.any?(extra_batches, &(not (is_tuple(&1) and tuple_size(&1) == 2))) ->
         {:refusal, "invalid_extra_batches"}
+
+      not valid_cut?(repropose_cut(view, node_id, seq, prior)) ->
+        {:refusal, "invalid_cut"}
 
       Enum.any?(superpositions(store), fn s ->
         s["supersedes"] != nil and s["node_id"] == node_id and s["opened_seq"] == seq

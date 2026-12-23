@@ -97,23 +97,26 @@ defmodule OmegaHost.Cognitiveos do
   `%{"collapse_id" => _, "assembly_id" => _}` or nil (§2.3).
   """
   def emerge_at_gate_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
-    receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "gate")
     original_store = store
 
-    case Store.emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id) do
-      {:ok, store, record} ->
-        case persist(store, sup_id, record) do
-          :ok -> {:ok, store, record}
-          # Return the pre-emergence store: a retry must not be
-          # refused as `duplicate_emergence` for a row never written.
-          {:error, reason} -> {:error, reason, original_store}
-        end
-
+    case live_receipt_id(store, sup_id, seq, "gate") do
       {:refusal, _} = refusal ->
         refusal
 
-      other ->
-        other
+      {:ok, receipt_id} ->
+        case Store.emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id) do
+          {:ok, store, record} ->
+            case persist(store, sup_id, record) do
+              :ok -> {:ok, store, record}
+              {:error, reason} -> {:error, reason, original_store}
+            end
+
+          {:refusal, _} = refusal ->
+            refusal
+
+          other ->
+            other
+        end
     end
   end
 
@@ -127,21 +130,41 @@ defmodule OmegaHost.Cognitiveos do
   evidence guard (§1), which the driver has already applied in full.
   """
   def emerge_at_land_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
-    receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "land")
     original_store = store
 
-    case Store.emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id) do
-      {:ok, store, record} ->
-        case persist(store, sup_id, record) do
-          :ok -> {:ok, store, record}
-          {:error, reason} -> {:error, reason, original_store}
-        end
-
+    case live_receipt_id(store, sup_id, seq, "land") do
       {:refusal, _} = refusal ->
         refusal
 
-      other ->
-        other
+      {:ok, receipt_id} ->
+        case Store.emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id) do
+          {:ok, store, record} ->
+            case persist(store, sup_id, record) do
+              :ok -> {:ok, store, record}
+              {:error, reason} -> {:error, reason, original_store}
+            end
+
+          {:refusal, _} = refusal ->
+            refusal
+
+          other ->
+            other
+        end
+    end
+  end
+
+  defp live_receipt_id(store, sup_id, seq, kind) do
+    case Store.fetch_superposition(store, sup_id) do
+      :error ->
+        {:refusal, "superposition_not_found"}
+
+      {:ok, %{"node_id" => node_id}} when is_binary(node_id) and is_integer(seq) ->
+        {:ok, emergence_receipt_id(node_id, seq, kind)}
+
+      {:ok, _sup} ->
+        if is_integer(seq),
+          do: {:refusal, "superposition_not_found"},
+          else: {:refusal, "no_such_transition"}
     end
   end
 

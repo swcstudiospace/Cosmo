@@ -189,9 +189,13 @@ defmodule OmegaHost.Cognitiveos.Tables do
   end
 
   defp insert_superposition_checked(sup) do
+    row = Map.delete(superposition_row(sup), "recorded_at")
+
     case fetch_superposition(sup["superposition_id"]) do
-      {:ok, _existing} ->
-        :already_recorded
+      {:ok, existing} ->
+        if existing == row,
+          do: :already_recorded,
+          else: {:error, {:conflicting_row, sup["superposition_id"]}}
 
       :none ->
         Ledger.exec(insert_superposition_sql(sup))
@@ -207,7 +211,19 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   def fetch_superposition(superposition_id) do
     case Ledger.query(fetch_superposition_sql(superposition_id)) do
-      {:ok, [[_id, _branches] | _]} -> {:ok, superposition_id}
+      {:ok, [[id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, branches_json] | _]} ->
+        {:ok,
+         %{
+           "superposition_id" => id,
+           "graph_id" => graph_id,
+           "node_id" => node_id,
+           "generation" => to_int_or(generation),
+           "supersedes" => supersedes,
+           "opened_at_cut_json" => opened_at_cut_json,
+           "opened_seq" => to_int_or(opened_seq),
+           "branches_json" => branches_json
+         }}
+
       {:ok, []} -> :none
       {:error, _} = error -> error
     end
@@ -218,8 +234,12 @@ defmodule OmegaHost.Cognitiveos.Tables do
     with {:ok, _} <- valid_int_fields(snapshot, ["snapshot_seq"]) do
       try do
         case fetch_snapshot(snapshot["superposition_id"], snapshot["snapshot_seq"]) do
-          {:ok, _existing} ->
-            :already_recorded
+          {:ok, existing} ->
+            if existing == snapshot_row(snapshot),
+              do: :already_recorded,
+              else:
+                {:error,
+                 {:conflicting_row, {snapshot["superposition_id"], snapshot["snapshot_seq"]}}}
 
           :none ->
             Ledger.exec(insert_snapshot_sql(snapshot))
@@ -235,7 +255,16 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   def fetch_snapshot(superposition_id, snapshot_seq) when is_integer(snapshot_seq) do
     case Ledger.query(fetch_snapshot_sql(superposition_id, snapshot_seq)) do
-      {:ok, [[_id, _seq] | _]} -> {:ok, {superposition_id, snapshot_seq}}
+      {:ok, [[id, seq, cut_json, batch_json, weights_json] | _]} ->
+        {:ok,
+         %{
+           "superposition_id" => id,
+           "snapshot_seq" => to_int_or(seq),
+           "cut_json" => cut_json,
+           "batch_json" => batch_json,
+           "weights_json" => weights_json
+         }}
+
       {:ok, []} -> :none
       {:error, _} = error -> error
     end
@@ -257,7 +286,11 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   defp insert_emergence_checked(record) do
     case fetch_emergence(record["emergence_id"]) do
-      {:ok, _existing} -> :already_recorded
+      {:ok, existing} ->
+        if existing == emergence_row(record),
+          do: :already_recorded,
+          else: {:error, {:conflicting_row, record["emergence_id"]}}
+
       :none -> Ledger.exec(insert_emergence_sql(record))
       {:error, _} = error -> error
     end
@@ -265,22 +298,92 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   def fetch_emergence(emergence_id) do
     case Ledger.query(fetch_emergence_sql(emergence_id)) do
-      {:ok, [[_id | _] | _]} -> {:ok, emergence_id}
+      {:ok, [[id, sup_id, node_id, graph_id, kind, transition_seq, emerged_branch_id, emerged_state, question, evidence_ref, weights_json, decision_trace_json, spacetime_collapse_id, spacetime_assembly_id, emergence_receipt_id] | _]} ->
+        {:ok,
+         %{
+           "emergence_id" => id,
+           "superposition_id" => sup_id,
+           "node_id" => node_id,
+           "graph_id" => graph_id,
+           "kind" => kind,
+           "transition_seq" => to_int_or(transition_seq),
+           "emerged_branch_id" => emerged_branch_id,
+           "emerged_state" => emerged_state,
+           "question" => question,
+           "evidence_ref" => evidence_ref,
+           "weights_json" => weights_json,
+           "decision_trace_json" => decision_trace_json,
+           "spacetime_collapse_id" => spacetime_collapse_id,
+           "spacetime_assembly_id" => spacetime_assembly_id,
+           "emergence_receipt_id" => emergence_receipt_id
+         }}
+
       {:ok, []} -> :none
       {:error, _} = error -> error
     end
   end
 
-  @doc "Insert a report row (the optional §8.1 cache)."
+  @doc "Insert a report row; a no-op returning `:already_recorded` when the identical row exists."
   def insert_report(report) do
     with {:ok, _} <- valid_int_fields(report, ["snapshot_seq"]) do
       try do
-        Ledger.exec(insert_report_sql(report))
+        case fetch_report(report["superposition_id"], report["snapshot_seq"], report["report_kind"]) do
+          {:ok, existing} ->
+            if existing == report_row(report),
+              do: :already_recorded,
+              else:
+                {:error,
+                 {:conflicting_row,
+                  {report["superposition_id"], report["snapshot_seq"], report["report_kind"]}}}
+
+          :none ->
+            Ledger.exec(insert_report_sql(report))
+
+          {:error, _} = error ->
+            error
+        end
       rescue
         e in ArgumentError -> {:error, {:invalid_row, e.message}}
       end
     end
   end
+
+  def fetch_report(superposition_id, snapshot_seq),
+    do: fetch_report(superposition_id, snapshot_seq, nil)
+
+  def fetch_report(superposition_id, snapshot_seq, report_kind)
+      when is_integer(snapshot_seq) do
+    case Ledger.query(fetch_report_sql(superposition_id, snapshot_seq, report_kind)) do
+      {:ok, [[id, seq, kind, report_json] | _]} ->
+        {:ok,
+         %{
+           "superposition_id" => id,
+           "snapshot_seq" => to_int_or(seq),
+           "report_kind" => kind,
+           "report_json" => report_json
+         }}
+
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
+  end
+
+  def fetch_report(_superposition_id, snapshot_seq, _report_kind),
+    do: {:error, {:invalid_snapshot_seq, snapshot_seq}}
+
+  defp to_int_or(value) when is_integer(value), do: value
+  defp to_int_or(nil), do: nil
+
+  defp to_int_or(value) when is_float(value), do: trunc(value)
+
+  defp to_int_or(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} -> int
+      _ -> value
+    end
+  end
+
+  defp to_int_or(value), do: value
 
   defp valid_int_fields(map, fields) when is_map(map) do
     Enum.reduce_while(fields, {:ok, map}, fn field, _acc ->
@@ -312,7 +415,8 @@ defmodule OmegaHost.Cognitiveos.Tables do
   end
 
   def fetch_superposition_sql(superposition_id) do
-    "SELECT superposition_id, branches_json FROM continuum_cognitiveos_superpositions " <>
+    "SELECT superposition_id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, " <>
+      "branches_json FROM continuum_cognitiveos_superpositions " <>
       "WHERE superposition_id = #{lit(superposition_id)}"
   end
 
@@ -325,7 +429,8 @@ defmodule OmegaHost.Cognitiveos.Tables do
   end
 
   def fetch_snapshot_sql(superposition_id, snapshot_seq) do
-    "SELECT superposition_id, snapshot_seq FROM continuum_cognitiveos_snapshots " <>
+    "SELECT superposition_id, snapshot_seq, cut_json, batch_json, weights_json " <>
+      "FROM continuum_cognitiveos_snapshots " <>
       "WHERE superposition_id = #{lit(superposition_id)} AND snapshot_seq = #{num(snapshot_seq)}"
   end
 
@@ -343,8 +448,20 @@ defmodule OmegaHost.Cognitiveos.Tables do
   end
 
   def fetch_emergence_sql(emergence_id) do
-    "SELECT emergence_id FROM continuum_cognitiveos_emergences " <>
+    "SELECT emergence_id, superposition_id, node_id, graph_id, kind, transition_seq, emerged_branch_id, " <>
+      "emerged_state, question, evidence_ref, weights_json, decision_trace_json, spacetime_collapse_id, " <>
+      "spacetime_assembly_id, emergence_receipt_id FROM continuum_cognitiveos_emergences " <>
       "WHERE emergence_id = #{lit(emergence_id)}"
+  end
+
+  def fetch_report_sql(superposition_id, snapshot_seq), do: fetch_report_sql(superposition_id, snapshot_seq, nil)
+
+  def fetch_report_sql(superposition_id, snapshot_seq, report_kind) do
+    kind_clause = if report_kind == nil, do: "", else: " AND report_kind = #{lit(report_kind)}"
+
+    "SELECT superposition_id, snapshot_seq, report_kind, report_json " <>
+      "FROM continuum_cognitiveos_reports " <>
+      "WHERE superposition_id = #{lit(superposition_id)} AND snapshot_seq = #{num(snapshot_seq)}#{kind_clause}"
   end
 
   def insert_report_sql(report) do

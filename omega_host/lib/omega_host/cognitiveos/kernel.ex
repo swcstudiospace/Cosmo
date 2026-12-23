@@ -34,14 +34,14 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   def rat_mul({a, b}, {c, d}) when is_integer(a) and is_integer(b) and is_integer(c) and is_integer(d),
     do: rat(a * c, b * d)
 
-  def rat_mul(other),
-    do: raise(ArgumentError, "rat_mul requires integer {num, den} pairs, got: #{inspect(other)}")
+  def rat_mul(a, b),
+    do: raise(ArgumentError, "rat_mul requires integer {num, den} pairs, got: #{inspect({a, b})}")
 
   def rat_add({a, b}, {c, d}) when is_integer(a) and is_integer(b) and is_integer(c) and is_integer(d),
     do: rat(a * d + c * b, b * d)
 
-  def rat_add(other),
-    do: raise(ArgumentError, "rat_add requires integer {num, den} pairs, got: #{inspect(other)}")
+  def rat_add(a, b),
+    do: raise(ArgumentError, "rat_add requires integer {num, den} pairs, got: #{inspect({a, b})}")
 
   # ------------------------------------------------------------------
   # §4.1 step 2 — largest-remainder renormalisation to SCALE.
