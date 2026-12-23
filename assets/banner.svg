@@ -34,7 +34,7 @@
     </g>
     <circle cx="136" cy="136" r="26" fill="url(#edge)"/>
   </g>
-  <text x="400" y="168" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="84" font-weight="800" letter-spacing="5" fill="#f0f3f6">OMEGA PRIME</text>
+  <text x="400" y="168" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="84" font-weight="800" letter-spacing="5" fill="#f0f3f6">COSMO</text>
   <rect x="404" y="196" width="180" height="8" rx="4" fill="url(#edge)"/>
   <text x="400" y="262" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="36" font-weight="400" fill="#9aa4b2">One Grok programming bot.</text>
   <text x="400" y="318" font-family="Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="400" fill="#9aa4b2">Hermes and Omp behavior ports, one Python process.</text>

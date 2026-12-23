@@ -1,10 +1,10 @@
 {
-  "briefHash": "ee72723d508b699873457b0e3f8ac1e1a08df2facf66f889344ec54e80af884f",
+  "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
   "verdict": {
-    "briefHash": "ee72723d508b699873457b0e3f8ac1e1a08df2facf66f889344ec54e80af884f",
+    "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
     "repo": "swcstudiospace/Cosmo",
     "pr": 207,
-    "headSha": "b889ccd8c7c3a8024b625158b2268e25c82bd285",
+    "headSha": "34d4431101efa976048ce63c37bef82b519aa727",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,12 +27,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 8 files"
+        "detail": "4 parts across 9 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 5 confidence 0.97"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       },
       {
         "stage": "claude",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1798045503351,
-    "signature": "344b8b05eed3b8e7062521e8a131c8123ce5465deb52299537708a7493512b10"
+    "synthesisAt": 1798045638830,
+    "signature": "2fa9cc0e78e8e9c6c3173fa799be6864aef0ea2c63c5019e09fafa916fff0c6e"
   },
   "panelScore": {
     "score": 4,
@@ -205,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -217,7 +217,7 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "assets/banner.svg|pattern-consistency|The <desc> still describes the banner as showing the words OMEGA PRIME, contradicting the Cosmo title and aria-label on "
+      "assets/banner.svg|pattern-consistency|assets/banner.svg only updates aria-label, <title>, and <desc> to Cosmo; no visible <text> content is changed in the dif"
     ]
   },
   "perLens": [
@@ -258,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-207-b889ccd8c7c3",
+    "runId": "ci-swcstudiospace/Cosmo-207-34d4431101ef",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
