@@ -139,7 +139,28 @@ defmodule OmegaHost.DataMesh.Certifier do
           }
       end
 
-    checks = [schema_check] ++ Enum.map(contract["checks"] || [], &evaluate_check(&1, measurements))
+    # Fail closed: no contract (or no checks in it) means no quality
+    # was evaluated, so it can never certify — like a missing schema
+    # or a missing measurement.
+    contract_checks =
+      case contract["checks"] do
+        checks when is_list(checks) and checks != [] ->
+          Enum.map(checks, &evaluate_check(&1, measurements))
+
+        _ ->
+          [
+            %{
+              "name" => "contract-checks",
+              "metric" => nil,
+              "op" => "present",
+              "threshold" => nil,
+              "measured" => nil,
+              "result" => "fail"
+            }
+          ]
+      end
+
+    checks = [schema_check] ++ contract_checks
     failing = for c <- checks, c["result"] == "fail", do: c["name"]
     verdict = if failing == [], do: "pass", else: "fail"
 

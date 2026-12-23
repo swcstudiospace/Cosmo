@@ -34,7 +34,7 @@ defmodule OmegaHost.DataMesh.Registry do
   @ddl [
     """
     CREATE TABLE IF NOT EXISTS continuum_data_products (
-        product_id    VARCHAR NOT NULL,
+        product_id    VARCHAR NOT NULL PRIMARY KEY,
         owner         VARCHAR,
         domain        VARCHAR,
         description   VARCHAR,
@@ -45,11 +45,12 @@ defmodule OmegaHost.DataMesh.Registry do
     """
     CREATE TABLE IF NOT EXISTS continuum_data_contracts (
         contract_id VARCHAR NOT NULL,
-        product_id  VARCHAR,
-        dataset     VARCHAR,
-        version     VARCHAR,
+        product_id  VARCHAR NOT NULL,
+        dataset     VARCHAR NOT NULL,
+        version     VARCHAR NOT NULL,
         contract_ref VARCHAR,
-        declared_at VARCHAR
+        declared_at VARCHAR,
+        PRIMARY KEY (contract_id, product_id, dataset, version)
     )
     """
   ]
@@ -98,14 +99,21 @@ defmodule OmegaHost.DataMesh.Registry do
   body itself stays an artefact, never a ledger row.
   """
   def contract_row(attrs) do
+    # A supplied digest (computed from content by register_contract/2)
+    # wins over a caller-supplied ref: never store a ref taken on trust.
+    contract_ref =
+      if is_binary(attrs["contract_sha256"]) and attrs["contract_sha256"] != "" do
+        "#{attrs["contract_path"]} sha256:#{attrs["contract_sha256"]}"
+      else
+        attrs["contract_ref"] || "#{attrs["contract_path"]} sha256:#{attrs["contract_sha256"]}"
+      end
+
     %{
       "contract_id" => attrs["contract_id"],
       "product_id" => attrs["product_id"],
       "dataset" => attrs["dataset"],
       "version" => to_string(attrs["version"]),
-      "contract_ref" =>
-        attrs["contract_ref"] ||
-          "#{attrs["contract_path"]} sha256:#{attrs["contract_sha256"]}",
+      "contract_ref" => contract_ref,
       "declared_at" => attrs["declared_at"] || Continuum.iso_now()
     }
   end
@@ -114,22 +122,56 @@ defmodule OmegaHost.DataMesh.Registry do
   # Writes — insert only. There is deliberately no update/delete in
   # this module: the registry is append-only (K2).
 
-  @doc "Insert one product registration row (append-only)."
+  @doc "Insert one product registration row (append-only; a duplicate product_id is rejected)."
   def insert_product(row) do
-    Ledger.exec(
-      "INSERT INTO continuum_data_products (product_id, owner, domain, description, graph_id, registered_at) " <>
-        "VALUES (#{lit(row["product_id"])}, #{lit(row["owner"])}, #{lit(row["domain"])}, " <>
-        "#{lit(row["description"])}, #{lit(row["graph_id"])}, #{lit(row["registered_at"])})"
-    )
+    case fetch_product(row["product_id"]) do
+      {:ok, _existing} ->
+        {:error, "duplicate product_id: #{row["product_id"]}"}
+
+      :none ->
+        Ledger.exec(
+          "INSERT INTO continuum_data_products (product_id, owner, domain, description, graph_id, registered_at) " <>
+            "VALUES (#{lit(row["product_id"])}, #{lit(row["owner"])}, #{lit(row["domain"])}, " <>
+            "#{lit(row["description"])}, #{lit(row["graph_id"])}, #{lit(row["registered_at"])})"
+        )
+
+      {:error, _} = error ->
+        error
+    end
   end
 
-  @doc "Insert one contract-version registry row (append-only)."
+  @doc "Insert one contract-version registry row (append-only; a duplicate contract version is rejected)."
   def insert_contract(row) do
-    Ledger.exec(
-      "INSERT INTO continuum_data_contracts (contract_id, product_id, dataset, version, contract_ref, declared_at) " <>
-        "VALUES (#{lit(row["contract_id"])}, #{lit(row["product_id"])}, #{lit(row["dataset"])}, " <>
-        "#{lit(row["version"])}, #{lit(row["contract_ref"])}, #{lit(row["declared_at"])})"
-    )
+    case fetch_contract_version(row["contract_id"], row["product_id"], row["dataset"], row["version"]) do
+      {:ok, _existing} ->
+        {:error,
+         "duplicate contract version: #{row["contract_id"]} #{row["product_id"]}/#{row["dataset"]}@#{row["version"]}"}
+
+      :none ->
+        Ledger.exec(
+          "INSERT INTO continuum_data_contracts (contract_id, product_id, dataset, version, contract_ref, declared_at) " <>
+            "VALUES (#{lit(row["contract_id"])}, #{lit(row["product_id"])}, #{lit(row["dataset"])}, " <>
+            "#{lit(row["version"])}, #{lit(row["contract_ref"])}, #{lit(row["declared_at"])})"
+        )
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp fetch_contract_version(contract_id, product_id, dataset, version) do
+    where =
+      "contract_id = #{lit(contract_id)} AND product_id = #{lit(product_id)} " <>
+        "AND dataset = #{lit(dataset)} AND version = #{lit(version)}"
+
+    case Ledger.query(
+           "SELECT contract_id, product_id, dataset, version, contract_ref, declared_at " <>
+             "FROM continuum_data_contracts WHERE #{where}"
+         ) do
+      {:ok, [row | _]} -> {:ok, contract_from_row(row)}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
   end
 
   # ------------------------------------------------------------------
@@ -160,7 +202,9 @@ defmodule OmegaHost.DataMesh.Registry do
   end
 
   @doc "Every registered product row (the mesh catalogue read)."
-  def list_products(limit \\ 500) do
+  def list_products(limit \\ 500)
+
+  def list_products(limit) when is_integer(limit) and limit >= 0 do
     case Ledger.query(
            "SELECT product_id, owner, domain, description, graph_id, registered_at " <>
              "FROM continuum_data_products LIMIT #{limit}"
@@ -169,6 +213,8 @@ defmodule OmegaHost.DataMesh.Registry do
       {:error, _} = error -> error
     end
   end
+
+  def list_products(_limit), do: {:error, "limit must be a non-negative integer"}
 
   defp product_from_row([product_id, owner, domain, description, graph_id, registered_at]) do
     %{

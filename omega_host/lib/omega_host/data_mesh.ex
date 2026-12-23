@@ -66,7 +66,7 @@ defmodule OmegaHost.DataMesh do
   # Identity: graph + node constructors (design §1.1)
 
   @doc "The product's graph id: `data-mesh/<product>`."
-  def graph_id(product), do: @host_graph <> "/" <> product
+  def graph_id(product), do: @host_graph <> "/" <> valid_segment!(product, "product")
 
   @doc "The host ledger graph key every mesh node carries (`Continuum.graph_of/1`)."
   def host_graph, do: @host_graph
@@ -78,35 +78,61 @@ defmodule OmegaHost.DataMesh do
   def node_types, do: @node_types
 
   def product_node(product), do: graph_id(product) <> "/product"
-  def dataset_node(product, name), do: graph_id(product) <> "/dataset-" <> name
+
+  def dataset_node(product, name),
+    do: graph_id(product) <> "/dataset-" <> valid_segment!(name, "dataset")
 
   def schema_node(product, dataset, version),
-    do: graph_id(product) <> "/schema-" <> dataset <> "-v" <> Integer.to_string(version)
+    do: graph_id(product) <> "/schema-" <> valid_segment!(dataset, "dataset") <> "-v" <> Integer.to_string(version)
 
   def contract_node(product, dataset, version),
-    do: graph_id(product) <> "/contract-" <> dataset <> "-v" <> Integer.to_string(version)
+    do: graph_id(product) <> "/contract-" <> valid_segment!(dataset, "dataset") <> "-v" <> Integer.to_string(version)
 
   def release_node(product, dataset, version),
-    do: graph_id(product) <> "/release-" <> dataset <> "-v" <> Integer.to_string(version)
+    do: graph_id(product) <> "/release-" <> valid_segment!(dataset, "dataset") <> "-v" <> Integer.to_string(version)
+
+  # A path segment (product, dataset name) must be one non-empty
+  # segment: a `/` or an empty value would smuggle extra segments
+  # into the composed id and forge another node's type/product.
+  defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
+    if String.contains?(segment, "/") do
+      raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must not contain \"/\""
+    end
+
+    segment
+  end
+
+  defp valid_segment!(segment, label) do
+    raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must be a non-empty string"
+  end
 
   @doc "The product a mesh node id belongs to (its graph's second segment), or nil."
-  def product_of(node_id) do
+  def product_of(node_id) when is_binary(node_id) do
     case String.split(node_id, "/") do
-      [@host_graph, product, _node] -> product
+      [@host_graph, product, _node] when product != "" -> product
       _ -> nil
     end
   end
 
-  @doc "The mesh node type a node id names (`product|dataset|schema|contract|release`), or nil."
-  def node_type(node_id) do
-    leaf = node_id |> String.split("/") |> List.last()
+  def product_of(_node_id), do: nil
 
+  @doc "The mesh node type a node id names (`product|dataset|schema|contract|release`), or nil."
+  def node_type(node_id) when is_binary(node_id) do
+    case String.split(node_id, "/") do
+      [@host_graph, product, leaf] when product != "" and leaf != "" -> leaf_type(leaf)
+      _ -> nil
+    end
+  end
+
+  def node_type(_node_id), do: nil
+
+  defp leaf_type(leaf) do
     cond do
       leaf == "product" -> "product"
-      String.starts_with?(leaf, "dataset-") -> "dataset"
-      String.starts_with?(leaf, "schema-") -> "schema"
-      String.starts_with?(leaf, "contract-") -> "contract"
-      String.starts_with?(leaf, "release-") -> "release"
+      String.starts_with?(leaf, "dataset-") and byte_size(leaf) > byte_size("dataset-") -> "dataset"
+      String.starts_with?(leaf, "schema-") and byte_size(leaf) > byte_size("schema-") -> "schema"
+      String.starts_with?(leaf, "contract-") and byte_size(leaf) > byte_size("contract-") -> "contract"
+      String.starts_with?(leaf, "release-") and byte_size(leaf) > byte_size("release-") -> "release"
       true -> nil
     end
   end
@@ -183,7 +209,9 @@ defmodule OmegaHost.DataMesh do
           |> Certifier.schema_hash()
           |> String.replace_prefix("sha256:", "")
 
-        Map.put(attrs, "contract_sha256", digest)
+        attrs
+        |> Map.put("contract_sha256", digest)
+        |> Map.delete("contract_ref")
       else
         attrs
       end
