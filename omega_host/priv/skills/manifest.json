@@ -172,12 +172,12 @@
       "sha256": "258e871de84e906d3bd5b33e02ce57cd03361db91db1146d87b677a9678e30de"
     },
     {
-      "bytes": 3361,
+      "bytes": 3545,
       "id": "core/commands",
       "name": "commands",
       "pack": "core",
       "path": "core/commands/SKILL.json",
-      "sha256": "d795002f6aeeda97fb3127b7dadb71a198672c4183c1a965789e740711ab6518"
+      "sha256": "cc375bb02bf410d06c7b9ef5f31dfe437873281da1ea7d29ad21f5d0853c9c28"
     },
     {
       "bytes": 7086,
@@ -356,12 +356,12 @@
       "sha256": "0f7820d10e790b2c44a47171471c15e31967d654e8712fbd19621b5bdc1df095"
     },
     {
-      "bytes": 17050,
+      "bytes": 17100,
       "id": "core/trackplan-dispatch",
       "name": "trackplan-dispatch",
       "pack": "core",
       "path": "core/trackplan-dispatch/SKILL.json",
-      "sha256": "76e1e76faac180327cfe4dda178f72bcff083f33a727e323bcdb642f0bc9f71d"
+      "sha256": "4ea0ef37dfc6fa5864fbf29c587ef7bec48b0b4c048ff53bce09a02ecd816846"
     },
     {
       "bytes": 3808,
@@ -492,12 +492,12 @@
       "sha256": "46624200476c74574fe347604d4b681910fdbcbf816509ccdde3d3554c58fc61"
     },
     {
-      "bytes": 16424,
+      "bytes": 16422,
       "id": "prompts/bot-00-prime",
       "name": "bot-00-prime",
       "pack": "prompts",
       "path": "prompts/bot-00-prime/SKILL.json",
-      "sha256": "c5f088fae3be9786fcf7cb3a9901cd1cdbf6fe4d5d64ed374f0ae97825c8681f"
+      "sha256": "d55adf574c75e42643b7a614f01a8b3495541663a19cc26380b5409597c46206"
     },
     {
       "bytes": 16031,
