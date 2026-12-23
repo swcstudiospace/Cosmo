@@ -63,8 +63,19 @@ defmodule OmegaHost.Continuum.Flow do
   consumes origination events from this stream). Returns
   `{:ok, stream_seq}` or `{:error, reason}`.
   """
-  def publish_bridge_event(subject, payload) do
-    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload}, 30_000)
+  def publish_bridge_event(subject, payload), do: publish_bridge_event(subject, payload, [])
+
+  @doc """
+  `publish_bridge_event/2` with a bounded JetStream ack wait:
+  `:timeout` bounds both the GenServer call and the server-side
+  `Gnat.request` receive (F-68 — dispatch publishes under its
+  origination lock and passes a short bound). Defaults preserve
+  the original 30s call / 10s receive behaviour.
+  """
+  def publish_bridge_event(subject, payload, opts) do
+    timeout = Keyword.get(opts, :timeout)
+    call_timeout = timeout || 30_000
+    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload, timeout}, call_timeout)
   end
 
   @doc "Publish a graph-level announcement (taxonomy: `continuum.graph.<graph_id>`)."
@@ -137,12 +148,12 @@ defmodule OmegaHost.Continuum.Flow do
     {:reply, js_publish(conn, subject, Jason.encode!(payload)), state}
   end
 
-  def handle_call({:publish_bridge_event, _subject, _payload}, _from, %{conn: nil} = state) do
+  def handle_call({:publish_bridge_event, _subject, _payload, _timeout}, _from, %{conn: nil} = state) do
     {:reply, {:error, :flow_unavailable}, state}
   end
 
-  def handle_call({:publish_bridge_event, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, js_publish(conn, subject, Jason.encode!(payload), "KANBANOS_BRIDGE"), state}
+  def handle_call({:publish_bridge_event, subject, payload, timeout}, _from, %{conn: conn} = state) do
+    {:reply, js_publish(conn, subject, Jason.encode!(payload), "KANBANOS_BRIDGE", timeout || 10_000), state}
   end
 
   def handle_call({:announce, _subject, _payload}, _from, %{conn: nil} = state) do
@@ -198,8 +209,8 @@ defmodule OmegaHost.Continuum.Flow do
   # JetStream publish with ack: publish to the subject with an inbox
   # reply; the server's reply is the ack (`{"stream":…, "seq":…}`) or
   # an API error. A timeout or an error ack is a failed publish.
-  defp js_publish(conn, subject, body, stream \\ @stream) do
-    case Gnat.request(conn, subject, body, receive_timeout: 10_000) do
+  defp js_publish(conn, subject, body, stream \\ @stream, receive_timeout \\ 10_000) do
+    case Gnat.request(conn, subject, body, receive_timeout: receive_timeout) do
       {:ok, %{body: ack}} ->
         case Jason.decode(ack) do
           # F-59: accept the ack when the stream matches

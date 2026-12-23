@@ -84,6 +84,12 @@ refuses on the closed surface).
   host-side meaning (principal auth, bridge-process kill-switch
   file, reverse-dial lag check). Flow gained one additive function,
   `publish_bridge_event/2` (ack checked against KANBANOS_BRIDGE).
+  Seat allowlist note (F-70): `principal_seats` is unset by default;
+  with no map configured every roster seat follows the pre-existing
+  provider behaviour (wonder still requires a caller-supplied
+  reason). Only when an operator configures the (string-keyed) map
+  does it close: principals/seats must then be explicitly listed,
+  wonder included — the wonder seat is never unreachable by default.
 
 ### Evidence (staging, worktree VM — production untouched)
 

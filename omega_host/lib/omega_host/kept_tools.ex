@@ -521,15 +521,15 @@ defmodule OmegaHost.KeptTools do
   def validate_candidate_files(files) when is_map(files) and map_size(files) == 0, do: :ok
 
   def validate_candidate_files(files) when is_map(files) do
-    total = Enum.reduce(files, 0, fn {_p, c}, acc -> acc + if(is_binary(c), do: byte_size(c), else: 0) end)
-
+    # F-69: count/path/content checks run first; the total is only
+    # computed from contents already proven binary and in-bounds.
     cond do
       map_size(files) > @max_candidate_files ->
         {:error, "forge_run: too many candidate files (max #{@max_candidate_files})"}
 
       Enum.any?(files, fn {path, content} -> not safe_candidate_path?(path) or not is_binary(content) end) ->
         {:error,
-         "forge_run: candidate files must map safe relative paths (no absolute, '..', empty or '.' segments) to binary contents"}
+         "forge_run: candidate files must map safe relative paths (no absolute, '..', empty, '.'/'..', leading/trailing-dot, '~' or ':'/drive segments) to binary contents"}
 
       Enum.any?(files, fn {_p, c} -> String.contains?(c, <<0>>) end) ->
         {:error, "forge_run: candidate file contents must not contain NUL bytes"}
@@ -537,7 +537,7 @@ defmodule OmegaHost.KeptTools do
       Enum.any?(files, fn {_p, c} -> byte_size(c) > @max_candidate_file_bytes end) ->
         {:error, "forge_run: a candidate file exceeds the #{@max_candidate_file_bytes}-byte ceiling"}
 
-      total > @max_candidate_total_bytes ->
+      Enum.reduce(files, 0, fn {_p, c}, acc -> acc + byte_size(c) end) > @max_candidate_total_bytes ->
         {:error, "forge_run: candidate files exceed the #{@max_candidate_total_bytes}-byte total ceiling"}
 
       true ->
@@ -549,12 +549,21 @@ defmodule OmegaHost.KeptTools do
     do: {:error, "forge_run: files must be an object mapping relative candidate paths to file contents"}
 
   defp safe_candidate_path?(path) when is_binary(path) and path != "" do
+    # F-69 fail-closed segments: no empty/./.. segments, no leading
+    # or trailing dot (covers "...", ".hidden", "file." — the latter
+    # collides on stripping filesystems), no "~", and no ":" anywhere
+    # (drive prefixes "C:", ADS "a:b", leading ":"), so a kept-layer
+    # pass never relies solely on Forge.write re-validation.
     String.valid?(path) and byte_size(path) <= 1024 and
       not String.starts_with?(path, "/") and not String.contains?(path, "\\") and
       not Regex.match?(~r/[\x00-\x1F\x7F]/, path) and
-      Enum.all?(String.split(path, "/"), fn seg ->
-        seg not in ["", ".", ".."] and byte_size(seg) <= 255
-      end)
+      Enum.all?(String.split(path, "/"), &safe_candidate_segment?/1)
+  end
+
+  defp safe_candidate_segment?(seg) do
+    seg != "" and seg != "~" and byte_size(seg) <= 255 and
+      not String.starts_with?(seg, ".") and not String.ends_with?(seg, ".") and
+      not String.contains?(seg, ":")
   end
 
   defp safe_candidate_path?(_path), do: false
@@ -588,16 +597,25 @@ defmodule OmegaHost.KeptTools do
         _other -> 2
       end
 
-    effect_text =
-      inspect(%{
-        "contract" => job["contract"],
-        "verification_plan" => job["verification_plan"],
-        "capability" => job["capability"]
-      })
-      |> String.downcase()
+    # F-66: scan the caller's actual text values, recursively —
+    # never inspect/1 of the structures, whose quoting/truncation/
+    # atom rendering can hide or invent keywords. A value whose
+    # text cannot be extracted (invalid UTF-8 binary, pid, function,
+    # …) fails closed at R2 below.
+    {effect_text, unextractable?} =
+      Enum.reduce([job["contract"], job["verification_plan"], job["capability"]], {"", false}, fn field, {acc, bad} ->
+        case effect_texts(field) do
+          {:ok, texts} -> {acc <> " " <> Enum.join(texts, " "), bad}
+          :unextractable -> {acc, true}
+        end
+      end)
+      |> then(fn {text, bad} -> {String.downcase(text), bad} end)
 
     effect_floor =
       cond do
+        unextractable? ->
+          2
+
         effect_text =~ "deploy" or effect_text =~ "production" or effect_text =~ "promot" ->
           2
 
@@ -618,6 +636,41 @@ defmodule OmegaHost.KeptTools do
     effective = max(floor, Map.get(rank, job["risk_class"], 0))
     Map.put(job, "risk_class", "R#{effective}")
   end
+
+  # Actual text of a contract/plan/capability term: string values,
+  # atom/number renderings, and map keys+values and list/tuple
+  # elements, recursively and without truncation (F-66).
+  defp effect_texts(term) when is_binary(term) do
+    if String.valid?(term), do: {:ok, [term]}, else: :unextractable
+  end
+
+  defp effect_texts(term) when is_atom(term), do: {:ok, [Atom.to_string(term)]}
+  defp effect_texts(term) when is_integer(term), do: {:ok, [Integer.to_string(term)]}
+  defp effect_texts(term) when is_float(term), do: {:ok, [:erlang.float_to_binary(term, [:short]) |> to_string()]}
+
+  defp effect_texts(term) when is_list(term) do
+    Enum.reduce_while(term, {:ok, []}, fn item, {:ok, acc} ->
+      case effect_texts(item) do
+        {:ok, texts} -> {:cont, {:ok, acc ++ texts}}
+        :unextractable -> {:halt, :unextractable}
+      end
+    end)
+  end
+
+  defp effect_texts(term) when is_tuple(term), do: effect_texts(Tuple.to_list(term))
+
+  defp effect_texts(term) when is_map(term) do
+    Enum.reduce_while(term, {:ok, []}, fn {k, v}, {:ok, acc} ->
+      with {:ok, kt} <- effect_texts(k),
+           {:ok, vt} <- effect_texts(v) do
+        {:cont, {:ok, acc ++ kt ++ vt}}
+      else
+        :unextractable -> {:halt, :unextractable}
+      end
+    end)
+  end
+
+  defp effect_texts(_term), do: :unextractable
 
   defp forge_receipt(job, info, files) when is_map(files) and map_size(files) > 0 do
     graph_id = info["graph_id"]

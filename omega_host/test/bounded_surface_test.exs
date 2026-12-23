@@ -208,6 +208,32 @@ defmodule OmegaHost.BoundedSurfaceTest do
 
     assert KeptTools.effective_forge_job(%{spec | "category" => "execute"}, %{})["risk_class"] == "R2"
     assert KeptTools.effective_forge_job(%{spec | "risk_class" => "R2"}, %{})["risk_class"] == "R2"
+
+    # F-66: effect keywords are read from actual values — atom terms
+    # and keywords buried past inspect-truncation lengths count;
+    # unextractable terms fail closed at R2.
+    assert KeptTools.effective_forge_job(%{
+             spec
+             | "contract" => %{"inputs" => [:deploy_to_production], "outputs" => ["receipt"]}
+           }, %{})["risk_class"] == "R2"
+
+    long_prefix = String.duplicate("filler ", 200)
+
+    assert KeptTools.effective_forge_job(%{
+             spec
+             | "capability" => long_prefix <> "then deploy to production"
+           }, %{})["risk_class"] == "R2"
+
+    assert KeptTools.effective_forge_job(%{
+             spec
+             | "contract" => %{"inputs" => [<<255, "deploy">>], "outputs" => ["receipt"]}
+           }, %{})["risk_class"] == "R2"
+
+    # F-69: drive/colon, dotted and tilde segments are refused.
+    for path <- ["C:/evil.ex", ".../evil.ex", ".hidden/evil.ex", "dir./evil.ex", "~/evil.ex", "a:b.ex", ":evil.ex"] do
+      assert {:error, why} = KeptTools.run("forge_run", %{"spec" => spec, "files" => %{path => "x"}})
+      assert why =~ "relative paths"
+    end
   end
 
   test "the dispatch bounds are the commissioned ones" do

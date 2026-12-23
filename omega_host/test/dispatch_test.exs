@@ -171,13 +171,24 @@ defmodule OmegaHost.DispatchTest do
     refute Dispatch.ambiguous_publish_error?({:jetstream, %{"err_code" => 100}})
   end
 
-  test "seat allowlist: wonder always needs an explicit listing (F-60)" do
-    assert {:error, why} = Dispatch.check_seat_allowlist("operator", "wonder", nil)
-    assert why =~ "allowlisted for wonder"
+  test "seat allowlist: unconfigured is open (F-70), configured is closed string-keyed (F-60/F-67)" do
+    # No principal_seats configured: pre-existing provider behaviour —
+    # wonder remains reachable (its reason gate is in validate/4).
+    assert :ok = Dispatch.check_seat_allowlist("operator", "wonder", nil)
     assert :ok = Dispatch.check_seat_allowlist("operator", "ember", nil)
     assert :ok = Dispatch.check_seat_allowlist("operator", "wonder", %{"operator" => ["wonder"]})
     assert {:error, _} = Dispatch.check_seat_allowlist("operator", "ember", %{"operator" => ["wonder"]})
     assert {:error, _} = Dispatch.check_seat_allowlist("other", "ember", %{"operator" => ["ember"]})
+    # String keys only: an atom-keyed entry never matches (F-67).
+    assert {:error, _} = Dispatch.check_seat_allowlist("operator", "wonder", %{operator: ["wonder"]})
+    # A listed principal with an empty seat list is refused, not open.
+    assert {:error, _} = Dispatch.check_seat_allowlist("operator", "ember", %{"operator" => []})
+    assert {:error, _} = Dispatch.check_seat_allowlist("operator", "ember", "not-a-map")
+  end
+
+  test "hourly window cutoff is a widened 48h-back UTC bound for the SQL predicate (F-65)" do
+    assert Dispatch.hourly_window_cutoff(~U[2026-12-24 12:00:00Z]) == "2026-12-22T12:00:00Z"
+    assert function_exported?(OmegaHost.Continuum.Flow, :publish_bridge_event, 3)
   end
 
   test "caller must match the authenticated principal when one is supplied (F-33)" do

@@ -121,7 +121,9 @@ defmodule OmegaHost.Dispatch do
       # ledger writes AND JetStream publishes) under the cluster-wide
       # lock: publishing outside the lock let a same-key retry observe
       # the persisted row and return a duplicate receipt before the
-      # events were actually published (F-31).
+      # events were actually published (F-31). Publishes under the
+      # lock are time-bounded (@publish_timeout_ms per event, F-68)
+      # so the lock is never held across an unbounded network wait.
       with_origination_lock(fn ->
         case prepare_origination(seat, task, idem, caller, reason) do
           {:ok, {:duplicate, receipt}} -> {:ok, receipt}
@@ -196,12 +198,16 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  # F-60: per-principal seat allowlist. App-env
-  # `OmegaHost.Dispatch, principal_seats: %{principal => [seats]}`:
-  # when configured it is closed (principal/seat must be listed);
-  # wonder additionally always requires an explicit listing, even
-  # when no map is configured. The kill switch remains
-  # operator-engaged (unset = open) by design.
+  # F-60/F-67/F-70: per-principal seat allowlist. App-env
+  # `OmegaHost.Dispatch, principal_seats: %{"principal" => [seats]}`
+  # (string keys only — no atom lookup on a caller-supplied principal).
+  # When no map is configured every seat is open, preserving the
+  # pre-existing provider behaviour (wonder still requires a reason,
+  # enforced in validate/4); refusing wonder by default made the
+  # documented escalation seat unreachable on every deployment (F-70).
+  # When a map IS configured it is closed: principal/seat must be
+  # explicitly listed, wonder included. Map.fetch distinguishes a
+  # listed principal with an empty seat list from an absent one.
   @doc false
   def check_seat_allowlist(caller, seat, allowed_map \\ :config) do
     allowed =
@@ -210,32 +216,24 @@ defmodule OmegaHost.Dispatch do
         m -> m
       end
 
-    seats_for = fn ->
-      if is_map(allowed),
-        do: Map.get(allowed, caller) || Map.get(allowed, safe_atom(caller)),
-        else: nil
-    end
-
     cond do
+      is_nil(allowed) ->
+        :ok
+
       is_map(allowed) ->
-        if seat in (seats_for.() || []),
+        seats =
+          case Map.fetch(allowed, caller) do
+            {:ok, seats} when is_list(seats) -> seats
+            _ -> []
+          end
+
+        if seat in seats,
           do: :ok,
           else: {:error, "dispatch: principal #{inspect(caller)} is not allowlisted for seat #{inspect(seat)} (principal_seats configured)"}
 
-      seat == "wonder" ->
-        {:error, "dispatch: the wonder (escalation-only) seat requires the principal to be explicitly allowlisted for wonder (principal_seats)"}
-
       true ->
-        :ok
+        {:error, "dispatch: principal_seats is misconfigured (expected a map of principal => [seats]) — refusing origination fail-closed"}
     end
-  end
-
-  defp safe_atom(nil), do: nil
-
-  defp safe_atom(s) do
-    String.to_existing_atom(s)
-  rescue
-    ArgumentError -> nil
   end
 
   # F-58 fencing: never publish if the :global lock expired/was
@@ -711,7 +709,9 @@ defmodule OmegaHost.Dispatch do
   """
   # Ledger half of emit_event: allocate seq, stamp the envelope and
   # insert the events row, WITHOUT publishing. Origination persists
-  # both events under the lock, then publishes after releasing it.
+  # both events and publishes them in order under the lock (F-31
+  # duplicate-visibility guard), each publish bounded by
+  # @publish_timeout_ms (F-68) so the lock hold stays finite.
   defp persist_event(dispatch_id, class, author, payload) do
     with {:ok, seq} <- next_seq(dispatch_id),
          ts <- now_iso(),
@@ -739,21 +739,33 @@ defmodule OmegaHost.Dispatch do
   # Publish one persisted event. A failed publish NEVER deletes the
   # events row: on a timeout the stream copy may exist, so deleting
   # would orphan it (and lose the ledger copy needed to reconcile).
+  # Per-event publish bound while the origination lock is held
+  # (F-68): two events worst-case hold the lock ~2x this, well
+  # inside the 30s lock-acquisition deadline of concurrent callers.
+  @publish_timeout_ms 5_000
+
   defp publish_persisted_event(%{seq: seq, class: class, author: author, payload: payload, ts: ts} = event) do
     dispatch_id = event[:dispatch_id]
 
-    Flow.publish_bridge_event("kb.event." <> dispatch_id, %{
+    payload = %{
       "dispatch_id" => dispatch_id,
       "seq" => seq,
       "class" => class,
       "author" => author,
       "payload" => payload,
       "ts" => ts
-    })
+    }
+
+    try do
+      Flow.publish_bridge_event("kb.event." <> dispatch_id, payload, timeout: @publish_timeout_ms)
+    catch
+      :exit, _ -> {:error, :timeout}
+    end
   end
 
-  # Publish the persisted origination events in order, OUTSIDE the
-  # origination lock. Rollback happens only when nothing was acked
+  # Publish the persisted origination events in order, INSIDE the
+  # origination lock (F-31 guard; each publish bounded by
+  # @publish_timeout_ms, F-68). Rollback happens only when nothing was acked
   # and the failure is definite (no ack, known not stored); once any
   # publish is acked — or the outcome is ambiguous — the ledger rows
   # are preserved for reconciliation, never deleted.
@@ -929,14 +941,54 @@ defmodule OmegaHost.Dispatch do
   # string comparison — rows written with different offsets/forms
   # (Z vs +11:00) miscompare as strings and would undercount.
   # Unparseable timestamps count toward the bound (fail-closed).
-  defp count_last_hour do
-    case Ledger.query("SELECT created_at FROM dispatches") do
-      {:ok, rows} ->
-        stamps = Enum.map(rows, fn [ts | _] -> ts; row -> row end)
-        {:ok, count_within_hour(stamps, DateTime.utc_now())}
+  # F-65: push a widened window predicate into SQL and bound the
+  # rows returned, instead of selecting created_at for every row
+  # and counting in Elixir. The widened cutoff (48h before now as
+  # a UTC ISO string) is far enough back that any instant within
+  # the last hour — at any UTC offset — has a lexicographically
+  # greater wall-clock string; Elixir then applies the exact
+  # parsed-instant count (F-56) to that bounded set only. Rows
+  # older than the cutoff whose created_at is not even
+  # timestamp-shaped are counted fail-closed by a SQL count()
+  # (one number back, no row transfer).
+  @hourly_window_back_seconds 48 * 3600
+  @hourly_max_rows 10_001
 
-      {:error, _} = error ->
-        error
+  @doc false
+  def hourly_window_cutoff(now_dt) do
+    now_dt
+    |> DateTime.add(-@hourly_window_back_seconds)
+    |> DateTime.truncate(:second)
+    |> DateTime.to_iso8601()
+  end
+
+  defp count_last_hour do
+    now = DateTime.utc_now()
+    cutoff = hourly_window_cutoff(now)
+
+    with {:ok, rows} <-
+           Ledger.query(
+             "SELECT created_at FROM dispatches WHERE created_at >= '#{cutoff}' " <>
+               "ORDER BY created_at DESC LIMIT #{@hourly_max_rows}"
+           ),
+         {:ok, [[malformed] | _]} <-
+           Ledger.query(
+             "SELECT count() FROM dispatches WHERE created_at < '#{cutoff}' " <>
+               "AND created_at NOT LIKE '____-__-__%'"
+           ) do
+      stamps = Enum.map(rows, fn [ts | _] -> ts; row -> row end)
+      # A full page means the window held >= the cap; fail closed
+      # at max+1 so the bound refuses rather than undercounting.
+      in_window =
+        if length(stamps) >= @hourly_max_rows,
+          do: @max_per_hour + 1,
+          else: count_within_hour(stamps, now)
+
+      {:ok, in_window + to_int(malformed)}
+    else
+      {:ok, []} -> {:ok, count_within_hour([], now)}
+      {:error, _} = error -> error
+      {:ok, _other} -> {:error, :bad_ledger_response}
     end
   end
 
