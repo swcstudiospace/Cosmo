@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "name": "blue-ontology-drift",
+  "description": "Use when the operator types /blue-ontology-drift with findings: reports countermeasure ids the vendored D3FEND ontology does not recognize, per finding.",
+  "id": "redteam/blue-ontology-drift",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Blue ontology drift\n\nUnresolved countermeasure ids: ids a finding carries that the vendored D3FEND ontology does not contain. This skill reports them per finding and never maps them to a near match.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback, lifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nDrift is a defect to report, not a value to repair. An unresolved id is kept, labeled, and sent back to the red team to re-tag.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/blue-ontology-drift \"<finding ids or scope>\" [--mission <mission-id>]\n```\n</grammar>",
+    "module": "<module>\n## Module\n\nRelies on `coverageGaps()` in `src/teams/blue/coverage.ts`, which splits each finding's ids into resolved and unresolved against `D3FEND_BY_ID` in `src/teams/blue/d3fend.ts`. The ontology is the vendored CSV in `src/teams/blue/d3fend-ontology.ts` (version 1.6.0, fetched 2026-10-10). The gap's `recommendation` appends \"Unresolvable ids reported, not used\" when any id fails.\n</module>",
+    "s1-acknowledge-immediately": "<s1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local `drift-<date>-<n>` label while waiting) and the parsed findings scope.\n</s1-acknowledge-immediately>",
+    "s2-dispatch-the-read": "<s2-dispatch-the-read>\n## 2. Dispatch the read\n\nPull findings with `tempest_findings` (or `curl -s http://127.0.0.1:3333/api/findings?missionId=<mission-id>`). Then pull the gap report with `tempest_blue_gaps` or `curl -s http://127.0.0.1:3333/api/teams/blue/gaps`. Off loopback, add `-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or use `T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay short progress updates quoting the mission id.\n</s2-dispatch-the-read>",
+    "s3-collect-the-unresolved-ids": "<s3-collect-the-unresolved-ids>\n## 3. Collect the unresolved ids\n\nFor each gap with a non-empty `unresolvedCountermeasures`, record the `findingId`, each raw id exactly as spelled, and the gap's `coverage`. Do not correct spelling. `D3-PSA` and `D3-psa` are different records, and the red team must see the raw form.\n</s3-collect-the-unresolved-ids>",
+    "s4-classify-each-unresolved-id": "<s4-classify-each-unresolved-id>\n## 4. Classify each unresolved id\n\nPut each id in one bucket, without changing its text: a D3FEND-looking id with a typo or wrong case (report the raw id, and state a closest vendored id only as a question for the red team); a non-D3FEND label such as a technique name or vendor control; or no recognizable shape. Never upgrade a bucket-one id to a resolved id. The backend already excluded it from every cell.\n</s4-classify-each-unresolved-id>",
+    "s5-consequence-check": "<s5-consequence-check>\n## 5. Consequence check\n\nFor each finding with unresolved ids, state the effect on the verdict. If the finding's only ids are unresolved, its resolved set is empty. The verdict is then covered only by a direct finding-id match, partial when any telemetry is deployed, or none when none is. No Sigma rule can be generated, because a rule needs a resolved uncovered countermeasure. Say that plainly.\n</s5-consequence-check>",
+    "s6-completion-summary": "<s6-completion-summary>\n## 6. Completion summary\n\nClose with: scope and mission id; the drift table (finding, raw id, bucket, effect on verdict); one re-tag request per finding for the red team; the vendored ontology version the check used; the report pointer (`/tempest-report <mission id>`).\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this drift check is parked under its mission id and resumes when the backend answers.\n\nNever present a guessed remap as a resolved id. The seat never opens a browser panel; every step goes through the MCP tools or the loopback HTTP API.\n</s6-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/blue-ontology-drift/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "343ecd9dd8a05475a3107107c3833e349f46b6a381d48b01a885eafc2e40b594",
+    "source_bytes": 3463
+  },
+  "referenced_files": [],
+  "links": []
+}

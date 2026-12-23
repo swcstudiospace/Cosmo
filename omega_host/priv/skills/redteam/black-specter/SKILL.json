@@ -1,0 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "name": "black-specter",
+  "description": "Use when the operator types /black-specter with a red plan: critiques the plan's covert tradecraft, cover, and noise budget from the adversary's eyes.",
+  "id": "redteam/black-specter",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Black specter\n\nCovert tradecraft critique of a red plan. Awareness-only: every flag is\nsomething to report, never to erase or to execute.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nSpecter judges \"covert tradecraft\" \"from the adversary's eyes\": what each\nplanned action reveals, and whether the cover holds under defender scrutiny.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/black-specter \"<red plan or finding scope>\" [--target <host>] [--mission <mission-id>]\n```\n</grammar>",
+    "s1-acknowledge-immediately": "<s1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`specter-<date>-<n>` label while waiting) and the parsed scope and target.\nThe operator must see the ack before any backend call resolves.\n</s1-acknowledge-immediately>",
+    "s2-dispatch-the-review": "<s2-dispatch-the-review>\n## 2. Dispatch the review\n\nRead the cover review the backend computes over the active red plan —\nits actions matched through the disclosed noise vocabulary and grouped\ninto doctrine phases:\n\n- Cover review — the `tempest_black_cover` MCP tool, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/cover` (each tripped\n  phase with its matched technique ids and opsec checklist items:\n  `id`, `check`, `why`).\n- Noise budget —\n  `curl -s http://127.0.0.1:3333/api/teams/black/noise` (per-action\n  ledger entries — action, matched techniques, cost, rationale — plus\n  `total`, `within`, `tier`).\n\nA supplied plan is reviewed with `tempest_black_workflow` or POST `http://127.0.0.1:3333/api/teams/black/workflow`. An empty plan is insufficient, never a clean bill. Destructive concealment, unapproved probing, and live bulk exfiltration refuse with zero effects.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay the `phases` array as the backend returned it — the matched\ntechnique ids per phase and the checklist items behind each flag — and\nthe ledger entries with their rationales. Never rewrite a technique id,\nnever soften a checklist `why`, and never score an action the backend\ndid not match. An empty `phases` array means the backend holds no\nactive red plan — say so; that is not a clean bill.\n\nRelay short progress updates quoting the mission id.\n</s2-dispatch-the-review>",
+    "s3-completion-summary": "<s3-completion-summary>\n## 3. Completion summary\n\nClose with: scope, mission id, the doctrine phases the plan trips with\ntheir matched technique ids, the checklist flags per phase (`id`,\n`check`, `why`), the noise-budget ledger (action, cost, rationale) with\nthe `within`/`tier` standing, and the report pointer\n(`/tempest-report <mission id>`). If the backend is\nunreachable, say so in one line —\n\n> Purple Team backend unreachable — start it with npm run server; this review\n> is parked under its mission id and resumes when the backend answers.\n\n— and never present guesses as results. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</s3-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/black-specter/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "f9b4176f8a3da5c7deb90cd82dde15b476a55833f43b70e6bc4d52f052e6307b",
+    "source_bytes": 3108
+  },
+  "referenced_files": [],
+  "links": []
+}

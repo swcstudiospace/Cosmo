@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "name": "agent-observe",
+  "description": "Read-only roster and observation of an agent's parent, siblings, and direct children. Use to discover reachable agents and to inspect family status and bounded recent-message previews without mutating sessions.",
+  "id": "prime-agent/agent-observe",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# Agent Observe\n\nObserve the current agent's nuclear family through the local daemon: parent,\nsiblings, direct children, and self. `list_agents` is the one family roster and\ncovers every member `agent_message.send` can reach. `get_agent` also returns an\ninactive child's roster row. `recent_messages` reads live sessions only; it\ndoes not rehydrate an inactive member. They cannot read a root sibling that has\nno live session in this worker.\nThis skill is read-only: it can list family sessions, inspect one session, and fetch\nbounded recent message previews. It cannot prompt, steer, clear, kill, rename, or\notherwise mutate another session.\n\nCall directly from the kernel:\n\n```python\nchildren = await rlm.list_subagents()\nchild = next((item for item in children if item.active_session_id), None)\nif child is not None:\n    worker = await agent_observe.get_agent(child.session_name)\n    recent = await agent_observe.recent_messages(child.session_name, limit=6)\n    # Deletion is a parent-owned RLM operation, not an observe mutation:\n    await rlm.delete_subagent(child)\n```\n</content>",
+    "api": "<api>\n## API\n\n- `await agent_observe.list_agents()` returns `current` (the calling agent's\n  own row) and `agents` (the family: parent, siblings, and direct children,\n  active or not; the caller is excluded from `agents`). Each row carries\n  `sessionId`, optional `sessionName`, `relationship`\n  (`parent`/`sibling`/`child`), `status` (`running`/`idle` for live sessions,\n  `inactive` without one), the live `activity` (`tool`/`model`/`compacting`/\n  `busy`/`user`/`idle`), `isSessionActive`, the counts known\n  for it (`messageCount`, `queuedCount`, `attachedClients`), `cwd` when the\n  roster row carries it, the parent edges (`parentActiveSessionId`,\n  `parentSessionId`) and `rlmChildId` for subagents, and `firstMessage`\n  (capped at 240 chars) for an inactive child. A member with no live session\n  has no `activeSessionId` and no live detail; address it with\n  `agent_message.send` using its `relationship` plus its `sessionName`, or its\n  `sessionId` when the member has no name. For direct children,\n  `await rlm.list_subagents()` also exposes parent-owned lifecycle handles.\n- `await agent_observe.get_agent(target)` returns `agent`, where `agent`\n  contains one agent summary (the same shape as the roster rows, including a\n  passive child's row). `target` is resolved like other live-session\n  selectors: active id, session id or name, or an unambiguous id suffix.\n- `await agent_observe.recent_messages(target, limit=8, max_chars=800)`\n  returns `agent` (the target's summary), `messages` (up to `limit` recent\n  bounded previews), the clamped `limit` and `maxChars`, and `truncated`\n  (true when older messages exist beyond the returned window). `limit` must be\n  1-50, and `max_chars` must be 80-2000. The target must be a live family\n  member: a member with no live session errors instead of hydrating.\n</api>",
+    "safety": "<safety>\n## Safety\n\n- This skill is read-only and exposes no mutation commands.\n- Targets outside the nuclear family are rejected; transcript reads follow the\n  same family rule as messaging.\n- Message access is bounded by count and per-message character limit.\n- Prefer status and recent previews for orchestration. Ask the user before\n  using observed context to steer or message another session.\n</safety>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/agent-observe/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "73b1245849b93fd78fbddb8a43cd5756d8c5723dfe6c4dedb5e4b75b58eee664",
+    "source_bytes": 3533
+  },
+  "referenced_files": [],
+  "links": []
+}

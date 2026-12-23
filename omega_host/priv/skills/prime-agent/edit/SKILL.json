@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0.0",
+  "name": "edit",
+  "description": "Replace an exact, unique string in an existing file. Use for targeted single-occurrence edits to files from the Python kernel instead of rewriting the whole file.",
+  "id": "prime-agent/edit",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# Edit\n\nMake a targeted edit to an existing file by replacing one exact, unique\noccurrence of a string. `old_str` must appear exactly once in the file.\n\nCall directly from the kernel:\n\n    await edit(path=\"pkg/file.py\", old_str=old, new_str=new)\n\nUse exact old/new strings. If the text contains triple double quotes, use\ntriple single-quoted variables (`old = '''...'''`) or build `old`/`new` from\ninspected file slices. Returns a short confirmation; raises if `old_str` is\nmissing or matches more than once (widen the snippet to make it unique).\n\nOr from a shell cell:\n\n    !edit --path pkg/file.py --old-str \"...\" --new-str \"...\"\n</content>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/edit/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "5e687f0d6fc45a48b5ffa7285e342e07b2595c00481c8dcd028c3a8932f67d90",
+    "source_bytes": 828
+  },
+  "referenced_files": [],
+  "links": []
+}

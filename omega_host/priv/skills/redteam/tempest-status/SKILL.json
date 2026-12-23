@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "name": "tempest-status",
+  "description": "Use when the operator types /tempest-status or /tempest-providers: reads mission status plus provider and subscription-session state.",
+  "id": "redteam/tempest-status",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Purple Team status\n</content>",
+    "tempest-status-mission-state": "<tempest-status-mission-state>\n## /tempest-status — mission state\n\nDrive the `tempest_status` MCP tool, or directly:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/mission/status\n```\n\nReport: mission active or idle, mission id, phase, operators and their\nstates, finding counts by severity. Keep it to a few lines; the full detail\nbelongs to `/tempest-report`. When idle, list parked mission ids so the\noperator can resume one by quoting it back.\n</tempest-status-mission-state>",
+    "tempest-providers-model-and-session-state": "<tempest-providers-model-and-session-state>\n## /tempest-providers — model and session state\n\nDrive the `tempest_providers` MCP tool, or directly:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/llm/status\ncurl -s http://127.0.0.1:3333/api/oauth/status\n```\n\nReport which providers are connected and which subscription sessions are\nlive. Subscription sessions stay on the server — if a provider is missing,\nname it and stop; never ask the operator to paste a credential into chat,\nand never echo one back.\n\nDegraded mode for both commands: if the backend is unreachable, reply\n\n> Purple Team backend unreachable — start it with npm run server.\n\nand nothing else shaped like status. The seat never opens a browser panel;\nevery step goes through the MCP tools or the loopback HTTP API.\n</tempest-providers-model-and-session-state>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/tempest-status/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "56c063635f66ffc938ee8d95d549ca0dc10f7ddbc683e5bb247ec9ade440700b",
+    "source_bytes": 1359
+  },
+  "referenced_files": [],
+  "links": []
+}

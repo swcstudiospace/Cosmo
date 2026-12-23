@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "name": "agent-message",
+  "description": "Message an agent's parent, siblings, or direct children through the daemon. Discover reachable agents with agent_observe.list_agents, then send direct text without spoofing sender identity.",
+  "id": "prime-agent/agent-message",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# Agent Message\n\nSend direct messages within the current agent's nuclear family through the\nlocal daemon: parent, siblings, and direct children only. Roots are siblings.\nThe daemon derives your sender identity from the current session; do not try\nto include a `from` field.\n\nCall directly from the kernel:\n\n```python\nchildren = await rlm.list_subagents()\nchild = next((item for item in children if item.active_session_id), None)\nif child is not None:\n    receipt = await agent_message.send(\n        \"Please inspect the latest result.\",\n        receiver_role=\"child\",\n        receiver_name=child.session_name,\n    )\n    # Keep the child until this follow-up finishes so its result remains observable.\n```\n</content>",
+    "api": "<api>\n## API\n\n- `await agent_observe.list_agents()` (agent-observe skill) is the roster: it\n  lists the parent, siblings, and children this skill can reach, active or not,\n  with the `relationship` and `sessionName` that `send` takes as\n  `receiver_role` and `receiver_name`.\n- `await agent_message.send(message, receiver_role=\"parent\" | \"sibling\" | \"child\", receiver_name=None)` — sends one direct\n  text message to one family member. Sending to an inactive or idle completed\n  subagent wakes it and starts an ordinary follow-up turn in that same session\n  and context.\n  The child remains available only until its parent session closes. The daemon\n  resolves `receiver_role` within the current agent family; `receiver_name` is\n  required for siblings and children and omitted for the unique parent.\n  `send(\"all\", message)` broadcasts only to the family roster and returns\n  `{receipts: [...]}` in roster order; successful entries are ordinary receipts\n  and failed entries contain the target id and a short `error`. One failed delivery\n  does not reject successful deliveries. Messages always use steering delivery so\n  a busy target sees them during its active run. Returns a receipt with a\n  `deliveryStatus` field: `\"delivered\"` means the message reached an idle target's\n  context; `\"queued\"` means a steering message was accepted and will deliver when\n  the target's current work allows (`send` does not block waiting for that).\n  Delivered receipts carry `deliveredAt`, queued receipts carry `queuedAt`.\n</api>",
+    "safety": "<safety>\n## Safety\n\n- Do not delete a child immediately after `send`: delivered follow-ups may still\n  be running and queued receipts have not run yet. Wait until observation shows\n  the child is idle and its context is no longer needed before calling\n  `await rlm.delete_subagent(child)`.\n- Reach is limited to parent, siblings, and direct children; relay through an\n  intermediate child instead of messaging grandchildren or cousins directly.\n- Sender identity is daemon-derived and cannot be spoofed from Python.\n- The daemon enforces message size, rate, and pending-queue limits before\n  accepting delivery.\n</safety>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/agent-message/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "5547aa6b0c2371edbe7fe4566e4942a663ef86d497254ef42a8ad24953aab3f0",
+    "source_bytes": 3050
+  },
+  "referenced_files": [],
+  "links": []
+}

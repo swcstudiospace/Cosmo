@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "name": "lead-pack",
+  "description": "Run the desk Lead flow inside Omega Prime: claim intake, write tickets, dispatch to specialists, consolidate receipts into a report.",
+  "id": "core/lead-pack",
+  "pack": "core",
+  "bots": [
+    "bot-00-prime"
+  ],
+  "body": {
+    "content": "<content>\n# Lead pack\n\nRun the desk Lead flow inside Omega Prime: claim intake, write tickets, dispatch to\nspecialists, consolidate receipts into a report.\n</content>",
+    "when-to-use": "<when-to-use>\n## When to use\n\nAn operator ask arrives as intake (or backlog orders exist) and needs\nassignable tickets with verified outcomes. One pass handles a bounded batch;\nrepeat passes drain the queue.\n</when-to-use>",
+    "ticket-shape": "<ticket-shape>\n## Ticket shape\n\n`{ticket_id, intake_id, ask, status}` where status is `dispatched`, `done`,\nor `blocked`. `ticket_id` is `t-<intake_id>`. Blocked tickets keep a `reason`.\n</ticket-shape>",
+    "dispatch-rules": "<dispatch-rules>\n## Dispatch rules\n\n- Dispatch through the injected dispatcher only; without one, tickets go\n  `blocked` with reason `no dispatcher`. Never invent specialist work.\n- A dispatch without a receipt dict blocks the ticket; the order returns to\n  `open` so a later pass retries it.\n- Ack `done` only when the receipt validates; anything else returns the\n  order to `open`.\n</dispatch-rules>",
+    "receipt-requirements": "<receipt-requirements>\n## Receipt requirements\n\nEvery consolidated receipt passes `lead_receipt_check`: commands with exit\ncodes, claims citing evidence indexes, and an explicit `unverified` list.\nInvalid receipts are listed in the report's `invalid` section — never\ndropped, never counted as done.\n</receipt-requirements>",
+    "tools": "<tools>\n## Tools\n\n`lead_intake_next`, `lead_intake_ack`, `lead_brief`, `lead_memory_retain`,\n`lead_memory_recall`, `lead_ownership_resolve`, `lead_receipt_check`,\n`lead_event_emit`, `lead_doctor`, `lead_render_prompt`, `lead_docs_search`,\n`lead_graph_register`, `lead_graph_state`, `lead_bus_start`, `lead_bus_wait`,\n`lead_roster_status`.\n</tools>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "core/lead-pack/SKILL.md",
+    "source_pack": "core",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "a26366713cd8a346dd9a077b045de5a6437cb47e65f03e7cc2c0723f41cf94bf",
+    "source_bytes": 1738,
+    "source_wrapper": "skill"
+  },
+  "referenced_files": [],
+  "links": []
+}

@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "name": "attach-image",
+  "description": "Load an on-disk image (PNG, JPEG, GIF, WebP) into the model's context as a viewable attachment so the model can directly SEE it — for screenshots, diagrams, charts, photos, or scanned pages. Use this when you need to perceive an image's visual contents. Requires a vision-capable model; errors clearly otherwise.",
+  "id": "prime-agent/attach-image",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# Attach Image\n\nLoad on-disk images into the model's context as multimodal attachments. The\nimage is sent to the model the same way a pasted image is, so the model can\nactually look at it.\n</content>",
+    "when-to-use-this": "<when-to-use-this>\n## When to use this\n\n- The user points at an image file and wants you to look at it.\n- You need to read text, a chart, a diagram, or a layout from an image.\n- A screenshot needs visual interpretation.\n</when-to-use-this>",
+    "when-not-to-use-this": "<when-not-to-use-this>\n## When NOT to use this\n\nFor *programmatic* work on an image — measuring pixels, cropping, resizing,\ncomputing a hash, comparing files byte-by-byte — open it in the kernel with a\nlibrary instead:\n\n```python\nfrom PIL import Image\nimg = Image.open(\"diagram.png\")\nprint(img.size)\n```\n\nThat path does not put the image in the model's context; it only lets you\ncompute over it. Use `attach_image` when you need to *see* the image.\n</when-not-to-use-this>",
+    "usage": "<usage>\n## Usage\n\nCall the prepared `attach_image` import directly in the Python kernel:\n\n```python\nprint(await attach_image(\"diagram.png\"))\nprint(await attach_image(\"a.png\", \"b.jpg\"))\n```\n\nThe skill automatically resizes and compresses large images before loading them\ninto context. Animated images that need compression are flattened to their first\nframe. Transparent images that need compression are composited onto a neutral\ngray background. Extremely large images are rejected by pixel count before full\nprocessing. The original file is left untouched.\n\nSupported formats: PNG, JPEG, GIF, WebP. The skill errors if a file is not a\nsupported image, or if the current model is not vision-capable.\n</usage>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/attach-image/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "0939d6ecbfc71089f7802a9d8902298a3f88c34b2d11140ea553fcfa82812d8a",
+    "source_bytes": 1871
+  },
+  "referenced_files": [],
+  "links": []
+}
