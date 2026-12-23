@@ -391,8 +391,8 @@ defmodule OmegaHost.DataMesh.Certifier do
   # certifier can hold/measure, so it certifies nothing. Count bounds
   # >= 100_000 errors/rows and byte-size bounds >= 1 GiB are vacuous
   # here even though they sit below the old 1e6 / 1e12 ceilings.
-  @count_ceiling 100_000
-  @large_ceiling 1_000_000_000
+  @count_ceiling 10_000
+  @large_ceiling 100_000_000
   @doc "True when a contract check can never fail for a feasible payload (vacuous; F-3)."
   def vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) and is_binary(metric) do
     m = String.downcase(metric)
@@ -632,9 +632,15 @@ defmodule OmegaHost.DataMesh.Certifier do
 
           base ->
             requested =
-              (checks || []) |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
+              cond do
+                is_nil(checks) -> []
+                is_list(checks) and Enum.all?(checks, &is_map/1) ->
+                  checks |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
 
-            if Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
+                true -> nil
+              end
+
+            if is_list(requested) and Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
         end
     end
   end
@@ -805,7 +811,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
         row_keys_present = Map.has_key?(meas, "row_count") or Map.has_key?(meas, "record_count")
         row_absent_or_valid = not row_keys_present or is_integer(meas["row_count"] && meas["row_count"]) and meas["row_count"] >= 0 or is_integer(meas["record_count"]) and meas["record_count"] >= 0
-        trusted = meas != %{} and Enum.all?(requested, &Map.has_key?(meas, &1)) and row_absent_or_valid
+        trusted = meas != %{} and Enum.all?(requested, &Map.has_key?(meas, &1)) and row_absent_or_valid and not default_derived?(meas, data, checks, requested)
         if(trusted, do: {meas, true}, else: {%{}, false})
     end
   rescue
@@ -813,6 +819,23 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp derive_measurements(_, _data, _checks), do: {%{}, false}
+
+  # A wrapper/capture delegating to default_measurer/2 returns its
+  # output verbatim (or the requested subset of it): such values are
+  # publisher-derived, never trusted, regardless of fun_info shape.
+  defp default_derived?(meas, data, checks, requested) do
+    case default_measurer(data, checks) do
+      {:ok, dm} ->
+        requested_dm = Enum.filter(requested, &Map.has_key?(dm, &1))
+        meas == dm or
+          (requested_dm != [] and Enum.all?(requested_dm, fn k -> Map.has_key?(meas, k) and meas[k] == dm[k] end))
+
+      _ ->
+        false
+    end
+  rescue
+    _ -> false
+  end
 
   defp stringify_meas(m), do: Map.new(m, fn {k, v} -> {to_string(k), v} end)
 
@@ -1097,6 +1120,9 @@ defmodule OmegaHost.DataMesh.Certifier do
     _ -> {:error, :unencodable_receipt_detail}
   end
 
+  defp detail_map(cert) when is_map(cert), do: if(is_map(cert["detail"]), do: cert["detail"], else: %{})
+  defp detail_map(_cert), do: %{}
+
   defp receipt_detail_candidate(cert) when is_map(cert) do
     detail = if is_map(cert["detail"]), do: cert["detail"], else: %{}
     Map.put(detail, "_proof", cert["_proof"])
@@ -1125,12 +1151,13 @@ defmodule OmegaHost.DataMesh.Certifier do
       # F-36: capture pre-recompute provenance; if recompute flips
       # contract_verified the original proof (bound to the old value)
       # must not carry over — clear it so the stamp downgrades.
-      orig_verified = (cert["detail"] || {})["contract_verified"]
+      cert = if is_map(cert), do: cert, else: %{}
+      orig_verified = detail_map(cert)["contract_verified"]
       orig_proof_valid = proof_valid?(cert)
       cert = recompute_contract_verified(cert, node_id)
 
       cert =
-        if (cert["detail"] || {})["contract_verified"] == orig_verified and orig_proof_valid,
+        if detail_map(cert)["contract_verified"] == orig_verified and orig_proof_valid,
           do: cert,
           else: Map.put(cert, "_proof", "")
 
@@ -1138,13 +1165,13 @@ defmodule OmegaHost.DataMesh.Certifier do
       # verdict too, so the receipt never carries pass checks beside
       # a cleared proof / self-scored outcome.
       cert =
-        if orig_verified == true and (cert["detail"] || {})["contract_verified"] == false,
+        if orig_verified == true and detail_map(cert)["contract_verified"] == false,
           do: downgrade_unregistered(cert),
           else: cert
 
       # F-2: carry the certify proof into the stored receipt detail
       # so ledger readers can re-validate provenance offline.
-      receipt_detail = Map.put(cert["detail"] || %{}, "_proof", cert["_proof"])
+      receipt_detail = Map.put(detail_map(cert), "_proof", cert["_proof"])
 
       # F-4: re-encode AFTER downgrade (detail["checks"] is now the
       # top-level cert checks, which may carry tuples/pids the
@@ -1172,6 +1199,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp downgrade_unregistered(cert) do
+    cert = if is_map(cert), do: cert, else: %{}
     # F-1: Map.put (never %{c | _}), so a forged contract-registered
     # check lacking "result" downgrades instead of raising KeyError.
     checks =
@@ -1183,15 +1211,23 @@ defmodule OmegaHost.DataMesh.Certifier do
       Enum.filter(if(is_list(cert["failing"]), do: cert["failing"], else: []), &(&1 in ["vacuous-contract-check", "measurements-untrusted"]))
     failing = (for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]) ++ synthetic
     verdict = if failing == [], do: "pass", else: "fail"
-    detail = Map.put(cert["detail"] || %{}, "checks", checks)
-    %{cert | "checks" => checks, "detail" => detail, "failing" => failing, "verdict" => verdict, "outcome" => verdict}
+    cert = if is_map(cert), do: cert, else: %{}
+    detail = Map.put(detail_map(cert), "checks", checks)
+
+    cert
+    |> Map.put("checks", checks)
+    |> Map.put("detail", detail)
+    |> Map.put("failing", failing)
+    |> Map.put("verdict", verdict)
+    |> Map.put("outcome", verdict)
   end
 
   # F-1 write-time recompute: replace detail["contract_verified"]
   # with a fresh registry lookup bound to the node-derived
   # product/dataset (never caller-chosen values, F-2).
   defp recompute_contract_verified(cert, node_id) do
-    detail = if is_map(cert["detail"]), do: cert["detail"], else: %{}
+    cert = if is_map(cert), do: cert, else: %{}
+    detail = detail_map(cert)
     {product, dataset} = node_product_dataset(node_id)
 
     # F-1: only binaries are coerced — a forged map/tuple/list digest

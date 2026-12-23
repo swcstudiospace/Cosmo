@@ -157,6 +157,10 @@ defmodule OmegaHost.DataMesh.Registry do
   body itself stays an artefact, never a ledger row.
   """
   def contract_row(attrs) do
+    if vacuous_contract?(attrs) do
+      raise ArgumentError, "vacuous contract check cannot be registered: a check that can never fail certifies nothing"
+    end
+
     # Never store a caller-supplied ref taken on trust: the ref is
     # composed only from a path plus a sha256 digest (computed from
     # content by register_contract/2). No digest, no row. The digest
@@ -211,6 +215,27 @@ defmodule OmegaHost.DataMesh.Registry do
       "declared_at" => declared_at
     }
   end
+
+  # Registration screening: a contract carrying a vacuous/permissive
+  # check (per Certifier.vacuous_check?/1) can never be registered,
+  # whether checks arrive directly or inside the contract artefact.
+  defp vacuous_contract?(attrs) when is_map(attrs) do
+    checks =
+      cond do
+        is_list(attrs["checks"]) -> attrs["checks"]
+        is_binary(attrs["contract_content"]) ->
+          case Jason.decode(attrs["contract_content"]) do
+            {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+            _ -> []
+          end
+
+        true -> []
+      end
+
+    Enum.any?(checks, &OmegaHost.DataMesh.Certifier.vacuous_check?/1)
+  end
+
+  defp vacuous_contract?(_attrs), do: false
 
   # ------------------------------------------------------------------
   # Writes — insert only. There is deliberately no update/delete in
@@ -348,7 +373,9 @@ defmodule OmegaHost.DataMesh.Registry do
             "version" => row["version"],
             "contract_path" => path,
             "contract_sha256" => hex,
-            "declared_at" => row["declared_at"]
+            "declared_at" => row["declared_at"],
+            "checks" => row["checks"],
+            "contract_content" => row["contract_content"]
           })
 
         if rebuilt["contract_ref"] == ref and

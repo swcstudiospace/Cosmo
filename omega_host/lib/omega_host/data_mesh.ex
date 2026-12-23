@@ -611,9 +611,10 @@ defmodule OmegaHost.DataMesh do
         secure_compare(supplied, expected)
     end
 
-    land_ok = token_ok.(opts[:land_token], Application.get_env(:omega_host, :data_mesh_land_token))
-    registrar_ok = token_ok.(opts[:registrar_token], Application.get_env(:omega_host, :data_mesh_registrar_token))
-    land_ok or registrar_ok
+    # The registrar token registers contracts; it is never a LAND
+    # credential — separation keeps a registrar holder from landing
+    # a release under a contract it registered itself.
+    token_ok.(opts[:land_token], Application.get_env(:omega_host, :data_mesh_land_token))
   end
 
   defp registered_product_refusal(node_id, opts) do
