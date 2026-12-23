@@ -46,7 +46,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   # receipts resolve, seeded outcomes are fetchable, everything else
   # is unresolvable / absent — the ledger's behaviour, in miniature.
   defp memory_seams do
-    {:ok, agent} = Agent.start_link(fn -> %{"receipts" => %{}, "outcomes" => %{}} end)
+    {:ok, agent} = Agent.start_link(fn -> %{"receipts" => %{}, "outcomes" => %{}, "checkpoint" => nil} end)
 
     seed = fn receipt_id, verification ->
       outcome = Checkpoint.outcome_attrs(verification, receipt_id, @node)
@@ -55,7 +55,8 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
         %{
           s
           | "receipts" => Map.put(s["receipts"], receipt_id, verification),
-            "outcomes" => Map.put(s["outcomes"], receipt_id, outcome)
+            "outcomes" => Map.put(s["outcomes"], receipt_id, outcome),
+            "checkpoint" => verification["checkpoint"] || s["checkpoint"]
         }
       end)
 
@@ -79,11 +80,36 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
       end
     end
 
+    checkpoint_fun = fn _node ->
+      case Agent.get(agent, & &1["checkpoint"]) do
+        nil -> :none
+        row -> {:ok, row}
+      end
+    end
+
+    receipt_fun = fn id ->
+      case Agent.get(agent, &Map.fetch(&1["receipts"], id)) do
+        {:ok, v} ->
+          {:ok,
+           %{
+             "tool" => v["tool"],
+             "outcome" => v["outcome"],
+             "correlation_id" => @node,
+             "detail" => v["detail"]
+           }}
+
+        :error ->
+          :none
+      end
+    end
+
     [
       seed_fun: seed,
       resolve_fun: resolve,
       outcome_fun: outcome_fun,
-      policy_fun: fn _graph -> "outcome-typed" end
+      policy_fun: fn _graph -> "outcome-typed" end,
+      checkpoint_fun: checkpoint_fun,
+      receipt_fun: receipt_fun
     ]
   end
 
@@ -232,10 +258,36 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   # The three-layer LAND guard over a pure machine
 
   defp fixed_guard(outcome_result, policy \\ "outcome-typed") do
+    row = %{
+      "epoch_node_id" => @node,
+      "subscription" => "event-currents/orders/sub-billing",
+      "stream_seq" => 500,
+      "consumer_seq" => 100,
+      "receipt_id" => "currents-ckpt-x"
+    }
+
+    detail = %{
+      "epoch_node_id" => @node,
+      "observed_stream_seq" => 500,
+      "observed_consumer_seq" => 100,
+      "window_start" => 0,
+      "window_end" => 100,
+      "checks" => [%{"name" => "window-complete", "result" => "pass"}]
+    }
+
+    receipt_row = %{
+      "tool" => "event-currents.checkpoint",
+      "outcome" => "pass",
+      "correlation_id" => @node,
+      "detail" => detail
+    }
+
     [
       resolve_fun: fn _ref -> {:ok, "currents-ckpt-x"} end,
       policy_fun: fn _graph -> policy end,
-      outcome_fun: fn _id -> outcome_result end
+      outcome_fun: fn _id -> outcome_result end,
+      checkpoint_fun: fn _node -> {:ok, row} end,
+      receipt_fun: fn _id -> {:ok, receipt_row} end
     ]
   end
 

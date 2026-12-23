@@ -436,7 +436,16 @@ defmodule OmegaHost.EventCurrents do
       # checkpoint-binding checks cannot be bypassed via this facade.
       result =
         if event["type"] == "LAND" do
-          Checkpoint.land(m, event["evidenceRef"] || event["evidence_ref"], Keyword.put_new(opts, :at, event["at"]))
+          # Live, caller-injected lookup funs are never forwarded to
+          # the LAND guard; plane-disabled they are the test seam.
+          land_opts =
+            if Ledger.enabled?() do
+              Keyword.drop(opts, [:resolve_fun, :policy_fun, :outcome_fun, :checkpoint_fun, :receipt_fun])
+            else
+              opts
+            end
+
+          Checkpoint.land(m, event["evidenceRef"] || event["evidence_ref"], Keyword.put_new(land_opts, :at, event["at"]))
         else
           case Machine.send(m, event) do
             {:ok, next, record} -> {:ok, next, record}
@@ -642,16 +651,21 @@ defmodule OmegaHost.EventCurrents do
   an `:observe_fun` the call is refused before anything is written.
   """
   def verify_and_land_epoch(node_id, input, opts \\ []) do
-    if epoch_node?(node_id) do
-      case independent_observed(node_id, input, opts) do
-        {:refused, _why} = refused ->
-          refused
+    cond do
+      not is_map(input) ->
+        {:refused, "checkpoint input must be a map, got: #{inspect(input)}"}
 
-        {:ok, observed} ->
-          land_verified_epoch(node_id, Map.put(input, "observed", observed), opts)
-      end
-    else
-      {:refused, "only epoch nodes are verified and landed in event currents (#{node_id})"}
+      epoch_node?(node_id) ->
+        case independent_observed(node_id, input, opts) do
+          {:refused, _why} = refused ->
+            refused
+
+          {:ok, observed} ->
+            land_verified_epoch(node_id, Map.put(input, "observed", observed), opts)
+        end
+
+      true ->
+        {:refused, "only epoch nodes are verified and landed in event currents (#{node_id})"}
     end
   end
 

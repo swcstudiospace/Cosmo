@@ -190,9 +190,15 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   def seed_cap_valid?(_r, _n, _c), do: false
 
-  @doc "Delete the persisted seed cap for a receipt (on successful rollback only)."
-  def delete_seed_cap(receipt_id) do
-    Ledger.exec("DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)}")
+  @doc "Delete the persisted seed cap for a receipt, gated on presenting its capability for that node (on successful rollback/consume only). An unconditional delete by receipt_id alone is never exposed."
+  def delete_seed_cap(receipt_id, node_id, capability) do
+    if seed_cap_valid?(receipt_id, node_id, capability) do
+      Ledger.exec(
+        "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
+      )
+    else
+      {:error, :seed_cap_invalid}
+    end
   end
 
   @doc "The full subscription node id for an epoch/subscription pair (F-32); a bare `sub-<consumer>` is scoped to the epoch's stream."
@@ -350,11 +356,12 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
-  @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be non-negative integers, and a bound verifier receipt/outcome must already exist (F-1)."
-  def insert_checkpoint(row) do
+  @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be non-negative integers, and a bound verifier receipt/outcome must already exist (F-1). Live, the caller must also hold the per-evidence seed capability for this receipt/node (minted by Checkpoint.seed_evidence/4 before its writes) — copyable outcome/receipt rows alone never authorize the insert, so a co-resident caller cannot squat the checkpoint slot between the seeder's receipt and checkpoint writes."
+  def insert_checkpoint(row, opts \\ []) do
     row = %{row | "subscription" => full_subscription(row["epoch_node_id"], row["subscription"])}
 
-    with :ok <- validate_checkpoint_row(row),
+    with :ok <- seed_cap_authorized?(row, opts),
+         :ok <- validate_checkpoint_row(row),
          {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
          {:ok, consumer_seq} <- num(row["consumer_seq"], :consumer_seq),
          :ok <- non_negative(stream_seq, :stream_seq),
@@ -628,9 +635,43 @@ defmodule OmegaHost.EventCurrents.Registry do
   # id and legacy bare leaf) AND, when a stream is derivable, only
   # epochs of that stream — same-named consumers on other streams
   # never share a predecessor sequence.
+  defp seed_cap_authorized?(row, opts) do
+    if Ledger.enabled?() do
+      capability = is_list(opts) && Keyword.get(opts, :seed_capability)
+
+      if seed_cap_valid?(row["receipt_id"], row["epoch_node_id"], capability) do
+        :ok
+      else
+        {:error, :seed_capability_required}
+      end
+    else
+      :ok
+    end
+  end
+
   defp scoped_subscription_sql(subscription, epoch_hint) do
     forms = Enum.uniq([subscription, bare_subscription(subscription)])
-    sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
+    bare = bare_subscription(subscription)
+
+    # A bare `sub-<consumer>` argument must also match canonical
+    # full-form rows (`event-currents/<stream>/sub-<consumer>`)
+    # written by checkpoint_row/1, not only legacy bare rows. Match
+    # by exact suffix (substr equality, no LIKE) so `%`/`_` in a
+    # segment cannot wildcard-match; an epoch hint's stream prefix
+    # below still scopes it when a hint is present.
+    suffix_clause =
+      if is_binary(subscription) and subscription == bare and
+           String.starts_with?(bare, "sub-") and valid_segment?(bare) do
+        suffix = "/" <> bare
+
+        " OR (substr(subscription, 1, 15) = 'event-currents/' AND " <>
+          "substr(subscription, length(subscription) - #{byte_size(suffix)} + 1) = #{lit(suffix)})"
+      else
+        ""
+      end
+
+    sub_sql =
+      "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> suffix_clause <> ")"
     # F-43: epoch hint stream is mandatory/authoritative when present.
     stream = stream_hint(epoch_hint) || stream_hint(subscription)
 

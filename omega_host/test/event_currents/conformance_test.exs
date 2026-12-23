@@ -55,10 +55,36 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
       "evidence_refs" => ["checkpoint:#{node}@consumer_seq=100"]
     }
 
+    row = %{
+      "epoch_node_id" => node,
+      "subscription" => "event-currents/orders/sub-billing",
+      "stream_seq" => 500,
+      "consumer_seq" => 100,
+      "receipt_id" => receipt
+    }
+
+    detail = %{
+      "epoch_node_id" => node,
+      "observed_stream_seq" => 500,
+      "observed_consumer_seq" => 100,
+      "window_start" => 0,
+      "window_end" => 100,
+      "checks" => [%{"name" => "window-complete", "result" => "pass"}]
+    }
+
+    receipt_row = %{
+      "tool" => "event-currents.checkpoint",
+      "outcome" => "pass",
+      "correlation_id" => node,
+      "detail" => detail
+    }
+
     [
       resolve_fun: fn _ref -> {:ok, receipt} end,
       policy_fun: fn _graph -> "outcome-typed" end,
-      outcome_fun: fn _id -> {:ok, outcome} end
+      outcome_fun: fn _id -> {:ok, outcome} end,
+      checkpoint_fun: fn _node -> {:ok, row} end,
+      receipt_fun: fn _id -> {:ok, receipt_row} end
     ]
   end
 
@@ -122,7 +148,10 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
   test "K3: no-ref refused, fabricated-ref refused, real-ref lands" do
     m = active()
     bound_outcome = %{"verdict" => "pass", "scorer_kind" => "verifier", "node_id" => @node, "episode_id" => @node, "artefact_ref" => @node, "evidence_refs" => ["checkpoint:#{@node}@consumer_seq=100"]}
-    resolving = [resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end, policy_fun: fn _ -> nil end, outcome_fun: fn _id -> {:ok, bound_outcome} end]
+    row = %{"epoch_node_id" => @node, "subscription" => "event-currents/orders/sub-billing", "stream_seq" => 500, "consumer_seq" => 100, "receipt_id" => "currents-ckpt-k"}
+    detail = %{"epoch_node_id" => @node, "observed_stream_seq" => 500, "observed_consumer_seq" => 100, "window_start" => 0, "window_end" => 100, "checks" => [%{"name" => "window-complete", "result" => "pass"}]}
+    receipt_row = %{"tool" => "event-currents.checkpoint", "outcome" => "pass", "correlation_id" => @node, "detail" => detail}
+    resolving = [resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end, policy_fun: fn _ -> nil end, outcome_fun: fn _id -> {:ok, bound_outcome} end, checkpoint_fun: fn _n -> {:ok, row} end, receipt_fun: fn _id -> {:ok, receipt_row} end]
 
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, "", resolving)
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, nil, resolving)

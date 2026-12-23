@@ -428,38 +428,38 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
              :ok <- checkpoint_writable?(node_id),
              {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
              :ok <- seed_preflight_ok?(verification, {:ok, previous}) do
-          case write_evidence(receipt_id, verification, node_id, validated) do
-            {:ok, written} ->
-              # F-33/F-55/F-4: mint an unguessable per-evidence capability;
-              # persist only its hash so rollback works cross-process.
-              # The plaintext is returned only to this seeding caller —
-              # never stored in the process dictionary for same-process
-              # callers to retrieve via seed_capability/1.
-              capability = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+          # F-33/F-55/F-4/F-9: mint the unguessable per-evidence
+          # capability and persist only its hash BEFORE any evidence
+          # write, so the checkpoint insert inside write_evidence can
+          # require this caller to hold it — copyable outcome/receipt
+          # rows alone never authorize squatting the checkpoint slot.
+          # The plaintext is returned only to this seeding caller.
+          capability = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
 
-              case Registry.store_seed_cap(receipt_id, node_id, capability) do
-                :ok ->
+          case Registry.store_seed_cap(receipt_id, node_id, capability) do
+            :ok ->
+              case write_evidence(receipt_id, verification, node_id, validated, capability) do
+                {:ok, _written} ->
                   {:ok, capability}
 
-                {:error, _} = e ->
-                  # F-74: never leave landable evidence behind when the
-                  # seed-cap persist fails — compensate this call's rows.
-
+                {:error, reason, written} ->
+                  # Compensate only the rows this call wrote, and
+                  # surface a compensation failure (F-12/F-14).
                   case do_rollback_evidence(receipt_id, node_id, written) do
-                    :ok -> e
-                    {:error, _} = comp -> {:error, {:compensation_failed, e, comp}}
-                    {:refused, _} = comp -> {:error, {:compensation_failed, e, comp}}
+                    :ok ->
+                      _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
+                      {:error, reason}
+
+                    {:error, _} = compensation ->
+                      {:error, {:compensation_failed, reason, compensation}}
+
+                    {:refused, _} = compensation ->
+                      {:error, {:compensation_failed, reason, compensation}}
                   end
               end
 
-            {:error, reason, written} ->
-              # Compensate only the rows this call wrote, and surface
-              # a compensation failure instead of masking it (F-12/F-14).
-              case do_rollback_evidence(receipt_id, node_id, written) do
-                :ok -> {:error, reason}
-                {:error, _} = compensation -> {:error, {:compensation_failed, reason, compensation}}
-                {:refused, _} = compensation -> {:error, {:compensation_failed, reason, compensation}}
-              end
+            {:error, _} = error ->
+              error
           end
         end
     end
@@ -468,7 +468,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # Write outcome, receipt, checkpoint in order, tracking exactly
   # which rows this call inserted so compensation never touches
   # pre-existing rows.
-  defp write_evidence(receipt_id, verification, node_id, validated) do
+  defp write_evidence(receipt_id, verification, node_id, validated, capability) do
     written = %{checkpoint: false, outcome: false, receipt: false}
 
     case Store.insert_outcome(validated) do
@@ -479,7 +479,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           {:ok, _seeded} ->
             written = %{written | receipt: true}
 
-            case insert_checkpoint_row(verification["checkpoint"]) do
+            case insert_checkpoint_row(verification["checkpoint"], capability) do
               :ok -> {:ok, %{written | checkpoint: not is_nil(verification["checkpoint"])}}
               {:error, _} = error ->
                 # F-3: a concurrent insert for this same receipt may
@@ -586,12 +586,37 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           _ -> nil
         end
 
+      # The facade's first trusted read (:observed_position, from
+      # this same trusted observer) stands when the observer now
+      # read at-or-ahead of it (the consumer advanced between the
+      # facade read and seeding) — the fresh read must not spuriously
+      # mismatch the verification detail. A fresh read that regresses
+      # or diverges still fails.
+      prior =
+        case Keyword.get(opts, :observed_position) do
+          %{} = prior -> Map.new(prior, fn {k, v} -> {to_string(k), v} end)
+          _ -> nil
+        end
+
+      prior_matches? =
+        is_map(prior) and prior["stream_seq"] == detail["observed_stream_seq"] and
+          prior["consumer_seq"] == detail["observed_consumer_seq"] and
+          is_map(observed) and non_neg_int?(observed["stream_seq"]) and
+          non_neg_int?(observed["consumer_seq"]) and
+          is_integer(detail["observed_stream_seq"]) and
+          is_integer(detail["observed_consumer_seq"]) and
+          observed["stream_seq"] >= detail["observed_stream_seq"] and
+          observed["consumer_seq"] >= detail["observed_consumer_seq"]
+
       cond do
         is_nil(observed) ->
           {:error, :independent_position_unreadable}
 
         not (non_neg_int?(observed["stream_seq"]) and non_neg_int?(observed["consumer_seq"])) ->
           {:error, :observed_position_mismatch}
+
+        prior_matches? ->
+          :ok
 
         observed["stream_seq"] != detail["observed_stream_seq"] or
             observed["consumer_seq"] != detail["observed_consumer_seq"] ->
@@ -788,7 +813,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
       Registry.seed_cap_registered?(receipt_id, capability_node(receipt_id)) and
           Registry.seed_cap_valid?(receipt_id, capability_node(receipt_id), capability) ->
-        Registry.delete_seed_cap(receipt_id)
+        Registry.delete_seed_cap(receipt_id, capability_node(receipt_id), capability)
 
       Registry.seed_cap_registered?(receipt_id, capability_node(receipt_id)) ->
         {:refused, "cannot consume seed capability for #{receipt_id} without its capability"}
@@ -838,7 +863,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           # failed rollback keeps a public retry path.
           case do_rollback_evidence(receipt_id, node_id, %{checkpoint: true, outcome: true, receipt: true}) do
             :ok ->
-              case Registry.delete_seed_cap(receipt_id) do
+              case Registry.delete_seed_cap(receipt_id, node_id, capability) do
                 :ok ->
                   :ok
 
@@ -1088,8 +1113,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp lit(nil), do: "NULL"
   defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
 
-  defp insert_checkpoint_row(nil), do: :ok
-  defp insert_checkpoint_row(row), do: Registry.insert_checkpoint(row)
+  defp insert_checkpoint_row(nil, _capability), do: :ok
+  defp insert_checkpoint_row(row, capability), do: Registry.insert_checkpoint(row, seed_capability: capability)
 
   # ------------------------------------------------------------------
   # The LAND guard, composed over a pure machine (the conformance
@@ -1118,6 +1143,17 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def land(machine, evidence_ref, opts \\ []) do
     node_id = machine["context"]["nodeId"]
+    # Live, caller-injected lookup funs are never trusted: the plane
+    # lookups are the only authority. (Plane-disabled, the injected
+    # seams are the test surface and must still mutually bind — see
+    # pure_checkpoint_bound?/3's explicit-seam requirement.)
+    opts =
+      if Ledger.enabled?() do
+        Keyword.drop(opts, [:resolve_fun, :policy_fun, :outcome_fun, :checkpoint_fun, :receipt_fun])
+      else
+        opts
+      end
+
     resolve_fun = Keyword.get(opts, :resolve_fun, &Ledger.resolve_evidence/1)
     at = Keyword.get(opts, :at, Continuum.iso_now())
 
@@ -1211,10 +1247,24 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             # to this node citing this node's checkpoint — loose or
             # existence-policy evidence never lands it, whatever the
             # graph policy lookup returned.
+            # Bound to THIS node's checkpoint row: the ref must name
+            # this epoch node exactly (any other node's checkpoint
+            # ref, however well-formed, never lands it).
+            bound_ref? =
+              Enum.any?(outcome["evidence_refs"] || [], fn ref ->
+                case String.split(to_string(ref), "@consumer_seq=") do
+                  ["checkpoint:" <> ref_node, seq] ->
+                    ref_node == node_id and Regex.match?(~r/^\d+$/, seq)
+
+                  _ ->
+                    false
+                end
+              end)
+
             strict =
               currents_epoch and outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
                 (is_nil(outcome["artefact_ref"]) or outcome["artefact_ref"] == "" or outcome["artefact_ref"] == node_id) and
-                Enum.any?(outcome["evidence_refs"] || [], &Regex.match?(~r/^checkpoint:.+@consumer_seq=\d+$/, to_string(&1)))
+                bound_ref?
 
             (if currents_epoch,
                do: strict,
@@ -1290,6 +1340,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         true
 
       is_nil(epoch_parts(node_id)) ->
+        false
+
+      # Fabricated resolve/policy/outcome funs alone never land an
+      # epoch: the checkpoint-row and receipt seams must be supplied
+      # explicitly and mutually bind below.
+      not (Keyword.has_key?(opts, :checkpoint_fun) and Keyword.has_key?(opts, :receipt_fun)) ->
         false
 
       true ->
@@ -1433,11 +1489,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                       {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
                     {:refused, why, unchanged} ->
-                      # F-87: surface rollback failure, as the facade does.
+                      # F-87: surface rollback failure, wrapped in the
+                      # documented 3-tuple contract with the unchanged machine.
                       case cleanup.(seed_cap) do
                         :ok -> {:refused, why, unchanged}
-                        {:error, _} = error -> error
-                        {:refused, _} = refused -> refused
+                        {:error, reason} -> {:error, reason, unchanged}
+                        {:refused, cleanup_why} -> {:refused, cleanup_why, unchanged}
                         _other -> {:refused, why, unchanged}
                       end
                   end
@@ -1450,19 +1507,20 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                         :ok ->
                           {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
-                        {:error, _} = error ->
-                          error
+                        {:error, reason} ->
+                          {:error, reason, held}
 
                         {:refused, why} ->
-                          {:refused, why, machine}
+                          {:refused, why, held}
                       end
 
                     :refused ->
-                      # F-87: surface rollback failure, as the facade does.
+                      # F-87: surface rollback failure, wrapped in the
+                      # documented 3-tuple contract with the unchanged machine.
                       case cleanup.(seed_cap) do
                         :ok -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
-                        {:error, _} = error -> error
-                        {:refused, _} = refused -> refused
+                        {:error, reason} -> {:error, reason, machine}
+                        {:refused, cleanup_why} -> {:refused, cleanup_why, machine}
                         _other -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
                       end
                   end
