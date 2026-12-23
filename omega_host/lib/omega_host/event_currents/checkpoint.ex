@@ -481,8 +481,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
       observed =
         case result do
-          {:ok, %{} = observed} -> observed
-          %{} = observed -> observed
+          # Stringify keys: an idiomatic atom-keyed observer
+          # (%{stream_seq: _, consumer_seq: _}) must read the same
+          # as the string-keyed form EventCurrents accepts (F-25).
+          {:ok, %{} = observed} -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
+          %{} = observed -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
           _ -> nil
         end
 
@@ -635,6 +638,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       case verification["checkpoint"] do
         nil -> verification["verdict"] != "pass"
         %{} = row -> row["epoch_node_id"] == node_id and non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"])
+        _ -> false
       end
 
     if detail["epoch_node_id"] == node_id and checkpoint_ok do
@@ -675,21 +679,59 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     if not_landed?(node_id) do
       guard = " AND NOT EXISTS (SELECT 1 FROM continuum_transitions WHERE node_id = #{lit(node_id)} AND event = 'LAND')"
 
+      # Capture the proven row before any delete so a LAND landing
+      # mid-rollback can be restored (F-24). The checkpoint DELETE
+      # runs LAST: predecessor/latest reads derive solely from
+      # checkpoint rows, so if a LAND commits before that delete its
+      # NOT EXISTS guard leaves the row intact; earlier rows going
+      # first can never strand a landed epoch without its proof.
+      captured =
+        if written.checkpoint do
+          case Registry.fetch_checkpoint(node_id) do
+            {:ok, row} -> row
+            _ -> nil
+          end
+        end
+
       deletes =
         []
-        |> append_delete(written.checkpoint, "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard)
         |> append_delete(written.outcome, "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}" <> guard)
         |> append_delete(written.receipt, "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <> guard)
+        |> append_delete(written.checkpoint, "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard)
 
       failures = deletes |> Enum.map(&Ledger.exec/1) |> Enum.reject(&(&1 == :ok))
 
       cond do
         failures != [] -> {:error, {:rollback_failed, length(failures)}}
-        not not_landed?(node_id) -> {:error, :landed_during_rollback}
+        not not_landed?(node_id) ->
+          restore_checkpoint(captured, receipt_id)
+          {:error, :landed_during_rollback}
         true -> :ok
       end
     else
       {:refused, "cannot prove #{node_id} is not landed (snapshot landed/unreadable or LAND transition present); evidence is append-only"}
+    end
+  end
+
+  # Re-insert a captured proven row a racing LAND stranded (only
+  # when it is actually missing); a direct insert, since the
+  # outcome/receipt deletes may already have removed the rows
+  # Registry.insert_checkpoint/1 requires for its verifier check.
+  defp restore_checkpoint(nil, _receipt_id), do: :ok
+
+  defp restore_checkpoint(row, receipt_id) do
+    case Registry.fetch_checkpoint(row["epoch_node_id"]) do
+      {:ok, _existing} -> :ok
+      _ ->
+        if is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"]) do
+          Ledger.exec(
+            "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
+              "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{row["stream_seq"]}, " <>
+              "#{row["consumer_seq"]}, #{lit(row["checkpoint_at"])}, #{lit(receipt_id)})"
+          )
+        else
+          :ok
+        end
     end
   end
 
@@ -899,7 +941,16 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         receipt_id = Keyword.get(opts, :receipt_id, receipt_id())
         verification = verify(Map.put(input, "receipt_id", receipt_id))
         ref = evidence_ref(receipt_id)
-        seed_fun = Keyword.get(opts, :seed_fun, fn id, v -> seed_evidence(id, v, node_id) end)
+        # Forward opts (incl. :observe_fun, and its aliases) so the
+        # default seeding path can satisfy seed_evidence/4 live (F-26).
+        seed_fun =
+          Keyword.get(opts, :seed_fun, fn id, v ->
+            observe_fun =
+              Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
+                Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
+
+            seed_evidence(id, v, node_id, Keyword.put(opts, :observe_fun, observe_fun))
+          end)
         injected_seed = Keyword.has_key?(opts, :seed_fun)
 
         cleanup = fn ->

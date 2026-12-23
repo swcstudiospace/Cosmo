@@ -93,6 +93,9 @@ defmodule OmegaHost.EventCurrents.Registry do
       # The graph id is always derived from the stream id — a
       # caller-supplied graph_id is never taken on trust.
       "graph_id" => "event-currents/" <> to_string(stream_id),
+      # Carried so the graph is registered under its real owner;
+      # undefine_stream/2 requires that owner to match exactly (F-23).
+      "owner" => if(is_binary(attrs["owner"]), do: attrs["owner"], else: ""),
       "defined_at" => attrs["defined_at"] || Continuum.iso_now()
     }
   end

@@ -256,8 +256,13 @@ defmodule OmegaHost.EventCurrentsTest do
              "schema_ref" => "",
              "retention" => "limits",
              "graph_id" => "event-currents/orders",
+             "owner" => "",
              "defined_at" => "2026-12-24T00:00:00.000Z"
            }
+
+    # F-23: a supplied owner is carried into the row (and thus the graph registration).
+    owned = Registry.stream_row(%{"stream_id" => "orders", "owner" => "covers-team"})
+    assert owned["owner"] == "covers-team"
 
     checkpoint =
       Registry.checkpoint_row(%{
