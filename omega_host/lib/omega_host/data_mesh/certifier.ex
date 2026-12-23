@@ -296,7 +296,7 @@ defmodule OmegaHost.DataMesh.Certifier do
     # F-3/F-12: a vacuous contract check (>= threshold <= 0 can never
     # fail a non-negative metric) certifies nothing — fail closed.
     failing = if Enum.any?(contract_checks, &vacuous_check?/1), do: failing ++ ["vacuous-contract-check"], else: failing
-    failing = if Enum.any?(contract_checks, &permissive_check?/1), do: failing ++ ["permissive-contract-check"], else: failing
+    failing = if permissive_contract?(contract_checks), do: failing ++ ["permissive-contract-check"], else: failing
     # F-34: a pass over contract checks requires trusted measurements;
     # unmeasured/untrusted values certify nothing (also covers checks
     # whose measured values happen to pass vacuously).
@@ -350,7 +350,21 @@ defmodule OmegaHost.DataMesh.Certifier do
   defp schema_rows_conform?(schema_content, data_content) when is_binary(schema_content) and is_binary(data_content) and schema_content != "" and data_content != "" do
     case schema_required_fields(schema_content) do
       :unparsable -> false
-      required when required == [] -> true
+      # F-4: no declared fields is not a free pass for JSON rows —
+      # every row must be a non-empty map with non-blank values.
+      # Non-JSON data (measurer domain) imposes no constraint here.
+      required when required == [] ->
+        case data_rows(data_content) do
+          {:ok, rows} ->
+            rows != [] and
+              Enum.all?(rows, fn row ->
+                is_map(row) and row != %{} and
+                  Enum.all?(Map.values(row), fn v -> not (is_nil(v) or (is_binary(v) and String.trim(v) == "")) end)
+              end)
+
+          _ ->
+            true
+        end
       required ->
         case data_rows(data_content) do
           {:ok, rows} ->
@@ -418,6 +432,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # in [0,1], percent-family in [0,100], freshness/age durations are
   # non-negative with meaningful ceilings far below 1e6 minutes.
   @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate score)
+  @identity_metrics ["row_count", "record_count", "data_size_bytes", "size_bytes", "data_size", "size", "byte_size", "bytes"]
   # Ceilings are feasible-payload bounds, not domain maxima: an upper
   # bound at/above them can never fail on a payload this in-memory
   # certifier can hold/measure, so it certifies nothing. Count bounds
@@ -465,6 +480,9 @@ defmodule OmegaHost.DataMesh.Certifier do
       (percent? or ratio?) and op in ["<=", "<"] -> true
       freshness? and op in [">=", ">"] -> true
       lower_better_count? and op in [">=", ">"] -> true
+      # Equality to the dirty floor (0) on a higher-better metric
+      # certifies nothing; other weak equalities are permissive.
+      (percent? or ratio?) and op == "==" -> t <= 0
       # Percent family first: a *_pct metric containing a ratio word
       # (e.g. accuracy_pct) lives in [0,100], not [0,1].
       percent? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
@@ -539,6 +557,15 @@ defmodule OmegaHost.DataMesh.Certifier do
       lower_better_count? and op in [">=", ">"] -> true
       percent? and op in [">=", ">"] -> t < 90
       ratio? and op in [">=", ">"] -> t < 0.9
+      # Threshold-aware equality (F-1): weak equalities are permissive
+      # exactly where the matching bound would be; strong equalities
+      # (completeness_ratio==1.0, error_count==0, freshness==0) are not.
+      percent? and op == "==" -> t < 90
+      ratio? and op == "==" -> t < 0.9
+      freshness? and op == "==" -> t > freshness_ceiling
+      lower_better_count? and op == "==" -> t > @count_ceiling
+      large? and op == "==" -> t > @large_ceiling
+      op == "==" and not count? and not large? and not freshness? -> t < 90
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
       count? and op in ["<=", "<"] -> t > @count_ceiling
       large? and op in ["<=", "<"] -> t > @large_ceiling
@@ -555,9 +582,27 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   def permissive_check?(_), do: false
 
-  @doc "True when any check in `checks` is permissive (F-3)."
-  def permissive_contract?(checks) when is_list(checks), do: Enum.any?(checks, &permissive_check?/1)
+  @doc "True when any check in `checks` is permissive (F-3), or the contract is identity-only (F-4)."
+  def permissive_contract?(checks) when is_list(checks),
+    do: identity_only_contract?(checks) or Enum.any?(checks, &permissive_check?/1)
+
   def permissive_contract?(_checks), do: false
+
+  # F-4: a contract whose every check is an identity metric
+  # (row/record count, byte size) enforces no quality at all —
+  # padding to the count passes with no completeness/freshness/
+  # error check ever running. Such a contract is permissive:
+  # registration needs the approval credential and certification
+  # never passes on it.
+  @doc "True when `checks` is a non-empty list of only identity metrics (row/record count, byte size)."
+  def identity_only_contract?(checks) when is_list(checks) and checks != [] do
+    Enum.all?(checks, fn
+      %{"metric" => m} when is_binary(m) -> String.downcase(m) in @identity_metrics
+      _ -> false
+    end)
+  end
+
+  def identity_only_contract?(_checks), do: false
 
   defp cert_proof(cert) do
     detail = detail_map(cert)
@@ -1054,7 +1099,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # default measurer's value marks the whole map default-derived.
   # Identity metrics (row/record count, byte size) are excluded —
   # every honest measurer of the same bytes agrees on them.
-  @identity_metrics ["row_count", "record_count", "data_size_bytes", "size_bytes"]
+  # @identity_metrics is defined above (with the vacuity bars).
   defp default_derived?(meas, data, checks, requested, source \\ :test_seam, fun \\ nil) do
     derived =
       case default_measurer(data, checks) do
@@ -1086,15 +1131,28 @@ defmodule OmegaHost.DataMesh.Certifier do
     metrics = Enum.filter(requested, &(&1 not in @identity_metrics))
 
     if metrics == [] do
-      false
+      # F-4: identity-only requests have no comparable quality metric
+      # to probe — an app-env measurer here is unverifiable, fail
+      # closed instead of trusting honest-looking identity values.
+      requested != [] and source == :app_env
     else
-      # F-5: randomized synthetic probes (random ids/tag/offset) so
-      # recognizable fixed clean/dirty rows cannot be special-cased.
+      # F-3/F-5: probes must not be recognizable — no c-/d- prefixes
+      # (one shared random token for both), no fixed two-row shape
+      # (random row counts). A probe-aware wrapper therefore cannot
+      # answer ground truth only on probes while clamping real data.
       now = Continuum.iso_now()
-      probe_id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      token = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
       old = DateTime.utc_now() |> DateTime.add(-(2 * 86_400 + :rand.uniform(3_600)), :second) |> DateTime.to_iso8601()
-      clean = Jason.encode!([%{"id" => "c-" <> probe_id <> "-1", "at" => now}, %{"id" => "c-" <> probe_id <> "-2", "at" => now}])
-      dirty = Jason.encode!([%{"id" => "d-" <> probe_id <> "-1", "at" => old}, %{"id" => "", "at" => old}])
+
+      mk_rows = fn n, at, blank_even? ->
+        Enum.map(1..n, fn i ->
+          id = if blank_even? and rem(i, 2) == 0, do: "", else: token <> "-" <> Integer.to_string(i)
+          %{"id" => id, "at" => at}
+        end)
+      end
+
+      clean = Jason.encode!(mk_rows.(3 + :rand.uniform(4), now, false))
+      dirty = Jason.encode!(mk_rows.(3 + :rand.uniform(4), old, true))
 
       with {:ok, dc} <- default_measurer(clean, checks),
            {:ok, dd} <- default_measurer(dirty, checks),
@@ -1142,7 +1200,9 @@ defmodule OmegaHost.DataMesh.Certifier do
       end
     end
   rescue
-    _ -> false
+    # F-3: raising on the synthetic probes evades the checks —
+    # fail closed for app-env measurers, like the with-else branch.
+    _ -> source == :app_env
   end
 
   defp probe_default_derived?(_, _, _, _, _), do: false
@@ -1152,7 +1212,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     cond do
       String.contains?(m, "fresh") or String.contains?(m, "stale") or
-          String.contains?(m, "age") or String.contains?(m, "recency") -> 10.0
+          String.contains?(m, "age") or String.contains?(m, "recency") -> 1.0
       String.contains?(m, "byte") or String.contains?(m, "size") -> max(1.0, abs(value) * 0.02)
       String.contains?(m, "count") or String.contains?(m, "error") -> 0.0
       true -> max(0.02, abs(value) * 0.02)
@@ -1345,7 +1405,7 @@ defmodule OmegaHost.DataMesh.Certifier do
           else: acc
       end)
       |> then(fn acc ->
-        if Enum.any?(contract_check_entries, &permissive_check?/1),
+        if permissive_contract?(contract_check_entries),
           do: acc ++ ["permissive-contract-check"],
           else: acc
       end)

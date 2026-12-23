@@ -1,19 +1,19 @@
 {
-  "briefHash": "d3e7801a4c8d14dbfe63320a08ff40797ee2b3dff7065a0be087b5830ccfa60f",
+  "briefHash": "53553453b5e37da26cedbcfb5603e7c916db660593042f55a09a082ce94c25dc",
   "verdict": {
-    "briefHash": "d3e7801a4c8d14dbfe63320a08ff40797ee2b3dff7065a0be087b5830ccfa60f",
+    "briefHash": "53553453b5e37da26cedbcfb5603e7c916db660593042f55a09a082ce94c25dc",
     "repo": "swcstudiospace/Cosmo",
     "pr": 202,
-    "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+    "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
     "round": 1,
     "score": {
       "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 5,
-      "openMinors": 4,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 2,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1 and permissive_check?/1 only screen the expected op direction per metric family and do not handle ==, so inverted/equality checks such",
-        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1 and permissive_check?/1 only screen the expected op direction per metric family and do not handle ==, so inverted/equality checks such as freshness_minutes>=1, completeness_ratio<=0.5, accuracy_pct<=50, error_count>=100000 or completeness_ratio==0.1 evade both registration screening in DataMesh.permissive_registration_refusal/2 and Registry.contract_row/1 and the re-checks in certify/2; a registrar-only holder can register a perverse contract without the approval credential and dirty data passes certification and can LAND.",
+        "title": "certifier.ex vacuous_check?/1 and permissive_check?/1 never handle op == (and miss some wrong-direction count/size bounds): completeness_ratio==0.1, accuracy_pct==50, freshness_minutes==9999, error_co",
+        "body": "certifier.ex vacuous_check?/1 and permissive_check?/1 never handle op == (and miss some wrong-direction count/size bounds): completeness_ratio==0.1, accuracy_pct==50, freshness_minutes==9999, error_count==100000, row_count==0 or row_count<=99 pass evaluate_check/2, are neither vacuous nor permissive at Registry/DataMesh registration or in certify/2, so a registrar-only holder can register them without the approval credential and dirty data can be verifier-stamped and LAND.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh.ex block/3 checks only a land/registrar token and calls Driver.transition/2 directly, without the release-node/mesh, Ledger.enabled? and registered-product checks a",
-        "body": "omega_host/lib/omega_host/data_mesh.ex block/3 checks only a land/registrar token and calls Driver.transition/2 directly, without the release-node/mesh, Ledger.enabled? and registered-product checks applied in transition/3 and land/3, so a token holder can BLOCK any node id known to the Driver including non-mesh nodes.",
+        "title": "registry.ex rebuild_contract/1 and contract_row/1 never verify sha256(contract_content) equals the supplied contract_sha256: direct Registry.insert_contract/2 screens caller-supplied row checks/contra",
+        "body": "registry.ex rebuild_contract/1 and contract_row/1 never verify sha256(contract_content) equals the supplied contract_sha256: direct Registry.insert_contract/2 screens caller-supplied row checks/contract_content in permissive_contract_refusal/2 and vacuous screening, but persists only the supplied contract_ref digest, so strong shadow checks can satisfy screening while a different weak or equality contract digest is stored.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh.ex certify_and_land_go/3 builds hash_opts only from opts expected_* keys or opts content and never derives expected hashes from input data_content/schema_content, u",
-        "body": "omega_host/lib/omega_host/data_mesh.ex certify_and_land_go/3 builds hash_opts only from opts expected_* keys or opts content and never derives expected hashes from input data_content/schema_content, unlike Certifier.certify_and_land/3, while bound_outcome_mismatch/3 requires both via missing_expected_hash/1; a live caller supplying content in input but not duplicated in opts always gets a refusal on a passing cert and the seeded evidence is revoked.",
+        "title": "certifier.ex probe_default_derived?/4 is evadable by a named app-env default_measurer wrapper: probe_tolerance/2 allows 10 minutes on freshness while delta_derived requires every comparable delta with",
+        "body": "certifier.ex probe_default_derived?/4 is evadable by a named app-env default_measurer wrapper: probe_tolerance/2 allows 10 minutes on freshness while delta_derived requires every comparable delta within 0.05, so returning ground-truth completeness/error_count with freshness offset +9 on clean probes and -9 on dirty probes (recognizable 2-row c-/d- synthetic shape despite random ids) breaks the delta test and passes ground_truth_bad, while clamping real data; data_sensitive?/5 still passes via honest row_count, earning measurements_trusted and the verifier stamp, and exceptions raised on probes are swallowed to false by the probe rescue unlike nil/error results which fail closed for :app_env.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/config/runtime.exs prod/dev secret loading uses if secret = System.get_env(DATA_MESH_CERTIFIER_SECRET), and an empty string is truthy in Elixir, so an empty DATA_MESH_CERTIFIER_SECRET is co",
-        "body": "omega_host/config/runtime.exs prod/dev secret loading uses if secret = System.get_env(DATA_MESH_CERTIFIER_SECRET), and an empty string is truthy in Elixir, so an empty DATA_MESH_CERTIFIER_SECRET is configured instead of raising at boot as intended; it is only rejected later by proof_secret/0 at certification time.",
+        "title": "Identity-only contracts evade the quality bar: a sole row_count>=10000 check is neither vacuous nor permissive, probe_default_derived?/4 returns false immediately when non-identity metrics are [], def",
+        "body": "Identity-only contracts evade the quality bar: a sole row_count>=10000 check is neither vacuous nor permissive, probe_default_derived?/4 returns false immediately when non-identity metrics are [], default_derived?/6 excludes identity metrics, and schema_rows_conform?/2 returns true when required==[], so 10000 padded junk rows under a no-required-fields schema earn trusted measurements, the verifier stamp and LAND with no completeness/freshness/error check.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,12 +93,12 @@
         "id": "F-5",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex trusted-measurer probes are deterministic: fixed synthetic clean/dirty rows in probe_default_derived?/4 and the fixed appended __data_mesh_probe__ row ",
-        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex trusted-measurer probes are deterministic: fixed synthetic clean/dirty rows in probe_default_derived?/4 and the fixed appended __data_mesh_probe__ row in data_sensitive?/5, and scan_captured/2 cannot see a named function remote-calling default_measurer/2; a probe-aware named app-env wrapper can return ground-truth values for the probes while clamping/perturbing real data, earning measurements_trusted and the verifier stamp.",
+        "title": "The wrong-direction clauses at the top of vacuous_check?/1 and permissive_check?/1 make every percent/ratio <= and freshness >= check automatically vacuous/permissive regardless of threshold, renderin",
+        "body": "The wrong-direction clauses at the top of vacuous_check?/1 and permissive_check?/1 make every percent/ratio <= and freshness >= check automatically vacuous/permissive regardless of threshold, rendering later domain branches dead and contradicting certifier_test.exs, which expects accuracy_pct<=95 to fail only at 99 and pass at 90 and expects completeness_ratio>=0 to yield failing==[vacuous-contract-check] whereas it is now also permissive; certify/2 also unconditionally fails any permissive check, so a contract registered with the approval credential can never certify.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -110,16 +110,16 @@
         "id": "F-6",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_host/lib/omega_host/data_mesh/registry.ex"
+          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
         },
-        "title": "Direct Registry insertion can satisfy permissive screening with strong shadow checks/content while persisting the digest of a different inverted weak contract, defeating the ref-only approval fix; the",
-        "body": "Direct Registry insertion can satisfy permissive screening with strong shadow checks/content while persisting the digest of a different inverted weak contract, defeating the ref-only approval fix; the inverted check then passes certification classifiers and lands dirty data with only the registrar credential.\n\nChain: 1) Registrar-only attacker calls Registry.insert_contract/2 directly, bypassing DataMesh.register_contract/2, with contract_ref carrying sha256 of weak content {completeness_ratio <= 0.5} but row[\"checks\"]/row[\"contract_content\"] carrying strong shadow checks {completeness_ratio >= 0.99, freshness_minutes <= 60}. 2) permissive_contract_refusal/2 screens contract_checks_from(row) (the strong shadow set): checks != [] so unverifiable_ref_only is false, and permissive_contract? is false, so no contract-approval credential is required. 3) rebuild_contract/1 -> contract_row/1 vacuity-screens the same strong shadow set and validates only that the ref hex is 64 hex chars; it never recomputes sha256(contract_content)==hex, so the weak digest persists in continuum_data_contracts. 4) At certification the weak content is presented and its digest/path match the registered row, so contract_verified recomputes true in seed_evidence/3. 5) completeness_ratio <= 0.5 is neither vacuous (ratio <= only vacuous at >=1) nor permissive (ratio permissive only for >= floors <0.9; generic <= only >100) in certify/2/cert_consistent?/3. 6) Honestly measured dirty completeness 0.1 passes, measurements are trusted, the outcome is stamped scorer_kind=verifier, and certify_and_land LANDs dirty data without the approval credential.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: Registry.contract_row/1 never binds contract_content hash to contract_sha256, and certifier vacuous/permissive classifiers only screen expected-direction ops, so the shadow-screened digest and the inverted check compose.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "An identity-only contract needs no approval credential and disables the anti-default-wrapper provenance probes, while a schema with no required fields disables row conformance, so corpus padding alone",
+        "body": "An identity-only contract needs no approval credential and disables the anti-default-wrapper provenance probes, while a schema with no required fields disables row conformance, so corpus padding alone earns a verifier-stamped LAND for junk data. Registration screening treats row_count >= 10000 as neither vacuous nor permissive, and derive_measurements trusts a minimal measurer returning only row_count because identity metrics are excluded from default_derived equality and probe_default_derived returns false immediately when no non-identity metrics remain, while data_sensitive passes because the appended probe row changes row_count. schema_rows_conform returns true when required fields are empty regardless of row content.\n\nChain: 1) Registrar-only attacker registers a contract whose sole check is row_count >= 10000; no contract-approval token is required. 2) Publisher supplies a schema with no required fields and data_content padded to 10000 junk rows. 3) A measurer returning only honest row_count earns measurements_trusted: identity metrics are excluded from equality and delta probes, and the probe row changes row_count so data_sensitive passes. 4) Schema conformance is vacuous, the sole check passes on padding, and no completeness, freshness or error check exists to fail. 5) seed_evidence recomputes contract_verified from the registered row, stamps scorer_kind=verifier, and certify_and_land LANDs the padded junk release.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: probe_default_derived?/4 returns false immediately when filtered non-identity metrics are empty, and schema_required_fields mapping to an empty list makes schema_rows_conform?/2 return true for any rows.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -131,16 +131,16 @@
         "id": "F-7",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
         },
-        "title": "A named app-env wrapper around default_measurer/2 can evade trusted-measurer provenance by answering the fixed synthetic probes near ground truth while clamping real publisher data, exploiting the 10-",
-        "body": "A named app-env wrapper around default_measurer/2 can evade trusted-measurer provenance by answering the fixed synthetic probes near ground truth while clamping real publisher data, exploiting the 10-minute freshness probe tolerance to break the all-metrics delta test.\n\nChain: 1) Operator configures a named non-anonymous measurer delegating remotely to Certifier.default_measurer/2 (invisible to scan_captured/2 and anonymous_fun?/1); it clamps real completeness_ratio/error_count/freshness_minutes to passing values and returns honest identity row_count. 2) On the fixed synthetic probes (clean: 2 rows id 1/2 at now; dirty: id 1/'' at now-2d) it returns exact completeness (1.0/0.5) and error_count ground truth but offsets freshness_minutes by +9 on clean and -9 on dirty. 3) ground_truth_bad is false because 9 < probe_tolerance freshness 10.0 and other metrics are exact; delta_derived is false because it requires ALL comparable metrics to match deltas within 0.05, and the freshness delta is off by ~18. 4) default_derived? equality does not fire on real data because clamped values differ from default_measurer output on every requested non-identity metric; data_sensitive? passes because the appended probe row changes honest row_count in the returned map. 5) Publisher data satisfying narrow schema_rows_conform? (required fields present/non-blank, regardless of stale values or blank optional cells) therefore earns measurements_trusted=true. 6) Strong contract checks pass on clamped values, proof-bound verifier stamp is minted, and dirty/stale data LANDs.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: probe_tolerance/2 allows 10.0 freshness deviation while probe_default_derived?/4 delta_derived requires Enum.all? comparable deltas within 0.05, and data_sensitive?/5 compares whole maps so an honest identity metric alone satisfies it.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "A named app-env measurer wrapping default_measurer/2 can earn trusted provenance by answering the fixed-shape synthetic clean/dirty probes near ground truth with a freshness offset, while clamping rea",
+        "body": "A named app-env measurer wrapping default_measurer/2 can earn trusted provenance by answering the fixed-shape synthetic clean/dirty probes near ground truth with a freshness offset, while clamping real publisher data to passing values. The freshness probe tolerance is 10 minutes, but delta_derived requires every comparable metric delta to match within 0.05, so offsetting clean freshness by +9 and dirty freshness by -9 breaks the all-metrics delta test without tripping ground-truth rejection. Completeness and error_count are returned exactly on probes, real clamped values differ from default_measurer on every requested non-identity metric, and data_sensitive passes because honest row_count changes on the appended probe row.\n\nChain: 1) Operator configures a named non-anonymous measurer delegating to Certifier.default_measurer/2, invisible to scan_captured/2 and anonymous_fun checks. 2) On the two-row clean/dirty probes it returns exact completeness and error_count but freshness offset by +9 on clean and -9 on dirty. 3) Ground-truth comparison passes because 9 is within the 10.0 freshness tolerance and other metrics are exact; delta comparison fails to flag it because the freshness delta is off by about 18, so the all-metrics delta test is false. 4) On real data it clamps completeness, error_count and freshness to passing values, differing from default_measurer output so equality derivation does not fire, and row_count honesty satisfies data_sensitivity. 5) Publisher rows carrying required fields non-blank satisfy presence-only schema conformance even when stale or incomplete in optional cells. 6) Strong contract checks pass on clamped values, measurements_trusted is true, the verifier stamp is minted, and dirty or stale data LANDs.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: probe_tolerance/2 allows a 10.0 freshness deviation while probe_default_derived?/4 delta_derived requires Enum.all? comparable deltas within 0.05, and data_sensitive?/5 compares whole maps so an honest identity metric alone satisfies it.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -152,37 +152,16 @@
         "id": "F-8",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
+        "headSha": "49c9c61e9663b2bb3f18572dd84e5de2a3a31e17",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
+          "path": "omega_host/lib/omega_host/data_mesh/registry.ex"
         },
-        "title": "An identity-only contract (row_count/data_size only) disables anti-default-wrapper probes and needs no approval credential, while a no-required-fields schema disables conformance, so corpus padding al",
-        "body": "An identity-only contract (row_count/data_size only) disables anti-default-wrapper probes and needs no approval credential, while a no-required-fields schema disables conformance, so corpus padding alone earns a verifier-stamped LAND for junk data.\n\nChain: 1) Registrar-only attacker registers a contract whose sole check is {metric: row_count, op: >=, threshold: 10000}: vacuous only at <=0 for count floors and permissive generic >= excludes count metrics, so registration needs no approval credential. 2) Publisher supplies schema_content with no required fields (schema_required_fields -> [] makes schema_rows_conform? true for any rows) or filler-satisfied required fields, and data_content padded to 10000 junk rows. 3) A named default_measurer wrapper returns honest row_count but perturbs unrequested completeness_ratio by -0.1, so meas != dm; identity metrics are excluded from default_derived? equality and probe_default_derived? returns false immediately when metrics==[]; data_sensitive? passes because the probe row increments row_count. 4) derive_measurements marks measurements_trusted (requested metrics numeric/in-domain, schema conforms), evaluate_check passes on padded count, and no completeness/freshness/error check exists to fail. 5) seed_evidence recomputes contract_verified from the registered row, stamps scorer_kind=verifier, and certify_and_land LANDs the padded junk release.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: @identity_metrics exclusion in probe_default_derived?/4 and default_derived?/6, plus schema_rows_conform?/2 returning true when required==[], compose so neither provenance probes nor schema validation constrain identity-only contracts.\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-9",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "c7de2541f5a78bb5a3f23a12d545e6d47f3d07a7",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/data_mesh.ex"
-        },
-        "title": "The public block/3 entry point lets a registrar-only holder halt any Driver-known node, including non-mesh victim nodes, bypassing the product/ledger/registration checks that transition/3 applies befo",
-        "body": "The public block/3 entry point lets a registrar-only holder halt any Driver-known node, including non-mesh victim nodes, bypassing the product/ledger/registration checks that transition/3 applies before BLOCK.\n\nChain: 1) Attacker obtains only the registrar token (sufficient to register products/contracts, and per transition/3 discipline sufficient only to BLOCK registered mesh nodes). 2) Attacker calls DataMesh.block/3 directly with any victim node_id (non-mesh or unregistered mesh id) and a reason. 3) block/3 checks only land_authorized?/registrar_authorized? and immediately calls Driver.transition BLOCK, skipping product_of/1 validity, Ledger.enabled?, and Registry.fetch_product checks enforced by transition/3 and land/3. 4) Victim node moves active/gated -> held; without the separate land credential for RESUME via transition/3 it cannot resume or LAND, giving a registrar-only holder cross-graph denial of service over continuum nodes it was never authorized to administer.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: transition/3 routes BLOCK through full registered-product/ledger checks then delegates to block/3, proving the intended narrower authority that direct block/3 public exposure bypasses.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Direct Registry insertion screens caller-supplied shadow checks instead of binding the persisted digest to its content, composing with the == classifier gap and identity-only provenance exclusion to p",
+        "body": "Direct Registry insertion screens caller-supplied shadow checks instead of binding the persisted digest to its content, composing with the == classifier gap and identity-only provenance exclusion to persist an unverified weak contract without the approval credential. contract_row/1 validates only that the digest is 64 hex chars and never recomputes sha256 of contract_content, permissive_contract_refusal/2 screens the union taken from the row so strong shadow completeness and freshness checks make the row neither unverifiable_ref_only nor permissive, and vacuous/permissive classifiers omit the == operator entirely.\n\nChain: 1) Registrar-only attacker calls Registry.insert_contract/2 directly, bypassing DataMesh.register_contract/2, with contract_ref carrying the sha256 of weak content containing row_count == 10000, while row checks and row contract_content carry strong shadow checks completeness_ratio >= 0.99 and freshness_minutes <= 60. 2) permissive_contract_refusal/2 screens the strong shadow set: checks are non-empty so unverifiable_ref_only is false and permissive_contract? is false, so no contract-approval credential is required; contract_row/1 vacuity screening likewise sees only the strong set and validates only the 64-hex format. 3) The weak digest persists in continuum_data_contracts because sha256(contract_content) is never bound to the persisted hex. 4) At certification the weak content is presented and its digest and path match the registered row, so contract_verified recomputes true in seed_evidence/3. 5) row_count == 10000 is neither vacuous nor permissive because == is absent from both classifiers, and identity metrics are excluded from provenance probes so a minimal measurer returning row_count earns trust. 6) Padded junk with exactly 10000 rows passes with no completeness or freshness check in the presented contract, the outcome is stamped scorer_kind=verifier, and the release LANDs without the approval credential.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: Registry.contract_row/1 never binds contract_content hash to contract_sha256, and certifier evaluate_check/2 supports == while vacuous_check?/1 and permissive_check?/1 contain no == clause at registration or certification.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -200,7 +179,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 1 confidence 0.82"
+        "detail": "score 1 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -210,7 +189,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "4 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -225,7 +204,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -329,17 +308,17 @@
         }
       ]
     },
-    "synthesisAt": 1798065453490,
-    "signature": "965672627511d476f193b7b7751db5c4647747378fedaebcd8aeb9838dd9a086"
+    "synthesisAt": 1798065969858,
+    "signature": "0e5025ea246e54349fdb6f6ecd460c0c110580d987bf463b4b67a20946aef867"
   },
   "panelScore": {
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 5,
-    "openMinors": 4,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -350,8 +329,8 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 6,
-    "openMinors": 6,
+    "openMajors": 3,
+    "openMinors": 5,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -376,35 +355,30 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_host/lib/omega_host/data_mesh.ex|security|The public block/3 entry point lets a registrar-only holder halt any Driver-known node, including non-mesh victim nodes,",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A named app-env wrapper around default_measurer/2 can evade trusted-measurer provenance by answering the fixed synthetic",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|An identity-only contract (row_count/data_size only) disables anti-default-wrapper probes and needs no approval credenti",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Direct Registry insertion can satisfy permissive screening with strong shadow checks/content while persisting the digest",
-      "|correctness|omega_host/config/runtime.exs prod/dev secret loading uses if secret = System.get_env(DATA_MESH_CERTIFIER_SECRET), and a",
-      "|correctness|omega_host/lib/omega_host/data_mesh.ex block/3 checks only a land/registrar token and calls Driver.transition/2 directly",
-      "|correctness|omega_host/lib/omega_host/data_mesh.ex certify_and_land_go/3 builds hash_opts only from opts expected_* keys or opts con",
-      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex trusted-measurer probes are deterministic: fixed synthetic clean/dirty ",
-      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1 and permissive_check?/1 only screen the expected op di"
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A named app-env measurer wrapping default_measurer/2 can earn trusted provenance by answering the fixed-shape synthetic ",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|An identity-only contract needs no approval credential and disables the anti-default-wrapper provenance probes, while a ",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Direct Registry insertion screens caller-supplied shadow checks instead of binding the persisted digest to its content, ",
+      "|correctness|Identity-only contracts evade the quality bar: a sole row_count>=10000 check is neither vacuous nor permissive, probe_de",
+      "|correctness|The wrong-direction clauses at the top of vacuous_check?/1 and permissive_check?/1 make every percent/ratio <= and fresh",
+      "|correctness|certifier.ex probe_default_derived?/4 is evadable by a named app-env default_measurer wrapper: probe_tolerance/2 allows ",
+      "|correctness|certifier.ex vacuous_check?/1 and permissive_check?/1 never handle op == (and miss some wrong-direction count/size bound",
+      "|correctness|registry.ex rebuild_contract/1 and contract_row/1 never verify sha256(contract_content) equals the supplied contract_sha"
     ],
     "incumbentOnly": [
-      "omega_host/config/runtime.exs|correctness|Prod/dev secret loading uses System.get_env(...) || raise via truthiness check, so an empty DATA_MESH_CERTIFIER_SECRET i",
-      "omega_host/lib/omega_host/continuum/ledger.ex|correctness|Ledger password_result/0 is correctly tuple-returning, but do_query/1 wraps the whole body in with {:ok, pw} without an ",
-      "omega_host/lib/omega_host/data_mesh.ex|correctness|DataMesh.certify_and_land/3 builds hash_opts only from opts expected_* keys and never derives expected hashes from input",
-      "omega_host/lib/omega_host/data_mesh.ex|security|DataMesh.block/3 checks only land/registrar token and calls Driver.transition/2 directly, skipping the ledger-enabled, v",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|Certifier.land/3 in the pure path, when seams_allowed? is false, sets land_opts to [revoke_fun: default_revoke] plus TTL",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|runtime|Dead cache code marquee: measure_cache_get/1 and measure_cache_put/1 referenced in comments no longer exist after remova",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Identity-only contracts combine with disabled default-derived probes and required-field-only schema conformance: a contr",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The == operator is absent from vacuous_check?/1 and permissive_check?/1 at both registration and certification, so a reg",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Trusted-measurer probes are deterministic: probe_default_derived?/4 uses fixed synthetic clean/dirty rows and data_sensi",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Wrong-direction checks evade vacuous/permissive screening: vacuous_check?/1 only flags ratio/percent >= floors and fresh",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Direct Registry insertion screens caller-supplied dummy checks rather than the checks in the digest-bound contract artef",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registry permissive screening on a ref-only row is unverifiable when checks are stripped, yet the fix only forces approv"
+      "omega_host/lib/omega_host/data_mesh.ex|security|Registrar-only BLOCK authority combined with land-only RESUME gives a registration credential persistent cross-product d",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A probe-aware named measurer wrapper can satisfy trusted-measurer checks within probe tolerances while clamping real pub",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|An identity-only equality/row-count contract combined with a no-required-fields schema disables both measurer-provenance",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Identity-only contracts disable quality enforcement and the anti-default-wrapper probes: a sole row_count>=10000 (or dat",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|probe_default_derived?/5 is evadable by a probe-aware named app-env measurer wrapper around default_measurer/2, and its ",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|vacuous_check?/1 and permissive_check?/1 have no \"==\" clause, so equality checks fall through to false at registration (",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registrar-only contract registration plus the missing == screening and the unbound registry digest let a weak equality c",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registry contract registration never binds contract_content to the persisted digest: contract_row/1 and rebuild_contract"
     ]
   },
   "perLens": [
@@ -431,7 +405,7 @@
     },
     {
       "lens": "security",
-      "raised": 4,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -445,7 +419,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-202-c7de2541f5a7",
+    "runId": "ci-swcstudiospace/Cosmo-202-49c9c61e9663",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

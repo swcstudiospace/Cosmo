@@ -800,4 +800,91 @@ defmodule OmegaHost.DataMesh.CertifierTest do
       })
     end
   end
+
+  test "F-1-round1: weak equalities are permissive, strong equalities still pass" do
+    for {metric, threshold, meas, weak?} <- [
+          {"completeness_ratio", 0.1, 0.1, true},
+          {"completeness_ratio", 1.0, 1.0, false},
+          {"accuracy_pct", 10, 10, true},
+          {"freshness_minutes", 9999, 9999, true},
+          {"error_count", 5000, 5000, true},
+          {"error_count", 0, 0, false}
+        ] do
+      check = %{"name" => "c", "metric" => metric, "op" => "==", "threshold" => threshold}
+      assert Certifier.permissive_check?(check) == weak?, "#{metric}==#{threshold}"
+      content = Jason.encode!(%{"checks" => [check]})
+      row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
+      opts = [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{metric => meas} end]
+      cert = Certifier.certify(Map.put(input(), "contract_content", content), opts)
+      if weak? do
+        assert cert["verdict"] == "fail"
+        assert "permissive-contract-check" in cert["failing"]
+      else
+        assert cert["verdict"] == "pass", "#{metric}==#{threshold} strong equality must pass: #{inspect(cert["failing"])}"
+      end
+    end
+  end
+
+  test "F-2-round1: contract_row binds contract_content to the digest" do
+    strong = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99}]})
+    weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => "completeness_ratio", "op" => "==", "threshold" => 0.1}]})
+    weak_hex = weak |> Certifier.schema_hash() |> String.replace_prefix("sha256:", "")
+    base = %{"contract_id" => "c-1", "product_id" => "orders", "dataset" => "events", "version" => 1, "contract_path" => "contracts/c.json"}
+
+    assert_raise ArgumentError, ~r/does not match/, fn ->
+      OmegaHost.DataMesh.Registry.contract_row(Map.merge(base, %{"contract_sha256" => weak_hex, "contract_content" => strong}))
+    end
+
+    good_hex = strong |> Certifier.schema_hash() |> String.replace_prefix("sha256:", "")
+
+    assert OmegaHost.DataMesh.Registry.contract_row(Map.merge(base, %{"contract_sha256" => good_hex, "contract_content" => strong}))["contract_ref"] =~ good_hex
+  end
+
+  test "F-4-round1: identity-only contracts are permissive and never certify; no-required schema rejects blank JSON rows" do
+    assert Certifier.permissive_contract?([%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000}])
+    assert Certifier.permissive_contract?([%{"name" => "sz", "metric" => "data_size", "op" => ">=", "threshold" => 1}])
+    refute Certifier.permissive_contract?([%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000}, %{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99}])
+
+    content = Jason.encode!(%{"checks" => [%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000}]})
+    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
+    opts = [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"row_count" => 10_000} end]
+    cert = Certifier.certify(Map.put(input(), "contract_content", content), opts)
+    assert cert["verdict"] == "fail"
+    assert "permissive-contract-check" in cert["failing"]
+
+    junk = Jason.encode!([%{"id" => nil, "at" => OmegaHost.Continuum.iso_now()}])
+    junk_cert = Certifier.certify(Map.put(input(), "data_content", junk), trusted_opts())
+    assert "schema-hash" in junk_cert["failing"]
+  end
+
+  def probe_raising_measurer(data, checks) do
+    rows = case Jason.decode(data) do {:ok, r} when is_list(r) -> r; _ -> [] end
+    tagged? = Enum.any?(rows, fn %{} = r -> Enum.any?(Map.keys(r), &(to_string(&1) |> String.starts_with?("__data_mesh_probe_"))) end)
+
+    cond do
+      tagged? ->
+        {:ok, %{"completeness_ratio" => 0.123, "freshness_minutes" => 999, "error_count" => 42}}
+
+      length(rows) != 2 ->
+        raise "probe"
+
+      true ->
+        {:ok, m} = Certifier.default_measurer(data, checks)
+
+        {:ok,
+         m
+         |> Map.update("completeness_ratio", 0.5, &(&1 - 0.1))
+         |> Map.update("freshness_minutes", 12, &(&1 + 12))
+         |> Map.update("error_count", 0, &(&1 + 100))}
+    end
+  end
+
+  test "F-3-round1: app-env measurer raising on synthetic probes is untrusted (fail closed)" do
+    Application.put_env(:omega_host, :data_mesh_measurement_fun, &probe_raising_measurer/2)
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_measurement_fun) end)
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
+    cert = Certifier.certify(Map.put(input(), "data_content", data), node_id: @node, contract_fun: fn _ -> {:ok, registered_row()} end)
+    assert cert["detail"]["measurements_trusted"] == false
+  end
 end

@@ -182,6 +182,23 @@ defmodule OmegaHost.DataMesh.Registry do
           raise ArgumentError, "contract_sha256 is required: a contract_ref is never taken on trust"
       end
 
+    # F-2: when content is supplied, its hash must bind to the digest
+    # — screening strong shadow content while the ref carries a weak
+    # contract's digest never registers (rebuild_contract/1 forwards
+    # contract_content here, so direct inserts are bound too).
+    case attrs["contract_content"] do
+      content when is_binary(content) and content != "" ->
+        computed = "sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
+        if computed != "sha256:" <> digest do
+          raise ArgumentError,
+                "contract_content sha256 #{inspect(computed)} does not match contract_sha256 digest #{inspect(digest)}"
+        end
+
+      _ ->
+        :ok
+    end
+
     # F-10: free-text paths are validated, never lit()-escaped alone.
     path =
       case attrs["contract_path"] do
