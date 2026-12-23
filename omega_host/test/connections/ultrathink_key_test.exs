@@ -39,14 +39,23 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     stub!(dir, "curl", """
     printf '%s\\n' "$@" >> '#{argv_log}'
     previous=''
+    seen=''
     for argument in "$@"; do
+      if [ "$previous" = '-d' ]; then
+        case "$argument" in
+          @*) stat -c %a "${argument#@}" >> '#{argv_log}' ;;
+        esac
+      fi
       if [ "$previous" = '-H' ] && [ "$argument" = '@-' ]; then
         cat > '#{stdin_log}'
-        printf '%s' '#{@reply}'
-        exit 0
+        seen=1
       fi
       previous="$argument"
     done
+    if [ -n "$seen" ]; then
+      printf '%s' '#{@reply}'
+      exit 0
+    fi
     exit 64
     """)
 
@@ -88,6 +97,36 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     assert_key_only_on_stdin(context)
   end
 
+  test "quoted or whitespace-padded key values are unquoted like the service loader", context do
+    for contents <- [
+          "ULTRATHINK_CONNECTOR_KEY=\"#{@key}\"\n",
+          "ULTRATHINK_CONNECTOR_KEY='#{@key}'\n",
+          "ULTRATHINK_CONNECTOR_KEY=  #{@key}  \n",
+          "ULTRATHINK_CONNECTOR_KEY=\"#{@key}\" \r\n"
+        ] do
+      File.write!(context.env_file, contents)
+
+      assert {:ok, _} = Ultrathink.read()
+      assert_key_only_on_stdin(context)
+    end
+  end
+
+  test "a key with interior whitespace or control chars is rejected, no request made", context do
+    for contents <- [
+          "ULTRATHINK_CONNECTOR_KEY=#{@key} extra\n",
+          "ULTRATHINK_CONNECTOR_KEY=abc\rdef\n",
+          "ULTRATHINK_CONNECTOR_KEY=abc\tdef\n"
+        ] do
+      File.write!(context.env_file, contents)
+
+      assert {:error, reason} = Ultrathink.read()
+      assert reason =~ "exec exit 3"
+      assert reason =~ "not a single printable token"
+      refute File.exists?(context.stdin_log)
+      refute File.read!(context.argv_log) =~ "curl"
+    end
+  end
+
   test "CRLF line endings do not reach the header", context do
     File.write!(context.env_file, "ULTRATHINK_CONNECTOR_KEY=#{@key}\r\n")
 
@@ -100,7 +139,14 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
           "https://evil.example/mcp",
           "https://127.0.0.1:8795@evil.example/mcp",
           "http://127.0.0.1:8795/mcp",
-          "-K/tmp/curlrc"
+          "-K/tmp/curlrc",
+          "https://127.0.0.1/mcp",
+          "https://127.0.0.1:443/mcp",
+          "https://127.0.0.1:8795/other",
+          "https://127.0.0.1:8795/mcp/",
+          "https://127.0.0.1:8795/mcp?x=1",
+          "https://127.0.0.1:8795/mcp#frag",
+          "https://user@127.0.0.1:8795/mcp"
         ] do
       configure(context.config,
         ultrathink_env_file: context.env_file,
@@ -129,11 +175,13 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
   test "configured values are passed as data, never run by the shell", context do
     env_file = Path.join(context.dir, "odd name; $(exit 9) `exit 9`.env")
     File.cp!(context.env_file, env_file)
-    url = "https://127.0.0.1:8795/mcp?a=$(exit);b&c"
+    url = "https://127.0.0.1:8795/mcp"
     configure(context.config, ultrathink_env_file: env_file, ultrathink_url: url)
 
     assert {:ok, _} = Ultrathink.read()
-    assert url in (context.argv_log |> File.read!() |> String.split("\n"))
+    lines = context.argv_log |> File.read!() |> String.split("\n")
+    assert url in lines
+    assert env_file in lines
     assert_key_only_on_stdin(context)
   end
 
@@ -141,6 +189,7 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     argv = File.read!(argv_log)
     refute argv =~ @key
     assert argv =~ "-H\n@-\n"
+    assert argv =~ "\n600\n"
     assert File.read!(stdin_log) == "x-connector-key: #{@key}\n"
   end
 

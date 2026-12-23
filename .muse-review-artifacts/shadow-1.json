@@ -1,10 +1,10 @@
 {
-  "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
+  "briefHash": "bbe5f05047cf97f26dc7cc62a47d90eef3dea93a6a20d6a0e8bcf48508b112ab",
   "verdict": {
-    "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
+    "briefHash": "bbe5f05047cf97f26dc7cc62a47d90eef3dea93a6a20d6a0e8bcf48508b112ab",
     "repo": "swcstudiospace/Cosmo",
-    "pr": 207,
-    "headSha": "34d4431101efa976048ce63c37bef82b519aa727",
+    "pr": 201,
+    "headSha": "455b1110a112e5794ffc4efbe2a8eaaa7ca3b8a0",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 9 files"
+        "detail": "3 parts across 4 files"
       },
       {
         "stage": "ember",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1798045638830,
-    "signature": "2fa9cc0e78e8e9c6c3173fa799be6864aef0ea2c63c5019e09fafa916fff0c6e"
+    "synthesisAt": 1798046273731,
+    "signature": "f8f69a41ef83075d2cb0be07785b9564305ded6db20063e1d6a8f6a7e47a8a4d"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
-    "openNits": 0,
-    "minorDeduction": 0.5,
+    "openMajors": 1,
+    "openMinors": 4,
+    "openNits": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,19 +205,24 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "assets/banner.svg|pattern-consistency|assets/banner.svg only updates aria-label, <title>, and <desc> to Cosmo; no visible <text> content is changed in the dif"
+      "omega_host/lib/omega_host/connections/exec.ex|security|Exec.shell/3 signature change is backwards-incompatible for existing callers that passed opts meant for System.cmd/3: po",
+      "omega_host/lib/omega_host/connections/ultrathink.ex|correctness|Request script extracts key with grep '^ULTRATHINK_CONNECTOR_KEY=' | tail -n 1 | tr -d '\\r' then key=${line#*=}. If the ",
+      "omega_host/lib/omega_host/connections/ultrathink.ex|security|Insecure predictable temp file in post/1: the payload path uses System.unique_integer([:positive]) in the shared System.",
+      "omega_host/lib/omega_host/connections/ultrathink.ex|security|check_loopback/1 only pins scheme=https and host=127.0.0.1 but accepts any port, path, query and fragment, so a configur",
+      "omega_host/lib/omega_host/connections/ultrathink.ex|security|post/1 writes the JSON-RPC payload to a predictable-ish temp file via System.unique_integer in the shared tmp dir with d",
+      "omega_host/test/connections/ultrathink_key_test.exs|test-quality|Test stub for curl checks [ \"$previous\" = '-H' ] && [ \"$argument\" = '@-' ] but real curl's -H @- reads only the first li"
     ]
   },
   "perLens": [
@@ -258,7 +263,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-207-34d4431101ef",
+    "runId": "ci-swcstudiospace/Cosmo-201-455b1110a112",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

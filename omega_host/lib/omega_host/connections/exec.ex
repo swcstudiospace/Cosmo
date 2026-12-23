@@ -33,6 +33,18 @@ defmodule OmegaHost.Connections.Exec do
   option, which the script reads as `"$1"`, `"$2"` and so on: never
   interpolate a value into the script. Other options are passed to
   `System.cmd/3`.
+
+  The argv carries a `"sh"` placeholder as `$0`, so the first `:args`
+  element is `"$1"`. Callers that already supplied positional
+  parameters through the script string (or relied on `$0`/`$1`
+  numbering without it) see shifted positions — pass parameters via
+  `:args` instead.
+
+  Warning: `:args` values are argv entries of both `timeout` and
+  `sh -c`, so any local user can read them from `ps` or
+  `/proc/<pid>/cmdline` while the command runs. Never pass a secret
+  through `:args`; deliver it via stdin, a `0600` file, or extract it
+  inside the script (as the Ultrathink helper does).
   """
   def shell(script, timeout_s, opts \\ []) do
     {args, opts} = Keyword.pop(opts, :args, [])

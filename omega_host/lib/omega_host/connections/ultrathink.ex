@@ -31,13 +31,38 @@ defmodule OmegaHost.Connections.Ultrathink do
   # file, and a missing or unreadable key stops before any request. It
   # reaches curl through `printf`, a shell builtin, so it is never an
   # argument of any process.
+  #
+  # Env-file value handling mirrors the service loader for the common
+  # forms: only a trailing CR (CRLF endings) is stripped, surrounding
+  # whitespace is trimmed, and matching surrounding single or double
+  # quotes are stripped. A value that is then empty, or contains
+  # whitespace or control characters, is rejected (exit 3) rather than
+  # sent verbatim — inline comments after a value therefore fail
+  # closed instead of being sent as part of the key, and no CR/LF can
+  # inject extra headers through the `printf` below.
   @request_script """
-  line=$(sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' -- "$1" | tail -n 1 | tr -d '\\r')
+  cr=$(printf '\\r')
+  line=$(sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' -- "$1" | tail -n 1)
+  line=${line%"$cr"}
   key=${line#*=}
+  key=$(printf '%s' "$key" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  dq='"'
+  sq="'"
+  case "$key" in
+    "$dq"*"$dq") key=${key#"$dq"}; key=${key%"$dq"} ;;
+    "$sq"*"$sq") key=${key#"$sq"}; key=${key%"$sq"} ;;
+  esac
+  key=$(printf '%s' "$key" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
   if [ -z "$key" ]; then
     echo "no Ultrathink connector key readable in $1"
     exit 3
   fi
+  case "$key" in
+    *[! -~]*|*[[:space:]]*)
+      echo "Ultrathink connector key in $1 is not a single printable token"
+      exit 3
+      ;;
+  esac
   printf 'x-connector-key: %s\\n' "$key" |
     sudo -n curl -s -m 90 #{@tls_flags} -X POST \\
       -H 'Content-Type: application/json' \\
@@ -97,15 +122,20 @@ defmodule OmegaHost.Connections.Ultrathink do
     url = Connections.cfg(:ultrathink_url, @url)
 
     with :ok <- check_loopback(url) do
+      suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+
       path =
         Path.join(
           System.tmp_dir!(),
-          "omega-connections-ultrathink-#{System.unique_integer([:positive])}.json"
+          "omega-connections-ultrathink-#{suffix}.json"
         )
 
-      File.write!(path, payload)
+      # Exclusive creation under an unguessable name, mode 0600: a local
+      # user can neither pre-plant/symlink this path nor read the body.
+      File.write!(path, payload, [:exclusive, mode: 0o600])
 
       try do
+        File.chmod!(path, 0o600)
         Exec.shell(@request_script, 120, args: [env_file, url, path])
       after
         File.rm(path)
@@ -113,10 +143,22 @@ defmodule OmegaHost.Connections.Ultrathink do
     end
   end
 
-  # The connector key may only ever be sent to this host's own endpoint.
+  # The connector key may only ever be sent to this host's own endpoint:
+  # exactly `https://127.0.0.1:8795/mcp` — no other port or path, and
+  # no query, fragment or userinfo that could redirect it elsewhere on
+  # loopback.
   defp check_loopback(url) do
     case URI.new(url) do
-      {:ok, %URI{scheme: "https", host: "127.0.0.1", userinfo: nil}} ->
+      {:ok,
+       %URI{
+         scheme: "https",
+         host: "127.0.0.1",
+         port: 8795,
+         path: "/mcp",
+         query: nil,
+         fragment: nil,
+         userinfo: nil
+       }} ->
         :ok
 
       _ ->
