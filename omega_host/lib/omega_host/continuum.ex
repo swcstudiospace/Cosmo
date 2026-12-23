@@ -1,6 +1,6 @@
 defmodule OmegaHost.Continuum do
   @moduledoc """
-  The Graph Phase Continuum inside the Omega Prime host (Wave 3).
+  The Graph Phase Continuum inside the Cosmo host (Wave 3).
 
   Kernel SPEC 1.0.0 / phase machine 1.1.0: every continuum node is an
   OTP process (`OmegaHost.Continuum.Node`) running the kernel phase

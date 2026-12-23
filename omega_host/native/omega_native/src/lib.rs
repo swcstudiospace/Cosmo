@@ -1,4 +1,4 @@
-//! Omega Prime native core — the Rust side of the NIF boundary (ADR-001 §1–§2).
+//! Cosmo native core — the Rust side of the NIF boundary (ADR-001 §1–§2).
 //!
 //! Discipline: pure, bounded, fast functions on regular schedulers; slow
 //! bounded compute on a dirty CPU scheduler; panics contained at the
