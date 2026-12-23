@@ -1,0 +1,326 @@
+defmodule OmegaHost.EventCurrents.CheckpointTest do
+  @moduledoc """
+  The checkpoint verifier's pure core and the three-layer LAND guard
+  it feeds (design §4): the verifier — not the consumer — writes the
+  evidence; a claimed position the independent read does not confirm
+  fails; a non-zero gap fails; a self-scored pass never satisfies the
+  outcome-typed guard; the [PROPOSED] checkpoint monotonicity domain
+  check refuses regressions and silent gaps.
+
+  The plane lookups are injected (the K11 test's shape), so every
+  layer is proven in the plane-disabled suite.
+  """
+  use ExUnit.Case, async: true
+
+  alias OmegaHost.Continuum.Machine
+  alias OmegaHost.EventCurrents.Checkpoint
+  alias OmegaHost.Learning.LandGuard
+
+  @node "event-currents/orders/epoch-billing-1"
+  @at "2026-12-24T00:00:00.000Z"
+
+  defp input(overrides \\ %{}) do
+    Map.merge(
+      %{
+        "stream_subject" => "orders.events",
+        "epoch_node_id" => @node,
+        "subscription" => "sub-billing",
+        "window_start" => 0,
+        "window_end" => 100,
+        "claimed" => %{"stream_seq" => 500, "consumer_seq" => 100},
+        "observed" => %{"stream_seq" => 500, "consumer_seq" => 100},
+        "previous" => nil,
+        "at" => @at
+      },
+      overrides
+    )
+  end
+
+  defp active_machine do
+    m = Machine.new(@node, "epoch: epoch-billing-1", "currents-tests")
+    {:ok, m, _} = Machine.send(m, %{"type" => "ACTIVATE", "at" => @at})
+    m
+  end
+
+  # An in-memory evidence store behind the verifier's seams: seeded
+  # receipts resolve, seeded outcomes are fetchable, everything else
+  # is unresolvable / absent — the ledger's behaviour, in miniature.
+  defp memory_seams do
+    {:ok, agent} = Agent.start_link(fn -> %{"receipts" => %{}, "outcomes" => %{}} end)
+
+    seed = fn receipt_id, verification ->
+      outcome = Checkpoint.outcome_attrs(verification, receipt_id, @node)
+
+      Agent.update(agent, fn s ->
+        %{
+          s
+          | "receipts" => Map.put(s["receipts"], receipt_id, verification),
+            "outcomes" => Map.put(s["outcomes"], receipt_id, outcome)
+        }
+      end)
+
+      :ok
+    end
+
+    resolve = fn ref ->
+      case LandGuard.outcome_id_from_ref(ref) do
+        id when is_binary(id) ->
+          if Agent.get(agent, &Map.has_key?(&1["receipts"], id)), do: {:ok, id}, else: :unresolvable
+
+        _ ->
+          :unresolvable
+      end
+    end
+
+    outcome_fun = fn id ->
+      case Agent.get(agent, &Map.fetch(&1["outcomes"], id)) do
+        {:ok, outcome} -> {:ok, outcome}
+        :error -> :none
+      end
+    end
+
+    [
+      seed_fun: seed,
+      resolve_fun: resolve,
+      outcome_fun: outcome_fun,
+      policy_fun: fn _graph -> "outcome-typed" end
+    ]
+  end
+
+  # ----------------------------------------------------------------
+  # Pure core
+
+  test "verify passes when the independent read confirms the claim at the window end, gap zero" do
+    v = Checkpoint.verify(input(%{"receipt_id" => "currents-ckpt-1"}))
+    assert v["verdict"] == "pass"
+    assert v["outcome"] == "pass"
+    assert v["failing"] == []
+    assert v["gap"] == 0
+    assert v["tool"] == "event-currents.checkpoint"
+
+    detail = v["detail"]
+    assert detail["stream_subject"] == "orders.events"
+    assert detail["claimed_consumer_seq"] == 100
+    assert detail["observed_consumer_seq"] == 100
+    assert detail["window_start"] == 0
+    assert detail["window_end"] == 100
+
+    # The proven checkpoint is a registry-shaped row: progress in
+    # receipts/registry rows, not in any machine field.
+    row = v["checkpoint"]
+    assert row["epoch_node_id"] == @node
+    assert row["subscription"] == "sub-billing"
+    assert row["stream_seq"] == 500
+    assert row["consumer_seq"] == 100
+    assert row["receipt_id"] == "currents-ckpt-1"
+    assert row["checkpoint_at"] == @at
+  end
+
+  test "verify fails when the consumer's claim does not match the independent read" do
+    v = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 500, "consumer_seq" => 100},
+                                  "observed" => %{"stream_seq" => 498, "consumer_seq" => 98}}))
+    assert v["verdict"] == "fail"
+    assert "claimed-matches-observed" in v["failing"]
+    assert v["checkpoint"] == nil
+  end
+
+  test "verify fails on a non-zero delivery gap — delivery has not reached the window end" do
+    v = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
+                                  "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}}))
+    assert v["verdict"] == "fail"
+    assert v["gap"] == 10
+    assert "window-complete" in v["failing"]
+    assert Checkpoint.block_reason(v) =~ "window-complete"
+  end
+
+  test "outcome_attrs: the verifier scores as verifier, the outcome id is the receipt id" do
+    v = Checkpoint.verify(input())
+    attrs = Checkpoint.outcome_attrs(v, "currents-ckpt-1", @node)
+    assert attrs["outcome_id"] == "currents-ckpt-1"
+    assert attrs["scorer_kind"] == "verifier"
+    assert attrs["scorer_id"] == "event-currents.checkpoint-verifier"
+    assert attrs["verdict"] == "pass"
+    assert {:ok, validated} = OmegaHost.Learning.Outcome.validate(attrs)
+    assert validated["score"] == 1.0
+  end
+
+  # ----------------------------------------------------------------
+  # [PROPOSED] checkpoint monotonicity — domain check, not kernel law
+
+  test "[PROPOSED] monotonicity: a regression in proven consumer_seq is refused" do
+    previous = %{"consumer_seq" => 100}
+    assert {:refused, why} = Checkpoint.monotonicity_check(previous, 100, 100)
+    assert why =~ "PROPOSED checkpoint monotonicity"
+    assert {:refused, _} = Checkpoint.monotonicity_check(previous, 100, 90)
+    assert :ok = Checkpoint.monotonicity_check(previous, 100, 140)
+    assert :ok = Checkpoint.monotonicity_check(nil, 0, 0)
+  end
+
+  test "[PROPOSED] monotonicity: a window that does not start at the predecessor's proven end is a silent gap, refused" do
+    previous = %{"consumer_seq" => 100}
+    assert {:refused, why} = Checkpoint.monotonicity_check(previous, 105, 140)
+    assert why =~ "silent gap"
+  end
+
+  test "[PROPOSED] monotonicity: verify itself fails a regressing epoch, and monotone_sequence? reads rows" do
+    v =
+      Checkpoint.verify(
+        input(%{
+          "previous" => %{"consumer_seq" => 100},
+          "window_start" => 100,
+          "window_end" => 100,
+          "claimed" => %{"stream_seq" => 500, "consumer_seq" => 100},
+          "observed" => %{"stream_seq" => 500, "consumer_seq" => 100}
+        })
+      )
+
+    assert v["verdict"] == "fail"
+    assert "checkpoint-monotonicity" in v["failing"]
+
+    assert Checkpoint.monotone_sequence?([%{"consumer_seq" => 100}, %{"consumer_seq" => 140}])
+    refute Checkpoint.monotone_sequence?([%{"consumer_seq" => 100}, %{"consumer_seq" => 100}])
+    refute Checkpoint.monotone_sequence?([%{"consumer_seq" => 140}, %{"consumer_seq" => 100}])
+  end
+
+  # ----------------------------------------------------------------
+  # The three-layer LAND guard over a pure machine
+
+  defp fixed_guard(outcome_result, policy \\ "outcome-typed") do
+    [
+      resolve_fun: fn _ref -> {:ok, "currents-ckpt-x"} end,
+      policy_fun: fn _graph -> policy end,
+      outcome_fun: fn _id -> outcome_result end
+    ]
+  end
+
+  defp outcome(overrides) do
+    {:ok, Map.merge(%{"verdict" => "pass", "scorer_kind" => "verifier"}, overrides)}
+  end
+
+  test "land: an empty ref is refused at the machine layer, machine unchanged" do
+    m = active_machine()
+    assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, "")
+    assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, nil)
+  end
+
+  test "land: a fabricated ref is refused at the driver layer, machine unchanged" do
+    m = active_machine()
+    opts = [resolve_fun: fn _ref -> :unresolvable end]
+    assert {:refused, "evidence ref does not resolve", ^m} = Checkpoint.land(m, "ledger://receipts/nope", opts)
+  end
+
+  test "land: a real ref with verifier-pass outcome-typed evidence lands" do
+    m = active_machine()
+
+    assert {:ok, landed, record} =
+             Checkpoint.land(m, "ledger://receipts/currents-ckpt-x", fixed_guard(outcome(%{})))
+
+    assert Machine.state(landed) == "landed"
+    assert record["event"] == "LAND"
+  end
+
+  test "checkpoint verifier independence: a self-reported checkpoint without a verifier receipt cannot land" do
+    m = active_machine()
+    ref = "ledger://receipts/consumer-self-report-1"
+
+    # The consumer's own pass, scored by itself: stored, never sufficient.
+    assert {:refused, why, ^m} =
+             Checkpoint.land(m, ref, fixed_guard(outcome(%{"scorer_kind" => "self", "scorer_id" => "consumer-billing"})))
+
+    assert why =~ "A-1"
+
+    # No outcome row at all behind the ref (a bare receipt / a claim
+    # with no verifier behind it): also refused.
+    assert {:refused, _, ^m} = Checkpoint.land(m, ref, fixed_guard(:none))
+
+    # A verifier fail and a partial are refused too.
+    assert {:refused, _, ^m} = Checkpoint.land(m, ref, fixed_guard(outcome(%{"verdict" => "fail"})))
+    assert {:refused, _, ^m} = Checkpoint.land(m, ref, fixed_guard(outcome(%{"verdict" => "partial"})))
+    assert Machine.state(m) == "active"
+    assert length(Machine.history(m)) == 1
+  end
+
+  test "land: a graph with no outcome-typed policy keeps the existence policy exactly" do
+    m = active_machine()
+    assert {:ok, landed, _record} = Checkpoint.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+    assert Machine.state(landed) == "landed"
+  end
+
+  # ----------------------------------------------------------------
+  # Verify + land / block, and progress-in-receipts-not-state
+
+  test "verify_and_land: a passing verification seeds verifier evidence and lands the epoch" do
+    m = active_machine()
+    opts = [receipt_id: "currents-ckpt-pass-1"] ++ memory_seams()
+
+    assert {:ok, landed, result} = Checkpoint.verify_and_land(m, input(), opts)
+    assert Machine.state(landed) == "landed"
+    assert result["evidence_ref"] == "ledger://receipts/currents-ckpt-pass-1"
+    assert result["verification"]["verdict"] == "pass"
+    assert result["record"]["event"] == "LAND"
+  end
+
+  test "progress lives in receipts/registry rows, never in machine state" do
+    m = active_machine()
+    opts = [receipt_id: "currents-ckpt-pass-2"] ++ memory_seams()
+
+    assert {:ok, landed, result} = Checkpoint.verify_and_land(m, input(), opts)
+
+    # The machine context gained only the kernel's own evidenceRef —
+    # no progress/checkpoint/consumer_seq field of any kind.
+    assert Enum.sort(Map.keys(landed["context"])) ==
+             ["evidenceRef", "history", "nodeId", "owner", "title"]
+
+    refute Map.has_key?(landed["context"], "consumer_seq")
+    refute Map.has_key?(landed["context"], "checkpoint")
+
+    # The progress is in the verification detail (the receipt body)
+    # and in the proven checkpoint registry row.
+    assert result["verification"]["detail"]["observed_consumer_seq"] == 100
+    assert result["verification"]["checkpoint"]["consumer_seq"] == 100
+    assert result["verification"]["checkpoint"]["receipt_id"] == "currents-ckpt-pass-2"
+  end
+
+  test "verify_and_land: a gapped verification BLOCKs the epoch — held with origin, never failed, never landed" do
+    m = active_machine()
+    opts = [receipt_id: "currents-ckpt-fail-1"] ++ memory_seams()
+
+    gapped =
+      input(%{"claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
+              "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}})
+
+    assert {:blocked, held, result} = Checkpoint.verify_and_land(m, gapped, opts)
+    assert Machine.state(held) == "held"
+    assert held["context"]["holdOrigin"] == "active"
+    assert held["context"]["holdReason"] =~ "window-complete"
+    assert result["record"]["event"] == "BLOCK"
+    assert result["verification"]["verdict"] == "fail"
+
+    # The block is a hold, not an end: RESUME returns to active and a
+    # completed window verifies and lands.
+    {:ok, resumed, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:01:00.000Z"})
+    assert Machine.state(resumed) == "active"
+
+    opts2 = [receipt_id: "currents-ckpt-pass-3"] ++ memory_seams()
+    assert {:ok, landed, _} = Checkpoint.verify_and_land(resumed, input(), opts2)
+    assert Machine.state(landed) == "landed"
+  end
+
+  test "verify_and_land: a BLOCK out of a gate keeps the gate question and the gated origin" do
+    m = active_machine()
+    {:ok, gated, _} = Machine.send(m, %{"type" => "GATE", "question" => "admit consumer?", "at" => "2026-12-24T00:00:30.000Z"})
+
+    opts = [receipt_id: "currents-ckpt-fail-gated"] ++ memory_seams()
+
+    gapped =
+      input(%{"claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
+              "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}})
+
+    assert {:blocked, held, _result} = Checkpoint.verify_and_land(gated, gapped, opts)
+    assert held["context"]["holdOrigin"] == "gated"
+    assert held["context"]["gateQuestion"] == "admit consumer?"
+
+    {:ok, back, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:02:00.000Z"})
+    assert Machine.state(back) == "gated"
+  end
+end
