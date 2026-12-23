@@ -405,8 +405,11 @@ defmodule OmegaHost.DataMesh do
   Drive one kernel event on a live mesh node through the Driver.
   F-72: LAND events are refused here outright — only `land/3` (land
   token, content binding, bound verdict/expiry checks, single-use
-  consumption) may land a release — and BLOCK events require the
-  `block/3` credential path.
+  consumption) may land a release. Every other event (ACTIVATE,
+  GATE, GATE_APPROVE, GATE_REJECT, HOLD, BLOCK, RESUME, REPROPOSE)
+  requires the same land/registrar credential as `block/3` and
+  `land/3`, fail-closed: an unauthenticated caller can neither
+  resume a quality BLOCK nor self-approve a gate.
   """
   def transition(node_id, event, opts \\ []) do
     type = event_type(event)
@@ -414,6 +417,9 @@ defmodule OmegaHost.DataMesh do
     cond do
       type == "LAND" ->
         {:refused, "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
+
+      not land_authorized?(opts) ->
+        {:refused, "transition authorization required: a land/registrar credential is required for every data-mesh event"}
 
       type == "BLOCK" ->
         block(node_id, event["reason"] || event[:reason], opts)

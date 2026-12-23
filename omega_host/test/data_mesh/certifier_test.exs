@@ -483,7 +483,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     refute_received {:revoked, _}
   end
 
-  test "F-34/F-67: huge freshness threshold is vacuous; error_count >= 0 is not; untrusted never passes" do
+  test "F-34/F-67: huge freshness threshold and count >= 0 bounds are vacuous; untrusted never passes" do
     weak = Jason.encode!(%{"checks" => [%{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 1_000_000_000}]})
     cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{"freshness_minutes" => 12}))
     assert cert["verdict"] == "fail"
@@ -491,7 +491,11 @@ defmodule OmegaHost.DataMesh.CertifierTest do
 
     legit = Jason.encode!(%{"checks" => [%{"name" => "errors", "metric" => "error_count", "op" => ">=", "threshold" => 0}]})
     legit_cert = Certifier.certify(Map.put(input(), "contract_content", legit), trusted_opts(%{"error_count" => 3}))
-    refute "vacuous-contract-check" in legit_cert["failing"]
+    assert "vacuous-contract-check" in legit_cert["failing"]
+
+    counted = Jason.encode!(%{"checks" => [%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 0}]})
+    counted_cert = Certifier.certify(Map.put(input(), "contract_content", counted), trusted_opts(%{"row_count" => 3}))
+    assert "vacuous-contract-check" in counted_cert["failing"]
 
     untrusted = Certifier.certify(input(), Keyword.delete(trusted_opts(), :measurement_fun))
     assert untrusted["verdict"] == "fail"
@@ -562,8 +566,21 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
     opts = [node_id: @node, contract_fun: fn _contract_id -> {:ok, registered_row()} end]
     cert = Certifier.certify(Map.put(input(), "data_content", data), opts)
-    assert cert["detail"]["measurements_trusted"] == true
-    assert cert["verdict"] == "pass"
-    assert Certifier.outcome_attrs(cert, "mesh-cert-default", @node)["scorer_kind"] == "verifier"
+    # No configured trusted measurer: caller-supplied content alone
+    # never earns verifier trust, so certification fails closed.
+    assert cert["detail"]["measurements_trusted"] == false
+    assert cert["verdict"] == "fail"
+    assert Certifier.outcome_attrs(cert, "mesh-cert-default", @node)["scorer_kind"] == "self"
+  end
+
+  test "future timestamps are unmeasurable; empty/error rows count as errors" do
+    future = Jason.encode!([%{"id" => "1", "at" => "2999-01-01T00:00:00.000Z"}])
+    assert Certifier.default_measurer(future, contract()["checks"]) == :error
+
+    dirty = Jason.encode!([%{}, %{"id" => nil}, nil, %{"id" => "2"}])
+    assert {:ok, m} = Certifier.default_measurer(dirty, [%{"metric" => "error_count"}, %{"metric" => "completeness_ratio"}])
+    assert m["error_count"] == 3
+    assert m["completeness_ratio"] < 1.0
+    assert m["row_count"] == 4
   end
 end

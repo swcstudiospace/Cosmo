@@ -326,6 +326,11 @@ defmodule OmegaHost.DataMeshTest do
     assert why2 =~ "authorization"
     assert {:refused, why3} = DataMesh.block(@release, "x")
     assert why3 =~ "authorization"
+
+    for type <- ["ACTIVATE", "GATE", "GATE_APPROVE", "GATE_REJECT", "HOLD", "RESUME", "REPROPOSE"] do
+      assert {:refused, why} = DataMesh.transition(@release, %{"type" => type})
+      assert why =~ "authorization"
+    end
   end
 
   test "F-78: release_node_parts returns an integer version feeding correction_release/3" do

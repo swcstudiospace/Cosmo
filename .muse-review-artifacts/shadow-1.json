@@ -1,16 +1,16 @@
 {
-  "briefHash": "68c182e2581abc9b20be9b6a63623b2fb3afa9d230178f554e4446a4096a7ef4",
+  "briefHash": "73ae286a5060b0ed2e92c328b0b8f866013cb0418c1ce2f1c787adec8f10f07f",
   "verdict": {
-    "briefHash": "68c182e2581abc9b20be9b6a63623b2fb3afa9d230178f554e4446a4096a7ef4",
+    "briefHash": "73ae286a5060b0ed2e92c328b0b8f866013cb0418c1ce2f1c787adec8f10f07f",
     "repo": "swcstudiospace/Cosmo",
     "pr": 202,
-    "headSha": "75a8fcdeddc05d26d137190fc9a11e00c2b26ba3",
+    "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 6,
       "openMinors": 2,
       "openNits": 0,
       "minorDeduction": 1,
@@ -25,16 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "75a8fcdeddc05d26d137190fc9a11e00c2b26ba3",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
-        },
-        "title": "The shipped default measurer is self-attested: measurements are derived solely from publisher-supplied data_content, including freshness_minutes computed from embedded timestamps (clamped to 0 for fut",
-        "body": "The shipped default measurer is self-attested: measurements are derived solely from publisher-supplied data_content, including freshness_minutes computed from embedded timestamps (clamped to 0 for future timestamps) and completeness computed from filled cells in the supplied payload (a JSON scalar measures 1.0). runtime.exs now wires this measurer as the trusted app-env measurer in dev/prod, and certify_and_land_go derives expected hashes from the same input content, so all binding checks compare the publisher's payload against itself. The vacuous-check denylist only covers ratio/percent/freshness metric families, so known supplied metrics such as row_count >= 0 or error_count >= 0 (both emitted by default_measurer) are never flagged vacuous.\n\nChain: 1. Publisher prepares a payload that is stale or incomplete in reality but embeds fresh/future 'at' timestamps and filled cells (or a scalar), so default_measurer yields freshness_minutes=0 and completeness_ratio=1.0. 2. Publisher calls DataMesh.certify_and_land/3 on their release node with that data_content and a contract whose checks use publisher-favourable supplied metrics (e.g. row_count >= 0, not in the vacuous denylist families). 3. certify/2 trusts the app-env measurer wired in runtime.exs, marks measurements_trusted, mints a proof, and seed_evidence stamps scorer_kind=verifier. 4. Expected data/schema hashes are derived from the same input content, so bound_outcome_mismatch and receipt checks pass self-consistently. 5. LandGuard outcome-typed policy accepts the verifier pass and the release LANDs, giving fabricated/stale data the same landed status as independently measured data.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: config/runtime.exs wires Certifier.default_measurer/2 as :data_mesh_measurement_fun in :dev/:prod, making the self-attested pass path reachable as shipped without an operator-configured independent measurer.\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/data_mesh.ex DataMesh.transition/3 refuses LAND and credential-gates BLOCK, but forwards RESUME, GATE_APPROVE, ACTIVATE, HOLD, GATE and REPROPOSE unauthenticated to Driver.tr",
+        "body": "omega_host/lib/omega_host/data_mesh.ex DataMesh.transition/3 refuses LAND and credential-gates BLOCK, but forwards RESUME, GATE_APPROVE, ACTIVATE, HOLD, GATE and REPROPOSE unauthenticated to Driver.transition/3 with opts ignored. A caller can therefore self-approve a gate or resume a quality BLOCK hold without the land/registrar credential required for LAND/BLOCK, negating the gate and quality-hold boundaries.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,16 +42,122 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "75a8fcdeddc05d26d137190fc9a11e00c2b26ba3",
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex default_measurer/2, wired as the trusted measurer in dev/prod by config/runtime.exs, computes freshness_minutes from publisher-supplied embedded timest",
+        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex default_measurer/2, wired as the trusted measurer in dev/prod by config/runtime.exs, computes freshness_minutes from publisher-supplied embedded timestamps as max(now - newest, 0)/60. Future timestamps therefore measure as 0 minutes and pass freshness limits instead of failing measurement; completeness also counts any cell other than nil or empty string (including whitespace) as filled.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex json_rows_stats/1 always reports error_count 0 for measurable data: rows must all be maps, yet errors are counted only for nil/empty-string rows, which",
+        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex json_rows_stats/1 always reports error_count 0 for measurable data: rows must all be maps, yet errors are counted only for nil/empty-string rows, which cannot occur. vacuous_check?/1 also exempts *_count metrics, so tautological checks such as error_count >= 0 and row_count >= 0 pass contract certification.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1 tests ratio-family clauses before percent/freshness clauses, so a percent-domain check like accuracy_pct <= 95 is classified vacuous b",
+        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1 tests ratio-family clauses before percent/freshness clauses, so a percent-domain check like accuracy_pct <= 95 is classified vacuous because accuracy is a ratio fragment, even though a measured 99 would fail it; the substring domain heuristic thus both falsely rejects meaningful checks and, for *_count metrics, admits tautologies.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex certify/2 copies detail row_count verbatim from caller input instead of using the measurer-computed count. Proof-bound verifier evidence in the seeded ",
+        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex certify/2 copies detail row_count verbatim from caller input instead of using the measurer-computed count. Proof-bound verifier evidence in the seeded receipt can therefore state a row count inconsistent with the hashed data_content that is actually landed.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "The added tests run only with the ledger plane disabled and injected seams (omega_host/config/test.exs), leaving enabled-plane paths in DataMesh.land/3, DataMesh.certify_and_land_go/3, Certifier.seed_",
+        "body": "The added tests run only with the ledger plane disabled and injected seams (omega_host/config/test.exs), leaving enabled-plane paths in DataMesh.land/3, DataMesh.certify_and_land_go/3, Certifier.seed_evidence/3 recompute/downgrade, and Registry inserts without coverage in this diff.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_host/lib/omega_host/data_mesh.ex"
         },
-        "title": "DataMesh.transition/3 only refuses LAND outright and credential-gates BLOCK; every other event type (RESUME, GATE_APPROVE, ACTIVATE, HOLD, REPROPOSE) is forwarded unauthenticated to Driver.transition/",
-        "body": "DataMesh.transition/3 only refuses LAND outright and credential-gates BLOCK; every other event type (RESUME, GATE_APPROVE, ACTIVATE, HOLD, REPROPOSE) is forwarded unauthenticated to Driver.transition/3. This negates the certifier's quality BLOCK hold and the gate-approval boundary for any caller able to reach transition/3, while land/3 and block/3 require a land/registrar credential.\n\nChain: 1. A failing certification BLOCKs a release (held, origin recorded) or a release sits in gated state awaiting a reviewer decision. 2. The publisher/attacker calls DataMesh.transition(node_id, %{\"type\" => \"RESUME\"}) or %{\"type\" => \"GATE_APPROVE\"}; event_type is neither LAND nor BLOCK, so no token is checked and Driver.transition drives the event. 3. The quality hold is resumed or the gate self-approved without the land/registrar credential required for BLOCK/LAND. 4. Combined with a certify_and_land pass minted from publisher-controlled content (default measurer finding above) using the publisher's own land token, the node proceeds to LAND with neither an independent measurement nor an independent gate approval.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: the certifier treats BLOCK as the quality-failure hold and gates as reviewer questions, and block/3 plus transition/3's own BLOCK branch require land_authorized?/1, showing RESUME/GATE_APPROVE were left ungated by contrast.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "DataMesh.transition/3 credential-gates only BLOCK and refuses LAND, forwarding RESUME, GATE_APPROVE, ACTIVATE, HOLD and REPROPOSE unauthenticated to Driver.transition/3. Combined with the shipped self",
+        "body": "DataMesh.transition/3 credential-gates only BLOCK and refuses LAND, forwarding RESUME, GATE_APPROVE, ACTIVATE, HOLD and REPROPOSE unauthenticated to Driver.transition/3. Combined with the shipped self-attested measurer, an attacker can erase a certifier BLOCK or self-approve a gate and then mint a verifier pass from their own payload, reaching LAND with neither a genuine quality hold/gate decision nor an independent measurement.\n\nChain: 1. A release is BLOCKed after a failed certification, held awaiting review in gated state, or still proposed. 2. The attacker calls DataMesh.transition/3 with RESUME, GATE_APPROVE, ACTIVATE or REPROPOSE; none is LAND or BLOCK, so no land/registrar token is checked and Driver.transition/3 drives the event, returning the node to active, self-approving the gate, or reproposing and reactivating it. 3. The attacker calls certify_and_land/3 for that node with fabricated data_content and a land token that passes the global land_authorized?/1 check. 4. certify/2 derives measurements with the runtime-wired Certifier.default_measurer/2 from that same publisher-supplied data_content, marks measurements_trusted, and seed_evidence/3 stamps scorer_kind=verifier. 5. certify_and_land_go derives expected_data_hash/expected_schema_hash from the same input content, so outcome/receipt binding checks pass self-consistently and LandGuard accepts the verifier pass. 6. Driver LANDs the release, giving stale or fabricated data landed status and defeating both the BLOCK hold and the gate-approval boundary.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: config/runtime.exs wires Certifier.default_measurer/2 as :data_mesh_measurement_fun in dev/prod (and certify falls back to it), while transition/3's own BLOCK branch and block/3 require land_authorized?/1, showing RESUME/GATE_APPROVE/ACTIVATE/REPROPOSE were left ungated by contrast.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "5e9d6e5c7b7ed2b9d2fc62fdb968be4fe823c687",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
+        },
+        "title": "Even with a release already active, the shipped default measurer lets a publisher manufacture every trusted metric from a single-row payload: completeness is filled cells over only the cells present i",
+        "body": "Even with a release already active, the shipped default measurer lets a publisher manufacture every trusted metric from a single-row payload: completeness is filled cells over only the cells present in the supplied rows, error_count is always 0 for map rows, and freshness_minutes is clamped to 0 for future embedded timestamps. Those values are then stamped verifier-trusted and checked against hashes derived from the same payload.\n\nChain: 1. Publisher prepares a minimal JSON payload such as [{\"id\":\"x\",\"at\":\"2999-01-01T00:00:00Z\"}] regardless of the real dataset's completeness, errors or staleness. 2. measure_rows/json_rows_stats computes completeness as filled/present cells (1.0, since omitted missing fields never enter the denominator) and errors by counting rows in [nil,\"\"]; a map row is never in that list, so error_count is 0. 3. maybe_freshness/2 takes the newest embedded at/timestamp field, computes diff against now and clamps negative values with max(...,0), yielding freshness_minutes=0 for a future timestamp. 4. Because every requested metric is present in the fabricated base map, derive_measurements marks measurements_trusted=true; meaningful thresholds such as completeness_ratio>=0.99, freshness_minutes<=60 and error_count<=0 all pass, and count-family checks such as row_count/error_count are exempt from the vacuous-check denylist. 5. certify/2 mints a proof over these measurements and seed_evidence/3 stamps a verifier outcome when the presented contract matches its registered row. 6. certify_and_land_go derives expected data/schema hashes from the same supplied content, so bound_outcome_mismatch, outcome_hash_mismatch and receipt checks pass self-consistently. 7. LandGuard accepts the verifier pass and the fabricated release LANDs through Driver.transition/3.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: config/runtime.exs wires Certifier.default_measurer/2 as the trusted app-env measurer in dev/prod, and trusted_measurement_fun/1 additionally falls back to default_measurer/2 when no measurer is configured, making this metric-forgery path reachable as shipped.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -68,12 +170,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 8 files"
+        "detail": "4 parts across 9 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 3 confidence 0.7"
       },
       {
         "stage": "claude",
@@ -93,7 +195,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -202,14 +304,14 @@
         }
       ]
     },
-    "synthesisAt": 1798054984806,
-    "signature": "f903fdc65357b6d757092bb783ee40652a2259922e3d007890775eac62a18c3a"
+    "synthesisAt": 1798055572929,
+    "signature": "bb3ca57be0407cc88ceed0a040d742f998765aaeead628e226322854228281d8"
   },
   "panelScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 6,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -222,11 +324,11 @@
   "incumbentScore": {
     "score": 0,
     "rubricVersion": "v2",
-    "openBlockers": 1,
-    "openMajors": 7,
-    "openMinors": 6,
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -244,7 +346,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -255,24 +357,23 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_host/lib/omega_host/data_mesh.ex|security|DataMesh.transition/3 only refuses LAND outright and credential-gates BLOCK; every other event type (RESUME, GATE_APPROV",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The shipped default measurer is self-attested: measurements are derived solely from publisher-supplied data_content, inc"
+      "omega_host/lib/omega_host/data_mesh.ex|security|DataMesh.transition/3 credential-gates only BLOCK and refuses LAND, forwarding RESUME, GATE_APPROVE, ACTIVATE, HOLD and ",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Even with a release already active, the shipped default measurer lets a publisher manufacture every trusted metric from ",
+      "|correctness|The added tests run only with the ledger plane disabled and injected seams (omega_host/config/test.exs), leaving enabled",
+      "|correctness|omega_host/lib/omega_host/data_mesh.ex DataMesh.transition/3 refuses LAND and credential-gates BLOCK, but forwards RESUM",
+      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex certify/2 copies detail row_count verbatim from caller input instead of",
+      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex default_measurer/2, wired as the trusted measurer in dev/prod by config",
+      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex json_rows_stats/1 always reports error_count 0 for measurable data: row",
+      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1 tests ratio-family clauses before percent/freshness cl"
     ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/data_mesh.ex|correctness|Live pass path revokes the outcome before Driver LAND: certify_and_land_go calls revoke_outcome(receipt_id) and only the",
-      "omega_host/lib/omega_host/data_mesh.ex|correctness|land_authorized?/1 picks only the FIRST binary among [opts[:land_token], opts[:registrar_token]] via Enum.find, so if a ",
-      "omega_host/lib/omega_host/data_mesh.ex|correctness|valid_segment! regex ~r/\\A[^\\s'\";\\\\\\x00-\\x1F\\x7F]+\\z/ still allows characters such as parentheses, commas, dashes starti",
-      "omega_host/lib/omega_host/data_mesh.ex|security|consume_evidence_ref/1 in DataMesh returns :ok when outcome_id_from_ref yields nil/non-binary (receipt-only refs), so si",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|certify/2 vacuous_check? heuristic is a denylist keyed on metric substrings: a vacuous check on metric 'null_rate' with ",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|recompute_contract_verified/2 at seed time calls fetch_registered_row([], ...) with empty opts, so trusted_contract_fun ",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Shipped default measurer lets publisher-shaped data manufacture passing quality metrics: completeness is computed over e",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|default_measurer/measure_rows treats a scalar JSON document and non-JSON text as rows: completeness is nonblank/total li",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|outcome_binding_mismatch/2 accepts an outcome as bound if node_id appears anywhere in evidence_refs, but evidence_refs a",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|test_seams_allowed?/0 checks Code.ensure_loaded?(Mix) and Mix.env() == :test — in a release build Mix may still be loada",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|trusted_measurement_fun/1 prefers Application env :data_mesh_measurement_fun unconditionally, and runtime.exs now sets i",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|verify_registered_contract builds {digest_ok, path_ok} with `(is_binary(path) and path != \"\" and row_path != path) |> Ke",
-      "omega_host/lib/omega_host/data_mesh/data_mesh.ex|security|DataMesh.transition/3 requires a credential for BLOCK and refuses LAND outright, but forwards every other live event (AC",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registry.valid_text!/2 rejects quotes/backslash/semicolon but allows newlines via \\x00-\\x1F? It does reject controls inc"
+      "omega_host/config/runtime.exs|security|runtime.exs wires Certifier.default_measurer/2 as the trusted :data_mesh_measurement_fun in dev/prod, and trusted_measur",
+      "omega_host/lib/omega_host/data_mesh.ex|security|DataMesh.transition/3 credential-gates only BLOCK and refuses LAND; every other event (RESUME, GATE_APPROVE, ACTIVATE, H",
+      "omega_host/lib/omega_host/data_mesh.ex|security|Unauthenticated lifecycle transitions compose with the shipped self-attested measurer and same-content hash binding to d",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|json_rows_stats/1 always reports error_count=0 because it counts rows that are nil or empty-string after requiring every",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|maybe_freshness/2 clamps future embedded timestamps to zero minutes via max(DateTime.diff(now, newest), 0), so future-da",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|vacuous_check?/1 exempts count metrics from the generic tautology rules, so checks such as row_count >= 0 or error_count",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The default measurer structurally manufactures passing values for the metrics contracts most commonly check, and the vac"
     ]
   },
   "perLens": [
@@ -285,9 +386,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 6,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -313,7 +414,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-202-75a8fcdeddc0",
+    "runId": "ci-swcstudiospace/Cosmo-202-5e9d6e5c7b7e",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

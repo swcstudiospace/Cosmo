@@ -373,6 +373,9 @@ defmodule OmegaHost.DataMesh.Certifier do
       percent? and op in ["<=", "<"] -> if(op == "<=", do: t >= 100, else: t > 100)
       freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
       freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      # Count metrics are non-negative too: row_count >= 0 /
+      # error_count >= 0 can never fail and certify nothing.
+      count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       # Generic fail-closed: a lower bound at/below zero on any non-count
       # metric, or an upper bound >= 1e6 on any non-large-domain metric,
       # is tautological regardless of the metric's (novel) name.
@@ -522,10 +525,15 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   defp seams_allowed?, do: test_seams_allowed?()
 
+  # Fail-closed: no app-env measurer (and no test-seam measurer)
+  # means no trusted measurements — never fall back to
+  # default_measurer/2, which derives values solely from
+  # caller-supplied data_content and so cannot earn verifier trust.
   defp trusted_measurement_fun(opts) do
-    Application.get_env(:omega_host, :data_mesh_measurement_fun) ||
-      if(seams_allowed?(), do: opts[:measurement_fun]) ||
-      &default_measurer/2
+    case Application.get_env(:omega_host, :data_mesh_measurement_fun) do
+      fun when is_function(fun) -> fun
+      _ -> if(seams_allowed?(), do: opts[:measurement_fun])
+    end
   end
 
   @doc """
@@ -543,22 +551,26 @@ defmodule OmegaHost.DataMesh.Certifier do
         :error
 
       {rows, completeness, errors, count} ->
-        base =
-          %{
-            "completeness_ratio" => completeness,
-            "completeness" => completeness,
-            "row_count" => count,
-            "record_count" => count,
-            "error_count" => errors,
-            "data_size_bytes" => byte_size(data),
-            "size_bytes" => byte_size(data)
-          }
-          |> maybe_freshness(rows)
+        base0 = %{
+          "completeness_ratio" => completeness,
+          "completeness" => completeness,
+          "row_count" => count,
+          "record_count" => count,
+          "error_count" => errors,
+          "data_size_bytes" => byte_size(data),
+          "size_bytes" => byte_size(data)
+        }
 
-        requested =
-          (checks || []) |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
+        case maybe_freshness(base0, rows) do
+          :error ->
+            :error
 
-        if Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
+          base ->
+            requested =
+              (checks || []) |> Enum.map(&(&1["metric"] || &1[:metric])) |> Enum.filter(&is_binary/1)
+
+            if Enum.all?(requested, &Map.has_key?(base, &1)), do: {:ok, base}, else: :error
+        end
     end
   end
 
@@ -577,17 +589,44 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp json_rows_stats(rows) do
-    if rows == [] or not Enum.all?(rows, &is_map/1) do
+    if rows == [] do
       :error
     else
-      cells = Enum.flat_map(rows, &Map.values/1)
+      # Schema = union of keys over map rows. Every row (non-map,
+      # empty-map, or missing keys) contributes (columns - filled)
+      # blank cells to the completeness denominator; a row is an
+      # error when it is not a map, is empty/all-blank, or carries
+      # any nil/"" value — so error_count can be non-zero.
+      columns =
+        rows
+        |> Enum.filter(&is_map/1)
+        |> Enum.flat_map(&Map.keys/1)
+        |> Enum.uniq()
 
-      if cells == [] do
+      if columns == [] do
         :error
       else
-        filled = Enum.count(cells, &(&1 not in [nil, ""]))
-        completeness = filled / length(cells)
-        errors = Enum.count(rows, &(&1 not in [nil, ""]) |> Kernel.not())
+        blank? = &(&1 in [nil, ""])
+
+        filled =
+          Enum.reduce(rows, 0, fn
+            %{} = row -> Enum.count(Map.values(row), &(not blank?.(&1)))
+            _ -> 0
+          end)
+
+        total = length(rows) * length(columns)
+        completeness = filled / total
+
+        errors =
+          Enum.count(rows, fn
+            %{} = row ->
+              row == %{} or Enum.all?(Map.values(row), blank?) or
+                Enum.any?(Map.values(row), blank?)
+
+            _ ->
+              true
+          end)
+
         {rows, completeness, errors, length(rows)}
       end
     end
@@ -617,8 +656,16 @@ defmodule OmegaHost.DataMesh.Certifier do
 
       _ ->
         newest = Enum.max_by(stamps, &DateTime.to_unix(&1, :second))
-        minutes = max(DateTime.diff(DateTime.utc_now(), newest, :second), 0) / 60
-        Map.merge(base, %{"freshness_minutes" => minutes, "freshness" => minutes})
+        diff = DateTime.diff(DateTime.utc_now(), newest, :second)
+
+        # Future-dated rows are unmeasurable, never freshness 0:
+        # signal :error so default_measurer/2 fails closed.
+        if diff < 0 do
+          :error
+        else
+          minutes = diff / 60
+          Map.merge(base, %{"freshness_minutes" => minutes, "freshness" => minutes})
+        end
     end
   end
 
