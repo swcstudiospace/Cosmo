@@ -1,0 +1,336 @@
+defmodule OmegaHost.EventCurrents do
+  @moduledoc """
+  The Event Currents Continuum (W1 design, built in W4): a domain
+  layer on the existing continuum kernel. It adds **no state and no
+  event** — the travellers (stream definitions, subscriptions,
+  consumer progress, relays) move through the kernel's five states on
+  its nine events, driven through `OmegaHost.Continuum.Driver` under
+  the SPEC §6 discipline, exactly like every other continuum in this
+  host.
+
+  ## Shape
+
+  One graph per stream: graph id `event-currents/<stream>`, node ids
+  `<graph>/<node>` in the design's shapes —
+
+    * `stream`       — `event-currents/<stream>/stream`
+    * `subscription` — `event-currents/<stream>/sub-<consumer>`
+    * `epoch`        — `event-currents/<stream>/epoch-<consumer>-<n>`
+    * `relay`        — `event-currents/<stream>/relay-<name>`
+
+  Node type is carried in the node id and in the registry row
+  (`OmegaHost.EventCurrents.Registry`), and in the machine context's
+  existing `title` (see `node_spec/1`) — the kernel context shape is
+  unchanged, and no kernel module is modified.
+
+  One host convention shapes the wiring: `Continuum.graph_of/1`
+  takes a node id's **first segment** as its ledger graph key, so
+  every currents node carries the ledger graph key `event-currents`,
+  and the currents' outcome-typed evidence policy is declared on
+  that key as well as on each stream graph — that is what makes the
+  *default* `OmegaHost.Learning.LandGuard` lookup (the one the
+  harness's own LAND path uses) enforce the policy for every
+  currents node. The stream graph remains the currents' conformance
+  scope: the `event-currents/` prefix.
+
+  ## Rules the layer enforces
+
+    * **Only `epoch` nodes LAND** in this build (`land/2`,
+      `verify_and_land_epoch/3` refuse stream, subscription and
+      relay nodes before any guard runs). A current is long-lived
+      and never "finishes": what lands is a bounded epoch, with an
+      independently verified checkpoint. (The design §2 retirement
+      LAND for a drained stream / fulfilled subscription is not
+      exercised by this build's LAND path — see the W4 summary's
+      honest limits.)
+    * **Consumer progress is evidence, not state.** Checkpoints live
+      in receipts and in `continuum_current_checkpoints` registry
+      rows; the machine never gains a progress field or a sixth
+      state to hold it.
+    * **A stalled or blocked current is a hold, not a failure.**
+      Lag, outage and quarantine are `HOLD`/`BLOCK` with reasons
+      (the reason carries the last proven checkpoint a RESUME reads);
+      there is no failed state to dead-end in.
+    * **LAND evidence is outcome-typed** (design §4, proposed K11):
+      currents graphs are born `evidence_policy: "outcome-typed"`,
+      so an epoch lands only on a checkpoint-verifier outcome with
+      `verdict = pass` and `scorer_kind ∈ {verifier, gate}` — never
+      on a consumer's self-report.
+    * **The continuum record is not the payload traffic.** Lifecycle
+      transitions are written to the existing `CONTINUUM_MACHINES`
+      stream (subjects `continuum.machine.<node_id>`) through the
+      Driver, exactly like every continuum; the payload streams this
+      continuum *describes* live on their own JetStream streams and
+      are never written by this layer (design §3's (a)/(b) split).
+    * **[PROPOSED] checkpoint monotonicity** — a currents domain
+      check, not kernel law: within one subscription, proven
+      `consumer_seq` values strictly increase and each epoch's
+      window start equals its predecessor's proven end. Implemented
+      in `OmegaHost.EventCurrents.Checkpoint.monotonicity_check/3`,
+      labelled proposed there and in the W4 record.
+  """
+
+  alias OmegaHost.Continuum
+  alias OmegaHost.Continuum.{Driver, Ledger, Machine}
+  alias OmegaHost.EventCurrents.{Checkpoint, Registry}
+  alias OmegaHost.Learning.{LandGuard, Store}
+
+  @host_graph "event-currents"
+  @evidence_policy "outcome-typed"
+  @node_types ~w(stream subscription epoch relay)
+
+  # ------------------------------------------------------------------
+  # Identity: graph + node constructors (design §1.1)
+
+  @doc "The stream's graph id: `event-currents/<stream>`."
+  def graph_id(stream), do: @host_graph <> "/" <> stream
+
+  @doc "The host ledger graph key every currents node carries (`Continuum.graph_of/1`)."
+  def host_graph, do: @host_graph
+
+  @doc "The evidence policy currents graphs are born with (design §4)."
+  def evidence_policy, do: @evidence_policy
+
+  @doc "The four currents node types."
+  def node_types, do: @node_types
+
+  def stream_node(stream), do: graph_id(stream) <> "/stream"
+  def subscription_node(stream, consumer), do: graph_id(stream) <> "/sub-" <> consumer
+
+  def epoch_node(stream, consumer, n),
+    do: graph_id(stream) <> "/epoch-" <> consumer <> "-" <> Integer.to_string(n)
+
+  def relay_node(stream, name), do: graph_id(stream) <> "/relay-" <> name
+
+  @doc "The stream a currents node id belongs to (its graph's second segment), or nil."
+  def stream_of(node_id) do
+    case String.split(node_id, "/") do
+      [@host_graph, stream, _node] -> stream
+      _ -> nil
+    end
+  end
+
+  @doc "The currents node type a node id names (`stream|subscription|epoch|relay`), or nil."
+  def node_type(node_id) do
+    leaf = node_id |> String.split("/") |> List.last()
+
+    cond do
+      leaf == "stream" -> "stream"
+      String.starts_with?(leaf, "sub-") -> "subscription"
+      String.starts_with?(leaf, "epoch-") -> "epoch"
+      String.starts_with?(leaf, "relay-") -> "relay"
+      true -> nil
+    end
+  end
+
+  @doc "True when the node id names an `epoch` node — the only kind that LANDs in this build."
+  def epoch_node?(node_id), do: node_type(node_id) == "epoch"
+
+  @doc """
+  The next epoch of a subscription: the `v<n+1>` epoch node. A landed
+  epoch is final, so continued delivery is always a new epoch node —
+  never a reopening of the landed one.
+  """
+  def next_epoch(stream, consumer, n), do: epoch_node(stream, consumer, n + 1)
+
+  @doc """
+  A driver-scenario node spec for a currents node: the id, a title
+  that carries the node type in the machine context's existing
+  `title` field (`"<type>: <leaf>"`), and the owner. Node creation
+  is `Machine.new/3` via the driver — a node exists in `proposed`
+  from creation (design §2), and a definition receipt
+  (`tool: "event-currents.define"`) is seeded at registration.
+  """
+  def node_spec(node_id, owner) do
+    leaf = node_id |> String.split("/") |> List.last()
+    %{"id" => node_id, "title" => "#{node_type(node_id)}: #{leaf}", "owner" => owner}
+  end
+
+  # ------------------------------------------------------------------
+  # Registration (registry + graph + policy)
+
+  @doc """
+  Define a stream in the currents: the registry row, the continuum
+  graph, and the graph's outcome-typed evidence policy (declared on
+  the stream graph and on the host graph key — see the moduledoc).
+  When the definition carries `schema_content`, its sha256 is
+  computed here — never taken on trust — and composed into the
+  row's `schema_ref`. Returns
+  `{:ok, row}` or `{:error, reason}`.
+
+  The persistence step is injectable (`:persist_fun`, receiving the
+  registry row) so the pure shape is testable with the plane
+  disabled; the default writes through the ledger.
+  """
+  def define_stream(attrs, opts \\ []) do
+    attrs =
+      if attrs["schema_content"] do
+        digest =
+          :crypto.hash(:sha256, attrs["schema_content"])
+          |> Base.encode16(case: :lower)
+
+        Map.put(attrs, "schema_sha256", digest)
+      else
+        attrs
+      end
+
+    row = Registry.stream_row(attrs)
+    persist = Keyword.get(opts, :persist_fun, &default_define_stream/1)
+
+    case persist.(row) do
+      :ok -> {:ok, row}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp default_define_stream(row) do
+    with :ok <- Registry.ensure_tables(),
+         :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], row["owner"] || ""),
+         :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-event-currents"),
+         :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-event-currents"),
+         {:ok, _seeded} <-
+           Driver.seed_receipt(
+             "currents-define-" <> row["stream_id"],
+             "event-currents.define",
+             "pass",
+             Jason.encode!(%{
+               "subject_pattern" => row["subject_pattern"],
+               "schema_ref" => row["schema_ref"],
+               "retention" => row["retention"]
+             }),
+             row["graph_id"]
+           ),
+         :ok <- Registry.insert_stream(row) do
+      :ok
+    end
+  end
+
+  @doc """
+  Open an epoch for a subscription: simply the epoch node's id —
+  node creation itself (via the driver / `Machine.new/3`) is the
+  opening, per design §2 (creation lands the node in `proposed`;
+  `ACTIVATE` begins delivery).
+  """
+  def open_epoch(stream, consumer, n), do: epoch_node(stream, consumer, n)
+
+  # ------------------------------------------------------------------
+  # Lifecycle — pure machine driving (the conformance core)
+
+  @doc """
+  Drive a fresh currents node machine through `events` (pure).
+  Returns `{:ok, machine, records}` or `{:refused, event, machine}`
+  at the first refusal — the machine is returned unchanged by that
+  event, as the kernel guarantees.
+  """
+  def drive_machine(node_id, title, owner, events) do
+    machine = Machine.new(node_id, title, owner)
+
+    Enum.reduce_while(events, {:ok, machine, []}, fn event, {:ok, m, records} ->
+      event = Map.put_new(event, "at", Continuum.iso_now())
+
+      case Machine.send(m, event) do
+        {:ok, next, record} -> {:cont, {:ok, next, records ++ [record]}}
+        :refused -> {:halt, {:refused, event, m}}
+      end
+    end)
+  end
+
+  # ------------------------------------------------------------------
+  # Lifecycle — live driver wiring (SPEC §6 via the existing Driver)
+
+  @doc "Drive one kernel event on a live currents node through the Driver."
+  def transition(node_id, event), do: Driver.transition(node_id, event)
+
+  @doc "BLOCK a live currents node with a reason (a hold, never terminal)."
+  def block(node_id, reason), do: transition(node_id, %{"type" => "BLOCK", "reason" => reason})
+
+  @doc """
+  LAND a live currents **epoch** node under the three evidence
+  layers (machine guard in the Driver's pre-check order, ledger
+  resolution in the Driver, and the outcome-typed guard here,
+  evaluated before the node is touched — the harness `land`
+  composition). Any other node type is refused outright: only epoch
+  nodes LAND in this build.
+  """
+  def land(node_id, evidence_ref) do
+    cond do
+      not epoch_node?(node_id) ->
+        {:refused,
+         "only epoch nodes LAND in event currents (#{node_id} is a #{node_type(node_id) || "unknown"} node)"}
+
+      not is_binary(evidence_ref) or evidence_ref == "" ->
+        {:refused, "empty evidence ref"}
+
+      true ->
+        case LandGuard.check(node_id, evidence_ref) do
+          :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
+          {:refused, _why} = refused -> refused
+        end
+    end
+  end
+
+  @doc """
+  Verify an epoch's checkpoint with the independent checkpoint
+  verifier and drive its node (design §4):
+
+    * verification **pass** — the verifier seeds its evidence
+      receipt + outcome + the proven checkpoint registry row, the
+      outcome-typed guard is checked, and the epoch LANDs through
+      the Driver:
+      `{:ok, record, %{"evidence_ref" => ref, "verification" => v}}`;
+    * verification **fail** — the evidence is seeded and the epoch
+      is BLOCKed with the failing checks as the reason:
+      `{:blocked, record, %{...}}` — held, origin recorded, ready to
+      RESUME from the last proven checkpoint and re-verify;
+    * a non-epoch node is refused before anything is written.
+
+  The verifier's independent position read is the caller's seam:
+  `input` carries `"observed"` (in production, read from the flow
+  plane's stream/consumer info; in the plane-disabled suite,
+  supplied) alongside the consumer's `"claimed"` position — see
+  `OmegaHost.EventCurrents.Checkpoint.verify/1`.
+  """
+  def verify_and_land_epoch(node_id, input, opts \\ []) do
+    if epoch_node?(node_id) do
+      receipt_id = Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
+      verification = Checkpoint.verify(Map.put(input, "receipt_id", receipt_id))
+      ref = Checkpoint.evidence_ref(receipt_id)
+
+      with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id) do
+        if verification["verdict"] == "pass" do
+          case LandGuard.check(node_id, ref) do
+            :ok ->
+              case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
+                {:ok, record} -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
+                other -> other
+              end
+
+            {:refused, _why} = refused ->
+              refused
+          end
+        else
+          case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Checkpoint.block_reason(verification)}) do
+            {:ok, record} -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
+            other -> other
+          end
+        end
+      end
+    else
+      {:refused, "only epoch nodes are verified and landed in event currents (#{node_id})"}
+    end
+  end
+
+  @doc """
+  Retire a stream. In this build retirement is recorded as evidence,
+  not as a LAND of the stream node: only epoch nodes LAND here (see
+  the moduledoc), so this function refuses — the design §2
+  retirement LAND (drain proof: no in-flight epochs, final stream
+  sequence) is a deferral recorded in the W4 summary, not silently
+  widened past the task's only-epochs-land scope.
+  """
+  def retire_stream(node_id, _evidence_ref \\ nil) do
+    {:refused,
+     "stream retirement LAND is deferred in this build: only epoch nodes LAND (#{node_id}); " <>
+       "record drain evidence as an epoch checkpoint instead"}
+  end
+end
