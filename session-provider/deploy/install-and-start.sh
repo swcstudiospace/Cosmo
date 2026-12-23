@@ -32,8 +32,8 @@ health_gate() {  # port -> 0 when /health answers READY
 doctor() {
   local gaps=0
   echo "doctor: BASE=$BASE"
-  python3 -m py_compile "$BASE/bridge.py" \
-    && echo "ok: bridge.py compiles" || { echo "GAP: bridge.py does not compile"; gaps=$((gaps+1)); }
+  python3 -m py_compile "$BASE/src/muse_session_provider/provider.py" \
+    && echo "ok: muse_session_provider compiles" || { echo "GAP: muse_session_provider does not compile"; gaps=$((gaps+1)); }
   for f in schemas/prompt-1.0.xsd schemas/event-1.0.xsd; do
     [ -s "$BASE/$f" ] && echo "ok: $f present" || { echo "GAP: $f missing"; gaps=$((gaps+1)); }
   done
@@ -66,18 +66,19 @@ doctor() {
 }
 
 newest_backup() {
-  ls -t "$BASE"/bridge.py.bak-* 2>/dev/null | head -1
+  ls -td "$BASE"/muse_session_provider.bak-* 2>/dev/null | head -1
 }
 
 rollback() {
   local bak
   bak="$(newest_backup || true)"
   if [ -z "$bak" ]; then
-    echo "rollback: no bridge.py.bak-* backup exists" >&2
+    echo "rollback: no muse_session_provider.bak-* backup exists" >&2
     return 1
   fi
   echo "rollback: restoring $bak"
-  cp "$bak" "$BASE/bridge.py"
+  rm -rf "$BASE/src/muse_session_provider"
+  cp -a "$bak" "$BASE/src/muse_session_provider"
   systemctl restart harness-kanbanos-bridge.service
   if health_gate 18743 30 >/dev/null; then
     echo "rollback: live bridge READY on the restored build"
@@ -90,8 +91,8 @@ rollback() {
 canary() {
   local port="$1" ts bak canary_log canary_pid
   ts="$(date +%Y%m%d-%H%M%S)"
-  bak="$BASE/bridge.py.bak-$ts"
-  cp "$BASE/bridge.py" "$bak"
+  bak="$BASE/muse_session_provider.bak-$ts"
+  cp -a "$BASE/src/muse_session_provider" "$bak"
   echo "canary: backup at $bak"
   canary_log="$BASE/logs/canary-$ts.log"
   (
@@ -101,7 +102,7 @@ canary() {
     set +a
     KBRIDGE_PORT="$port" KBRIDGE_LINK_ENABLED=0 \
     KBRIDGE_TAILNET_IP="" KBRIDGE_RUN_DIR="$BASE/run" \
-      python3 "$BASE/bridge.py"
+      python3 -m muse_session_provider.server
   ) >"$canary_log" 2>&1 &
   canary_pid=$!
   if health_gate "$port" 60 >/dev/null; then
@@ -228,12 +229,12 @@ curl -s --max-time 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18000/ | gr
 
 # 4. systemd unit.
 if systemctl is-system-running >/dev/null 2>&1 || [ "$(systemctl is-system-running 2>/dev/null)" = "degraded" ]; then
-  cp "$BASE/harness-kanbanos-bridge.service" /etc/systemd/system/
+  cp "$(cd "$(dirname "$0")" && pwd)/harness-kanbanos-bridge.service" /etc/systemd/system/
   systemctl daemon-reload
   systemctl enable --now harness-kanbanos-bridge.service
   systemctl restart harness-kanbanos-bridge.service
 else
-  echo "no usable system systemd — start manually: python3 $BASE/bridge.py" >&2
+  echo "no usable system systemd — start manually: python3 -m muse_session_provider.server" >&2
   exit 1
 fi
 

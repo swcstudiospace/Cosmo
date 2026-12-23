@@ -35,6 +35,82 @@ class FlowPublisher(Protocol):
     def stream_state(self): ...
 
 
+def redact_payload(p):
+    """Flow-copy redaction (feature 48): credential-shaped keys and
+    sk- value shapes never ride the flow copy."""
+    if isinstance(p, dict):
+        return {k: ("***" if re.search(r"password|token|secret|api_?key",
+                                        str(k), re.I)
+                    else redact_payload(v)) for k, v in p.items()}
+    if isinstance(p, list):
+        return [redact_payload(v) for v in p]
+    if isinstance(p, str):
+        return re.sub(r"sk-[A-Za-z0-9_-]+", "[REDACTED]", p)
+    return p
+
+
+class EventQueues:
+    """Per-dispatch queues with fair round-robin drains (feature 49)."""
+
+    def __init__(self):
+        self.q = {}
+        self.order = []
+
+    def put(self, did, item):
+        if did not in self.q:
+            self.q[did] = []
+            self.order.append(did)
+        self.q[did].append(item)
+
+    def get_round(self, n):
+        out = []
+        idx = {d: 0 for d in self.order}
+        while len(out) < n:
+            progressed = False
+            for d in self.order:
+                if len(out) >= n:
+                    break
+                if idx[d] < len(self.q[d]):
+                    out.append(self.q[d][idx[d]])
+                    idx[d] += 1
+                    progressed = True
+            if not progressed:
+                break
+        return out
+
+
+class FlowTracker:
+    """Ordering guard + consumer health notes (features 18/46)."""
+
+    def __init__(self):
+        self.seq = {}
+        self.gaps = 0
+        self.redeliveries = 0
+        self.consumer_state = "up"
+
+    def note_pulled(self, item):
+        d, s = item["dispatch_id"], item["seq"]
+        prev = self.seq.get(d)
+        if prev is not None:
+            if s <= prev:
+                self.redeliveries += 1
+                return
+            if s > prev + 1:
+                self.gaps += 1
+        self.seq[d] = s
+
+    def note_consumer_failure(self, exc):
+        self.consumer_state = "degraded"
+
+    def note_consumer_ok(self):
+        self.consumer_state = "up"
+
+    def status(self):
+        return {"ordering_gaps": self.gaps,
+                "redeliveries": self.redeliveries,
+                "consumer_state": self.consumer_state}
+
+
 class NatsFlowAdapter:
     """FlowPublisher over the host-side Nats client (drop-in NATS)."""
 

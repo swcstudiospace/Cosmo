@@ -230,9 +230,13 @@ def main():
                     "redeliveries": self.redeliveries,
                     "consumer_state": self.consumer_state}
 
-    bm.redact_payload = _redact_payload
-    bm.EventQueues = _EventQueues
-    bm.FlowTracker = _FlowTracker
+    # Production symbols live in muse_session_provider.flow (F-9):
+    # the legs below exercise those, not local stubs.
+    from muse_session_provider.flow import (EventQueues, FlowTracker,
+                                            redact_payload)
+    bm.redact_payload = redact_payload
+    bm.EventQueues = EventQueues
+    bm.FlowTracker = FlowTracker
 
     doc = bm.structure_prompt("dispatch", "hash me", {"dispatch_id": "dsp-u"})
     h1 = bm.canonical_prompt_hash(doc)

@@ -30,30 +30,56 @@ NATS = None   # Flow adapter — bound by bind_host()
 PLANE_STATE = {"nats": False, "databend": False, "last_check": None}
 
 
-def plane_check():
-    ok_nats = False
+def _set_last_error(msg):
     try:
-        NATS.stream_state()
-        ok_nats = True
-    except Exception as e:  # noqa: BLE001
-        PLANE.last_error = f"nats: {e}"
+        PLANE.last_error = msg
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def plane_check():
+    # Protocol-conforming adapters need only query/rows/ensure (Ledger)
+    # and js_publish/stream_state (Flow): every richer attribute
+    # (ok/last_error/connect/s) is probed with getattr, never required.
+    ok_nats = False
+    if NATS is None:
+        _set_last_error("nats: flow adapter not bound")
+    else:
         try:
-            NATS.s = None
-            NATS.connect()
             NATS.stream_state()
             ok_nats = True
-        except Exception as e2:  # noqa: BLE001
-            PLANE.last_error = f"nats: {e2}"
-    PLANE_STATE["nats"] = ok_nats
-    ok_db = PLANE.ok
-    if not ok_db:
-        try:
-            PLANE.ensure()
-            ok_db = True
         except Exception as e:  # noqa: BLE001
-            PLANE.last_error = f"databend: {e}"
-            ok_db = False
+            _set_last_error(f"nats: {e}")
+            try:
+                if hasattr(NATS, "connect"):
+                    try:
+                        NATS.s = None
+                    except Exception:  # noqa: BLE001
+                        pass
+                    NATS.connect()
+                    NATS.stream_state()
+                    ok_nats = True
+            except Exception as e2:  # noqa: BLE001
+                _set_last_error(f"nats: {e2}")
+    PLANE_STATE["nats"] = ok_nats
+    if PLANE is None:
+        _set_last_error("databend: ledger adapter not bound")
+        ok_db = False
+    else:
+        ok_db = bool(getattr(PLANE, "ok", True))
+        if not ok_db and hasattr(PLANE, "ensure"):
+            try:
+                PLANE.ensure()
+                ok_db = True
+            except Exception as e:  # noqa: BLE001
+                _set_last_error(f"databend: {e}")
+                ok_db = False
     PLANE_STATE["databend"] = ok_db
+    try:
+        from .auth import load_tokens
+        PLANE_STATE["auth"] = bool(load_tokens())
+    except Exception:  # noqa: BLE001
+        PLANE_STATE["auth"] = False
     PLANE_STATE["last_check"] = now_iso()
     return ok_nats, ok_db
 

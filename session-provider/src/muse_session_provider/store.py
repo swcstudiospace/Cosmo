@@ -42,18 +42,18 @@ def kill_switch_engaged():
 
 def dispatch_to_row(d):
     return ("INSERT INTO dispatches VALUES ("
-            f"'{d['dispatch_id']}','{sql_escape(d['correlation_id'])}',"
+            f"'{sql_escape(d['dispatch_id'])}','{sql_escape(d['correlation_id'])}',"
             f"'{sql_escape(d['idempotency_key'])}','{sql_escape(d['caller'])}',"
             f"'{sql_escape(d['title'])}','{sql_escape(d['tier'])}',"
             f"'{sql_escape(d['reason'])}','{sql_escape(d['board_ref'])}',"
-            f"'{d['status']}','{sql_escape(d['stage'])}',"
+            f"'{sql_escape(d['status'])}','{sql_escape(d['stage'])}',"
             f"'{sql_escape(d['claimed_by'])}',{int(d['version'])},"
-            f"'{d['created_at']}','{d['updated_at']}',"
+            f"'{sql_escape(d['created_at'])}','{sql_escape(d['updated_at'])}',"
             f"'{sql_escape(d['completed_at'])}','{sql_escape(d['summary'])}')")
 
 
 def persist_dispatch(d):
-    PLANE.query(f"DELETE FROM dispatches WHERE dispatch_id='{d['dispatch_id']}'",
+    PLANE.query(f"DELETE FROM dispatches WHERE dispatch_id='{sql_escape(d['dispatch_id'])}'",
                 database=DB_NAME)
     PLANE.query(dispatch_to_row(d), database=DB_NAME)
     CACHE[d["dispatch_id"]] = dict(d)
@@ -71,6 +71,24 @@ def load_cache():
     for r in rows:
         d = dict(zip(cols, r))
         CACHE[d["dispatch_id"]] = d
+    # F-5: stats/summary_xml have no dispatches columns; recover them
+    # from the terminal dispatch.stats event (emitted by _complete
+    # before the final transition) so a restart does not lose them.
+    try:
+        srows = PLANE.rows(
+            "SELECT dispatch_id, payload FROM events "
+            "WHERE event_class='dispatch.stats' ORDER BY seq ASC")
+        for did, payload_s in srows or []:
+            if did in CACHE:
+                try:
+                    p = json.loads(payload_s)
+                except (ValueError, TypeError):
+                    continue
+                CACHE[did]["stats"] = p
+                if p.get("summary_xml") is not None:
+                    CACHE[did]["summary_xml"] = p["summary_xml"]
+    except Exception:  # noqa: BLE001
+        pass
     return len(rows)
 
 

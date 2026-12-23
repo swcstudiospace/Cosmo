@@ -11,7 +11,7 @@ Environment=KBRIDGE_HOME=/home/hatch/workspace/harness/kanbanos-bridge
 Environment=KBRIDGE_PORT=18743
 EnvironmentFile=-/home/hatch/workspace/harness/kanbanos-bridge/run/bridge.env
 WorkingDirectory=/home/hatch/workspace/harness/kanbanos-bridge
-ExecStart=/usr/bin/python3 /home/hatch/workspace/harness/kanbanos-bridge/bridge.py
+ExecStart=/usr/bin/python3 -m muse_session_provider.server
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=4096

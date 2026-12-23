@@ -36,7 +36,7 @@ def emit_event(dispatch_id, cls, author, payload):
     """Append a session/event record: Databend row + JetStream publish."""
     with STORE_LOCK:
         rows = PLANE.rows(
-            f"SELECT max(seq) AS m FROM events WHERE dispatch_id='{dispatch_id}'")
+            f"SELECT max(seq) AS m FROM events WHERE dispatch_id='{sql_escape(dispatch_id)}'")
         seq = int((rows[0][0] if rows and rows[0][0] is not None else 0)) + 1
         ts = now_iso()
         # Outbound XML hook: stamp the envelope before anything
@@ -49,7 +49,7 @@ def emit_event(dispatch_id, cls, author, payload):
             dispatch_id, cls, author, seq, ts, payload)
         PLANE.query(
             "INSERT INTO events VALUES ("
-            f"'{dispatch_id}',{seq},'{sql_escape(cls)}','{sql_escape(author)}',"
+            f"'{sql_escape(dispatch_id)}',{seq},'{sql_escape(cls)}','{sql_escape(author)}',"
             f"'{sql_escape(json.dumps(payload))}','{ts}')", database=DB_NAME)
     ack = NATS.js_publish(f"kb.event.{dispatch_id}",
                           {"dispatch_id": dispatch_id, "seq": seq, "class": cls,

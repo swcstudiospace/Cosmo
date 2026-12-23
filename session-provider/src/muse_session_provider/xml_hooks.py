@@ -254,11 +254,22 @@ def _xml_schema():
     return _XML_SCHEMA
 
 
+def _safe_parse(xml_text):
+    """Parse untrusted XML with entities/DTD expansion disabled
+    (F-15): no network, no entity resolution, DTDs rejected."""
+    if re.search(r"<!\s*(DOCTYPE|ENTITY)", str(xml_text), re.I):
+        raise PromptStructureError("XML DTD/entity declarations are refused")
+    from lxml import etree
+    parser = etree.XMLParser(resolve_entities=False, no_network=True,
+                             load_dtd=False, dtd_validation=False,
+                             huge_tree=False)
+    return etree.fromstring(xml_text.encode(), parser=parser)
+
+
 def validate_prompt_xml(xml_text):
     """Validate a structured prompt against schemas/prompt-1.0.xsd
     (feature 6). Raises PromptStructureError on any violation."""
-    from lxml import etree
-    doc = etree.fromstring(xml_text.encode())
+    doc = _safe_parse(xml_text)
     schema = _xml_schema()
     if not schema.validate(doc):
         raise PromptStructureError(
@@ -279,7 +290,7 @@ def validate_event_xml(xml_text):
         raise PromptStructureError(
             f"event schema unavailable at "
             f"{SCHEMAS_DIR / 'event-1.0.xsd'}: {e}") from e
-    doc = etree.fromstring(xml_text.encode())
+    doc = _safe_parse(xml_text)
     if not schema.validate(doc):
         raise PromptStructureError(
             f"event envelope failed schema validation: "
@@ -291,7 +302,7 @@ def canonical_prompt_hash(xml_text):
     """SHA-256 over the C14N canonical form (feature 7): attribute
     order and serialisation noise cannot change a prompt's hash."""
     from lxml import etree
-    doc = etree.fromstring(xml_text.encode())
+    doc = _safe_parse(xml_text)
     return hashlib.sha256(
         etree.tostring(doc, method="c14n")).hexdigest()
 

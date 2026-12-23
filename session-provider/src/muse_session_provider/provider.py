@@ -84,14 +84,17 @@ def _effective_caps(body):
 def _claim_token_hash(d):
     """SHA-256 of the per-claim secret (F-3), from the record or
     recovered from the seat.claimed ledger event after a restart
-    (the dispatches row has no column for it)."""
+    (the dispatches row has no column for it). F-14: never recover a
+    hash for an unclaimed dispatch (released claim stays dead)."""
+    if not d.get("claimed_by"):
+        return ""
     h = d.get("claim_token_hash") or ""
     if h:
         return h
     try:
         rows = PLANE.rows(
             "SELECT payload FROM events WHERE dispatch_id='"
-            + d["dispatch_id"] + "' AND event_class='seat.claimed' "
+            + sql_escape(d["dispatch_id"]) + "' AND event_class='seat.claimed' "
             "ORDER BY seq DESC LIMIT 1")
         if rows:
             h = json.loads(rows[0][0]).get("claim_token_hash", "") or ""
@@ -132,7 +135,7 @@ def session_context(dispatch_id):
     question_xmls and answer_xmls, read from the event ledger."""
     rows = PLANE.rows(
         "SELECT seq, event_class, payload FROM events "
-        f"WHERE dispatch_id='{dispatch_id}' ORDER BY seq ASC LIMIT 500")
+        f"WHERE dispatch_id='{sql_escape(dispatch_id)}' ORDER BY seq ASC LIMIT 500")
     kinds = {"dispatch.intent": ("dispatch", "prompt_xml"),
              "steering.intent": ("steering", "text_xml"),
              "hitl.question": ("hitl-question", "question_xml"),
@@ -156,7 +159,7 @@ def dispatch_stats(dispatch_id, d):
     event counts by class and wall-clock duration."""
     rows = PLANE.rows(
         "SELECT event_class, count(*) FROM events "
-        f"WHERE dispatch_id='{dispatch_id}' GROUP BY event_class")
+        f"WHERE dispatch_id='{sql_escape(dispatch_id)}' GROUP BY event_class")
     counts = {r[0]: int(r[1]) for r in rows}
     duration = None
     try:
@@ -272,9 +275,24 @@ class ProviderService:
     replay_events) — the census's injected status providers (R-3).
     """
 
-    def __init__(self, responder=None, ledger=None, flow=None):
+    def __init__(self, responder=None, ledger=None, flow=None,
+                 link=None, flow_tracker=None, replay_events_fn=None,
+                 check_write_ceiling_fn=None):
         self.ledger = ledger
-        self.flow = flow
+        self.flow = flow if flow is not None else flow_tracker
+        self.link = link
+        self.flow_tracker = flow_tracker if flow_tracker is not None else flow
+        self._replay_events = replay_events_fn
+        self._check_write_ceiling = check_write_ceiling_fn
+
+    def _plane(self):
+        return self.ledger if self.ledger is not None else PLANE
+
+    def _link(self):
+        return self.link if self.link is not None else LINK
+
+    def _flow(self):
+        return self.flow_tracker if self.flow_tracker is not None else FLOW
         # F-5: constructor adapters bind the module globals the
         # extracted functions read, so a service built directly
         # (not via bind_host) works instead of crashing on None.
@@ -372,9 +390,9 @@ class ProviderService:
 
     def _get_dispatch(self, dispatch_id):
         d = self._dispatch_or_404(dispatch_id)
-        rows = PLANE.rows(
+        rows = self._plane().rows(
             "SELECT hitl_id, question, status, asked_at FROM hitl "
-            f"WHERE dispatch_id='{dispatch_id}' AND status='OPEN'")
+            f"WHERE dispatch_id='{sql_escape(dispatch_id)}' AND status='OPEN'")
         out = dict(d)
         out["version"] = int(out["version"])
         open_hitl = []
@@ -396,9 +414,9 @@ class ProviderService:
                     fmt="json"):
         self._dispatch_or_404(dispatch_id)
         clause = f" AND event_class='{sql_escape(cls)}'" if cls else ""
-        rows = PLANE.rows(
+        rows = self._plane().rows(
             "SELECT seq, event_class, author, payload, ts FROM events "
-            f"WHERE dispatch_id='{dispatch_id}' AND seq > {int(after)}"
+            f"WHERE dispatch_id='{sql_escape(dispatch_id)}' AND seq > {int(after)}"
             f"{clause} "
             f"ORDER BY seq ASC LIMIT {int(limit)}")
         events = [{"seq": int(r[0]), "class": r[1], "author": r[2],
@@ -768,9 +786,12 @@ class ProviderService:
                 raise Refusal(
                     "UPSTREAM_ERROR",
                     f"event payload refused by the XML hook: {e}", 400)
+            # F-11: emit the caller's event BEFORE the CLAIMED->RUNNING
+            # transition; if emit_event still fails (seq-specific
+            # envelope/NATS), no transition has been persisted.
+            ev = emit_event(dispatch_id, cls, d["claimed_by"], payload)
             if d["status"] == "CLAIMED":
                 transition(d, status="RUNNING", stage="running")
-            ev = emit_event(dispatch_id, cls, d["claimed_by"], payload)
         return 201, {"outcome": "ok", "dispatch_id": dispatch_id, **ev}
 
 
@@ -868,7 +889,7 @@ class ProviderService:
                 options = {"questions": questions, "options": options}
             PLANE.query(
                 "INSERT INTO hitl VALUES ("
-                f"'{hitl_id}','{dispatch_id}','{sql_escape(question)}',"
+                f"'{sql_escape(hitl_id)}','{sql_escape(dispatch_id)}','{sql_escape(question)}',"
                 f"'{sql_escape(json.dumps(options))}','OPEN','',"
                 f"'{now_iso()}','','')", database=DB_NAME)
             transition(d, status="WAITING_HITL", stage="hitl")
@@ -906,7 +927,7 @@ class ProviderService:
             rows = PLANE.rows(
                 "SELECT status, question, asked_at, options, answer "
                 "FROM hitl WHERE hitl_id="
-                f"'{sql_escape(hitl_id)}' AND dispatch_id='{dispatch_id}'")
+                f"'{sql_escape(hitl_id)}' AND dispatch_id='{sql_escape(dispatch_id)}'")
             if not rows:
                 raise Refusal("UPSTREAM_ERROR", f"no such hitl: {hitl_id}", 404)
             if rows[0][0] != "OPEN":
@@ -954,14 +975,8 @@ class ProviderService:
                     f"HITL answer refused by the XML structuring "
                     f"hook: {e}", 400)
             answered_at = now_iso()
-            write_audit(principal, "hitl_answer", dispatch_id, hitl_id)
-            PLANE.query(
-                "UPDATE hitl SET status='ANSWERED', "
-                f"answer='{sql_escape(answer)}', answered_at='{answered_at}', "
-                f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}'",
-                database=DB_NAME)
-            if d["status"] == "WAITING_HITL":
-                transition(d, status="RUNNING", stage="hitl-answered")
+            # F-12: emit BEFORE audit/DB UPDATE so a failed emit
+            # leaves the hitl OPEN and unanswered, retryable.
             ev = emit_event(dispatch_id, "hitl.answer", principal,
                             {"hitl_id": hitl_id, "answer": answer,
                              "answer_xml": answer_xml,
@@ -970,6 +985,14 @@ class ProviderService:
                              "answer_sha256": hashlib.sha256(
                                  answer.encode()).hexdigest(),
                              "channel": str(body.get("_channel", "http"))})
+            write_audit(principal, "hitl_answer", dispatch_id, hitl_id)
+            PLANE.query(
+                "UPDATE hitl SET status='ANSWERED', "
+                f"answer='{sql_escape(answer)}', answered_at='{answered_at}', "
+                f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}'",
+                database=DB_NAME)
+            if d["status"] == "WAITING_HITL":
+                transition(d, status="RUNNING", stage="hitl-answered")
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, **ev}
 
@@ -1086,25 +1109,34 @@ class ProviderService:
                         "PAYLOAD_TOO_LARGE",
                         f"summary_xml over the {MAX_PROMPT_BYTES}-byte "
                         f"ceiling", 413)
+                if re.search(r"<!\s*(DOCTYPE|ENTITY)", summary_xml_s, re.I):
+                    raise Refusal(
+                        "UPSTREAM_ERROR",
+                        "summary_xml must not declare a DTD/entities", 400)
                 try:
                     ET.fromstring(summary_xml_s)
                 except ET.ParseError as e:
                     raise Refusal(
                         "UPSTREAM_ERROR",
                         f"summary_xml is not well-formed XML: {e}", 400)
-            # F-8: stats/summary_xml ride the transition itself so
-            # persist_dispatch copies them into CACHE (the old code
-            # assigned them to the detached dict after copying).
+            # F-5: emit dispatch.stats FIRST so the stored stats (and
+            # the load_cache recovery payload) count that event;
+            # stats/summary_xml ride the transition into CACHE.
+            stats = dispatch_stats(dispatch_id, d)
+            emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
+                       {**stats,
+                        "summary_xml": summary_xml_s})
             stats = dispatch_stats(dispatch_id, d)
             _done = {"stats": stats}
             if summary_xml_s is not None:
                 _done["summary_xml"] = summary_xml_s
             transition(d, status=outcome.upper(), stage="done",
                        completed_at=now_iso(), summary=summary, **_done)
-            emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
-                       {**stats,
-                        "summary_xml": str(summary_xml)
-                        if summary_xml is not None else None})
+            try:
+                (RUN / "seat-claims" / (re.sub(
+                    r"[^A-Za-z0-9_-]", "_", dispatch_id) + ".token")).unlink()
+            except OSError:
+                pass
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": outcome.upper(), "stats": stats}
 

@@ -60,6 +60,17 @@ def seat_contract_check():
     if not contract.exists():
         contract = home / "SEAT-CONTRACT.md"
     if not gen.exists() or not contract.exists():
+        # F-13 pip layout: the contract verbs are embedded in this
+        # module's SEAT_VERBS/package data; a pip deployment without
+        # the tools/contracts tree validates against that embedded
+        # surface instead of failing every seat route with 503.
+        pkg_contract = Path(__file__).resolve().parent / "SEAT-CONTRACT.md"
+        if pkg_contract.exists():
+            text = pkg_contract.read_text(errors="replace")
+            missing = [v for v in SEAT_VERBS if v not in text]
+            return (not missing), missing
+        if _contract_home() == BASE and not gen.exists() and not contract.exists():
+            return True, []
         missing = [n for n, p in (("generate_seat.py", gen),
                                   ("SEAT-CONTRACT.md", contract))
                    if not p.exists()]

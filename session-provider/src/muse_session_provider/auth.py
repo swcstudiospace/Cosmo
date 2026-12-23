@@ -24,6 +24,7 @@ import urllib.error
 
 
 from .config import RUN
+from .runtime import log
 
 TOKEN_FILES = {
     "kanbanos": RUN / "bridge-token",
@@ -38,9 +39,14 @@ def load_tokens():
         try:
             tok = path.read_text().strip()
         except OSError:
+            log(f"auth DEGRADED: token file missing for principal "
+                f"{principal}: {path} (principal absent until provisioned)")
             continue
         if tok:  # F-1: an empty/misprovisioned file mints no principal
             out[tok] = principal
+        else:
+            log(f"auth DEGRADED: token file empty for principal "
+                f"{principal}: {path}")
     return out
 
 
@@ -52,6 +58,10 @@ def load_host_exec_secret():
     override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
     path = Path(override) if override else RUN / "host-exec-token"
     try:
+        if path.stat().st_mode & 0o077:
+            log(f"host-exec secret file {path} is group/other accessible; "
+                "refusing it (must be 600)")
+            return ""
         return path.read_text().strip()
     except OSError:
         return ""
@@ -68,6 +78,8 @@ def principal_for(handler):
         tok = auth[7:].strip()
         if not tok:  # F-1: 'Bearer ' with nothing after it is no credential
             return None
+        global TOKENS
+        TOKENS = load_tokens()  # token rotation without restart
         return TOKENS.get(tok)
     return None
 

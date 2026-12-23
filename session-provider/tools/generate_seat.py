@@ -22,6 +22,7 @@ dispatch not found, dispatch not QUEUED, intent event missing.
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -162,7 +163,8 @@ def main(argv):
                         "refusing to generate from drifted logic")
     logic_hash = hashlib.sha256(logic.encode()).hexdigest()
 
-    seat_id = "seat-" + dispatch_id.removeprefix("dsp-")
+    seat_id = ("seat-" + dispatch_id.removeprefix("dsp-")
+               + "-" + secrets.token_hex(6))
     dispatch_block = {
         "dispatch_id": dispatch_id,
         "seat_id": seat_id,
@@ -187,11 +189,12 @@ def main(argv):
         "\n</bot_assembled_logic>\n\n"
         + PROTOCOL +
         "\n\n<seat_dispatch>\n"
-        # F-12: \/ is a valid JSON escape for '/', so the parsed
-        # block is identical but a prompt containing the literal
-        # closing tag cannot terminate the textual block early.
+        # F-8: escape EVERY '<' as the JSON unicode escape <, so
+        # no casing/whitespace/entity variant of a closing tag in
+        # the prompt can terminate the textual seat_dispatch block;
+        # the parsed JSON value is unchanged.
         + json.dumps(dispatch_block, indent=1, ensure_ascii=False)
-        .replace("</seat_dispatch>", "<\\/seat_dispatch>") +
+        .replace("<", "\\u003c") +
         "\n</seat_dispatch>\n"
     )
     SEATS_DIR.mkdir(parents=True, exist_ok=True)

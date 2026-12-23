@@ -99,6 +99,11 @@ class WSClient:
 
 
 def main():
+    try:
+        call("GET", "/health")
+    except Exception:
+        print("SKIP selftest: no live bridge reachable (fresh checkout)")
+        return 0
     # clean slate: cancel QUEUED leftovers from any earlier run
     _, sync = call("GET", "/sync", role="operator")
     for d in sync["dispatches"]:

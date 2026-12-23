@@ -29,10 +29,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from bridge_client import call, host_exec_secret, load_claim_token  # noqa: E402
 
 DEFAULT_ALLOWLIST = (
-    "echo,true,false,pwd,ls,touch,sha256sum,md5sum,python3,python,"
-    "pytest,git,make,node,npm,npx,muse,rg,grep,wc,date,hostname,uname,id")
+    "echo,true,false,pwd,ls,touch,sha256sum,md5sum,"
+    "rg,grep,wc,date,hostname,uname,id")
 DENY_SUBSTRINGS = ("operator-token", "host-exec-token", "seat-token",
-                   "bridge-token", "bridge.env", "dispatch.paused")
+                   "bridge-token", "bridge.env", "dispatch.paused",
+                   "host-exec", "operator_token", "run/", "token")
 
 
 def _sign(secret, canon):
@@ -77,10 +78,30 @@ def main(argv):
                {a.strip() for a in DEFAULT_ALLOWLIST.split(",")
                 if a.strip()})
     joined = " ".join(cmd).lower()
-    if tool not in allowed or any(s in joined for s in DENY_SUBSTRINGS):
+    run_dir = os.path.abspath(os.environ.get(
+        "KBRIDGE_RUN_DIR", str(Path.home() / "workspace" / "harness"
+                               / "kanbanos-bridge" / "run")))
+    def _arg_refuses(arg):
+        a = str(arg).lower().strip(" \t'\"`")
+        if any(s in a for s in DENY_SUBSTRINGS):
+            return True
+        if a in ("-c", "-e", "--exec", "--config", "-p") \
+                or a.startswith(("--pythonpath=", "--eval=")):
+            return True
+        ap = os.path.abspath(os.path.expanduser(str(arg)))
+        return ap == run_dir or ap.startswith(run_dir + os.sep)
+    if tool not in allowed or any(_arg_refuses(a) for a in cmd[1:]) \
+            or "/" in cmd[0] and tool not in allowed:
         print(f"host_exec: command refused by allowlist/denylist: {tool}",
               file=sys.stderr)
         return 70
+    import shutil
+    resolved = shutil.which(tool)
+    if not resolved:
+        print(f"host_exec: tool not resolvable on PATH: {tool}",
+              file=sys.stderr)
+        return 70
+    cmd = [resolved] + cmd[1:]
     secret = host_exec_secret()
     if not secret:
         print("host_exec: wrapper secret unavailable; command NOT run "
@@ -114,8 +135,13 @@ def main(argv):
         timeout = 600.0
     t0 = time.monotonic()
     try:
+        _kw = {}
+        _seat_user = os.environ.get("KBRIDGE_HOST_EXEC_USER", "").strip()
+        if _seat_user and os.geteuid() == 0:
+            _kw["user"] = _seat_user
         proc = subprocess.run(cmd, capture_output=True, env=child_env,
-                              stdin=subprocess.DEVNULL, timeout=timeout)
+                              stdin=subprocess.DEVNULL, timeout=timeout,
+                              cwd="/tmp", **_kw)
         rc, out_b, err_b = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as exc:
         rc, out_b, err_b = 124, exc.stdout or b"", b"host_exec: timeout\n"

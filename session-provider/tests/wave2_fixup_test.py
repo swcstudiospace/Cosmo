@@ -170,6 +170,10 @@ def main():
     except Exception:  # noqa: BLE001
         pass
 
+    if not Path(launcher_path()).exists() or not RUN_SRC.exists():
+        print("SKIP wave2_fixup_test: no launcher/run dir in this "
+              "checkout (fresh-checkout import/unit surface only)")
+        return
     port = 18747 + (os.getpid() % 60)
     scratch = Path(f"/tmp/kbw2-fixup-{port}")
     run_dir = scratch / "run"

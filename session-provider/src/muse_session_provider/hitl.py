@@ -81,7 +81,7 @@ def sweep_hitl_expiry():
             with STORE_LOCK:
                 PLANE.query(
                     f"UPDATE hitl SET status='EXPIRED' "
-                    f"WHERE hitl_id='{hid}'", database=DB_NAME)
+                    f"WHERE hitl_id='{sql_escape(hid)}'", database=DB_NAME)
                 emit_event(did, "hitl.expired", "bridge",
                            {"hitl_id": hid, "timeout_s": HITL_TIMEOUT_S})
             log_event("hitl_expired", hitl_id=hid, dispatch_id=did)
@@ -141,9 +141,9 @@ def sweep_hitl_reminders():
         try:
             seen = PLANE.rows(
                 "SELECT count(*) FROM events WHERE "
-                f"dispatch_id='{did}' AND event_class='session.event' "
+                f"dispatch_id='{sql_escape(did)}' AND event_class='session.event' "
                 f"AND payload LIKE '%hitl_reminder%' "
-                f"AND payload LIKE '%{hid}%'")
+                f"AND payload LIKE '%{sql_escape(hid)}%'")
             if seen and int(seen[0][0]) > 0:
                 continue
         except Exception:  # noqa: BLE001
