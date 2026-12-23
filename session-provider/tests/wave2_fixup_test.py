@@ -157,9 +157,9 @@ def main():
         # proven by the features suite's threshold legs.
         proc, health = spawn(port, scratch, run_dir, {
             "KBRIDGE_HITL_TIMEOUT_S": "300", "KBRIDGE_HITL_STALE_S": "2"})
-        check("scratch READY 1.4.0 (fresh)",
+        check("scratch READY 1.4.1 (fresh)",
               health.get("health") == "READY"
-              and health.get("version") == "1.4.0"
+              and health.get("version") == "1.4.1"
               and proc.poll() is None
               and health.get("uptime_s", 9999) < 120,
               json.dumps(health)[:110])

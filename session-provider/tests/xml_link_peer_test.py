@@ -306,7 +306,7 @@ def main():
             time.sleep(1)
         check("scratch bridge READY on the alternate port",
               health.get("health") == "READY"
-              and health.get("version") == "1.4.0",
+              and health.get("version") == "1.4.1",
               json.dumps(health)[:200])
 
         deadline = time.time() + 60
@@ -314,7 +314,7 @@ def main():
             time.sleep(0.25)
         check("peer received link.hello and accepted it",
               peer.hello is not None
-              and peer.hello.get("bridge_version") == "1.4.0",
+              and peer.hello.get("bridge_version") == "1.4.1",
               json.dumps(peer.hello)[:160] if peer.hello else "no hello")
         check("hello carried the bridge token principal (not printed)",
               peer.hello is not None

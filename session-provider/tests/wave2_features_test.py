@@ -4,7 +4,7 @@
 Spawns a scratch bridge (link disabled, own run dir under /tmp,
 HITL timeout shortened to 6 s) and proves, section by section:
 
-  - boot surface: version 1.4.0, /health flow + alerts + xml_hook,
+  - boot surface: version 1.4.1, /health flow + alerts + xml_hook,
     the schema_versions ledger (37) and dead_letters table exist;
   - XML: XSD validation live (6), canonical hash (7) — unit level;
   - dispatch: multi-part prompts (9), attachments by reference
@@ -221,9 +221,9 @@ def main():
                 call("POST", f"/dispatch/{rec['dispatch_id']}/cancel",
                      role="operator",
                      body={"reason": "wave2 test residue cleanup"})
-        check("scratch bridge READY, version 1.4.0 (fresh process)",
+        check("scratch bridge READY, version 1.4.1 (fresh process)",
               health.get("health") == "READY"
-              and health.get("version") == "1.4.0"
+              and health.get("version") == "1.4.1"
               and proc.poll() is None
               and health.get("uptime_s", 9999) < 120,
               json.dumps(health)[:160])
