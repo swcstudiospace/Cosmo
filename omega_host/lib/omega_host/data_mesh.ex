@@ -181,14 +181,13 @@ defmodule OmegaHost.DataMesh do
   defp leaf_type(leaf) do
     cond do
       leaf == "product" -> "product"
-      match?({_, _}, parse_versioned_leaf(leaf, "dataset") |> then(fn _ -> nil end)) -> "dataset"
       true -> leaf_type_rest(leaf)
     end
   end
 
   defp leaf_type_rest(leaf) do
     cond do
-      is_binary(Regex.run(~r/\Adataset-(.+)\z/, leaf) |> hd_or_nil()) and valid_dataset_segment?(elem(Regex.run(~r/\Adataset-(.+)\z/, leaf) || [nil], 1)) -> "dataset"
+      dataset_leaf?(leaf) -> "dataset"
       match?({_, _}, parse_versioned_leaf(leaf, "schema")) -> "schema"
       match?({_, _}, parse_versioned_leaf(leaf, "contract")) -> "contract"
       match?({_, _}, parse_versioned_leaf(leaf, "release")) -> "release"
@@ -196,9 +195,15 @@ defmodule OmegaHost.DataMesh do
     end
   end
 
-  defp hd_or_nil([]), do: nil
-  defp hd_or_nil([h | _]), do: h
-  defp hd_or_nil(_), do: nil
+  # F-81: Regex.run/2 returns a list (or nil); the dataset name is its
+  # second element — elem/2 on that list raised ArgumentError for
+  # every dataset leaf.
+  defp dataset_leaf?(leaf) do
+    case Regex.run(~r/\Adataset-(.+)\z/, leaf) do
+      [_, segment] -> valid_dataset_segment?(segment)
+      _ -> false
+    end
+  end
 
   @doc "True when the node id names a `release` node — the only kind that LANDs."
   def release_node?(node_id), do: node_type(node_id) == "release"

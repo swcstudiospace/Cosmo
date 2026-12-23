@@ -47,6 +47,9 @@ defmodule OmegaHost.DataMeshTest do
     assert spec["id"] == @release
     assert spec["title"] == "release: release-events-v1"
     assert spec["owner"] == "mesh-tests"
+    # F-81: dataset leaves must not raise in node_type/1 (via node_spec/2).
+    assert DataMesh.node_spec(DataMesh.dataset_node(@product, "events"), "mesh-tests")["title"] ==
+             "dataset: dataset-events"
   end
 
   # ----------------------------------------------------------------
