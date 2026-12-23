@@ -26,6 +26,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  lockfile:
+    # The committed lock is what the container image installs, while the test
+    # jobs resolve from pyproject floors. Prove the lock installs on its own,
+    # pins everything it pulls in, and works with PyRIT.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: install the lock into a clean venv
+        run: |
+          python3 -m venv "$RUNNER_TEMP/lock"
+          echo "LOCK_PY=$RUNNER_TEMP/lock/bin/python" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/lock/bin/python" -m pip install -r requirements-lock.txt
+          "$RUNNER_TEMP/lock/bin/python" -m pip check
+      - name: the lock pins everything it installs
+        # Names are compared case- and separator-insensitively, as pip does.
+        run: |
+          diff \
+            <(grep -v '^#' requirements-lock.txt | tr 'A-Z_' 'a-z-' | sort) \
+            <("$LOCK_PY" -m pip freeze | tr 'A-Z_' 'a-z-' | sort)
+      - name: the ignored Pillow advisory stays unreachable
+        # CVE-2026-137940 is only in ImageMath. See SECURITY.md.
+        run: |
+          site="$("$LOCK_PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+          test -d "$site/PIL"
+          if grep -rl --include='*.py' ImageMath "$site" omega_prime | grep -v "^$site/PIL/"; then
+            echo "::error::ImageMath is referenced; revisit the CVE-2026-137940 exception in SECURITY.md"
+            exit 1
+          fi
+      - name: PyRIT works on the locked versions
+        run: |
+          "$LOCK_PY" -c 'import av, huggingface_hub, pypdf, pyrit, transformers'
+          "$LOCK_PY" -m pytest omega_prime/tests/test_pyrit_target.py -q -p no:cacheprovider
   pip-audit:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
