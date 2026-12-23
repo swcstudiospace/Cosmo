@@ -56,7 +56,7 @@ def main():
           hashlib.sha256(bytes1).hexdigest() == out1["sha256"])
 
     seat = bytes1.decode()
-    doc = (ROOT / "SEAT-CONTRACT.md").read_text()
+    doc = (ROOT / "contracts" / "SEAT-CONTRACT.md").read_text()
 
     def block(t):
         m = re.search(r"--- BEGIN SEAT PROTOCOL \(v1\) ---.*?"

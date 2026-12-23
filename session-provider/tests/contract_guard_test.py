@@ -48,9 +48,24 @@ def guard(doc_keys, baseline):
     return sorted(baseline - set(doc_keys))
 
 
+RUN_SRC = (ROOT / "run" if (ROOT / "run").exists()
+           else Path.home() / "workspace" / "harness" / "kanbanos-bridge" / "run")
+
+
+def launcher_path():
+    env = os.environ.get("KBRIDGE_LAUNCHER")
+    if env:
+        return env
+    legacy = Path.home() / "workspace" / "harness" / "kanbanos-bridge" / "bridge.py"
+    return str(legacy) if legacy.exists() else str(ROOT / "bridge.py")
+
+
 def plane_env():
     env = {}
-    for line in (ROOT / "run" / "bridge.env").read_text().splitlines():
+    src = RUN_SRC / "bridge.env"
+    if not src.exists():
+        return env
+    for line in src.read_text().splitlines():
         if "=" not in line:
             continue
         k, v = line.split("=", 1)
@@ -61,8 +76,8 @@ def plane_env():
 
 def main():
     os.environ.update(plane_env())
-    sys.path.insert(0, str(ROOT))
-    import bridge as bm
+    sys.path.insert(0, str(ROOT / "src"))
+    from muse_session_provider import xml_hooks as bm  # noqa: E402
     import xml.etree.ElementTree as ET
 
     doc = bm.structure_prompt("dispatch", "guard me",
@@ -81,7 +96,10 @@ def main():
     (home / "logs").mkdir(parents=True, exist_ok=True)
     for name in ("bridge-token", "seat-token", "operator-token",
                  "bridge.env"):
-        shutil.copy(ROOT / "run" / name, home / "run" / name)
+        if (RUN_SRC / name).exists():
+            shutil.copy(RUN_SRC / name, home / "run" / name)
+        elif name != "bridge.env":
+            (home / "run" / name).write_text(f"test-{name}\n")
     env_proc = dict(plane_env())
     env_proc.update({
         "PATH": os.environ["PATH"], "HOME": str(Path.home()),
@@ -89,8 +107,9 @@ def main():
         "KBRIDGE_TAILNET_IP": "", "KBRIDGE_LINK_ENABLED": "0",
         "KBRIDGE_RUN_DIR": str(home / "run")})
     bridge_client.URL = f"http://127.0.0.1:{PORT}"
+    env_proc["PYTHONPATH"] = str(ROOT / "src")
     proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "bridge.py")], env=env_proc,
+        [sys.executable, launcher_path()], env=env_proc,
         stdout=open(home / "logs" / "bridge-test.log", "w"),
         stderr=subprocess.STDOUT)
     try:

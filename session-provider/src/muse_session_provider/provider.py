@@ -126,6 +126,33 @@ def _dispatch_meta(d):
     return priority, caps
 
 
+def _dispatch_fulfilment(d):
+    """Fulfilment surface for a dispatch (SEAT-CONTRACT §8): from the
+    record when present, else from the dispatch.intent payload
+    (tool_surface='kanbanos' => fulfilment='kanbanos-session')."""
+    if d.get("fulfilment"):
+        return d["fulfilment"]
+    if d.get("tool_surface") == "kanbanos":
+        return "kanbanos-session"
+    try:
+        rows = PLANE.rows(
+            "SELECT payload FROM events WHERE dispatch_id='"
+            + d["dispatch_id"]
+            + "' AND event_class='dispatch.intent' "
+              "ORDER BY seq ASC LIMIT 1")
+        if rows:
+            p = json.loads(rows[0][0])
+            if p.get("fulfilment"):
+                d["fulfilment"] = p["fulfilment"]
+                return p["fulfilment"]
+            if p.get("tool_surface") == "kanbanos":
+                d["fulfilment"] = "kanbanos-session"
+                return "kanbanos-session"
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
 def in_flight_count():
     return sum(1 for d in CACHE.values() if d["status"] in IN_FLIGHT_STATES)
 
@@ -387,6 +414,13 @@ class ProviderService:
                     "UPSTREAM_ERROR",
                     "required_capabilities must be a list of strings", 400)
             quarantine = scan_quarantine(prompt)
+            # Fulfilment clause (SEAT-CONTRACT §8, F-2): a dispatch
+            # accepted with tool_surface='kanbanos' is recorded
+            # fulfilment='kanbanos-session' and never offered to a seat.
+            tool_surface = str(args.get("tool_surface")
+                               or body.get("tool_surface") or "").strip()
+            fulfilment = ("kanbanos-session"
+                          if tool_surface == "kanbanos" else "")
             dispatch_id = "dsp-" + uuid.uuid4().hex[:12]
             # Inbound XML hook: the prompt is restructured BEFORE the
             # dispatch exists. An unstructurable prompt is refused
@@ -416,7 +450,8 @@ class ProviderService:
                  "status": "QUEUED", "stage": "queued", "claimed_by": "",
                  "version": 1, "created_at": ts, "updated_at": ts,
                  "completed_at": "", "summary": "",
-                 "priority": priority, "required_capabilities": req_caps}
+                 "priority": priority, "required_capabilities": req_caps,
+                 "tool_surface": tool_surface, "fulfilment": fulfilment}
             # The prompt is work content, not a bridge record field: it rides
             # the dispatch event payload to the claiming seat, never a receipt.
             persist_dispatch(d)
@@ -430,6 +465,10 @@ class ProviderService:
                 "title": d["title"], "board_ref": d["board_ref"],
                 "correlation_id": correlation, "priority": priority,
                 "required_capabilities": req_caps}
+            if tool_surface:
+                intent_payload["tool_surface"] = tool_surface
+            if fulfilment:
+                intent_payload["fulfilment"] = fulfilment
             if quarantine:
                 intent_payload["quarantine"] = {
                     "flagged": True, "patterns": quarantine}
@@ -461,6 +500,10 @@ class ProviderService:
                 raise Refusal("GATE_REFUSAL",
                               f"dispatch not claimable: status {d['status']} "
                               f"(claimed_by {d['claimed_by'] or 'none'})")
+            if _dispatch_fulfilment(d) == "kanbanos-session":
+                raise Refusal("GATE_REFUSAL",
+                              "dispatch fulfilment=kanbanos-session is "
+                              "never offered to a Muse seat (SEAT-CONTRACT §8)")
             _prio, req_caps = _dispatch_meta(d)
             caps = body.get("capabilities") or []
             missing = [c for c in req_caps if c not in caps]
@@ -494,7 +537,9 @@ class ProviderService:
                 raise Refusal(
                     "GATE_REFUSAL",
                     "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
-            queued = [d for d in CACHE.values() if d["status"] == "QUEUED"]
+            queued = [d for d in CACHE.values()
+                      if d["status"] == "QUEUED"
+                      and _dispatch_fulfilment(d) != "kanbanos-session"]
             queued.sort(key=lambda d: (
                 rank.get(_dispatch_meta(d)[0], 1), d["created_at"]))
             for d in queued:
@@ -571,6 +616,39 @@ class ProviderService:
                     "PAYLOAD_TOO_LARGE",
                     f"event payload over the {MAX_EVENT_BYTES}-byte "
                     f"ceiling", 413)
+            if cls == "tool_call":
+                # F-1: tool_call pairs are authored only by the
+                # execution path. Require host_exec provenance both
+                # at the top level (seat.py never sets it) and in the
+                # payload, with the started/finished shape host_exec
+                # emits; a seat posting by hand via seat.py cannot
+                # satisfy this by construction of the sanctioned tools.
+                hex64 = re.compile(r"^[0-9a-f]{64}$")
+                phase = payload.get("phase")
+                shape_ok = (
+                    payload.get("via") == "host_exec"
+                    and body.get("via") == "host_exec"
+                    and isinstance(payload.get("tool"), str)
+                    and bool(payload.get("tool"))
+                    and ((phase == "started"
+                          and isinstance(payload.get("argc"), int)
+                          and not isinstance(payload.get("argc"), bool)
+                          and bool(hex64.match(
+                              str(payload.get("argv_sha256", "")))))
+                         or (phase == "finished"
+                             and isinstance(payload.get("exit_code"), int)
+                             and not isinstance(payload.get("exit_code"), bool)
+                             and isinstance(payload.get("duration_ms"), int)
+                             and not isinstance(payload.get("duration_ms"), bool)
+                             and payload.get("duration_ms", -1) >= 0
+                             and bool(hex64.match(
+                                 str(payload.get("stdout_sha256", "")))))))
+                if not shape_ok:
+                    raise Refusal(
+                        "GATE_REFUSAL",
+                        "tool_call events are authored only by "
+                        "host_exec (via=host_exec, started/finished "
+                        "shape); seats may not forge them", 403)
             if d["status"] == "CLAIMED":
                 transition(d, status="RUNNING", stage="running")
             ev = emit_event(dispatch_id, cls, d["claimed_by"], payload)
@@ -792,7 +870,11 @@ class ProviderService:
         except ValueError:
             merged = {}
         channel = str(body.get("_channel", "http"))
-        ev = {}
+        # F-4: validate and structure EVERY answer first; emit and
+        # persist nothing until the whole call is known-good, so a
+        # later empty/refused answer cannot strand partial events
+        # on the stream with no merged row behind them.
+        pending = []
         for qid, text in answers.items():
             text = str(text).strip()
             if not text:
@@ -810,13 +892,8 @@ class ProviderService:
                     "UPSTREAM_ERROR",
                     f"HITL answer refused by the XML structuring "
                     f"hook: {e}", 400)
+            pending.append((qid, text, answer_xml))
             merged[qid] = text
-            ev = emit_event(
-                dispatch_id, "hitl.answer.partial", principal,
-                {"hitl_id": hitl_id, "question_id": qid, "answer": text,
-                 "answer_xml": answer_xml, "answered_by": principal,
-                 "answer_sha256": hashlib.sha256(
-                     text.encode()).hexdigest(), "channel": channel})
         complete = all(str(q["id"]) in merged for q in questions)
         answered_at = now_iso()
         if complete:
@@ -827,6 +904,21 @@ class ProviderService:
                 f"answered_by='{principal}' "
                 f"WHERE hitl_id='{sql_escape(hitl_id)}'",
                 database=DB_NAME)
+        else:
+            PLANE.query(
+                "UPDATE hitl SET "
+                f"answer='{sql_escape(json.dumps(merged))}' "
+                f"WHERE hitl_id='{sql_escape(hitl_id)}'",
+                database=DB_NAME)
+        ev = {}
+        for qid, text, answer_xml in pending:
+            ev = emit_event(
+                dispatch_id, "hitl.answer.partial", principal,
+                {"hitl_id": hitl_id, "question_id": qid, "answer": text,
+                 "answer_xml": answer_xml, "answered_by": principal,
+                 "answer_sha256": hashlib.sha256(
+                     text.encode()).hexdigest(), "channel": channel})
+        if complete:
             if d["status"] == "WAITING_HITL":
                 transition(d, status="RUNNING", stage="hitl-answered")
             ev = emit_event(
@@ -836,11 +928,6 @@ class ProviderService:
                  "channel": channel})
             return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                          "hitl_id": hitl_id, "complete": True, **ev}
-        PLANE.query(
-            "UPDATE hitl SET "
-            f"answer='{sql_escape(json.dumps(merged))}' "
-            f"WHERE hitl_id='{sql_escape(hitl_id)}'",
-            database=DB_NAME)
         return 200, {"outcome": "partial", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, "complete": False,
                      "answered": sorted(merged), **ev}

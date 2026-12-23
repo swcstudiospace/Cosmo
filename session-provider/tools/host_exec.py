@@ -38,6 +38,7 @@ def emit(dispatch_id, seat_id, payload):
     status, _ = call("POST", f"/dispatch/{dispatch_id}/events",
                      role="seat",
                      body={"seat_id": seat_id, "class": "tool_call",
+                           "via": "host_exec",
                            "payload": payload})
     return status
 

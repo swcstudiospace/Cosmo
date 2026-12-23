@@ -139,8 +139,16 @@ def main():
     check("seat posts session.event", rc == 0 and '"seq"' in out, out[:160])
     rc, out = seat("event", did, "seat-a", "tool_call",
                    json.dumps({"tool": "muse.exec", "summary": "echo leg-a",
+                               "via": "host_exec",
                                "exit_code": 0, "duration_ms": 12}))
-    check("seat posts tool_call record", rc == 0, out[:160])
+    check("seat cannot forge tool_call by hand (host_exec only, F-1)",
+          rc != 0, out[:160])
+    p = subprocess.run(
+        [sys.executable, str(BASE / "tools" / "host_exec.py"), "run",
+         "--dispatch", did, "--seat", "seat-a", "--", "echo", "leg-a"],
+        capture_output=True, text=True, timeout=60)
+    check("host_exec posts the tool_call pair", p.returncode == 0,
+          (p.stdout + p.stderr)[:160])
     seen = {}
     deadline = time.time() + 25
     while time.time() < deadline:

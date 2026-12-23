@@ -63,9 +63,24 @@ def check(name, ok, evidence=""):
     return bool(ok)
 
 
+RUN_SRC = (ROOT / "run" if (ROOT / "run").exists()
+           else Path.home() / "workspace" / "harness" / "kanbanos-bridge" / "run")
+
+
+def launcher_path():
+    env = os.environ.get("KBRIDGE_LAUNCHER")
+    if env:
+        return env
+    legacy = Path.home() / "workspace" / "harness" / "kanbanos-bridge" / "bridge.py"
+    return str(legacy) if legacy.exists() else str(ROOT / "bridge.py")
+
+
 def plane_env():
     env = {}
-    for line in (ROOT / "run" / "bridge.env").read_text().splitlines():
+    src = RUN_SRC / "bridge.env"
+    if not src.exists():
+        return env
+    for line in src.read_text().splitlines():
         if "=" not in line:
             continue
         k, v = line.split("=", 1)
@@ -86,8 +101,9 @@ def spawn(port, home, run_dir, extra_env):
     env.update(extra_env)
     log_path = Path(home) / "logs" / "bridge-test.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
+    env["PYTHONPATH"] = str(ROOT / "src")
     proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "bridge.py")], env=env,
+        [sys.executable, launcher_path()], env=env,
         stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
     deadline = time.time() + 60
     health = {}
@@ -136,8 +152,23 @@ def events_of(did, cls=None):
 def main():
     # ---- unit-level proofs (module import, no server) ----------------
     os.environ.update(plane_env())
-    sys.path.insert(0, str(ROOT))
-    import bridge as bm
+    sys.path.insert(0, str(ROOT / "src"))
+    from muse_session_provider import xml_hooks as bm  # noqa: E402
+    from muse_session_provider import provider as _prov  # noqa: E402
+    bm.PLANE = _prov.PLANE
+    try:  # host-resident symbols (plane, flow queues) live in the launcher
+        import importlib.util as _ilu
+        _legacy = (Path.home() / "workspace" / "harness"
+                   / "kanbanos-bridge" / "bridge.py")
+        if _legacy.exists():
+            _spec = _ilu.spec_from_file_location("kb_legacy", _legacy)
+            _mod = _ilu.module_from_spec(_spec)
+            _spec.loader.exec_module(_mod)
+            for _n in ("PLANE", "redact_payload", "EventQueues", "FlowTracker"):
+                if hasattr(_mod, _n):
+                    setattr(bm, _n, getattr(_mod, _n))
+    except Exception:  # noqa: BLE001
+        pass
 
     doc = bm.structure_prompt("dispatch", "hash me", {"dispatch_id": "dsp-u"})
     h1 = bm.canonical_prompt_hash(doc)
@@ -199,7 +230,7 @@ def main():
     (SCRATCH / "logs").mkdir(parents=True, exist_ok=True)
     for name in ("bridge-token", "seat-token", "operator-token",
                  "bridge.env"):
-        shutil.copy(ROOT / "run" / name, SCRATCH / "run" / name)
+        shutil.copy(RUN_SRC / name, SCRATCH / "run" / name)
     bridge_client.URL = f"http://127.0.0.1:{PORT}"
     import socket as _sock
     _probe = _sock.socket()
@@ -570,7 +601,7 @@ def main():
     (rot / "logs").mkdir(parents=True, exist_ok=True)
     for name in ("bridge-token", "seat-token", "operator-token",
                  "bridge.env"):
-        shutil.copy(ROOT / "run" / name, rot / "run" / name)
+        shutil.copy(RUN_SRC / name, rot / "run" / name)
     bridge_client.URL = f"http://127.0.0.1:{PORT + 1}"
     proc, health = spawn(PORT + 1, rot, rot / "run", {})
     try:
@@ -579,7 +610,7 @@ def main():
     finally:
         proc.terminate()
         proc.wait(timeout=10)
-    old_token = (ROOT / "run" / "seat-token").read_text().strip()
+    old_token = (RUN_SRC / "seat-token").read_text().strip()
     new_token = "rotated-" + uuid.uuid4().hex
     (rot / "run" / "seat-token").write_text(new_token + "\n")
     proc, health = spawn(PORT + 1, rot, rot / "run", {})
@@ -602,7 +633,7 @@ def main():
     (lag / "logs").mkdir(parents=True, exist_ok=True)
     for name in ("bridge-token", "seat-token", "operator-token",
                  "bridge.env"):
-        shutil.copy(ROOT / "run" / name, lag / "run" / name)
+        shutil.copy(RUN_SRC / name, lag / "run" / name)
     bridge_client.URL = f"http://127.0.0.1:{PORT + 2}"
     proc, health = spawn(PORT + 2, lag, lag / "run",
                          {"KBRIDGE_FLOW_LAGGED_PENDING": "-1"})
@@ -624,7 +655,7 @@ def main():
     (ceil / "logs").mkdir(parents=True, exist_ok=True)
     for name in ("bridge-token", "seat-token", "operator-token",
                  "bridge.env"):
-        shutil.copy(ROOT / "run" / name, ceil / "run" / name)
+        shutil.copy(RUN_SRC / name, ceil / "run" / name)
     bridge_client.URL = f"http://127.0.0.1:{PORT + 3}"
     proc, health = spawn(PORT + 3, ceil, ceil / "run",
                          {"KBRIDGE_WRITE_CEILING_CLAUDE_SEAT": "3",
@@ -666,13 +697,16 @@ def main():
     (tam / "tools").mkdir(parents=True, exist_ok=True)
     for name in ("bridge-token", "seat-token", "operator-token",
                  "bridge.env"):
-        shutil.copy(ROOT / "run" / name, tam / "run" / name)
-    shutil.copy(ROOT / "SEAT-CONTRACT.md", tam / "SEAT-CONTRACT.md")
+        shutil.copy(RUN_SRC / name, tam / "run" / name)
+    (tam / "contracts").mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "contracts" / "SEAT-CONTRACT.md",
+                tam / "contracts" / "SEAT-CONTRACT.md")
     gen = (ROOT / "tools" / "generate_seat.py").read_text()
     (tam / "tools" / "generate_seat.py").write_text(
         gen.replace("complete", "finish"))
     bridge_client.URL = f"http://127.0.0.1:{PORT + 4}"
-    proc, health = spawn(PORT + 4, tam, tam / "run", {})
+    proc, health = spawn(PORT + 4, tam, tam / "run",
+                         {"MSEAT_CONTRACT_HOME": str(tam)})
     try:
         s, d = dispatch("tamper target", "w2-tamper")
         did = d.get("dispatch_id")

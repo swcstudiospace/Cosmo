@@ -46,11 +46,10 @@ TOKENS = load_tokens()
 
 
 def principal_for(handler):
+    # Bearer header only: query-string credentials leak into logs and
+    # shell history, so ?token= is deliberately not accepted (F-8).
     auth = handler.headers.get("Authorization", "")
     if auth.startswith("Bearer "):
         return TOKENS.get(auth[7:].strip())
-    token = parse_qs(urlparse(handler.path).query).get("token", [None])[0]
-    if token:
-        return TOKENS.get(token.strip())
     return None
 

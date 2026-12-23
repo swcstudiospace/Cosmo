@@ -14,3 +14,9 @@ dependencies = ["lxml>=5.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# F-7: schemas ship as package data so a pip-installed deployment
+# resolves them package-locally (see xml_hooks._schemas_dir);
+# the component-level schemas/ copy serves the checkout layout.
+[tool.setuptools.package-data]
+muse_session_provider = ["schemas/*.xsd"]

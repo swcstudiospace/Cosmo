@@ -136,6 +136,10 @@ def main(argv):
     intent = intent_for(dispatch_id)
     if intent is None:
         return fail(f"no dispatch.intent event for {dispatch_id}")
+    if intent.get("fulfilment") == "kanbanos-session" \
+            or intent.get("tool_surface") == "kanbanos":
+        return fail("dispatch fulfilment=kanbanos-session: "
+                    "no Muse seat is generated (SEAT-CONTRACT §8)")
 
     if OMEGA_ROOT is not None:
         # Fail-closed on a stale assembly: the sources win over the

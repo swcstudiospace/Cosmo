@@ -66,6 +66,13 @@ def main(argv):
         print(json.dumps({"ok": False, "reason": "no-intent-event"}))
         return 3
     if cmd == "event":
+        if argv[4] == "tool_call":
+            # F-1: tool_call events are authored by host_exec only;
+            # a seat must never post one by hand.
+            print(json.dumps({"ok": False,
+                              "reason": "tool_call events are authored "
+                                        "by host_exec only"}))
+            return 2
         return out(*call("POST", f"/dispatch/{argv[2]}/events", role="seat",
                          body={"seat_id": argv[3], "class": argv[4],
                                "payload": json.loads(argv[5])}))
@@ -98,7 +105,11 @@ def main(argv):
             for e in ev["events"]:
                 after = max(after, e["seq"])
                 if e["class"] == "hitl.answer" and e["payload"].get("hitl_id") == hitl_id:
-                    print(json.dumps({"ok": True, "answer": e["payload"]["answer"],
+                    # F-5: multi-question answers carry 'answers'
+                    # (merged dict), single answers carry 'answer'.
+                    print(json.dumps({"ok": True,
+                                      "answer": e["payload"].get("answer"),
+                                      "answers": e["payload"].get("answers"),
                                       "seq": e["seq"]}))
                     return 0
             time.sleep(2)

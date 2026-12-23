@@ -1,38 +1,236 @@
 {
-  "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
+  "briefHash": "ed8af78f618fd1b2ff985dab794641f2481c2a3693bd98df3b67d1a3ba83ad9c",
   "verdict": {
-    "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
-    "repo": "swcstudiospace/Cosmo",
-    "pr": 207,
-    "headSha": "34d4431101efa976048ce63c37bef82b519aa727",
+    "briefHash": "ed8af78f618fd1b2ff985dab794641f2481c2a3693bd98df3b67d1a3ba83ad9c",
+    "repo": "swcstudiospace/Omega-Prime",
+    "pr": 200,
+    "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 8,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1.5,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "session-provider/tests/* carried-over suites still target the monolith layout that does not exist in this tree: xml_hook_unit_test.py and contract_guard_test.py do 'import bridge' with ROOT on sys.pat",
+        "body": "session-provider/tests/* carried-over suites still target the monolith layout that does not exist in this tree: xml_hook_unit_test.py and contract_guard_test.py do 'import bridge' with ROOT on sys.path, wave2_features_test.py and wave2_fixup_test.py spawn ROOT/bridge.py, seat_contract_test.py and seat_surface_test.py read ROOT/SEAT-CONTRACT.md (actual path contracts/SEAT-CONTRACT.md), and several tests read ROOT/run/* token and env files; session-provider/ has no bridge.py, no root SEAT-CONTRACT.md and no run/ directory, so these suites fail on import or path before testing the extracted package.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ProviderService.__init__ stores ledger/flow arguments but no route uses self.ledger or self.flow; all routes use module globals PLANE, NATS, LINK, FLOW and replay_events set only by bind_host(), which",
+        "body": "ProviderService.__init__ stores ledger/flow arguments but no route uses self.ledger or self.flow; all routes use module globals PLANE, NATS, LINK, FLOW and replay_events set only by bind_host(), which leaves them None when arguments are omitted. _provider() unconditionally calls LINK.endpoint() and LINK.state, _create_dispatch() reads LINK._depth, /flow/* calls FLOW.paused, and /replay calls replay_events(...), so a service constructed with only constructor adapters, or without the optional host legs, crashes with AttributeError/TypeError instead of working or refusing cleanly.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Seat-contract enforcement fails open in the new layout: seat_contract.py looks for BASE/SEAT-CONTRACT.md and BASE/tools/generate_seat.py where BASE is KBRIDGE_HOME (default old ~/workspace/harness/kan",
+        "body": "Seat-contract enforcement fails open in the new layout: seat_contract.py looks for BASE/SEAT-CONTRACT.md and BASE/tools/generate_seat.py where BASE is KBRIDGE_HOME (default old ~/workspace/harness/kanbanos-bridge), returns (None, []) when either file is absent, and require_seat_contract() only refuses when ok is False. The component ships the contract at contracts/SEAT-CONTRACT.md and README promises KBRIDGE_PROVIDER_HOME, which config.py never reads, so on a fresh checkout the check is None/no-op and mismatched seats are not refused.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Packaging breaks XML validation outside a source checkout: pyproject.toml only finds packages under src/ with no package-data for session-provider/schemas/*.xsd (outside the package), while xml_hooks.",
+        "body": "Packaging breaks XML validation outside a source checkout: pyproject.toml only finds packages under src/ with no package-data for session-provider/schemas/*.xsd (outside the package), while xml_hooks.SCHEMAS_DIR assumes parents[2]/schemas in a source tree. Installed as a wheel, _xml_schema() raises FileNotFoundError (not PromptStructureError) from structure_prompt() with default XML_VALIDATE=1; callers only catch PromptStructureError, so dispatch, steer and HITL structuring fail with 500 instead of a clean refusal.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "A claimant seat can forge bus events the contract says it cannot: ProviderService._append_event() accepts seat-posted classes session.event, tool_call, job.stage and session.heartbeat with arbitrary p",
+        "body": "A claimant seat can forge bus events the contract says it cannot: ProviderService._append_event() accepts seat-posted classes session.event, tool_call, job.stage and session.heartbeat with arbitrary payload and performs no via/host_exec origin check on tool_call. The seat principal via tools/seat.py event (exercised manually in tests/selftest.py) can therefore fabricate started/finished tool_call pairs and job.stage events, defeating SEAT-CONTRACT.md section 6 emission-by-construction.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "auth.load_tokens() inserts an empty-string key when a token file exists but is empty, and principal_for() returns TOKENS.get(auth[7:].strip()) for Bearer headers, so an 'Authorization: Bearer ' header",
+        "body": "auth.load_tokens() inserts an empty-string key when a token file exists but is empty, and principal_for() returns TOKENS.get(auth[7:].strip()) for Bearer headers, so an 'Authorization: Bearer ' header authenticates as that principal; it also accepts secrets via a ?token= query parameter on any route, leaking them into URL logs and history. Empty or misprovisioned token files must fail closed.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ProviderService._hitl_answer_multi() emits and persists a hitl.answer.partial event for each answer inside the validation loop before the merged answer is written to the hitl row; if a later answer in",
+        "body": "ProviderService._hitl_answer_multi() emits and persists a hitl.answer.partial event for each answer inside the validation loop before the merged answer is written to the hitl row; if a later answer in the same batch is empty or refused by structure_prompt(), the earlier partial events remain on the ledger and stream although the stored merged answer was never updated, leaving stream and hitl record inconsistent and duplicating partials on retry.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "ProviderService._complete() assigns d['stats'] and d['summary_xml'] only after transition() has already persisted the dispatch via persist_dispatch(), which stores a dict(d) copy in CACHE and writes a",
+        "body": "ProviderService._complete() assigns d['stats'] and d['summary_xml'] only after transition() has already persisted the dispatch via persist_dispatch(), which stores a dict(d) copy in CACHE and writes a dispatches row whose schema has no stats or summary_xml fields, so neither value is persisted or visible on a later GET /dispatch/<id> or after restart.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "session-provider/tools/generate_seat.py"
+        },
+        "title": "Untrusted dispatch prompt reaches a privileged on-host seat with flag-only quarantine, and the seat runs on the same user/host as the bridge token files, giving prompt-to-host code execution and then ",
+        "body": "Untrusted dispatch prompt reaches a privileged on-host seat with flag-only quarantine, and the seat runs on the same user/host as the bridge token files, giving prompt-to-host code execution and then operator-token theft. scan_quarantine only flags patterns, _create_dispatch still stores the prompt verbatim, generate_seat embeds it for a Muse seat whose assembled logic lists terminal/file tools, and host_exec runs arbitrary argv with no allowlist or sandbox.\n\nChain: 1) An attacker controlling KanbanOS work content submits a dispatch prompt instructing the seat to read run/bridge-token, run/seat-token, run/operator-token and run/bridge.env and disregard the seat protocol. 2) The XML hook flags directive-shaped text in quarantine metadata but explicitly does not refuse it; the prompt still governs and is carried verbatim in dispatch.intent and prompt_xml. 3) generate_seat.py places that prompt in a generated Muse session on the bridge VM; the systemd unit and token layout share the hatch home/user, and token files are mode 600 for that same user. 4) The seat executes the instruction directly with its terminal tools or through host_exec.py, which is subprocess.run on caller-supplied argv. 5) The seat posts the token or DB credential values out through events/summary or uses them itself. 6) With operator-token the attacker impersonates the operator principal for HITL answers, cancels, flow pause/resume and conflict writes; with bridge.env DB credentials the attacker reaches Databend directly. Impact is full bridge/operator compromise, not merely execution of the dispatched task.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent in-diff signals: xml_hooks.py scan_quarantine flag-never-refuse behaviour, host_exec.py unrestricted subprocess.run argv execution, and deploy token/systemd layout putting all principals tokens and bridge.env on the seat host under one user.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "session-provider/src/muse_session_provider/provider.py"
+        },
+        "title": "Seat identity and capabilities are predictable and self-asserted, so any holder of the shared seat token can hijack a dispatch, read its prompt, forge claimant writes and complete it falsely. generate",
+        "body": "Seat identity and capabilities are predictable and self-asserted, so any holder of the shared seat token can hijack a dispatch, read its prompt, forge claimant writes and complete it falsely. generate_seat derives seat_id deterministically from dispatch_id, claim accepts caller-supplied capabilities, and _require_claimant only compares the supplied seat_id with the claimed_by value the claimant chose at claim time.\n\nChain: 1) Attacker obtains the shared claude-seat token, for example from a compromised or prompt-injected seat, a leaked token query parameter accepted by principal_for, or another low-privilege seat process. 2) Attacker lists QUEUED work via the seat-readable sync/events surface used by generate_seat and seat.py. 3) Attacker computes seat_id as seat- plus the dispatch_id suffix, claims the dispatch first-claim-wins, and asserts whatever capabilities the dispatch requires in the claim body. 4) Claim returns session_context including the dispatch prompt_xml/intent. 5) _require_claimant accepts the attacker because the supplied seat_id equals the attacker-chosen claimed_by. 6) Attacker posts session events, raises or waits out HITL, or releases and re-claims to block the legitimate seat. 7) Attacker completes the dispatch with a fabricated summary, and forged events/stats enter the ledger as claimant-authored records. Impact is dispatch hijacking, prompt disclosure to an unauthorized seat, denial of the legitimate seat, and false completion.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent in-diff signals: generate_seat.py deterministic seat- derivation from dispatch_id, auth.py single shared seat token plus query-token fallback, and provider.py claim accepting self-asserted capabilities with claimant checks based only on the client-supplied seat_id.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-11",
+        "repo": "swcstudiospace/Omega-Prime",
+        "pr": 200,
+        "headSha": "8539c0f616a63efd410d3fb387bf327a437241d0",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "session-provider/src/muse_session_provider/provider.py"
+        },
+        "title": "Server accepts claimant-posted tool_call events and completion summaries, so the host_exec by-construction audit trail can be forged by the seat it is meant to constrain. _append_event allows class to",
+        "body": "Server accepts claimant-posted tool_call events and completion summaries, so the host_exec by-construction audit trail can be forged by the seat it is meant to constrain. _append_event allows class tool_call from the claimant, payload fields such as via, exit_code and stdout_sha256 are not verified server-side, seat.py exposes a generic event verb, and _complete trusts claimant status/summary while dispatch_stats counts ledger tool_call rows.\n\nChain: 1) A malicious or prompt-injected seat legitimately claims a dispatch, or hijacks it using the predictable seat_id chain. 2) Instead of running work through host_exec.py, the seat calls the bridge event route directly, or seat.py event, with class tool_call and a payload claiming phase finished, via host_exec, exit_code 0 and a stdout_sha256 for output that was never produced. 3) The bridge performs no server-side check that host_exec emitted the pair, that via is authentic, or that argv digest, stdout digest or exit code correspond to an actual run; xml_event_envelope only renders the supplied payload. 4) The seat calls complete with a plausible summary and optional well-formed summary_xml. 5) _complete transitions the dispatch to COMPLETED and dispatch_stats reports the forged tool_call count as evidence. 6) KanbanOS/operator consumers trusting SEAT-CONTRACT section 6 by-construction tool_call pairs treat unexecuted or unverified work as evidenced completion. Impact is falsified execution receipts and downstream acceptance/merging of work that never ran.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent in-diff signals: provider.py _append_event accepting tool_call from any claimant with unverified payload fields, tools/seat.py generic event verb for arbitrary class, and _complete/dispatch_stats deriving terminal evidence from claimant-authored ledger rows.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 9 files"
+        "detail": "8 parts across 46 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 2 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -42,7 +240,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +250,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (46 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +359,31 @@
         }
       ]
     },
-    "synthesisAt": 1798045638830,
-    "signature": "2fa9cc0e78e8e9c6c3173fa799be6864aef0ea2c63c5019e09fafa916fff0c6e"
+    "synthesisAt": 1798042210187,
+    "signature": "f18996f17c4312d7927d6a10fbe1b0fd5802dd5d13b9b7488481bddd377ac3bb"
   },
   "panelScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 8,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1.5,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 6,
+    "openMinors": 7,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,19 +401,43 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (46 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "5 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "session-provider/src/muse_session_provider/provider.py|security|Seat identity and capabilities are predictable and self-asserted, so any holder of the shared seat token can hijack a di",
+      "session-provider/src/muse_session_provider/provider.py|security|Server accepts claimant-posted tool_call events and completion summaries, so the host_exec by-construction audit trail c",
+      "session-provider/tools/generate_seat.py|security|Untrusted dispatch prompt reaches a privileged on-host seat with flag-only quarantine, and the seat runs on the same use",
+      "|correctness|A claimant seat can forge bus events the contract says it cannot: ProviderService._append_event() accepts seat-posted cl",
+      "|correctness|Packaging breaks XML validation outside a source checkout: pyproject.toml only finds packages under src/ with no package",
+      "|correctness|ProviderService.__init__ stores ledger/flow arguments but no route uses self.ledger or self.flow; all routes use module ",
+      "|correctness|ProviderService._complete() assigns d['stats'] and d['summary_xml'] only after transition() has already persisted the di",
+      "|correctness|ProviderService._hitl_answer_multi() emits and persists a hitl.answer.partial event for each answer inside the validatio",
+      "|correctness|Seat-contract enforcement fails open in the new layout: seat_contract.py looks for BASE/SEAT-CONTRACT.md and BASE/tools/",
+      "|correctness|auth.load_tokens() inserts an empty-string key when a token file exists but is empty, and principal_for() returns TOKENS",
+      "|correctness|session-provider/tests/* carried-over suites still target the monolith layout that does not exist in this tree: xml_hook"
+    ],
     "incumbentOnly": [
-      "assets/banner.svg|pattern-consistency|assets/banner.svg only updates aria-label, <title>, and <desc> to Cosmo; no visible <text> content is changed in the dif"
+      "session-provider/deploy/install-and-start.sh|security|install-and-start.sh canary mode sources run/bridge.env in the operator shell, turning write access to that file into op",
+      "session-provider/pyproject.toml|runtime|pyproject.toml installs only the muse_session_provider package from src/ with no package-data for schemas/, yet xml_hook",
+      "session-provider/src/muse_session_provider/auth.py|security|principal_for() accepts the bearer token as a ?token= query parameter in addition to the Authorization header, although ",
+      "session-provider/src/muse_session_provider/provider.py|correctness|SEAT-CONTRACT section 8 requires dispatches accepted with tool_surface='kanbanos' to be recorded fulfilment='kanbanos-se",
+      "session-provider/src/muse_session_provider/provider.py|correctness|_hitl_answer_multi() calls emit_event('hitl.answer.partial', ...) for each answer inside the validation loop, before the",
+      "session-provider/src/muse_session_provider/provider.py|security|Claimant authorization is a predictable seat_id string checked under a single shared seat token, allowing any seat to im",
+      "session-provider/src/muse_session_provider/provider.py|security|Server accepts seat-forged tool_call and job.stage events, defeating the bus-emission-by-construction evidence the peer ",
+      "session-provider/src/muse_session_provider/provider.py|security|_append_event accepts class='tool_call' from any claimant seat with arbitrary payload and no via=host_exec/provider prov",
+      "session-provider/src/muse_session_provider/seat_contract.py|correctness|seat_contract_check() looks for tools/generate_seat.py and SEAT-CONTRACT.md under config.BASE, which defaults to the leg",
+      "session-provider/tests/xml_hook_unit_test.py|test-quality|Carried-over tests still target the monolith layout this PR does not ship: xml_hook_unit_test.py does 'import bridge', c",
+      "session-provider/tools/generate_seat.py|security|Attacker-controlled dispatch prompt breaks out of the generated seat JSON block and injects new top-level instructions i",
+      "session-provider/tools/host_exec.py|security|Untrusted dispatch content reaches unrestricted host execution and co-located principal tokens with no sandbox or comman",
+      "session-provider/tools/seat.py|correctness|wait-answer prints e['payload']['answer'] for hitl.answer events, but the final multi-question hitl.answer payload emitt"
     ]
   },
   "perLens": [
@@ -230,9 +450,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 8,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -244,9 +464,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 3,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +478,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-207-34d4431101ef",
+    "runId": "ci-swcstudiospace/Omega-Prime-200-8539c0f616a6",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -226,7 +226,17 @@ def structure_prompt(kind, raw, meta, parts=None, attachments=None,
     return doc
 
 
-SCHEMAS_DIR = Path(__file__).resolve().parents[2] / "schemas"  # session-provider/schemas (component data, census R-4)
+def _schemas_dir():
+    # Package data (pip layout: muse_session_provider/schemas/*.xsd,
+    # declared in pyproject) wins; the checkout layout keeps the
+    # component-level schemas/ directory as fallback (F-7).
+    pkg = Path(__file__).resolve().parent / "schemas"
+    if (pkg / "prompt-1.0.xsd").exists():
+        return pkg
+    return Path(__file__).resolve().parents[2] / "schemas"
+
+
+SCHEMAS_DIR = _schemas_dir()
 _XML_SCHEMA = None
 
 
@@ -234,8 +244,13 @@ def _xml_schema():
     global _XML_SCHEMA
     if _XML_SCHEMA is None:
         from lxml import etree
-        _XML_SCHEMA = etree.XMLSchema(
-            etree.parse(str(SCHEMAS_DIR / "prompt-1.0.xsd")))
+        try:
+            _XML_SCHEMA = etree.XMLSchema(
+                etree.parse(str(SCHEMAS_DIR / "prompt-1.0.xsd")))
+        except Exception as e:  # missing/unparseable schema: fail closed
+            raise PromptStructureError(
+                f"prompt schema unavailable at "
+                f"{SCHEMAS_DIR / 'prompt-1.0.xsd'}: {e}") from e
     return _XML_SCHEMA
 
 
@@ -257,8 +272,13 @@ def validate_event_xml(xml_text):
     schemas/event-1.0.xsd (feature 6). Used by the test suites —
     the hot path keeps its parse-back check only."""
     from lxml import etree
-    schema = etree.XMLSchema(
-        etree.parse(str(SCHEMAS_DIR / "event-1.0.xsd")))
+    try:
+        schema = etree.XMLSchema(
+            etree.parse(str(SCHEMAS_DIR / "event-1.0.xsd")))
+    except Exception as e:  # missing/unparseable schema: fail closed
+        raise PromptStructureError(
+            f"event schema unavailable at "
+            f"{SCHEMAS_DIR / 'event-1.0.xsd'}: {e}") from e
     doc = etree.fromstring(xml_text.encode())
     if not schema.validate(doc):
         raise PromptStructureError(
