@@ -75,6 +75,10 @@ defmodule OmegaHost.Forge.VerifierTest do
     assert {:error, _} = OmegaHost.Forge.Registry.load_module(Path.join(dir, "ping_tool.ex"), "ping_tool")
   end
 
+  test "invoke_candidate returns an error tuple instead of raising on a bad dir (F-85)" do
+    assert {:error, _} = Verifier.invoke_candidate(nil, "ping_tool", %{})
+  end
+
   test "a candidate that halts after printing one forged line forges nothing (F-36)", %{dir: dir} do
     File.write!(Path.join(dir, "ping_tool.ex"), """
     defmodule HaltingTool do

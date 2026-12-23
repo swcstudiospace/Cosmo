@@ -63,7 +63,7 @@ defmodule OmegaHost.Forge.Verifier do
 
     checks =
       Enum.map(plan, fn leg ->
-        run_leg(leg, kind, job, dir)
+        run_leg_safe(leg, kind, job, dir)
       end)
 
     verdict = if Enum.all?(checks, &(&1["status"] == "pass")), do: "pass", else: "fail"
@@ -71,9 +71,27 @@ defmodule OmegaHost.Forge.Verifier do
     %{
       "verdict" => verdict,
       "checks" => checks,
-      "candidate_ref" => candidate_ref(dir),
+      "candidate_ref" => safe_candidate_ref(dir),
       "metrics" => metrics(checks)
     }
+  end
+
+  # A leg that raises (unreadable staged file, sandbox/fs failure)
+  # is a failed leg, never a crash out of verify_candidate/2.
+  defp run_leg_safe(leg, kind, job, dir) do
+    run_leg(leg, kind, job, dir)
+  rescue
+    e -> leg(leg, "fail", "verifier leg raised: #{Exception.message(e)}")
+  catch
+    kind_, reason -> leg(leg, "fail", "verifier leg exited: #{kind_} #{inspect(reason)}")
+  end
+
+  defp safe_candidate_ref(dir) do
+    candidate_ref(dir)
+  rescue
+    _ -> "unavailable"
+  catch
+    _, _ -> "unavailable"
   end
 
   @doc """
@@ -117,14 +135,18 @@ defmodule OmegaHost.Forge.Verifier do
     args_path =
       Path.join(System.tmp_dir!(), "forge-args-#{:erlang.unique_integer([:positive])}.exs")
 
-    File.write!(args_path, inspect(args))
-
     try do
+      File.write!(args_path, inspect(args))
+
       case run_runner(dir, "invoke", [artefact_id, args_path]) do
         {:ok, %{"outcome" => "ok"} = result} -> decode_result(result)
         {:ok, result} -> {:error, result["error"] || result["outcome"] || "trial failed"}
         {:error, _} = error -> error
       end
+    rescue
+      e -> {:error, Exception.message(e)}
+    catch
+      kind_, reason -> {:error, "#{kind_}: #{inspect(reason)}"}
     after
       File.rm(args_path)
     end
@@ -403,10 +425,9 @@ defmodule OmegaHost.Forge.Verifier do
     sandbox =
       Path.join(System.tmp_dir!(), "forge-sandbox-#{:erlang.unique_integer([:positive])}")
 
-    File.mkdir_p!(sandbox)
-    runner_before = file_sha256(runner_path())
-
     try do
+      File.mkdir_p!(sandbox)
+      runner_before = file_sha256(runner_path())
       expected_ref = candidate_ref(dir)
 
       Enum.each(staged_files(dir), fn file ->
@@ -464,9 +485,14 @@ defmodule OmegaHost.Forge.Verifier do
           end
       end
   rescue
-    e in RuntimeError -> {:error, e.message}
+    # Any exception (File.CopyError/FunctionClauseError from
+    # cp!/chmod!/mkdir_p!, ArgumentError, ...) is an error tuple,
+    # never a crash out of the sandbox runner (F-85).
+    e -> {:error, Exception.message(e)}
+  catch
+    kind_, reason -> {:error, "#{kind_}: #{inspect(reason)}"}
   after
-      File.rm_rf!(sandbox)
+      File.rm_rf(sandbox)
     end
   end
 

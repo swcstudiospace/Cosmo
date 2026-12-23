@@ -17,12 +17,11 @@ defmodule OmegaHost.Forge.Registry do
 
   Promoted modules live in the forge area (`promoted/<name>/`) —
   files the promote stage copied out of staging after the gate
-  passed — and are loaded into the host VM on first invocation
-  (re-loaded when their bytes change). The loader is deliberately
-  small: compile every top-level `*.ex` file in the artefact's
-  directory (the same file set `priv/forge/runner.exs` loads in
-  the subprocess), find the module whose `__forge__/0` names the
-  tool, call its `run/1`.
+  passed. Candidate code is **never compiled or loaded into the
+  host VM**: production invocation (`invoke/2`) hash-checks the
+  promoted bytes against the registry row and runs them in the
+  verifier's sandbox subprocess (`priv/forge/runner.exs`), which
+  is the loader for both the production and trial paths.
   """
 
   alias OmegaHost.Forge.Store
@@ -113,45 +112,21 @@ defmodule OmegaHost.Forge.Registry do
   end
 
   @doc """
-  Load (or re-load, when the bytes changed) the candidate module
-  staged for `artefact_id` in `dir`. Returns the module whose
-  `__forge__/0` names the artefact, or the first module compiled.
-  Used by the production path (promoted area) and the forge's
-  trial path (staging area).
+  Host-VM loading of candidate code is refused by design (F-35):
+  compiling a forged artefact in the host VM would execute
+  untrusted code with host authority. This function is retained
+  only as the explicit refusal surface for callers holding the
+  old contract — it always returns `{:error, _}` naming the
+  supported path instead of a module. Invoke promoted artefacts
+  via `invoke/2` and staged candidates via
+  `OmegaHost.Forge.Verifier.invoke_candidate/3` /
+  `trial_candidate/3`, both of which run in the sandbox
+  subprocess. (The production and trial paths never called this;
+  they always went through the sandbox.)
   """
-  def load_module(file, artefact_id) do
-    files =
-      file
-      |> Path.dirname()
-      |> Path.join("*.ex")
-      |> Path.wildcard()
-      |> Enum.sort()
-
-    if File.regular?(file) and files != [] do
-      hash =
-        Enum.reduce(files, :crypto.hash_init(:sha256), fn f, acc ->
-          :crypto.hash_update(acc, Path.basename(f) <> "\0" <> File.read!(f))
-        end)
-        |> :crypto.hash_final()
-        |> Base.encode16(case: :lower)
-
-      key = {:forge_loaded, file}
-
-      if :persistent_term.get(key, nil) == hash do
-        case :persistent_term.get({:forge_module, file}, nil) do
-          nil -> compile(files, artefact_id, hash, file)
-          mod -> {:ok, mod}
-        end
-      else
-        compile(files, artefact_id, hash, file)
-      end
-    else
-      {:error, "forged artefact file not found: #{file}"}
-    end
-  end
-
-  defp compile(_files, _artefact_id, _hash, _file) do
-    {:error, "refusing to compile candidate code in the host VM — promotion/invoke runs in the sandbox subprocess (F-35)"}
+  def load_module(_file, _artefact_id) do
+    {:error,
+     "refusing to compile/load candidate code in the host VM — use Registry.invoke/2 (promoted) or Verifier.invoke_candidate/3 (staged), which run in the sandbox subprocess (F-35, F-87)"}
   end
 
   @doc "Invoke a loaded candidate module's run/1 under a timeout, containing raises/exits. Unlinked monitored spawn: a raising candidate cannot kill the caller via an exit signal."

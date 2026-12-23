@@ -114,7 +114,7 @@ defmodule OmegaHost.Learning.Episodes do
         # the opening episode's shape — the Plume shape, the gap
         # named before the stall. Fail-soft by design; the hook's
         # own module guarantees it.
-        OmegaHost.Learning.Suggest.on_episode_open(ep)
+        safe_suggest(fn -> OmegaHost.Learning.Suggest.on_episode_open(ep) end)
         {:reply, {:ok, ep}, Map.put(state, episode_id, %{ep: ep, noted: []})}
 
       {:error, _} = error ->
@@ -225,10 +225,20 @@ defmodule OmegaHost.Learning.Episodes do
     # own receipts, so the wiring is auditable from the ledger.
     if write_result == :ok do
       safe_session_review(episode_id)
-      OmegaHost.Learning.Suggest.on_episode_close(closed)
+      safe_suggest(fn -> OmegaHost.Learning.Suggest.on_episode_close(closed) end)
     end
 
     {{:ok, result}, %{entry | ep: closed}}
+  end
+
+  # Fail-soft at the seam itself (in addition to Suggest.safe/1):
+  # no raise/exit/throw from a hook may crash this GenServer.
+  defp safe_suggest(fun) do
+    fun.()
+  rescue
+    error -> {:error, {:suggest_failed, Exception.message(error)}}
+  catch
+    kind_, reason -> {:error, {:suggest_failed, {kind_, reason}}}
   end
 
   # Fail-soft like Suggest.safe/1: a review failure can never fail a close.

@@ -74,7 +74,10 @@ defmodule OmegaHost.Learning do
         Integer.to_string(:os.system_time(:millisecond)) <>
         "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
 
-    attrs = Map.put(attrs, "outcome_id", outcome_id)
+    attrs =
+      attrs
+      |> Map.put("outcome_id", outcome_id)
+      |> stamp_registry_hash()
 
     with {:ok, validated} <- Outcome.validate(attrs) do
       {verdict, broken} = resolve_or_unverifiable(validated)
@@ -120,6 +123,24 @@ defmodule OmegaHost.Learning do
           error
       end
     end
+  end
+
+  # Host-stamp the registered content hash for a forged artefact:
+  # the caller-supplied `content_sha256` is never trusted — when
+  # the outcome names a registered artefact version, the hash on
+  # its outcome row is the registry row's, read host-side (F-89).
+  defp stamp_registry_hash(attrs) do
+    with ref when is_binary(ref) and ref != "" <- attrs["artefact_ref"],
+         version when is_binary(version) and version != "" <- attrs["artefact_version"],
+         kind <- attrs["artefact_kind"] || "tool",
+         {:ok, row} <- OmegaHost.Forge.Store.fetch_registry(kind, ref, version),
+         sha when is_binary(sha) and sha != "" <- row["content_sha256"] do
+      Map.put(attrs, "content_sha256", sha)
+    else
+      _ -> attrs
+    end
+  rescue
+    _ -> attrs
   end
 
   defp resolve_or_unverifiable(outcome) do

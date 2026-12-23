@@ -302,8 +302,12 @@ defmodule OmegaHost.Learning.SessionReview do
            {:ok, effective} <- Learning.effective_outcome(episode_id),
            {:ok, efficacy_records} <- Store.list_efficacy() do
         decision = decide(episode, effective, efficacy_records)
-        lesson_result = run_lesson_leg(episode, effective, decision)
-        skill_result = run_skill_leg(decision)
+        # Each leg is contained separately: a raising leg (e.g. a
+        # MatchError from Forge.propose_job) is recorded in that
+        # leg's result map, so the review receipt below is still
+        # seeded instead of the whole review vanishing silently.
+        lesson_result = safe_leg(fn -> run_lesson_leg(episode, effective, decision) end)
+        skill_result = safe_leg(fn -> run_skill_leg(decision) end)
         record = %{
           "episode_id" => episode_id,
           "verdict" => effective && effective["verdict"],
@@ -331,6 +335,16 @@ defmodule OmegaHost.Learning.SessionReview do
     else
       {:error, :ledger_disabled}
     end
+  end
+
+  # Contain one review leg: a raise/exit becomes that leg's
+  # recorded error so the session_review receipt still lands.
+  defp safe_leg(fun) do
+    fun.()
+  rescue
+    e -> %{"error" => "leg raised: #{Exception.message(e)}"}
+  catch
+    kind_, reason -> %{"error" => "leg exited: #{kind_} #{inspect(reason)}"}
   end
 
   defp fetch_episode(episode_id) do

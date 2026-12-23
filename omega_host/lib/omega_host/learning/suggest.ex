@@ -312,7 +312,8 @@ defmodule OmegaHost.Learning.Suggest do
     if Ledger.enabled?() do
       episode_id = episode["episode_id"]
       snapshot = Inventory.snapshot()
-      {:ok, efficacy_records} = Store.list_efficacy()
+
+      with {:ok, efficacy_records} <- Store.list_efficacy() do
       moments = consulted_moments(episode)
       drafts = detect(episode, snapshot, efficacy_records, moments, Continuum.iso_now())
       already = already_raised(episode_id)
@@ -339,6 +340,7 @@ defmodule OmegaHost.Learning.Suggest do
 
           {:ok, raised}
         end
+      end
       end
     else
       {:error, :ledger_disabled}

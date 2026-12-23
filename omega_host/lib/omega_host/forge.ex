@@ -289,42 +289,62 @@ defmodule OmegaHost.Forge do
   def write(graph_id, files, _opts \\ []) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
-         :ok <- require_stage(states, "write") do
+         :ok <- require_stage(states, "write"),
+         :ok <- require_not_verified(graph_id) do
       case validate_file_set(job, files) do
         :ok ->
-          dir = staging_dir(graph_id)
-          File.mkdir_p!(dir)
+          dir = Path.expand(staging_dir(graph_id))
 
-          Enum.each(files, fn {rel, content} ->
-            path = Path.join(dir, rel)
-            File.mkdir_p!(Path.dirname(path))
-            File.write!(path, content)
-          end)
+          # Re-check every path component immediately before
+          # writing it: a symlink planted after validate_file_set/2
+          # (as a parent component or the staging root itself)
+          # refuses the write instead of being followed (F-88).
+          write_result =
+            Enum.reduce_while(files, :ok, fn {rel, content}, :ok ->
+              path = Path.join(dir, rel)
 
-          # A pre-existing .git with no kept commit is untrusted
-          # candidate-controlled metadata (hooks/config git
-          # executes): replace it with a fresh forge-owned repo.
-          # A repo holding a kept commit is forge history from
-          # earlier iterations of this candidate — re-initialising
-          # it would destroy the history discard/2 resets to.
-          ensure_candidate_repo(dir)
+              cond do
+                symlinked_component?(dir, rel) ->
+                  {:halt, {:error, "candidate path escapes staging via a symlinked component: #{rel}"}}
 
-          if states["write"] == "proposed" do
-            {:ok, _} = Harness.activate(stage_node(graph_id, "write"))
+                true ->
+                  File.mkdir_p!(dir)
+                  File.mkdir_p!(Path.dirname(path))
+
+                  if symlinked_component?(dir, rel) do
+                    {:halt, {:error, "candidate path escapes staging via a symlinked component: #{rel}"}}
+                  else
+                    File.write!(path, content)
+                    {:cont, :ok}
+                  end
+              end
+            end)
+
+          with :ok <- write_result,
+               # A pre-existing .git with no kept commit is untrusted
+               # candidate-controlled metadata (hooks/config git
+               # executes): replace it with a fresh forge-owned repo.
+               # A repo holding a kept commit is forge history from
+               # earlier iterations of this candidate — re-initialising
+               # it would destroy the history discard/2 resets to.
+               :ok <- (ensure_candidate_repo(dir); :ok),
+               :ok <-
+                 if(states["write"] == "proposed",
+                   do: activate_or_error(stage_node(graph_id, "write")),
+                   else: :ok) do
+            ref = Verifier.candidate_ref(dir)
+
+            with {:ok, receipt_id} <-
+                   seed(
+                     "fart",
+                     "learning.forge.artefact",
+                     "staged",
+                     Jason.encode!(%{"candidate_ref" => ref, "files" => files |> Map.keys() |> Enum.sort()}),
+                     graph_id
+                   ) do
+              {:ok, %{"candidate_ref" => ref, "dir" => dir, "artefact_receipt" => receipt_id}}
+            end
           end
-
-          ref = Verifier.candidate_ref(dir)
-
-          {:ok, receipt_id} =
-            seed(
-              "fart",
-              "learning.forge.artefact",
-              "staged",
-              Jason.encode!(%{"candidate_ref" => ref, "files" => files |> Map.keys() |> Enum.sort()}),
-              graph_id
-            )
-
-          {:ok, %{"candidate_ref" => ref, "dir" => dir, "artefact_receipt" => receipt_id}}
 
         {:error, _} = error ->
           error
@@ -355,44 +375,33 @@ defmodule OmegaHost.Forge do
     end
   end
 
+  # True when the staging dir itself or any existing component of
+  # `rel` under it (each parent, and the final path when present)
+  # is a symlink. Checked at validation and re-checked at write
+  # time, immediately before mkdir/write, so a symlink planted
+  # between the two checks is refused rather than followed.
+  defp symlinked_component?(dir, rel) do
+    staging_is_symlink? =
+      match?({:ok, %File.Stat{type: :symlink}}, File.lstat(dir))
+
+    component_is_symlink? =
+      rel
+      |> String.split("/")
+      |> Enum.scan(dir, fn part, acc_dir -> Path.join(acc_dir, part) end)
+      |> Enum.any?(fn p ->
+        match?({:ok, %File.Stat{type: :symlink}}, File.lstat(p))
+      end)
+
+    staging_is_symlink? or component_is_symlink?
+  end
+
   defp symlink_escape?(job, files) do
     dir = Path.expand(staging_dir(graph_id(job)))
 
     Enum.any?(Map.keys(files), fn rel ->
       target = Path.expand(Path.join(dir, rel))
-
-      components =
-        dir
-        |> Path.split()
-        |> Enum.reduce_while([], fn part, acc ->
-          path = Path.join(acc ++ [part])
-          {:cont, acc ++ [part]}
-          |> then(fn _ -> {:cont, acc ++ [part]} end)
-          |> case do
-            _ -> {:cont, acc ++ [part]}
-          end
-        end)
-
-      _ = components
-
       prefix_ok? = String.starts_with?(target, dir <> "/")
-
-      symlinked? =
-        rel
-        |> String.split("/")
-        |> Enum.reduce_while(dir, fn part, acc_dir ->
-          p = Path.join(acc_dir, part)
-
-          case File.lstat(p) do
-            {:ok, %File.Stat{type: :symlink}} -> {:halt, true}
-            _ -> {:cont, p}
-          end
-        end)
-
-      staging_is_symlink? =
-        match?({:ok, %File.Stat{type: :symlink}}, File.lstat(dir))
-
-      staging_is_symlink? or not prefix_ok? or symlinked? == true
+      not prefix_ok? or symlinked_component?(dir, rel)
     end)
   end
 
@@ -549,15 +558,15 @@ defmodule OmegaHost.Forge do
 
       if attempts >= @max_verify_entries do
         reason = "verify attempts exhausted (spec max_entries=#{@max_verify_entries}) — owner decision required"
-        {:ok, _} = Harness.hold(stage_node(graph_id, "write"), reason)
-        {:ok, _} = Harness.hold(stage_node(graph_id, "verify"), reason)
+        _ = Harness.hold(stage_node(graph_id, "write"), reason)
+        _ = Harness.hold(stage_node(graph_id, "verify"), reason)
         {:error, :verify_attempts_exhausted}
       else
         if states["verify"] == "proposed" do
-          {:ok, _} = Harness.activate(stage_node(graph_id, "verify"))
+          _ = Harness.activate(stage_node(graph_id, "verify"))
         end
 
-        report = Verifier.verify_candidate(job, staging_dir(graph_id))
+        report = safe_verify_candidate(job, staging_dir(graph_id))
 
         {:ok, report_id} =
           seed("fver", "learning.forge.verify", report["verdict"], Jason.encode!(report), graph_id)
@@ -579,16 +588,18 @@ defmodule OmegaHost.Forge do
             "commit_ref" => nil
           })
 
-        {:ok, _} = Runs.validate(run)
-        :ok = Store.insert_run(run)
+        with {:ok, _} <- Runs.validate(run),
+             :ok <- Store.insert_run(run) do
+          if report["verdict"] == "pass" do
+            ref = "ledger://receipts/" <> outcome["outcome_id"]
 
-        if report["verdict"] == "pass" do
-          ref = "ledger://receipts/" <> outcome["outcome_id"]
-          {:ok, _} = Harness.land(stage_node(graph_id, "write"), ref)
-          {:ok, _} = Harness.land(stage_node(graph_id, "verify"), ref)
-          {:ok, outcome, report}
-        else
-          {:verify_failed, outcome, report}
+            with :ok <- land_or_error(stage_node(graph_id, "write"), ref),
+                 :ok <- land_or_error(stage_node(graph_id, "verify"), ref) do
+              {:ok, outcome, report}
+            end
+          else
+            {:verify_failed, outcome, report}
+          end
         end
       end
     end
@@ -701,7 +712,9 @@ defmodule OmegaHost.Forge do
             with {:ok, verified_ref} <- verified_ref_for(graph_id),
                  {:ok, ref} <- answer_receipt_ref(node),
                  {:ok, outcome} <-
-                   record_stage_outcome(graph_id, "register", "gate", "hitl-relay/§7.4-register", "pass", [ref]) do
+                   record_stage_outcome(graph_id, "register", "gate", "hitl-relay/§7.4-register", "pass", [ref]),
+                 {:ok, _} <-
+                   Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"]) do
               now = OmegaHost.Continuum.iso_now()
 
               :ok =
@@ -720,7 +733,6 @@ defmodule OmegaHost.Forge do
                 })
 
               :ok = birth_efficacy(job)
-              {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
 
               {:ok,
                %{
@@ -988,6 +1000,16 @@ defmodule OmegaHost.Forge do
                   File.mkdir_p!(Path.dirname(dest))
                   File.cp!(file, dest)
                 end)
+
+                # Re-hash the copied bytes before any registry
+                # flip: a staging change between the
+                # require_registered_candidate check and this copy
+                # (TOCTOU) removes the unverified copy and aborts
+                # instead of promoting substituted bytes (F-86).
+                if Verifier.candidate_ref(target_dir) != row["content_sha256"] do
+                  File.rm_rf!(target_dir)
+                  raise "promoted bytes do not match registry content_sha256 — promotion aborted"
+                end
               end
 
               now = OmegaHost.Continuum.iso_now()
@@ -1209,6 +1231,51 @@ defmodule OmegaHost.Forge do
     end
   end
 
+  # Overwriting staging after a successful verify is refused:
+  # the verified bytes stand until register lands on them (F-86).
+  defp require_not_verified(graph_id) do
+    case verified_candidate_ref(graph_id) do
+      nil -> :ok
+      _ref -> {:error, {:already_verified, graph_id}}
+    end
+  end
+
+  defp activate_or_error(node) do
+    case Harness.activate(node) do
+      {:ok, _} -> :ok
+      other -> other
+    end
+  end
+
+  defp land_or_error(node, ref) do
+    case Harness.land(node, ref) do
+      {:ok, _} -> :ok
+      other -> other
+    end
+  end
+
+  # A verifier/sandbox failure is a failed verification report,
+  # never a crash out of verify/2 (F-85).
+  defp safe_verify_candidate(job, dir) do
+    Verifier.verify_candidate(job, dir)
+  rescue
+    e ->
+      %{
+        "verdict" => "fail",
+        "checks" => [%{"name" => "verifier", "status" => "fail", "detail" => "verifier raised: #{Exception.message(e)}"}],
+        "candidate_ref" => "unavailable",
+        "metrics" => %{}
+      }
+  catch
+    kind_, reason ->
+      %{
+        "verdict" => "fail",
+        "checks" => [%{"name" => "verifier", "status" => "fail", "detail" => "verifier exited: #{kind_} #{inspect(reason)}"}],
+        "candidate_ref" => "unavailable",
+        "metrics" => %{}
+      }
+  end
+
   defp require_shadow(%{"state" => "shadow"}), do: :ok
   defp require_shadow(row), do: {:error, {:not_in_shadow, row["state"]}}
 
@@ -1248,24 +1315,37 @@ defmodule OmegaHost.Forge do
         is_binary(row["content_sha256"]) and row["content_sha256"] != ""
 
     Enum.filter(outcomes, fn outcome ->
-      tele_ids =
+      tele_rows =
         case Ledger.receipts_for_correlation(outcome["episode_id"], 200) do
           {:ok, rows} ->
             rows
-            |> Enum.filter(&(&1["tool"] == job["name"] and is_binary(&1["receipt_id"])))
-            |> Enum.map(& &1["receipt_id"])
+            |> Enum.filter(&(&1["tool"] in [job["name"], "skill:" <> job["name"]]))
+            |> Enum.filter(&(is_binary(&1["receipt_id"]) and String.starts_with?(&1["receipt_id"], "tele-")))
 
           _ ->
             []
         end
 
+      # The cited receipt must be a real trial tele- receipt for
+      # this artefact, recorded ok/invoked at/after shadow
+      # registration and at/before this outcome was scored — not
+      # merely any receipt naming the tool under the episode
+      # (F-89). The content hash is host-stamped by
+      # Learning.record_outcome/1 from the registry row, so
+      # copying the registry hash into caller attrs gains nothing.
       cited_tele? =
-        Enum.any?(tele_ids, &("ledger://receipts/" <> &1 in (outcome["evidence_refs"] || [])))
+        Enum.any?(tele_rows, fn r ->
+          "ledger://receipts/" <> r["receipt_id"] in (outcome["evidence_refs"] || []) and
+            r["outcome"] in ["ok", "invoked"] and
+            (r["ts"] || "") >= (row["registered_at"] || "") and
+            (outcome["scored_at"] || "") >= (r["ts"] || "")
+        end)
 
       # The scorer must be verifier/gate (never self/downstream
       # caller assertion) and the outcome must cite the actual
       # trial telemetry receipt — not merely share its episode.
       bound? and cited_tele? and outcome["scorer_kind"] in ["verifier", "gate"] and
+        outcome["artefact_ref"] == job["name"] and
         outcome["artefact_version"] == row["version"] and
         outcome["content_sha256"] == row["content_sha256"]
     end)
