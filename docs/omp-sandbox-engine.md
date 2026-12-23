@@ -134,9 +134,10 @@ When the run carries task context (tasks path and task id both set):
 The hermetic suite runs the whole harness with a fake wrapper, fake stage
 work, a fake herdr and a temp store:
 
-```bash
-python3 -m pytest -q -p no:cacheprovider omega_prime/tests/test_sandbox_e2e.py
-```
+That suite lived in the Python build's test tree and was shelved
+with it on 2026-12-23 (archive tag `python-build-final-2026-12-23`).
+The engine's own gate is its workflow (`.github/workflows/omp-sandbox.yml`:
+install, typecheck and unit tests in `omp-sandbox/`).
 
 The suite is fakes-only. The live check against the real wrapper is a
 separate host-only script, run by hand on a configured host (it uses the

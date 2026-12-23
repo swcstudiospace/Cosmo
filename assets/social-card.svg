@@ -1,4 +1,4 @@
-<!-- Raster derivative assets/social-card.png is generated from this file, run from the repository root with system CairoSVG 2.9.0 on PATH: python3 omega_prime/scripts/render_raster.py assets/social-card.svg (it records this file's SHA-256 in the PNG) -->
+<!-- Raster derivative assets/social-card.png was generated from this file by omega_prime/scripts/render_raster.py (system CairoSVG 2.9.0). That generator was shelved with the Python build on 2026-12-23 (archive tag python-build-final-2026-12-23); the PNG is a static asset until a host-side generator replaces it. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="Omega Prime social card" aria-labelledby="card-title card-desc">
   <title id="card-title">Omega Prime social card</title>
   <desc id="card-desc">Teal-to-violet hexagonal node mark beside the words OMEGA PRIME, the tagline One Grok programming bot., the line Repeatable local readiness, no live credentials., and the repository path github.com/swcstudiospace/Omega-Prime.</desc>

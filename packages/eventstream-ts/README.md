@@ -29,7 +29,7 @@ Package scripts:
 | `npm run lint` | ESLint. |
 | `npm run build` | TypeScript declarations and JavaScript output in `dist/`. |
 
-The contract test reads the 12 canonical bundles from `../../omega_prime/eventstream/schemas/`; it fails closed when bundles, definitions, fixture arrays, references or validator agreement are missing.
+The contract test reads the 12 canonical bundles from `schemas/` in this package; it fails closed when bundles, definitions, fixture arrays, references or validator agreement are missing. The bundles are vendored copies of the canonical schemas from the Python build (`omega_prime/eventstream/schemas/`), taken at the shelving on 2026-12-23 — the Python originals are recalled by `git checkout python-build-final-2026-12-23` (see the repo ARCHIVE.md). This package is now the bundles' home; change them here.
 
 ## Broker-free use
 

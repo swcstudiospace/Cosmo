@@ -53,7 +53,7 @@ async function readFixtures(): Promise<ContractFixtures> {
 
 async function loadBundles(): Promise<Map<string, Bundle>> {
   const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const schemaDirectory = resolve(packageRoot, "../../omega_prime/eventstream/schemas");
+  const schemaDirectory = resolve(packageRoot, "schemas");
   const files = (await readdir(schemaDirectory)).filter((name) => name.endsWith(".v1.json")).sort();
   expect(files).toEqual(expectedFamilies.map((family) => `${family}.v1.json`).sort());
   const bundles = new Map<string, Bundle>();

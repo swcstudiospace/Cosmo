@@ -6,12 +6,10 @@
 
 ## Verification
 
-Commands + exit codes (all four gates):
+Commands + exit codes (the host gates, same as host-ci):
 
-- [ ] `.venv/bin/python -m pytest omega_prime/tests -q`
-- [ ] `.venv/bin/python -m omega_prime.evals.runner omega_prime/evals/cases`
-- [ ] `bash omega_prime/scripts/assemble-prompts.sh --check`
-- [ ] `.venv/bin/python -m omega_prime.setup_check --root .`
+- [ ] `cd omega_host && mix test`
+- [ ] `cd omega_host/native/omega_native && cargo test`
 
 ## Contracts touched
 
