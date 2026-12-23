@@ -21,6 +21,8 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   defp contract(threshold \\ 0.99) do
     %{
       "contract_id" => "orders-events-quality",
+      "product_id" => "orders",
+      "dataset" => "events",
       "version" => 3,
       "checks" => [
         %{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => threshold},
@@ -29,11 +31,34 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     }
   end
 
+  defp contract_content, do: Jason.encode!(%{"checks" => contract()["checks"]})
+
+  defp registered_row do
+    %{
+      "contract_id" => "orders-events-quality",
+      "product_id" => "orders",
+      "dataset" => "events",
+      "version" => "3",
+      "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(contract_content())
+    }
+  end
+
+  defp trusted_opts(measurements \\ %{"completeness_ratio" => 0.995, "freshness_minutes" => 12}) do
+    [
+      node_id: @node,
+      contract_fun: fn _contract_id -> {:ok, registered_row()} end,
+      measurement_fun: fn _data_content -> measurements end
+    ]
+  end
+
   defp input(measurements \\ %{"completeness_ratio" => 0.995, "freshness_minutes" => 12}) do
     %{
       "schema_path" => "schemas/orders/events-v1.json",
       "schema_content" => @schema,
       "contract" => contract(),
+      "contract_content" => contract_content(),
+      "contract_path" => "contracts/orders/events-v3.json",
+      "node_id" => @node,
       "measurements" => measurements,
       "row_count" => 42_000,
       "data_content" => "the-data",
@@ -50,7 +75,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   # An in-memory evidence store behind the certifier's seams: seeded
   # receipts resolve, seeded outcomes are fetchable, everything else
   # is unresolvable / absent — the ledger's behaviour, in miniature.
-  defp memory_seams do
+  defp memory_seams(measurements \\ %{"completeness_ratio" => 0.995, "freshness_minutes" => 12}) do
     {:ok, agent} = Agent.start_link(fn -> %{"receipts" => %{}, "outcomes" => %{}} end)
 
     seed = fn receipt_id, cert ->
@@ -84,11 +109,26 @@ defmodule OmegaHost.DataMesh.CertifierTest do
       end
     end
 
+    revoke = fn receipt_id ->
+      Agent.update(agent, fn s ->
+        %{
+          s
+          | "receipts" => Map.delete(s["receipts"], receipt_id),
+            "outcomes" => Map.delete(s["outcomes"], receipt_id)
+        }
+      end)
+
+      :ok
+    end
+
     [
       seed_fun: seed,
+      revoke_fun: revoke,
       resolve_fun: resolve,
       outcome_fun: outcome_fun,
-      policy_fun: fn _graph -> "outcome-typed" end
+      policy_fun: fn _graph -> "outcome-typed" end,
+      contract_fun: fn _contract_id -> {:ok, registered_row()} end,
+      measurement_fun: fn _data_content -> measurements end
     ]
   end
 
@@ -115,7 +155,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   end
 
   test "certify passes when the schema is present and every check passes, and cites the evidence" do
-    cert = Certifier.certify(input())
+    cert = Certifier.certify(input(), trusted_opts())
     assert cert["verdict"] == "pass"
     assert cert["outcome"] == "pass"
     assert cert["failing"] == []
@@ -133,27 +173,34 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   end
 
   test "certify fails on a failing check and names it" do
-    cert = Certifier.certify(input(%{"completeness_ratio" => 0.5, "freshness_minutes" => 12}))
+    bad = %{"completeness_ratio" => 0.5, "freshness_minutes" => 12}
+    cert = Certifier.certify(input(bad), trusted_opts(bad))
     assert cert["verdict"] == "fail"
     assert cert["failing"] == ["completeness"]
     assert Certifier.block_reason(cert) == "quality checks failed: completeness"
   end
 
   test "certify fails when the schema artefact is absent — an unmeasured release never certifies" do
-    cert = Certifier.certify(Map.delete(input(), "schema_content"))
+    cert = Certifier.certify(Map.delete(input(), "schema_content"), trusted_opts())
     assert cert["verdict"] == "fail"
     assert "schema-hash" in cert["failing"]
     assert cert["detail"]["schema_sha256"] == nil
   end
 
   test "outcome_attrs: the certifier scores as verifier, the outcome id is the receipt id" do
-    cert = Certifier.certify(input())
+    cert = Certifier.certify(input(), trusted_opts())
     attrs = Certifier.outcome_attrs(cert, "mesh-cert-1", @node)
     assert attrs["outcome_id"] == "mesh-cert-1"
     assert attrs["scorer_kind"] == "verifier"
     assert attrs["scorer_id"] == "data-mesh.certifier"
     assert attrs["verdict"] == "pass"
-    assert attrs["evidence_refs"] == [Certifier.schema_hash(@schema)]
+
+    assert attrs["evidence_refs"] == [
+             @node,
+             Certifier.schema_hash(@schema),
+             Certifier.schema_hash("the-data"),
+             "contracts/orders/events-v3.json " <> Certifier.schema_hash(contract_content())
+           ]
     assert {:ok, validated} = OmegaHost.Learning.Outcome.validate(attrs)
     assert validated["score"] == 1.0
   end
@@ -170,7 +217,16 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   end
 
   defp outcome(overrides) do
-    {:ok, Map.merge(%{"verdict" => "pass", "scorer_kind" => "verifier"}, overrides)}
+    bound = %{
+      "verdict" => "pass",
+      "scorer_kind" => "verifier",
+      "episode_id" => @node,
+      "node_id" => @node,
+      "artefact_ref" => @node,
+      "evidence_refs" => [@node]
+    }
+
+    {:ok, Map.merge(bound, overrides)}
   end
 
   test "land: an empty ref is refused at the machine layer, machine unchanged" do
@@ -222,19 +278,20 @@ defmodule OmegaHost.DataMesh.CertifierTest do
 
   test "certify_and_land: a passing certification seeds evidence and lands the release" do
     m = active_machine()
-    opts = [receipt_id: "mesh-cert-pass-1"] ++ memory_seams()
+    opts = memory_seams()
 
     assert {:ok, landed, result} = Certifier.certify_and_land(m, input(), opts)
     assert Machine.state(landed) == "landed"
-    assert result["evidence_ref"] == "ledger://receipts/mesh-cert-pass-1"
+    assert result["evidence_ref"] =~ "ledger://receipts/mesh-cert-"
     assert result["certification"]["verdict"] == "pass"
     assert result["record"]["event"] == "LAND"
   end
 
   test "certify_and_land: a failing certification BLOCKs the release — held with origin, never failed" do
     m = active_machine()
-    opts = [receipt_id: "mesh-cert-fail-1"] ++ memory_seams()
-    bad = input(%{"completeness_ratio" => 0.5, "freshness_minutes" => 12})
+    bad_measurements = %{"completeness_ratio" => 0.5, "freshness_minutes" => 12}
+    opts = memory_seams(bad_measurements)
+    bad = input(bad_measurements)
 
     assert {:blocked, held, result} = Certifier.certify_and_land(m, bad, opts)
     assert Machine.state(held) == "held"
@@ -249,7 +306,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     {:ok, resumed, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:01:00.000Z"})
     assert Machine.state(resumed) == "active"
 
-    opts2 = [receipt_id: "mesh-cert-pass-2"] ++ memory_seams()
+    opts2 = memory_seams()
     assert {:ok, landed, _} = Certifier.certify_and_land(resumed, input(), opts2)
     assert Machine.state(landed) == "landed"
   end
@@ -258,8 +315,9 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     m = active_machine()
     {:ok, gated, _} = Machine.send(m, %{"type" => "GATE", "question" => "accept the contract?", "at" => "2026-12-24T00:00:30.000Z"})
 
-    opts = [receipt_id: "mesh-cert-fail-gated"] ++ memory_seams()
-    bad = input(%{"completeness_ratio" => 0.1, "freshness_minutes" => 12})
+    bad_measurements = %{"completeness_ratio" => 0.1, "freshness_minutes" => 12}
+    opts = memory_seams(bad_measurements)
+    bad = input(bad_measurements)
 
     assert {:blocked, held, _result} = Certifier.certify_and_land(gated, bad, opts)
     assert held["context"]["holdOrigin"] == "gated"

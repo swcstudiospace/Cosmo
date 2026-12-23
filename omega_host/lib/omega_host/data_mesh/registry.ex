@@ -200,7 +200,8 @@ defmodule OmegaHost.DataMesh.Registry do
     end
   end
 
-  defp fetch_contract_version(contract_id, product_id, dataset, version) do
+  @doc "Fetch the exact contract-version row by its full primary key."
+  def fetch_contract_version(contract_id, product_id, dataset, version) do
     where =
       "contract_id = #{lit(contract_id)} AND product_id = #{lit(product_id)} " <>
         "AND dataset = #{lit(dataset)} AND version = #{lit(version)}"

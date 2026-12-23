@@ -188,6 +188,8 @@ defmodule OmegaHost.DataMesh do
       :ok -> {:ok, row}
       {:error, _} = error -> error
     end
+  rescue
+    e in ArgumentError -> {:error, e.message}
   end
 
   defp default_register_product(row) do
@@ -210,26 +212,28 @@ defmodule OmegaHost.DataMesh do
   def register_contract(attrs, opts \\ []) do
     # Content is required and its digest computed here; any caller
     # contract_ref/contract_sha256 is discarded, never trusted.
-    content =
-      case attrs["contract_content"] do
-        c when is_binary(c) and c != "" -> c
-        _ -> raise ArgumentError, "contract_content is required to register a contract"
-      end
+    case attrs["contract_content"] do
+      c when is_binary(c) and c != "" ->
+        digest = c |> Certifier.schema_hash() |> String.replace_prefix("sha256:", "")
 
-    digest = content |> Certifier.schema_hash() |> String.replace_prefix("sha256:", "")
+        attrs =
+          attrs
+          |> Map.put("contract_sha256", digest)
+          |> Map.delete("contract_ref")
 
-    attrs =
-      attrs
-      |> Map.put("contract_sha256", digest)
-      |> Map.delete("contract_ref")
+        row = Registry.contract_row(attrs)
+        persist = Keyword.get(opts, :persist_fun, &Registry.insert_contract/1)
 
-    row = Registry.contract_row(attrs)
-    persist = Keyword.get(opts, :persist_fun, &Registry.insert_contract/1)
+        case persist.(row) do
+          :ok -> {:ok, row}
+          {:error, _} = error -> error
+        end
 
-    case persist.(row) do
-      :ok -> {:ok, row}
-      {:error, _} = error -> error
+      _ ->
+        {:error, "contract_content is required to register a contract"}
     end
+  rescue
+    e in ArgumentError -> {:error, e.message}
   end
 
   # ------------------------------------------------------------------
@@ -296,11 +300,15 @@ defmodule OmegaHost.DataMesh do
   # artefact binding (or mesh node ref in evidence_refs) naming a
   # different node refuses the replay of another node's receipt.
   defp bound_outcome_mismatch(node_id, evidence_ref) do
-    with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
-         {:ok, outcome} <- Store.fetch_outcome(id) do
-      Certifier.outcome_binding_mismatch(outcome, node_id)
-    else
-      _ -> nil
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      nil ->
+        "evidence ref does not name an outcome bound to #{node_id}"
+
+      id ->
+        case Store.fetch_outcome(id) do
+          {:ok, outcome} -> Certifier.outcome_binding_mismatch(outcome, node_id)
+          _ -> "evidence outcome #{id} could not be verified as bound to #{node_id}"
+        end
     end
   end
 
@@ -321,28 +329,42 @@ defmodule OmegaHost.DataMesh do
     if release_node?(node_id) do
       # Receipt id is always server-generated; a caller :receipt_id
       # is ignored so ids cannot be pre-seeded/reused.
-      cert = Certifier.certify(input, opts)
+      cert = Certifier.certify(input, Keyword.put(opts, :node_id, node_id))
       receipt_id = Certifier.receipt_id()
       ref = Certifier.evidence_ref(receipt_id)
 
-      with :ok <- Certifier.seed_evidence(receipt_id, cert, node_id) do
-        if cert["verdict"] == "pass" do
-          case LandGuard.check(node_id, ref) do
-            :ok ->
-              case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
-                {:ok, record} -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
-                other -> other
-              end
+      case Certifier.seed_evidence(receipt_id, cert, node_id) do
+        :ok ->
+          if cert["verdict"] == "pass" do
+            case LandGuard.check(node_id, ref) do
+              :ok ->
+                case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
+                  {:ok, record} ->
+                    {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
 
-            {:refused, _why} = refused ->
-              refused
+                  other ->
+                    Certifier.revoke_evidence(receipt_id)
+                    other
+                end
+
+              {:refused, _why} = refused ->
+                Certifier.revoke_evidence(receipt_id)
+                refused
+            end
+          else
+            case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
+              {:ok, record} ->
+                {:blocked, record, %{"evidence_ref" => ref, "certification" => cert}}
+
+              other ->
+                Certifier.revoke_evidence(receipt_id)
+                other
+            end
           end
-        else
-          case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
-            {:ok, record} -> {:blocked, record, %{"evidence_ref" => ref, "certification" => cert}}
-            other -> other
-          end
-        end
+
+        {:error, _} = error ->
+          Certifier.revoke_evidence(receipt_id)
+          error
       end
     else
       {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})"}
