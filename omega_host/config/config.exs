@@ -36,3 +36,19 @@ import_config "#{config_env()}.exs"
 # OmegaHost.Native: build the Rust NIF in release mode (ADR-001 §2 —
 # the dirty-scheduler proof must not be slowed by a debug build).
 config :omega_host, OmegaHost.Native, mode: :release
+
+# Continuum (Wave 3): the Texas plane bindings. Secrets are read from
+# files at call time; only paths and endpoints live in config.
+config :omega_host, OmegaHost.Continuum.Ledger,
+  url: "http://127.0.0.1:18000",
+  user: "omega_prime",
+  database: "kanbanos_bridge",
+  role: "omega_plane",
+  password_path: "~/.omega-bridge/databend-omega.pass"
+
+config :omega_host, OmegaHost.Continuum.Flow,
+  host: "127.0.0.1",
+  port: 4422,
+  token_path: "~/.omega-bridge/nats-plane.token"
+
+config :omega_host, OmegaHost.Continuum.Reconciler, interval_ms: 300_000

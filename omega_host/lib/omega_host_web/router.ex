@@ -18,6 +18,14 @@ defmodule OmegaHostWeb.Router do
     pipe_through :api
 
     get "/health", HealthController, :index
+
+    # The continuum surface (Wave 3): receipts, scenario driving,
+    # on-demand reconciliation, node reads and the held/gated board.
+    post "/continuum/seed-receipt", ContinuumController, :seed_receipt
+    post "/continuum/drive", ContinuumController, :drive
+    post "/continuum/reconcile", ContinuumController, :reconcile
+    get "/continuum/node", ContinuumController, :node
+    get "/continuum/board", ContinuumController, :board
   end
 
   scope "/", OmegaHostWeb do

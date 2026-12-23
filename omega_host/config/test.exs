@@ -20,3 +20,9 @@ config :phoenix_live_view,
 # Sort query params output of verified routes for robust url comparisons
 config :phoenix,
   sort_verified_routes_query_params: true
+
+# Continuum bindings are proven live, not in the unit suite: the test
+# env runs the OTP layer with the plane clients disabled.
+config :omega_host, OmegaHost.Continuum.Ledger, enabled: false
+config :omega_host, OmegaHost.Continuum.Flow, enabled: false
+config :omega_host, OmegaHost.Continuum.Reconciler, enabled: false

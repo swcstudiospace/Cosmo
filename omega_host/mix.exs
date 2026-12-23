@@ -51,7 +51,8 @@ defmodule OmegaHost.MixProject do
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
-      {:rustler, "~> 0.37"}
+      {:rustler, "~> 0.37"},
+      {:gnat, "~> 1.9"}
     ]
   end
 

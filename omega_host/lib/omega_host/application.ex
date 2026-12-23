@@ -14,6 +14,13 @@ defmodule OmegaHost.Application do
       # Supervised worker under continuous load — the W2 supervision proof
       # kills this process and watches the supervisor raise it.
       OmegaHost.LoadWorker,
+      # The continuum (Wave 3): one process per node under a dynamic
+      # supervisor, the JetStream flow connection, and the reconciler
+      # that proves ledger == flow == machine history.
+      {Registry, keys: :unique, name: OmegaHost.Continuum.Registry},
+      {DynamicSupervisor, name: OmegaHost.Continuum.NodeSupervisor, strategy: :one_for_one},
+      OmegaHost.Continuum.Flow,
+      OmegaHost.Continuum.Reconciler,
       # Start to serve requests, typically the last entry
       OmegaHostWeb.Endpoint
     ]
