@@ -203,11 +203,15 @@ defmodule Mix.Tasks.Skills.Build do
 
       case entry_ref do
         %{"path" => path} when is_binary(path) ->
-          expanded = Path.expand(path, skill_dir)
+          # Join without Path.expand/2: expanding lexically collapses
+          # ".." before symlinks are resolved, so "escape-dir/../x"
+          # (escape-dir symlinked outside) would validate the decoy
+          # inside file instead of the outside file the OS reads.
+          candidate = Path.join(skill_dir, path)
 
           unless Path.type(path) == :relative and
-                   contained_in_skill_dir?(skill_dir, expanded) do
-            raise "skill at #{rel} referenced_files entry #{inspect(path)} must be a relative path resolving to a regular file inside #{rel}; got #{inspect(expanded)}"
+                   contained_in_skill_dir?(skill_dir, candidate) do
+            raise "skill at #{rel} referenced_files entry #{inspect(path)} must be a relative path resolving to a regular file inside #{rel}; got #{inspect(candidate)}"
           end
 
         other ->
@@ -236,26 +240,37 @@ defmodule Mix.Tasks.Skills.Build do
     :ok
   end
 
-  # True when the pattern matches and the match is not under a
-  # negation in its sentence ("Never call ...", "do not Call ...").
+  # True when any match of the pattern is not under a negation
+  # ("Never call ...", "do not Call ..."). Every match is checked,
+  # so a negated first mention does not mask a later positive call.
+  # The negation window for a match runs from the previous match's
+  # end (or the last sentence terminator before it) to the match
+  # start; newlines are not terminators, since the pattern's \s
+  # spans them ("Never\nCall ..." is still negated).
   defp positive_command_call?(text, pattern) do
-    case Regex.run(pattern, text, return: :index) do
-      [{start, _len} | _] ->
-        prefix = binary_part(text, 0, start)
-        sentence = prefix |> String.split(~r/[.\n]/) |> List.last()
-        not Regex.match?(~r/\b(?:not|never|don't)\b/i, sentence || "")
+    matches = Regex.scan(pattern, text, return: :index)
+    positive_match?(matches, text, 0)
+  end
 
-      _ ->
-        false
+  defp positive_match?([], _text, _prev_end), do: false
+
+  defp positive_match?([[{start, len} | _] | rest], text, prev_end) do
+    window = binary_part(text, prev_end, start - prev_end)
+    sentence = window |> String.split(~r/[.!?]/) |> List.last()
+
+    if Regex.match?(~r/\b(?:not|never|don't)\b/i, sentence || "") do
+      positive_match?(rest, text, start + len)
+    else
+      true
     end
   end
 
   # Containment on real paths: Path.expand/2 is lexical only and
   # File.regular?/1 follows symlinks, so a symlink inside the skill
   # directory pointing outside the skills tree would otherwise pass.
-  defp contained_in_skill_dir?(skill_dir, expanded) do
+  defp contained_in_skill_dir?(skill_dir, candidate) do
     with {:ok, real_dir} <- canonical_path(skill_dir),
-         {:ok, real_file} <- canonical_path(expanded),
+         {:ok, real_file} <- canonical_path(candidate),
          true <- File.regular?(real_file) do
       real_file == real_dir or String.starts_with?(real_file, real_dir <> "/")
     else
@@ -263,15 +278,29 @@ defmodule Mix.Tasks.Skills.Build do
     end
   end
 
+  # Resolve a path the way the OS does: component by component,
+  # expanding each symlink in place. ".." pops the already-resolved
+  # prefix (never a lexically collapsed one), so a ".." following a
+  # symlinked component — in the path itself or in a relative
+  # symlink target — applies to the link target's location, not to
+  # the directory containing the link. Path.expand/2 must not run
+  # on any unresolved component sequence.
   defp canonical_path(path, depth \\ 0)
-  defp canonical_path(_path, depth) when depth > 40, do: {:error, :eloop}
 
   defp canonical_path(path, depth) do
-    canonical_parts(Path.split(Path.expand(path)), "/", depth)
+    absolute =
+      if Path.type(path) == :absolute, do: path, else: Path.join(File.cwd!(), path)
+
+    canonical_parts(Path.split(absolute), "/", depth)
   end
 
+  defp canonical_parts(_parts, _acc, depth) when depth > 40, do: {:error, :eloop}
   defp canonical_parts([], acc, _depth), do: {:ok, acc}
   defp canonical_parts(["/" | rest], _acc, depth), do: canonical_parts(rest, "/", depth)
+  defp canonical_parts(["." | rest], acc, depth), do: canonical_parts(rest, acc, depth)
+
+  defp canonical_parts([".." | rest], acc, depth),
+    do: canonical_parts(rest, Path.dirname(acc), depth)
 
   defp canonical_parts([part | rest], acc, depth) do
     candidate = Path.join(acc, part)
@@ -280,12 +309,15 @@ defmodule Mix.Tasks.Skills.Build do
       {:ok, %{type: :symlink}} ->
         case File.read_link(candidate) do
           {:ok, target} ->
-            base =
-              if Path.type(target) == :absolute,
-                do: target,
-                else: Path.join(Path.dirname(candidate), target)
-
-            canonical_path(Path.join([Path.expand(base) | rest]), depth + 1)
+            if Path.type(target) == :absolute do
+              canonical_parts(Path.split(target) ++ rest, "/", depth + 1)
+            else
+              # Relative targets resolve against the resolved
+              # directory containing the link (acc); ".." parts in
+              # the target then pop resolved components as the
+              # loop reaches them.
+              canonical_parts(Path.split(target) ++ rest, acc, depth + 1)
+            end
 
           {:error, reason} ->
             {:error, reason}

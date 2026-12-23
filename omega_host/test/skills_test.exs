@@ -85,11 +85,8 @@ defmodule OmegaHost.SkillsTest do
         assert %{"path" => path} = ref
         assert is_binary(path)
 
-        expanded = Path.expand(path, skill_dir)
-
         assert Path.type(path) == :relative and
-                 String.starts_with?(expanded, Path.expand(skill_dir) <> "/") and
-                 File.regular?(expanded),
+                 contained_regular?(skill_dir, Path.join(skill_dir, path)),
                "#{entry["id"]} referenced_files entry #{inspect(path)} must resolve to a regular file inside its skill directory"
       end
 
@@ -102,13 +99,14 @@ defmodule OmegaHost.SkillsTest do
         expanded = Path.expand(link, skill_dir)
 
         if String.starts_with?(expanded, Path.expand(Skills.root()) <> "/") do
-          assert File.regular?(expanded),
+          assert contained_regular?(Skills.root(), Path.join(skill_dir, link)),
                  "#{entry["id"]} body link #{inspect(link)} must resolve to a regular file inside the skills tree"
         else
           host_root =
             Skills.root() |> Path.expand() |> Path.dirname() |> Path.dirname()
 
-          assert File.regular?(expanded) or File.regular?(Path.expand(link, host_root)),
+          assert contained_regular?(host_root, Path.join(skill_dir, link)) or
+                   contained_regular?(host_root, Path.join(host_root, link)),
                  "#{entry["id"]} body link #{inspect(link)} escapes the skills tree and does not resolve to a regular file"
         end
       end
@@ -196,10 +194,13 @@ defmodule OmegaHost.SkillsTest do
       File.mkdir_p!(core_dir)
       File.mkdir_p!(cmd_dir)
       File.write!(Path.join(tmp, "outside.txt"), "secret")
+      File.write!(Path.join(tmp, "secret.txt"), "secret")
       File.mkdir_p!(Path.join(tmp, "outside-dir"))
       File.write!(Path.join(tmp, "outside-dir/secret.txt"), "secret")
+      File.write!(Path.join(core_dir, "secret.txt"), "decoy")
       File.ln_s!(Path.join(tmp, "outside.txt"), Path.join(core_dir, "escape.txt"))
       File.ln_s!(Path.join(tmp, "outside-dir"), Path.join(core_dir, "escape-dir"))
+      File.ln_s!("escape-dir/../secret.txt", Path.join(core_dir, "sneaky.txt"))
       File.write!(Path.join(core_dir, "real.txt"), "ok")
       File.ln_s!("real.txt", Path.join(core_dir, "alias.txt"))
 
@@ -234,6 +235,7 @@ defmodule OmegaHost.SkillsTest do
         "<content><!-- Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit` --></content>",
         "<content>Do not call the `omega_command` tool on the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
         "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Never\nCall the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
         "<content>Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit-foo`.</content>",
         "<content>Call `/omega-audit` on the `omega-prime` MCP server.</content>"
       ]
@@ -252,6 +254,18 @@ defmodule OmegaHost.SkillsTest do
           Mix.Tasks.Skills.Build.run(["--force"])
         end
 
+        write_core.([%{"path" => "escape-dir/../secret.txt"}])
+
+        assert_raise RuntimeError, ~r/relative path/, fn ->
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
+        write_core.([%{"path" => "sneaky.txt"}])
+
+        assert_raise RuntimeError, ~r/relative path/, fn ->
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
         write_core.([%{"path" => "alias.txt"}])
         Mix.Tasks.Skills.Build.run(["--force"])
         assert File.exists?(Path.join(tmp, "priv/skills/manifest.json"))
@@ -265,6 +279,11 @@ defmodule OmegaHost.SkillsTest do
           end
         end
 
+        write_cmd.(
+          "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.\nCall the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>"
+        )
+
+        Mix.Tasks.Skills.Build.run(["--force"])
         write_cmd.(valid)
         Mix.Tasks.Skills.Build.run(["--force"])
       end)
@@ -319,6 +338,89 @@ defmodule OmegaHost.SkillsTest do
       assert doc["id"] == entry["id"]
       assert doc["pack"] == entry["pack"]
       assert doc["name"] == entry["name"]
+    end
+  end
+
+  # Containment on resolved paths, mirroring skills.build: lexical
+  # Path.expand/2 plus File.regular?/1 follows symlinks, so a link
+  # inside the skill directory pointing outside (directly, through
+  # a symlinked component followed by "..", or via a relative target
+  # containing "..") would pass an "inside" assertion. Resolve
+  # component by component instead, popping ".." off the resolved
+  # prefix only.
+  defp contained_regular?(base_dir, candidate) do
+    with {:ok, real_base} <- canonical_path(base_dir),
+         {:ok, real_file} <- canonical_path(candidate),
+         true <- File.regular?(real_file) do
+      real_file == real_base or String.starts_with?(real_file, real_base <> "/")
+    else
+      _ -> false
+    end
+  end
+
+  defp canonical_path(path, depth \\ 0) do
+    absolute =
+      if Path.type(path) == :absolute, do: path, else: Path.join(File.cwd!(), path)
+
+    canonical_parts(Path.split(absolute), "/", depth)
+  end
+
+  defp canonical_parts(_parts, _acc, depth) when depth > 40, do: {:error, :eloop}
+  defp canonical_parts([], acc, _depth), do: {:ok, acc}
+  defp canonical_parts(["/" | rest], _acc, depth), do: canonical_parts(rest, "/", depth)
+  defp canonical_parts(["." | rest], acc, depth), do: canonical_parts(rest, acc, depth)
+
+  defp canonical_parts([".." | rest], acc, depth),
+    do: canonical_parts(rest, Path.dirname(acc), depth)
+
+  defp canonical_parts([part | rest], acc, depth) do
+    candidate = Path.join(acc, part)
+
+    case File.lstat(candidate) do
+      {:ok, %{type: :symlink}} ->
+        case File.read_link(candidate) do
+          {:ok, target} ->
+            if Path.type(target) == :absolute do
+              canonical_parts(Path.split(target) ++ rest, "/", depth + 1)
+            else
+              canonical_parts(Path.split(target) ++ rest, acc, depth + 1)
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+
+      {:ok, _stat} ->
+        canonical_parts(rest, candidate, depth)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  test "carried-tree containment refuses a symlink escape masked by .. and a decoy" do
+    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-tree-#{:erlang.unique_integer([:positive])}")
+    skill_dir = Path.join(tmp, "priv/skills/core/widget")
+    outside_dir = Path.join(tmp, "outside-dir")
+
+    try do
+      File.mkdir_p!(skill_dir)
+      File.mkdir_p!(outside_dir)
+      File.write!(Path.join(tmp, "secret.txt"), "secret")
+      File.write!(Path.join(outside_dir, "secret.txt"), "secret")
+      File.write!(Path.join(skill_dir, "secret.txt"), "decoy")
+      File.write!(Path.join(skill_dir, "real.txt"), "ok")
+      File.ln_s!(outside_dir, Path.join(skill_dir, "escape-dir"))
+      File.ln_s!(Path.join(outside_dir, "secret.txt"), Path.join(skill_dir, "escape.txt"))
+      File.ln_s!("escape-dir/../secret.txt", Path.join(skill_dir, "sneaky.txt"))
+
+      refute contained_regular?(skill_dir, Path.join(skill_dir, "escape.txt"))
+      refute contained_regular?(skill_dir, Path.join(skill_dir, "escape-dir/secret.txt"))
+      refute contained_regular?(skill_dir, Path.join(skill_dir, "escape-dir/../secret.txt"))
+      refute contained_regular?(skill_dir, Path.join(skill_dir, "sneaky.txt"))
+      assert contained_regular?(skill_dir, Path.join(skill_dir, "real.txt"))
+    after
+      File.rm_rf!(tmp)
     end
   end
 
