@@ -41,4 +41,25 @@ defmodule OmegaHost.SkillsTest do
       assert String.ends_with?(text, "</" <> section <> ">")
     end
   end
+
+  test "manifest entries agree with each SKILL.json's declared id, pack and name" do
+    assert {:ok, entries} = Skills.list()
+
+    for entry <- entries do
+      assert [pack, name, "SKILL.json"] = Path.split(entry["path"])
+      assert entry["pack"] == pack
+      assert entry["name"] == name
+      assert entry["id"] == pack <> "/" <> name
+
+      doc =
+        Skills.root()
+        |> Path.join(entry["path"])
+        |> File.read!()
+        |> Jason.decode!()
+
+      assert doc["id"] == entry["id"]
+      assert doc["pack"] == entry["pack"]
+      assert doc["name"] == entry["name"]
+    end
+  end
 end

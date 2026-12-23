@@ -19,7 +19,7 @@
     "idempotency": "<idempotency>\n## Idempotency\n\nDo **not** double-launch the same `graphId` + node subset without an explicit operator request.\n\nBefore launch:\n\n1. Look for a running Cloud Agent whose title or prompt cites this `graphId` or primary Linear id. If you cannot list agents, write `unverified` — do not assume none exist.\n2. Search open GitHub PRs for the `graph_id` or Linear ids.\n3. If the Notion Task already has a `PR URL` or a recorded agent id, confirm with the operator before a second launch.\n4. Re-entrant kickoff may update tracker rows. Dispatch is not automatically re-entrant.\n\n---\n</idempotency>",
     "verification-receipt-lead": "<verification-receipt-lead>\n## Verification receipt (Lead)\n\nWrite `.receipts/bot-00-programming-lead/<task_id>.json`.\n\n```json\n{\n  \"task_id\": \"dispatch-<graphId>-<nodeOrAll>\",\n  \"bot\": \"bot-00-programming-lead\",\n  \"started_at\": \"<iso8601>\",\n  \"completed_at\": \"<iso8601>\",\n  \"graph_id\": \"ut-…\",\n  \"runtime\": \"cursor-cloud | hermes\",\n  \"lane\": \"A | B\",\n  \"repo\": \"https://github.com/…\",\n  \"node_count\": 6,\n  \"subissue_counts\": {\"n1\": 5, \"n2\": 4},\n  \"linear_ids\": [\"SPE-…\"],\n  \"notion_urls\": [\"…\"],\n  \"commands\": [\n    { \"cmd\": \"CloudAgent action=launch … | lead_bus_start … | STOP blocker\", \"exit_code\": 0, \"output_tail\": \"agent id / job id / blocker\" }\n  ],\n  \"claims\": [\n    { \"claim\": \"Dispatched Lane A/B for graphId (or reported blocker)\", \"evidence_command_index\": 0 }\n  ],\n  \"agent_id\": \"<cloud agent id or hermes job id or null>\",\n  \"pr_url\": null,\n  \"unverified\": [\n    \"E2E PR open not confirmed at dispatch time\",\n    \"Greptile not run (QUALITY)\",\n    \"Lane B job result absent when this dispatch did not call lead_bus_start\"\n  ],\n  \"blockers\": []\n}\n```\n\nHonest `unverified` / `blockers` are success. Do not fabricate PR URLs, Greptile passes, or node counts that the XML does not contain.\n\n---\n</verification-receipt-lead>",
     "honest-gaps": "<honest-gaps>\n## Honest gaps\n\n| Gap | Impact |\n|---|---|\n| E2E not verified | Intake → second uplift → launch → PR → Greptile → QUALITY → sync is **not** proven |\n| Lane B E2E | Served path is `lead_bus_start` / `lead_bus_wait`. External `agent_bus_*` is available only when Solo is off, Desk is explicitly configured, and served bus tools return `not_configured`; this skill text does not prove a Hermes job id plus a draft PR |\n| `user-hermes` stdio | Uninstalled on the desk host 2026-09-24. Do not rebuild `hermes-mcp-bridge.mjs`. Agent Bus supersedes that bridge |\n| `handoff_to_hermes` | Hermes-only durable EXECUTE fallback, only when Solo is off and Desk is explicitly configured. Required `goal` (string) and `messages` (array of free-form objects); optional `title`, `priority`, `labels`, `tenant_id`, `idempotency_key`. Prefer `lead_bus_start` for live jobs. One handoff per goal; poll `get_task`; do not re-submit |\n| Cloud Agent dry-run | Launch only when the operator intends real work |\n| PR → Notion/Linear sync | Still to build. Do not invent tracker rows |\n| VPS engine constants | May still be MIN_NODES=3 until patched. Desk dispatch still requires 5–8 `<ISSUE>` nodes in the XML |\n\n---\n</honest-gaps>",
-    "references": "<references>\n## References\n\n| Path | Role |\n|---|---|\n| [GoT-CoT uplift](../gotxcot-uplift/SKILL.md) | Produces the second-uplift XML this skill requires |\n| [Ownership](../../../omega_prime/ownership.yaml) | Path → specialist |\n| [Verification receipts](../verification-receipts/SKILL.md) | Receipt rules |\n| [Prompt template](prompt-template.md) | Prompt scaffold |\n| [Greptile merge gate](../greptile-merge-gate/SKILL.md) | After the draft PR exists |\n\nNo verified local copy of the former Programming Desk pipeline, GitHub orchestration, or operating-model documents is available; this skill does not treat them as required policy.\n</references>"
+    "references": "<references>\n## References\n\n| Path | Role |\n|---|---|\n| [GoT-CoT uplift](../gotxcot-uplift/SKILL.json) | Produces the second-uplift XML this skill requires |\n| [Ownership](../../../omega_prime/ownership.yaml) | Path → specialist |\n| [Verification receipts](../verification-receipts/SKILL.json) | Receipt rules |\n| [Prompt template](prompt-template.md) | Prompt scaffold |\n| [Greptile merge gate](../greptile-merge-gate/SKILL.json) | After the draft PR exists |\n\nNo verified local copy of the former Programming Desk pipeline, GitHub orchestration, or operating-model documents is available; this skill does not treat them as required policy.\n</references>"
   },
   "provenance": {
     "converted_at": "2026-12-24T07:51:15+11:00",
@@ -47,7 +47,7 @@
       "required": false
     },
     {
-      "path": "../gotxcot-uplift/SKILL.md",
+      "path": "../gotxcot-uplift/SKILL.json",
       "role": "reference",
       "required": false
     },
@@ -57,7 +57,7 @@
       "required": false
     },
     {
-      "path": "../verification-receipts/SKILL.md",
+      "path": "../verification-receipts/SKILL.json",
       "role": "reference",
       "required": false
     },
@@ -67,7 +67,7 @@
       "required": false
     },
     {
-      "path": "../greptile-merge-gate/SKILL.md",
+      "path": "../greptile-merge-gate/SKILL.json",
       "role": "reference",
       "required": false
     }

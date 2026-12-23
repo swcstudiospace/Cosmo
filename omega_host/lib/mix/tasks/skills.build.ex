@@ -64,13 +64,24 @@ defmodule Mix.Tasks.Skills.Build do
     rel = Path.relative_to(path, root)
     raw = File.read!(path)
 
-    case Jason.decode(raw) do
-      {:ok, %{"name" => name}} when is_binary(name) ->
-        pack = rel |> Path.split() |> hd()
+    case {Path.split(rel), Jason.decode(raw)} do
+      {[pack, dir_name, "SKILL.json"],
+       {:ok, %{"name" => name, "id" => declared_id, "pack" => declared_pack}}}
+      when is_binary(name) and is_binary(declared_id) and is_binary(declared_pack) ->
         id = pack <> "/" <> name
 
-        if Path.dirname(rel) != id do
-          raise "skill at #{rel} declares id #{id}; directory and id must agree"
+        cond do
+          name == "" or String.contains?(name, "/") or String.contains?(name, "..") ->
+            raise "skill at #{rel} declares invalid name #{inspect(name)}; name must be exactly one path segment"
+
+          declared_id != id ->
+            raise "skill at #{rel} declares id #{inspect(declared_id)}; directory and id must agree (#{id})"
+
+          declared_pack != pack ->
+            raise "skill at #{rel} declares pack #{inspect(declared_pack)}; directory pack is #{pack}"
+
+          dir_name != name ->
+            raise "skill at #{rel} declares id #{id}; directory and id must agree"
         end
 
         %{
@@ -83,7 +94,7 @@ defmodule Mix.Tasks.Skills.Build do
         }
 
       _ ->
-        raise "skill at #{rel} is not valid SKILL.json with a string \"name\""
+        raise "skill at #{rel} is not valid SKILL.json at <pack>/<name>/SKILL.json with string \"name\", \"id\" and \"pack\""
     end
   end
 end

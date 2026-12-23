@@ -8,7 +8,7 @@
     "bot-00-prime"
   ],
   "body": {
-    "content": "<content>\n# greptile-merge-gate\n\n**Owner:** QUALITY (bot-06). LEAD may trigger the review after a draft PR opens. Only QUALITY records the merge-claim verdict. This skill does not weaken G-1…G-6 or PD-1…PD-6.\n\n**Status:** Local review and receipt constraints are defined in this skill and the [verification-receipts guidance](../verification-receipts/SKILL.md). The former Programming Desk `github-sot-orchestration.md` is not available as a verified local source and is not required policy. **E2E not verified** — no live Greptile trigger was run while authoring this pack. If MCP `get_me` returns needsAuth, say so and stop. Do not mark the gate passed.\n\n---\n</content>",
+    "content": "<content>\n# greptile-merge-gate\n\n**Owner:** QUALITY (bot-06). LEAD may trigger the review after a draft PR opens. Only QUALITY records the merge-claim verdict. This skill does not weaken G-1…G-6 or PD-1…PD-6.\n\n**Status:** Local review and receipt constraints are defined in this skill and the [verification-receipts guidance](../verification-receipts/SKILL.json). The former Programming Desk `github-sot-orchestration.md` is not available as a verified local source and is not required policy. **E2E not verified** — no live Greptile trigger was run while authoring this pack. If MCP `get_me` returns needsAuth, say so and stop. Do not mark the gate passed.\n\n---\n</content>",
     "when-to-use": "<when-to-use>\n## When to use\n\nA draft PR exists for desk work (Cloud Agent, Hermes, or a specialist) and someone is about to claim it may merge, or QUALITY is reviewing a completion claim.\n\nDo not use to skip review, waive comments without a receipt, or treat a queued trigger as a finished analysis.\n</when-to-use>",
     "after-the-pr-opens": "<after-the-pr-opens>\n## After the PR opens\n\n1. Resolve the repo tuple (`name`, `remote`, `defaultBranch`) with the Greptile repository list.\n2. Call `trigger_code_review` with that tuple and `prNumber`.\n3. A successful trigger means the review was **queued**, not that analysis finished.\n4. Poll `list_code_reviews` / `get_code_review` until status is terminal: `COMPLETED`, `FAILED`, or `SKIPPED`.\n5. Fetch comments via `get_merge_request` and/or `list_merge_request_comments`. Filter to Greptile and the `addressed` flag.\n</after-the-pr-opens>",
     "merge-claim-rule": "<merge-claim-rule>\n## Merge-claim rule\n\n| Condition | Merge claim |\n|---|---|\n| Greptile comments with `addressed=false` | **Block** the completion / merge claim |\n| Addressed in code with a follow-up commit, or explicitly waived | Allowed only with a **waiver receipt** |\n| Greptile `FAILED`, `SKIPPED`, or unavailable | Do not silently skip. Record `unverified` or a blocker. LEAD escalates. |\n\n**Waiver receipt** (under `.receipts/` or a PR comment linked from the receipt): who waived, which comment ids, why, and that QUALITY acknowledged. Waiver is reviewable. Ignoring Greptile is not.\n</merge-claim-rule>",
@@ -26,7 +26,7 @@
   },
   "referenced_files": [
     {
-      "path": "../verification-receipts/SKILL.md",
+      "path": "../verification-receipts/SKILL.json",
       "role": "reference",
       "required": false
     },

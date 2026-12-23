@@ -30,11 +30,6 @@
       "path": "../GRAMMAR.md",
       "role": "reference",
       "required": false
-    },
-    {
-      "path": "sub.ex",
-      "role": "reference",
-      "required": false
     }
   ],
   "links": []

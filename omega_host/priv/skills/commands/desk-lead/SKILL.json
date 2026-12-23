@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "name": "desk-lead",
-  "description": "Load `skills/lead-pack/SKILL.md`. Run `omega_prime.routines.desk_lead.run_lead_pass` via `/desk-lead` or `python -m omega_prime.routines.desk_lead`.",
+  "description": "Load `skills/lead-pack/SKILL.json`. Run `omega_prime.routines.desk_lead.run_lead_pass` via `/desk-lead` or `python -m omega_prime.routines.desk_lead`.",
   "id": "commands/desk-lead",
   "pack": "commands",
   "body": {

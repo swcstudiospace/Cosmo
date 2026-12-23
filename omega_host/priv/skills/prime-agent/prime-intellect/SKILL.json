@@ -60,16 +60,6 @@
       "path": "references/compute.md",
       "role": "reference",
       "required": false
-    },
-    {
-      "path": "//docs.primeintellect.ai/sandboxes/overview.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "//api.primeintellect.ai/openapi.json",
-      "role": "reference",
-      "required": false
     }
   ],
   "links": []

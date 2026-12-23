@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "name": "commands",
-  "description": "When to call omega_command. A user message that is only /omega-... runs that slash command instead of the underlying tools.",
+  "description": "When to call omega_command. A user message that is only a bare /<command> runs that slash command instead of the underlying tools.",
   "id": "commands/commands",
   "pack": "commands",
   "body": {
