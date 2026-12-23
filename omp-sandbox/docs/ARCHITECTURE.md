@@ -74,7 +74,7 @@ agentOS 0.4.3 findings (worth raising in Rivet Discord or as an issue):
   4. The Engine checks the caller: anonymous or non-controller callers are refused, and so is a `meta.engine` that isn't this engine.
   5. `ReplayGuard` refuses requests with no nonce or timestamp, a timestamp off by more than 120 s, or a reused nonce.
   6. The tool forwards to the TS core with `access{via:"anda", caller}`. The core records that in every receipt.
-- `client`: speaks the stdio JSON-lines protocol used by `tests/e2e.py`, signs every request, long-polls events and runs `anda_auth_probe`. On stdin EOF it sends `down`; it exits once the core and server are gone.
+- `client`: speaks the stdio JSON-lines protocol (formerly driven by the Python `tests/e2e.py`, retired by json-xml-continuum W6), signs every request, long-polls events and runs `anda_auth_probe`. On stdin EOF it sends `down`; it exits once the core and server are gone.
 - Attestation: `attestation.rs` always reports `mock`, and replies carry `tee:"none: ..."`. The `tee` feature is a seam (see DTEE.md).
 - Tests (`cargo test --release`):
   - keys: 0600 and stable; group/world-readable files and the wrong length are refused.

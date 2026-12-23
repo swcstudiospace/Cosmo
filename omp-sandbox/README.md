@@ -46,7 +46,7 @@ npm test                                          # hermetic node tests (fakes o
 OMP_SANDBOX_REAL_MOUNT_TESTS=1 npm test           # opt-in: also drives the host bwrap for the pinned-mount check
 ./target/release/omp-sandbox-anda keygen          # once: identities (0600) in ~/.local/state/omp-sandbox-anda; prints principals only
 ./target/release/omp-sandbox-anda --list-tools
-python3 tests/e2e.py          # full real run: Sol plan, Luna execute, ask/stale, abort, down
+# (the Python live e2e driver was retired by json-xml-continuum W6; recoverable from git history)
 node --experimental-transform-types src/cli.ts up    # up + down smoke
 ```
 

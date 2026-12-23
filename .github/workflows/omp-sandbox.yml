@@ -2,8 +2,9 @@ name: omp-sandbox
 
 # The engine's execution tier (omp-sandbox/): Node 24 TypeScript core and the
 # Rust Anda wrapper. Separate from ci.yml so the Python jobs stay unchanged.
-# Hermetic: no Podman, no OpenShell gateway, no model logins. The live e2e
-# (tests/e2e.py) needs those and runs locally only.
+# Hermetic: no Podman, no OpenShell gateway, no model logins. (The Python
+# live e2e driver, tests/e2e.py, was retired by json-xml-continuum W6; it
+# needed those and ran locally only.)
 #
 # Both jobs run on the omega-ci pool (docs/ci-runners.md), never on
 # GitHub-hosted runners. Fork pull requests never reach the pool. Rust comes
