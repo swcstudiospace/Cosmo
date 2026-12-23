@@ -1,6 +1,6 @@
 # Agent guidance
 
-Omega Prime is the Phoenix/Elixir + Rust host in
+Cosmo is the Phoenix/Elixir + Rust host in
 [`omega_host/`](omega_host/). The Python build that used to live here
 was shelved on 2026-12-23 — archived at tag
 `python-build-final-2026-12-23` (see [ARCHIVE.md](ARCHIVE.md)) and

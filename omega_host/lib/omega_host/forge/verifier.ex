@@ -127,7 +127,12 @@ defmodule OmegaHost.Forge.Verifier do
     case candidate_tests(dir) do
       {:ok, %{"tests" => total, "failures" => failures}} ->
         status = if total > 0 and failures == 0, do: "pass", else: "fail"
-        leg("unit_tests", status, "#{total} candidate tests, #{failures} failures (subprocess runner)")
+
+        leg(
+          "unit_tests",
+          status,
+          "#{total} candidate tests, #{failures} failures (subprocess runner)"
+        )
 
       {:error, reason} ->
         leg("unit_tests", "fail", "candidate test run failed: #{inspect(reason)}")
@@ -159,7 +164,10 @@ defmodule OmegaHost.Forge.Verifier do
       |> Enum.filter(&String.ends_with?(&1, ".ex"))
       |> Enum.flat_map(fn file ->
         content = File.read!(file)
-        if String.contains?(content, "Mix.install"), do: ["#{Path.basename(file)} calls Mix.install"], else: []
+
+        if String.contains?(content, "Mix.install"),
+          do: ["#{Path.basename(file)} calls Mix.install"],
+          else: []
       end)
 
     problems =
@@ -187,7 +195,11 @@ defmodule OmegaHost.Forge.Verifier do
   defp run_leg("trial_invocation", "tool", _job, dir) do
     case run_runner(dir, "trial") do
       {:ok, %{"outcome" => "ok"} = result} ->
-        leg("trial_invocation", "pass", "sandboxed trial returned {:ok, _} with keys #{result["keys"]}")
+        leg(
+          "trial_invocation",
+          "pass",
+          "sandboxed trial returned {:ok, _} with keys #{result["keys"]}"
+        )
 
       {:ok, result} ->
         leg("trial_invocation", "fail", "sandboxed trial outcome: #{inspect(result)}")
@@ -201,7 +213,11 @@ defmodule OmegaHost.Forge.Verifier do
     path = Path.join(dir, "SKILL.md")
 
     if File.regular?(path) do
-      leg("trial_invocation", "pass", "staged SKILL.md present; its bytes hash to the candidate ref (see report.candidate_ref)")
+      leg(
+        "trial_invocation",
+        "pass",
+        "staged SKILL.md present; its bytes hash to the candidate ref (see report.candidate_ref)"
+      )
     else
       leg("trial_invocation", "fail", "no SKILL.md staged")
     end
@@ -211,9 +227,17 @@ defmodule OmegaHost.Forge.Verifier do
     lib = Application.app_dir(:omega_host, "lib")
 
     if String.starts_with?(Path.expand(dir), Path.expand(lib)) do
-      leg("host_suite_isolation", "fail", "candidate is staged INSIDE the host lib — the suite would judge itself")
+      leg(
+        "host_suite_isolation",
+        "fail",
+        "candidate is staged INSIDE the host lib — the suite would judge itself"
+      )
     else
-      leg("host_suite_isolation", "pass", "candidate staged outside the host lib; the host suite cannot see it")
+      leg(
+        "host_suite_isolation",
+        "pass",
+        "candidate staged outside the host lib; the host suite cannot see it"
+      )
     end
   end
 
@@ -222,7 +246,11 @@ defmodule OmegaHost.Forge.Verifier do
       {:ok, %{"name" => name, "description" => desc}} ->
         cond do
           name != job["name"] ->
-            leg("frontmatter_parse", "fail", "frontmatter names #{inspect(name)}, the job names #{inspect(job["name"])}")
+            leg(
+              "frontmatter_parse",
+              "fail",
+              "frontmatter names #{inspect(name)}, the job names #{inspect(job["name"])}"
+            )
 
           String.trim(desc) == "" ->
             leg("frontmatter_parse", "fail", "frontmatter description is empty")
@@ -242,7 +270,9 @@ defmodule OmegaHost.Forge.Verifier do
         body = content |> String.split("---", parts: 3) |> List.last()
         placeholders = ["TODO", "FIXME", "lorem", "Lorem", "placeholder text", "<insert"]
         found = Enum.filter(placeholders, &String.contains?(body, &1))
-        sections = body |> String.split("\n") |> Enum.count(&String.starts_with?(String.trim(&1), "## "))
+
+        sections =
+          body |> String.split("\n") |> Enum.count(&String.starts_with?(String.trim(&1), "## "))
 
         cond do
           String.length(String.trim(body)) < 200 ->
@@ -255,7 +285,11 @@ defmodule OmegaHost.Forge.Verifier do
             leg("content_policy", "fail", "placeholder text present: #{Enum.join(found, ", ")}")
 
           true ->
-            leg("content_policy", "pass", "#{sections} section(s), #{String.length(String.trim(body))} body chars, no placeholders")
+            leg(
+              "content_policy",
+              "pass",
+              "#{sections} section(s), #{String.length(String.trim(body))} body chars, no placeholders"
+            )
         end
 
       {:error, reason} ->
@@ -264,7 +298,11 @@ defmodule OmegaHost.Forge.Verifier do
   end
 
   defp run_leg(other, _kind, _job, _dir) do
-    leg(other, "fail", "unknown verification leg — the plan named a check the verifier does not run")
+    leg(
+      other,
+      "fail",
+      "unknown verification leg — the plan named a check the verifier does not run"
+    )
   end
 
   @doc "Parse a staged SKILL.md's frontmatter (name + description), or the reason it does not parse."

@@ -18,7 +18,10 @@ defmodule OmegaHost.HarnessTest do
     assert {:refused, why} = Harness.activate("graph/node", principal: "consumer")
     assert why =~ "operator only"
     assert {:refused, _} = Harness.hold("graph/node", "reason", principal: "consumer")
-    assert {:refused, _} = Harness.land("graph/node", "ledger://receipts/x", principal: "consumer")
+
+    assert {:refused, _} =
+             Harness.land("graph/node", "ledger://receipts/x", principal: "consumer")
+
     assert {:refused, _} = Harness.gate("graph/node", "q?", principal: "consumer")
     assert {:refused, _} = Harness.steer_intent("graph/node", "intent", principal: "consumer")
   end

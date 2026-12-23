@@ -118,7 +118,12 @@ defmodule OmegaHost.Dispatch do
   defp do_originate(seat, task, idem) do
     case find_by_idempotency_key(idem) do
       {:ok, %{"dispatch_id" => existing} = duplicate} ->
-        note("duplicate_suppressed", "idempotency_key already originated #{existing}", duplicate["correlation_id"])
+        note(
+          "duplicate_suppressed",
+          "idempotency_key already originated #{existing}",
+          duplicate["correlation_id"]
+        )
+
         {:ok, duplicate_receipt(duplicate)}
 
       {:ok, nil} ->
@@ -164,7 +169,12 @@ defmodule OmegaHost.Dispatch do
     correlation = "corr-" <> unique_hex()
     ts = now_iso()
     title = task |> first_line_text() |> String.slice(0, 200)
-    reason = if seat == "wonder", do: "escalation seat requested by the dispatch caller (wonder is escalation-only; its reason is recorded at origination)", else: ""
+
+    reason =
+      if seat == "wonder",
+        do:
+          "escalation seat requested by the dispatch caller (wonder is escalation-only; its reason is recorded at origination)",
+        else: ""
 
     meta = %{
       "dispatch_id" => dispatch_id,
@@ -252,7 +262,8 @@ defmodule OmegaHost.Dispatch do
       "stage" => d["stage"],
       "correlation_id" => d["correlation_id"],
       "duplicate_suppressed" => true,
-      "note" => "idempotency_key already originated this work order; the original receipt is returned and no second work order was created"
+      "note" =>
+        "idempotency_key already originated this work order; the original receipt is returned and no second work order was created"
     }
   end
 
@@ -331,7 +342,9 @@ defmodule OmegaHost.Dispatch do
   end
 
   defp next_seq(dispatch_id) do
-    case Ledger.query("SELECT max(seq) AS m FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}'") do
+    case Ledger.query(
+           "SELECT max(seq) AS m FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}'"
+         ) do
       {:ok, [[n] | _]} -> {:ok, to_int(n) + 1}
       {:ok, []} -> {:ok, 1}
       {:error, _} = error -> error
@@ -470,19 +483,21 @@ defmodule OmegaHost.Dispatch do
 
   defp build_dispatch_prompt(raw, meta) do
     attrs =
-      [ {"kind", "dispatch"}, {"version", @xml_hook_version} ] ++
+      [{"kind", "dispatch"}, {"version", @xml_hook_version}] ++
         if_present(meta, "dispatch_id") ++
         for k <- ["correlation_id", "tier", "caller"], meta[k] not in [nil, ""], do: {k, meta[k]}
 
     attr_s = Enum.map_join(attrs, "", fn {k, v} -> ~s( #{k}="#{xattr(v)}") end)
 
-    meta_fields = for k <- ["title", "reason", "board_ref"], meta[k] not in [nil, ""], do: {k, meta[k]}
+    meta_fields =
+      for k <- ["title", "reason", "board_ref"], meta[k] not in [nil, ""], do: {k, meta[k]}
 
     meta_xml =
       if meta_fields == [] do
         ""
       else
-        "<meta>" <> Enum.map_join(meta_fields, "", fn {k, v} -> "<#{k}>#{xesc(v)}</#{k}>" end) <> "</meta>"
+        "<meta>" <>
+          Enum.map_join(meta_fields, "", fn {k, v} -> "<#{k}>#{xesc(v)}</#{k}>" end) <> "</meta>"
       end
 
     {intent, intent_src, trunc} =
@@ -513,7 +528,8 @@ defmodule OmegaHost.Dispatch do
 
     cons_xml =
       "<constraints>" <>
-        Enum.map_join(constraints, "", &"<constraint>#{xesc(&1)}</constraint>") <> "</constraints>"
+        Enum.map_join(constraints, "", &"<constraint>#{xesc(&1)}</constraint>") <>
+        "</constraints>"
 
     acceptance = [
       "The dispatch completes exactly once, through the bridge, with an evidenced summary (commands and exit codes); no receipt, no completion claim.",
@@ -531,7 +547,10 @@ defmodule OmegaHost.Dispatch do
       end
 
     doc =
-      "<prompt#{attr_s}>" <> meta_xml <> extra_xml <> "<raw>#{cdata(raw)}</raw>" <>
+      "<prompt#{attr_s}>" <>
+        meta_xml <>
+        extra_xml <>
+        "<raw>#{cdata(raw)}</raw>" <>
         intent_xml <> cons_xml <> acc_xml <> "</prompt>"
 
     case parse_back_raw(doc) do
@@ -563,7 +582,10 @@ defmodule OmegaHost.Dispatch do
     c14n_element(element)
   end
 
-  defp c14n_element({:xmlElement, name, _exp, _nsinfo, _ns, _parents, _pos, attrs, content, _lang, _base, _def}) do
+  defp c14n_element(
+         {:xmlElement, name, _exp, _nsinfo, _ns, _parents, _pos, attrs, content, _lang, _base,
+          _def}
+       ) do
     attr_s =
       attrs
       |> Enum.map(fn {:xmlAttribute, aname, _e, _nsi, _ns, _p, _pos, _vs, value, _norm} ->
@@ -691,7 +713,10 @@ defmodule OmegaHost.Dispatch do
 
   defp xml_item(value) when is_boolean(value), do: ~s(<item type="boolean">#{value}</item>)
   defp xml_item(value) when is_integer(value), do: ~s(<item type="number">#{value}</item>)
-  defp xml_item(value) when is_float(value), do: ~s(<item type="number">#{float_repr(value)}</item>)
+
+  defp xml_item(value) when is_float(value),
+    do: ~s(<item type="number">#{float_repr(value)}</item>)
+
   defp xml_item(nil), do: ~s(<item type="null"/>)
 
   defp xml_item(value) when is_map(value) do

@@ -1,6 +1,6 @@
-# Contributing to Omega Prime
+# Contributing to Cosmo
 
-Omega Prime is the Phoenix/Elixir + Rust host in `omega_host/`. The
+Cosmo is the Phoenix/Elixir + Rust host in `omega_host/`. The
 Python build was shelved on 2026-12-23 (archive tag
 `python-build-final-2026-12-23`; see [ARCHIVE.md](ARCHIVE.md)) — do not
 recreate Python packaging, layout or CI here.
@@ -13,8 +13,8 @@ authorization.
 ## Setup
 
 ```bash
-git clone https://github.com/swcstudiospace/Omega-Prime.git
-cd Omega-Prime/omega_host
+git clone https://github.com/swcstudiospace/Cosmo.git
+cd Cosmo/omega_host
 mix deps.get
 ```
 

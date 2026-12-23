@@ -97,6 +97,7 @@ defmodule OmegaHost.Learning.EfficacyTest do
 
   test "beta samples stay inside [0, 1]" do
     :rand.seed(:exsss, {7, 7, 7})
+
     for _ <- 1..100 do
       s = Efficacy.beta_sample(2.0, 5.0)
       assert s >= 0.0 and s <= 1.0

@@ -125,7 +125,10 @@ defmodule OmegaHost.Learning.Moments do
     if is_list(classes) and classes != [] and Enum.all?(classes, &(&1 in @task_classes)) do
       reasons
     else
-      ["lesson.applicability.task_classes must be a non-empty subset of the closed task-class list" | reasons]
+      [
+        "lesson.applicability.task_classes must be a non-empty subset of the closed task-class list"
+        | reasons
+      ]
     end
   end
 
@@ -133,7 +136,9 @@ defmodule OmegaHost.Learning.Moments do
     do: ["lesson with applicability is required" | reasons]
 
   defp check_evidence(reasons, refs) when is_list(refs) and refs != [] do
-    if Enum.all?(refs, &is_binary/1), do: reasons, else: ["evidence_refs must be strings" | reasons]
+    if Enum.all?(refs, &is_binary/1),
+      do: reasons,
+      else: ["evidence_refs must be strings" | reasons]
   end
 
   defp check_evidence(reasons, _refs), do: ["evidence_refs must be a non-empty list" | reasons]
@@ -146,7 +151,10 @@ defmodule OmegaHost.Learning.Moments do
   """
   def entitled?(%{"target" => %{"kind" => "broadcast"}}, _puller), do: true
 
-  def entitled?(%{"target" => %{"kind" => "surface", "surface" => target}, "source_surface" => source}, puller) do
+  def entitled?(
+        %{"target" => %{"kind" => "surface", "surface" => target}, "source_surface" => source},
+        puller
+      ) do
     puller == target or puller == source
   end
 
@@ -281,7 +289,13 @@ defmodule OmegaHost.Learning.Moments do
                 "transport" => "host-pull"
               })
 
-            case Ledger.seed_receipt(delivery_id, "learning.teachable.delivered", "delivered", detail, moment_id) do
+            case Ledger.seed_receipt(
+                   delivery_id,
+                   "learning.teachable.delivered",
+                   "delivered",
+                   detail,
+                   moment_id
+                 ) do
               :ok -> {:ok, Map.put(moment, "delivery_ref", "ledger://receipts/" <> delivery_id)}
               {:error, _} = error -> error
             end
@@ -290,7 +304,11 @@ defmodule OmegaHost.Learning.Moments do
               new_id("tmf"),
               "learning.teachable.pull_refused",
               "refused",
-              Jason.encode!(%{"moment_id" => moment_id, "puller" => puller_surface, "reason" => "not-entitled"}),
+              Jason.encode!(%{
+                "moment_id" => moment_id,
+                "puller" => puller_surface,
+                "reason" => "not-entitled"
+              }),
               moment_id
             )
 
@@ -333,7 +351,11 @@ defmodule OmegaHost.Learning.Moments do
                    new_id("tmx"),
                    "learning.teachable.file_drop",
                    "dropped",
-                   Jason.encode!(%{"moment_id" => moment_id, "transport" => "acp-file-drop", "path" => path}),
+                   Jason.encode!(%{
+                     "moment_id" => moment_id,
+                     "transport" => "acp-file-drop",
+                     "path" => path
+                   }),
                    moment_id
                  ) do
             {:ok, path}
@@ -364,7 +386,10 @@ defmodule OmegaHost.Learning.Moments do
   def verify_and_file(moment, receiver_surface) do
     broken =
       if Ledger.enabled?() do
-        Enum.reject(moment["evidence_refs"] || [], &(Ledger.resolve_evidence(&1) != :unresolvable))
+        Enum.reject(
+          moment["evidence_refs"] || [],
+          &(Ledger.resolve_evidence(&1) != :unresolvable)
+        )
       else
         []
       end
@@ -391,7 +416,13 @@ defmodule OmegaHost.Learning.Moments do
           "broken_refs" => broken
         })
 
-      case Ledger.seed_receipt(new_id("tmr"), "learning.teachable.received", verdict, detail, moment["moment_id"]) do
+      case Ledger.seed_receipt(
+             new_id("tmr"),
+             "learning.teachable.received",
+             verdict,
+             detail,
+             moment["moment_id"]
+           ) do
         :ok -> {:ok, verdict}
         {:error, _} = error -> error
       end
@@ -421,7 +452,13 @@ defmodule OmegaHost.Learning.Moments do
         })
 
       with :ok <-
-             Ledger.seed_receipt(applied_id, "learning.teachable.applied", "applied", detail, receiver_episode_id) do
+             Ledger.seed_receipt(
+               applied_id,
+               "learning.teachable.applied",
+               "applied",
+               detail,
+               receiver_episode_id
+             ) do
         maybe_downstream_credit(moment, receiver_episode_id, applied_id, opts)
         {:ok, "ledger://receipts/" <> applied_id}
       end
@@ -457,7 +494,13 @@ defmodule OmegaHost.Learning.Moments do
           "reason" => reason
         })
 
-      case Ledger.seed_receipt(new_id("tmx"), "learning.teachable.declined", "declined", detail, moment["moment_id"]) do
+      case Ledger.seed_receipt(
+             new_id("tmx"),
+             "learning.teachable.declined",
+             "declined",
+             detail,
+             moment["moment_id"]
+           ) do
         :ok -> {:ok, "declined"}
         {:error, _} = error -> error
       end

@@ -106,19 +106,24 @@ defmodule OmegaHost.Learning.Words do
 
   defp check_capability(reasons, cap) when is_map(cap) do
     []
-    |> add_if(cap["kind"] not in @capability_kinds, "capability.kind must be one of #{inspect(@capability_kinds)}")
+    |> add_if(
+      cap["kind"] not in @capability_kinds,
+      "capability.kind must be one of #{inspect(@capability_kinds)}"
+    )
     |> add_if(
       not (is_binary(cap["ref"]) and String.trim(cap["ref"] || "") != ""),
       "capability.ref must name the surface that executes the word"
     )
     |> add_if(
-      not (is_binary(cap["description"]) and String.length(String.trim(cap["description"] || "")) >= 24),
+      not (is_binary(cap["description"]) and
+             String.length(String.trim(cap["description"] || "")) >= 24),
       "capability.description must state what the capability does (min 24 chars)"
     )
     |> Kernel.++(reasons)
   end
 
-  defp check_capability(reasons, _cap), do: ["capability must be a map (kind/ref/description)" | reasons]
+  defp check_capability(reasons, _cap),
+    do: ["capability must be a map (kind/ref/description)" | reasons]
 
   defp check_text(reasons, field, value) do
     if is_binary(value) and String.length(String.trim(value)) >= 24,
@@ -132,7 +137,8 @@ defmodule OmegaHost.Learning.Words do
       else: ["capability_tags must be non-empty strings" | reasons]
   end
 
-  defp check_tags(reasons, _tags), do: ["capability_tags must be a list (possibly empty)" | reasons]
+  defp check_tags(reasons, _tags),
+    do: ["capability_tags must be a list (possibly empty)" | reasons]
 
   defp check_version(reasons, nil), do: reasons
 
@@ -338,11 +344,17 @@ defmodule OmegaHost.Learning.Words do
         "spellings" => %{"hash" => "#GSDPoteto", "slash" => "/gsd-poteto"},
         "capability" => %{
           "kind" => "core-dispatch",
-          "ref" => "custom.core dispatch — the gsd-poteto engine (Core runner on the estate server)",
+          "ref" =>
+            "custom.core dispatch — the gsd-poteto engine (Core runner on the estate server)",
           "description" =>
             "Run the governed clause through Core: the GSD phase loop (discuss, plan, execute, verify, ship) executed by the gsd-poteto engine under the programme's gates and merge bar."
         },
-        "capability_tags" => ["gsd-poteto", "core.dispatch", "code.quality", "programme.execution"],
+        "capability_tags" => [
+          "gsd-poteto",
+          "core.dispatch",
+          "code.quality",
+          "programme.execution"
+        ],
         "description" =>
           "Ove's own first Magic Word (addendum, 2026-12-23): the trigger for a clause of programme work — code quality and execution — run through the gsd-poteto engine.",
         "version" => "1.0.0",
@@ -353,7 +365,8 @@ defmodule OmegaHost.Learning.Words do
         "spellings" => %{"hash" => "#TrackPlan", "slash" => nil},
         "capability" => %{
           "kind" => "tracking-materialise",
-          "ref" => "custom.tracking materialise — tracker issues with sub-issues, mirrored (Linear/Notion; Plane per the standing variation)",
+          "ref" =>
+            "custom.tracking materialise — tracker issues with sub-issues, mirrored (Linear/Notion; Plane per the standing variation)",
           "description" =>
             "Materialise the governed clause's phases and milestones as tracker issues with sub-issues, mirrored in the estate's tracking shape, so the work is visible on the board."
         },
@@ -383,10 +396,14 @@ defmodule OmegaHost.Learning.Words do
            "version" => 1,
            "exported_from" => "OmegaHost.Learning.Words (Texas host ledger, continuum_words)",
            "parser_contract" => %{
-             "scope" => "a trigger governs the clause from its position to the next bound trigger or the prompt's end",
-             "vocabulary" => "registered words only — an unregistered #word is inert text, never a trigger, and never bounds a clause",
-             "spellings" => "one registry, two spellings: a word's hash (#Word) and slash (/word) spellings resolve to the same capability; resolution is case-insensitive",
-             "parse_receipt" => "a prompt carrying more than one bound trigger produces a parse receipt mapping trigger -> clause -> capability"
+             "scope" =>
+               "a trigger governs the clause from its position to the next bound trigger or the prompt's end",
+             "vocabulary" =>
+               "registered words only — an unregistered #word is inert text, never a trigger, and never bounds a clause",
+             "spellings" =>
+               "one registry, two spellings: a word's hash (#Word) and slash (/word) spellings resolve to the same capability; resolution is case-insensitive",
+             "parse_receipt" =>
+               "a prompt carrying more than one bound trigger produces a parse receipt mapping trigger -> clause -> capability"
            },
            "words" => words
          }}

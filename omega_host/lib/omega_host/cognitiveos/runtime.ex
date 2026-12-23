@@ -519,9 +519,6 @@ defmodule OmegaHost.Cognitiveos.Runtime do
 
           {:error, reason, store} ->
             {:error, reason, %{rt | store: store}}
-
-          {:error, reason} ->
-            {:error, reason, rt}
         end
     end
   end
@@ -579,9 +576,6 @@ defmodule OmegaHost.Cognitiveos.Runtime do
 
         {:error, _} = error ->
           error
-
-        other ->
-          {:error, other}
       end
     else
       {:error, _} = error -> error

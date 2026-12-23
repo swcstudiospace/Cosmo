@@ -49,9 +49,18 @@ defmodule OmegaHost.Learning.Outcome do
     errors =
       []
       |> check(attrs["verdict"] in @verdicts, "verdict must be one of #{inspect(@verdicts)}")
-      |> check(attrs["scorer_kind"] in @scorer_kinds, "scorer_kind must be one of #{inspect(@scorer_kinds)}")
-      |> check(is_binary(attrs["scorer_id"]) and attrs["scorer_id"] != "", "scorer_id is required")
-      |> check(is_binary(attrs["episode_id"]) and attrs["episode_id"] != "", "episode_id is required")
+      |> check(
+        attrs["scorer_kind"] in @scorer_kinds,
+        "scorer_kind must be one of #{inspect(@scorer_kinds)}"
+      )
+      |> check(
+        is_binary(attrs["scorer_id"]) and attrs["scorer_id"] != "",
+        "scorer_id is required"
+      )
+      |> check(
+        is_binary(attrs["episode_id"]) and attrs["episode_id"] != "",
+        "episode_id is required"
+      )
       |> check(
         is_list(attrs["evidence_refs"]) and attrs["evidence_refs"] != [],
         "evidence_refs must cite at least one ref"

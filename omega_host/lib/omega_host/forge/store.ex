@@ -159,7 +159,19 @@ defmodule OmegaHost.Forge.Store do
     end
   end
 
-  defp registry_row([kind, id, version, state, graph, category, risk, sha, note, registered, updated]) do
+  defp registry_row([
+         kind,
+         id,
+         version,
+         state,
+         graph,
+         category,
+         risk,
+         sha,
+         note,
+         registered,
+         updated
+       ]) do
     %{
       "artefact_kind" => kind,
       "artefact_id" => id,
@@ -192,7 +204,19 @@ defmodule OmegaHost.Forge.Store do
          ) do
       {:ok, rows} ->
         {:ok,
-         Enum.map(rows, fn [id, ep, node, artefact, kind, scorer, verdict, score, ev, at, supersedes] ->
+         Enum.map(rows, fn [
+                             id,
+                             ep,
+                             node,
+                             artefact,
+                             kind,
+                             scorer,
+                             verdict,
+                             score,
+                             ev,
+                             at,
+                             supersedes
+                           ] ->
            %{
              "outcome_id" => id,
              "episode_id" => ep,
@@ -234,6 +258,15 @@ defmodule OmegaHost.Forge.Store do
 
   defp to_float(n) when is_float(n), do: n
   defp to_float(n) when is_integer(n), do: n * 1.0
-  defp to_float(n) when is_binary(n), do: case(Float.parse(n), do: ({f, _} -> f; :error -> nil))
+
+  defp to_float(n) when is_binary(n),
+    do:
+      case(Float.parse(n),
+        do: (
+          {f, _} -> f
+          :error -> nil
+        )
+      )
+
   defp to_float(nil), do: nil
 end

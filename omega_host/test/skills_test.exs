@@ -10,6 +10,7 @@ defmodule OmegaHost.SkillsTest do
 
   test "the carry manifest loads with all six packs" do
     assert {:ok, counts} = Skills.counts()
+
     for pack <- ["core", "redteam", "prime-agent", "prompts", "commands", "roster"] do
       assert Map.has_key?(counts, pack), "pack #{pack} missing from the carry"
     end

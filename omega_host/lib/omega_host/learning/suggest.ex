@@ -75,8 +75,28 @@ defmodule OmegaHost.Learning.Suggest do
   @gap_kinds ~w(missing-capability weak-capability stale-lesson)
 
   @read_suffixes [".read", ".scan", ".search", ".list", ".status", ".get", ".describe", ".recall"]
-  @write_markers [".write", ".send", ".deploy", ".execute", ".create", ".update", ".delete", ".mint", ".publish", ".post"]
-  @r2_markers ["trading.execute", "trade.execute", ".payment", "payment.", "credential", "secret", "wallet", "withdraw"]
+  @write_markers [
+    ".write",
+    ".send",
+    ".deploy",
+    ".execute",
+    ".create",
+    ".update",
+    ".delete",
+    ".mint",
+    ".publish",
+    ".post"
+  ]
+  @r2_markers [
+    "trading.execute",
+    "trade.execute",
+    ".payment",
+    "payment.",
+    "credential",
+    "secret",
+    "wallet",
+    "withdraw"
+  ]
 
   def gap_kinds, do: @gap_kinds
 
@@ -145,7 +165,8 @@ defmodule OmegaHost.Learning.Suggest do
         end
       end)
 
-    (missing_and_weak ++ stale_drafts(episode, consulted_moments, now) ++ refusal_drafts(episode, snapshot))
+    (missing_and_weak ++
+       stale_drafts(episode, consulted_moments, now) ++ refusal_drafts(episode, snapshot))
     |> Enum.uniq_by(&{&1["gap_kind"], &1["capability_tag"]})
   end
 
@@ -169,7 +190,8 @@ defmodule OmegaHost.Learning.Suggest do
           else: %{
             "kind" => "tool",
             "name" => tool_name_for(tag),
-            "sketch" => "tool answering the #{tag} capability (#{risk} shape, sketched by the §6 detector)",
+            "sketch" =>
+              "tool answering the #{tag} capability (#{risk} shape, sketched by the §6 detector)",
             "risk_class" => risk
           }
         ),
@@ -220,7 +242,8 @@ defmodule OmegaHost.Learning.Suggest do
     %{
       "kind" => "skill",
       "name" => id,
-      "sketch" => "improvement job against the incumbent skill (session evidence in the suggestion)",
+      "sketch" =>
+        "improvement job against the incumbent skill (session evidence in the suggestion)",
       "risk_class" => "R0"
     }
   end
@@ -231,7 +254,8 @@ defmodule OmegaHost.Learning.Suggest do
     %{
       "kind" => "tool",
       "name" => id,
-      "sketch" => "improvement job against the incumbent forged tool (session evidence in the suggestion)",
+      "sketch" =>
+        "improvement job against the incumbent forged tool (session evidence in the suggestion)",
       "risk_class" => "R1"
     }
   end
@@ -328,7 +352,12 @@ defmodule OmegaHost.Learning.Suggest do
         graph = graph_id(episode_id)
 
         with :ok <- Store.ensure_tables(),
-             :ok <- Ledger.register_graph(graph, "Suggestions for episode " <> episode_id, "omega-host-learning"),
+             :ok <-
+               Ledger.register_graph(
+                 graph,
+                 "Suggestions for episode " <> episode_id,
+                 "omega-host-learning"
+               ),
              {:ok, snapshot_receipt} <- seed_snapshot(graph, snapshot, phase) do
           raised =
             fresh
@@ -402,7 +431,8 @@ defmodule OmegaHost.Learning.Suggest do
   defp raise_one(graph, _episode_id, draft, snapshot, snapshot_receipt, idx, phase) do
     node_name =
       "suggest-" <>
-        slug(draft["gap_kind"]) <> "-" <> slug(draft["capability_tag"]) <> "-" <> Integer.to_string(idx)
+        slug(draft["gap_kind"]) <>
+        "-" <> slug(draft["capability_tag"]) <> "-" <> Integer.to_string(idx)
 
     node_id = graph <> "/" <> node_name
     receipt = receipt_id("sugg")
@@ -434,15 +464,31 @@ defmodule OmegaHost.Learning.Suggest do
              "scorer_kind" => "verifier",
              "scorer_id" => "learning.suggest.detector",
              "verdict" => "pass",
-             "evidence_refs" => ["ledger://receipts/" <> receipt, "ledger://receipts/" <> snapshot_receipt]
+             "evidence_refs" => [
+               "ledger://receipts/" <> receipt,
+               "ledger://receipts/" <> snapshot_receipt
+             ]
            }),
-         {:ok, _} <- Harness.propose(graph, node_name, "Suggestion: " <> draft["gap_kind"] <> " " <> draft["capability_tag"], "omega-host-learning"),
+         {:ok, _} <-
+           Harness.propose(
+             graph,
+             node_name,
+             "Suggestion: " <> draft["gap_kind"] <> " " <> draft["capability_tag"],
+             "omega-host-learning"
+           ),
          {:ok, _} <- Harness.activate(node_id),
          {:ok, _} <- Harness.land(node_id, "ledger://receipts/" <> outcome["outcome_id"]) do
-      Map.merge(payload, %{"receipt_id" => receipt, "outcome_id" => outcome["outcome_id"], "state" => "landed"})
+      Map.merge(payload, %{
+        "receipt_id" => receipt,
+        "outcome_id" => outcome["outcome_id"],
+        "state" => "landed"
+      })
     else
-      {:refused, why} -> Map.merge(payload, %{"receipt_id" => receipt, "state" => "refused: " <> why})
-      {:error, reason} -> Map.merge(payload, %{"receipt_id" => receipt, "state" => "error: " <> inspect(reason)})
+      {:refused, why} ->
+        Map.merge(payload, %{"receipt_id" => receipt, "state" => "refused: " <> why})
+
+      {:error, reason} ->
+        Map.merge(payload, %{"receipt_id" => receipt, "state" => "error: " <> inspect(reason)})
     end
   end
 
@@ -541,11 +587,21 @@ defmodule OmegaHost.Learning.Suggest do
     tag = String.downcase(suggestion["capability_tag"] || "")
 
     cond do
-      String.contains?(tag, ".send") -> "send"
-      String.contains?(tag, ".deploy") -> "deploy"
-      String.contains?(tag, ".execute") -> "execute"
-      String.contains?(tag, ".write") or String.contains?(tag, ".create") or String.contains?(tag, ".update") -> "write"
-      true -> "read"
+      String.contains?(tag, ".send") ->
+        "send"
+
+      String.contains?(tag, ".deploy") ->
+        "deploy"
+
+      String.contains?(tag, ".execute") ->
+        "execute"
+
+      String.contains?(tag, ".write") or String.contains?(tag, ".create") or
+          String.contains?(tag, ".update") ->
+        "write"
+
+      true ->
+        "read"
     end
   end
 

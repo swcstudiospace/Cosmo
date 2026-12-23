@@ -6,7 +6,7 @@ name: console-ci
 permissions:
   contents: read
 
-# Path-filtered CI for the Omega Prime Console (Wave 74): console/** changes
+# Path-filtered CI for the Cosmo Console (Wave 74): console/** changes
 # run the TypeScript checks; the repo's Python gates are untouched.
 on:
   pull_request:

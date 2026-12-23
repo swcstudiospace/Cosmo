@@ -169,7 +169,9 @@ defmodule OmegaHost.Learning.SuggestTest do
       "lesson" => %{"applicability" => %{"capability_tags" => ["ledger.readback"]}}
     }
 
-    ep = episode([], %{"task_shape" => %{"capability_tags" => [], "consulted" => ["moment:tm-old"]}})
+    ep =
+      episode([], %{"task_shape" => %{"capability_tags" => [], "consulted" => ["moment:tm-old"]}})
+
     [draft] = Suggest.detect(ep, snapshot([]), [], [moment], @now)
 
     assert draft["gap_kind"] == "stale-lesson"
@@ -185,7 +187,11 @@ defmodule OmegaHost.Learning.SuggestTest do
       "lesson" => %{"applicability" => %{"capability_tags" => ["ledger.readback"]}}
     }
 
-    ep = episode([], %{"task_shape" => %{"capability_tags" => [], "consulted" => ["moment:tm-fresh"]}})
+    ep =
+      episode([], %{
+        "task_shape" => %{"capability_tags" => [], "consulted" => ["moment:tm-fresh"]}
+      })
+
     assert Suggest.detect(ep, snapshot([]), [], [moment], @now) == []
   end
 

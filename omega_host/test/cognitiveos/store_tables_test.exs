@@ -30,11 +30,23 @@ defmodule OmegaHost.Cognitiveos.StoreTablesTest do
 
   test "row builders carry the canonical serialisations of §8.2" do
     specs = [
-      %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
-      %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 5}
+      %{
+        "slug" => "gate-review",
+        "candidate_state" => "gated",
+        "label" => "Gate review path",
+        "seed_weight" => 5
+      },
+      %{
+        "slug" => "land-direct",
+        "candidate_state" => "landed",
+        "label" => "Direct landing path",
+        "seed_weight" => 5
+      }
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+    {:ok, store, sup} =
+      Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+
     row = Tables.superposition_row(sup, "2026-12-24T00:00:00Z")
     assert row["superposition_id"] == "g/n#s1"
     assert row["generation"] == 1
@@ -51,13 +63,32 @@ defmodule OmegaHost.Cognitiveos.StoreTablesTest do
 
   test "emergence row builder carries the citation fields (nullable spacetime seam)" do
     specs = [
-      %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
-      %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 5}
+      %{
+        "slug" => "gate-review",
+        "candidate_state" => "gated",
+        "label" => "Gate review path",
+        "seed_weight" => 5
+      },
+      %{
+        "slug" => "land-direct",
+        "candidate_state" => "landed",
+        "label" => "Direct landing path",
+        "seed_weight" => 5
+      }
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
-    view = %{transitions: %{{"g/n", 4} => %{"event" => "GATE", "question" => "Q?", "evidence_ref" => nil}}}
-    {:ok, _store, record} = Store.emerge_at_gate(store, view, sup["superposition_id"], %{"seq" => 4}, nil, nil, "rcpt")
+    {:ok, store, sup} =
+      Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+
+    view = %{
+      transitions: %{
+        {"g/n", 4} => %{"event" => "GATE", "question" => "Q?", "evidence_ref" => nil}
+      }
+    }
+
+    {:ok, _store, record} =
+      Store.emerge_at_gate(store, view, sup["superposition_id"], %{"seq" => 4}, nil, nil, "rcpt")
+
     row = Tables.emergence_row(record)
     assert row["emergence_id"] == "g/n@4:emerge:gate"
     assert row["spacetime_collapse_id"] == nil

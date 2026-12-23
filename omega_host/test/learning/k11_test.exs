@@ -48,19 +48,31 @@ defmodule OmegaHost.Learning.K11Test do
 
   test "K11: LAND on an outcome-typed graph is refused on fail-verdict evidence" do
     assert {:refused, why} =
-             LandGuard.check(@node, "ledger://receipts/outc-x", opts("outcome-typed", outcome(%{"verdict" => "fail"})))
+             LandGuard.check(
+               @node,
+               "ledger://receipts/outc-x",
+               opts("outcome-typed", outcome(%{"verdict" => "fail"}))
+             )
 
     assert why =~ "A-1"
   end
 
   test "K11: LAND on an outcome-typed graph is refused on self-pass evidence" do
     assert {:refused, _} =
-             LandGuard.check(@node, "ledger://receipts/outc-x", opts("outcome-typed", outcome(%{"scorer_kind" => "self"})))
+             LandGuard.check(
+               @node,
+               "ledger://receipts/outc-x",
+               opts("outcome-typed", outcome(%{"scorer_kind" => "self"}))
+             )
   end
 
   test "K11: LAND on an outcome-typed graph is refused on partial and downstream evidence" do
     assert {:refused, _} =
-             LandGuard.check(@node, "ledger://receipts/outc-x", opts("outcome-typed", outcome(%{"verdict" => "partial"})))
+             LandGuard.check(
+               @node,
+               "ledger://receipts/outc-x",
+               opts("outcome-typed", outcome(%{"verdict" => "partial"}))
+             )
 
     assert {:refused, _} =
              LandGuard.check(
@@ -71,18 +83,39 @@ defmodule OmegaHost.Learning.K11Test do
   end
 
   test "K11: LAND on an outcome-typed graph passes layer 3 on verifier-pass and gate-pass evidence" do
-    assert :ok = LandGuard.check(@node, "ledger://receipts/outc-x", opts("outcome-typed", outcome(%{})))
+    assert :ok =
+             LandGuard.check(
+               @node,
+               "ledger://receipts/outc-x",
+               opts("outcome-typed", outcome(%{}))
+             )
 
     assert :ok =
-             LandGuard.check(@node, "ledger://receipts/outc-x", opts("outcome-typed", outcome(%{"scorer_kind" => "gate"})))
+             LandGuard.check(
+               @node,
+               "ledger://receipts/outc-x",
+               opts("outcome-typed", outcome(%{"scorer_kind" => "gate"}))
+             )
   end
 
   test "K11: a bare receipt (no outcome row) is refused on an outcome-typed graph" do
-    assert {:refused, _} = LandGuard.check(@node, "ledger://receipts/tele-123", opts("outcome-typed", :none))
+    assert {:refused, _} =
+             LandGuard.check(@node, "ledger://receipts/tele-123", opts("outcome-typed", :none))
   end
 
   test "K11: a graph with no declared policy is untouched by layer 3" do
-    assert :ok = LandGuard.check("kernel-proof/node-a", "ledger://receipts/anything", opts(nil, :none))
-    assert :ok = LandGuard.check("kernel-proof/node-a", "ledger://receipts/anything", opts("existence", :none))
+    assert :ok =
+             LandGuard.check(
+               "kernel-proof/node-a",
+               "ledger://receipts/anything",
+               opts(nil, :none)
+             )
+
+    assert :ok =
+             LandGuard.check(
+               "kernel-proof/node-a",
+               "ledger://receipts/anything",
+               opts("existence", :none)
+             )
   end
 end
