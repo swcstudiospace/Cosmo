@@ -415,7 +415,13 @@ defmodule OmegaHost.EventCurrents.Registry do
       case row["window_start"] do
         ws when is_integer(ws) and ws >= 0 ->
           " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq} AND consumer_seq > #{ws})" <>
-            " AND (EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq = #{ws})" <>
+            # F-72: predecessor must be proven/landed in-SQL at insert
+            # time (LAND transition + verifier/gate pass outcome +
+            # checkpoint receipt), closing the verifier_bound? TOCTOU.
+            " AND (EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq = #{ws}" <>
+            " AND EXISTS (SELECT 1 FROM continuum_transitions t72 WHERE t72.node_id = continuum_current_checkpoints.epoch_node_id AND t72.event = 'LAND')" <>
+            " AND EXISTS (SELECT 1 FROM continuum_outcomes o72 WHERE o72.outcome_id = continuum_current_checkpoints.receipt_id AND o72.node_id = continuum_current_checkpoints.epoch_node_id AND o72.episode_id = continuum_current_checkpoints.epoch_node_id AND o72.verdict = 'pass' AND o72.scorer_kind IN ('verifier', 'gate'))" <>
+            " AND EXISTS (SELECT 1 FROM continuum_receipts r72 WHERE r72.receipt_id = continuum_current_checkpoints.receipt_id AND r72.tool = 'event-currents.checkpoint' AND r72.outcome = 'pass' AND r72.correlation_id = continuum_current_checkpoints.epoch_node_id))" <>
             if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope})", else: "") <> ")"
 
         _ ->
@@ -641,6 +647,14 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "The proven predecessor for a subscription: highest consumer_seq (not caller checkpoint_at, not first-500 tail)."
   def latest_checkpoint_for(subscription) do
+    # F-71: a malformed-epoch row in scope is corrupt evidence, never
+    # silently invisible (which would downgrade it to genesis :none).
+    if scoped_corrupt?(subscription, nil),
+      do: {:error, :predecessor_unreadable},
+      else: do_latest_checkpoint_for(subscription)
+  end
+
+  defp do_latest_checkpoint_for(subscription) do
     case Ledger.query(
            "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
              "FROM continuum_current_checkpoints WHERE #{scoped_subscription_sql(subscription, nil)} ORDER BY consumer_seq DESC, epoch_node_id DESC LIMIT 1"
@@ -657,6 +671,12 @@ defmodule OmegaHost.EventCurrents.Registry do
   an already-seeded checkpoint at LAND time): `:ok, row | :none | {:error, _}`.
   """
   def predecessor_for(subscription, consumer_seq, exclude_epoch_node_id) do
+    if scoped_corrupt?(subscription, exclude_epoch_node_id),
+      do: {:error, :predecessor_unreadable},
+      else: do_predecessor_for(subscription, consumer_seq, exclude_epoch_node_id)
+  end
+
+  defp do_predecessor_for(subscription, consumer_seq, exclude_epoch_node_id) do
     case num(consumer_seq, :consumer_seq) do
       {:ok, seq} ->
         case Ledger.query(
@@ -679,6 +699,30 @@ defmodule OmegaHost.EventCurrents.Registry do
   # id and legacy bare leaf) AND, when a stream is derivable, only
   # epochs of that stream — same-named consumers on other streams
   # never share a predecessor sequence.
+  # F-71: true when a row whose subscription matches the requested
+  # forms carries a malformed epoch_node_id (no derivable stream) —
+  # such rows never match the substr prefix scope and must surface
+  # as unreadable, not disappear into a genesis :none.
+  defp scoped_corrupt?(subscription, epoch_hint) do
+    bare = bare_subscription(subscription)
+    stream = stream_hint(epoch_hint) || stream_hint(subscription)
+
+    forms =
+      Enum.uniq(
+        [subscription, bare] ++
+          if(is_binary(stream) and valid_segment?(stream) and is_binary(bare),
+            do: ["event-currents/#{stream}/#{bare}"],
+            else: [])
+      )
+
+    sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
+
+    case Ledger.query("SELECT epoch_node_id FROM continuum_current_checkpoints WHERE #{sub_sql} LIMIT 500") do
+      {:ok, rows} -> Enum.any?(rows, fn [epoch] -> is_nil(stream_hint(to_string(epoch))) end)
+      _ -> false
+    end
+  end
+
   defp seed_cap_authorized?(row, opts) do
     if Ledger.enabled?() do
       capability = is_list(opts) && Keyword.get(opts, :seed_capability)

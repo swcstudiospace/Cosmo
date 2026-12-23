@@ -343,7 +343,7 @@ defmodule OmegaHost.EventCurrents do
       {:ok, rows} ->
         case Enum.find(rows, &(&1["graph_id"] == row["graph_id"])) do
           nil -> :ok
-          graph -> if graph["owner"] == owner_hash(row["owner"] || ""), do: :ok, else: {:error, :stream_graph_owner_mismatch}
+          graph -> if graph["owner"] == owner_hash(row["owner"] || "") or owner_authorized?(graph["owner"], row["owner"] || ""), do: :ok, else: {:error, :stream_graph_owner_mismatch}
         end
 
       _ ->
@@ -561,9 +561,11 @@ defmodule OmegaHost.EventCurrents do
                             "node is landed — restore the evidence, do not retry as unlanded"
 
                         Logger.warning(warning)
-                        # F-62: distinct landed tag (not {:refused,_}) so callers
-                        # never retry a landed epoch as unlanded.
-                        {:landed_evidence_lost, record, warning}
+                        # F-62/F-74: landed-but-unproven inside the
+                        # documented {:error, reason} shape (never a
+                        # new top-level tag callers must exhaustively
+                        # match, and never {:refused,_} retry guidance).
+                        {:error, {:landed_evidence_lost, record, warning}}
                     end
 
                   other ->
@@ -864,7 +866,7 @@ defmodule OmegaHost.EventCurrents do
                       # back; nothing further to consume.
                       {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
 
-                    {:landed_evidence_lost, record, lost} ->
+                    {:error, {:landed_evidence_lost, record, lost}} ->
                       {:error, {:evidence_lost_after_land, record, %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => lost}}}
 
                     other ->
@@ -1079,6 +1081,10 @@ defmodule OmegaHost.EventCurrents do
       stored in [nil, ""] -> false
       supplied == "" -> false
       stored == owner_hash(supplied) -> true
+      # F-70: legacy graphs store plaintext owners (never hashed on
+      # read, unlike stream rows) — exact plaintext match authorizes;
+      # a stored sha256 digest is never accepted as the plaintext.
+      not Regex.match?(~r/^[0-9a-f]{64}$/, to_string(stored)) and stored == supplied -> true
       true -> false
     end
   end

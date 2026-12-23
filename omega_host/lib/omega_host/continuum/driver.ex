@@ -75,7 +75,9 @@ defmodule OmegaHost.Continuum.Driver do
 
   defp currents_non_epoch_land?(node_id), do: String.starts_with?(to_string(node_id), "event-currents/") and not currents_epoch?(node_id)
 
-  defp land_precheck(%{"type" => "LAND"} = event, node_id) do
+  defp land_precheck(event, node_id), do: land_precheck(event, node_id, [])
+
+  defp land_precheck(%{"type" => "LAND"} = event, node_id, opts) do
     # F-41: accept evidenceRef or evidence_ref (atom keys are
     # stringified by normalize_event/1) so snake_case cannot bypass.
     ref = event["evidenceRef"] || event["evidence_ref"]
@@ -88,15 +90,12 @@ defmodule OmegaHost.Continuum.Driver do
       # to prove against — delegate to normal resolution instead of
       # collapsing disabled to :unbound and refusing every epoch.
       currents_epoch?(node_id) and Ledger.enabled?() ->
-        case OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, ref) do
+        case OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, ref, opts) do
           :bound -> :ok
-          # F-58: degraded (not bricked) when no observer is configured —
-          # fall back to generic evidence resolution for proven refs.
+          # F-66: no configured observer fails closed — existence-only
+          # evidence (self-report/bare receipt) never LANDs an epoch.
           :observer_unconfigured ->
-            case Ledger.resolve_evidence(ref) do
-              {:ok, _receipt_id} -> :ok
-              :unresolvable -> {:refused, "evidence ref does not resolve"}
-            end
+            {:refused, "no trusted checkpoint observer configured for #{node_id}; LAND fails closed"}
 
           :unreadable -> {:error, {:evidence_unreadable, node_id}}
           _ -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
@@ -110,7 +109,7 @@ defmodule OmegaHost.Continuum.Driver do
     end
   end
 
-  defp land_precheck(_event, _node_id), do: :ok
+  defp land_precheck(_event, _node_id, _opts), do: :ok
 
   defp mirror(node_id, record, event) do
     machine = Node.machine(node_id)
@@ -228,7 +227,9 @@ defmodule OmegaHost.Continuum.Driver do
     # applies — instead of re-querying bound?/status (a second
     # observer read that could disagree) and fabricating refusals.
     # F-23: unreadable evidence is a refused record, never a raise.
-    case land_precheck(event, node_id) do
+    # F-75: status-only precheck — never invoke the trusted observer
+    # (side-effecting/state-consuming) on an expected-refusal probe.
+    case land_precheck(event, node_id, fresh_read: false) do
       {:refused, why} ->
         %{"event" => event["type"], "refused" => true, "why" => why}
 

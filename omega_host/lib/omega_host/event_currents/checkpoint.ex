@@ -430,6 +430,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
              :ok <- seed_cap_absent?(receipt_id),
              :ok <- receipt_id_absent?(receipt_id),
              :ok <- checkpoint_writable?(node_id),
+             # F-73: checkpoint_writable?/1 may have rolled back
+             # orphaned evidence; the epoch may have landed during
+             # that recovery — re-prove unlandedness before minting.
+             :ok <- seed_machine_ok?(node_id),
              {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
              :ok <- seed_preflight_ok?(verification, {:ok, previous}) do
           # F-33/F-55/F-4/F-9: mint the unguessable per-evidence
@@ -442,29 +446,32 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
           case store_seed_cap(receipt_id, node_id, capability) do
             :ok ->
-              case write_evidence(receipt_id, verification, node_id, validated, capability) do
-                {:ok, _written} ->
-                  {:ok, capability}
+              # F-73: final landed recheck after cap mint, before any
+              # evidence write — a node landed during recovery must
+              # not gain a stranded pass receipt.
+              case seed_machine_ok?(node_id) do
+                :ok ->
+                  case write_evidence(receipt_id, verification, node_id, validated, capability) do
+                    {:ok, _written} ->
+                      {:ok, capability}
 
-                {:error, reason, written} ->
-                  # Compensate only the rows this call wrote, and
-                  # surface a compensation failure (F-12/F-14).
-                  case do_rollback_evidence(receipt_id, node_id, written) do
-                    :ok ->
-                      _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
-                      {:error, reason}
+                    {:error, reason, written} ->
+                      case do_rollback_evidence(receipt_id, node_id, written) do
+                        :ok ->
+                          _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
+                          {:error, reason}
 
-                    {:error, _} = compensation ->
-                      # F-13: return the plaintext capability to this
-                      # seeding holder so it can retry rollback/consume;
-                      # the persisted row alone is unrecoverable.
-                      {:error, {:compensation_failed, reason, compensation, capability}}
+                        {:error, _} = compensation ->
+                          {:error, {:compensation_failed, reason, compensation, capability}}
 
-                    {:refused, _} = compensation ->
-                      # Evidence retained: keep the cap so the holder
-                      # can retry rollback later; never consume on refusal.
-                      {:error, {:compensation_failed, reason, compensation, capability}}
+                        {:refused, _} = compensation ->
+                          {:error, {:compensation_failed, reason, compensation, capability}}
+                      end
                   end
+
+                {:error, _} = recheck_error ->
+                  _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
+                  recheck_error
               end
 
             {:error, _} = error ->
@@ -599,11 +606,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # Fresh independent-position check for a verification-shaped map
   # (F-2): always invokes the trusted observer (no cached position).
   def verify_independent_position(verification, node_id, opts \\ []) do
-    # F-58/F-63: live with no configured observer, LAND of already-proven
-    # historical evidence degrades (seed-time minting still requires one);
-    # live caller funs are never consulted.
+    # F-67: live with no configured observer fails closed — frozen
+    # receipt detail is never treated as proven without a fresh
+    # independent read; live caller funs are never consulted.
     if Ledger.enabled?() and not observer_configured?() do
-      :ok
+      {:error, :independent_position_read_required}
     else
     # F-33: LAND-time check — the proven position is historical, so a
     # consumer that has legitimately advanced past it still binds
@@ -1107,38 +1114,44 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # re-verification vs proven predecessor + fresh trusted read) as a
   # boolean for the Driver's LAND pre-check, so a direct Driver LAND
   # cannot bypass the binding the facades enforce.
-  def checkpoint_bound?(node_id, evidence_ref) do
-    Ledger.enabled?() and live_checkpoint_bound?(node_id, evidence_ref, [])
+  def checkpoint_bound?(node_id, evidence_ref, opts \\ []) do
+    Ledger.enabled?() and live_checkpoint_bound?(node_id, evidence_ref, opts)
   end
 
   # F-31: distinguish transient unreadable evidence from unbound.
-  def checkpoint_bound_status(node_id, evidence_ref) do
+  # F-68: when a fresh read is required, "no observer" is classified
+  # BEFORE the bound check (which itself needs the observer), never
+  # conflated with a vacuous pass. F-75: fresh_read: false is the
+  # pure/status-only mode (no observer invocation) for conformance.
+  def checkpoint_bound_status(node_id, evidence_ref, opts \\ []) do
+    fresh? = Keyword.get(opts, :fresh_read, true) != false
+
+    unreadable? =
+      case LandGuard.outcome_id_from_ref(evidence_ref) do
+        id when is_binary(id) ->
+          match?({:error, _}, Registry.fetch_checkpoint(node_id)) or
+            match?({:error, _}, Store.fetch_outcome(id)) or
+            match?({:error, _}, Ledger.fetch_receipt(id))
+
+        _ ->
+          false
+      end
+
     cond do
       not Ledger.enabled?() ->
-        # F-23: distinguish disabled from unbound so Driver delegates
-        # to normal resolution instead of refusing every epoch.
         :disabled
 
-      checkpoint_bound?(node_id, evidence_ref) ->
+      fresh? and not observer_configured?() ->
+        if unreadable?, do: :unreadable, else: :observer_unconfigured
+
+      checkpoint_bound?(node_id, evidence_ref, opts) ->
         :bound
 
+      unreadable? ->
+        :unreadable
+
       true ->
-        unreadable? =
-          case LandGuard.outcome_id_from_ref(evidence_ref) do
-            id when is_binary(id) ->
-              match?({:error, _}, Registry.fetch_checkpoint(node_id)) or
-                match?({:error, _}, Store.fetch_outcome(id)) or
-                match?({:error, _}, Ledger.fetch_receipt(id))
-
-            _ ->
-              false
-          end
-
-        cond do
-          unreadable? -> :unreadable
-          not observer_configured?() -> :observer_unconfigured
-          true -> :unbound
-        end
+        :unbound
     end
   end
 
@@ -1153,18 +1166,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     if Ledger.enabled?() and Registry.landed?(node_id) do
       case LandGuard.outcome_id_from_ref(evidence_ref) do
         id when is_binary(id) ->
-          bound? =
-            case Registry.fetch_checkpoint(node_id) do
-              {:ok, row} -> row["receipt_id"] == id
-              _ -> false
-            end
-
-          if bound? do
-            _ =
-              Ledger.exec(
-                "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(id)} AND node_id = #{lit(node_id)}"
-              )
-          end
+          # F-69: assertively delete on landedness alone — if the
+          # checkpoint row was lost, gating on it would strand the
+          # cap as a post-landing rollback credential.
+          _ =
+            Ledger.exec(
+              "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(id)} AND node_id = #{lit(node_id)}"
+            )
 
           :ok
 
@@ -1862,7 +1870,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
            # F-1: fresh trusted-observer re-read at LAND time — frozen
            # receipt detail alone never lands a live epoch whose
            # actual consumer position has moved on.
-           :ok <- verify_independent_position(%{"detail" => detail}, node_id) do
+           :ok <- if Keyword.get(opts, :fresh_read, true) == false, do: :ok, else: verify_independent_position(%{"detail" => detail}, node_id) do
         true
       else
         _ -> false
