@@ -190,8 +190,11 @@ defmodule OmegaHost.EventCurrents.Registry do
   @doc "Delete the persisted seed cap for a receipt, gated on presenting its capability for that node (on successful rollback/consume only). An unconditional delete by receipt_id alone is never exposed."
   def delete_seed_cap(receipt_id, node_id, capability) do
     if seed_cap_valid?(receipt_id, node_id, capability) do
+      # F-31: gate the DELETE itself on the cap hash (no TOCTOU window).
+      hash = Base.encode16(:crypto.hash(:sha256, capability), case: :lower)
+
       Ledger.exec(
-        "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
+        "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND cap_hash = #{lit(hash)}"
       )
     else
       {:error, :seed_cap_invalid}
@@ -288,12 +291,10 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp stream_owner_authenticated?(row, opts) do
     if Ledger.enabled?() do
       token = if is_list(opts), do: Keyword.get(opts, :owner_token)
-      # F-34: runtime config (config/runtime.exs) wins over the
-      # compile-time snapshot so releases built before runtime
-      # config exists can still authenticate; compile env is the
-      # fallback when no runtime value is set.
-      credentials = Application.get_env(:omega_host, :event_currents_owner_credentials, @owner_credentials)
-      stream_owners = Application.get_env(:omega_host, :event_currents_stream_owners, @stream_owners)
+      # F-26: compile-time roots only — runtime Application env is
+      # mutable by any co-resident caller and must never mint ownership.
+      credentials = @owner_credentials
+      stream_owners = @stream_owners
       stored = is_map(credentials) && credentials[row["owner"]]
       authorised = is_map(stream_owners) && stream_owners[row["stream_id"]]
 
@@ -305,7 +306,8 @@ defmodule OmegaHost.EventCurrents.Registry do
         true -> {:error, :stream_owner_unauthenticated}
       end
     else
-      :ok
+      # F-29: never skip auth (or pretend success) when disabled.
+      {:error, :ledger_disabled}
     end
   end
 
@@ -613,10 +615,11 @@ defmodule OmegaHost.EventCurrents.Registry do
              "ORDER BY consumer_seq ASC, epoch_node_id ASC LIMIT 500 OFFSET #{offset}"
          ) do
       {:ok, rows} when length(rows) == 500 ->
-        checkpoints_pages(subscription, offset + 500, acc ++ Enum.map(rows, &checkpoint_from_row/1))
+        # F-43: prepend reversed page (O(page)) instead of acc ++ page (O(n^2)).
+        checkpoints_pages(subscription, offset + 500, Enum.reverse(Enum.map(rows, &checkpoint_from_row/1)) ++ acc)
 
       {:ok, rows} ->
-        {:ok, acc ++ Enum.map(rows, &checkpoint_from_row/1)}
+        {:ok, Enum.reverse(acc) ++ Enum.map(rows, &checkpoint_from_row/1)}
 
       {:error, _} = error ->
         error
@@ -802,6 +805,17 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   defp valid_limit(_limit), do: {:error, :invalid_limit}
 
+  # F-27: never disclose the plaintext owner on read — return its
+  # sha256 (graphs store the same hash); hash comparison in
+  # owner_authorized?/2 still works, the secret-adjacent name does not leak.
+  defp owner_on_read(owner) when is_binary(owner) and owner != "" do
+    if Regex.match?(~r/^[0-9a-f]{64}$/, owner),
+      do: owner,
+      else: Base.encode16(:crypto.hash(:sha256, owner), case: :lower)
+  end
+
+  defp owner_on_read(owner), do: owner
+
   defp stream_from_row([stream_id, subject_pattern, schema_ref, retention, graph_id, owner, defined_at]) do
     %{
       "stream_id" => stream_id,
@@ -809,7 +823,7 @@ defmodule OmegaHost.EventCurrents.Registry do
       "schema_ref" => schema_ref,
       "retention" => retention,
       "graph_id" => graph_id,
-      "owner" => owner,
+      "owner" => owner_on_read(owner),
       "defined_at" => defined_at
     }
   end

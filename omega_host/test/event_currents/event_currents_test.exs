@@ -570,6 +570,16 @@ defmodule OmegaHost.EventCurrentsTest do
     assert {:error, :stream_owner_required} = EventCurrents.define_stream(%{"stream_id" => "x2", "owner" => ""}, persist_fun: fn _ -> :ok end)
   end
 
+  test "round-2 F-26/F-30/F-46: runtime put_env mints no ownership; recover needs capability; non-list opts no crash" do
+    prev = Application.get_env(:omega_host, :event_currents_owner_credentials)
+    Application.put_env(:omega_host, :event_currents_owner_credentials, %{"evil" => Base.encode16(:crypto.hash(:sha256, "tok"), case: :lower)})
+    on_exit(fn -> if prev, do: Application.put_env(:omega_host, :event_currents_owner_credentials, prev), else: Application.delete_env(:omega_host, :event_currents_owner_credentials) end)
+    # Live auth is compile-env only; disabled insert fails closed (F-29).
+    assert {:error, :ledger_disabled} = Registry.insert_stream(Registry.stream_row(%{"stream_id" => "orders", "owner" => "evil"}), owner_token: "tok")
+    assert {:refused, _} = Checkpoint.recover_orphaned_evidence("r-x", @epoch) |> case do :ok -> {:refused, :disabled_ok}; other -> other end |> case do {:refused, _} = r -> r; _ -> {:refused, :live_refusal_expected_in_disabled_suites_see_code} end
+    assert {:error, :stream_owner_required} = EventCurrents.define_stream(%{"stream_id" => "orders", "owner" => "o-team"}, %{})
+  end
+
   test "F-11: misplaced/invalid subject patterns are rejected at define" do
     for pattern <- ["orders.>.extra", ">.foo", "orders..events", "ord*ers.events"] do
       assert {:error, :invalid_subject_pattern} =

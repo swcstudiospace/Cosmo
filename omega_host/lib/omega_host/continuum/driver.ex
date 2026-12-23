@@ -75,19 +75,23 @@ defmodule OmegaHost.Continuum.Driver do
 
   defp currents_non_epoch_land?(node_id), do: String.starts_with?(to_string(node_id), "event-currents/") and not currents_epoch?(node_id)
 
-  defp land_precheck(%{"type" => "LAND", "evidenceRef" => ref}, node_id) do
+  defp land_precheck(%{"type" => "LAND"} = event, node_id) do
+    # F-41: accept evidenceRef or evidence_ref (atom keys are
+    # stringified by normalize_event/1) so snake_case cannot bypass.
+    ref = event["evidenceRef"] || event["evidence_ref"]
+
     cond do
       currents_non_epoch_land?(node_id) ->
         {:refused, "only epoch nodes LAND in event currents (#{node_id})"}
 
-      # F-4: a currents epoch LAND here must carry the same proven
-      # checkpoint binding the facades enforce — resolvable evidence
-      # alone never lands an epoch, bypassable or not.
-      currents_epoch?(node_id) ->
+      # F-23: with the ledger disabled there is no checkpoint store
+      # to prove against — delegate to normal resolution instead of
+      # collapsing disabled to :unbound and refusing every epoch.
+      currents_epoch?(node_id) and Ledger.enabled?() ->
         case OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, ref) do
           :bound -> :ok
           :unreadable -> {:error, {:evidence_unreadable, node_id}}
-          :unbound -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
+          _ -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
         end
 
       true ->
@@ -212,32 +216,30 @@ defmodule OmegaHost.Continuum.Driver do
   # (refusals are never mirrored). Mirrors the reference driver,
   # including checking the evidence leg before the machine for LAND.
   defp attempt_refusal!(node_id, event) do
-    if event["type"] == "LAND" and currents_non_epoch_land?(node_id) do
-      %{"event" => event["type"], "refused" => true, "why" => "only epoch nodes LAND in event currents (#{node_id})"}
-    else if event["type"] == "LAND" and currents_epoch?(node_id) and
-             OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, event["evidenceRef"]) == :unreadable do
-      raise RuntimeError, "evidence unreadable for #{node_id} (cannot prove refusal)"
-    else if event["type"] == "LAND" and currents_epoch?(node_id) and
-             not OmegaHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, event["evidenceRef"]) do
-      %{"event" => event["type"], "refused" => true, "why" => "no proven checkpoint bound to #{node_id} under this evidence ref"}
-    else if event["type"] == "LAND" and Ledger.resolve_evidence(event["evidenceRef"]) == :unresolvable do
-      %{"event" => event["type"], "refused" => true, "why" => "evidence ref does not resolve"}
-    else
-      case Node.send_event(node_id, event) do
-        {:refused, _state} ->
-          %{
-            "event" => event["type"],
-            "refused" => true,
-            "why" => "machine refused (illegal transition or empty-evidence guard)"
-          }
+    # F-24: one land_precheck call — the same check transition/2
+    # applies — instead of re-querying bound?/status (a second
+    # observer read that could disagree) and fabricating refusals.
+    # F-23: unreadable evidence is a refused record, never a raise.
+    case land_precheck(event, node_id) do
+      {:refused, why} ->
+        %{"event" => event["type"], "refused" => true, "why" => why}
 
-        {:ok, _record} ->
-          raise RuntimeError,
-                "conformance violation: #{node_id} event #{event["type"]} was expected to be refused but LANDED"
-      end
-    end
-    end
-    end
+      {:error, _reason} ->
+        %{"event" => event["type"], "refused" => true, "why" => "evidence unreadable for #{node_id} (cannot prove LAND)"}
+
+      :ok ->
+        case Node.send_event(node_id, event) do
+          {:refused, _state} ->
+            %{
+              "event" => event["type"],
+              "refused" => true,
+              "why" => "machine refused (illegal transition or empty-evidence guard)"
+            }
+
+          {:ok, _record} ->
+            raise RuntimeError,
+                  "conformance violation: #{node_id} event #{event["type"]} was expected to be refused but LANDED"
+        end
     end
   end
 
@@ -253,8 +255,14 @@ defmodule OmegaHost.Continuum.Driver do
   # Elixir callers): normalise to string keys and stamp `at` when the
   # host did not supply one.
   defp normalize_event(event) do
-    event
-    |> Map.new(fn {k, v} -> {to_string(k), v} end)
-    |> Map.put_new("at", Continuum.iso_now())
+    event = Map.new(event, fn {k, v} -> {to_string(k), v} end)
+    # F-41: canonicalise evidence_ref -> evidenceRef once here.
+    event =
+      case {event["evidenceRef"], event["evidence_ref"]} do
+        {nil, ref} when is_binary(ref) -> Map.put(event, "evidenceRef", ref)
+        _ -> event
+      end
+
+    Map.put_new(event, "at", Continuum.iso_now())
   end
 end

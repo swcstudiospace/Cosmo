@@ -594,8 +594,78 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   @doc false
   # Fresh independent-position check for a verification-shaped map
   # (F-2): always invokes the trusted observer (no cached position).
-  def verify_independent_position(verification, node_id, opts \\ []),
-    do: independent_position_ok?(verification, node_id, Keyword.delete(opts, :observed_position))
+  def verify_independent_position(verification, node_id, opts \\ []) do
+    # F-33: LAND-time check — the proven position is historical, so a
+    # consumer that has legitimately advanced past it still binds
+    # (>= detail); regression below it fails. Seed-time equality
+    # remains in independent_position_ok?/3.
+    detail = verification["detail"] || %{}
+
+    case independent_position_observed(verification, node_id, Keyword.delete(opts, :observed_position)) do
+      {:ok, observed} ->
+        if non_neg_int?(observed["consumer_seq"]) and non_neg_int?(observed["stream_seq"]) and
+             is_integer(detail["observed_consumer_seq"]) and is_integer(detail["observed_stream_seq"]) and
+             observed["consumer_seq"] >= detail["observed_consumer_seq"] and
+             observed["stream_seq"] >= detail["observed_stream_seq"],
+           do: :ok,
+           else: {:error, :observed_position_mismatch}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # Shared fresh observer read for verify_independent_position/3;
+  # arity 0 refused (F-32), result filtered to the two seq fields (F-47).
+  defp independent_position_observed(verification, node_id, opts) do
+    fun =
+      if Ledger.enabled?(),
+        do: configured_observer_fun(),
+        else: Keyword.get(opts, :observe_fun) || configured_observer_fun()
+
+    if is_function(fun) and (Ledger.enabled?() or trusted_observer?(fun)) do
+      input =
+        case epoch_parts(node_id) do
+          {stream, consumer} ->
+            %{"epoch_node_id" => node_id, "stream_subject" => stream, "subscription" => "event-currents/#{stream}/sub-#{consumer}"}
+
+          _ ->
+            %{"epoch_node_id" => node_id, "stream_subject" => nil, "subscription" => nil}
+        end
+
+      result =
+        try do
+          case Function.info(fun, :arity) do
+            {:arity, 2} -> fun.(node_id, input)
+            {:arity, 1} -> fun.(input)
+            {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+          end
+        rescue
+          e -> {:error, {:observer_raised, e.__struct__}}
+        catch
+          _, _ -> {:error, :observer_caught}
+        end
+
+      case result do
+        {:ok, %{} = o} -> {:ok, Map.take(stringify(o), ["stream_seq", "consumer_seq"])}
+        %{} = o -> {:ok, Map.take(stringify(o), ["stream_seq", "consumer_seq"])}
+        {:error, _} = e -> e
+        _ -> {:error, :independent_position_unreadable}
+      end
+    else
+      if is_function(fun), do: {:error, :independent_observer_untrusted}, else: {:error, :independent_position_read_required}
+    end
+  end
+
+  defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
+
+  # F-38/F-39: never inspect a seed capability into a refusal/log string.
+  defp redact_capability({:compensation_failed, reason, compensation, _cap}),
+    do: {:compensation_failed, redact_capability(reason), compensation, :redacted}
+
+  defp redact_capability({a, b}), do: {redact_capability(a), redact_capability(b)}
+  defp redact_capability(list) when is_list(list), do: Enum.map(list, &redact_capability/1)
+  defp redact_capability(other), do: other
 
   @doc false
   # Live independent read for EventCurrents.verify_and_land_epoch/3:
@@ -696,7 +766,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           case Function.info(fun, :arity) do
             {:arity, 2} -> fun.(node_id, input)
             {:arity, 1} -> fun.(input)
-            {:arity, 0} -> fun.()
+            # F-32: arity-0 receives no node binding — refused everywhere.
             {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
           end
         rescue
@@ -1013,7 +1083,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         {:refused, "cannot consume seed capability for #{receipt_id} without its capability"}
 
       true ->
-        :ok
+        # F-31: a missing live cap is surfaced, not masked as consumed.
+        {:error, :seed_capability_missing}
     end
   end
 
@@ -1032,7 +1103,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   def checkpoint_bound_status(node_id, evidence_ref) do
     cond do
       not Ledger.enabled?() ->
-        :unbound
+        # F-23: distinguish disabled from unbound so Driver delegates
+        # to normal resolution instead of refusing every epoch.
+        :disabled
 
       checkpoint_bound?(node_id, evidence_ref) ->
         :bound
@@ -1176,15 +1249,28 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   landedness cannot be proven (`do_rollback_evidence/3` guards).
   """
   def recover_orphaned_evidence(receipt_id, node_id) do
+    # F-30: knowing receipt+node must never suffice to delete evidence.
     if Ledger.enabled?() do
-      case Registry.fetch_checkpoint(node_id) do
-        {:ok, existing} ->
-          if existing["receipt_id"] == receipt_id,
-            do: recover_unlanded_evidence(existing, node_id),
-            else: {:refused, "checkpoint for #{node_id} is not under receipt #{receipt_id}"}
+      {:refused, "recover_orphaned_evidence requires the per-evidence capability (use recover_orphaned_evidence/3)"}
+    else
+      :ok
+    end
+  end
 
-        other ->
-          {:refused, "no recoverable checkpoint for #{node_id}: #{inspect(other)}"}
+  def recover_orphaned_evidence(receipt_id, node_id, capability) do
+    if Ledger.enabled?() do
+      if Registry.seed_cap_valid?(receipt_id, node_id, capability) do
+        case Registry.fetch_checkpoint(node_id) do
+          {:ok, existing} ->
+            if existing["receipt_id"] == receipt_id,
+              do: recover_unlanded_evidence(existing, node_id),
+              else: {:refused, "checkpoint for #{node_id} is not under receipt #{receipt_id}"}
+
+          other ->
+            {:refused, "no recoverable checkpoint for #{node_id}: #{inspect(other)}"}
+        end
+      else
+        {:refused, "cannot recover evidence for #{node_id} without its per-evidence capability"}
       end
     else
       :ok
@@ -1673,12 +1759,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             not outcome_typed and not policy_unknown and not currents_epoch
 
           _unreadable ->
-            # The outcome store could not be read at all (plane
-            # disabled / lookup error): no row can be demanded or
-            # checked, so the pure existence behaviour applies —
-            # unless the graph is outcome-typed or the policy is
-            # unknown, which fail closed.
-            not outcome_typed and not policy_unknown
+            # F-37: a currents epoch never passes on an unreadable
+            # outcome either (same guard as the :none branch).
+            not outcome_typed and not policy_unknown and not currents_epoch
         end
     end
   end
@@ -1963,13 +2046,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 end
 
               {:error, reason} ->
-                {:refused, inspect(reason), machine}
+                {:refused, inspect(redact_capability(reason)), machine}
 
               {:refused, why} ->
                 {:refused, why, machine}
 
               other ->
-                {:refused, inspect(other), machine}
+                {:refused, inspect(redact_capability(other)), machine}
             end
         end
     end

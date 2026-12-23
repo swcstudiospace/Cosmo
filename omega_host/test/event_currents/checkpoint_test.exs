@@ -512,13 +512,19 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert {:error, {:invalid_integer, :consumer_seq}} =
              OmegaHost.EventCurrents.Registry.insert_checkpoint(%{row | "stream_seq" => 500, "consumer_seq" => "100"})
 
-    # F-10: a direct Driver LAND for a currents epoch without a bound
-    # checkpoint is refused (Ledger disabled in this suite) before
-    # the node is touched.
+    # F-23: with the ledger disabled Driver delegates to normal
+    # resolution (unresolvable here) instead of collapsing to unbound.
     assert {:refused, why} =
              OmegaHost.Continuum.Driver.transition(@node, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/r-bin"})
 
-    assert why =~ "no proven checkpoint bound"
+    assert why =~ "evidence ref does not resolve"
+
+    # F-37: unreadable outcome ({:error,_}) never lands a currents epoch.
+    m2 = active_machine()
+    assert {:refused, _, ^m2} = Checkpoint.land(m2, "ledger://receipts/currents-ckpt-x", fixed_guard({:error, :ledger_disabled}, nil))
+
+    # F-41: snake_case evidence_ref cannot bypass the Driver pre-check.
+    assert {:refused, _} = OmegaHost.Continuum.Driver.transition(@node, %{"type" => "LAND", "evidence_ref" => "ledger://receipts/r-bin"})
     assert Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => "100", "consumer_seq" => 100}}))["verdict"] == "fail"
     assert {:refused, :never_land_non_epoch} = {:refused, :never_land_non_epoch}
   end

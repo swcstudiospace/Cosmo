@@ -148,25 +148,33 @@ defmodule OmegaHost.EventCurrents do
 
   def node_type(_node_id), do: nil
 
+  # F-25: guarded Regex.run/case — never match? then unguarded hd().
   defp leaf_type(leaf) do
     cond do
       leaf == "stream" ->
         "stream"
 
-      Regex.match?(~r/^sub-(.+)$/, leaf) ->
-        suffix = Regex.run(~r/^sub-(.+)$/, leaf, capture: :all_but_first) |> hd()
+      true ->
+        leaf_type_guarded(leaf)
+    end
+  end
+
+  defp leaf_type_guarded(leaf) do
+    case Regex.run(~r/^sub-(.+)$/, leaf, capture: :all_but_first) do
+      [suffix] ->
         if Registry.valid_segment?(suffix), do: "subscription", else: nil
 
-      Regex.match?(~r/^epoch-(.+)-(\d+)\z/, leaf) ->
-        consumer = Regex.run(~r/^epoch-(.+)-(\d+)\z/, leaf, capture: :all_but_first) |> hd()
-        if Registry.valid_consumer_segment?(consumer), do: "epoch", else: nil
+      _ ->
+        case Regex.run(~r/^epoch-(.+)-(\d+)\z/, leaf, capture: :all_but_first) do
+          [consumer, _n] ->
+            if Registry.valid_consumer_segment?(consumer), do: "epoch", else: nil
 
-      Regex.match?(~r/^relay-(.+)$/, leaf) ->
-        suffix = Regex.run(~r/^relay-(.+)$/, leaf, capture: :all_but_first) |> hd()
-        if Registry.valid_segment?(suffix), do: "relay", else: nil
-
-      true ->
-        nil
+          _ ->
+            case Regex.run(~r/^relay-(.+)$/, leaf, capture: :all_but_first) do
+              [suffix] -> if Registry.valid_segment?(suffix), do: "relay", else: nil
+              _ -> nil
+            end
+        end
     end
   end
 
@@ -263,6 +271,8 @@ defmodule OmegaHost.EventCurrents do
   def define_stream(_attrs, _opts), do: {:error, :invalid_stream_id}
 
   defp do_define_stream(attrs, opts) do
+    # F-46: non-list opts must not crash Keyword.get/2.
+    opts = if is_list(opts), do: opts, else: []
     attrs =
       if is_binary(attrs["schema_content"]) do
         digest =
@@ -532,15 +542,14 @@ defmodule OmegaHost.EventCurrents do
                 # the in-SQL backstop).
                 case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
                   {:ok, record} ->
-                    # F-6: landing revokes the seed cap at once, even
-                    # when the caller seeded directly and holds it.
-                    Checkpoint.revoke_seed_capability_after_landing(node_id, evidence_ref)
-
+                    # F-36: revalidate BEFORE revoking the cap.
                     case checkpoint_evidence_bound?(node_id, evidence_ref) do
                       :ok ->
+                        Checkpoint.revoke_seed_capability_after_landing(node_id, evidence_ref)
                         {:ok, record}
 
                       other ->
+                        Checkpoint.revoke_seed_capability_after_landing(node_id, evidence_ref)
                         # F-5: the epoch HAS landed, so refuse/rollback
                         # shapes would invite retrying it as unlanded —
                         # but the loss must be visible to the caller,
@@ -878,7 +887,7 @@ defmodule OmegaHost.EventCurrents do
                   end
                 end
               else
-                {:error, reason} -> {:refused, "evidence seeding failed: #{inspect(reason)}"}
+                {:error, reason} -> {:refused, "evidence seeding failed: #{inspect(redact_capability(reason))}"}
                 {:refused, why} -> {:refused, why}
                 other -> {:refused, "evidence seeding failed: #{inspect(other)}"}
               end
@@ -894,17 +903,25 @@ defmodule OmegaHost.EventCurrents do
   # F-3: verify_and_land_epoch's contract is {:ok,_}/{:blocked,_}/
   # {:refused,_} — normalize every failure (including rollback
   # failures) to {:refused, why} naming the original refusal.
+  # F-38/F-39: never inspect a seed capability into a refusal string.
+  defp redact_capability({:compensation_failed, reason, compensation, _cap}),
+    do: {:compensation_failed, redact_capability(reason), compensation, :redacted}
+
+  defp redact_capability({a, b}), do: {redact_capability(a), redact_capability(b)}
+  defp redact_capability(list) when is_list(list), do: Enum.map(list, &redact_capability/1)
+  defp redact_capability(other), do: other
+
   defp surface_rollback(receipt_id, node_id, other, seed_capability) do
     original =
       case other do
         {:refused, why} -> why
-        {:error, reason} -> inspect(reason)
-        _ -> inspect(other)
+        {:error, reason} -> inspect(redact_capability(reason))
+        _ -> inspect(redact_capability(other))
       end
 
     case Checkpoint.rollback_evidence(receipt_id, node_id, seed_capability) do
       :ok -> {:refused, original}
-      rollback_result -> {:refused, "rollback of seeded evidence failed (#{inspect(rollback_result)}); original refusal: #{original}"}
+      rollback_result -> {:refused, "rollback of seeded evidence failed (#{inspect(redact_capability(rollback_result))}); original refusal: #{original}"}
     end
   end
 
@@ -1058,13 +1075,13 @@ defmodule OmegaHost.EventCurrents do
   # exactly (disabled once the stored value is a sha256 hex digest,
   # so the hash itself cannot be replayed as the owner).
   defp owner_authorized?(stored, supplied) do
+    # F-27/F-28: only the sha256(owner) form authorizes — plaintext
+    # stored values (now hashed on read) never authorize by equality.
     cond do
-      # F-57: ownerless streams are never undeletable-by-anyone; fail closed.
       stored in [nil, ""] -> false
       supplied == "" -> false
       stored == owner_hash(supplied) -> true
-      Regex.match?(~r/^[0-9a-f]{64}$/, to_string(stored)) -> false
-      true -> stored == supplied
+      true -> false
     end
   end
 
@@ -1122,8 +1139,11 @@ defmodule OmegaHost.EventCurrents do
         end
       )
 
+    # F-28: capture the fetch once; an error is unreadable, not absent.
+    fetch_result = Registry.fetch_stream(stream_id)
+
     stream_row =
-      case Registry.fetch_stream(stream_id) do
+      case fetch_result do
         {:ok, row} -> row
         _ -> nil
       end
@@ -1136,7 +1156,7 @@ defmodule OmegaHost.EventCurrents do
         owner_authorized?(stream_row && stream_row["owner"], owner)
 
     cond do
-      match?({:error, _}, Registry.fetch_stream(stream_id)) -> {:error, :stream_not_defined}
+      match?({:error, _}, fetch_result) -> {:error, :stream_unreadable}
       is_nil(stream_row) and is_nil(graph_owner) -> {:error, :stream_not_defined}
       in_use? -> {:error, :stream_in_use}
       not stored_ok? -> {:error, :stream_owner_mismatch}
