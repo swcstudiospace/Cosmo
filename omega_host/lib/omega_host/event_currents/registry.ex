@@ -34,7 +34,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   @ddl [
     """
     CREATE TABLE IF NOT EXISTS continuum_current_streams (
-        stream_id       VARCHAR NOT NULL,
+        stream_id       VARCHAR NOT NULL UNIQUE,
         subject_pattern VARCHAR,
         schema_ref      VARCHAR,
         retention       VARCHAR,
@@ -44,7 +44,7 @@ defmodule OmegaHost.EventCurrents.Registry do
     """,
     """
     CREATE TABLE IF NOT EXISTS continuum_current_checkpoints (
-        epoch_node_id VARCHAR NOT NULL,
+        epoch_node_id VARCHAR NOT NULL UNIQUE,
         subscription  VARCHAR,
         stream_seq    BIGINT,
         consumer_seq  BIGINT,
@@ -87,9 +87,7 @@ defmodule OmegaHost.EventCurrents.Registry do
     %{
       "stream_id" => stream_id,
       "subject_pattern" => attrs["subject_pattern"] || "",
-      "schema_ref" =>
-        attrs["schema_ref"] ||
-          "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}",
+      "schema_ref" => composed_schema_ref(attrs),
       "retention" => attrs["retention"] || "",
       "graph_id" => attrs["graph_id"] || "event-currents/" <> to_string(stream_id),
       "defined_at" => attrs["defined_at"] || Continuum.iso_now()
@@ -117,32 +115,69 @@ defmodule OmegaHost.EventCurrents.Registry do
   # Writes — insert only. There is deliberately no update/delete in
   # this module: the registry is append-only (K2).
 
-  @doc "Insert one stream definition row (append-only)."
-  def insert_stream(row) do
-    Ledger.exec(
-      "INSERT INTO continuum_current_streams (stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at) " <>
-        "VALUES (#{lit(row["stream_id"])}, #{lit(row["subject_pattern"])}, #{lit(row["schema_ref"])}, " <>
-        "#{lit(row["retention"])}, #{lit(row["graph_id"])}, #{lit(row["defined_at"])})"
-    )
+  # When schema content is present the digest is computed here and any
+  # caller-supplied ref/digest is ignored; a supplied digest (no
+  # content to hash) is composed over a supplied ref as well.
+  defp composed_schema_ref(attrs) do
+    cond do
+      is_binary(attrs["schema_content"]) ->
+        digest =
+          :crypto.hash(:sha256, attrs["schema_content"])
+          |> Base.encode16(case: :lower)
+
+        "#{attrs["schema_path"]} sha256:#{digest}"
+
+      is_binary(attrs["schema_sha256"]) and attrs["schema_sha256"] != "" ->
+        "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}"
+
+      true ->
+        attrs["schema_ref"] || "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}"
+    end
   end
 
-  @doc "Insert one proven-checkpoint row (append-only)."
+  @doc "Insert one stream definition row (append-only; a stream may be defined once)."
+  def insert_stream(row) do
+    case fetch_stream(row["stream_id"]) do
+      {:ok, _existing} ->
+        {:error, :stream_already_defined}
+
+      _ ->
+        Ledger.exec(
+          "INSERT INTO continuum_current_streams (stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at) " <>
+            "VALUES (#{lit(row["stream_id"])}, #{lit(row["subject_pattern"])}, #{lit(row["schema_ref"])}, " <>
+            "#{lit(row["retention"])}, #{lit(row["graph_id"])}, #{lit(row["defined_at"])})"
+        )
+    end
+  end
+
+  @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be integers."
   def insert_checkpoint(row) do
-    Ledger.exec(
-      "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
-        "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{num(row["stream_seq"])}, " <>
-        "#{num(row["consumer_seq"])}, #{lit(row["checkpoint_at"])}, #{lit(row["receipt_id"])})"
-    )
+    with {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
+         {:ok, consumer_seq} <- num(row["consumer_seq"], :consumer_seq),
+         :ok <- checkpoint_absent(row["epoch_node_id"]) do
+      Ledger.exec(
+        "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
+          "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, " <>
+          "#{consumer_seq}, #{lit(row["checkpoint_at"])}, #{lit(row["receipt_id"])})"
+      )
+    end
+  end
+
+  defp checkpoint_absent(epoch_node_id) do
+    case fetch_checkpoint(epoch_node_id) do
+      {:ok, _existing} -> {:error, :checkpoint_already_recorded}
+      _ -> :ok
+    end
   end
 
   # ------------------------------------------------------------------
   # Reads
 
-  @doc "Fetch one stream definition: `{:ok, row} | :none | {:error, _}`."
+  @doc "Fetch one stream definition (the latest row if legacy duplicates exist): `{:ok, row} | :none | {:error, _}`."
   def fetch_stream(stream_id) do
     case Ledger.query(
            "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at " <>
-             "FROM continuum_current_streams WHERE stream_id = #{lit(stream_id)}"
+             "FROM continuum_current_streams WHERE stream_id = #{lit(stream_id)} ORDER BY defined_at DESC"
          ) do
       {:ok, [row | _]} -> {:ok, stream_from_row(row)}
       {:ok, []} -> :none
@@ -150,11 +185,11 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
-  @doc "Fetch the proven checkpoint for one epoch node: `{:ok, row} | :none | {:error, _}`."
+  @doc "Fetch the proven checkpoint for one epoch node (latest row): `{:ok, row} | :none | {:error, _}`."
   def fetch_checkpoint(epoch_node_id) do
     case Ledger.query(
            "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-             "FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(epoch_node_id)}"
+             "FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(epoch_node_id)} ORDER BY checkpoint_at DESC"
          ) do
       {:ok, [row | _]} -> {:ok, checkpoint_from_row(row)}
       {:ok, []} -> :none
@@ -162,27 +197,50 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
-  @doc "Every registered stream row (the currents catalogue read)."
+  @doc "Every registered stream row (the currents catalogue read). `limit` must be a non-negative integer."
   def list_streams(limit \\ 500) do
-    case Ledger.query(
-           "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at " <>
-             "FROM continuum_current_streams LIMIT #{limit}"
-         ) do
-      {:ok, rows} -> {:ok, Enum.map(rows, &stream_from_row/1)}
-      {:error, _} = error -> error
+    case valid_limit(limit) do
+      {:ok, limit} ->
+        case Ledger.query(
+               "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at " <>
+                 "FROM continuum_current_streams LIMIT #{limit}"
+             ) do
+          {:ok, rows} -> {:ok, Enum.map(rows, &stream_from_row/1)}
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
-  @doc "Every proven checkpoint row for one subscription, in insertion order."
+  @doc "Every proven checkpoint row for one subscription, in insertion order. `limit` must be a non-negative integer."
   def checkpoints_for(subscription, limit \\ 500) do
-    case Ledger.query(
-           "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-             "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} LIMIT #{limit}"
-         ) do
-      {:ok, rows} -> {:ok, Enum.map(rows, &checkpoint_from_row/1)}
-      {:error, _} = error -> error
+    case valid_limit(limit) do
+      {:ok, limit} ->
+        case Ledger.query(
+               "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
+                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} LIMIT #{limit}"
+             ) do
+          {:ok, rows} -> {:ok, Enum.map(rows, &checkpoint_from_row/1)}
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
+
+  defp valid_limit(limit) when is_integer(limit) and limit >= 0, do: {:ok, limit}
+
+  defp valid_limit(limit) when is_binary(limit) do
+    case Integer.parse(limit) do
+      {n, ""} when n >= 0 -> {:ok, n}
+      _ -> {:error, :invalid_limit}
+    end
+  end
+
+  defp valid_limit(_limit), do: {:error, :invalid_limit}
 
   defp stream_from_row([stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at]) do
     %{
@@ -211,13 +269,31 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp lit(nil), do: "NULL"
   defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
 
-  defp num(nil), do: "NULL"
-  defp num(value) when is_integer(value), do: Integer.to_string(value)
-  defp num(value) when is_float(value), do: Integer.to_string(trunc(value))
-  defp num(value) when is_binary(value), do: value
+  # Sequences are interpolated unquoted, so only a validated integer
+  # literal may pass: integers as-is, binaries only when they parse
+  # wholesale as an integer; anything else is rejected, never verbatim.
+  defp num(nil, _field), do: {:ok, "NULL"}
+  defp num(value, _field) when is_integer(value), do: {:ok, Integer.to_string(value)}
+
+  defp num(value, field) when is_binary(value) do
+    case Integer.parse(value) do
+      {n, ""} -> {:ok, Integer.to_string(n)}
+      _ -> {:error, {:invalid_integer, field}}
+    end
+  end
+
+  defp num(_value, field), do: {:error, {:invalid_integer, field}}
 
   defp to_int(n) when is_integer(n), do: n
   defp to_int(n) when is_float(n), do: trunc(n)
-  defp to_int(n) when is_binary(n), do: String.to_integer(n)
+
+  defp to_int(n) when is_binary(n) do
+    case Integer.parse(n) do
+      {parsed, _rest} -> parsed
+      :error -> 0
+    end
+  end
+
   defp to_int(nil), do: 0
+  defp to_int(_other), do: 0
 end

@@ -110,10 +110,17 @@ defmodule OmegaHost.EventCurrents do
     end
   end
 
-  @doc "The currents node type a node id names (`stream|subscription|epoch|relay`), or nil."
-  def node_type(node_id) do
-    leaf = node_id |> String.split("/") |> List.last()
+  @doc "The currents node type a node id names (`stream|subscription|epoch|relay`), or nil (currents prefix required)."
+  def node_type(node_id) when is_binary(node_id) do
+    case String.split(node_id, "/") do
+      [@host_graph, stream, leaf] when stream != "" -> leaf_type(leaf)
+      _ -> nil
+    end
+  end
 
+  def node_type(_node_id), do: nil
+
+  defp leaf_type(leaf) do
     cond do
       leaf == "stream" -> "stream"
       String.starts_with?(leaf, "sub-") -> "subscription"
@@ -169,7 +176,9 @@ defmodule OmegaHost.EventCurrents do
           :crypto.hash(:sha256, attrs["schema_content"])
           |> Base.encode16(case: :lower)
 
-        Map.put(attrs, "schema_sha256", digest)
+        attrs
+        |> Map.put("schema_sha256", digest)
+        |> Map.delete("schema_ref")
       else
         attrs
       end
@@ -183,8 +192,16 @@ defmodule OmegaHost.EventCurrents do
     end
   end
 
+  defp stream_absent(stream_id) do
+    case Registry.fetch_stream(stream_id) do
+      {:ok, _existing} -> {:error, :stream_already_defined}
+      _ -> :ok
+    end
+  end
+
   defp default_define_stream(row) do
     with :ok <- Registry.ensure_tables(),
+         :ok <- stream_absent(row["stream_id"]),
          :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], row["owner"] || ""),
          :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-event-currents"),
          :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-event-currents"),
@@ -284,13 +301,58 @@ defmodule OmegaHost.EventCurrents do
       RESUME from the last proven checkpoint and re-verify;
     * a non-epoch node is refused before anything is written.
 
-  The verifier's independent position read is the caller's seam:
-  `input` carries `"observed"` (in production, read from the flow
-  plane's stream/consumer info; in the plane-disabled suite,
-  supplied) alongside the consumer's `"claimed"` position — see
-  `OmegaHost.EventCurrents.Checkpoint.verify/1`.
+  The verifier's independent position read happens inside this host
+  function, never from the beneficiary: `input` carries only the
+  consumer's `"claimed"` position (any caller-supplied `"observed"`
+  is discarded), and the observed position comes from the injected
+  `:observe_fun` (arity 1: `input -> observed`, or arity 2:
+  `node_id, input -> observed`; a bare map or `{:ok, map}`), which in
+  production reads the flow plane's stream/consumer info. Without
+  an `:observe_fun` the call is refused before anything is written.
   """
   def verify_and_land_epoch(node_id, input, opts \\ []) do
+    if epoch_node?(node_id) do
+      case independent_observed(node_id, input, opts) do
+        {:refused, _why} = refused ->
+          refused
+
+        {:ok, observed} ->
+          land_verified_epoch(node_id, Map.put(input, "observed", observed), opts)
+      end
+    else
+      {:refused, "only epoch nodes are verified and landed in event currents (#{node_id})"}
+    end
+  end
+
+  defp independent_observed(node_id, input, opts) do
+    fun =
+      Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
+        Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
+
+    if is_nil(fun) or not is_function(fun) do
+      {:refused,
+       "independent verifier position read required: supply :observe_fun; " <>
+         "a caller-supplied \"observed\" position is never trusted"}
+    else
+      result =
+        case Function.info(fun, :arity) do
+          {:arity, 2} -> fun.(node_id, input)
+          {:arity, 0} -> fun.()
+          _ -> fun.(input)
+        end
+
+      case result do
+        {:ok, %{} = observed} -> {:ok, stringify_keys(observed)}
+        %{} = observed -> {:ok, stringify_keys(observed)}
+        {:error, reason} -> {:refused, "independent verifier position read failed: #{inspect(reason)}"}
+        other -> {:refused, "independent verifier position read returned no position: #{inspect(other)}"}
+      end
+    end
+  end
+
+  defp stringify_keys(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
+
+  defp land_verified_epoch(node_id, input, opts) do
     if epoch_node?(node_id) do
       receipt_id = Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
       verification = Checkpoint.verify(Map.put(input, "receipt_id", receipt_id))

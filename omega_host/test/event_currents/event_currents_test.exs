@@ -34,6 +34,9 @@ defmodule OmegaHost.EventCurrentsTest do
     assert EventCurrents.node_type(@epoch) == "epoch"
     assert EventCurrents.node_type(EventCurrents.relay_node(@stream, "webhook")) == "relay"
     assert EventCurrents.node_type("other-graph/node") == nil
+    assert EventCurrents.node_type("other-graph/epoch-x-1") == nil
+    assert EventCurrents.node_type("event-currents/orders/sub-billing/extra") == nil
+    refute EventCurrents.epoch_node?("other-graph/epoch-x-1")
     assert EventCurrents.stream_of(@epoch) == "orders"
     assert EventCurrents.stream_of("other-graph/node") == nil
     assert EventCurrents.epoch_node?(@epoch)
@@ -72,6 +75,21 @@ defmodule OmegaHost.EventCurrentsTest do
     assert {:refused, "empty evidence ref"} = EventCurrents.land(@epoch, nil)
   end
 
+  test "land refuses a foreign graph's epoch-* id — only currents epochs land" do
+    assert {:refused, why} = EventCurrents.land("other-graph/epoch-x-1", "ledger://receipts/whatever")
+    assert why =~ "only epoch nodes LAND"
+  end
+
+  test "verify_and_land_epoch refuses without an independent observe_fun, ignoring caller-supplied observed" do
+    input = %{
+      "claimed" => %{"stream_seq" => 500, "consumer_seq" => 100},
+      "observed" => %{"stream_seq" => 500, "consumer_seq" => 100}
+    }
+
+    assert {:refused, why} = EventCurrents.verify_and_land_epoch(@epoch, input)
+    assert why =~ "independent verifier position read required"
+  end
+
   test "verify_and_land_epoch refuses a non-epoch node before writing anything" do
     assert {:refused, why} = EventCurrents.verify_and_land_epoch(EventCurrents.subscription_node(@stream, "billing"), %{})
     assert why =~ "only epoch nodes"
@@ -108,6 +126,55 @@ defmodule OmegaHost.EventCurrentsTest do
     expected = "schemas/orders/events.json sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
     assert row["schema_ref"] == expected
     assert row["defined_at"] =~ "T"
+  end
+
+  test "define_stream/stream_row ignore a fabricated schema_ref and digest when schema_content is present" do
+    content = ~s({"type":"object"})
+    expected = "schemas/x.json sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
+    assert {:ok, row} =
+             EventCurrents.define_stream(
+               %{
+                 "stream_id" => "x",
+                 "schema_path" => "schemas/x.json",
+                 "schema_content" => content,
+                 "schema_ref" => "fabricated sha256:deadbeef",
+                 "schema_sha256" => "deadbeef"
+               },
+               persist_fun: fn _row -> :ok end
+             )
+
+    assert row["schema_ref"] == expected
+
+    direct =
+      Registry.stream_row(%{
+        "stream_id" => "x",
+        "schema_path" => "schemas/x.json",
+        "schema_content" => content,
+        "schema_ref" => "fabricated sha256:deadbeef",
+        "schema_sha256" => "deadbeef"
+      })
+
+    assert direct["schema_ref"] == expected
+  end
+
+  test "registry rejects non-integer limits and non-integer checkpoint sequences before any SQL" do
+    assert {:error, :invalid_limit} = Registry.list_streams("1; DROP TABLE continuum_current_streams")
+    assert {:error, :invalid_limit} = Registry.list_streams(-1)
+    assert {:error, :invalid_limit} = Registry.checkpoints_for("sub-billing", 1.5)
+    assert_endpoints = Registry.checkpoints_for("sub-billing", "500); DELETE")
+    assert {:error, :invalid_limit} = assert_endpoints
+
+    row =
+      Registry.checkpoint_row(%{
+        "epoch_node_id" => @epoch,
+        "subscription" => "sub-billing",
+        "stream_seq" => "500), ('injected'",
+        "consumer_seq" => 100,
+        "receipt_id" => "r1"
+      })
+
+    assert {:error, {:invalid_integer, :stream_seq}} = Registry.insert_checkpoint(row)
   end
 
   # ----------------------------------------------------------------

@@ -159,6 +159,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           )
       },
       %{
+        "name" => "integer-sequences",
+        "result" =>
+          if(is_integer(claimed["stream_seq"]) and is_integer(claimed["consumer_seq"]) and
+               is_integer(observed["stream_seq"]) and is_integer(observed["consumer_seq"]),
+             do: "pass",
+             else: "fail"
+           )
+      },
+      %{
         "name" => "claimed-matches-observed",
         "result" => if(claimed == observed and observed != %{}, do: "pass", else: "fail")
       },

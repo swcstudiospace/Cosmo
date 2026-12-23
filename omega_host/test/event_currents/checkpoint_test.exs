@@ -124,6 +124,19 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert v["checkpoint"] == nil
   end
 
+  test "verify fails when claimed and observed sequences are strings, even when equal" do
+    evil = "500), ('x', 'y"
+    v =
+      Checkpoint.verify(
+        input(%{"claimed" => %{"stream_seq" => evil, "consumer_seq" => 100},
+                "observed" => %{"stream_seq" => evil, "consumer_seq" => 100}})
+      )
+
+    assert v["verdict"] == "fail"
+    assert "integer-sequences" in v["failing"]
+    assert v["checkpoint"] == nil
+  end
+
   test "verify fails on a non-zero delivery gap — delivery has not reached the window end" do
     v = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
                                   "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}}))
