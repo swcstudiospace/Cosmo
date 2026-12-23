@@ -331,6 +331,9 @@ defmodule OmegaHost.Dispatch do
       not Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._:\-]*$/, idem) ->
         {:error, "dispatch: idempotency_key must match [A-Za-z0-9][A-Za-z0-9._:-]* (bounded charset; it is stored and queried on every origination)"}
 
+      is_binary(reason_opt) and not String.valid?(reason_opt) ->
+        {:error, "dispatch: reason is not valid UTF-8"}
+
       not (is_nil(reason_opt) or is_binary(reason_opt) or is_atom(reason_opt) or is_number(reason_opt)) ->
         {:error, "dispatch: reason must be a string"}
 
@@ -354,19 +357,21 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  @doc "Deterministic dispatch_id from the idempotency key: retries on any host converge on one id, never a second distinct work order."
-  def dispatch_id_for_idempotency_key(idem) do
-    "dsp-" <> (:crypto.hash(:sha256, "dispatch:" <> idem) |> Base.encode16(case: :lower) |> String.slice(0, 24))
+  @doc "Deterministic dispatch_id from the idempotency key: retries on any host converge on one id, never a second distinct work order. Scoped by caller when one is given (F-75): the same key under a different principal derives a different id, so one principal cannot squat or observe another's origination."
+  def dispatch_id_for_idempotency_key(idem, caller \\ nil) do
+    material = if caller, do: "dispatch:#{caller}:#{idem}", else: "dispatch:#{idem}"
+    "dsp-" <> (:crypto.hash(:sha256, material) |> Base.encode16(case: :lower) |> String.slice(0, 24))
   end
 
-  defp correlation_for_idempotency_key(idem) do
-    "corr-" <> (:crypto.hash(:sha256, "correlation:" <> idem) |> Base.encode16(case: :lower) |> String.slice(0, 12))
+  defp correlation_for_idempotency_key(idem, caller \\ nil) do
+    material = if caller, do: "correlation:#{caller}:#{idem}", else: "correlation:#{idem}"
+    "corr-" <> (:crypto.hash(:sha256, material) |> Base.encode16(case: :lower) |> String.slice(0, 12))
   end
 
   defp prepare_origination(seat, task, idem, caller, reason) do
-    case find_by_idempotency_key(idem) do
+    case find_by_idempotency_key(idem, caller) do
       {:ok, %{"dispatch_id" => existing} = duplicate} ->
-        case checked_duplicate_result(duplicate) do
+        case checked_duplicate_result(duplicate, caller, seat) do
           {:ok, {:duplicate, receipt}} ->
             note("duplicate_suppressed", "idempotency_key already originated #{existing}", duplicate["correlation_id"])
             {:ok, {:duplicate, receipt}}
@@ -434,8 +439,8 @@ defmodule OmegaHost.Dispatch do
   def check_hourly_bound_exceeded(_n), do: :ok
 
   defp persist_prepared(seat, task, idem, caller, reason) do
-    dispatch_id = dispatch_id_for_idempotency_key(idem)
-    correlation = correlation_for_idempotency_key(idem)
+    dispatch_id = dispatch_id_for_idempotency_key(idem, caller)
+    correlation = correlation_for_idempotency_key(idem, caller)
     ts = now_iso()
     title = task |> first_line_text() |> String.slice(0, 200)
 
@@ -515,7 +520,7 @@ defmodule OmegaHost.Dispatch do
         # A row with this deterministic id appeared between the
         # idempotency check and our insert (F-37): preserve it and
         # its state — never DELETE/re-insert over a claimed row.
-        case checked_duplicate_result(duplicate) do
+        case checked_duplicate_result(duplicate, caller, seat) do
           {:ok, {:duplicate, receipt}} ->
             note("duplicate_suppressed", "dispatch_id #{dispatch_id} already exists", duplicate["correlation_id"] || correlation)
             {:ok, {:duplicate, receipt}}
@@ -560,10 +565,22 @@ defmodule OmegaHost.Dispatch do
   # F-57: publish_pending is always incomplete — its intent was
   # never confirmed delivered, so a duplicate receipt must not be
   # reported as success regardless of how many events persisted.
-  def duplicate_incomplete?(stage, event_count),
+  def duplicate_incomplete?(stage, event_count) when is_integer(event_count),
     do: stage == "publish_pending" or event_count < 2
 
+  def duplicate_incomplete?(stage, events) when is_list(events),
+    do: stage == "publish_pending" or not origination_events_complete?(events)
+
   @doc false
+  def duplicate_result(duplicate, events) when is_list(events) do
+    if duplicate_incomplete?(duplicate["stage"], events) do
+      {:error,
+       "dispatch: idempotency_key already bound to incomplete origination #{duplicate["dispatch_id"]} (stage=#{duplicate["stage"]}, origination events job.stage seq 1 / dispatch.intent seq 2 not both present: #{inspect(events)}) — partial rows preserved for reconciliation and occupying an in-flight slot; the origination was never completed/published, so no success receipt is returned"}
+    else
+      {:ok, {:duplicate, duplicate_receipt(duplicate)}}
+    end
+  end
+
   def duplicate_result(duplicate, event_count) do
     if duplicate_incomplete?(duplicate["stage"], event_count) do
       {:error,
@@ -573,10 +590,46 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  defp checked_duplicate_result(duplicate) do
-    case count_events(duplicate["dispatch_id"]) do
-      {:ok, n} ->
-        duplicate_result(duplicate, n)
+  # F-76: completeness is the specific origination pair (job.stage at
+  # seq 1 and dispatch.intent at seq 2), not a raw event count — extra
+  # bridge events on an incomplete origination must not mint success.
+  defp origination_events_complete?(events) do
+    pairs =
+      Enum.map(events, fn
+        [seq, cls | _] -> {to_int(seq), to_string(cls)}
+        %{seq: seq, class: cls} -> {to_int(seq), to_string(cls)}
+        %{"seq" => seq, "event_class" => cls} -> {to_int(seq), to_string(cls)}
+        _other -> {nil, nil}
+      end)
+
+    {1, "job.stage"} in pairs and {2, "dispatch.intent"} in pairs
+  end
+
+  # F-75: a duplicate receipt is only ever returned to its own
+  # principal, for its own seat.
+  @doc false
+  def check_duplicate_binding(duplicate, caller, seat) do
+    cond do
+      duplicate["caller"] not in [nil, caller] ->
+        {:error,
+         "dispatch: idempotency_key is already bound to a different caller — refusing to return another principal's receipt (cross-principal idempotency reuse is refused; retry under the originating principal or with a fresh key)"}
+
+      duplicate["tier"] not in [nil, seat] ->
+        {:error,
+         "dispatch: idempotency_key already bound to a different seat #{inspect(duplicate["tier"])} for this caller — refusing a mismatched duplicate (retry with the original seat or a fresh key)"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp checked_duplicate_result(duplicate, caller, seat) do
+    with :ok <- check_duplicate_binding(duplicate, caller, seat),
+         {:ok, events} <- origination_events(duplicate["dispatch_id"]) do
+      duplicate_result(duplicate, events)
+    else
+      {:error, reason} when is_binary(reason) ->
+        {:error, reason}
 
       {:error, reason} ->
         {:error,
@@ -584,10 +637,13 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  defp count_events(dispatch_id) do
-    case Ledger.query("SELECT count() FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}'") do
-      {:ok, [[n] | _]} -> {:ok, to_int(n)}
-      {:ok, []} -> {:ok, 0}
+  defp origination_events(dispatch_id) do
+    sql =
+      "SELECT seq, event_class FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}' ORDER BY seq"
+
+    case Ledger.query(sql) do
+      {:ok, rows} when is_list(rows) -> {:ok, rows}
+      {:ok, _other} -> {:error, :bad_ledger_response}
       {:error, _} = error -> error
     end
   end
@@ -887,19 +943,24 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  defp find_by_idempotency_key(idem) do
+  # F-75: scoped by caller — a key only ever resolves within its own
+  # principal, so another principal's key cannot leak its receipt to
+  # this caller (nor squat-block it).
+  defp find_by_idempotency_key(idem, caller) do
     sql =
-      "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
-        "WHERE idempotency_key = '#{sql_escape(idem)}'"
+      "SELECT dispatch_id, correlation_id, status, stage_name, caller, tier FROM dispatches " <>
+        "WHERE idempotency_key = '#{sql_escape(idem)}' AND caller = '#{sql_escape(caller)}'"
 
     case Ledger.query(sql) do
-      {:ok, [[id, correlation, status, stage] | _]} ->
+      {:ok, [[id, correlation, status, stage, row_caller, tier] | _]} ->
         {:ok,
          %{
            "dispatch_id" => id,
            "correlation_id" => correlation,
            "status" => status,
-           "stage" => stage
+           "stage" => stage,
+           "caller" => row_caller,
+           "tier" => tier
          }}
 
       {:ok, []} ->
@@ -912,12 +973,20 @@ defmodule OmegaHost.Dispatch do
 
   defp find_by_dispatch_id(dispatch_id) do
     sql =
-      "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
+      "SELECT dispatch_id, correlation_id, status, stage_name, caller, tier FROM dispatches " <>
         "WHERE dispatch_id = '#{sql_escape(dispatch_id)}'"
 
     case Ledger.query(sql) do
-      {:ok, [[id, correlation, status, stage] | _]} ->
-        {:ok, %{"dispatch_id" => id, "correlation_id" => correlation, "status" => status, "stage" => stage}}
+      {:ok, [[id, correlation, status, stage, row_caller, tier] | _]} ->
+        {:ok,
+         %{
+           "dispatch_id" => id,
+           "correlation_id" => correlation,
+           "status" => status,
+           "stage" => stage,
+           "caller" => row_caller,
+           "tier" => tier
+         }}
 
       {:ok, []} ->
         {:ok, nil}
@@ -971,12 +1040,20 @@ defmodule OmegaHost.Dispatch do
              "SELECT created_at FROM dispatches WHERE created_at >= '#{cutoff}' " <>
                "ORDER BY created_at DESC LIMIT #{@hourly_max_rows}"
            ),
-         {:ok, [[malformed] | _]} <-
+         # F-74: malformed candidates older than the cutoff are fetched
+         # and parsed in Elixir — not timestamp-shaped values AND
+         # timestamp-shaped-but-unparseable ones (invalid month/day/
+         # hour/minute/second components, e.g. '2026-13-45T...'), which
+         # the old NOT LIKE shape predicate silently excluded.
+         {:ok, candidates} <-
            Ledger.query(
-             "SELECT count() FROM dispatches WHERE created_at < '#{cutoff}' " <>
-               "AND created_at NOT LIKE '____-__-__%'"
+             "SELECT created_at FROM dispatches WHERE created_at < '#{cutoff}' " <>
+               "AND (created_at NOT LIKE '____-__-__%' OR #{invalid_timestamp_predicate()}) " <>
+               "ORDER BY created_at DESC LIMIT #{@hourly_max_rows}"
            ) do
       stamps = Enum.map(rows, fn [ts | _] -> ts; row -> row end)
+      candidate_stamps = Enum.map(candidates, fn [ts | _] -> ts; row -> row end)
+
       # A full page means the window held >= the cap; fail closed
       # at max+1 so the bound refuses rather than undercounting.
       in_window =
@@ -984,12 +1061,43 @@ defmodule OmegaHost.Dispatch do
           do: @max_per_hour + 1,
           else: count_within_hour(stamps, now)
 
-      {:ok, in_window + to_int(malformed)}
+      malformed =
+        if length(candidate_stamps) >= @hourly_max_rows,
+          do: @max_per_hour + 1,
+          else: Enum.count(candidate_stamps, &(parse_instant(&1) == :error))
+
+      {:ok, in_window + malformed}
     else
-      {:ok, []} -> {:ok, count_within_hour([], now)}
       {:error, _} = error -> error
       {:ok, _other} -> {:error, :bad_ledger_response}
     end
+  end
+
+  # SQL OR-predicate matching timestamp-shaped created_at values whose
+  # numeric components are out of range (therefore unparseable):
+  # month 00/13-99, day 00/32-99 plus month-specific overflow days,
+  # hour 24-99, minute/second 60-99. Only LIKE is used (already the
+  # ledger dialect in use here); Elixir parse_instant is the arbiter.
+  defp invalid_timestamp_predicate do
+    pad = fn n -> n |> Integer.to_string() |> String.pad_leading(2, "0") end
+
+    month =
+      (["00"] ++ Enum.map(13..99, &pad.(&1)))
+      |> Enum.map_join(" OR ", &"created_at LIKE '____-#{&1}-%'")
+
+    day =
+      (["00"] ++ Enum.map(32..99, &pad.(&1)))
+      |> Enum.map_join(" OR ", &"created_at LIKE '____-__-#{&1}%'")
+
+    month_day =
+      for {m, d} <- [{"02", "30"}, {"02", "31"}, {"04", "31"}, {"06", "31"}, {"09", "31"}, {"11", "31"}],
+          do: "created_at LIKE '____-#{m}-#{d}%'"
+
+    hour = Enum.map_join(24..99, " OR ", &"created_at LIKE '#{String.duplicate("_", 11)}#{pad.(&1)}:%'")
+    minute = Enum.map_join(60..99, " OR ", &"created_at LIKE '#{String.duplicate("_", 14)}#{pad.(&1)}:%'")
+    second = Enum.map_join(60..99, " OR ", &"created_at LIKE '#{String.duplicate("_", 17)}#{pad.(&1)}%'")
+
+    Enum.join([month, day, Enum.join(month_day, " OR "), hour, minute, second], " OR ")
   end
 
   @doc false
@@ -1391,15 +1499,28 @@ defmodule OmegaHost.Dispatch do
   # ------------------------------------------------------------------
   # XML primitives (xml_hooks.py)
 
+  # F-77/F-82: \r is escaped as a character reference so XML line-end
+  # normalization on parse cannot silently rewrite it to LF — the
+  # envelope/structure text round-trips the original bytes.
   defp xesc(s) do
     s
     |> to_string()
     |> String.replace("&", "&amp;")
     |> String.replace("<", "&lt;")
     |> String.replace(">", "&gt;")
+    |> String.replace("\r", "&#13;")
   end
 
-  defp xattr(s), do: s |> xesc() |> String.replace("\"", "&quot;")
+  # F-82: tab/LF in attribute values would be normalized to spaces by
+  # XML attribute-value normalization (and lost under C14N); escape
+  # them as character references so the intended value round-trips.
+  defp xattr(s) do
+    s
+    |> xesc()
+    |> String.replace("\"", "&quot;")
+    |> String.replace("\t", "&#9;")
+    |> String.replace("\n", "&#10;")
+  end
 
   defp cdata(text), do: "<![CDATA[" <> String.replace(text, "]]>", "]]]]><![CDATA[>") <> "]]>"
 

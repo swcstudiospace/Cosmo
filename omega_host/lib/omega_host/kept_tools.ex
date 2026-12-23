@@ -69,7 +69,23 @@ defmodule OmegaHost.KeptTools do
 
   def run(tool, args, opts) when tool in @tools do
     started = System.monotonic_time(:millisecond)
-    result = dispatch(tool, sanitized_dispatch_args(tool, args, opts))
+
+    # F-79: non-map args (e.g. connector JSON {"args": "x"}) are a clean
+    # refusal, never a crash — and any raise inside dispatch is caught
+    # the same way, so invocation telemetry below always runs.
+    result =
+      if is_map(args) do
+        try do
+          dispatch(tool, sanitized_dispatch_args(tool, args, opts))
+        rescue
+          e -> {:error, "#{tool}: malformed args refused cleanly (#{inspect(e.__struct__)})"}
+        catch
+          kind, reason -> {:error, "#{tool}: malformed args refused cleanly (caught #{kind}: #{inspect(reason)})"}
+        end
+      else
+        {:error, "#{tool} requires args to be an object"}
+      end
+
     elapsed = System.monotonic_time(:millisecond) - started
 
     outcome =
@@ -79,7 +95,7 @@ defmodule OmegaHost.KeptTools do
       end
 
     if Ledger.enabled?() do
-      Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", args["correlation"] || "")
+      Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", correlation_of(args))
     end
 
     result
@@ -486,8 +502,20 @@ defmodule OmegaHost.KeptTools do
     end
   end
 
-  defp put_opt(opts, _key, value) when value in [nil, ""], do: opts
+  # F-83: only nil is absent. An explicit "" (or malformed) caller /
+  # authenticated_caller is kept so Dispatch validation refuses it as
+  # malformed instead of silently dropping the supplied identity.
+  defp put_opt(opts, _key, nil), do: opts
   defp put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
+  defp correlation_of(args) when is_map(args) do
+    case args["correlation"] do
+      c when is_binary(c) -> c
+      _ -> ""
+    end
+  end
+
+  defp correlation_of(_args), do: ""
 
   # For the dispatch tool, strip any caller-asserted identity from
   # args and inject only the authenticated principal supplied by the
@@ -499,10 +527,16 @@ defmodule OmegaHost.KeptTools do
       |> Map.delete("principal")
       |> Map.delete("_authenticated_principal")
 
-    case Keyword.get(opts, :authenticated_caller) || Keyword.get(opts, :principal) do
-      auth when is_binary(auth) and auth != "" -> Map.put(args, "_authenticated_principal", auth)
-      _ -> args
-    end
+    # F-83: an explicitly supplied authenticated principal (even ""
+    # or a malformed non-binary) is propagated, not silently ignored,
+    # so Dispatch refuses it as malformed-auth rather than falling
+    # through to a generic missing-caller path.
+    auth =
+      if Keyword.has_key?(opts, :authenticated_caller),
+        do: Keyword.get(opts, :authenticated_caller),
+        else: Keyword.get(opts, :principal)
+
+    if is_nil(auth), do: args, else: Map.put(args, "_authenticated_principal", auth)
   end
 
   defp sanitized_dispatch_args(_tool, args, _opts), do: args
@@ -561,7 +595,9 @@ defmodule OmegaHost.KeptTools do
   end
 
   defp safe_candidate_segment?(seg) do
-    seg != "" and seg != "~" and byte_size(seg) <= 255 and
+    # F-81: any leading-~ segment ("~", "~user", "~root", ...) is refused,
+    # not just the exact "~", so no downstream ~ expansion can escape.
+    seg != "" and not String.starts_with?(seg, "~") and byte_size(seg) <= 255 and
       not String.starts_with?(seg, ".") and not String.ends_with?(seg, ".") and
       not String.contains?(seg, ":")
   end
@@ -679,10 +715,10 @@ defmodule OmegaHost.KeptTools do
       {:ok, written} ->
         case OmegaHost.Forge.verify(graph_id) do
           {:ok, outcome, report} ->
-            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
+            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report, :ok)}
 
           {:verify_failed, outcome, report} ->
-            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
+            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report, :verify_failed)}
 
           {:error, reason} ->
             {:error, "forge_run: verify failed to run: #{inspect(reason)}"}
@@ -713,13 +749,16 @@ defmodule OmegaHost.KeptTools do
   `"verify_failed"`, so a consumer keying on `state` never mistakes
   a failed candidate for a verified one.
   """
-  def forge_verified_receipt(graph_id, job, written, outcome, report) do
+  # F-80: `state` is verified only when BOTH the verify return tag is
+  # :ok AND the verdict is "pass" — an inconsistent
+  # {:verify_failed, _, report_with_pass} never reports verified.
+  def forge_verified_receipt(graph_id, job, written, outcome, report, verify_tag \\ :ok) do
     %{
       "tool" => "forge_run",
       "candidate_id" => graph_id,
       "kind" => job["kind"],
       "name" => job["name"],
-      "state" => if(report["verdict"] == "pass", do: "verified", else: "verify_failed"),
+      "state" => if(verify_tag == :ok and report["verdict"] == "pass", do: "verified", else: "verify_failed"),
       "candidate_ref" => written["candidate_ref"],
       "verification_outcome" => report["verdict"],
       "checks" => report["checks"],

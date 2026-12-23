@@ -252,4 +252,46 @@ defmodule OmegaHost.DispatchTest do
     assert :done = Dispatch.with_origination_lock(fn -> :done end)
     send(pid, :die)
   end
+
+  test "F-77/F-82: envelope CR escapes as &#13; and attribute tab/LF as character references" do
+    assert {:ok, env} =
+             Dispatch.xml_event_envelope("dsp-1", "dispatch.intent", "op", 2, "2026-12-24T00:00:00+11:00", %{
+               "prompt" => "a\r\nb\rc"
+             })
+
+    assert env =~ "a&#13;\nb&#13;c"
+    refute env =~ "\r"
+
+    assert {:ok, xml} = Dispatch.structure_prompt("dispatch", "work", %{@meta | "caller" => "a\nb\tc"})
+    assert xml =~ ~s(caller="a&#10;b&#9;c")
+  end
+
+  test "F-78: invalid UTF-8 reason is a clean refusal for non-wonder seats" do
+    assert {:error, why} = Dispatch.originate("ember", "work", "k1", caller: "operator", reason: <<255>>)
+    assert why =~ "reason is not valid UTF-8"
+  end
+
+  test "F-76: duplicate completeness requires job.stage seq1 + dispatch.intent seq2, not a raw count" do
+    complete = %{"dispatch_id" => "dsp-1", "correlation_id" => "c1", "status" => "QUEUED", "stage" => "queued"}
+    assert {:ok, {:duplicate, _}} = Dispatch.duplicate_result(complete, [[1, "job.stage"], [2, "dispatch.intent"]])
+    assert {:error, why} = Dispatch.duplicate_result(complete, [[1, "job.stage"], [2, "session.event"]])
+    assert why =~ "incomplete"
+    assert {:error, _} = Dispatch.duplicate_result(complete, [[1, "x"], [2, "y"], [3, "z"]])
+  end
+
+  test "F-75: dispatch_id is caller-scoped and duplicate binding checks caller/seat" do
+    refute Dispatch.dispatch_id_for_idempotency_key("k1", "alice") ==
+             Dispatch.dispatch_id_for_idempotency_key("k1", "bob")
+
+    assert {:error, why} =
+             Dispatch.check_duplicate_binding(%{"caller" => "alice", "tier" => "ember"}, "bob", "ember")
+
+    assert why =~ "different caller"
+
+    assert {:error, why} =
+             Dispatch.check_duplicate_binding(%{"caller" => "alice", "tier" => "ember"}, "alice", "wonder")
+
+    assert why =~ "different seat"
+    assert :ok = Dispatch.check_duplicate_binding(%{"caller" => "alice", "tier" => "ember"}, "alice", "ember")
+  end
 end

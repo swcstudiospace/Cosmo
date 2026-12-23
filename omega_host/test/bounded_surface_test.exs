@@ -236,6 +236,36 @@ defmodule OmegaHost.BoundedSurfaceTest do
     end
   end
 
+  test "F-79/F-81/F-83: non-map args, leading-~ segments, and empty authenticated principal refuse cleanly" do
+    for tool <- ["dispatch", "skill_read", "forge_run"] do
+      assert {:error, _} = KeptTools.run(tool, "x")
+      assert {:error, _} = KeptTools.run(tool, ["x"])
+    end
+
+    spec = %{
+      "kind" => "tool",
+      "name" => "ledger_peek3",
+      "capability" => "Reads one receipt back from the continuum ledger by id.",
+      "answers_gap" => "manual: W3 forge_run test fixture",
+      "category" => "read",
+      "risk_class" => "R0",
+      "contract" => %{"inputs" => ["receipt_id"], "outputs" => ["receipt"]},
+      "verification_plan" => ["unit_tests", "trial_invocation"]
+    }
+
+    for path <- ["~user/evil.ex", "~root/evil.ex", "dir/~evil.ex"] do
+      assert {:error, why} = KeptTools.run("forge_run", %{"spec" => spec, "files" => %{path => "x"}})
+      assert why =~ "relative paths"
+    end
+
+    assert {:error, why} =
+             KeptTools.run("dispatch", %{"seat" => "ember", "task" => "work", "idempotency_key" => "k-empty-auth"},
+               authenticated_caller: ""
+             )
+
+    assert why =~ "caller"
+  end
+
   test "the dispatch bounds are the commissioned ones" do
     assert OmegaHost.Dispatch.max_in_flight() == 3
     assert OmegaHost.Dispatch.max_per_hour() == 10

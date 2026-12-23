@@ -89,6 +89,12 @@ defmodule OmegaHost.KeptToolsTest do
       })
 
     assert passed["state"] == "verified"
+
+    # F-80: tag AND verdict must both pass.
+    inconsistent =
+      KeptTools.forge_verified_receipt("graph-1", job, written, outcome, %{"verdict" => "pass", "checks" => []}, :verify_failed)
+
+    assert inconsistent["state"] == "verify_failed"
   end
 
   test "omega_capacity reports the estate truth: no plan allowlisted (P-1 stands)" do
