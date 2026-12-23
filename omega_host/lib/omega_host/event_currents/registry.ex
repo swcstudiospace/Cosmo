@@ -200,9 +200,9 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "The full subscription node id for an epoch/subscription pair (F-32); a bare `sub-<consumer>` is scoped to the epoch's stream."
   def full_subscription(epoch_node_id, subscription) when is_binary(subscription) do
-    case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+$/, to_string(epoch_node_id)) do
+    case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+\z/, to_string(epoch_node_id)) do
       [_, stream, consumer] when is_binary(stream) ->
-        if valid_segment?(stream) and valid_segment?(consumer) do
+        if valid_segment?(stream) and valid_consumer_segment?(consumer) do
           bare = "sub-" <> consumer
           if subscription == bare or subscription == "event-currents/#{stream}/#{bare}", do: "event-currents/#{stream}/#{bare}", else: subscription
         else
@@ -257,6 +257,18 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   def valid_segment?(_value), do: false
 
+  # F-23: a consumer segment must not itself end in `-<digits>` —
+  # epoch leaves are parsed as `epoch-<consumer>-<n>` with a greedy
+  # consumer capture, so `epoch-billing-1-200` is ambiguous (consumer
+  # "billing-1" epoch 200 vs consumer "billing" with a stray suffix).
+  # Rejecting the suffix at every consumer parse site makes the split
+  # unique; plain valid_segment?/1 is unchanged for other segments.
+  def valid_consumer_segment?(value) when is_binary(value) do
+    valid_segment?(value) and not Regex.match?(~r/-\d+\z/, value)
+  end
+
+  def valid_consumer_segment?(_value), do: false
+
   @owner_credentials Application.compile_env(:omega_host, :event_currents_owner_credentials, %{})
   @stream_owners Application.compile_env(:omega_host, :event_currents_stream_owners, %{})
 
@@ -276,8 +288,12 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp stream_owner_authenticated?(row, opts) do
     if Ledger.enabled?() do
       token = if is_list(opts), do: Keyword.get(opts, :owner_token)
-      credentials = @owner_credentials
-      stream_owners = @stream_owners
+      # F-34: runtime config (config/runtime.exs) wins over the
+      # compile-time snapshot so releases built before runtime
+      # config exists can still authenticate; compile env is the
+      # fallback when no runtime value is set.
+      credentials = Application.get_env(:omega_host, :event_currents_owner_credentials, @owner_credentials)
+      stream_owners = Application.get_env(:omega_host, :event_currents_stream_owners, @stream_owners)
       stored = is_map(credentials) && credentials[row["owner"]]
       authorised = is_map(stream_owners) && stream_owners[row["stream_id"]]
 
@@ -441,9 +457,9 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   defp validate_checkpoint_row(row) do
     expected =
-      case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+$/, to_string(row["epoch_node_id"])) do
+      case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+\z/, to_string(row["epoch_node_id"])) do
         [_, stream, consumer] when true ->
-          if valid_segment?(stream) and valid_segment?(consumer),
+          if valid_segment?(stream) and valid_consumer_segment?(consumer),
             do: {"sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"},
             else: nil
 
@@ -466,6 +482,16 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
+  # F-30: window_start is proven by persisted rows, not the
+  # caller's row/detail: genesis => 0, else predecessor's seq.
+  defp expected_window_start(row) do
+    case predecessor_for(row["subscription"], to_int(row["consumer_seq"]), row["epoch_node_id"]) do
+      {:ok, pred} -> pred["consumer_seq"]
+      :none -> 0
+      _ -> :unreadable
+    end
+  end
+
   # A proven row may only be written against an existing verifier
   # receipt+outcome bound to this epoch with matching observed
   # sequences (fail closed when the plane is disabled/unreadable).
@@ -484,8 +510,8 @@ defmodule OmegaHost.EventCurrents.Registry do
          {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
          true <- detail["epoch_node_id"] == epoch,
          true <- is_integer(detail["window_start"]) and detail["window_start"] >= 0 and
-                   is_integer(row["window_start"]) and row["window_start"] >= 0 and
-                   row["window_start"] == detail["window_start"],
+                   (is_nil(row["window_start"]) or row["window_start"] == detail["window_start"]) and
+                   expected_window_start(row) == detail["window_start"],
          # F-66: detail seqs must be integers, never float-truncated.
          true <- is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and
                    detail["observed_stream_seq"] == to_int(row["stream_seq"]) and
@@ -672,25 +698,27 @@ defmodule OmegaHost.EventCurrents.Registry do
     # would share a predecessor sequence across every stream with
     # the same consumer. Fail closed (match nothing) unless an
     # epoch hint or a full-form subscription supplies the stream.
-    bare_unscoped? =
-      is_binary(subscription) and subscription == bare and
-        is_nil(stream_hint(epoch_hint)) and valid_segment?(bare)
-
     sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
 
+    # F-24: fail closed unless a valid stream scope is derivable.
+    # An epoch hint, when present, is authoritative even if invalid;
+    # otherwise the subscription itself must supply a valid stream
+    # (a bare sub-<consumer> with no hint can never be scoped, and
+    # an invalid stream segment must never fall through to the
+    # unfiltered subscription-only SQL).
+    hint_stream = stream_hint(epoch_hint)
+    scoped_stream = hint_stream || stream
+
     cond do
-      bare_unscoped? ->
+      is_binary(epoch_hint) and epoch_hint != "" and is_nil(hint_stream) ->
         sub_sql <> " AND 1 = 0"
 
-      stream && valid_segment?(stream) ->
-        # F-6: exact prefix via substr equality — no LIKE, so `%`/`_`/`\`
-        # in a segment can never wildcard-match another stream, and no
-        # dialect-dependent double-escaping of the ESCAPE literal.
-        prefix = "event-currents/#{stream}/"
+      is_binary(scoped_stream) and valid_segment?(scoped_stream) ->
+        prefix = "event-currents/#{scoped_stream}/"
         sub_sql <> " AND substr(epoch_node_id, 1, #{String.length(prefix)}) = #{lit(prefix)}"
 
       true ->
-        if stream, do: sub_sql <> " AND 1 = 0", else: sub_sql
+        sub_sql <> " AND 1 = 0"
     end
   end
 

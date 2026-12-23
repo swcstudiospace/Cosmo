@@ -69,12 +69,9 @@ defmodule OmegaHost.Continuum.Driver do
   # F-7: epoch-only LAND enforced at the driver layer too — a direct
   # Driver.transition/2 LAND for a currents stream/subscription/relay
   # node is refused before touching the node, not only in facades.
-  defp currents_epoch?(node_id) do
-    case Regex.run(~r/^event-currents\/([^\s\/\.\*\>%\\=@]+)\/epoch-([^\s\/\.\*\>%\\=@]+)-(\d+)$/, to_string(node_id)) do
-      [_, _, _, _] -> true
-      _ -> false
-    end
-  end
+  # F-26: single epoch classification source (facade/target parsing),
+  # anchored so a trailing newline cannot desync Driver from facade.
+  defp currents_epoch?(node_id), do: OmegaHost.EventCurrents.epoch_node?(to_string(node_id))
 
   defp currents_non_epoch_land?(node_id), do: String.starts_with?(to_string(node_id), "event-currents/") and not currents_epoch?(node_id)
 
@@ -86,9 +83,12 @@ defmodule OmegaHost.Continuum.Driver do
       # F-4: a currents epoch LAND here must carry the same proven
       # checkpoint binding the facades enforce — resolvable evidence
       # alone never lands an epoch, bypassable or not.
-      currents_epoch?(node_id) and
-          not OmegaHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, ref) ->
-        {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
+      currents_epoch?(node_id) ->
+        case OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, ref) do
+          :bound -> :ok
+          :unreadable -> {:error, {:evidence_unreadable, node_id}}
+          :unbound -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
+        end
 
       true ->
         case Ledger.resolve_evidence(ref) do
@@ -215,6 +215,9 @@ defmodule OmegaHost.Continuum.Driver do
     if event["type"] == "LAND" and currents_non_epoch_land?(node_id) do
       %{"event" => event["type"], "refused" => true, "why" => "only epoch nodes LAND in event currents (#{node_id})"}
     else if event["type"] == "LAND" and currents_epoch?(node_id) and
+             OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, event["evidenceRef"]) == :unreadable do
+      raise RuntimeError, "evidence unreadable for #{node_id} (cannot prove refusal)"
+    else if event["type"] == "LAND" and currents_epoch?(node_id) and
              not OmegaHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, event["evidenceRef"]) do
       %{"event" => event["type"], "refused" => true, "why" => "no proven checkpoint bound to #{node_id} under this evidence ref"}
     else if event["type"] == "LAND" and Ledger.resolve_evidence(event["evidenceRef"]) == :unresolvable do
@@ -232,6 +235,7 @@ defmodule OmegaHost.Continuum.Driver do
           raise RuntimeError,
                 "conformance violation: #{node_id} event #{event["type"]} was expected to be refused but LANDED"
       end
+    end
     end
     end
     end

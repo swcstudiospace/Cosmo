@@ -106,10 +106,19 @@ defmodule OmegaHost.EventCurrents do
   def node_types, do: @node_types
 
   def stream_node(stream), do: graph_id(stream) <> "/stream"
-  def subscription_node(stream, consumer), do: graph_id(stream) <> "/sub-" <> segment!(consumer, "consumer")
+  def subscription_node(stream, consumer), do: graph_id(stream) <> "/sub-" <> consumer_segment!(consumer)
 
   def epoch_node(stream, consumer, n) when is_integer(n) and n >= 0,
-    do: graph_id(stream) <> "/epoch-" <> segment!(consumer, "consumer") <> "-" <> Integer.to_string(n)
+    do: graph_id(stream) <> "/epoch-" <> consumer_segment!(consumer) <> "-" <> Integer.to_string(n)
+
+  # F-23: consumers ending in -<digits> would make the epoch split ambiguous.
+  defp consumer_segment!(value) do
+    if Registry.valid_consumer_segment?(value) do
+      value
+    else
+      raise ArgumentError, "invalid consumer segment for event-currents id: #{inspect(value)}"
+    end
+  end
 
   def epoch_node(_stream, _consumer, n),
     do: raise(ArgumentError, "epoch number must be a non-negative integer: #{inspect(n)}")
@@ -148,9 +157,9 @@ defmodule OmegaHost.EventCurrents do
         suffix = Regex.run(~r/^sub-(.+)$/, leaf, capture: :all_but_first) |> hd()
         if Registry.valid_segment?(suffix), do: "subscription", else: nil
 
-      Regex.match?(~r/^epoch-(.+)-(\d+)$/, leaf) ->
-        consumer = Regex.run(~r/^epoch-(.+)-(\d+)$/, leaf, capture: :all_but_first) |> hd()
-        if Registry.valid_segment?(consumer), do: "epoch", else: nil
+      Regex.match?(~r/^epoch-(.+)-(\d+)\z/, leaf) ->
+        consumer = Regex.run(~r/^epoch-(.+)-(\d+)\z/, leaf, capture: :all_but_first) |> hd()
+        if Registry.valid_consumer_segment?(consumer), do: "epoch", else: nil
 
       Regex.match?(~r/^relay-(.+)$/, leaf) ->
         suffix = Regex.run(~r/^relay-(.+)$/, leaf, capture: :all_but_first) |> hd()
@@ -392,7 +401,8 @@ defmodule OmegaHost.EventCurrents do
            ]) ++
         (if pre_existing.stream_policy,
            do: [],
-           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"]) ++
+           # F-33: only delete a policy exactly as this call declared it.
+           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}' AND evidence_policy = '#{Ledger.esc(@evidence_policy)}' AND declared_by = 'omega-host-event-currents'"]) ++
         [
           "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
             "AND graph_id = '#{Ledger.esc(row["graph_id"])}'"
@@ -542,7 +552,8 @@ defmodule OmegaHost.EventCurrents do
                             "node is landed — restore the evidence, do not retry as unlanded"
 
                         Logger.warning(warning)
-                        {:error, {:evidence_lost_after_land, node_id, record, other}}
+                        # F-32: keep land/2's {:ok,_}|{:refused,_} contract.
+                        {:refused, {:evidence_lost_after_land, node_id, record, other}}
                     end
 
                   other ->
@@ -842,7 +853,7 @@ defmodule OmegaHost.EventCurrents do
                         consume_error -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
                       end
 
-                    {:error, {:evidence_lost_after_land, _node, record, _other}} = lost ->
+                    {:refused, {:evidence_lost_after_land, _node, record, _other}} = lost ->
                       # F-12: post-LAND evidence loss is an error, never
                       # a clean ok (seed cap already revoked by land/2;
                       # never roll back a landed epoch).
@@ -940,7 +951,16 @@ defmodule OmegaHost.EventCurrents do
          |> Map.put("epoch_node_id", node_id)
          |> Map.put("subscription", subscription)
          |> Map.put("stream_subject", subject || stream)
-         |> Map.put("subject_pattern", stream_row && stream_row["subject_pattern"])}
+         |> Map.put("subject_pattern", stream_row && stream_row["subject_pattern"])
+         # F-35: normalise seq-map keys once at this bind boundary.
+         |> Map.update("claimed", %{}, fn
+           %{} = m -> stringify_keys(m)
+           _ -> %{}
+         end)
+         |> Map.update("observed", %{}, fn
+           %{} = m -> stringify_keys(m)
+           _ -> %{}
+         end)}
     end
   end
 
@@ -1084,14 +1104,23 @@ defmodule OmegaHost.EventCurrents do
     # prefix (no LIKE) so `_`/`%` in a segment cannot spoof a prefix.
     prefix = "event-currents/" <> stream_id <> "/"
 
+    # F-25: any checkpoint, snapshot or transition under the stream
+    # blocks undefine — otherwise a re-define resurrects old machines.
     in_use? =
-      case Ledger.query(
-             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE substr(epoch_node_id, 1, #{String.length(prefix)}) = '#{Ledger.esc(prefix)}'"
-           ) do
-        {:ok, [[count]]} when is_integer(count) -> count > 0
-        {:ok, [[count]]} -> to_string(count) not in ["0", ""]
-        _ -> true
-      end
+      Enum.any?(
+        [
+          "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE substr(epoch_node_id, 1, #{String.length(prefix)}) = '#{Ledger.esc(prefix)}'",
+          "SELECT COUNT(*) FROM continuum_snapshots WHERE substr(node_id, 1, #{String.length(prefix)}) = '#{Ledger.esc(prefix)}'",
+          "SELECT COUNT(*) FROM continuum_transitions WHERE substr(node_id, 1, #{String.length(prefix)}) = '#{Ledger.esc(prefix)}'"
+        ],
+        fn sql ->
+          case Ledger.query(sql) do
+            {:ok, [[count]]} when is_integer(count) -> count > 0
+            {:ok, [[count]]} -> to_string(count) not in ["0", ""]
+            _ -> true
+          end
+        end
+      )
 
     stream_row =
       case Registry.fetch_stream(stream_id) do

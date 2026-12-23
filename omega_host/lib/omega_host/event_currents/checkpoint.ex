@@ -78,14 +78,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp previous_seqs_ok?(%{} = p), do: non_neg_int?(p["consumer_seq"]) and non_neg_int?(p["stream_seq"])
   defp previous_seqs_ok?(_), do: false
 
+  # F-35: string keys only at this layer — atom-key maps are
+  # normalised once at the bind boundary, never silently here.
   defp seq_maps_match?(claimed, observed) do
-    norm = fn m -> Map.new(m, fn {k, v} -> {to_string(k), v} end) end
-    c = norm.(claimed)
-    o = norm.(observed)
-
-    Map.keys(c) |> Enum.sort() == ["consumer_seq", "stream_seq"] and
-      Map.keys(o) |> Enum.sort() == ["consumer_seq", "stream_seq"] and
-      c == o
+    Map.keys(claimed) |> Enum.sort() == ["consumer_seq", "stream_seq"] and
+      Map.keys(observed) |> Enum.sort() == ["consumer_seq", "stream_seq"] and
+      claimed == observed
   end
 
   def monotonicity_check(nil, window_start, consumer_seq) do
@@ -187,10 +185,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     gap = if is_integer(window_end) and is_integer(observed["consumer_seq"]), do: window_end - observed["consumer_seq"]
 
     mono =
+      # F-35: monotonicity_check/3 already refuses genesis ws != 0.
       case monotonicity_check(input["previous"], window_start, observed["consumer_seq"]) do
-        # Genesis: with no predecessor the window must start at 0 —
-        # previous=nil never silently skips monotonicity.
-        :ok -> if(input["previous"] == nil and window_start != 0, do: "fail", else: "pass")
+        :ok -> "pass"
         {:refused, _why} -> "fail"
       end
 
@@ -283,8 +280,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     case String.split(node_id, "/") do
       ["event-currents", stream, leaf] when stream != "" ->
         if Registry.valid_segment?(stream) do
-          case Regex.run(~r/^epoch-(.+)-(\d+)$/, leaf) do
-            [_, consumer, _n] -> if Registry.valid_segment?(consumer), do: {stream, consumer}, else: nil
+          case Regex.run(~r/^epoch-(.+)-(\d+)\z/, leaf) do
+            [_, consumer, _n] -> if Registry.valid_consumer_segment?(consumer), do: {stream, consumer}, else: nil
             _ -> nil
           end
         else
@@ -526,17 +523,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             case insert_checkpoint_row(verification["checkpoint"], capability) do
               :ok -> {:ok, %{written | checkpoint: not is_nil(verification["checkpoint"])}}
               {:error, _} = error ->
-                # F-3: a concurrent insert for this same receipt may
-                # have won; mark its row written so compensation
-                # deletes it with this call's outcome/receipt rather
-                # than orphaning a proven checkpoint.
-                orphan? =
-                  case Registry.fetch_checkpoint(node_id) do
-                    {:ok, row} -> row["receipt_id"] == receipt_id
-                    _ -> false
-                  end
-
-                {:error, error, if(orphan?, do: %{written | checkpoint: true}, else: written)}
+                # F-28: never claim a winner's checkpoint as written;
+                # compensation deletes only rows this call inserted.
+                {:error, error, written}
             end
 
           {:error, _} = error ->
@@ -682,17 +671,22 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             %{"epoch_node_id" => node_id, "stream_subject" => nil, "subscription" => nil}
         end
 
+      # F-27: bind by epoch id (unambiguous stream+consumer) and
+      # never invoke the observer for nil/unbound derivations.
       detail_bound? =
         case derived do
           {stream, full_sub, bare} ->
-            detail["subscription"] in [full_sub, bare] and is_binary(detail["stream_subject"]) and
+            detail["epoch_node_id"] == node_id and detail["subscription"] in [full_sub, bare] and
+              is_binary(detail["stream_subject"]) and
               (detail["stream_subject"] == stream or String.starts_with?(detail["stream_subject"], stream <> "."))
 
           _ ->
             false
         end
 
-      _ = detail_bound?
+      if not detail_bound? do
+        {:error, :evidence_not_bound_to_target}
+      else
 
       # F-2: never shortcut to a caller-supplied cached position
       # (:observed_position) — the trusted observer is always invoked
@@ -739,6 +733,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
         true ->
           :ok
+      end
       end
     else
       if is_function(fun),
@@ -1033,19 +1028,54 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     Ledger.enabled?() and live_checkpoint_bound?(node_id, evidence_ref, [])
   end
 
+  # F-31: distinguish transient unreadable evidence from unbound.
+  def checkpoint_bound_status(node_id, evidence_ref) do
+    cond do
+      not Ledger.enabled?() ->
+        :unbound
+
+      checkpoint_bound?(node_id, evidence_ref) ->
+        :bound
+
+      true ->
+        unreadable? =
+          case LandGuard.outcome_id_from_ref(evidence_ref) do
+            id when is_binary(id) ->
+              match?({:error, _}, Registry.fetch_checkpoint(node_id)) or
+                match?({:error, _}, Store.fetch_outcome(id)) or
+                match?({:error, _}, Ledger.fetch_receipt(id))
+
+            _ ->
+              false
+          end
+
+        if unreadable?, do: :unreadable, else: :unbound
+    end
+  end
+
   @doc false
   # F-6: revoke the seed cap at the moment of a successful LAND,
   # whoever drove it (facade or pure land/3), so it cannot survive
   # as a post-landing rollback credential. Internal only: callers
   # invoke it solely after LAND has committed.
   def revoke_seed_capability_after_landing(node_id, evidence_ref) do
-    if Ledger.enabled?() do
+    # F-29: only revoke after a proven LAND bound to this receipt,
+    # never on mere invocation (pre-land/concurrent depletions).
+    if Ledger.enabled?() and Registry.landed?(node_id) do
       case LandGuard.outcome_id_from_ref(evidence_ref) do
         id when is_binary(id) ->
-          _ =
-            Ledger.exec(
-              "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(id)} AND node_id = #{lit(node_id)}"
-            )
+          bound? =
+            case Registry.fetch_checkpoint(node_id) do
+              {:ok, row} -> row["receipt_id"] == id
+              _ -> false
+            end
+
+          if bound? do
+            _ =
+              Ledger.exec(
+                "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(id)} AND node_id = #{lit(node_id)}"
+              )
+          end
 
           :ok
 
@@ -1179,8 +1209,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       # deletes can be fully restored, not just the checkpoint.
       captured =
         if written.checkpoint do
+          # F-28: only this receipt's row may be captured/restored.
           case Registry.fetch_checkpoint(node_id) do
-            {:ok, row} -> row
+            {:ok, %{"receipt_id" => ^receipt_id} = row} -> row
             _ -> nil
           end
         end
@@ -1249,12 +1280,17 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # outcome/receipt deletes may already have removed the rows
   # Registry.insert_checkpoint/1 requires for its verifier check.
   defp restore_evidence(captured_outcome, captured_receipt, captured_checkpoint, receipt_id, node_id, written) do
-    results =
-      [
-        restore_outcome(captured_outcome, written.outcome, receipt_id, node_id, captured_checkpoint),
-        restore_receipt(captured_receipt, written.receipt, node_id, captured_checkpoint),
-        restore_checkpoint(captured_checkpoint, receipt_id)
-      ]
+    outcome_result = restore_outcome(captured_outcome, written.outcome, receipt_id, node_id, captured_checkpoint)
+    receipt_result = restore_receipt(captured_receipt, written.receipt, node_id, captured_checkpoint)
+
+    # F-28: never resurrect a checkpoint without its pass outcome+receipt.
+    checkpoint_result =
+      if written.checkpoint and not is_nil(captured_checkpoint) and
+           (outcome_result != :ok or receipt_result != :ok),
+         do: {:error, :checkpoint_restore_without_pass_evidence},
+         else: restore_checkpoint(captured_checkpoint, receipt_id)
+
+    results = [outcome_result, receipt_result, checkpoint_result]
 
     failures = Enum.reject(results, &(&1 == :ok))
     if failures == [], do: :ok, else: {:error, {:restore_failed, failures}}
