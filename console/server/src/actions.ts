@@ -18,6 +18,24 @@ import { and, asc, desc, eq, gt, gte, inArray, sql } from "drizzle-orm";
 import type { BatchItem } from "drizzle-orm/batch";
 import * as schema from "./schema";
 import { planeGetShellPrefs, planeSaveShellPrefs } from "./plane";
+import vendoredRegistriesIndex from "../../registries/index.json";
+import {
+  buildEnteredStatusSteps,
+  claimWindowStart,
+  deriveStatusFromWaveAggregate,
+  emptyEntryAggregate,
+  emptyWaveAggregate,
+  findEnteredStatuses,
+  flattenNoteText,
+  lastActivityFromAggregate,
+  parseTaskStatusOverride,
+  parseWaveTransition,
+  sanitizeStructuredText,
+  toolCallStatsFromAggregate,
+  waveTransitionMatches,
+  type EntryAggregate,
+  type WaveAggregate,
+} from "./logic";
 
 type TaskRow = typeof schema.tasks.$inferSelect;
 type WaveRow = typeof schema.waves.$inferSelect;
