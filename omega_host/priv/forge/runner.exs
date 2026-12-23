@@ -98,7 +98,8 @@ case mode do
       mod =
         Enum.find(mods, fn m ->
           function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id
-        end) || hd(mods)
+        end) ||
+          raise("no compiled module declares __forge__ name #{inspect(artefact_id)} — refusing to invoke a fallback module")
 
       case apply(mod, :run, [invoke_args]) do
         {:ok, out} when is_map(out) ->

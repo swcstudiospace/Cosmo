@@ -62,6 +62,7 @@ defmodule OmegaHost.Forge.Registry do
       OmegaHost.Forge.Verifier.invoke_candidate(dir, tool, args)
     else
       {:error, _} = error -> error
+      :none -> {:error, "forged tool #{tool} is not registered"}
     end
   end
 

@@ -185,7 +185,7 @@ defmodule OmegaHost.Learning.Store do
 
     case {result, alter_result, probe} do
       {:ok, :ok, {:ok, _}} -> :ok
-      {:error, _, _} = error -> error
+      {:error, reason, _} -> {:error, reason}
       {_, {:error, _} = error, _} -> error
       {_, _, {:error, _} = error} -> error
       _ -> :ok

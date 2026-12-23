@@ -360,6 +360,11 @@ defmodule OmegaHost.Forge do
       Enum.any?(Map.keys(files), &bad_candidate_path?/1) ->
         {:error, "candidate paths must be relative, inside the staging area, and carry no .git component"}
 
+      Enum.any?(Map.values(files), fn content ->
+        not (is_binary(content) or (is_list(content) and valid_iodata?(content)))
+      end) ->
+        {:error, "candidate file contents must be binary or iodata"}
+
       job["kind"] == "tool" and not Map.has_key?(files, job["name"] <> ".ex") ->
         {:error, "a tool candidate must stage its module file #{job["name"]}.ex"}
 
@@ -467,6 +472,13 @@ defmodule OmegaHost.Forge do
   end
 
   defp bad_candidate_path?(_path), do: true
+
+  defp valid_iodata?(iodata) when is_list(iodata),
+    do: Enum.all?(iodata, &valid_iodata?/1)
+
+  defp valid_iodata?(byte) when is_integer(byte), do: byte in 0..255
+  defp valid_iodata?(bin) when is_binary(bin), do: true
+  defp valid_iodata?(_other), do: false
 
   defp maybe_commit(_dir, _job, "discard"), do: :ok
 
@@ -664,23 +676,25 @@ defmodule OmegaHost.Forge do
             graph_id
           )
 
-        {:ok, outcome} =
-          record_stage_outcome(graph_id, "register", "verifier", "forge-skill-host-leg", "pass", [
-            "ledger://receipts/" <> handoff_id
-          ])
+        case Harness.hold(
+               node,
+               "pending external gate: skill registration completes in Substrate's propose→PR pipeline (human merge) — design §5.1"
+             ) do
+          {:ok, _} ->
+            {:held_external_gate,
+             %{
+               "graph_id" => graph_id,
+               "node_id" => node,
+               "stage" => "register",
+               "state" => "held",
+               "registry_state" => "shadow",
+               "handoff_receipt" => handoff_id,
+               "external_handoff_receipt" => handoff_id
+             }}
 
-        {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
-
-        {:ok,
-         %{
-           "graph_id" => graph_id,
-           "node_id" => node,
-           "stage" => "register",
-           "state" => "landed",
-           "registry_state" => "shadow",
-           "external_handoff_receipt" => handoff_id,
-           "outcome_id" => outcome["outcome_id"]
-         }}
+          other ->
+            other
+        end
       else
         question =
           "§7.4 registration (category #{job["category"]}, risk #{job["risk_class"] || "R0"}): register forged tool " <>
@@ -969,6 +983,9 @@ defmodule OmegaHost.Forge do
           else
             {:held, %{"graph_id" => graph_id, "stage" => "promote", "state" => "held"}}
           end
+
+        other ->
+          other
       end
     end
   end

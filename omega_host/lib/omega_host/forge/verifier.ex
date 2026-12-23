@@ -259,6 +259,33 @@ defmodule OmegaHost.Forge.Verifier do
   end
 
   defp run_leg("trial_invocation", "tool", job, dir) do
+    case forge_name_matches?(job, dir) do
+      {:error, reason} ->
+        leg("trial_invocation", "fail", reason)
+
+      :ok ->
+        trial_leg(job, dir)
+    end
+  end
+
+  # The fixture-named module the trial runs must be the module
+  # production invoke will select: one declaring __forge__ with
+  # name == the job's artefact id (runner "compile" mode reports it).
+  defp forge_name_matches?(job, dir) do
+    case run_runner(dir, "compile") do
+      {:ok, %{"forge_name" => name}} when name == job["name"] and name != "" ->
+        :ok
+
+      {:ok, %{"forge_name" => name}} ->
+        {:error,
+         "__forge__ name #{inspect(name)} does not match job artefact #{inspect(job["name"])} — refusing to verify a fixture module production invoke would not select"}
+
+      {:error, reason} ->
+        {:error, "__forge__ metadata check failed: #{inspect(reason)}"}
+    end
+  end
+
+  defp trial_leg(job, dir) do
     case run_runner(dir, "trial") do
       {:ok, %{"outcome" => "ok"} = result} ->
         expected = contract_output_names(job)
