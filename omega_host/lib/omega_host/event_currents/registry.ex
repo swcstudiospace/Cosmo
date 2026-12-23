@@ -689,7 +689,8 @@ defmodule OmegaHost.EventCurrents.Registry do
     receipt_id = row["receipt_id"]
     expected_ref = "checkpoint:#{epoch}@consumer_seq=#{row["consumer_seq"]}"
 
-    with {:ok, outcome} <- Store.fetch_outcome(receipt_id),
+    with true <- landed?(epoch),
+         {:ok, outcome} <- Store.fetch_outcome(receipt_id),
          true <- outcome["node_id"] == epoch and outcome["episode_id"] == epoch and
                    outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"] and
                    expected_ref in (outcome["evidence_refs"] || []),
@@ -707,6 +708,28 @@ defmodule OmegaHost.EventCurrents.Registry do
   end
 
   def proven_predecessor?(_row), do: false
+
+  @doc "True only with positive LAND proof for this epoch: a LAND transition or a landed snapshot. Seeded-but-unlanded rows are not landed."
+  def landed?(epoch) when is_binary(epoch) and epoch != "" do
+    from_transition =
+      case Ledger.transitions(epoch) do
+        {:ok, transitions} -> Enum.any?(transitions, &(&1["event"] == "LAND"))
+        _ -> false
+      end
+
+    from_snapshot =
+      case Ledger.fetch_snapshot_row(epoch) do
+        {:ok, {state, snapshot}} ->
+          state == "landed" or snapshot["value"] == "landed" or snapshot["status"] == "done"
+
+        _ ->
+          false
+      end
+
+    from_transition or from_snapshot
+  end
+
+  def landed?(_epoch), do: false
 
   defp stream_hint(value) when is_binary(value) do
     case String.split(value, "/") do

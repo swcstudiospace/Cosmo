@@ -488,6 +488,24 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     refute Checkpoint.trusted_observer?(nil)
   end
 
+  test "round-1 F-1/F-3: a seeded-but-unlanded row is never a proven predecessor; caller funs are not live credentials" do
+    alias OmegaHost.EventCurrents.Registry
+
+    row = %{
+      "epoch_node_id" => "event-currents/orders-r1f1/epoch-consumerx-1",
+      "subscription" => "event-currents/orders-r1f1/sub-consumerx",
+      "stream_seq" => 10,
+      "consumer_seq" => 10,
+      "receipt_id" => "currents-ckpt-r1f1-unlanded"
+    }
+
+    refute Registry.landed?(row["epoch_node_id"])
+    refute Registry.proven_predecessor?(row)
+    # An external MFA fun a caller constructs itself is copyable and
+    # is not, by presentation alone, the independent observer.
+    refute Checkpoint.trusted_observer?(&Checkpoint.verify/1)
+  end
+
   test "F-1/F-2/F-3/F-12: invalid segments, stream_seq-less predecessor, non-genesis window, float seqs all fail" do
     assert Checkpoint.epoch_parts("event-currents/a%/epoch-x-1") == nil
     assert Checkpoint.epoch_parts("event-currents/../epoch-x-1") == nil

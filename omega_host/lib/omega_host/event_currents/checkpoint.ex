@@ -457,9 +457,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                       {:error, {:compensation_failed, reason, compensation}}
 
                     {:refused, _} = compensation ->
-                      # F-3: evidence retained (e.g. successor-seeded) —
-                      # consume the cap so it cannot be reused later.
-                      _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
+                      # Evidence retained: keep the cap so the holder
+                      # can retry rollback later; never consume on refusal.
                       {:error, {:compensation_failed, reason, compensation}}
                   end
               end
@@ -522,6 +521,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     trusted = @trusted_observer
 
     cond do
+      # Live, a fun presented by a caller is never proof of
+      # independence — only the internally resolved configured
+      # observer (configured_observer_fun/0, never handed out) is
+      # invoked. Equality/MFA identity of a presented fun is copyable.
+      Ledger.enabled?() -> false
       is_function(trusted) -> trusted == fun
       is_tuple(trusted) ->
         # F-2: a 2-tuple is not trusted (arity must be explicit), and
@@ -564,6 +568,38 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   def verify_independent_position(verification, node_id, opts \\ []),
     do: independent_position_ok?(verification, node_id, Keyword.delete(opts, :observed_position))
 
+  @doc false
+  # Live independent read for EventCurrents.verify_and_land_epoch/3:
+  # resolves and invokes only the internally configured observer —
+  # the caller supplies no fun and gains no copyable credential.
+  def read_configured_position(node_id, input) do
+    case configured_observer_fun() do
+      fun when is_function(fun) ->
+        result =
+          try do
+            case Function.info(fun, :arity) do
+              {:arity, 2} -> fun.(node_id, input)
+              {:arity, 1} -> fun.(input)
+              {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+            end
+          rescue
+            e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
+          catch
+            kind, term -> {:error, {:observer_caught, kind, term}}
+          end
+
+        case result do
+          {:ok, %{} = observed} -> {:ok, Map.new(observed, fn {k, v} -> {to_string(k), v} end)}
+          %{} = observed -> {:ok, Map.new(observed, fn {k, v} -> {to_string(k), v} end)}
+          {:error, _} = error -> error
+          other -> {:error, {:no_position, other}}
+        end
+
+      _ ->
+        {:error, :independent_position_read_required}
+    end
+  end
+
   # Minting evidence requires an independent position read agreeing
   # with the verification detail — a caller-built map alone never
   # suffices on the live plane (F-15).
@@ -582,7 +618,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           configured_observer_fun()
       end
 
-    if is_function(fun) and trusted_observer?(fun) do
+    # Live, `fun` was resolved internally above (configured_observer_fun/0),
+    # trusted by construction; plane-disabled it must pass trusted_observer?/1.
+    if is_function(fun) and (Ledger.enabled?() or trusted_observer?(fun)) do
       detail = verification["detail"] || %{}
 
       # F-42: hand the observer no claimed/observed positions to
@@ -921,13 +959,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               e
 
             {:refused, _} = r ->
-              # F-3: a successor-blocked (or otherwise refused) rollback
-              # retains the evidence as the successor's predecessor
-              # proof, so consume the seed cap terminally — the aborted
-              # epoch's capability must not survive for a late rollback
-              # or reuse (its LAND is separately gated by the F-1 fresh
-              # observer re-read).
-              _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
+              # Never consume the capability on a refused rollback:
+              # the holder must retain a later retry path (F-90).
               r
           end
       end
@@ -982,39 +1015,27 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         |> append_delete(written.receipt, "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <> guard)
         |> append_delete(written.checkpoint, checkpoint_delete_sql(receipt_id, node_id, captured, guard))
 
-      # F-4: never delete a checkpoint a successor already seeded
-      # against — it is that successor's proven predecessor.
-      successor_seeded? = written.checkpoint && not is_nil(captured) && has_seeded_successor?(captured)
+      # An unlanded epoch may be rolled back even when a successor
+      # was seeded against it: with the LANDED requirement in
+      # Registry.proven_predecessor?/1 that successor cannot LAND on
+      # this aborted anchor, and retaining the rows (and consuming
+      # the cap) would make the anchor permanent. Deleting the
+      # predecessor fail-closes the successor (monotonicity no longer
+      # reproduces) instead of stranding cleanup forever.
+      failures = deletes |> Enum.map(&Ledger.exec/1) |> Enum.reject(&(&1 == :ok))
 
-      failures =
-        if successor_seeded?,
-          do: [],
-          else: deletes |> Enum.map(&Ledger.exec/1) |> Enum.reject(&(&1 == :ok))
-
-      # F-3: a successor seeded after the pre-check blocks the
-      # checkpoint DELETE (zero rows, exec :ok) after outcome/receipt
-      # already went — never report :ok (which would consume the cap
-      # and strand the successor's predecessor proof). Restore the
-      # deleted outcome/receipt and refuse instead.
       checkpoint_blocked? =
-        written.checkpoint && not is_nil(captured) &&
+        written.checkpoint && not is_nil(captured) && not_landed?(node_id) &&
           case Registry.fetch_checkpoint(node_id) do
             {:ok, row} -> row["receipt_id"] == receipt_id
             _ -> false
           end
 
       cond do
-        successor_seeded? ->
-          {:refused, "cannot rollback #{node_id}: a successor checkpoint was already seeded against it; evidence is append-only"}
-
         failures != [] -> {:error, {:rollback_failed, length(failures)}}
         checkpoint_blocked? ->
           case restore_evidence(captured_outcome, captured_receipt, captured, receipt_id, node_id, written) do
-            :ok ->
-              if not_landed?(node_id),
-                do: {:refused, "cannot rollback #{node_id}: a successor checkpoint was already seeded against it; evidence is append-only"},
-                else: {:error, :landed_during_rollback}
-
+            :ok -> {:error, {:rollback_failed, :checkpoint_not_deleted}}
             {:error, _} = error -> error
           end
         not not_landed?(node_id) ->
@@ -1115,7 +1136,6 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     # binding before resurrecting a captured checkpoint row.
     valid? =
       is_map(row) and non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]) and
-        not has_seeded_successor?(row) and
         row["receipt_id"] == receipt_id and
         (case epoch_parts(row["epoch_node_id"]) do
            {stream, consumer} -> row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"]
@@ -1155,17 +1175,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     full = captured["subscription"]
     bare = if consumer, do: "sub-#{consumer}", else: full
 
-    succ_guard =
-      if is_integer(captured["consumer_seq"]) and stream do
-        " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints s WHERE s.epoch_node_id != #{lit(node_id)}" <>
-          " AND (s.subscription = #{lit(full)} OR s.subscription = #{lit(bare)})" <>
-          " AND substr(s.epoch_node_id, 1, #{byte_size(prefix)}) = #{lit(prefix)}" <>
-          " AND s.consumer_seq > #{captured["consumer_seq"]})"
-      else
-        ""
-      end
-
-    "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard <> succ_guard
+    _ = {stream, full, bare, prefix}
+    # No successor guard: rollback of an unlanded epoch must delete
+    # its checkpoint even if a successor seeded against it (that
+    # successor fail-closes under the LANDED predecessor check).
+    "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard
   end
 
   defp checkpoint_delete_sql(receipt_id, node_id, _captured, guard),
@@ -1436,6 +1450,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 :none -> {:ok, nil}
                 {:error, _} -> {:error, :predecessor_unreadable}
               end),
+           true <- is_nil(previous) or Registry.proven_predecessor?(previous),
            {:ok, pattern} <- seed_pattern_checked(detail),
            :ok <-
              reverify_evidence(

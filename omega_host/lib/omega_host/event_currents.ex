@@ -588,7 +588,15 @@ defmodule OmegaHost.EventCurrents do
 
   defp proven_predecessor(row, node_id) do
     case Registry.predecessor_for(row["subscription"], row["consumer_seq"], node_id) do
-      {:ok, previous} -> {:ok, previous}
+      {:ok, previous} ->
+        # Live, the predecessor must be proven AND landed — a seeded
+        # but unlanded row never anchors a landing successor.
+        if Ledger.enabled?() and not Registry.proven_predecessor?(previous) do
+          {:error, :predecessor_unproven}
+        else
+          {:ok, previous}
+        end
+
       :none -> {:ok, nil}
       {:error, _} -> {:error, :predecessor_unreadable}
     end
@@ -683,12 +691,34 @@ defmodule OmegaHost.EventCurrents do
   end
 
   defp independent_observed(node_id, input, opts) do
+    # Live, the caller-supplied fun is ignored entirely: only the
+    # internally configured observer is invoked (inside Checkpoint),
+    # so presenting a copyable trusted fun authenticates nothing.
+    if Ledger.enabled?() do
+      stripped =
+        case Checkpoint.epoch_parts(node_id) do
+          {stream, consumer} ->
+            %{"epoch_node_id" => node_id, "stream_subject" => stream,
+              "subscription" => "event-currents/#{stream}/sub-#{consumer}"}
+          _ ->
+            %{"epoch_node_id" => node_id, "stream_subject" => nil, "subscription" => nil}
+        end
+
+      case Checkpoint.read_configured_position(node_id, stripped) do
+        {:ok, observed} -> {:ok, observed}
+        {:error, reason} -> {:refused, "independent verifier position read failed: #{inspect(reason)}"}
+      end
+    else
+      independent_observed_disabled(node_id, opts)
+    end
+  end
+
+  defp independent_observed_disabled(node_id, opts) do
     fun =
       Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
         Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
-    if is_nil(fun) or not is_function(fun) or
-         (Ledger.enabled?() and not Checkpoint.trusted_observer?(fun)) do
+    if is_nil(fun) or not is_function(fun) do
       {:refused,
        "independent verifier position read required: supply the host-configured trusted :observe_fun; " <>
          "a caller-supplied \"observed\" position is never trusted"}
