@@ -1,0 +1,45 @@
+# Wave 4 — Port oh-my-pi (phase record)
+
+Executed 2026-12-23. Built in a fresh worktree (`~/workspace/Omega-Prime/.wt/rust-core-port-omp`, branch `rust-core/port-oh-my-pi` off `rust-core/foundation` @ 3ff8caf5, PR #183's head); no other lane's worktrees or branches touched, and the local `prime-agent/` untracked tree untouched. **PR #184** (draft, stacked on #183, NOT merged — Duet's Ultrathink-release wait holds merging estate-wide; the Omega Prime exemption is recorded on the PR: all-green CI merges, no 5/5 claimed). Repo receipt: `.receipts/bot-00-omega-prime/task-82-wave4-port-oh-my-pi.json`.
+
+## Scope read from the matrix (not from the wave title)
+
+The port matrix assigns oh-my-pi's ten rows across waves. Wave 4 executes the rows the matrix orders to W4 — **O-1, O-2, O-4, O-5**. The remaining oh-my-pi rows stay with their ordered waves and are NOT absorbed here: O-3 (W6+), O-6 (W5), O-7 (W5), O-8 (W6+), O-9 (W5), O-10 (W6+). Two adjacent W4-ordered rows from other sources are likewise left to their own waves: PA-4 (prime-agent streaming + abort, Wave 5's port) and E-4 (Evot spill, Wave 5's port). The matrix's Order column and the programme's wave ownership disagree for those two rows; flagged here rather than silently resolved.
+
+## What landed, per row
+
+### O-1 — Agent loop (`agent-loop.ts`, `agent.ts`) → Rust R1
+`omega-core::turn_cycle`: a deterministic split-phase turn-cycle driver on top of Wave 3's queue mechanics. The host asks for the next action (`call_model` / `run_tool` / `boundary` / `parked` / `stop` / `aborted`), performs it, and reports outcomes (`model_done(tool_calls)`, `tool_started`, `tool_done`, `boundary(steering, followup)`, `abort`). The omp rules that make it the omp loop: steering is polled at boundaries (before the first model call, after each model step); steering stays parked until after the tool batch (no boundary check between a model step and its tools); the stop decision happens only at a boundary, where pending steering or a follow-up forces another turn; an abort never consumes the steering queue, lets started tool calls settle, and skips unstarted ones (`skipped_tools` accounting); the pause gate is consulted before each model call and before each tool call start. Exposed through the shim as `TurnCycle` and mirrored by `FallbackTurnCycle`.
+
+### O-2 — Live steering + pause (`live-steering.ts`, `pause.ts`) → Rust R1
+Two state machines. `omega-core::pause_gate` ports `AgentPauseGate`: a user pause and refcounted independent holds engage the gate; `resume` releases only the user pause and reports the engagement duration; holds keep the gate engaged; transitions are recorded for pull-based hosts. `omega-core::live_steer` ports `LiveSteeringChannel`: a claim takes the queued batch, settles exactly once (`accept` records delivery in order; `reject` defers), deferred input always queues after accepted, and once anything is deferred no further live claims are possible until the deferral is drained at a boundary. Both exposed via the shim (`PauseGate`, `LiveSteerChannel`) and mirrored in the fallback.
+
+### O-4 — Tool wire/args/context (`wire-tools.ts`, `tool-arguments.ts`, `tool-context.ts`) → Rust R2
+`omega-core::dispatch` + `omega-core::schema_validate`. `DispatchRound` is the split-phase mechanics of pyo3-contract §4's `dispatch_batch`: validate-all (invalid calls settle immediately), fan-out under a parallelism bound (`next_batch`), settle/fail with per-call timeout precedence (an overrun call is recorded as a timeout and its late result discarded), abort/abort-all, assembly in original call order, and outcome bookkeeping (`summary`). `validate_arguments` ports `validateAgentToolArguments`: strict tools get validated arguments or the error; lenient tools keep unknown root keys and, on mismatch, receive raw arguments minus the `__parseError`/`__rawJson` sentinels (stripped on every path); a `parsed` source's `__parseError` is refused outright (malformed provider JSON is never lenient), a `payload` source's forged sentinels are only stripped. The schema validator is a hand-rolled JSON Schema subset (types, enum/const, bounds, lengths, items, properties/required/additionalProperties, allOf/anyOf/oneOf/not) with a fixed error vocabulary shared byte-for-byte with the Python fallback. Wire helpers: `same_tool_schemas` (everything but descriptions), `content_hash` (FNV-1a over canonical JSON, base-36 — the identity contract is the port; the hash function is Omega Prime's own, not Bun's wyhash), and `join_additional_context`/`is_non_blank_context` from `tool-context.ts`. `capabilities()` now reports `dispatch: true`. Execution still goes back through the HostBridge — the core is mechanics only.
+
+### O-5 — Rust builtins + primitives (`crates/diff`, `crates/edit`, …) → Rust R5
+`omega-core::primitives`. From `crates/diff`: line tokenization, interning, a Myers O(ND) core producing `Run`s, `build_changes`, structured patch hunks, and unified patch rendering — the crate's public shape over UTF-8 lines. From `crates/edit`: `apply_edit`, the exact-match replacement primitive with the crate's text normalization (CRLF folds to LF for matching, style detected from the first line ending and restored on output; zero or multiple matches are refusals). `capabilities()` now reports `primitives: true`. **Not ported, deliberately**: omp's `shell`, `vfs` and `builtins` crates are process- and filesystem-bound; they belong on the host side of the HostBridge, not in this pure core — recorded here rather than ported by assertion.
+
+## Binding surface added (auxiliary, pyo3-contract precedent: EventLog)
+
+`omega_prime._native` gains classes `PauseGate`, `LiveSteerChannel`, `TurnCycle`, `DispatchRound` and functions `validate_arguments`, `same_tool_schemas`, `content_hash`, `join_additional_context`, `structured_patch`, `diff_changes`, `unified_diff`, `apply_edit` — plumbing only in the shim, each mirrored by the fallback and re-exported through `omega_prime.native` with stubs in `_native.pyi`. No contract types changed, so the golden schema is untouched and the drift check passes unmodified.
+
+## Verification (PD-1; full record in the repo receipt)
+
+- `cargo test -p omega-core`: **46/46 pass locally AND on Texas** (rustc 1.98.1 both hosts; sources md5-verified identical). New Rust tests: 20 (pause gate 3, live steer 5, turn cycle 7, schema validate 3, dispatch 7, diff 4 incl. a 200-case property test asserting Myers minimality against a brute-force LCS, edit 4) on top of Wave 3's 13 unit + 13 integration. `cargo build --workspace` and `cargo clippy --workspace --all-targets`: clean (0 warnings) on both hosts. Heavy compiles ran on Texas per the owner's rule (an SSH transport outage mid-wave delayed, but did not replace, the Texas leg).
+- maturin 1.17.0: `omega_core_py-0.1.0-cp311-abi3` wheel rebuilt from the extended shim; `.so` placed at `omega_prime/_native.abi3.so` (git-ignored).
+- Python suite: **129 passed** with the module present (60 new Wave 4 conformance + the W3 suites), **85 passed + 2 skipped** with the module absent (fallback configuration green standalone; the 2 skips are W3's native-only schema legs, same as Wave 3's own fallback run). The conformance suite runs identical scenarios against both engines and diffs outcomes *and error messages*; the diff battery reconciles added/removed accounting against the inputs on every case.
+- Ruff clean on the touched Python; compileall OK.
+- Leverage pass: `qua_gates_run` via the omega helper — exit 0, receipt `~/workspace/programmes/omega-prime-rust-core-port/receipts/qua_gates_run_w4.out`: evals 26/26 PASS, assemble PASS, suite leg timed out at the helper's 600 s bound (exit 127) — the same baseline as the census and Wave 3; no full-suite verdict exists on main and none is claimed. `lead_roster_status` exit 0 (`receipts/lead_roster_status_w4.out`).
+
+## What the matrix got wrong / divergences recorded
+
+1. **PA-4 and E-4 carry Order = W4** in the matrix but belong to Wave 5's source ports by the programme's wave structure; this wave executed only its own source's rows and flags the tension.
+2. **Diff tie-breaking**: omp's diff crate preserves jsdiff's component-arena tie-breaking. This port's Myers walk is the standard greedy formulation — provably minimal (property-tested) and identical across Omega Prime's two engines, but in rare ambiguous cases its run boundaries can differ from jsdiff's. Recorded, not hidden.
+3. **`content_hash` is not `Bun.hash`**: the source's identity is a wyhash over `JSON.stringify` bytes. The port keeps the contract (equal content ⇒ equal hash, memoized identity) with FNV-1a over canonical (sorted-key) JSON — which is strictly more portable, since key order no longer affects identity.
+4. **O-5's "closest to a direct port"** holds for `diff`/`edit` only; the row's crate list (`builtins`, `shell`, `vfs`) is mostly host-bound process/FS code that the architecture (P2/P5, HostBridge) places outside the pure core.
+
+## Open items
+
+- PR #184 CI state at record time unverified; merges ride Duet's release wait (both #183 and #184).
+- Wave tick is the main seat's.

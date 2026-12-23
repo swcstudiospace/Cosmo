@@ -1,0 +1,28 @@
+[package]
+name = "omega-core-py"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Thin PyO3 shim over omega-core. Plumbing only — no business logic (pyo3-contract.md L5). Built with maturin as the module omega_prime._native."
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[package.metadata.maturin]
+# Module name pinned forever (precedent L1): omega_prime._native.
+name = "omega_prime._native"
+
+[dependencies]
+omega-core = { path = "../omega-core" }
+pyo3 = { version = "0.27", features = ["abi3-py311", "extension-module"] }
+serde_json.workspace = true
+
+# pyo3's macro expansions contain unsafe code by design; the workspace's
+# unsafe_code forbid applies to hand-written code in omega-core, and this
+# crate overrides it for the binding layer only.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = "warn"

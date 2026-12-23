@@ -1,0 +1,27 @@
+# Omega Prime Rust core workspace.
+#
+# Layout follows the precedents mined in the programme's Wave 2 architecture
+# record: `omega-core` is a plain Rust library (Evot's evotengine pattern —
+# zero binding dependencies, testable with no Python in the room) and
+# `omega-core-py` is the single thin PyO3 shim crate (oh-my-pi's pi_natives
+# pattern — one binding artefact, plumbing only).
+[workspace]
+members = ["crates/omega-core", "crates/omega-core-py"]
+# Plain `cargo test` / `cargo build` target the pure core; the shim is built
+# through maturin (see crates/omega-core-py/Cargo.toml).
+default-members = ["crates/omega-core"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"

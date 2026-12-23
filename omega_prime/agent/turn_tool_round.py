@@ -2,7 +2,9 @@
 
 Adapted from Hermes ``agent/turn_tool_round.py`` and ``apply_pending_steer_to_tool_results``.
 The steer is its own user message after the tool row. The tool row is not edited.
-No guardrail halt, session-db flush, or post-tool compression runs here.
+No session-db flush or post-tool compression runs here. One guardrail does run:
+the H-2 approval gate, for tools the host names as gated (Wave 6 wiring) — a
+prompt or deny outcome refuses the call with an ``approval required`` row.
 """
 
 from __future__ import annotations
@@ -41,6 +43,8 @@ def run_tool_round(
     messages.append(_assistant_row(assistant_message, tool_calls))
     for call in tool_calls:
         name, arguments, call_id, problem = _split_call(call)
+        if problem is None:
+            problem = _approval_problem(agent, name, arguments)
         content = (
             f"error: {problem}"
             if problem is not None
@@ -106,6 +110,32 @@ def _arguments(name: str, raw: Any) -> tuple[dict, str | None]:
         if isinstance(parsed, dict):
             return parsed, None
     return {}, problem
+
+
+def _approval_problem(agent: Any, name: str, arguments: dict) -> str | None:
+    """Consult the agent's H-2 approval gate for a gated tool (Wave 6
+    wiring). Returns a problem string — the call does not run — or
+    None. Agents without a gate, and tools the host has not named as
+    gated, never reach the gate: the pre-wiring behaviour. A prompt
+    outcome parks on the gate's pending surface for a human; the
+    round itself refuses with the `approval required` row the loop
+    already recognises as an approval refusal."""
+    gate = getattr(agent, "approval_gate", None)
+    gated = getattr(agent, "approval_gated_tools", None)
+    if gate is None or not gated or name not in gated:
+        return None
+    from omega_prime.agent.approval import ALLOW, ApprovalRequest
+
+    decision = gate.check(
+        ApprovalRequest(
+            tool_name=name,
+            arguments=arguments,
+            session_key=str(getattr(agent, "session_name", "") or ""),
+        )
+    )
+    if decision.decision == ALLOW:
+        return None
+    return f"approval required for tool {name}: {decision.reason}"
 
 
 def _execute(agent: Any, name: str, arguments: dict) -> str:

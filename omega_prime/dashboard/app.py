@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 Spectrum Web Co
-"""Read-only Starlette API and static frontend for the dashboard."""
+"""Read-only dashboard API and static frontend.
+
+The application is FastAPI (Wave 6 framework adoption — see the
+programme's framework decision): FastAPI is Starlette underneath, so
+the runtime behaviour is the incumbent's; what changes is that the
+JSON API routes carry pydantic response models and the app publishes
+its OpenAPI schema. The file, SSE and WebSocket routes stay plain
+Starlette routes — they are not request/response-shaped, and the
+framework decision's per-surface rule keeps them as they are.
+"""
 
 from __future__ import annotations
 
@@ -13,8 +22,10 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from fastapi import FastAPI, Request
+from pydantic import BaseModel
 from starlette.applications import Starlette
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, Response
 from starlette.routing import Route, WebSocketRoute
 
 from omega_prime.dashboard import __version__
@@ -30,6 +41,22 @@ _SECURITY_HEADERS = {
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
 }
+
+
+class HealthResponse(BaseModel):
+    """`GET /healthz` — the liveness probe's whole contract."""
+
+    ok: bool
+    version: str
+
+
+class SessionResponse(BaseModel):
+    """`GET /api/session` — the attach token hand-off to the served
+    page. The token value is minted per app and never logged; the
+    model only fixes the shape."""
+
+    token: str
+    readonly: bool
 
 
 class _SSEResponse(Response):
@@ -407,22 +434,24 @@ def create_app(
             target, media_type=media_type, headers={"Cache-Control": "no-cache"}
         )
 
-    async def snapshot(_: Any) -> Response:
+    async def snapshot() -> Response:
+        # The snapshot payload is a free-form document owned by the
+        # poller's model (dashboard/model.py), not a fixed schema: it
+        # is served verbatim, not modelled — pydantic fixes shapes
+        # that are contracts, it does not freeze someone else's.
         value = poller.snapshot() or _empty_snapshot()
         content = json.dumps(value, separators=(",", ":"), default=str)
         return Response(content, media_type="application/json")
 
-    async def health(_: Any) -> Response:
-        return JSONResponse({"ok": True, "version": __version__})
+    async def health() -> HealthResponse:
+        return HealthResponse(ok=True, version=__version__)
 
-    async def session(request: Any) -> Response:
+    async def session(request: Request, response: Response) -> Any:
         sec_fetch_site = request.headers.get("sec-fetch-site")
         if sec_fetch_site is not None and sec_fetch_site not in ("same-origin", "none"):
             return Response("forbidden", status_code=403, media_type="text/plain")
-        return JSONResponse(
-            {"token": token, "readonly": terminal_readonly},
-            headers={"Cache-Control": "no-store"},
-        )
+        response.headers["Cache-Control"] = "no-store"
+        return SessionResponse(token=token, readonly=terminal_readonly)
 
     async def terminal(request: Any) -> Response:
         task_id = request.path_params["task_id"]
@@ -519,33 +548,52 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    app = Starlette(
+    # FastAPI (Starlette underneath): the route table keeps the
+    # incumbent's exact order. The three JSON API routes register as
+    # API routes with pydantic models; the file, SSE and WebSocket
+    # routes stay plain Starlette routes in place. The docs UIs stay
+    # off (this is a local read-only surface, not a public API); the
+    # OpenAPI schema itself is served, behind the same guards as
+    # every other route.
+    app = FastAPI(
+        title="Omega Prime dashboard",
+        version=__version__,
         lifespan=lifespan,
-        routes=[
-            Route("/", index, methods=["GET"]),
-            Route("/cc", cc_redirect, methods=["GET"]),
-            Route("/cc/", index, methods=["GET"]),
-            Route("/cc/{asset_path:path}", cc_asset, methods=["GET"]),
-            Route("/legacy", legacy, methods=["GET"]),
-            Route("/static/{asset_name}", legacy_asset, methods=["GET"]),
-            Route("/api/tasks/{task_id:path}/terminal", terminal, methods=["GET"]),
-            Route("/api/snapshot", snapshot, methods=["GET"]),
-            Route("/api/stream", stream, methods=["GET"]),
-            Route("/api/session", session, methods=["GET"]),
-            WebSocketRoute(
-                "/ws/tasks/{task_id:path}/terminal",
-                make_terminal_ws_endpoint(
-                    poller,
-                    terminal_bridge or HerdrBridge(),
-                    token=token,
-                    readonly=terminal_readonly,
-                    auth_timeout_s=terminal_auth_timeout_s,
-                    input_per_s=terminal_input_per_s,
-                ),
+        docs_url=None,
+        redoc_url=None,
+        openapi_url="/openapi.json",
+    )
+    routes = app.router.routes
+    routes.append(Route("/", index, methods=["GET"]))
+    routes.append(Route("/cc", cc_redirect, methods=["GET"]))
+    routes.append(Route("/cc/", index, methods=["GET"]))
+    routes.append(Route("/cc/{asset_path:path}", cc_asset, methods=["GET"]))
+    routes.append(Route("/legacy", legacy, methods=["GET"]))
+    routes.append(Route("/static/{asset_name}", legacy_asset, methods=["GET"]))
+    routes.append(
+        Route("/api/tasks/{task_id:path}/terminal", terminal, methods=["GET"])
+    )
+    app.router.add_api_route("/api/snapshot", snapshot, methods=["GET"])
+    routes.append(Route("/api/stream", stream, methods=["GET"]))
+    app.router.add_api_route(
+        "/api/session", session, methods=["GET"], response_model=SessionResponse
+    )
+    routes.append(
+        WebSocketRoute(
+            "/ws/tasks/{task_id:path}/terminal",
+            make_terminal_ws_endpoint(
+                poller,
+                terminal_bridge or HerdrBridge(),
+                token=token,
+                readonly=terminal_readonly,
+                auth_timeout_s=terminal_auth_timeout_s,
+                input_per_s=terminal_input_per_s,
             ),
-            WebSocketRoute("/ws/events", events_endpoint),
-            Route("/healthz", health, methods=["GET"]),
-        ],
+        )
+    )
+    routes.append(WebSocketRoute("/ws/events", events_endpoint))
+    app.router.add_api_route(
+        "/healthz", health, methods=["GET"], response_model=HealthResponse
     )
     app.add_middleware(_DashboardGuards, port=port, host=host)
     app.state.tasks_watcher = watcher

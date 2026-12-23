@@ -1,0 +1,29 @@
+{
+  "base": "rust-core/port-wave7 @ e85412d2 (PR #188, draft)",
+  "bot": "bot-00-omega-prime",
+  "branch": "rust-core/h2-yolo-owner-surface",
+  "claims": [
+    "H-2 owner ruling 2026-12-23 (Option B, per-surface in code) is implemented: attach_core is the one named production surface and gains yolo_owner_approved: bool = False, passed to ApprovalGate",
+    "No shipped call site enables yolo: runtime.py calls attach_core with its default; production posture is unchanged (gated off)",
+    "A gate constructed in code with yolo_owner_approved=True allows a gated call with decided_by='yolo' and the toggle/restore/transfer mechanics work (9 new tests)",
+    "Default gates raise YoloNotEnabledError on every enable path, including the frozen launch flag alone; existing Wave 5 gated-off tests are unmodified and green",
+    "No session-shaped route enables yolo: environment variables, session rows, tool-call arguments, direct YoloState pokes, and OmegaPrimeAgent loop options are all proven ineffective or refused by tests",
+    "No contract types changed; no Rust changed"
+  ],
+  "commands": [
+    {"command": "pytest test_agent_h2_yolo_surface.py test_agent_wave5_ports.py test_agent_wave6_wiring.py (native)", "exit_code": 0, "result": "56 passed (47 pre-existing + 9 new)"},
+    {"command": "pytest 11-file neighbouring set (h2 surface, wave5 ports, wave6 wiring/patterns, native contract/loop/omp/wave5/wave6 conformance, wave7 integration, agent message) — native configuration", "exit_code": 0, "result": "310 passed"},
+    {"command": "pytest same 11-file set — fallback configuration (_native.abi3.so moved aside, restored after)", "exit_code": 0, "result": "205 passed, 2 skipped (pre-existing native-only schema legs)"},
+    {"command": "ruff check omega_prime/agent/approval.py omega_prime/agent/core_wiring.py omega_prime/agent/runtime.py omega_prime/tests/test_agent_h2_yolo_surface.py", "exit_code": 0, "result": "all checks passed"},
+    {"command": "python -m omega_prime.tooling.catalog --check; plugin --check; prompt_format --check", "exit_code": 0, "result": "all up to date / conform"},
+    {"command": "pytest omega_prime/tests/test_docs.py omega_prime/tests/test_public_repo.py -q", "exit_code": 0, "result": "33 passed"},
+    {"command": "compileall touched files", "exit_code": 0, "result": "clean"},
+    {"command": "omega helper: lead_roster_status", "exit_code": 0, "result": "answered; receipt receipts/lead_roster_status_h2.out in the programme folder"},
+    {"command": "omega helper: qua_gates_run", "exit_code": 0, "result": "ok: False — evals 26/26 PASS, assemble PASS exit 0, suite leg exit 127 timed out at the host's 600s bound (recorded baseline vs the ~2120s full-suite catalogue); no full-suite verdict claimed"}
+  ],
+  "unverified": [
+    "rule adherence by future agents",
+    "full test suite — no verdict exists (suite leg bound 600s vs ~2120s catalogue)",
+    "no surface has been flipped on in production code; enablement at a future call site is a separate owner-controlled code change"
+  ]
+}

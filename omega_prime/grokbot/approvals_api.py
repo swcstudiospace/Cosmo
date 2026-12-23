@@ -16,6 +16,16 @@ gets 403 here, and the approval log itself refuses an approver equal to the bot.
 TTLs above ``max_ttl_seconds`` are rejected (422), never clamped. Request bodies
 are capped at 4096 bytes. Responses never echo request headers or tokens, and an
 audit failure never changes the HTTP result.
+
+Framework (Wave 6 adoption): the routes are a FastAPI application
+mounted at ``/admin`` — FastAPI is Starlette underneath, so the
+mount composes with the grokbot app exactly where the plain routes
+sat. Request validation is the pydantic `GrantRequest` model; its
+errors are translated back into this API's long-standing error
+vocabulary (statuses and messages are the contract — FastAPI's
+default 422 detail body is not), so clients see no change. The
+docs/OpenAPI surfaces stay off: this is an admin API behind the
+outer app's auth, not a published schema.
 """
 
 from __future__ import annotations
@@ -27,16 +37,17 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from anyio.to_thread import run_sync as run_in_worker_thread
+from fastapi import FastAPI
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.routing import Route
+from starlette.routing import BaseRoute, Mount
 
 from omega_prime.grokbot.security import SCOPE_ADMIN, Principal, principal_from_request
 
 logger = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 4096
-_ALLOWED_KEYS = frozenset({"tool", "ttl_seconds"})
 _REALM_HEADER = 'Bearer realm="omega-prime"'
 _SEPARATE_APPROVAL_NAME = "pin_bump_apply"
 
@@ -82,8 +93,46 @@ async def _read_body(request: Request) -> bytes:
     return b"".join(chunks)
 
 
-def _parse_body(raw: bytes, content_type: str) -> tuple[dict[str, Any] | None, str]:
-    """Return ``(body, "")`` or ``(None, reason)``."""
+class GrantRequest(BaseModel):
+    """The POST /admin/approvals body, as a pydantic model.
+
+    The validators raise with this API's long-standing error strings;
+    `_grant_body` maps the resulting `ValidationError` back onto
+    them, in the same precedence the hand-rolled parser used
+    (unknown keys, then tool, then ttl).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    ttl_seconds: float | None = None
+
+    @field_validator("tool")
+    @classmethod
+    def _tool_non_empty(cls, value: str) -> str:
+        if value == "":
+            raise ValueError("tool must be a non-empty string")
+        return value
+
+    @field_validator("ttl_seconds", mode="before")
+    @classmethod
+    def _ttl_finite(cls, value: Any) -> Any:
+        # Runs only when the key is present (a missing ttl takes the
+        # default downstream). An explicit null, a bool, a string or
+        # a non-finite number is the caller's error, exactly as the
+        # hand-rolled check had it — pydantic's lax float would
+        # otherwise coerce "3600" and True into numbers.
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise ValueError("ttl_seconds must be a finite number")
+        return value
+
+
+def _grant_body(raw: bytes, content_type: str) -> tuple[GrantRequest | None, str]:
+    """Return ``(grant, "")`` or ``(None, reason)``."""
     if content_type.split(";", 1)[0].strip().lower() != "application/json":
         return None, "content-type must be application/json"
     try:
@@ -92,10 +141,24 @@ def _parse_body(raw: bytes, content_type: str) -> tuple[dict[str, Any] | None, s
         return None, "body must be valid JSON"
     if not isinstance(body, dict):
         return None, "body must be a JSON object"
-    unknown = sorted(str(key) for key in body if key not in _ALLOWED_KEYS)
-    if unknown:
-        return None, "unknown keys: " + ", ".join(unknown)
-    return body, ""
+    try:
+        return GrantRequest.model_validate(body), ""
+    except ValidationError as exc:
+        errors = exc.errors()
+        unknown = sorted(
+            str(error["loc"][0])
+            for error in errors
+            if error["type"] == "extra_forbidden" and error["loc"]
+        )
+        if unknown:
+            return None, "unknown keys: " + ", ".join(unknown)
+        fields = {str(error["loc"][0]) for error in errors if error["loc"]}
+        if "tool" in fields:
+            return None, "tool must be a non-empty string"
+        if "ttl_seconds" in fields:
+            return None, "ttl_seconds must be a finite number"
+        message = str(errors[0]["msg"]) if errors else "body must be valid JSON"
+        return None, message.removeprefix("Value error, ")
 
 
 def approval_routes(
@@ -106,8 +169,12 @@ def approval_routes(
     default_ttl_seconds: float = 3600.0,
     max_ttl_seconds: float = 86400.0,
     separate_approval_name: str | None = None,
-) -> list[Route]:
+) -> list[BaseRoute]:
     """Build the admin approval routes over ``approval_log``.
+
+    Returns a single ``Mount`` of the FastAPI approvals app at
+    ``/admin`` — the mount composes with the caller's Starlette app
+    exactly where the plain ``/admin/...`` routes sat before.
 
     ``gated_tools`` returns names currently requiring approval; it is called
     per request and is the only list exposed as gated-tool metadata.
@@ -159,19 +226,15 @@ def approval_routes(
             raw = await _read_body(request)
         except _BodyTooLargeError:
             return _error(413, f"body exceeds {MAX_BODY_BYTES} bytes")
-        body, reason = _parse_body(raw, request.headers.get("content-type", ""))
-        if body is None:
+        grant_body, reason = _grant_body(raw, request.headers.get("content-type", ""))
+        if grant_body is None:
             return _error(400, reason)
-        tool = body.get("tool")
-        if not isinstance(tool, str) or tool == "":
-            return _error(400, "tool must be a non-empty string")
-        ttl_raw = body.get("ttl_seconds", default_ttl_seconds)
-        if (
-            isinstance(ttl_raw, bool)
-            or not isinstance(ttl_raw, (int, float))
-            or not math.isfinite(ttl_raw)
-        ):
-            return _error(400, "ttl_seconds must be a finite number")
+        tool = grant_body.tool
+        ttl_raw = (
+            default_ttl_seconds
+            if grant_body.ttl_seconds is None
+            else grant_body.ttl_seconds
+        )
         if not is_approvable(tool):
             return _error(404, "unknown or non-gated tool")
         if ttl_raw <= 0:
@@ -205,11 +268,16 @@ def approval_routes(
         )
         return JSONResponse({"revoked": True})
 
-    return [
-        Route("/admin/approvals", list_approvals, methods=["GET"]),
-        Route("/admin/approvals", grant, methods=["POST"]),
-        Route("/admin/approvals/{tool:path}", revoke, methods=["DELETE"]),
-    ]
+    app = FastAPI(
+        title="Omega Prime approvals",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.router.add_api_route("/approvals", list_approvals, methods=["GET"])
+    app.router.add_api_route("/approvals", grant, methods=["POST"])
+    app.router.add_api_route("/approvals/{tool:path}", revoke, methods=["DELETE"])
+    return [Mount("/admin", app=app)]
 
 
 __all__ = ["MAX_BODY_BYTES", "approval_routes"]
