@@ -297,7 +297,7 @@ defmodule OmegaHost.EventCurrents do
     with :ok <- Registry.ensure_tables(),
          :ok <- owner_authenticated?(row, opts),
          :ok <- stream_absent(row["stream_id"]),
-         :ok <- Registry.insert_stream(row) do
+         :ok <- Registry.insert_stream(row, opts) do
       define_stream_side_effects(row)
     else
       {:error, _} = error -> error
@@ -325,7 +325,7 @@ defmodule OmegaHost.EventCurrents do
       cond do
         not (is_binary(token) and token != "") -> {:error, :stream_owner_unauthenticated}
         not (is_binary(stored) and Regex.match?(~r/^[0-9a-f]{64}$/, stored)) -> {:error, :stream_owner_unauthenticated}
-        not (is_nil(authorised) or authorised == row["owner"]) -> {:error, :stream_owner_unauthenticated}
+        authorised != row["owner"] -> {:error, :stream_owner_unauthenticated}
         Registry.secure_equal?(Base.encode16(:crypto.hash(:sha256, token), case: :lower), stored) -> :ok
         true -> {:error, :stream_owner_unauthenticated}
       end
@@ -714,6 +714,9 @@ defmodule OmegaHost.EventCurrents do
                   Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
               seed_opts = if is_function(observe_fun), do: [observe_fun: observe_fun], else: []
+              # F-6: forward the first (trusted) read so seeding does
+              # not re-read a consumer that may have advanced since.
+              seed_opts = if is_map(input["observed"]), do: Keyword.put(seed_opts, :observed_position, input["observed"]), else: seed_opts
 
               with {:ok, seed_capability} <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do
@@ -739,6 +742,7 @@ defmodule OmegaHost.EventCurrents do
                       case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
                         :ok -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
                         {:error, _} = error -> error
+                        {:refused, _} = refused -> refused
                       end
 
                     other ->

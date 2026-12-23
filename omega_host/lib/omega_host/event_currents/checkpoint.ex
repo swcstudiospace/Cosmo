@@ -507,16 +507,20 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     cond do
       is_function(trusted) -> trusted == fun
       is_tuple(trusted) ->
-        {mod, fname, arity} =
-          case trusted do
-            {m, f} -> {m, f, nil}
-            {m, f, a} when is_integer(a) -> {m, f, a}
-            _ -> {nil, nil, nil}
-          end
+        # F-2: a 2-tuple is not trusted (arity must be explicit), and
+        # only a bare external MFA fun with no captured environment
+        # (no attacker-chosen pre-bound arguments) is trusted.
+        case trusted do
+          {mod, fname, arity} when is_atom(mod) and is_atom(fname) and is_integer(arity) ->
+            Function.info(fun, :module) == {:module, mod} and
+              Function.info(fun, :name) == {:name, fname} and
+              Function.info(fun, :arity) == {:arity, arity} and
+              Function.info(fun, :type) == {:type, :external} and
+              Function.info(fun, :env) == {:env, []}
 
-        not is_nil(mod) and Function.info(fun, :module) == {:module, mod} and
-          Function.info(fun, :name) == {:name, fname} and
-          (is_nil(arity) or Function.info(fun, :arity) == {:arity, arity})
+          _ ->
+            false
+        end
       true -> false
     end
   end
@@ -542,18 +546,28 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         "subscription" => detail["subscription"]
       }
 
+      # F-6: when the caller already read the trusted position (the
+      # facade's first read), verify against that read instead of
+      # re-reading a consumer that may have advanced in between.
+      # The trusted-fun check above still gates this path.
+      cached = Keyword.get(opts, :observed_position)
+
       result =
-        try do
-          case Function.info(fun, :arity) do
-            {:arity, 2} -> fun.(node_id, input)
-            {:arity, 1} -> fun.(input)
-            {:arity, 0} -> fun.()
-            {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+        if is_map(cached) do
+          {:ok, cached}
+        else
+          try do
+            case Function.info(fun, :arity) do
+              {:arity, 2} -> fun.(node_id, input)
+              {:arity, 1} -> fun.(input)
+              {:arity, 0} -> fun.()
+              {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+            end
+          rescue
+            e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
+          catch
+            kind, term -> {:error, {:observer_caught, kind, term}}
           end
-        rescue
-          e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
-        catch
-          kind, term -> {:error, {:observer_caught, kind, term}}
         end
 
       # F-75: accept the same contract as independent_observed/3 —
@@ -1362,6 +1376,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
                         {:error, _} = error ->
                           error
+
+                        {:refused, why} ->
+                          {:refused, why, machine}
                       end
 
                     :refused ->

@@ -42,6 +42,26 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
     m
   end
 
+  # drive_machine LAND routes through Checkpoint.land/3, so the
+  # lifecycle supplies a bound verifier-pass guard (F-5).
+  defp land_opts(receipt, node) do
+    outcome = %{
+      "outcome_id" => receipt,
+      "node_id" => node,
+      "episode_id" => node,
+      "artefact_ref" => node,
+      "verdict" => "pass",
+      "scorer_kind" => "verifier",
+      "evidence_refs" => ["checkpoint:#{node}@consumer_seq=100"]
+    }
+
+    [
+      resolve_fun: fn _ref -> {:ok, receipt} end,
+      policy_fun: fn _graph -> "outcome-typed" end,
+      outcome_fun: fn _id -> {:ok, outcome} end
+    ]
+  end
+
   # A lifecycle that touches as much of the vocabulary as one node
   # legally can, for the closure + replay claims.
   defp rich_lifecycle do
@@ -56,7 +76,7 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
       %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-k"}
     ]
 
-    {:ok, machine, records} = EventCurrents.drive_machine(@node, "epoch: epoch-billing-1", "currents-conformance", events)
+    {:ok, machine, records} = EventCurrents.drive_machine(@node, "epoch: epoch-billing-1", "currents-conformance", events, land_opts("currents-ckpt-k", @node))
     {machine, records}
   end
 
@@ -101,7 +121,8 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
 
   test "K3: no-ref refused, fabricated-ref refused, real-ref lands" do
     m = active()
-    resolving = [resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end, policy_fun: fn _ -> nil end, outcome_fun: fn _id -> {:ok, %{"verdict" => "pass", "scorer_kind" => "verifier"}} end]
+    bound_outcome = %{"verdict" => "pass", "scorer_kind" => "verifier", "node_id" => @node, "episode_id" => @node, "artefact_ref" => @node, "evidence_refs" => ["checkpoint:#{@node}@consumer_seq=100"]}
+    resolving = [resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end, policy_fun: fn _ -> nil end, outcome_fun: fn _id -> {:ok, bound_outcome} end]
 
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, "", resolving)
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, nil, resolving)
@@ -237,7 +258,7 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
       end)
 
     assert {:ok, replayed, replayed_records} =
-             EventCurrents.drive_machine(@node, "epoch: epoch-billing-1", "currents-conformance", events)
+             EventCurrents.drive_machine(@node, "epoch: epoch-billing-1", "currents-conformance", events, land_opts("currents-ckpt-k", @node))
 
     assert Machine.state(replayed) == Machine.state(machine)
     assert replayed_records == records

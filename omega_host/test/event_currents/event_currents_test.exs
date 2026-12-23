@@ -331,7 +331,7 @@ defmodule OmegaHost.EventCurrentsTest do
     ]
 
     assert {:ok, machine, records} =
-             EventCurrents.drive_machine(@epoch, "epoch: epoch-billing-1", "currents-tests", events)
+             EventCurrents.drive_machine(@epoch, "epoch: epoch-billing-1", "currents-tests", events, land_opts("currents-ckpt-x", @epoch))
 
     assert Machine.state(machine) == "landed"
     assert Enum.map(records, & &1["event"]) == ["ACTIVATE", "GATE", "GATE_APPROVE", "LAND"]
@@ -396,19 +396,31 @@ defmodule OmegaHost.EventCurrentsTest do
     refute e1 == e2
 
     {:ok, landed_e1, _} =
-      EventCurrents.drive_machine(e1, "epoch: epoch-billing-1", "currents-tests", [
-        %{"type" => "ACTIVATE"},
-        %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-1"}
-      ])
+      EventCurrents.drive_machine(
+        e1,
+        "epoch: epoch-billing-1",
+        "currents-tests",
+        [
+          %{"type" => "ACTIVATE"},
+          %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-1"}
+        ],
+        land_opts("currents-ckpt-1", e1)
+      )
 
     e1_history = Machine.history(landed_e1)
     assert length(e1_history) == 2
 
     {:ok, landed_e2, _} =
-      EventCurrents.drive_machine(e2, "epoch: epoch-billing-2", "currents-tests", [
-        %{"type" => "ACTIVATE"},
-        %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-2"}
-      ])
+      EventCurrents.drive_machine(
+        e2,
+        "epoch: epoch-billing-2",
+        "currents-tests",
+        [
+          %{"type" => "ACTIVATE"},
+          %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-2"}
+        ],
+        land_opts("currents-ckpt-2", e2)
+      )
 
     assert Machine.state(landed_e2) == "landed"
     assert Machine.history(landed_e1) == e1_history
@@ -432,11 +444,19 @@ defmodule OmegaHost.EventCurrentsTest do
       })
     ]
 
+    e2 = EventCurrents.next_epoch(@stream, "billing", 1)
+
     {:ok, _landed_e2, _} =
-      EventCurrents.drive_machine(EventCurrents.next_epoch(@stream, "billing", 1), "epoch: epoch-billing-2", "currents-tests", [
-        %{"type" => "ACTIVATE"},
-        %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-2"}
-      ])
+      EventCurrents.drive_machine(
+        e2,
+        "epoch: epoch-billing-2",
+        "currents-tests",
+        [
+          %{"type" => "ACTIVATE"},
+          %{"type" => "LAND", "evidenceRef" => "ledger://receipts/currents-ckpt-2"}
+        ],
+        land_opts("currents-ckpt-2", e2)
+      )
 
     rows2 =
       rows1 ++

@@ -254,10 +254,34 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   def valid_segment?(_value), do: false
 
-  @doc "Insert one stream definition row (append-only; a stream may be defined once)."
-  def insert_stream(row) do
-    with :ok <- validate_stream_row(row) do
+  @owner_credentials Application.compile_env(:omega_host, :event_currents_owner_credentials, %{})
+  @stream_owners Application.compile_env(:omega_host, :event_currents_stream_owners, %{})
+
+  @doc "Insert one stream definition row (append-only; a stream may be defined once). Live, requires the same owner credential + stream-owner authorization as the facade (F-4): opts[:owner_token] must hash to the configured credential for row[\"owner\"] and the configured stream owner must be that owner."
+  def insert_stream(row, opts \\ []) do
+    with :ok <- validate_stream_row(row),
+         :ok <- stream_owner_authenticated?(row, opts) do
       insert_stream_checked(row)
+    end
+  end
+
+  defp stream_owner_authenticated?(row, opts) do
+    if Ledger.enabled?() do
+      token = if is_list(opts), do: Keyword.get(opts, :owner_token)
+      credentials = @owner_credentials
+      stream_owners = @stream_owners
+      stored = is_map(credentials) && credentials[row["owner"]]
+      authorised = is_map(stream_owners) && stream_owners[row["stream_id"]]
+
+      cond do
+        not (is_binary(token) and token != "") -> {:error, :stream_owner_unauthenticated}
+        not (is_binary(stored) and Regex.match?(~r/^[0-9a-f]{64}$/, stored)) -> {:error, :stream_owner_unauthenticated}
+        authorised != row["owner"] -> {:error, :stream_owner_unauthenticated}
+        secure_equal?(Base.encode16(:crypto.hash(:sha256, token), case: :lower), stored) -> :ok
+        true -> {:error, :stream_owner_unauthenticated}
+      end
+    else
+      :ok
     end
   end
 
@@ -362,13 +386,15 @@ defmodule OmegaHost.EventCurrents.Registry do
     # must be exactly it (no intermediate seq slipped in), not merely < candidate.
     window_guard =
       case row["window_start"] do
-        ws when is_integer(ws) ->
+        ws when is_integer(ws) and ws >= 0 ->
           " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq} AND consumer_seq > #{ws})" <>
             " AND (EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq = #{ws})" <>
             if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope})", else: "") <> ")"
 
         _ ->
-          ""
+          # F-3: no/invalid window_start fails closed — the guarded
+          # INSERT selects zero rows instead of skipping monotonicity.
+          " AND 1 = 0"
       end
 
     sql =
@@ -448,6 +474,9 @@ defmodule OmegaHost.EventCurrents.Registry do
          true <- receipt["correlation_id"] == epoch,
          {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
          true <- detail["epoch_node_id"] == epoch,
+         true <- is_integer(detail["window_start"]) and detail["window_start"] >= 0 and
+                   is_integer(row["window_start"]) and row["window_start"] >= 0 and
+                   row["window_start"] == detail["window_start"],
          # F-66: detail seqs must be integers, never float-truncated.
          true <- is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and
                    detail["observed_stream_seq"] == to_int(row["stream_seq"]) and
