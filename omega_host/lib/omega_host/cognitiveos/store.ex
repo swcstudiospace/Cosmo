@@ -359,10 +359,18 @@ defmodule OmegaHost.Cognitiveos.Store do
   `not_coupled`, `superposition_closed`, `unknown_branch`.
   """
   def propagate_coupling_evidence(store, view, sup_id, source, target_branch_id, factor) do
-    coupled = Map.get(view, :coupled_sources, MapSet.new())
+    coupled =
+      case Map.get(view, :coupled_sources, MapSet.new()) do
+        %MapSet{} = coupled -> coupled
+        coupled when is_list(coupled) -> MapSet.new(coupled)
+        _other -> MapSet.new()
+      end
 
     with {:ok, sup} <- fetch_superposition(store, sup_id) do
       cond do
+        not is_map(source) or not is_binary(source["ref"]) or source["ref"] == "" ->
+          {:refusal, "invalid_source"}
+
         not MapSet.member?(coupled, source["ref"]) ->
           {:refusal, "not_coupled"}
 
@@ -463,7 +471,19 @@ defmodule OmegaHost.Cognitiveos.Store do
     end
   end
 
+  # A corrupted current vector (missing snapshot, zero total,
+  # non-integer/negative weights, branch mismatch) refuses here —
+  # the same guard accrue/resuperpose apply — never a raise from
+  # argmax over unchecked values.
   defp emerge(store, sup, kind, seq, question, evidence_ref, designated, spacetime, receipt_id) do
+    if valid_current_weights?(store, sup) and is_binary(sup["node_id"]) and is_integer(seq) do
+      emerge_checked(store, sup, kind, seq, question, evidence_ref, designated, spacetime, receipt_id)
+    else
+      {:refusal, "invalid_current_weights"}
+    end
+  end
+
+  defp emerge_checked(store, sup, kind, seq, question, evidence_ref, designated, spacetime, receipt_id) do
     weights = current_weights(store, sup["superposition_id"])
     weights_by_id = Map.new(weights)
     argmax_id = weights |> Kernel.argmax() |> elem(0)

@@ -501,23 +501,33 @@ defmodule OmegaHost.Cognitiveos.Runtime do
         :ok
 
       sup ->
-        emerged_id =
-          Keyword.get(opts, :designated) ||
-            rt.store
-            |> Store.current_weights(sup["superposition_id"])
-            |> Kernel.argmax()
-            |> elem(0)
-
-        branch = Enum.find(sup["branches"], &(&1["branch_id"] == emerged_id))
+        emerged_id = Keyword.get(opts, :designated) || argmax_id(rt, sup)
+        branches = if is_list(sup["branches"]), do: sup["branches"], else: []
+        branch = Enum.find(branches, &(&1["branch_id"] == emerged_id))
 
         cond do
           pending_evidence(rt, node_id) != [] -> {:refusal, "stale_superposition"}
           not settled?(rt, node_id) -> {:refusal, "unsettled_superposition"}
+          emerged_id == nil -> {:refusal, "invalid_current_weights"}
           branch == nil -> {:refusal, "unknown_branch"}
           branch["candidate_state"] != "landed" -> {:refusal, "candidate_state_mismatch"}
           true -> :ok
         end
     end
+  end
+
+  # A missing/corrupt current vector has no argmax: nil here becomes
+  # the `invalid_current_weights` refusal above, never a raise.
+  defp argmax_id(rt, sup) do
+    rt.store
+    |> Store.current_weights(sup["superposition_id"])
+    |> Kernel.argmax()
+    |> case do
+      {id, _weight} when is_binary(id) -> id
+      _other -> nil
+    end
+  rescue
+    _ -> nil
   end
 
   defp land_precheck(_rt, _node_id, _event, _opts), do: :ok
@@ -656,31 +666,55 @@ defmodule OmegaHost.Cognitiveos.Runtime do
   end
 
   defp resuperpose_and_reply(rt, node_id, seq, base, opts) do
-    if Enum.any?(Store.superpositions(rt.store), &(&1["node_id"] == node_id)) do
-      case Store.resuperpose(
-             rt.store,
-             view(rt, node_id),
-             node_id,
-             %{"seq" => seq},
-             Keyword.get(opts, :extra_batches, [])
-           ) do
-        {:ok, store, sup} ->
-          updated_rt = %{rt | store: store}
+    # A generation already written for this REPROPOSE (a retry after
+    # a live persist failure retained it) is persisted as-is, never
+    # re-derived as a fresh generation against partial durable rows.
+    existing =
+      Enum.find(
+        Store.superpositions(rt.store),
+        &(&1["node_id"] == node_id and &1["supersedes"] != nil and &1["opened_seq"] == seq)
+      )
 
-          if rt.live do
-            case persist_superposition(updated_rt, sup) do
-              :ok -> {:ok, updated_rt, %{base | "resuperposed" => sup}}
-              {:error, reason} -> {:error, reason, rt}
-            end
-          else
-            {:ok, updated_rt, %{base | "resuperposed" => sup}}
+    cond do
+      existing != nil ->
+        if rt.live do
+          case persist_superposition(rt, existing) do
+            :ok -> {:ok, rt, %{base | "resuperposed" => existing}}
+            {:error, reason} -> {:error, reason, rt}
           end
+        else
+          {:ok, rt, %{base | "resuperposed" => existing}}
+        end
 
-        {:refusal, why} ->
-          {:ok, rt, %{base | "resuperpose_refusal" => why}}
-      end
-    else
-      {:ok, rt, base}
+      Enum.any?(Store.superpositions(rt.store), &(&1["node_id"] == node_id)) ->
+        case Store.resuperpose(
+               rt.store,
+               view(rt, node_id),
+               node_id,
+               %{"seq" => seq},
+               Keyword.get(opts, :extra_batches, [])
+             ) do
+          {:ok, store, sup} ->
+            updated_rt = %{rt | store: store}
+
+            if rt.live do
+              case persist_superposition(updated_rt, sup) do
+                :ok -> {:ok, updated_rt, %{base | "resuperposed" => sup}}
+                # Retain the new generation (some rows may already
+                # be durable), exactly as open_phase does;
+                # retry_resuperpose re-persists this generation.
+                {:error, reason} -> {:error, reason, updated_rt}
+              end
+            else
+              {:ok, updated_rt, %{base | "resuperposed" => sup}}
+            end
+
+          {:refusal, why} ->
+            {:ok, rt, %{base | "resuperpose_refusal" => why}}
+        end
+
+      true ->
+        {:ok, rt, base}
     end
   end
 

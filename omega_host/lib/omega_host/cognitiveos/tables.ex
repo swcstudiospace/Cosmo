@@ -209,7 +209,8 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
-  def fetch_superposition(superposition_id) do
+  def fetch_superposition(superposition_id)
+      when is_binary(superposition_id) and String.valid?(superposition_id) do
     case Ledger.query(fetch_superposition_sql(superposition_id)) do
       {:ok, rows} ->
         fetch_single(rows, superposition_id, fn [id, graph_id, node_id, generation, supersedes, opened_at_cut_json, opened_seq, branches_json] ->
@@ -229,6 +230,9 @@ defmodule OmegaHost.Cognitiveos.Tables do
         error
     end
   end
+
+  def fetch_superposition(superposition_id),
+    do: {:error, {:invalid_superposition_id, superposition_id}}
 
   @doc "Insert a snapshot row; a no-op returning `:already_recorded` when the key exists."
   def insert_snapshot(snapshot) do
@@ -254,7 +258,9 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
-  def fetch_snapshot(superposition_id, snapshot_seq) when is_integer(snapshot_seq) do
+  def fetch_snapshot(superposition_id, snapshot_seq)
+      when is_binary(superposition_id) and String.valid?(superposition_id) and
+             is_integer(snapshot_seq) do
     case Ledger.query(fetch_snapshot_sql(superposition_id, snapshot_seq)) do
       {:ok, rows} ->
         fetch_single(rows, {superposition_id, snapshot_seq}, fn [id, seq, cut_json, batch_json, weights_json] ->
@@ -272,8 +278,13 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
-  def fetch_snapshot(_superposition_id, snapshot_seq),
-    do: {:error, {:invalid_snapshot_seq, snapshot_seq}}
+  def fetch_snapshot(superposition_id, snapshot_seq) do
+    if is_integer(snapshot_seq) do
+      {:error, {:invalid_superposition_id, superposition_id}}
+    else
+      {:error, {:invalid_snapshot_seq, snapshot_seq}}
+    end
+  end
 
   @doc "Insert an emergence row (insert-only; a retry after a partial live failure is a no-op)."
   def insert_emergence(record) do
@@ -298,7 +309,8 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
-  def fetch_emergence(emergence_id) do
+  def fetch_emergence(emergence_id)
+      when is_binary(emergence_id) and String.valid?(emergence_id) do
     case Ledger.query(fetch_emergence_sql(emergence_id)) do
       {:ok, rows} ->
         fetch_single(rows, emergence_id, fn [id, sup_id, node_id, graph_id, kind, transition_seq, emerged_branch_id, emerged_state, question, evidence_ref, weights_json, decision_trace_json, spacetime_collapse_id, spacetime_assembly_id, emergence_receipt_id] ->
@@ -325,6 +337,9 @@ defmodule OmegaHost.Cognitiveos.Tables do
         error
     end
   end
+
+  def fetch_emergence(emergence_id),
+    do: {:error, {:invalid_emergence_id, emergence_id}}
 
   @doc "Insert a report row; a no-op returning `:already_recorded` when the identical row exists."
   def insert_report(report) do
@@ -355,7 +370,10 @@ defmodule OmegaHost.Cognitiveos.Tables do
     do: fetch_report(superposition_id, snapshot_seq, nil)
 
   def fetch_report(superposition_id, snapshot_seq, report_kind)
-      when is_integer(snapshot_seq) do
+      when is_binary(superposition_id) and String.valid?(superposition_id) and
+             is_integer(snapshot_seq) and
+             (is_nil(report_kind) or
+                (is_binary(report_kind) and String.valid?(report_kind))) do
     case Ledger.query(fetch_report_sql(superposition_id, snapshot_seq, report_kind)) do
       {:ok, rows} ->
         fetch_single(rows, {superposition_id, snapshot_seq, report_kind}, fn [id, seq, kind, report_json] ->
@@ -372,8 +390,18 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
-  def fetch_report(_superposition_id, snapshot_seq, _report_kind),
-    do: {:error, {:invalid_snapshot_seq, snapshot_seq}}
+  def fetch_report(superposition_id, snapshot_seq, report_kind) do
+    cond do
+      not is_integer(snapshot_seq) ->
+        {:error, {:invalid_snapshot_seq, snapshot_seq}}
+
+      not (is_binary(superposition_id) and String.valid?(superposition_id)) ->
+        {:error, {:invalid_superposition_id, superposition_id}}
+
+      true ->
+        {:error, {:invalid_report_kind, report_kind}}
+    end
+  end
 
   # Databend has no PK, so duplicate rows for one key are possible; a
   # second, conflicting row must surface instead of being ignored
@@ -510,8 +538,12 @@ defmodule OmegaHost.Cognitiveos.Tables do
   defp lit(""), do: "''"
 
   defp lit(value) when is_binary(value) do
-    hex = value |> Base.encode16(case: :lower)
-    "CAST(unhex('#{hex}') AS VARCHAR)"
+    if String.valid?(value) do
+      hex = value |> Base.encode16(case: :lower)
+      "CAST(unhex('#{hex}') AS VARCHAR)"
+    else
+      raise ArgumentError, "SQL string literal requires valid UTF-8, got: #{inspect(value)}"
+    end
   end
 
   defp lit(value),

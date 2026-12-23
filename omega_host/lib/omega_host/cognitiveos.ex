@@ -190,15 +190,26 @@ defmodule OmegaHost.Cognitiveos do
         # emergence row ever exists without its receipt. A retry
         # after any later failure re-seeds the same receipt id and
         # rewrites the missing rows (`:already_recorded` no-ops).
-        with :ok <- Tables.ensure_tables(),
-             {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail),
-             outcome when outcome in [:inserted, :already_recorded] <- Tables.insert_superposition(sup),
-             :ok <- insert_all_snapshots(store, sup_id),
-             :ok <- insert_emergence_row(record) do
-          :ok
-        else
-          {:error, _} = error -> error
-          other -> {:error, other}
+        try do
+          with :ok <- Tables.ensure_tables(),
+               {:ok, _} <-
+                 Driver.seed_receipt(
+                   record["emergence_receipt_id"],
+                   "cognitiveos.emergence",
+                   record["kind"],
+                   detail
+                 ),
+               outcome when outcome in [:inserted, :already_recorded] <-
+                 Tables.insert_superposition(sup),
+               :ok <- insert_all_snapshots(store, sup_id),
+               :ok <- insert_emergence_row(record) do
+            :ok
+          else
+            {:error, _} = error -> error
+            other -> {:error, other}
+          end
+        rescue
+          e in ArgumentError -> {:error, {:invalid_row, e.message}}
         end
     end
   end

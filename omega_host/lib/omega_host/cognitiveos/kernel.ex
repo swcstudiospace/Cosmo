@@ -56,13 +56,21 @@ defmodule OmegaHost.Cognitiveos.Kernel do
 
   def normalise(scores) do
     Enum.each(scores, fn
-      {_id, {num, den}} when is_integer(num) and is_integer(den) and den > 0 and num >= 0 ->
+      {id, {num, den}}
+      when is_binary(id) and is_integer(num) and is_integer(den) and den > 0 and num >= 0 ->
         :ok
 
       other ->
         raise ArgumentError,
-              "normalise scores must be {branch_id, {num >= 0, den > 0}} integer pairs, got: #{inspect(other)}"
+              "normalise scores must be {binary branch_id, {num >= 0, den > 0}} integer pairs, got: #{inspect(other)}"
     end)
+
+    ids = Enum.map(scores, &elem(&1, 0))
+
+    if length(Enum.uniq(ids)) != length(ids) do
+      raise ArgumentError,
+            "normalise branch ids must be unique, got duplicates in: #{inspect(ids)}"
+    end
 
     scores = Enum.sort_by(scores, &elem(&1, 0))
     total = Enum.reduce(scores, {0, 1}, fn {_id, u}, acc -> rat_add(acc, u) end)
@@ -111,12 +119,19 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   """
   def apply_batch(weights, batch) do
     Enum.each(weights, fn
-      {_id, w} when is_integer(w) and w >= 0 ->
+      {id, w} when is_binary(id) and is_integer(w) and w >= 0 ->
         :ok
 
       other ->
-        raise ArgumentError, "apply_batch weights must be {branch_id, weight >= 0} integer pairs, got: #{inspect(other)}"
+        raise ArgumentError, "apply_batch weights must be {binary branch_id, weight >= 0} integer pairs, got: #{inspect(other)}"
     end)
+
+    weight_ids = Enum.map(weights, &elem(&1, 0))
+
+    if length(Enum.uniq(weight_ids)) != length(weight_ids) do
+      raise ArgumentError,
+            "apply_batch branch ids must be unique, got duplicates in: #{inspect(weight_ids)}"
+    end
 
     Enum.each(batch, fn
       %{"factor" => %{"num" => num, "den" => den}}
@@ -146,7 +161,10 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   @doc "Normalise seed weights (the §4.1 step-2 procedure with all factors 1) — snapshot 0."
   def normalise_seeds(branches) do
     branches
-    |> Enum.map(fn b -> {b["branch_id"], {b["seed_weight"], 1}} end)
+    |> Enum.map(fn
+      %{} = b -> {b["branch_id"], {b["seed_weight"], 1}}
+      other -> raise ArgumentError, "normalise_seeds branches must be maps, got: #{inspect(other)}"
+    end)
     |> normalise()
   end
 
