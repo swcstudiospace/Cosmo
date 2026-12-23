@@ -71,4 +71,5 @@ config :omega_host, OmegaHost.Connections,
 # in a file on the host (mode 600, generated on the host, never
 # printed); only its path lives in config. Absent file = no surface.
 config :omega_host, OmegaHost.ConnectorSurface,
-  token_path: "~/.omega-host/connector-token"
+  token_path: "~/.omega-host/connector-token",
+  principal: "connector"

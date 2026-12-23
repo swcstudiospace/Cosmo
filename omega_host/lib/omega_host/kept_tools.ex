@@ -65,11 +65,11 @@ defmodule OmegaHost.KeptTools do
   is closed, and an archived tool does not come back by being
   asked for.
   """
-  def run(tool, args \\ %{})
+  def run(tool, args \\ %{}), do: run(tool, args, [])
 
-  def run(tool, args) when tool in @tools do
+  def run(tool, args, opts) when tool in @tools do
     started = System.monotonic_time(:millisecond)
-    result = dispatch(tool, args)
+    result = dispatch(tool, sanitized_dispatch_args(tool, args, opts))
     elapsed = System.monotonic_time(:millisecond) - started
 
     outcome =
@@ -85,7 +85,7 @@ defmodule OmegaHost.KeptTools do
     result
   end
 
-  def run(tool, args) do
+  def run(tool, args, _opts) do
     # Forged artefacts (Learning Continuum W4, design §5.1): a
     # promoted forged tool is invocable on this production path; a
     # shadow one is refused here — the forge trial path is its only
@@ -429,13 +429,16 @@ defmodule OmegaHost.KeptTools do
   end
 
   defp dispatch("dispatch", args) do
-    # Forward the caller's principal and reason: Dispatch requires a
-    # validated caller (and a reason for wonder); originating with
-    # no opts made every kept-tool dispatch fail with "caller
-    # required" once the ledger was enabled.
+    # Caller identity is NEVER taken from tool args (F-33): identity
+    # is the authenticated surface principal injected by run/3
+    # (sanitized_dispatch_args strips args["caller"]/["principal"]).
+    # The wonder reason remains caller-supplied justification, now
+    # accountable to that authenticated principal.
     opts =
       []
-      |> put_opt(:caller, args["caller"] || args["principal"])
+      |> put_opt(:caller, args["_authenticated_principal"])
+      |> put_opt(:authenticated_caller, args["_authenticated_principal"])
+      |> put_opt(:require_authenticated_caller, true)
       |> put_opt(:reason, args["reason"])
 
     case OmegaHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"], opts) do
@@ -479,6 +482,20 @@ defmodule OmegaHost.KeptTools do
   defp put_opt(opts, _key, value) when value in [nil, ""], do: opts
   defp put_opt(opts, key, value), do: Keyword.put(opts, key, value)
 
+  # For the dispatch tool, strip any caller-asserted identity from
+  # args and inject only the authenticated principal supplied by the
+  # surface (connector token principal via run/3 opts) (F-33).
+  defp sanitized_dispatch_args("dispatch", args, opts) when is_map(args) do
+    args = args |> Map.delete("caller") |> Map.delete("principal")
+
+    case Keyword.get(opts, :authenticated_caller) || Keyword.get(opts, :principal) do
+      auth when is_binary(auth) and auth != "" -> Map.put(args, "_authenticated_principal", auth)
+      _ -> args
+    end
+  end
+
+  defp sanitized_dispatch_args(_tool, args, _opts), do: args
+
   @max_candidate_files 20
   @max_candidate_file_bytes 256_000
   @max_candidate_total_bytes 1_000_000
@@ -503,6 +520,9 @@ defmodule OmegaHost.KeptTools do
         {:error,
          "forge_run: candidate files must map safe relative paths (no absolute, '..', empty or '.' segments) to binary contents"}
 
+      Enum.any?(files, fn {_p, c} -> String.contains?(c, <<0>>) end) ->
+        {:error, "forge_run: candidate file contents must not contain NUL bytes"}
+
       Enum.any?(files, fn {_p, c} -> byte_size(c) > @max_candidate_file_bytes end) ->
         {:error, "forge_run: a candidate file exceeds the #{@max_candidate_file_bytes}-byte ceiling"}
 
@@ -518,8 +538,12 @@ defmodule OmegaHost.KeptTools do
     do: {:error, "forge_run: files must be an object mapping relative candidate paths to file contents"}
 
   defp safe_candidate_path?(path) when is_binary(path) and path != "" do
-    not String.starts_with?(path, "/") and not String.contains?(path, "\\") and
-      Enum.all?(String.split(path, "/"), &(&1 not in ["", ".", ".."]))
+    String.valid?(path) and byte_size(path) <= 1024 and
+      not String.starts_with?(path, "/") and not String.contains?(path, "\\") and
+      not Regex.match?(~r/[\x00-\x1F\x7F]/, path) and
+      Enum.all?(String.split(path, "/"), fn seg ->
+        seg not in ["", ".", ".."] and byte_size(seg) <= 255
+      end)
   end
 
   defp safe_candidate_path?(_path), do: false
@@ -534,15 +558,43 @@ defmodule OmegaHost.KeptTools do
   def effective_forge_job(job, files) do
     rank = %{"R0" => 0, "R1" => 1, "R2" => 2}
 
-    floor =
+    # Fail closed on unknown/missing category (F-32): only a known
+    # "read" category floors at 0, and even then the contract /
+    # verification-plan effects below can raise the floor — a caller
+    # cannot steer host-side trial execution by lying about category.
+    category_floor =
       case job["category"] do
         "execute" -> 2
         "deploy" -> 2
         "write" -> 1
         "send" -> 1
-        _ -> 0
+        "read" -> 0
+        _other -> 2
       end
 
+    effect_text =
+      inspect(%{
+        "contract" => job["contract"],
+        "verification_plan" => job["verification_plan"],
+        "capability" => job["capability"]
+      })
+      |> String.downcase()
+
+    effect_floor =
+      cond do
+        effect_text =~ "deploy" or effect_text =~ "production" or effect_text =~ "promot" ->
+          2
+
+        effect_text =~ "trial_invocation" or effect_text =~ "host_suite_isolation" or
+          effect_text =~ "execute" or effect_text =~ "shell" or effect_text =~ "write" or
+            effect_text =~ "send" or effect_text =~ "delete" ->
+          1
+
+        true ->
+          0
+      end
+
+    floor = max(category_floor, effect_floor)
     floor = if is_map(files) and map_size(files) > 0, do: max(floor, 1), else: floor
     effective = max(floor, Map.get(rank, job["risk_class"], 0))
     Map.put(job, "risk_class", "R#{effective}")
@@ -567,10 +619,6 @@ defmodule OmegaHost.KeptTools do
       {:error, reason} ->
         {:error, "forge_run: candidate write refused: #{inspect(reason)}"}
     end
-  end
-
-  defp forge_receipt(_job, _info, files) when not is_nil(files) and not is_map(files) do
-    {:error, "forge_run: files must be an object mapping relative candidate paths to file contents — malformed files are refused, never silently ignored"}
   end
 
   defp forge_receipt(job, info, files) when files in [nil, %{}] do

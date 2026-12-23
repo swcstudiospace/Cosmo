@@ -45,8 +45,10 @@ defmodule OmegaHost.Dispatch do
   `session-provider/src/muse_session_provider/xml_hooks.py`; the
   test suite pins them against reference vectors produced by the
   Python code itself. The XSD validation leg of `structure_prompt`
-  is NOT replicated (the port keeps the parse-back check — the
-  produced bytes are identical, which is what consumers parse).
+  is NOT replicated (the port keeps the parse-back check; produced
+  bytes are identical except CRLF/CR in the task, normalized to LF
+  in the CDATA — the same normalization XML parsing/C14N apply —
+  while the intent payload retains the original task bytes).
   The HTTP-layer legs ARE replicated host-side: origination
   requires an explicit caller identity (never a hardcoded
   impersonation), wonder requires a caller-supplied reason, and a
@@ -109,24 +111,33 @@ defmodule OmegaHost.Dispatch do
     with :ok <- validate(seat, task, idempotency_key, opts),
          :ok <- check_kill_switch(),
          {:ok, caller} <- validate_caller(Keyword.get(opts, :caller) || Keyword.get(opts, :principal)),
+         :ok <- check_authenticated_caller(caller, opts),
          :ok <- require_ledger() do
       idem = String.trim(idempotency_key)
       reason = reason_for(seat, opts)
 
-      # Serialize the ledger phase (idempotency + bounds checks and
-      # the ledger writes) under the cluster-wide origination lock;
-      # JetStream publishes run AFTER the lock is released so a slow
-      # publish cannot stall every other origination.
-      case with_origination_lock(fn -> prepare_origination(seat, task, idem, caller, reason) end) do
-        {:ok, {:duplicate, receipt}} -> {:ok, receipt}
-        {:ok, {:prepared, prepared}} -> publish_prepared(prepared)
-        {:error, _} = error -> error
-      end
+      # Serialize the whole origination (idempotency + bounds checks,
+      # ledger writes AND JetStream publishes) under the cluster-wide
+      # lock: publishing outside the lock let a same-key retry observe
+      # the persisted row and return a duplicate receipt before the
+      # events were actually published (F-31).
+      with_origination_lock(fn ->
+        case prepare_origination(seat, task, idem, caller, reason) do
+          {:ok, {:duplicate, receipt}} -> {:ok, receipt}
+          {:ok, {:prepared, prepared}} -> publish_prepared(prepared)
+          {:error, _} = error -> error
+        end
+      end)
     end
   end
 
-  defp reason_for("wonder", opts), do: String.trim(to_string(Keyword.get(opts, :reason) || ""))
-  defp reason_for(_seat, opts), do: String.trim(to_string(Keyword.get(opts, :reason) || ""))
+  defp reason_for(_seat, opts) do
+    case Keyword.get(opts, :reason) do
+      r when is_binary(r) -> if(String.valid?(r), do: String.trim(r), else: "")
+      nil -> ""
+      r -> r |> to_string() |> then(&if(String.valid?(&1), do: String.trim(&1), else: ""))
+    end
+  end
 
   @doc "Host kill switch: env `OMEGA_DISPATCH_KILL_SWITCH=1`/path or app-env `:kill_switch_path` file present refuses origination."
   def check_kill_switch do
@@ -146,7 +157,7 @@ defmodule OmegaHost.Dispatch do
   defp validate_caller(caller) when is_binary(caller) do
     caller = String.trim(caller)
 
-    if caller != "" and byte_size(caller) <= @max_caller_bytes and
+    if caller != "" and String.valid?(caller) and byte_size(caller) <= @max_caller_bytes and
          Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/, caller) do
       {:ok, caller}
     else
@@ -156,6 +167,32 @@ defmodule OmegaHost.Dispatch do
 
   defp validate_caller(_),
     do: {:error, "dispatch: caller (principal identity) is required — origination never defaults to a hardcoded caller"}
+
+  # When an authenticated principal is supplied (the connector
+  # surface passes the token-derived principal), the asserted caller
+  # must match it exactly — a caller-supplied identity can never
+  # impersonate another principal (F-33). In-process host callers
+  # may opt in with `require_authenticated_caller: true`.
+  defp check_authenticated_caller(caller, opts) do
+    case Keyword.get(opts, :authenticated_caller) do
+      auth when is_binary(auth) ->
+        if String.valid?(auth) and String.trim(auth) == caller do
+          :ok
+        else
+          {:error, "dispatch: caller #{inspect(caller)} does not match the authenticated principal — caller identity is bound to the authenticated surface principal, never caller-asserted"}
+        end
+
+      nil ->
+        if Keyword.get(opts, :require_authenticated_caller) do
+          {:error, "dispatch: an authenticated caller is required — origination identity comes from the authenticated surface principal, not tool arguments"}
+        else
+          :ok
+        end
+
+      _ ->
+        {:error, "dispatch: authenticated caller is malformed"}
+    end
+  end
 
   @lock_timeout_ms 30_000
 
@@ -198,12 +235,18 @@ defmodule OmegaHost.Dispatch do
   end
 
   defp validate(seat, task, idempotency_key, opts) do
-    idem = if is_binary(idempotency_key), do: String.trim(idempotency_key), else: nil
+    idem =
+      if is_binary(idempotency_key) and String.valid?(idempotency_key),
+        do: String.trim(idempotency_key),
+        else: nil
 
     cond do
       seat not in @roster_seats ->
         {:error,
          "dispatch: unknown seat #{inspect(seat)} — the roster seats are #{Enum.join(@roster_seats, ", ")}"}
+
+      is_binary(task) and not String.valid?(task) ->
+        {:error, "dispatch: task is not valid UTF-8"}
 
       not is_binary(task) or String.trim(task) == "" ->
         {:error, "dispatch: task (the work-order text) is required"}
@@ -215,6 +258,9 @@ defmodule OmegaHost.Dispatch do
       match?({:error, _}, check_representable(task, "task")) ->
         {:error, "dispatch: task contains characters that cannot be stored safely in the ledger (control/NUL/non-XML chars are refused)"}
 
+      is_binary(idempotency_key) and not String.valid?(idempotency_key) ->
+        {:error, "dispatch: idempotency_key is not valid UTF-8"}
+
       not is_binary(idempotency_key) or idem in [nil, ""] ->
         {:error, "dispatch: idempotency_key is required"}
 
@@ -223,6 +269,9 @@ defmodule OmegaHost.Dispatch do
 
       not Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._:\-]*$/, idem) ->
         {:error, "dispatch: idempotency_key must match [A-Za-z0-9][A-Za-z0-9._:-]* (bounded charset; it is stored and queried on every origination)"}
+
+      match?({:error, _}, check_representable(reason_for(seat, opts), "reason")) ->
+        {:error, "dispatch: reason contains characters that cannot be stored safely in the ledger (control/NUL/non-XML chars are refused)"}
 
       seat == "wonder" and reason_for(seat, opts) == "" ->
         {:error, "dispatch: the wonder (escalation-only) seat requires a caller-supplied reason — none is auto-generated"}
@@ -294,6 +343,25 @@ defmodule OmegaHost.Dispatch do
 
   defp check_hourly_bound(_n), do: :ok
 
+  # Post-insert bound rechecks: the just-inserted row is included in
+  # the recount, so exceeding the bound means count > max (filling
+  # exactly to the bound is legitimate — F-31/F-36).
+  @doc false
+  def check_in_flight_bound_exceeded(n) when n > @max_in_flight do
+    {:refused,
+     "dispatch refused: in-flight bound exceeded (#{@max_in_flight}) — #{n} work orders are QUEUED/CLAIMED/RUNNING/WAITING_HITL after this insert; origination is bounded at #{@max_in_flight} concurrent"}
+  end
+
+  def check_in_flight_bound_exceeded(_n), do: :ok
+
+  @doc false
+  def check_hourly_bound_exceeded(n) when n > @max_per_hour do
+    {:refused,
+     "dispatch refused: hourly dispatch bound exceeded (#{@max_per_hour}) — the provider's MAX_PER_HOUR"}
+  end
+
+  def check_hourly_bound_exceeded(_n), do: :ok
+
   defp persist_prepared(seat, task, idem, caller, reason) do
     dispatch_id = dispatch_id_for_idempotency_key(idem)
     correlation = correlation_for_idempotency_key(idem)
@@ -359,9 +427,9 @@ defmodule OmegaHost.Dispatch do
          # still-unpublished rows below and refuse, so no dispatch
          # persists beyond MAX_IN_FLIGHT/MAX_PER_HOUR.
          {:ok, in_flight} <- count_in_flight(),
-         :ok <- check_in_flight_bound(in_flight),
+         :ok <- check_in_flight_bound_exceeded(in_flight),
          {:ok, hourly} <- count_last_hour(),
-         :ok <- check_hourly_bound(hourly) do
+         :ok <- check_hourly_bound_exceeded(hourly) do
       {:ok,
        {:prepared,
         %{
@@ -372,24 +440,37 @@ defmodule OmegaHost.Dispatch do
           events: [stage_event, intent_event]
         }}}
     else
+      {:duplicate, duplicate} ->
+        # A row with this deterministic id appeared between the
+        # idempotency check and our insert (F-37): preserve it and
+        # its state — never DELETE/re-insert over a claimed row.
+        note("duplicate_suppressed", "dispatch_id #{dispatch_id} already exists", duplicate["correlation_id"] || correlation)
+        {:ok, duplicate_receipt(duplicate)}
+
       {:refused, reason} ->
-        # Nothing was published yet (publishes run after the lock),
-        # so rolling back these rows cannot orphan a stream copy.
-        rollback_origination(dispatch_id, correlation)
-        note("refused", reason, correlation)
-        {:error, reason}
+        # Nothing was published yet, so rolling back these rows
+        # cannot orphan a stream copy. A failed rollback is surfaced,
+        # never swallowed: the partial rows are preserved and a
+        # retry returns the preserved dispatch_id (F-34).
+        case rollback_origination(dispatch_id, correlation) do
+          :ok -> note("refused", reason, correlation); {:error, reason}
+          {:error, rb} -> {:error, "dispatch: bound refused (#{reason}) AND rollback of partial origination #{dispatch_id} failed (#{inspect(rb)}) — partial rows preserved for reconciliation; retry with the same idempotency_key returns the preserved dispatch_id"}
+        end
 
       {:error, reason} ->
         # Roll back any partial origination: a QUEUED row left behind
-        # by a failed publish would count against the in-flight bound
+        # by a failed persist would count against the in-flight bound
         # forever and make a retry with the same idempotency_key
         # return duplicate_suppressed for events that never reached
         # the bridge. Deleting the rows frees both the bound slot and
-        # the key, so the caller can simply retry.
-        rollback_origination(dispatch_id, correlation)
+        # the key, so the caller can simply retry. A failed rollback
+        # is surfaced in the returned error, never swallowed (F-34).
+        msg = if(is_binary(reason), do: "dispatch: " <> reason, else: "dispatch: #{inspect(reason)}")
 
-        {:error,
-         if(is_binary(reason), do: "dispatch: " <> reason, else: "dispatch: #{inspect(reason)}")}
+        case rollback_origination(dispatch_id, correlation) do
+          :ok -> {:error, msg}
+          {:error, rb} -> {:error, msg <> " — rollback of partial origination #{dispatch_id} ALSO failed (#{inspect(rb)}); partial rows preserved for reconciliation and the idempotency_key remains bound to #{dispatch_id}"}
+        end
     end
   end
 
@@ -401,7 +482,13 @@ defmodule OmegaHost.Dispatch do
       "stage" => d["stage"],
       "correlation_id" => d["correlation_id"],
       "duplicate_suppressed" => true,
-      "note" => "idempotency_key already originated this work order; the original receipt is returned and no second work order was created"
+      "publish_pending" => d["stage"] == "publish_pending",
+      "note" =>
+        if d["stage"] == "publish_pending" do
+          "idempotency_key already originated this work order, but its publish outcome was ambiguous/partial: the row is preserved NON-CLAIMABLE (stage=publish_pending) for reconciliation/republish — no second work order was created and the work order is not claimable as-is"
+        else
+          "idempotency_key already originated this work order; the original receipt is returned and no second work order was created"
+        end
     }
   end
 
@@ -415,10 +502,11 @@ defmodule OmegaHost.Dispatch do
   # ------------------------------------------------------------------
   # Plane ledger writes (provider store.py / events.py, replicated)
 
+  # INSERT only — never DELETE-then-INSERT (F-37): a pre-existing row
+  # with this deterministic id (claimed/running by the bridge) must
+  # never be destroyed and resurrected as QUEUED v1. If the insert
+  # collides, the existing row is returned as a duplicate instead.
   defp persist_dispatch(d) do
-    delete =
-      "DELETE FROM dispatches WHERE dispatch_id = '#{sql_escape(d["dispatch_id"])}'"
-
     insert =
       "INSERT INTO dispatches VALUES (" <>
         Enum.join(
@@ -443,7 +531,16 @@ defmodule OmegaHost.Dispatch do
           ","
         ) <> ")"
 
-    with :ok <- Ledger.exec(delete), :ok <- Ledger.exec(insert), do: :ok
+    case Ledger.exec(insert) do
+      :ok ->
+        :ok
+
+      {:error, _} = error ->
+        case find_by_dispatch_id(d["dispatch_id"]) do
+          {:ok, %{} = existing} -> {:duplicate, existing}
+          _ -> error
+        end
+    end
   end
 
   @doc false
@@ -581,28 +678,56 @@ defmodule OmegaHost.Dispatch do
 
       {:error, reason, published} ->
         if published == [] and not ambiguous_publish_error?(reason) do
-          rollback_origination(prepared.dispatch_id, prepared.correlation_id)
+          case rollback_origination(prepared.dispatch_id, prepared.correlation_id) do
+            :ok ->
+              {:error,
+               "dispatch: publish failed before any ack (#{inspect(reason)}) — unpublished rows rolled back; retry with the same idempotency_key"}
 
-          {:error,
-           "dispatch: publish failed before any ack (#{inspect(reason)}) — unpublished rows rolled back; retry with the same idempotency_key"}
+            {:error, rb} ->
+              {:error,
+               "dispatch: publish failed before any ack (#{inspect(reason)}) AND rollback of #{prepared.dispatch_id} failed (#{inspect(rb)}) — partial rows preserved for reconciliation; retry with the same idempotency_key returns the preserved dispatch_id"}
+          end
         else
+          # Partial ack (an earlier event reached JetStream, a later
+          # one did not) or an ambiguous outcome: the rows cannot be
+          # deleted (the stream copy exists), but they must not be
+          # claimable as-is — a bridge claiming the ledger row would
+          # see stage "queued" without its intent event delivered.
+          # Mark the row explicitly non-claimable (F-35) and preserve
+          # it for reconciliation/republish instead.
+          mark_result = mark_publish_pending(prepared.dispatch_id)
+
           note(
             "publish_preserved",
-            "publish outcome ambiguous/partial for #{prepared.dispatch_id} (#{inspect(reason)}); ledger rows preserved for reconciliation",
+            "publish outcome ambiguous/partial for #{prepared.dispatch_id} (#{inspect(reason)}); rows preserved as publish_pending (non-claimable) for reconciliation (mark: #{inspect(mark_result)})",
             prepared.correlation_id
           )
 
           {:error,
-           "dispatch: publish outcome ambiguous or partially acked (#{inspect(reason)}) — ledger rows preserved for reconciliation; retry with the same idempotency_key returns the original dispatch_id"}
+           "dispatch: publish outcome ambiguous or partially acked (#{inspect(reason)}) — ledger rows preserved as publish_pending (NON-CLAIMABLE, stage=publish_pending) for reconciliation/republish; retry with the same idempotency_key returns the original dispatch_id, it does not re-claim the work order"}
         end
     end
   end
 
-  # Definite non-publish failures: no connection, or a JetStream
-  # error ack rejecting the publish. Anything else (timeout, bad
-  # ack, transport error) may mean the stream stored the copy, so
-  # it is treated as ambiguous and the rows are preserved.
+  # Mark a partially/ambiguously published origination
+  # non-claimable: stage_name "publish_pending" is outside the
+  # bridge's claimable "queued" stage, so no seat can claim work
+  # whose intent event may not have been delivered (F-35). The row
+  # and its events stay preserved for reconciler republish.
+  defp mark_publish_pending(dispatch_id) do
+    Ledger.exec(
+      "UPDATE dispatches SET stage_name = 'publish_pending', updated_at = #{lit(now_iso())} " <>
+        "WHERE dispatch_id = '#{sql_escape(dispatch_id)}'"
+    )
+  end
+
+  # Definite non-publish failures: no connection, a JetStream
+  # error ack rejecting the publish, or a bad ack. Anything else
+  # (timeout, transport error) may mean the stream stored the
+  # copy, so it is treated as ambiguous and the rows are preserved
+  # (as publish_pending above).
   defp ambiguous_publish_error?(:flow_unavailable), do: false
+  defp ambiguous_publish_error?(:bad_ack), do: false
   defp ambiguous_publish_error?({:jetstream, _}), do: false
   defp ambiguous_publish_error?(_reason), do: true
 
@@ -637,6 +762,23 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
+  defp find_by_dispatch_id(dispatch_id) do
+    sql =
+      "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
+        "WHERE dispatch_id = '#{sql_escape(dispatch_id)}'"
+
+    case Ledger.query(sql) do
+      {:ok, [[id, correlation, status, stage] | _]} ->
+        {:ok, %{"dispatch_id" => id, "correlation_id" => correlation, "status" => status, "stage" => stage}}
+
+      {:ok, []} ->
+        {:ok, nil}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   defp count_in_flight do
     states = Enum.map_join(@in_flight_states, ",", &"'#{&1}'")
 
@@ -660,9 +802,23 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  @doc "The provider's sql_escape (ledger.py): backslash doubled, quote doubled."
+  @doc """
+  SQL string-literal escaping for the ledger HTTP endpoint:
+  backslash doubled, quote doubled (the provider's form), plus
+  control characters rendered as escapes so a crafted value cannot
+  break out of the literal under either backslash mode (F-38).
+  Caller/title/reason values are additionally validated
+  representable before they ever reach here.
+  """
   def sql_escape(s) do
-    s |> to_string() |> String.replace("\\", "\\\\") |> String.replace("'", "''")
+    s
+    |> to_string()
+    |> String.replace("\\", "\\\\")
+    |> String.replace("'", "''")
+    |> String.replace(<<0>>, "\\0")
+    |> String.replace("\n", "\\n")
+    |> String.replace("\r", "\\r")
+    |> String.replace("\t", "\\t")
   end
 
   defp lit(value), do: "'#{sql_escape(value)}'"
@@ -720,6 +876,9 @@ defmodule OmegaHost.Dispatch do
   """
   def structure_prompt("dispatch", raw, meta) do
     cond do
+      is_binary(raw) and not String.valid?(raw) ->
+        {:error, "prompt text is not valid UTF-8"}
+
       not is_binary(raw) or String.trim(raw) == "" ->
         {:error, "prompt text is empty"}
 
@@ -1056,22 +1215,28 @@ defmodule OmegaHost.Dispatch do
     if meta[key] not in [nil, ""], do: [{key, meta[key]}], else: []
   end
 
-  defp check_representable(text, what) do
-    text
-    |> String.codepoints()
-    |> Enum.with_index()
-    |> Enum.reduce_while(:ok, fn {ch, i}, :ok ->
-      <<o::utf8>> = ch
+  defp check_representable(text, what) when is_binary(text) do
+    if String.valid?(text) do
+      text
+      |> String.codepoints()
+      |> Enum.with_index()
+      |> Enum.reduce_while(:ok, fn {ch, i}, :ok ->
+        <<o::utf8>> = ch
 
-      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF] do
-        {:halt,
-         {:error,
-          "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}}
-      else
-        {:cont, :ok}
-      end
-    end)
+        if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF] do
+          {:halt,
+           {:error,
+            "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}}
+        else
+          {:cont, :ok}
+        end
+      end)
+    else
+      {:error, "#{what} is not valid UTF-8"}
+    end
   end
+
+  defp check_representable(_text, what), do: {:error, "#{what} is not text"}
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
 

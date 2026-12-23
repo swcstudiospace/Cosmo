@@ -33,7 +33,9 @@ defmodule OmegaHostWeb.Plugs.ConnectorAuth do
         case get_req_header(conn, "authorization") do
           ["Bearer " <> presented] ->
             if Plug.Crypto.secure_compare(presented, expected) do
-              conn
+              # The authenticated principal for this surface (F-33):
+              # token-derived, never caller-supplied in tool args.
+              assign(conn, :connector_principal, configured_principal())
             else
               unauthorized(conn)
             end
@@ -49,6 +51,11 @@ defmodule OmegaHostWeb.Plugs.ConnectorAuth do
     |> put_resp_content_type("application/json")
     |> send_resp(401, ~s({"ok":false,"error":"unauthorized"}))
     |> halt()
+  end
+
+  defp configured_principal do
+    Application.get_env(:omega_host, OmegaHost.ConnectorSurface, [])
+    |> Keyword.get(:principal, "connector")
   end
 
   defp expected_token do

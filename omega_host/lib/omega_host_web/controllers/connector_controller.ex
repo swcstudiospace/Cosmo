@@ -18,7 +18,10 @@ defmodule OmegaHostWeb.ConnectorController do
   end
 
   def run_tool(conn, %{"tool" => tool} = params) do
-    respond(conn, KeptTools.run(tool, params["args"] || %{}))
+    respond(
+      conn,
+      KeptTools.run(tool, params["args"] || %{}, authenticated_caller: conn.assigns[:connector_principal])
+    )
   end
 
   # Result presentation mirrors HarnessController: harness results are

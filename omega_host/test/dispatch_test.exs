@@ -132,4 +132,38 @@ defmodule OmegaHost.DispatchTest do
   test "now_iso is AEDT ISO-8601 at second precision (the provider's shape)" do
     assert Dispatch.now_iso() =~ ~r/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+11:00$/
   end
+
+  test "post-insert bound rechecks use >max: filling exactly to the bound is legitimate (F-31/F-36)" do
+    assert Dispatch.check_in_flight_bound_exceeded(Dispatch.max_in_flight()) == :ok
+    assert {:refused, why} = Dispatch.check_in_flight_bound_exceeded(Dispatch.max_in_flight() + 1)
+    assert why =~ "exceeded"
+    assert Dispatch.check_hourly_bound_exceeded(Dispatch.max_per_hour()) == :ok
+    assert {:refused, _} = Dispatch.check_hourly_bound_exceeded(Dispatch.max_per_hour() + 1)
+  end
+
+  test "invalid UTF-8 task/idempotency inputs are clean errors, never raises (F-40)" do
+    assert {:error, why} = Dispatch.originate("ember", <<255, 254>>, "k1", caller: "operator")
+    assert why =~ "UTF-8"
+    assert {:error, why} = Dispatch.originate("ember", "work", <<255>>, caller: "operator")
+    assert why =~ "UTF-8"
+    assert {:error, why} = Dispatch.structure_prompt("dispatch", <<255>>, @meta)
+    assert why =~ "UTF-8"
+  end
+
+  test "sql_escape also renders control characters as escapes (F-38)" do
+    assert Dispatch.sql_escape("a" <> <<0>> <> "b") == "a\\0b"
+    assert Dispatch.sql_escape("a\nb") == "a\\nb"
+  end
+
+  test "caller must match the authenticated principal when one is supplied (F-33)" do
+    assert {:error, why} =
+             Dispatch.originate("ember", "work", "k1", caller: "operator", authenticated_caller: "ci-test")
+
+    assert why =~ "does not match"
+
+    assert {:error, why} =
+             Dispatch.originate("ember", "work", "k1", caller: "ci-test", require_authenticated_caller: true)
+
+    assert why =~ "authenticated"
+  end
 end

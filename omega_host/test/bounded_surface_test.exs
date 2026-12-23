@@ -110,30 +110,41 @@ defmodule OmegaHost.BoundedSurfaceTest do
   end
 
   test "dispatch with valid args stops at the disabled ledger in the test env (no silent origination)" do
+    # F-33: identity comes from the authenticated principal (run/3
+    # opts), never args["caller"] — a caller-asserted "operator"
+    # is stripped and cannot impersonate anyone.
     assert {:error, why} =
-             KeptTools.run("dispatch", %{
-               "seat" => "ember",
-               "task" => "staging validation work order",
-               "idempotency_key" => "w3-test-key",
-               "caller" => "ci-test"
-             })
+             KeptTools.run(
+               "dispatch",
+               %{
+                 "seat" => "ember",
+                 "task" => "staging validation work order",
+                 "idempotency_key" => "w3-test-key",
+                 "caller" => "operator"
+               },
+               authenticated_caller: "ci-test"
+             )
 
     assert why =~ "ledger disabled"
   end
 
-  test "dispatch requires a caller for otherwise-valid args, and a reason for wonder" do
-    assert {:error, why} =
-             KeptTools.run("dispatch", %{"seat" => "ember", "task" => "work", "idempotency_key" => "k2"})
-
-    assert why =~ "caller"
-
+  test "dispatch requires an authenticated principal (args caller is ignored), and a reason for wonder" do
     assert {:error, why} =
              KeptTools.run("dispatch", %{
-               "seat" => "wonder",
-               "task" => "escalate",
-               "idempotency_key" => "k3",
-               "caller" => "ci-test"
+               "seat" => "ember",
+               "task" => "work",
+               "idempotency_key" => "k2",
+               "caller" => "operator"
              })
+
+    assert why =~ "authenticated"
+
+    assert {:error, why} =
+             KeptTools.run(
+               "dispatch",
+               %{"seat" => "wonder", "task" => "escalate", "idempotency_key" => "k3"},
+               authenticated_caller: "ci-test"
+             )
 
     assert why =~ "reason"
   end
@@ -157,7 +168,18 @@ defmodule OmegaHost.BoundedSurfaceTest do
     assert why =~ "relative paths"
 
     assert KeptTools.effective_forge_job(spec, %{"ledger_peek2.ex" => "x"})["risk_class"] == "R1"
-    assert KeptTools.effective_forge_job(spec, %{})["risk_class"] == "R0"
+    # F-32: trial_invocation in the verification plan floors a
+    # "read" job at R1 even with no files; unknown category fails
+    # closed at R2; contract effects override a lying category.
+    assert KeptTools.effective_forge_job(spec, %{})["risk_class"] == "R1"
+    assert KeptTools.effective_forge_job(%{spec | "category" => "bogus"}, %{})["risk_class"] == "R2"
+    assert KeptTools.effective_forge_job(%{spec | "category" => nil}, %{})["risk_class"] == "R2"
+
+    assert KeptTools.effective_forge_job(%{
+             spec
+             | "contract" => %{"inputs" => ["execute_deploy_command"], "outputs" => ["receipt"]}
+           }, %{})["risk_class"] == "R2"
+
     assert KeptTools.effective_forge_job(%{spec | "category" => "execute"}, %{})["risk_class"] == "R2"
     assert KeptTools.effective_forge_job(%{spec | "risk_class" => "R2"}, %{})["risk_class"] == "R2"
   end
