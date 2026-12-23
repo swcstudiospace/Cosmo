@@ -276,12 +276,12 @@
       "sha256": "c7a8cd3c79532f764793b75a5ba16d33cb181193afa27720c109ee5c0b5e5cc8"
     },
     {
-      "bytes": 5218,
+      "bytes": 5197,
       "id": "core/prime",
       "name": "prime",
       "pack": "core",
       "path": "core/prime/SKILL.json",
-      "sha256": "eb1bf188ddc25b6de813502df0e600385e8909fcdb4cd66b83fa96acf3c58858"
+      "sha256": "17c060bae44d081741ea5cf58a14d404d97b86ac1f052f9e4024a66d7c0403e0"
     },
     {
       "bytes": 6460,
@@ -292,12 +292,12 @@
       "sha256": "330ebae9bdb738511abb5bad23d4cdda20ecbc3c616ef18fbceee8ea41b3a480"
     },
     {
-      "bytes": 7688,
+      "bytes": 7660,
       "id": "core/ragflow-docs",
       "name": "ragflow-docs",
       "pack": "core",
       "path": "core/ragflow-docs/SKILL.json",
-      "sha256": "e889821bbbaba6c44711d739c29991d8572bba833c7397fc5b0caf128ed47e17"
+      "sha256": "63a73b10f7eea01b0b84bea2401432c1362520822215f1c9a01eb9066f7b7232"
     },
     {
       "bytes": 12353,
@@ -364,12 +364,12 @@
       "sha256": "4ea0ef37dfc6fa5864fbf29c587ef7bec48b0b4c048ff53bce09a02ecd816846"
     },
     {
-      "bytes": 3808,
+      "bytes": 3812,
       "id": "core/ultrathink",
       "name": "ultrathink",
       "pack": "core",
       "path": "core/ultrathink/SKILL.json",
-      "sha256": "5cb973d3658402d8dc1322351553da68b7491390c011f33542bb2228b974099b"
+      "sha256": "1e9210a81e177d91e77544722caf40d9d989e973da8c05260a8b882c5f060b47"
     },
     {
       "bytes": 7022,

@@ -54,6 +54,21 @@ defmodule Mix.Tasks.Skills.Build do
       raise "skills.build: no SKILL.json files found under #{root} — refusing to write an empty manifest; run from the omega_host directory over a complete checkout"
     end
 
+    # The recount guard runs before per-file validation: a partial
+    # tree is refused as partial even if a carried file in it is
+    # also invalid.
+    unless check_only or force do
+      case existing_entries(manifest_path) do
+        nil ->
+          raise "skills.build: refusing to rewrite manifest — no existing manifest at #{manifest_path} to compare against; tree under #{root} looks partial. Re-run over a complete checkout or pass --force for an intentional recount"
+
+        existing ->
+          if length(existing) != length(files) do
+            raise "skills.build: refusing to rewrite manifest with #{length(files)} entries — existing manifest records #{length(existing)}; tree under #{root} looks partial. Re-run over a complete checkout or pass --force for an intentional recount"
+          end
+      end
+    end
+
     entries =
       files
       |> Enum.map(&entry(root, &1))
