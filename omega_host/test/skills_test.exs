@@ -126,7 +126,7 @@ defmodule OmegaHost.SkillsTest do
 
     ids = Enum.map(entries, & &1["id"])
     assert length(ids) == length(Enum.uniq(ids)), "skill ids must be unique after de-prefixing"
-    assert length(entries) == 111, "carry must still hold 111 entries"
+    assert length(entries) == 115, "carry holds 115 entries (111 W2 + 4 capability-pack skills landed by #204)"
   end
 
   test "legacy omega-prefixed ids, prompt assembly, and roster seat resolve" do
