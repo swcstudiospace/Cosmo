@@ -45,6 +45,7 @@ defmodule OmegaHost.EventCurrents.Registry do
         schema_ref      VARCHAR,
         retention       VARCHAR,
         graph_id        VARCHAR,
+        owner           VARCHAR,
         defined_at      VARCHAR
     )
     """,
@@ -75,12 +76,22 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS)."
   def ensure_tables do
-    Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
-      case Ledger.exec(stmt) do
-        :ok -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
+    case Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
+           case Ledger.exec(stmt) do
+             :ok -> {:cont, :ok}
+             {:error, _} = error -> {:halt, error}
+           end
+         end) do
+      :ok ->
+        # Additive migration for pre-owner tables; best-effort here,
+        # the INSERT in insert_stream_checked/1 fails closed if the
+        # column is still absent on a backend without the clause.
+        _ = Ledger.exec("ALTER TABLE continuum_current_streams ADD COLUMN IF NOT EXISTS owner VARCHAR")
+        :ok
+
+      error ->
+        error
+    end
   end
 
   # ------------------------------------------------------------------
@@ -257,6 +268,11 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
+  # Single owner-auth source for the facade and this module (F-6):
+  # both compile_env roots live only here, so they cannot diverge.
+  @doc "Live owner authentication against the compile-time credential/stream-owner roots (see insert_stream/2)."
+  def owner_authenticated?(row, opts), do: stream_owner_authenticated?(row, opts)
+
   defp stream_owner_authenticated?(row, opts) do
     if Ledger.enabled?() do
       token = if is_list(opts), do: Keyword.get(opts, :owner_token)
@@ -332,9 +348,9 @@ defmodule OmegaHost.EventCurrents.Registry do
 
       :none ->
         Ledger.exec(
-          "INSERT INTO continuum_current_streams (stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at) " <>
+          "INSERT INTO continuum_current_streams (stream_id, subject_pattern, schema_ref, retention, graph_id, owner, defined_at) " <>
             "VALUES (#{lit(row["stream_id"])}, #{lit(row["subject_pattern"])}, #{lit(row["schema_ref"])}, " <>
-            "#{lit(row["retention"])}, #{lit(row["graph_id"])}, #{lit(row["defined_at"])})"
+            "#{lit(row["retention"])}, #{lit(row["graph_id"])}, #{lit(row["owner"] || "")}, #{lit(row["defined_at"])})"
         )
 
       {:error, _} = error ->
@@ -494,7 +510,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   @doc "Fetch one stream definition (the latest row if legacy duplicates exist): `{:ok, row} | :none | {:error, _}`."
   def fetch_stream(stream_id) do
     case Ledger.query(
-           "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at " <>
+           "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, owner, defined_at " <>
              "FROM continuum_current_streams WHERE stream_id = #{lit(stream_id)} ORDER BY defined_at DESC, stream_id DESC"
          ) do
       {:ok, [row | _]} -> {:ok, stream_from_row(row)}
@@ -520,7 +536,7 @@ defmodule OmegaHost.EventCurrents.Registry do
     case valid_limit(limit) do
       {:ok, limit} ->
         case Ledger.query(
-               "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at " <>
+               "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, owner, defined_at " <>
                  "FROM continuum_current_streams ORDER BY defined_at ASC, stream_id ASC LIMIT #{limit}"
              ) do
           {:ok, rows} -> {:ok, Enum.map(rows, &stream_from_row/1)}
@@ -699,6 +715,7 @@ defmodule OmegaHost.EventCurrents.Registry do
                    receipt["correlation_id"] == epoch,
          {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
          true <- detail["epoch_node_id"] == epoch and
+                   detail["subscription"] in [row["subscription"], bare_subscription(row["subscription"])] and
                    detail["observed_stream_seq"] == row["stream_seq"] and
                    detail["observed_consumer_seq"] == row["consumer_seq"] do
       true
@@ -717,19 +734,25 @@ defmodule OmegaHost.EventCurrents.Registry do
         _ -> false
       end
 
-    from_snapshot =
-      case Ledger.fetch_snapshot_row(epoch) do
-        {:ok, {state, snapshot}} ->
-          state == "landed" or snapshot["value"] == "landed" or snapshot["status"] == "done"
-
-        _ ->
-          false
-      end
+    # Canonical landed test (F-3): the snapshot state column /
+    # persisted value only — never "status" alone. Checkpoint's
+    # not_landed?/1 mirrors exactly this source via snapshot_landed?/1.
+    from_snapshot = snapshot_landed?(epoch)
 
     from_transition or from_snapshot
   end
 
   def landed?(_epoch), do: false
+
+  @doc "Canonical snapshot landed test (F-3): state column or persisted value is \"landed\" — the single source both landed?/1 and Checkpoint.not_landed?/1 use."
+  def snapshot_landed?(epoch) when is_binary(epoch) do
+    case Ledger.fetch_snapshot_row(epoch) do
+      {:ok, {state, snapshot}} -> state == "landed" or snapshot["value"] == "landed"
+      _ -> false
+    end
+  end
+
+  def snapshot_landed?(_epoch), do: false
 
   defp stream_hint(value) when is_binary(value) do
     case String.split(value, "/") do
@@ -751,6 +774,19 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   defp valid_limit(_limit), do: {:error, :invalid_limit}
 
+  defp stream_from_row([stream_id, subject_pattern, schema_ref, retention, graph_id, owner, defined_at]) do
+    %{
+      "stream_id" => stream_id,
+      "subject_pattern" => subject_pattern,
+      "schema_ref" => schema_ref,
+      "retention" => retention,
+      "graph_id" => graph_id,
+      "owner" => owner,
+      "defined_at" => defined_at
+    }
+  end
+
+  # Legacy 6-column rows (pre-owner tables read before migration).
   defp stream_from_row([stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at]) do
     %{
       "stream_id" => stream_id,
@@ -758,6 +794,7 @@ defmodule OmegaHost.EventCurrents.Registry do
       "schema_ref" => schema_ref,
       "retention" => retention,
       "graph_id" => graph_id,
+      "owner" => "",
       "defined_at" => defined_at
     }
   end

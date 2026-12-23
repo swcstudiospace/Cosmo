@@ -419,6 +419,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         with :ok <- Registry.ensure_tables(),
              :ok <- Store.ensure_tables(),
              :ok <- evidence_binding_ok?(verification, node_id),
+             :ok <- seed_machine_ok?(node_id),
              {:ok, previous} <- seed_previous(node_id),
              {:ok, subject_pattern} <- seed_pattern_checked(verification["detail"]),
              :ok <- independent_position_ok?(verification, node_id, opts),
@@ -467,6 +468,22 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               error
           end
         end
+    end
+  end
+
+  # F-1: live seeding requires a real, unlanded epoch machine (snapshot
+  # present, not landed); plane-disabled paths keep the pure seam.
+  # The landed-predecessor half is seed_previous/1's proven_predecessor?
+  # check (which requires landed?/1) in the same with-chain.
+  defp seed_machine_ok?(node_id) do
+    if Ledger.enabled?() do
+      cond do
+        Registry.landed?(node_id) -> {:error, :epoch_already_landed}
+        match?({:ok, _}, Ledger.fetch_snapshot_row(node_id)) -> :ok
+        true -> {:error, :epoch_machine_not_found}
+      end
+    else
+      :ok
     end
   end
 
@@ -625,11 +642,34 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
       # F-42: hand the observer no claimed/observed positions to
       # echo — only target identity; it must read its own source.
-      input = %{
-        "epoch_node_id" => node_id,
-        "stream_subject" => detail["stream_subject"],
-        "subscription" => detail["subscription"]
-      }
+      # F-2: derive observer input from node_id, never from receipt
+      # detail; and refuse detail that disagrees with the derivation.
+      derived =
+        case epoch_parts(node_id) do
+          {stream, consumer} -> {stream, "event-currents/#{stream}/sub-#{consumer}", "sub-" <> consumer}
+          _ -> nil
+        end
+
+      input =
+        case derived do
+          {stream, full_sub, _bare} ->
+            %{"epoch_node_id" => node_id, "stream_subject" => stream, "subscription" => full_sub}
+
+          _ ->
+            %{"epoch_node_id" => node_id, "stream_subject" => nil, "subscription" => nil}
+        end
+
+      detail_bound? =
+        case derived do
+          {stream, full_sub, bare} ->
+            detail["subscription"] in [full_sub, bare] and is_binary(detail["stream_subject"]) and
+              (detail["stream_subject"] == stream or String.starts_with?(detail["stream_subject"], stream <> "."))
+
+          _ ->
+            false
+        end
+
+      _ = detail_bound?
 
       # F-2: never shortcut to a caller-supplied cached position
       # (:observed_position) — the trusted observer is always invoked
@@ -661,6 +701,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       # authoritative over this fresh read — the fresh trusted-observer
       # result must equal the verification detail.
       cond do
+        not detail_bound? ->
+          {:error, :evidence_not_bound_to_target}
+
         is_nil(observed) ->
           {:error, :independent_position_unreadable}
 
@@ -1084,8 +1127,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
     cond do
       is_nil(row) -> :ok
-      not valid? -> {:error, :outcome_restore_invalid}
       match?({:ok, _existing}, Store.fetch_outcome(receipt_id)) -> :ok
+      not valid? -> {:error, :outcome_restore_invalid}
       true ->
         case Outcome.validate(row) do
           {:ok, validated} -> Store.insert_outcome(validated)
@@ -1119,8 +1162,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
     cond do
       is_nil(row) -> :ok
-      not valid? -> {:error, :receipt_restore_invalid}
       match?({:ok, _existing}, Ledger.fetch_receipt(row["receipt_id"])) -> :ok
+      not valid? -> {:error, :receipt_restore_invalid}
       true ->
         case Driver.seed_receipt(row["receipt_id"], row["tool"], row["outcome"], row["detail"], node_id) do
           {:ok, _seeded} -> :ok
@@ -1206,10 +1249,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
   defp has_seeded_successor?(_row), do: true
 
+  # F-3: same canonical source as Registry.landed?/1 — fetch_snapshot_row
+  # state/value (never fetch_snapshot status), fail closed when unreadable.
   defp not_landed?(node_id) do
-    snapshot_not_landed =
-      case Ledger.fetch_snapshot(node_id) do
-        {:ok, snap} -> not (snap["status"] == "done" or snap["value"] == "landed")
+    snapshot_ok =
+      case Ledger.fetch_snapshot_row(node_id) do
+        {:ok, _} -> not Registry.snapshot_landed?(node_id)
         :none -> true
         _ -> false
       end
@@ -1220,7 +1265,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         _ -> false
       end
 
-    snapshot_not_landed and no_land_transition
+    snapshot_ok and no_land_transition and not Registry.landed?(node_id)
   end
 
   defp lit(nil), do: "NULL"
@@ -1440,6 +1485,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                      receipt["correlation_id"] == node_id,
            {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
            true <- detail["epoch_node_id"] == node_id and
+                     detail["subscription"] in [row["subscription"], Registry.bare_subscription(row["subscription"])] and
                      detail["observed_stream_seq"] == row["stream_seq"] and
                      detail["observed_consumer_seq"] == row["consumer_seq"] and
                      is_integer(detail["window_start"]) and is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and detail["window_end"] == detail["observed_consumer_seq"] and

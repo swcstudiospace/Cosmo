@@ -297,6 +297,7 @@ defmodule OmegaHost.EventCurrents do
     with :ok <- Registry.ensure_tables(),
          :ok <- owner_authenticated?(row, opts),
          :ok <- stream_absent(row["stream_id"]),
+         :ok <- graph_owner_ok?(row),
          :ok <- Registry.insert_stream(row, opts) do
       define_stream_side_effects(row)
     else
@@ -311,26 +312,23 @@ defmodule OmegaHost.EventCurrents do
   # F-2: owner trust roots frozen at compile time (host config); a
   # runtime Application.put_env by a co-resident caller cannot mint
   # ownership.
-  @owner_credentials Application.compile_env(:omega_host, :event_currents_owner_credentials, %{})
-  @stream_owners Application.compile_env(:omega_host, :event_currents_stream_owners, %{})
+  # F-6: single auth source in Registry (its compile_env roots only);
+  # this facade delegates so the two can never diverge.
+  defp owner_authenticated?(row, opts), do: Registry.owner_authenticated?(row, opts)
 
-  defp owner_authenticated?(row, opts) do
-    if Ledger.enabled?() do
-      token = Keyword.get(opts, :owner_token)
-      credentials = @owner_credentials
-      stream_owners = @stream_owners
-      stored = is_map(credentials) && credentials[row["owner"]]
-      authorised = is_map(stream_owners) && stream_owners[row["stream_id"]]
+  # F-6: a pre-existing graph under a different owner must fail before
+  # the stream row is inserted — compensation cannot delete it, so
+  # inserting first would strand a wrong-owner graph for retries.
+  defp graph_owner_ok?(row) do
+    case Ledger.graphs() do
+      {:ok, rows} ->
+        case Enum.find(rows, &(&1["graph_id"] == row["graph_id"])) do
+          nil -> :ok
+          graph -> if graph["owner"] == owner_hash(row["owner"] || ""), do: :ok, else: {:error, :stream_graph_owner_mismatch}
+        end
 
-      cond do
-        not (is_binary(token) and token != "") -> {:error, :stream_owner_unauthenticated}
-        not (is_binary(stored) and Regex.match?(~r/^[0-9a-f]{64}$/, stored)) -> {:error, :stream_owner_unauthenticated}
-        authorised != row["owner"] -> {:error, :stream_owner_unauthenticated}
-        Registry.secure_equal?(Base.encode16(:crypto.hash(:sha256, token), case: :lower), stored) -> :ok
-        true -> {:error, :stream_owner_unauthenticated}
-      end
-    else
-      :ok
+      _ ->
+        if graph_exists?(row["graph_id"]), do: {:error, :stream_graph_owner_mismatch}, else: :ok
     end
   end
 
@@ -504,11 +502,22 @@ defmodule OmegaHost.EventCurrents do
           :ok ->
             case checkpoint_evidence_bound?(node_id, evidence_ref) do
               :ok ->
-                # F-4: revalidate immediately before the transition to
-                # narrow the check-to-LAND rollback window.
-                with :ok <- checkpoint_evidence_bound?(node_id, evidence_ref) do
-                  Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
+                # F-5: revalidate after the transition too — a racing
+                # rollback deleting evidence between check and LAND
+                # is surfaced loudly instead of silently landing
+                # proof-less (rollback's LAND-guarded DELETEs remain
+                # the in-SQL backstop).
+                case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+                  {:ok, record} ->
+                    case checkpoint_evidence_bound?(node_id, evidence_ref) do
+                      :ok -> {:ok, record}
+                      _ -> {:refused, "checkpoint evidence lost/unbound during LAND for #{node_id}"}
+                    end
+
+                  other ->
+                    other
                 end
+
               {:refused, _why} = refused -> refused
             end
 
@@ -636,6 +645,7 @@ defmodule OmegaHost.EventCurrents do
          true <- receipt["tool"] == Checkpoint.tool(),
          true <- receipt["outcome"] == "pass" and receipt["correlation_id"] == node_id,
          true <- detail["epoch_node_id"] == node_id,
+         true <- detail["subscription"] in [row["subscription"], Registry.bare_subscription(row["subscription"])],
          true <- is_integer(detail["observed_stream_seq"]) and detail["observed_stream_seq"] == row["stream_seq"],
          true <- is_integer(detail["observed_consumer_seq"]) and detail["observed_consumer_seq"] == row["consumer_seq"],
          # F-67: window must be complete in the detail itself.
@@ -786,11 +796,9 @@ defmodule OmegaHost.EventCurrents do
               with {:ok, seed_capability} <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do
                   result =
-                    # F-63: re-run the bound-evidence re-verification after seeding.
-                    with :ok <- LandGuard.check(node_id, ref),
-                         :ok <- checkpoint_evidence_bound?(node_id, ref) do
-                      Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref})
-                    end
+                    # F-63/F-5: route through land/2 so post-LAND
+                    # evidence revalidation applies here too.
+                    land(node_id, ref)
 
                   case result do
                     {:ok, record} ->
