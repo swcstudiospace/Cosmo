@@ -5,11 +5,13 @@ defmodule OmegaHost.Connections.Ultrathink do
   on the host itself, a curl to the loopback endpoint
   (`https://127.0.0.1:8795/mcp`) presenting the connector key in the
   `x-connector-key` header and the `edge` mutual-TLS identity. The
-  key is extracted from `/etc/ultrathink/ultrathink.env` **inside the
+  key is read from `/etc/ultrathink/ultrathink.env` **inside the
   shell pipeline** (via passwordless `sudo -n`, the helper's own
-  adaptation for the estate's `administrator` SSH user): key material
-  never enters this process, is never logged, and never leaves the
-  host. The admitted scope is the connector's 9 planning-loop tools;
+  adaptation for the estate's `administrator` SSH user) and piped into
+  curl's stdin as a header (`-H @-`). It never enters this process and
+  is never an argument of any process, so neither sudo's log nor the
+  process list can record it.
+  The admitted scope is the connector's 9 planning-loop tools;
   Wave 4's live read is `ultrathink_sessions`; Wave 5 adds `call_tool/2` for the kept Ultrathink reads over the same surface.
   """
 
@@ -17,6 +19,7 @@ defmodule OmegaHost.Connections.Ultrathink do
   alias OmegaHost.Connections.Exec
 
   @env_file "/etc/ultrathink/ultrathink.env"
+  @url "https://127.0.0.1:8795/mcp"
   @tls_flags "--cacert /etc/ultrathink/tls/ca.pem" <>
                " --cert /etc/ultrathink/tls/edge/cert.pem" <>
                " --key /etc/ultrathink/tls/edge/key.pem"
@@ -35,36 +38,11 @@ defmodule OmegaHost.Connections.Ultrathink do
         params: %{name: "ultrathink_sessions", arguments: %{}}
       })
 
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "omega-connections-ultrathink-#{System.unique_integer([:positive])}.json"
-      )
-
-    File.write!(path, payload)
-
-    url = Connections.cfg(:ultrathink_url, "https://127.0.0.1:8795/mcp")
-
-    # The helper's remote command, verbatim in shape: the key is read
-    # on the host inside the pipeline; the payload (a bare JSON-RPC
-    # request, no secrets) rides a temp file the helper's stdin `-d @-`
-    # becomes `-d @<file>` for.
-    script =
-      "KEY=$(sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{@env_file} | cut -d= -f2-); " <>
-        "sudo -n curl -s -m 90 #{@tls_flags} -X POST #{url} " <>
-        "-H 'Content-Type: application/json' " <>
-        "-H 'Accept: application/json, text/event-stream' " <>
-        "-H \"x-connector-key: $KEY\" -d @#{path}"
-
-    result = Exec.shell(script, 120)
-    File.rm(path)
-
-    case result do
+    case post(payload) do
       {:ok, out} -> parse_sessions(out)
       {:error, e} -> {:error, "ultrathink_sessions exec exit #{e.exit}: #{e.output}"}
     end
   end
-
 
   @doc """
   Call any of the connector's 9 admitted planning-loop tools by name
@@ -84,28 +62,41 @@ defmodule OmegaHost.Connections.Ultrathink do
         params: %{name: name, arguments: arguments}
       })
 
+    case post(payload) do
+      {:ok, out} -> parse_call(name, out)
+      {:error, e} -> {:error, "#{name} exec exit #{e.exit}: #{e.output}"}
+    end
+  end
+
+  # One request to the MCP endpoint, in the helper's shape. The JSON-RPC
+  # body (no secrets) rides a temp file because curl's stdin carries the
+  # key: `sed` rewrites the env-file line into a header line and pipes
+  # it straight to `-H @-`. Never move the key into an argument or a
+  # shell variable that is expanded into one.
+  defp post(payload) do
     path =
       Path.join(
         System.tmp_dir!(),
-        "omega-connections-ultrathink-call-#{System.unique_integer([:positive])}.json"
+        "omega-connections-ultrathink-#{System.unique_integer([:positive])}.json"
       )
 
-    File.write!(path, payload)
-    url = Connections.cfg(:ultrathink_url, "https://127.0.0.1:8795/mcp")
+    env_file = Connections.cfg(:ultrathink_env_file, @env_file)
+    url = Connections.cfg(:ultrathink_url, @url)
 
     script =
-      "KEY=$(sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{@env_file} | cut -d= -f2-); " <>
+      "sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{env_file} | " <>
+        "sed \"s/^[^=]*=/x-connector-key: /\" | " <>
         "sudo -n curl -s -m 90 #{@tls_flags} -X POST #{url} " <>
         "-H 'Content-Type: application/json' " <>
         "-H 'Accept: application/json, text/event-stream' " <>
-        "-H \"x-connector-key: $KEY\" -d @#{path}"
+        "-H @- -d @#{path}"
 
-    result = Exec.shell(script, 120)
-    File.rm(path)
+    File.write!(path, payload)
 
-    case result do
-      {:ok, out} -> parse_call(name, out)
-      {:error, e} -> {:error, "#{name} exec exit #{e.exit}: #{e.output}"}
+    try do
+      Exec.shell(script, 120)
+    after
+      File.rm(path)
     end
   end
 
