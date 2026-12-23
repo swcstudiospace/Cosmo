@@ -84,6 +84,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       else: {:refused, "[PROPOSED checkpoint monotonicity] sequences must be non-negative integers"}
   end
 
+  def monotonicity_check(previous, _window_start, _consumer_seq) when not is_map(previous) do
+    {:refused,
+     "[PROPOSED checkpoint monotonicity] previous checkpoint must be a map or nil: #{inspect(previous)}"}
+  end
+
   def monotonicity_check(previous, window_start, consumer_seq) do
     prev_seq = previous["consumer_seq"]
 
@@ -153,10 +158,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   checkpoint registry row (progress lives in receipts and registry
   rows, never in machine state).
   """
+  def verify(input) when not is_map(input), do: verify(%{})
+
   def verify(input) do
-    at = input["at"] || Continuum.iso_now()
-    claimed = input["claimed"] || %{}
-    observed = input["observed"] || %{}
+    at = if is_binary(input["at"]), do: input["at"], else: Continuum.iso_now()
+    claimed = if is_map(input["claimed"]), do: input["claimed"], else: %{}
+    observed = if is_map(input["observed"]), do: input["observed"], else: %{}
     window_start = input["window_start"]
     window_end = input["window_end"]
     gap = if is_integer(window_end) and is_integer(observed["consumer_seq"]), do: window_end - observed["consumer_seq"]
@@ -367,36 +374,131 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   `OmegaHost.Learning.record_outcome/1`); live, any write failure is
   an error, never a silent pass.
   """
-  def seed_evidence(receipt_id, verification, node_id) do
-    if Ledger.enabled?() do
-      with :ok <- Registry.ensure_tables(),
-           :ok <- Store.ensure_tables(),
-           :ok <- evidence_binding_ok?(verification, node_id),
-           {:ok, previous} <- seed_previous(node_id),
-           {:ok, subject_pattern} <- seed_pattern_checked(verification["detail"]),
-           :ok <-
-             reverify_evidence(verification, receipt_id, previous,
-               subject_pattern: subject_pattern
-             ),
-           :ok <- checkpoint_writable?(node_id),
-           {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
-           :ok <- seed_preflight_ok?(verification, {:ok, previous}),
-           :ok <- Store.insert_outcome(validated),
-           {:ok, _seeded} <-
-             Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id),
-           :ok <- insert_checkpoint_row(verification["checkpoint"]) do
-        :ok
-      else
-        {:error, reasons} when is_list(reasons) ->
-          rollback_evidence(receipt_id, node_id)
-          {:error, reasons}
+  def seed_evidence(receipt_id, verification, node_id), do: seed_evidence(receipt_id, verification, node_id, [])
 
-        {:error, _} = error ->
-          rollback_evidence(receipt_id, node_id)
-          error
+  def seed_evidence(receipt_id, verification, node_id, opts) do
+    cond do
+      not is_map(verification) ->
+        {:error, :evidence_not_bound_to_target}
+
+      not Ledger.enabled?() ->
+        :ok
+
+      true ->
+        # Every check below runs before any write; a failure there
+        # compensates nothing, so evidence seeded earlier under a
+        # reused receipt id is never deleted by a failing attempt.
+        with :ok <- Registry.ensure_tables(),
+             :ok <- Store.ensure_tables(),
+             :ok <- evidence_binding_ok?(verification, node_id),
+             {:ok, previous} <- seed_previous(node_id),
+             {:ok, subject_pattern} <- seed_pattern_checked(verification["detail"]),
+             :ok <- independent_position_ok?(verification, node_id, opts),
+             :ok <-
+               reverify_evidence(verification, receipt_id, previous,
+                 subject_pattern: subject_pattern
+               ),
+             :ok <- checkpoint_writable?(node_id),
+             {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
+             :ok <- seed_preflight_ok?(verification, {:ok, previous}) do
+          case write_evidence(receipt_id, verification, node_id, validated) do
+            {:ok, _written} ->
+              # Capability for rollback_evidence/2: only the process
+              # that seeded this evidence may roll it back (F-11).
+              Process.put({:currents_seeded_evidence, receipt_id}, node_id)
+              :ok
+
+            {:error, reason, written} ->
+              # Compensate only the rows this call wrote, and surface
+              # a compensation failure instead of masking it (F-12/F-14).
+              case do_rollback_evidence(receipt_id, node_id, written) do
+                :ok -> {:error, reason}
+                {:error, _} = compensation -> {:error, {:compensation_failed, reason, compensation}}
+                {:refused, _} = compensation -> {:error, {:compensation_failed, reason, compensation}}
+              end
+          end
+        end
+    end
+  end
+
+  # Write outcome, receipt, checkpoint in order, tracking exactly
+  # which rows this call inserted so compensation never touches
+  # pre-existing rows.
+  defp write_evidence(receipt_id, verification, node_id, validated) do
+    written = %{checkpoint: false, outcome: false, receipt: false}
+
+    case Store.insert_outcome(validated) do
+      :ok ->
+        written = %{written | outcome: true}
+
+        case Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id) do
+          {:ok, _seeded} ->
+            written = %{written | receipt: true}
+
+            case insert_checkpoint_row(verification["checkpoint"]) do
+              :ok -> {:ok, %{written | checkpoint: not is_nil(verification["checkpoint"])}}
+              {:error, _} = error -> {:error, error, written}
+            end
+
+          {:error, _} = error ->
+            {:error, error, written}
+        end
+
+      {:error, _} = error ->
+        {:error, error, written}
+    end
+  end
+
+  # Minting evidence requires an independent position read agreeing
+  # with the verification detail — a caller-built map alone never
+  # suffices on the live plane (F-15).
+  defp independent_position_ok?(verification, node_id, opts) do
+    fun = Keyword.get(opts, :observe_fun)
+
+    if is_function(fun) do
+      detail = verification["detail"] || %{}
+
+      input = %{
+        "epoch_node_id" => node_id,
+        "stream_subject" => detail["stream_subject"],
+        "subscription" => detail["subscription"],
+        "claimed" => %{"stream_seq" => detail["claimed_stream_seq"], "consumer_seq" => detail["claimed_consumer_seq"]}
+      }
+
+      result =
+        try do
+          case Function.info(fun, :arity) do
+            {:arity, 2} -> fun.(node_id, input)
+            {:arity, 1} -> fun.(input)
+            {:arity, 0} -> fun.()
+            {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+          end
+        rescue
+          e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
+        catch
+          kind, term -> {:error, {:observer_caught, kind, term}}
+        end
+
+      observed =
+        case result do
+          {:ok, %{} = observed} -> observed
+          %{} = observed -> observed
+          _ -> nil
+        end
+
+      cond do
+        is_nil(observed) ->
+          {:error, :independent_position_unreadable}
+
+        observed["stream_seq"] != detail["observed_stream_seq"] or
+            observed["consumer_seq"] != detail["observed_consumer_seq"] ->
+          {:error, :observed_position_mismatch}
+
+        true ->
+          :ok
       end
     else
-      :ok
+      {:error, :independent_position_read_required}
     end
   end
 
@@ -550,38 +652,65 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def rollback_evidence(receipt_id, node_id) do
     if Ledger.enabled?() do
-      # F-6: fail closed — only a positively-read, not-landed
-      # snapshot permits compensation. {:error, _} and :none refuse.
-      # F-3: a checkpoint row under a different receipt no longer
-      # blocks deleting *this* receipt's outcome/receipt (every
-      # delete below is scoped by receipt_id, so that row stands).
-      not_landed =
-        case Ledger.fetch_snapshot(node_id) do
-          {:ok, snap} -> not (snap["status"] == "done" or snap["value"] == "landed")
-          # Unpersisted node: no snapshot row means it cannot be landed.
-          :none -> true
-          _ -> false
-        end
-
-      cond do
-        not not_landed ->
-          {:refused,
-           "cannot prove #{node_id} is not landed (snapshot landed or unreadable); evidence is append-only"}
-
-        true ->
-          for sql <- [
-                "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}",
-                "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}",
-                "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}"
-              ] do
-            Ledger.exec(sql)
-          end
-
-          :ok
+      # Ownership/capability check (F-11): only evidence seeded by
+      # this process (registered in seed_evidence/4) may be rolled
+      # back, and only once — a caller who merely knows a receipt id
+      # cannot erase an honest proven checkpoint.
+      if Process.get({:currents_seeded_evidence, receipt_id}) == node_id do
+        Process.delete({:currents_seeded_evidence, receipt_id})
+        do_rollback_evidence(receipt_id, node_id, %{checkpoint: true, outcome: true, receipt: true})
+      else
+        {:refused, "cannot rollback evidence for #{node_id} that this process did not seed; evidence is append-only"}
       end
     else
       :ok
     end
+  end
+
+  # Deletes only the targeted rows (this call's own writes), each
+  # DELETE guarded in-SQL by NOT EXISTS a LAND transition so a LAND
+  # committing after the not-landed check cannot lose its evidence
+  # (F-13). Every exec result is checked and failures surfaced (F-14).
+  defp do_rollback_evidence(receipt_id, node_id, written) do
+    if not_landed?(node_id) do
+      guard = " AND NOT EXISTS (SELECT 1 FROM continuum_transitions WHERE node_id = #{lit(node_id)} AND event = 'LAND')"
+
+      deletes =
+        []
+        |> append_delete(written.checkpoint, "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard)
+        |> append_delete(written.outcome, "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}" <> guard)
+        |> append_delete(written.receipt, "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <> guard)
+
+      failures = deletes |> Enum.map(&Ledger.exec/1) |> Enum.reject(&(&1 == :ok))
+
+      cond do
+        failures != [] -> {:error, {:rollback_failed, length(failures)}}
+        not not_landed?(node_id) -> {:error, :landed_during_rollback}
+        true -> :ok
+      end
+    else
+      {:refused, "cannot prove #{node_id} is not landed (snapshot landed/unreadable or LAND transition present); evidence is append-only"}
+    end
+  end
+
+  defp append_delete(acc, true, sql), do: acc ++ [sql]
+  defp append_delete(acc, false, _sql), do: acc
+
+  defp not_landed?(node_id) do
+    snapshot_not_landed =
+      case Ledger.fetch_snapshot(node_id) do
+        {:ok, snap} -> not (snap["status"] == "done" or snap["value"] == "landed")
+        :none -> true
+        _ -> false
+      end
+
+    no_land_transition =
+      case Ledger.transitions(node_id) do
+        {:ok, transitions} -> not Enum.any?(transitions, &(&1["event"] == "LAND"))
+        _ -> false
+      end
+
+    snapshot_not_landed and no_land_transition
   end
 
   defp lit(nil), do: "NULL"
@@ -846,7 +975,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 {:refused,
                  "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id} (expected #{subscription})"}
 
-              not (is_nil(subject) or subject == stream or String.starts_with?(to_string(subject), stream <> ".")) ->
+              not (is_nil(subject) or (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
                 {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
 
               true ->

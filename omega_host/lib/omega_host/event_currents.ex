@@ -598,7 +598,11 @@ defmodule OmegaHost.EventCurrents do
               verification = Checkpoint.verify(Map.put(input, "receipt_id", receipt_id))
               ref = Checkpoint.evidence_ref(receipt_id)
 
-              with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id) do
+              observe_fun =
+                Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
+                  Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
+
+              with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id, observe_fun: observe_fun) do
                 if verification["verdict"] == "pass" do
                   result =
                     case LandGuard.check(node_id, ref) do
@@ -611,8 +615,7 @@ defmodule OmegaHost.EventCurrents do
                       {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
 
                     other ->
-                      Checkpoint.rollback_evidence(receipt_id, node_id)
-                      other
+                      surface_rollback(receipt_id, node_id, other)
                   end
                 else
                   case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Checkpoint.block_reason(verification)}) do
@@ -620,8 +623,7 @@ defmodule OmegaHost.EventCurrents do
                       {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
 
                     other ->
-                      Checkpoint.rollback_evidence(receipt_id, node_id)
-                      other
+                      surface_rollback(receipt_id, node_id, other)
                   end
                 end
               end
@@ -629,6 +631,16 @@ defmodule OmegaHost.EventCurrents do
       end
     else
       {:refused, "only epoch nodes are verified and landed in event currents (#{node_id})"}
+    end
+  end
+
+  # Surface compensation failure instead of proceeding as if a
+  # pass that did not land had been cleanly discarded (F-14).
+  defp surface_rollback(receipt_id, node_id, other) do
+    case Checkpoint.rollback_evidence(receipt_id, node_id) do
+      :ok -> other
+      {:error, _} = error -> error
+      {:refused, _} = refused -> refused
     end
   end
 
@@ -662,7 +674,7 @@ defmodule OmegaHost.EventCurrents do
       input["subscription"] not in [nil, subscription] ->
         {:refused, "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id}"}
 
-      not (is_nil(subject) or subject == stream or String.starts_with?(to_string(subject), stream <> ".")) ->
+      not (is_nil(subject) or (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
         {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
 
       not pattern_ok ->
@@ -710,6 +722,55 @@ defmodule OmegaHost.EventCurrents do
         else
           {:ok, input}
         end
+    end
+  end
+
+  @doc """
+  Remove a stream definition this caller owns: the registered graph
+  owner must match `owner`, so a squatted or mistaken definition can
+  be corrected by its owner (F-16). Deletes are checked and failures
+  surfaced; the shared host policy is never deleted.
+  """
+  def undefine_stream(stream_id, owner \\ nil) do
+    cond do
+      not Registry.valid_segment?(stream_id) ->
+        {:error, :invalid_stream_id}
+
+      not is_binary(owner) or owner == "" ->
+        {:error, :stream_owner_required}
+
+      not Ledger.enabled?() ->
+        {:error, :ledger_disabled}
+
+      true ->
+        do_undefine_stream(stream_id, owner)
+    end
+  end
+
+  defp do_undefine_stream(stream_id, owner) do
+    gid = graph_id(stream_id)
+
+    graph_owner =
+      case Ledger.graphs() do
+        {:ok, rows} -> rows |> Enum.find(&(&1["graph_id"] == gid)) |> case do row -> row && row["owner"]; _ -> nil end
+        _ -> nil
+      end
+
+    deletes =
+      [
+        "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(stream_id)}' AND graph_id = '#{Ledger.esc(gid)}'",
+        "DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc("currents-define-" <> stream_id)}' AND correlation_id = '#{Ledger.esc(gid)}' AND tool = 'event-currents.define'",
+        "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(gid)}'",
+        "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(gid)}'"
+      ]
+
+    cond do
+      match?({:error, _}, Registry.fetch_stream(stream_id)) -> {:error, :stream_not_defined}
+      Registry.fetch_stream(stream_id) == :none -> {:error, :stream_not_defined}
+      graph_owner != owner -> {:error, :stream_owner_mismatch}
+      true ->
+        failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
+        if failures == [], do: :ok, else: {:error, {:undefine_failed, length(failures)}}
     end
   end
 
