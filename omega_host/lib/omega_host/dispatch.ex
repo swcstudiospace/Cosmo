@@ -257,25 +257,39 @@ defmodule OmegaHost.Dispatch do
 
   @doc false
   def with_origination_lock(fun) do
-    # Cluster-wide lock name: the same term on every host, so
-    # :global serializes cooperating hosts cluster-wide (a
-    # node()-keyed name only ever serialized this host).
-    lock = {__MODULE__.OriginationLock, :cluster}
+    # F-88: refcounted in the process dictionary — a nested
+    # origination on the same pid must not delete the outer lock
+    # on inner exit (or try to re-acquire a non-reentrant :global
+    # lock). Only the outermost frame acquires/releases.
+    depth_key = {__MODULE__, :origination_lock_depth}
+    depth = Process.get(depth_key, 0)
 
-    case acquire_lock(lock, System.monotonic_time(:millisecond) + @lock_timeout_ms, 25) do
-      :ok ->
-        try do
-          fun.()
-        after
-          # Only release a lock still registered to this pid; if
-          # :global expired us (e.g. partition), the lock may now
-          # belong to another holder and must not be deleted.
-          owner = catch :global.whereis_name(lock)
-          if owner == self(), do: :global.del_lock(lock)
-        end
+    if depth > 0 do
+      Process.put(depth_key, depth + 1)
 
-      {:error, _} = error ->
-        error
+      try do
+        fun.()
+      after
+        Process.put(depth_key, depth)
+      end
+    else
+      lock = {__MODULE__.OriginationLock, :cluster}
+
+      case acquire_lock(lock, System.monotonic_time(:millisecond) + @lock_timeout_ms, 25) do
+        :ok ->
+          Process.put(depth_key, 1)
+
+          try do
+            fun.()
+          after
+            Process.delete(depth_key)
+            owner = catch :global.whereis_name(lock)
+            if owner == self(), do: :global.del_lock(lock)
+          end
+
+        {:error, _} = error ->
+          error
+      end
     end
   end
 
@@ -442,7 +456,10 @@ defmodule OmegaHost.Dispatch do
     dispatch_id = dispatch_id_for_idempotency_key(idem, caller)
     correlation = correlation_for_idempotency_key(idem, caller)
     ts = now_iso()
-    title = task |> first_line_text() |> String.slice(0, 200)
+    # F-91: a trailing backslash in a lit() column is ambiguous under
+    # the endpoint's backslash-escape mode — strip it from title/reason.
+    reason = String.trim_trailing(reason, "\\")
+    title = task |> first_line_text() |> String.slice(0, 200) |> String.trim_trailing("\\")
 
     meta = %{
       "dispatch_id" => dispatch_id,
@@ -609,12 +626,23 @@ defmodule OmegaHost.Dispatch do
   # principal, for its own seat.
   @doc false
   def check_duplicate_binding(duplicate, caller, seat) do
+    # F-87: fail closed on missing ownership — a legacy/provider row
+    # with nil/empty caller or tier is never claimable by any
+    # principal (its dispatch_id/correlation/status must not leak).
     cond do
-      duplicate["caller"] not in [nil, caller] ->
+      duplicate["caller"] in [nil, ""] ->
+        {:error,
+         "dispatch: idempotency_key is bound to an origination with no recorded caller — refusing to return its receipt fail-closed (retry under the originating principal's reconciled row or with a fresh key)"}
+
+      duplicate["caller"] != caller ->
         {:error,
          "dispatch: idempotency_key is already bound to a different caller — refusing to return another principal's receipt (cross-principal idempotency reuse is refused; retry under the originating principal or with a fresh key)"}
 
-      duplicate["tier"] not in [nil, seat] ->
+      duplicate["tier"] in [nil, ""] ->
+        {:error,
+         "dispatch: idempotency_key is bound to an origination with no recorded seat/tier — refusing a mismatched duplicate fail-closed (retry with a fresh key)"}
+
+      duplicate["tier"] != seat ->
         {:error,
          "dispatch: idempotency_key already bound to a different seat #{inspect(duplicate["tier"])} for this caller — refusing a mismatched duplicate (retry with the original seat or a fresh key)"}
 
@@ -710,9 +738,17 @@ defmodule OmegaHost.Dispatch do
         :ok
 
       {:error, _} = error ->
+        # F-87: only a row provably ours (same caller, tier AND
+        # idempotency_key) is a duplicate — any other insert error
+        # with a stale/foreign row present is the original error.
         case find_by_dispatch_id(d["dispatch_id"]) do
-          {:ok, %{} = existing} -> {:duplicate, existing}
-          _ -> error
+          {:ok, %{} = existing}
+          when existing["caller"] == d["caller"] and existing["tier"] == d["tier"] and
+                 existing["idempotency_key"] == d["idempotency_key"] ->
+            {:duplicate, existing}
+
+          _ ->
+            error
         end
     end
   end
@@ -973,11 +1009,11 @@ defmodule OmegaHost.Dispatch do
 
   defp find_by_dispatch_id(dispatch_id) do
     sql =
-      "SELECT dispatch_id, correlation_id, status, stage_name, caller, tier FROM dispatches " <>
+      "SELECT dispatch_id, correlation_id, status, stage_name, caller, tier, idempotency_key FROM dispatches " <>
         "WHERE dispatch_id = '#{sql_escape(dispatch_id)}'"
 
     case Ledger.query(sql) do
-      {:ok, [[id, correlation, status, stage, row_caller, tier] | _]} ->
+      {:ok, [[id, correlation, status, stage, row_caller, tier, idem] | _]} ->
         {:ok,
          %{
            "dispatch_id" => id,
@@ -985,7 +1021,8 @@ defmodule OmegaHost.Dispatch do
            "status" => status,
            "stage" => stage,
            "caller" => row_caller,
-           "tier" => tier
+           "tier" => tier,
+           "idempotency_key" => idem
          }}
 
       {:ok, []} ->
@@ -1031,24 +1068,35 @@ defmodule OmegaHost.Dispatch do
     |> DateTime.to_iso8601()
   end
 
+  # F-90: lower bound (96h ago) for malformed-candidate counting.
+  @doc false
+  def hourly_malformed_floor(now_dt) do
+    now_dt
+    |> DateTime.add(-96 * 3600)
+    |> DateTime.truncate(:second)
+    |> DateTime.to_iso8601()
+  end
+
   defp count_last_hour do
     now = DateTime.utc_now()
     cutoff = hourly_window_cutoff(now)
+
+    malformed_floor = hourly_malformed_floor(now)
 
     with {:ok, rows} <-
            Ledger.query(
              "SELECT created_at FROM dispatches WHERE created_at >= '#{cutoff}' " <>
                "ORDER BY created_at DESC LIMIT #{@hourly_max_rows}"
            ),
-         # F-74: malformed candidates older than the cutoff are fetched
-         # and parsed in Elixir — not timestamp-shaped values AND
-         # timestamp-shaped-but-unparseable ones (invalid month/day/
-         # hour/minute/second components, e.g. '2026-13-45T...'), which
-         # the old NOT LIKE shape predicate silently excluded.
+         # F-90: malformed candidates are fetched ONLY from a bounded
+         # recent slice [96h ago, 48h cutoff) and parsed in Elixir —
+         # fetching every malformed row in history wedged origination
+         # forever once 10 existed. The slice also catches
+         # calendar-invalid-but-component-valid dates (Feb 29 non-leap)
+         # that a LIKE predicate misses; valid old rows just don't count.
          {:ok, candidates} <-
            Ledger.query(
-             "SELECT created_at FROM dispatches WHERE created_at < '#{cutoff}' " <>
-               "AND (created_at NOT LIKE '____-__-__%' OR #{invalid_timestamp_predicate()}) " <>
+             "SELECT created_at FROM dispatches WHERE created_at >= '#{malformed_floor}' AND created_at < '#{cutoff}' " <>
                "ORDER BY created_at DESC LIMIT #{@hourly_max_rows}"
            ) do
       stamps = Enum.map(rows, fn [ts | _] -> ts; row -> row end)

@@ -78,9 +78,12 @@ defmodule OmegaHost.KeptTools do
         try do
           dispatch(tool, sanitized_dispatch_args(tool, args, opts))
         rescue
-          e -> {:error, "#{tool}: malformed args refused cleanly (#{inspect(e.__struct__)})"}
-        catch
-          kind, reason -> {:error, "#{tool}: malformed args refused cleanly (caught #{kind}: #{inspect(reason)})"}
+          # F-92: only argument-shape errors become clean refusals.
+          # Everything else (exits/throws from Forge.verify, ledger
+          # raises after partial origination, coding errors) propagates
+          # loudly instead of being masked as "malformed args".
+          e in [FunctionClauseError, ArgumentError, BadMapError, KeyError, CaseClauseError] ->
+            {:error, "#{tool}: malformed args refused cleanly (#{inspect(e.__struct__)})"}
         end
       else
         {:error, "#{tool} requires args to be an object"}
@@ -565,6 +568,10 @@ defmodule OmegaHost.KeptTools do
         {:error,
          "forge_run: candidate files must map safe relative paths (no absolute, '..', empty, '.'/'..', leading/trailing-dot, '~' or ':'/drive segments) to binary contents"}
 
+      Enum.any?(files, fn {_p, c} -> not String.valid?(c) end) ->
+        # F-94: invalid UTF-8 contents refused here, not at Forge.write.
+        {:error, "forge_run: candidate file contents must be valid UTF-8"}
+
       Enum.any?(files, fn {_p, c} -> String.contains?(c, <<0>>) end) ->
         {:error, "forge_run: candidate file contents must not contain NUL bytes"}
 
@@ -638,26 +645,52 @@ defmodule OmegaHost.KeptTools do
     # atom rendering can hide or invent keywords. A value whose
     # text cannot be extracted (invalid UTF-8 binary, pid, function,
     # …) fails closed at R2 below.
+    # F-93: scan every declaration field, normalize separators, and
+    # treat synonyms as execution. A non-whitelisted verification
+    # plan floors at R1 by default (whitelist, not blacklist).
     {effect_text, unextractable?} =
-      Enum.reduce([job["contract"], job["verification_plan"], job["capability"]], {"", false}, fn field, {acc, bad} ->
-        case effect_texts(field) do
-          {:ok, texts} -> {acc <> " " <> Enum.join(texts, " "), bad}
-          :unextractable -> {acc, true}
+      Enum.reduce(
+        [job["contract"], job["verification_plan"], job["capability"], job["kind"], job["name"], job["answers_gap"]],
+        {"", false},
+        fn field, {acc, bad} ->
+          case effect_texts(field) do
+            {:ok, texts} -> {acc <> " " <> Enum.join(texts, " "), bad}
+            :unextractable -> {acc, true}
+          end
         end
+      )
+      |> then(fn {text, bad} ->
+        norm = text |> String.downcase() |> String.replace(["_", "-"], " ")
+        {text <> " " <> norm, bad}
       end)
       |> then(fn {text, bad} -> {String.downcase(text), bad} end)
+
+    safe_plan? =
+      case job["verification_plan"] do
+        nil -> true
+        plan when is_list(plan) ->
+          Enum.all?(plan, fn
+            p when is_binary(p) -> String.downcase(p) in ["unit_tests", "unit tests", "static_check", "static checks"]
+            _ -> false
+          end)
+        _ -> false
+      end
 
     effect_floor =
       cond do
         unextractable? ->
           2
 
-        effect_text =~ "deploy" or effect_text =~ "production" or effect_text =~ "promot" ->
+        effect_text =~ "deploy" or effect_text =~ "production" or effect_text =~ "promot" or effect_text =~ "ship it" ->
           2
 
-        effect_text =~ "trial_invocation" or effect_text =~ "host_suite_isolation" or
-          effect_text =~ "execute" or effect_text =~ "shell" or effect_text =~ "write" or
-            effect_text =~ "send" or effect_text =~ "delete" ->
+        not safe_plan? ->
+          1
+
+        effect_text =~ "trial" or effect_text =~ "host suite isolation" or
+          effect_text =~ "execut" or effect_text =~ "shell" or effect_text =~ "write" or
+            effect_text =~ "send" or effect_text =~ "delete" or effect_text =~ "spawn" or
+            effect_text =~ "invoke" or effect_text =~ "system command" ->
           1
 
         true ->

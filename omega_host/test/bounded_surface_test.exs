@@ -208,6 +208,15 @@ defmodule OmegaHost.BoundedSurfaceTest do
 
     assert KeptTools.effective_forge_job(%{spec | "category" => "execute"}, %{})["risk_class"] == "R2"
     assert KeptTools.effective_forge_job(%{spec | "risk_class" => "R2"}, %{})["risk_class"] == "R2"
+    # F-93: non-whitelisted verification plans floor at R1 by default,
+    # whatever spelling/structure they use.
+    assert KeptTools.effective_forge_job(%{spec | "verification_plan" => ["unit_tests"]}, %{})["risk_class"] == "R0"
+    assert KeptTools.effective_forge_job(%{spec | "verification_plan" => [%{"type" => "trial", "run" => true}]}, %{})["risk_class"] == "R1"
+    assert KeptTools.effective_forge_job(%{spec | "verification_plan" => ["trial-invocation"]}, %{})["risk_class"] == "R1"
+    assert KeptTools.effective_forge_job(%{spec | "verification_plan" => [], "answers_gap" => "spawn a process"}, %{})["risk_class"] == "R1"
+    # F-94: invalid UTF-8 candidate contents refused at kept layer.
+    assert {:error, why} = KeptTools.run("forge_run", %{"spec" => spec, "files" => %{"x.ex" => <<255>>}})
+    assert why =~ "UTF-8"
 
     # F-66: effect keywords are read from actual values — atom terms
     # and keywords buried past inspect-truncation lengths count;

@@ -293,5 +293,23 @@ defmodule OmegaHost.DispatchTest do
 
     assert why =~ "different seat"
     assert :ok = Dispatch.check_duplicate_binding(%{"caller" => "alice", "tier" => "ember"}, "alice", "ember")
+    # F-87: nil caller/tier fails closed (legacy rows not claimable).
+    assert {:error, _} = Dispatch.check_duplicate_binding(%{"caller" => nil, "tier" => "ember"}, "alice", "ember")
+    assert {:error, _} = Dispatch.check_duplicate_binding(%{"caller" => "alice", "tier" => nil}, "alice", "ember")
+    assert {:error, _} = Dispatch.check_duplicate_binding(%{"caller" => "", "tier" => "ember"}, "alice", "ember")
+  end
+
+  test "F-88: nested with_origination_lock does not release the outer lock" do
+    Dispatch.with_origination_lock(fn ->
+      assert Dispatch.lock_still_owned?()
+
+      Dispatch.with_origination_lock(fn -> assert Dispatch.lock_still_owned?() end)
+
+      assert Dispatch.lock_still_owned?()
+    end)
+  end
+
+  test "F-90: malformed floor is 96h ago, bounding eternal malformed history" do
+    assert Dispatch.hourly_malformed_floor(~U[2026-12-24 12:00:00Z]) == "2026-12-20T12:00:00Z"
   end
 end

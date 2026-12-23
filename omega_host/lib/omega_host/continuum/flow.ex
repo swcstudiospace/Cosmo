@@ -72,10 +72,18 @@ defmodule OmegaHost.Continuum.Flow do
   origination lock and passes a short bound). Defaults preserve
   the original 30s call / 10s receive behaviour.
   """
+  # F-89: {server_receive, call} — the call grace outlives the
+  # server request so a client never decides rollback while the
+  # server-side publish is still in flight.
+  @doc false
+  def bridge_timeouts(opts) do
+    server = Keyword.get(opts, :timeout) || 10_000
+    {server, server + 5_000}
+  end
+
   def publish_bridge_event(subject, payload, opts) do
-    timeout = Keyword.get(opts, :timeout)
-    call_timeout = timeout || 30_000
-    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload, timeout}, call_timeout)
+    {server_timeout, call_timeout} = bridge_timeouts(opts)
+    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload, server_timeout}, call_timeout)
   end
 
   @doc "Publish a graph-level announcement (taxonomy: `continuum.graph.<graph_id>`)."
@@ -152,8 +160,23 @@ defmodule OmegaHost.Continuum.Flow do
     {:reply, {:error, :flow_unavailable}, state}
   end
 
-  def handle_call({:publish_bridge_event, subject, payload, timeout}, _from, %{conn: conn} = state) do
-    {:reply, js_publish(conn, subject, Jason.encode!(payload), "KANBANOS_BRIDGE", timeout || 10_000), state}
+  def handle_call({:publish_bridge_event, subject, payload, timeout}, from, %{conn: conn} = state) do
+    # F-89: async reply — a slow JetStream ack must not block the
+    # single-threaded GenServer (graph announces etc. queue behind it).
+    spawn(fn ->
+      result =
+        try do
+          js_publish(conn, subject, Jason.encode!(payload), "KANBANOS_BRIDGE", timeout || 10_000)
+        rescue
+          e -> {:error, {:publish_raised, e.__struct__}}
+        catch
+          kind, reason -> {:error, {:publish_caught, kind, reason}}
+        end
+
+      GenServer.reply(from, result)
+    end)
+
+    {:noreply, state}
   end
 
   def handle_call({:announce, _subject, _payload}, _from, %{conn: nil} = state) do

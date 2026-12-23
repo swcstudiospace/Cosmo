@@ -63,11 +63,16 @@ defmodule OmegaHostWeb.Plugs.ConnectorAuth do
   defp configured_principal(presented) do
     cfg = Application.get_env(:omega_host, OmegaHost.ConnectorSurface, [])
 
-    principal =
+    # F-95: accept both a map %{token => principal} and the natural
+    # Elixir-config keyword list [token: ...]/[{token, principal}].
+    mapped =
       case Keyword.get(cfg, :token_principals) do
         m when is_map(m) -> Map.get(m, presented)
-        _ -> Keyword.get(cfg, :principal)
+        l when is_list(l) -> case List.keyfind(l, presented, 0), do: {_, v} -> v; nil -> nil end
+        _ -> nil
       end
+
+    principal = mapped || Keyword.get(cfg, :principal)
 
     if is_binary(principal) and String.trim(principal) != "", do: String.trim(principal), else: nil
   end
