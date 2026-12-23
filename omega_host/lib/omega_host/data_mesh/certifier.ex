@@ -212,6 +212,12 @@ defmodule OmegaHost.DataMesh.Certifier do
     {measurements, measurements_trusted} =
       derive_measurements(trusted_measurement_fun(opts), input["data_content"], checks_source)
 
+    # F-1: schema is validated against the actual data rows (required
+    # fields), not only hashed — fabricated id+timestamp rows missing
+    # required columns cannot earn completeness/freshness trust.
+    schema_conform? = schema_rows_conform?(input["schema_content"], input["data_content"])
+    measurements_trusted = measurements_trusted and schema_conform?
+
     # The contract is loaded from the registry (seam :contract_fun,
     # default Registry.fetch_contract_version/4) and its content hash
     # must match the registered row for this product/dataset/version.
@@ -258,7 +264,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       case input["schema_content"] do
         content when is_binary(content) and content != "" ->
           measured = schema_hash(content)
-          ok = (is_binary(input["schema_path"]) and input["schema_path"] != "") and expected_matches.(expected_schema_status, measured)
+          ok = (is_binary(input["schema_path"]) and input["schema_path"] != "") and schema_conform? and expected_matches.(expected_schema_status, measured)
           %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => measured, "result" => if(ok, do: "pass", else: "fail")}
 
         _ ->
@@ -337,6 +343,52 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   # Only a non-negative integer row/record count is proof-bound;
   # any other measurer value is dropped to nil, never HMAC-bound.
+  # F-1: when the schema declares required fields, every JSON data
+  # row must carry them non-blank. No required fields / non-JSON data
+  # (measurer domain) imposes no constraint here.
+  defp schema_rows_conform?(schema_content, data_content) when is_binary(schema_content) and is_binary(data_content) do
+    required = schema_required_fields(schema_content)
+
+    if required == [] do
+      true
+    else
+      case data_rows(data_content) do
+        {:ok, rows} ->
+          rows != [] and
+            Enum.all?(rows, fn row ->
+              is_map(row) and
+                Enum.all?(required, fn k ->
+                  Map.has_key?(row, k) and not (is_nil(row[k]) or (is_binary(row[k]) and String.trim(row[k]) == ""))
+                end)
+            end)
+
+        _ ->
+          true
+      end
+    end
+  rescue
+    _ -> true
+  end
+
+  defp schema_rows_conform?(_, _), do: true
+
+  defp schema_required_fields(content) do
+    case Jason.decode(content) do
+      {:ok, %{"required" => req}} when is_list(req) -> Enum.filter(req, &is_binary/1)
+      {:ok, %{"items" => %{"required" => req}}} when is_list(req) -> Enum.filter(req, &is_binary/1)
+      _ -> []
+    end
+  end
+
+  defp data_rows(data) do
+    case Jason.decode(data) do
+      {:ok, rows} when is_list(rows) -> {:ok, rows}
+      {:ok, %{"rows" => rows}} when is_list(rows) -> {:ok, rows}
+      {:ok, %{} = row} -> {:ok, [row]}
+      _ -> :error
+    end
+  end
+
   defp valid_row_count(measurements) do
     Enum.find([measurements["row_count"], measurements["record_count"]], &(is_integer(&1) and &1 >= 0))
   end
@@ -353,13 +405,20 @@ defmodule OmegaHost.DataMesh.Certifier do
       s when is_binary(s) and s != "" ->
         s
 
+      _ when Mix.env() == :prod ->
+        # F-5: in prod a durable secret is mandatory — fail closed
+        # (nil secret mints no valid proof) instead of silently
+        # accepting per-boot proofs minted without operator wiring.
+        # config/runtime.exs also refuses to boot prod unconfigured.
+        nil
+
       _ ->
-        # F-73: a durable app-env secret is preferred, but its absence
-        # must not make the live pass path unreachable — fall back to
-        # a per-boot strong-random secret (proofs minted and consumed
-        # by seed_evidence/3 in the same boot stay valid; after a
-        # restart old cert maps simply fail proof validation and are
-        # stamped self-scored, never silently trusted).
+        # F-73: outside prod, a durable app-env secret is preferred,
+        # but its absence must not make the pass path unreachable —
+        # fall back to a per-boot strong-random secret (proofs minted
+        # and consumed by seed_evidence/3 in the same boot stay
+        # valid; after a restart old cert maps simply fail proof
+        # validation and are stamped self-scored, never trusted).
         name = __MODULE__.SecretAgent
 
         pid =
@@ -391,8 +450,15 @@ defmodule OmegaHost.DataMesh.Certifier do
   # certifier can hold/measure, so it certifies nothing. Count bounds
   # >= 100_000 errors/rows and byte-size bounds >= 1 GiB are vacuous
   # here even though they sit below the old 1e6 / 1e12 ceilings.
-  @count_ceiling 10_000
-  @large_ceiling 100_000_000
+  # F-2: ceilings tightened to meaningful quality bars — an upper
+  # bound at/above them certifies dirty/stale payloads honestly
+  # measured (9999 errors, ~7 days stale, ~100 MB), so it is vacuous:
+  # >100 errors/generic units, >24h staleness, >10 MB never fails a
+  # payload this certifier should refuse.
+  @count_ceiling 100
+  @freshness_ceiling_minutes 1_440
+  @freshness_ceiling_seconds 86_400
+  @large_ceiling 10_000_000
   @doc "True when a contract check can never fail for a feasible payload (vacuous; F-3)."
   def vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) and is_binary(metric) do
     m = String.downcase(metric)
@@ -414,7 +480,9 @@ defmodule OmegaHost.DataMesh.Certifier do
       percent? and op in ["<=", "<"] -> if(op == "<=", do: t >= 100, else: t > 100)
       ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
-      freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= @count_ceiling, else: t > @count_ceiling)
+      freshness? and op in ["<=", "<"] ->
+        ceiling = if String.contains?(m, "second"), do: @freshness_ceiling_seconds, else: @freshness_ceiling_minutes
+        if(op == "<=", do: t >= ceiling, else: t > ceiling)
       freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       # Count metrics are non-negative too: row_count >= 0 /
       # error_count >= 0 can never fail and certify nothing.
@@ -432,8 +500,40 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   def vacuous_check?(_), do: false
 
+  # F-3: a *permissive* (non-vacuous but weak) check — a ratio floor
+  # below 0.9/90%, staleness beyond 24h, or an error/size allowance
+  # above the vacuity ceilings. Registering one weakens the quality
+  # bar, so it requires a second credential (contract approval) in
+  # addition to the registrar token; see Registry/DataMesh.
+  @doc "True when a contract check is permissive: it can pass on clearly dirty/stale payloads (F-3)."
+  def permissive_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) and is_binary(metric) do
+    m = String.downcase(metric)
+    percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
+    ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
+    freshness_ceiling = if String.contains?(m, "second"), do: @freshness_ceiling_seconds, else: @freshness_ceiling_minutes
+    freshness? = String.contains?(m, "freshness") or String.ends_with?(m, "_minutes") or String.ends_with?(m, "_seconds") or String.ends_with?(m, "_age") or String.contains?(m, "staleness")
+    count? = m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or String.contains?(m, "row_count") or String.contains?(m, "record_count")
+    large? = String.contains?(m, "bytes") or String.contains?(m, "size")
+
+    cond do
+      percent? and op in [">=", ">"] -> t < 90
+      ratio? and op in [">=", ">"] -> t < 0.9
+      freshness? and op in ["<=", "<"] -> t > freshness_ceiling
+      count? and op in ["<=", "<"] -> t > @count_ceiling
+      large? and op in ["<=", "<"] -> t > @large_ceiling
+      op in ["<=", "<"] -> t > @count_ceiling
+      true -> false
+    end
+  end
+
+  def permissive_check?(_), do: false
+
+  @doc "True when any check in `checks` is permissive (F-3)."
+  def permissive_contract?(checks) when is_list(checks), do: Enum.any?(checks, &permissive_check?/1)
+  def permissive_contract?(_checks), do: false
+
   defp cert_proof(cert) do
-    detail = cert["detail"] || %{}
+    detail = detail_map(cert)
 
     # F-15: contract_verified is proof-bound, so the write-time
     # recompute in seed_evidence/3 cannot flip it under a stolen proof.
@@ -574,25 +674,51 @@ defmodule OmegaHost.DataMesh.Certifier do
   # means no trusted measurements — never fall back to
   # default_measurer/2, which derives values solely from
   # caller-supplied data_content and so cannot earn verifier trust.
+  # Returns {fun, source}: :app_env (operator-configured) or
+  # :test_seam (caller opts, explicit test opt-in only).
   defp trusted_measurement_fun(opts) do
-    fun =
+    {fun, source} =
       case Application.get_env(:omega_host, :data_mesh_measurement_fun) do
-        fun when is_function(fun) -> fun
-        _ -> if(seams_allowed?(), do: opts[:measurement_fun])
+        fun when is_function(fun) -> {fun, :app_env}
+        _ -> if(seams_allowed?(), do: {opts[:measurement_fun], :test_seam}, else: {nil, :test_seam})
       end
 
-    # F-2: default_measurer/2 derives solely from publisher-supplied
-    # content, so wiring it (even via app env) can never earn trust.
-    if default_measurer_fun?(fun), do: nil, else: fun
+    # F-2/F-1: default_measurer/2 derives solely from publisher-supplied
+    # content, so wiring it (even via app env, directly or through a
+    # capturing wrapper) can never earn trust.
+    if default_measurer_fun?(fun), do: {nil, source}, else: {fun, source}
   end
 
-  defp default_measurer_fun?(fun) when is_function(fun) do
+  defp default_literal_fun?(fun) when is_function(fun) do
     case :erlang.fun_info(fun) do
       info -> info[:module] == __MODULE__ and info[:function] == :default_measurer
     end
   rescue
     _ -> false
   end
+
+  # F-1: an anonymous wrapper capturing the default measurer
+  # (`dm = &Certifier.default_measurer/2; fn d, c -> dm.(d, c) end`)
+  # evades the fun_info module check — scan captured env recursively.
+  defp default_measurer_fun?(fun) when is_function(fun) do
+    default_literal_fun?(fun) or scan_captured(fun, 3)
+  end
+
+  defp scan_captured(fun, depth) when is_function(fun) and depth >= 0 do
+    default_literal_fun?(fun) or
+      case :erlang.fun_info(fun, :env) do
+        {:env, env} -> depth > 0 and Enum.any?(env, &scan_term(&1, depth - 1))
+        _ -> false
+      end
+  rescue
+    _ -> false
+  end
+
+  defp scan_term(term, depth) when is_function(term), do: scan_captured(term, depth)
+  defp scan_term(term, depth) when is_list(term), do: Enum.any?(term, &scan_term(&1, depth))
+  defp scan_term(term, depth) when is_tuple(term), do: term |> Tuple.to_list() |> Enum.any?(&scan_term(&1, depth))
+  defp scan_term(%{} = term, depth), do: term |> Map.values() |> Enum.any?(&scan_term(&1, depth))
+  defp scan_term(_, _), do: false
 
   defp default_measurer_fun?(_), do: false
 
@@ -611,6 +737,25 @@ defmodule OmegaHost.DataMesh.Certifier do
   independent trusted measurer instead.
   """
   def default_measurer(data, checks) when is_binary(data) and data != "" do
+    # F-7: short-TTL single-entry memo — derive_measurements/3 probes
+    # with default_measurer/2 after a wrapper measurer already ran it
+    # on the same data; reuse that computation instead of re-parsing.
+    key = {:crypto.hash(:sha256, data), :crypto.hash(:sha256, :erlang.term_to_binary(checks))}
+
+    case measure_cache_get(key) do
+      {:ok, result} ->
+        result
+
+      :miss ->
+        result = compute_default_measurer(data, checks)
+        measure_cache_put(key, result)
+        result
+    end
+  end
+
+  def default_measurer(_, _), do: :error
+
+  defp compute_default_measurer(data, checks) when is_binary(data) and data != "" do
     case measure_rows(data) do
       :error ->
         :error
@@ -645,7 +790,38 @@ defmodule OmegaHost.DataMesh.Certifier do
     end
   end
 
-  def default_measurer(_, _), do: :error
+  defp measure_cache_get(key) do
+    case Process.whereis(__MODULE__.MeasureAgent) do
+      nil ->
+        :miss
+
+      pid ->
+        Agent.get(pid, fn {k, result, at} ->
+          if k == key and System.monotonic_time(:millisecond) - at <= 5_000, do: {:ok, result}, else: :miss
+        end)
+    end
+  rescue
+    _ -> :miss
+  end
+
+  defp measure_cache_put(key, result) do
+    pid =
+      case Process.whereis(__MODULE__.MeasureAgent) do
+        nil ->
+          case Agent.start(fn -> {nil, nil, 0} end, name: __MODULE__.MeasureAgent) do
+            {:ok, pid} -> pid
+            {:error, {:already_started, pid}} -> pid
+          end
+
+        pid ->
+          pid
+      end
+
+    Agent.update(pid, fn _ -> {key, result, System.monotonic_time(:millisecond)} end)
+    :ok
+  rescue
+    _ -> :ok
+  end
 
   # Only structured JSON rows are measurable: a list of maps, a
   # %{"rows" => [maps]} document, or a single map row. Scalar JSON
@@ -782,7 +958,35 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   defp derive_measurements(nil, _data, _checks), do: {%{}, false}
 
-  defp derive_measurements(fun, data, checks) when is_function(fun) do
+  defp derive_measurements({fun, source}, data, checks) when is_function(fun) do
+    case measurer_candidate(fun, data, checks) do
+      nil ->
+        {%{}, false}
+
+      m ->
+        # F-4: explicit precedence — an invalid row/record count is
+        # dropped (valid_row_count/1 falls back to the other key),
+        # never trusted/proof-bound in its invalid form.
+        meas = m |> stringify_meas() |> drop_invalid_row_keys()
+
+        requested =
+          (checks || [])
+          |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end)
+          |> Enum.filter(&is_binary/1)
+
+        trusted =
+          meas != %{} and
+            Enum.all?(requested, fn k -> is_number(meas[k]) and measured_in_domain?(k, meas[k]) end) and
+            row_keys_absent_or_valid?(meas) and not default_derived?(meas, data, checks, requested) and
+            data_sensitive?(fun, source, meas, data, checks)
+
+        if(trusted, do: {meas, true}, else: {%{}, false})
+    end
+  rescue
+    _ -> {%{}, false}
+  end
+
+  defp measurer_candidate(fun, data, checks) do
     result =
       case :erlang.fun_info(fun, :arity) do
         {:arity, 1} -> fun.(data)
@@ -790,45 +994,60 @@ defmodule OmegaHost.DataMesh.Certifier do
         _ -> :unsupported
       end
 
-    candidate =
-      case result do
-        {:ok, m} when is_map(m) -> m
-        m when is_map(m) and m != %{} -> m
-        _ -> nil
-      end
+    case result do
+      {:ok, m} when is_map(m) -> m
+      m when is_map(m) and m != %{} -> m
+      _ -> nil
+    end
+  end
 
-    case candidate do
-      nil ->
-        {%{}, false}
+  defp valid_row_key?(v), do: is_integer(v) and v >= 0
 
-      m ->
-        meas = stringify_meas(m)
+  defp drop_invalid_row_keys(meas) do
+    Enum.reduce(["row_count", "record_count"], meas, fn k, acc ->
+      if Map.has_key?(acc, k) and not valid_row_key?(acc[k]), do: Map.delete(acc, k), else: acc
+    end)
+  end
 
-        requested =
-          (checks || [])
-          |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end)
-          |> Enum.filter(&is_binary/1)
+  defp row_keys_absent_or_valid?(meas) do
+    Enum.all?(["row_count", "record_count"], fn k -> not Map.has_key?(meas, k) or valid_row_key?(meas[k]) end)
+  end
 
-        row_keys_present = Map.has_key?(meas, "row_count") or Map.has_key?(meas, "record_count")
-        row_absent_or_valid = not row_keys_present or is_integer(meas["row_count"] && meas["row_count"]) and meas["row_count"] >= 0 or is_integer(meas["record_count"]) and meas["record_count"] >= 0
-        trusted = meas != %{} and Enum.all?(requested, &Map.has_key?(meas, &1)) and row_absent_or_valid and not default_derived?(meas, data, checks, requested)
-        if(trusted, do: {meas, true}, else: {%{}, false})
+  # F-4: an app-env measurer returning a constant map independent of
+  # the data earns no trust — probe it with altered data and require
+  # its output to change. Test-seam doubles are exempt (explicit
+  # test opt-in); a probe crash/error counts as data-sensitive.
+  defp data_sensitive?(_fun, :test_seam, _meas, _data, _checks), do: true
+
+  defp data_sensitive?(fun, :app_env, meas, data, checks) when is_binary(data) and data != "" do
+    probe = data <> "\n" <> ~s({"__data_mesh_probe__":null})
+
+    case measurer_candidate(fun, probe, checks) do
+      nil -> true
+      m -> stringify_meas(m) != meas
     end
   rescue
-    _ -> {%{}, false}
+    _ -> true
   end
+
+  defp data_sensitive?(_, _, _, _, _), do: true
 
   defp derive_measurements(_, _data, _checks), do: {%{}, false}
 
-  # A wrapper/capture delegating to default_measurer/2 returns its
-  # output verbatim (or the requested subset of it): such values are
-  # publisher-derived, never trusted, regardless of fun_info shape.
+  # F-1: a wrapper delegating to default_measurer/2 and tweaking one
+  # requested metric (or returning its superset) still derives from
+  # publisher content: any non-identity requested metric equal to the
+  # default measurer's value marks the whole map default-derived.
+  # Identity metrics (row/record count, byte size) are excluded —
+  # every honest measurer of the same bytes agrees on them.
+  @identity_metrics ["row_count", "record_count", "data_size_bytes", "size_bytes"]
   defp default_derived?(meas, data, checks, requested) do
     case default_measurer(data, checks) do
       {:ok, dm} ->
-        requested_dm = Enum.filter(requested, &Map.has_key?(dm, &1))
         meas == dm or
-          (requested_dm != [] and Enum.all?(requested_dm, fn k -> Map.has_key?(meas, k) and meas[k] == dm[k] end))
+          Enum.any?(requested, fn k ->
+            k not in @identity_metrics and Map.has_key?(dm, k) and Map.has_key?(meas, k) and meas[k] == dm[k]
+          end)
 
       _ ->
         false
@@ -943,7 +1162,11 @@ defmodule OmegaHost.DataMesh.Certifier do
   hash (or the contract ref when no schema was presented).
   """
   def outcome_attrs(cert, outcome_id, node_id) do
-    detail = cert["detail"] || %{}
+    # F-6: a forged cert with a non-map detail (string/list) or a
+    # non-map cert must degrade to self-scored attrs, never raise
+    # BadMapError on detail["..."] access.
+    cert = if is_map(cert), do: cert, else: %{}
+    detail = detail_map(cert)
 
     evidence =
       [node_id, detail["schema_sha256"], detail["data_hash"], detail["contract_ref"] || detail["contract_sha256"]]
@@ -977,7 +1200,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp verifier_stamp?(cert, node_id) do
-    detail = cert["detail"] || %{}
+    detail = detail_map(cert)
 
     proof_valid?(cert) and cert_consistent?(cert, node_id) and
       detail["contract_verified"] == true and detail["measurements_trusted"] == true
@@ -989,7 +1212,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # hash formats, and product/dataset/node binding to the target.
   defp cert_consistent?(cert, node_id) do
     checks = cert["checks"]
-    detail = cert["detail"] || %{}
+    detail = detail_map(cert)
     checks = if is_list(checks), do: checks, else: []
     all_maps = checks != [] and Enum.all?(checks, &is_map/1)
     failing = for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]

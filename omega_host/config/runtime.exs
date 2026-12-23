@@ -25,7 +25,20 @@ end
 # default_measurer/2 derives values solely from caller-supplied
 # content, so the operator must configure an independent trusted
 # :data_mesh_measurement_fun or certification fails closed.
-if config_env() in [:dev, :prod] do
+if config_env() == :prod do
+  # F-5: prod must configure a durable certifier proof secret —
+  # fail closed at boot instead of silently minting per-boot proofs.
+  secret =
+    System.get_env("DATA_MESH_CERTIFIER_SECRET") ||
+      raise """
+      environment variable DATA_MESH_CERTIFIER_SECRET is missing.
+      Configure a durable data-mesh certifier proof secret for prod.
+      """
+
+  config :omega_host, :data_mesh_certifier_secret, secret
+end
+
+if config_env() == :dev do
   if secret = System.get_env("DATA_MESH_CERTIFIER_SECRET") do
     config :omega_host, :data_mesh_certifier_secret, secret
   end

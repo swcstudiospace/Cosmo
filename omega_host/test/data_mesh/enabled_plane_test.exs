@@ -89,4 +89,57 @@ defmodule OmegaHost.DataMesh.EnabledPlaneTest do
     assert {:refused, why2} = DataMesh.certify_and_land(@node, %{"data_content" => "data"}, land_token: "enabled-test-land")
     assert why2 =~ "not registered"
   end
+
+  test "F-3: insert_contract of a permissive contract requires approval beyond the registrar token" do
+    Application.put_env(:omega_host, :data_mesh_contract_approval_token, "approval-secret")
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_contract_approval_token) end)
+
+    contract =
+      Registry.contract_row(%{
+        "contract_id" => "c-weak", "product_id" => "orders", "dataset" => "events", "version" => 1,
+        "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64)
+      })
+      |> Map.put("checks", [%{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.5}])
+
+    assert {:error, why} = Registry.insert_contract(contract, registrar_token: "enabled-test-registrar")
+    assert why =~ "contract approval"
+
+    assert {:error, why2} =
+             Registry.insert_contract(contract, registrar_token: "enabled-test-registrar", contract_approval_token: "approval-secret")
+
+    assert why2 =~ "not registered"
+  end
+
+  test "F-6: seed_evidence with non-map detail fails closed instead of raising" do
+    forged = %{
+      "tool" => "data-mesh.certify", "outcome" => "pass", "verdict" => "pass", "failing" => [],
+      "checks" => [], "at" => OmegaHost.Continuum.iso_now(), "detail" => "junk"
+    }
+
+    assert {:error, _} = Certifier.seed_evidence("mesh-cert-f6", forged, @node)
+  end
+
+  test "F-4: app-env constant measurer ignoring the data is untrusted" do
+    Application.put_env(:omega_host, :data_mesh_measurement_fun, fn _data ->
+      %{"completeness_ratio" => 0.995, "freshness_minutes" => 12}
+    end)
+
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_measurement_fun) end)
+
+    input = %{
+      "schema_path" => "schemas/orders/events-v1.json",
+      "schema_content" => ~s({"type":"object"}),
+      "contract" => %{
+        "contract_id" => "orders-events-quality", "product_id" => "orders", "dataset" => "events", "version" => 3,
+        "checks" => [
+          %{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99},
+          %{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 60}
+        ]
+      },
+      "data_content" => "the-data"
+    }
+
+    cert = Certifier.certify(input, node_id: @node)
+    assert cert["detail"]["measurements_trusted"] == false
+  end
 end

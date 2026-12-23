@@ -646,4 +646,67 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert cert["verdict"] == "pass"
     assert Certifier.outcome_attrs(cert, "mesh-cert-f4", @node)["scorer_kind"] == "verifier"
   end
+
+  test "F-1: default-measurer wrapper tweaking one requested metric is untrusted" do
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
+
+    wrapper = fn d, checks ->
+      {:ok, m} = Certifier.default_measurer(d, checks)
+      {:ok, Map.put(m, "completeness_ratio", 0.5)}
+    end
+
+    opts = [node_id: @node, contract_fun: fn _ -> {:ok, registered_row()} end, measurement_fun: wrapper]
+    cert = Certifier.certify(Map.put(input(), "data_content", data), opts)
+    assert cert["detail"]["measurements_trusted"] == false
+    assert cert["verdict"] == "fail"
+
+    dm = &Certifier.default_measurer/2
+    capture = fn d, checks -> dm.(d, checks) end
+    opts2 = [node_id: @node, contract_fun: fn _ -> {:ok, registered_row()} end, measurement_fun: capture]
+    cert2 = Certifier.certify(Map.put(input(), "data_content", data), opts2)
+    assert cert2["detail"]["measurements_trusted"] == false
+  end
+
+  test "F-1: rows missing schema-required fields do not conform" do
+    schema = Jason.encode!(%{"type" => "object", "required" => ["id", "amount"]})
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}])
+
+    inp =
+      input()
+      |> Map.put("schema_content", schema)
+      |> Map.put("data_content", data)
+
+    cert = Certifier.certify(inp, trusted_opts())
+    assert cert["verdict"] == "fail"
+    assert "schema-hash" in cert["failing"]
+  end
+
+  test "F-2: sub-ceiling weak bounds (freshness/error_count/data_size) are vacuous" do
+    for {metric, op, threshold, meas} <- [
+          {"freshness_minutes", "<=", 9999, %{"freshness_minutes" => 12}},
+          {"error_count", "<=", 9999, %{"error_count" => 3}},
+          {"data_size_bytes", "<=", 99_999_999, %{"data_size_bytes" => 10}}
+        ] do
+      weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold}]})
+      cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(meas))
+      assert "vacuous-contract-check" in cert["failing"]
+    end
+  end
+
+  test "F-6: outcome_attrs with non-map detail is self-scored, never raises" do
+    for detail <- ["junk", ["x"], 42] do
+      forged = %{"verdict" => "pass", "outcome" => "pass", "at" => "2026-12-24T00:00:00.000Z", "detail" => detail, "checks" => [], "failing" => []}
+      assert Certifier.outcome_attrs(forged, "mesh-cert-f6", @node)["scorer_kind"] == "self"
+    end
+
+    assert Certifier.outcome_attrs(nil, "mesh-cert-f6", @node)["scorer_kind"] == "self"
+  end
+
+  test "F-7: repeated default_measurer calls on same data/checks agree" do
+    data = Jason.encode!([%{"id" => "1"}])
+    checks = [%{"metric" => "completeness_ratio"}]
+    assert Certifier.default_measurer(data, checks) == Certifier.default_measurer(data, checks)
+  end
 end

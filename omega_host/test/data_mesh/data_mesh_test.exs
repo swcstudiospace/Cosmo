@@ -339,4 +339,26 @@ defmodule OmegaHost.DataMeshTest do
     assert DataMesh.correction_release(product, dataset, version) == "data-mesh/orders/release-events-v2"
     assert DataMesh.correction_release(@product, "events", "1") == "data-mesh/orders/release-events-v2"
   end
+
+  test "F-3: permissive contract registration requires a second approval credential" do
+    weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.5}]})
+
+    attrs = %{
+      "contract_id" => "weak-1",
+      "product_id" => "orders",
+      "dataset" => "events",
+      "version" => 1,
+      "contract_path" => "contracts/weak.json",
+      "contract_content" => weak
+    }
+
+    assert {:error, why} = DataMesh.register_contract(attrs, persist_fun: fn _row -> :ok end)
+    assert why =~ "contract approval"
+
+    Application.put_env(:omega_host, :data_mesh_contract_approval_token, "approval-secret")
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_contract_approval_token) end)
+
+    assert {:ok, _row} =
+             DataMesh.register_contract(attrs, persist_fun: fn _row -> :ok end, contract_approval_token: "approval-secret")
+  end
 end

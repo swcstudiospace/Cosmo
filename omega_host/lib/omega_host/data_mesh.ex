@@ -346,7 +346,47 @@ defmodule OmegaHost.DataMesh do
     end
   end
 
+  # F-3: a permissive contract (Certifier.permissive_contract?/1)
+  # weakens the quality bar — the registrar credential alone never
+  # suffices; a second contract-approval credential is required.
+  defp approval_authorized?(opts) do
+    token = Application.get_env(:omega_host, :data_mesh_contract_approval_token)
+    supplied = opts[:contract_approval_token] || opts[:approval_token]
+    is_binary(token) and token != "" and is_binary(supplied) and secure_compare(supplied, token)
+  end
+
+  defp permissive_registration_refusal(attrs, opts) when is_map(attrs) do
+    checks =
+      cond do
+        is_list(attrs["checks"]) -> attrs["checks"]
+        is_binary(attrs["contract_content"]) ->
+          case Jason.decode(attrs["contract_content"]) do
+            {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+            _ -> []
+          end
+
+        true -> []
+      end
+
+    if Certifier.permissive_contract?(checks) and not approval_authorized?(opts) do
+      {:error,
+       "contract approval authorization required to register a permissive contract: " <>
+         "a second credential (opts[:contract_approval_token]) is required in addition to the registrar token"}
+    else
+      :ok
+    end
+  end
+
+  defp permissive_registration_refusal(_attrs, _opts), do: :ok
+
   defp do_register_contract(attrs, opts) do
+    case permissive_registration_refusal(attrs, opts) do
+      {:error, _} = error -> error
+      :ok -> do_register_contract_inner(attrs, opts)
+    end
+  end
+
+  defp do_register_contract_inner(attrs, opts) do
     # Content is required and its digest computed here; any caller
     # contract_ref/contract_sha256 is discarded, never trusted.
     case attrs["contract_content"] do

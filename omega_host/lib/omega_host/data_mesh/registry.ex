@@ -220,20 +220,23 @@ defmodule OmegaHost.DataMesh.Registry do
   # check (per Certifier.vacuous_check?/1) can never be registered,
   # whether checks arrive directly or inside the contract artefact.
   defp vacuous_contract?(attrs) when is_map(attrs) do
-    checks =
-      cond do
-        is_list(attrs["checks"]) -> attrs["checks"]
-        is_binary(attrs["contract_content"]) ->
-          case Jason.decode(attrs["contract_content"]) do
-            {:ok, %{"checks" => checks}} when is_list(checks) -> checks
-            _ -> []
-          end
-
-        true -> []
-      end
-
-    Enum.any?(checks, &OmegaHost.DataMesh.Certifier.vacuous_check?/1)
+    Enum.any?(contract_checks_from(attrs), &OmegaHost.DataMesh.Certifier.vacuous_check?/1)
   end
+
+  defp contract_checks_from(attrs) when is_map(attrs) do
+    cond do
+      is_list(attrs["checks"]) -> attrs["checks"]
+      is_binary(attrs["contract_content"]) ->
+        case Jason.decode(attrs["contract_content"]) do
+          {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+          _ -> []
+        end
+
+      true -> []
+    end
+  end
+
+  defp contract_checks_from(_attrs), do: []
 
   defp vacuous_contract?(_attrs), do: false
 
@@ -346,12 +349,42 @@ defmodule OmegaHost.DataMesh.Registry do
   exactly as `contract_row/1` refuses it — direct inserts cannot
   persist a fake-digest row bypassing `register_contract/2` (F-4).
   """
+  # F-3: registering a *permissive* contract weakens the quality
+  # bar, so the registrar token alone never suffices — a second
+  # credential (app env :data_mesh_contract_approval_token via
+  # opts[:contract_approval_token]/[:approval_token]) is required,
+  # on every plane (mirrors the always-on vacuous screening).
+  defp approval_authorized?(opts) do
+    token = Application.get_env(:omega_host, :data_mesh_contract_approval_token)
+    supplied = opts[:contract_approval_token] || opts[:approval_token]
+    is_binary(token) and token != "" and is_binary(supplied) and secure_compare(supplied, token)
+  end
+
+  defp permissive_contract_refusal(attrs, opts) when is_map(attrs) do
+    if OmegaHost.DataMesh.Certifier.permissive_contract?(contract_checks_from(attrs)) and
+         not approval_authorized?(opts) do
+      {:error,
+       "contract approval authorization required to register a permissive contract: " <>
+         "a second credential (opts[:contract_approval_token]) is required in addition to the registrar token"}
+    else
+      :ok
+    end
+  end
+
+  defp permissive_contract_refusal(_attrs, _opts), do: :ok
+
   def insert_contract(row, opts \\ []) do
     case insert_authorized?(row, opts, :contract) do
       :ok ->
-        case rebuild_contract(row) do
-          {:ok, rebuilt} -> do_insert_contract(rebuilt)
-          {:error, _} = error -> error
+        case permissive_contract_refusal(row, opts) do
+          :ok ->
+            case rebuild_contract(row) do
+              {:ok, rebuilt} -> do_insert_contract(rebuilt)
+              {:error, _} = error -> error
+            end
+
+          {:error, _} = error ->
+            error
         end
 
       {:error, _} = error ->

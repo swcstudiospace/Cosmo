@@ -1,19 +1,19 @@
 {
-  "briefHash": "5a74e0bc7195018efd5df418ca0fcddc198969bbb9266bf65e3996f1254d45f7",
+  "briefHash": "cd446e34804b8ab1b0dfcdd4ae3e08c95b61303a13e3158fdeeb2ed17c4bf382",
   "verdict": {
-    "briefHash": "5a74e0bc7195018efd5df418ca0fcddc198969bbb9266bf65e3996f1254d45f7",
+    "briefHash": "cd446e34804b8ab1b0dfcdd4ae3e08c95b61303a13e3158fdeeb2ed17c4bf382",
     "repo": "swcstudiospace/Cosmo",
     "pr": 202,
-    "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
+    "headSha": "6f688d2e716554c878ca60cb03043e4da212115a",
     "round": 1,
     "score": {
-      "score": 0,
+      "score": 1,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 4,
-      "openMinors": 3,
+      "openMajors": 3,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 1.5,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
+        "headSha": "6f688d2e716554c878ca60cb03043e4da212115a",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex seed_evidence_checked/3, recompute_contract_verified/2, downgrade_unregistered/1: enabled-plane seeding still crashes instead of returning {:error,_} o",
-        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex seed_evidence_checked/3, recompute_contract_verified/2, downgrade_unregistered/1: enabled-plane seeding still crashes instead of returning {:error,_} on malformed forged certs. (cert[\"detail\"] || {})[\"contract_verified\"] raises for a non-map cert/detail before recompute's is_map guard, and downgrade's %{cert | \"checks\"=>_, \"detail\"=>_, \"failing\"=>_, \"verdict\"=>_, \"outcome\"=>_} raises KeyError when a verified-claiming cert lacks those keys (e.g. only %{\"detail\"=>%{\"contract_verified\"=>true}} flips true->false in recompute, then crashes in downgrade).",
+        "title": "Security blocker: secure_compare/2 in omega_host/lib/omega_host/data_mesh/certifier.ex, omega_host/lib/omega_host/data_mesh.ex, and omega_host/lib/omega_host/data_mesh/registry.ex XOR-accumulates hash",
+        "body": "Security blocker: secure_compare/2 in omega_host/lib/omega_host/data_mesh/certifier.ex, omega_host/lib/omega_host/data_mesh.ex, and omega_host/lib/omega_host/data_mesh/registry.ex XOR-accumulates hash-byte differences (bxor(acc, bxor(x, y))) and accepts when the final accumulator is 0. That is an 8-bit XOR checksum, not equality, so approximately 1/256 random wrong registrar tokens, land tokens, or cert proofs pass; the token checks are brute-forceable (accumulate with bitwise OR instead).",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
+        "headSha": "6f688d2e716554c878ca60cb03043e4da212115a",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex default_measurer/2: (checks || []) |> Enum.map(&(&1[\"metric\"] || &1[:metric])) raises on non-map check entries such as [123] and on non-list checks ins",
-        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex default_measurer/2: (checks || []) |> Enum.map(&(&1[\"metric\"] || &1[:metric])) raises on non-map check entries such as [123] and on non-list checks instead of the documented :error fail-closed return; the crash is only rescued indirectly when routed through derive_measurements/3 in certify/2, while default_measurer/2 is a public direct-call API exercised directly in tests.",
+        "title": "Correctness: Certifier.outcome_attrs/3 does detail = cert[\"detail\"] || %{} and then reads detail[\"schema_sha256\"] etc. with no is_map guard or rescue, so a forged cert with a non-map cert/detail raise",
+        "body": "Correctness: Certifier.outcome_attrs/3 does detail = cert[\"detail\"] || %{} and then reads detail[\"schema_sha256\"] etc. with no is_map guard or rescue, so a forged cert with a non-map cert/detail raises instead of yielding self-scored attrs; seed_evidence/3 normalizes first, but the direct outcome_attrs/3 API does not.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
+        "headSha": "6f688d2e716554c878ca60cb03043e4da212115a",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex trusted_measurement_fun/1, default_measurer_fun?/1, derive_measurements/3: the default-measurer exclusion only checks :erlang.fun_info module/function,",
-        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex trusted_measurement_fun/1, default_measurer_fun?/1, derive_measurements/3: the default-measurer exclusion only checks :erlang.fun_info module/function, so an anonymous wrapper fn data, checks -> default_measurer(data, checks) end configured as :data_mesh_measurement_fun evades it. derive_measurements/3 then marks key-presence as trusted and default_measurer/2 derives completeness from the union of publisher row keys while schema_content is only hashed, never validated against the rows, so a fabricated payload (rows containing only id plus a current timestamp, schema fields omitted) can still earn the verifier stamp, contrary to the 'can never earn trust' comment.",
+        "title": "Security: Certifier.default_derived?/4 only flags default-measurer output when meas equals the default map or every requested value exactly matches it. A wrapper around default_measurer/2 that rounds ",
+        "body": "Security: Certifier.default_derived?/4 only flags default-measurer output when meas equals the default map or every requested value exactly matches it. A wrapper around default_measurer/2 that rounds or slightly perturbs one requested value while staying within the contract threshold evades the check, and derive_measurements/3 then marks publisher-derived values trusted for the verifier stamp.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,16 @@
         "id": "F-4",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh.ex land_authorized?/1, register_contract/2 and omega_host/lib/omega_host/data_mesh/registry.ex contract_row/1, insert_contract/2: the same :data_mesh_registrar_toke",
-        "body": "omega_host/lib/omega_host/data_mesh.ex land_authorized?/1, register_contract/2 and omega_host/lib/omega_host/data_mesh/registry.ex contract_row/1, insert_contract/2: the same :data_mesh_registrar_token authorizes contract registration and LAND/BLOCK/transition/certify_and_land, and registration never calls vacuous_check?/1. A registrar-token holder can register a sub-ceiling weak contract (e.g. error_count <= 99999, freshness_minutes <= 99999, or data_size_bytes <= 999999999, just under @count_ceiling/@large_ceiling) and land a dirty release under it with an honest measurer in a single flow, with no separation between weakening the quality bar and landing under it.",
+        "headSha": "6f688d2e716554c878ca60cb03043e4da212115a",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/data_mesh/registry.ex"
+        },
+        "title": "Registry contract screening can be bypassed, after which a sub-ceiling weak contract plus the normal certify_and_land flow lands a dirty release carrying a verifier receipt. Registration screening is ",
+        "body": "Registry contract screening can be bypassed, after which a sub-ceiling weak contract plus the normal certify_and_land flow lands a dirty release carrying a verifier receipt. Registration screening is present in contract_row/1 via vacuous_contract?/1, but that function selects attrs[\"checks\"] whenever it is a list and only parses contract_content otherwise; supplying \"checks\" => [] alongside a weak contract_content therefore screens an empty list. The same gap exists on the direct Registry.insert_contract/2 path: rebuild_contract/1 rebuilds a row carrying only contract_ref (path plus sha256 of the weak content) with no checks/content fields, so vacuous_contract?/1 again sees [].\n\nChain: 1. Attacker holding the registrar token calls DataMesh.register_contract/2 (or Registry.insert_contract/2 directly) for a victim product with contract_content whose checks are just under the vacuity ceilings in Certifier/@count_ceiling/@large_ceiling (e.g. freshness_minutes <= 9999, error_count <= 9999, data_size_bytes <= 99999999), plus \"checks\" => [] on the register path or no checks/content on the direct-insert path; vacuous_contract?/1 screens []/no content and the weak row persists, its contract_ref binding the weak content's sha256. 2. Attacker (as publisher, through the service-mediated certify_and_land path that supplies the land credential) submits a stale/dirty data_content under that registered contract. 3. The honest trusted measurer reports true values far below the chosen bounds; derive_measurements/3 marks measurements_trusted=true on key presence alone. 4. vacuous_check?/1 does not flag the sub-ceiling thresholds, certify/2 HMAC-binds the pass, and seed_evidence/3 stamps scorer_kind=verifier after recomputing contract_verified against the attacker-registered row. 5. certify_and_land_go/3 derives expected data/schema hashes from the submitted content itself, so bound_outcome_mismatch/3 matches tautologically, LandGuard passes, and Driver LANDs the dirty release with a verifier receipt.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: Registry.vacuous_contract?/1 cond short-circuits to attrs[\"checks\"] when it is a list (so [] hides contract_content checks), and rebuild_contract/1 in insert_contract/2 passes row[\"checks\"]/row[\"contract_content\"] which are nil for a ref-only row; Certifier.vacuous_check?/1 ceilings (@count_ceiling 10_000, @large_ceiling 100_000_000) leave sub-ceiling bounds unscreened at certify time\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,58 +97,16 @@
         "id": "F-5",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
+        "headSha": "6f688d2e716554c878ca60cb03043e4da212115a",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
         },
-        "title": "A registrar-only credential can both weaken a product's quality contract and land under it: land_authorized?/1 accepts the registrar token for LAND/transition/certify_and_land, while register_contract",
-        "body": "A registrar-only credential can both weaken a product's quality contract and land under it: land_authorized?/1 accepts the registrar token for LAND/transition/certify_and_land, while register_contract/2 and Registry.insert_contract/2 never screen contract permissiveness and vacuous_check?/1 only flags count/freshness bounds at >=100_000 and byte-size bounds at >=1_000_000_000, leaving sub-ceiling bounds that no feasible payload can violate.\n\nChain: 1. Attacker holds only the registrar token (app env :data_mesh_registrar_token); registrar_authorized?/1 accepts it for register_contract/2 and land_authorized?/1 in data_mesh.ex also accepts opts[:registrar_token] against the same env for LAND, BLOCK, transition and certify_and_land gates, and registered_product_refusal/2 is satisfied by that same token. 2. Attacker registers a new contract version for a victim product whose sole quality check sits just under the vacuity ceilings, e.g. error_count <= 99999, freshness_minutes <= 99999 (~69 days) or data_size_bytes <= 999999999; registration validates only digest/path/identity, never vacuity or permissiveness, so the row persists. 3. Attacker calls DataMesh.certify_and_land/3 with the registered contract_content and a dirty/stale payload; an honest independent measurer reports true values far below the chosen bounds and derive_measurements/3 marks measurements_trusted=true because every requested metric key is present. 4. vacuous_check?/1 does not flag the sub-ceiling thresholds, schema/data/contract-registered checks pass self-consistently, and certify/2 returns pass with a valid HMAC proof. 5. seed_evidence/3 recomputes contract_verified against the attacker-registered row, outcome_attrs/3 stamps scorer_kind=verifier, and certify_and_land_go/3 derives expected data/schema hashes from the attacker-supplied input content itself so bound_outcome_mismatch/3 matches. 6. LandGuard passes and Driver LANDs the dirty release with a verifier receipt.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: land_authorized?/1 explicitly accepts opts registrar_token against :data_mesh_registrar_token in addition to land_token, while register_contract/2 never calls vacuous_check?/1 and @count_ceiling/@large_ceiling only fire at >=100000 and >=1000000000\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-6",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
-        },
-        "title": "The mitigation excluding the shipped self-attesting measurer is identity-based and trivially bypassed by wrapping: trusted_measurement_fun/1 only rejects a fun whose fun_info module/function are exact",
-        "body": "The mitigation excluding the shipped self-attesting measurer is identity-based and trivially bypassed by wrapping: trusted_measurement_fun/1 only rejects a fun whose fun_info module/function are exactly Certifier.default_measurer, so an operator who wires an anonymous adapter/logging wrapper around default_measurer/2 as :data_mesh_measurement_fun re-enables fully publisher-derived metrics under the verifier stamp, with schema_content hashed but never validated against the rows.\n\nChain: 1. Live certification fails closed with no measurer configured (config/runtime.exs wires none); the only shipped measurer is default_measurer/2, and default_measurer_fun?/1 blocks only the exact external fun. 2. An operator configures fn data, checks -> Certifier.default_measurer(data, checks) end (e.g. adapted or logged) as :data_mesh_measurement_fun; its fun_info is the wrapper, not Certifier/:default_measurer, so trusted_measurement_fun/1 accepts it and derive_measurements/3 supports arity-2 measurers. 3. Publisher submits under an existing registered contract (e.g. completeness_ratio >= 0.99, freshness_minutes <= 60) a fabricated JSON payload of rows carrying only id plus a current embedded timestamp, omitting schema-required fields. 4. json_rows_stats/1 derives columns from the union of keys present in the submitted rows, so completeness is 1.0 and error_count 0; certify/2 only sha256-hashes schema_content and never parses or compares it to the rows; maybe_freshness/2 trusts the embedded stamps (all rows stamped now gives freshness ~0). 5. derive_measurements/3 sets measurements_trusted=true solely on requested-key presence, certify/2 HMAC-binds the fabricated measurements, and seed_evidence/3/outcome_attrs/3 stamp scorer_kind=verifier. 6. bound_outcome_mismatch/3 compares hashes derived from the same submitted content, LandGuard passes, and Driver LANDs the fabricated release attesting independently measured completeness and freshness.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: default_measurer_fun?/1 matches only fun_info module==Certifier and function==:default_measurer, while derive_measurements/3 trusts any other app-env fun whose returned map contains the requested metric keys\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-7",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "6aa6363731ef6876142b67f6061f004ef905d542",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
-        },
-        "title": "Even without compromising any token, a publisher can exploit a pre-existing sub-threshold weak contract: bounds just below the vacuity ceilings (freshness <= 99999 minutes, error_count <= 99999, data_",
-        "body": "Even without compromising any token, a publisher can exploit a pre-existing sub-threshold weak contract: bounds just below the vacuity ceilings (freshness <= 99999 minutes, error_count <= 99999, data_size_bytes <= 999999999, or novel-named metrics under the generic 100000 ceiling) certify a dirty or stale payload measured honestly by the trusted measurer.\n\nChain: 1. A product's registered contract contains an absurd-but-sub-ceiling bound registered without permissiveness screening at registration time. 2. Publisher submits a stale/dirty candidate through the normal certify_and_land submission path (the service supplies the land credential; hashes are derived from the submitted content). 3. The independent trusted measurer honestly reports the real freshness/error/size values, which still satisfy the absurd bound for any feasible payload. 4. vacuous_check?/1 flags only >=100000 count/freshness/generic and >=1000000000 large-domain bounds, so the check is treated as meaningful; measurements_trusted=true on key presence and all mandatory checks pass. 5. certify/2 proof-binds the pass, seed_evidence/3 stamps verifier, bound_outcome_mismatch/3 matches hashes from the same content, and LandGuard/Driver LAND the release.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: register_contract/2 and Registry.insert_contract/2 perform no vacuity/permissiveness screening, and vacuous_check?/1 generic/novel-metric clauses only fire at the @count_ceiling/@large_ceiling thresholds\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The default-measurer exclusion added in derive_measurements/3 (default_derived?/1) compares measurer output to default_measurer/2 output by exact equality, so any ordinary adapter transformation (roun",
+        "body": "The default-measurer exclusion added in derive_measurements/3 (default_derived?/1) compares measurer output to default_measurer/2 output by exact equality, so any ordinary adapter transformation (rounding, truncation, type coercion) evades it and re-enables fully publisher-derived metrics under the verifier stamp, chained with union-of-keys completeness and schema content that is only hashed, never validated against the rows or a registered schema.\n\nChain: 1. Operator wires an adapted/logging wrapper around a payload-derived measurer as app-env :data_mesh_measurement_fun, e.g. fn data, checks -> {:ok, m} = default_measurer(data, checks); {:ok, Map.update!(m, \"completeness_ratio\", &Float.round(&1, 2))} end (or truncating freshness to integer minutes, or supplying a freshness value when default_measurer/2 returns :error for unstamped rows, in which case default_derived?/1 rescues to false). 2. trusted_measurement_fun/1 accepts it (fun_info is the wrapper, not Certifier.default_measurer), and default_derived?/1 returns false because the rounded/truncated values differ from default_measurer/2's exact output, so derive_measurements/3 sets measurements_trusted=true on requested-key presence. 3. Publisher submits, under an existing strict registered contract (e.g. completeness_ratio >= 0.99, freshness_minutes <= 60), a fabricated payload of rows carrying only id plus a current embedded timestamp, omitting schema-required fields, plus an arbitrary schema_content. 4. json_rows_stats/1 derives columns from the union of keys present in the submitted rows, so completeness is 1.0 and error_count 0; certify/2 only sha256-hashes schema_content and never parses or compares it to the rows or to any registered schema; maybe_freshness/2 trusts the embedded stamps (all rows stamped now gives freshness ~0). 5. certify/2 HMAC-binds the fabricated measurements, seed_evidence/3 and outcome_attrs/3 stamp scorer_kind=verifier, and certify_and_land_go/3 derives expected data/schema hashes from the same submitted content so bound_outcome_mismatch/3 matches. 6. LandGuard passes and Driver LANDs the fabricated release attesting independently measured completeness and freshness.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: default_derived?/1 detects delegation only via exact equality meas == dm or per-key meas[k] == dm[k] (and returns false on :error/rescue), while json_rows_stats/1 builds columns from the union of row keys and certify/2 only hashes schema_content without validating it against rows\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -162,7 +124,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 3 confidence 0.75"
+        "detail": "score 0 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -172,7 +134,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -187,7 +149,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -291,17 +253,17 @@
         }
       ]
     },
-    "synthesisAt": 1798060889943,
-    "signature": "a858003288709ec0b4422d1acb148a5f9b402c3b673395c0d02779b17db5439a"
+    "synthesisAt": 1798062594818,
+    "signature": "6e27f726875b057df56e3d25144eeb8ac9d4d9281da7fe9df34feea81e3a77e2"
   },
   "panelScore": {
-    "score": 0,
+    "score": 1,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 3,
+    "openMajors": 3,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -312,10 +274,10 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 4,
-    "openMinors": 2,
-    "openNits": 0,
-    "minorDeduction": 1,
+    "openMajors": 3,
+    "openMinors": 7,
+    "openNits": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -338,27 +300,30 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A registrar-only credential can both weaken a product's quality contract and land under it: land_authorized?/1 accepts t",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Even without compromising any token, a publisher can exploit a pre-existing sub-threshold weak contract: bounds just bel",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The mitigation excluding the shipped self-attesting measurer is identity-based and trivially bypassed by wrapping: trust",
-      "|correctness|omega_host/lib/omega_host/data_mesh.ex land_authorized?/1, register_contract/2 and omega_host/lib/omega_host/data_mesh/r",
-      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex default_measurer/2: (checks || []) |> Enum.map(&(&1[\"metric\"] || &1[:me",
-      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex seed_evidence_checked/3, recompute_contract_verified/2, downgrade_unreg",
-      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex trusted_measurement_fun/1, default_measurer_fun?/1, derive_measurements"
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The default-measurer exclusion added in derive_measurements/3 (default_derived?/1) compares measurer output to default_m",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registry contract screening can be bypassed, after which a sub-ceiling weak contract plus the normal certify_and_land fl",
+      "|correctness|Correctness: Certifier.outcome_attrs/3 does detail = cert[\"detail\"] || %{} and then reads detail[\"schema_sha256\"] etc. w",
+      "|correctness|Security blocker: secure_compare/2 in omega_host/lib/omega_host/data_mesh/certifier.ex, omega_host/lib/omega_host/data_m",
+      "|correctness|Security: Certifier.default_derived?/4 only flags default-measurer output when meas equals the default map or every requ"
     ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/data_mesh.ex|security|One registrar credential both registers a permissive contract and authorizes LAND, and registration never screens contra",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|default_measurer/2 still crashes? No - verify: Enum.map over checks with &1[\"metric\"] at the requested computation raise",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|seed_evidence_checked/3 enabled-plane path still assumes cert/detail are maps in places reachable with forged certs: (ce",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The default_measurer exclusion in trusted_measurement_fun/1 is identity-based and evadable by a trivial wrapper, after w",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|trusted_measurement_fun/1 only refuses the measurer when fun_info shows module==Certifier and function==:default_measure",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|register_contract/2 and Registry.insert_contract/2 never screen contract checks for vacuity/permissiveness (only digest/"
+      "omega_host/lib/omega_host/data_mesh.ex|security|LandGuard/transition separation fixed for LAND token but block/transition authorization and DATA? Check: land_authorized",
+      "omega_host/lib/omega_host/data_mesh.ex|security|Registration screening and certification both rely on the same sub-ceiling vacuity thresholds (count/freshness ceiling 1",
+      "omega_host/lib/omega_host/data_mesh.ex|security|Schema binding is tautological in the live facade: the registry stores contracts but no schema row is ever fetched, cert",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|derive_measurements/3 trusted logic: row_absent_or_valid expression `not row_keys_present or is_integer(meas[\"row_count\"",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|seed_evidence_checked/3 enabled path: recompute_contract_verified uses detail_map which defaults %{} for non-map detail,",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|optimisation|default_measurer/2 requested computation fixed to check Enum.all? is_map, but if checks is list of maps with non-binary ",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The exclusion of the self-attesting default measurer has two brittle layers: trusted_measurement_fun/1 rejects only the ",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|derive_measurements/3 trusts any configured measurement fun whose returned map contains the requested metric keys, and t",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|proof_secret/0 falls back to per-boot Agent secret when :data_mesh_certifier_secret unset, contrary to fail-closed comme",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|trusted_measurement_fun/1 only excludes the exact Certifier.default_measurer fun via fun_info; an anonymous wrapper fn d",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registration still permits sub-ceiling vacuous contracts: vacuous_check?/1 with @count_ceiling 10_000 and @large_ceiling"
     ]
   },
   "perLens": [
@@ -371,7 +336,7 @@
     },
     {
       "lens": "ember",
-      "raised": 4,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -385,7 +350,7 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -399,7 +364,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-202-6aa6363731ef",
+    "runId": "ci-swcstudiospace/Cosmo-202-6f688d2e7165",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
