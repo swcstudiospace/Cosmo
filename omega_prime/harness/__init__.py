@@ -7,7 +7,7 @@ operations in ``ops.py``, receipts in ``receipts.py``, and the one
 seam module (``seam.py``) that knows which continuum binding is live.
 """
 
-from . import receipts, seam, turnloop
+from . import receipts, seam, turnloop, workpool
 from .ops import ContinuumOps
 from .receipts import (
                        evidence_ref,
@@ -28,6 +28,17 @@ from .seam import (
                        select_binding,
 )
 from .service import HarnessService
+from .workpool import (
+                       HelperSwarmClient,
+                       PoolError,
+                       PoolLandError,
+                       PoolManifest,
+                       PoolSyncError,
+                       SwarmCallError,
+                       UnitSpec,
+                       Workpool,
+                       correlation_for,
+)
 
 __all__ = [
                        "EVENTS",
@@ -37,16 +48,26 @@ __all__ = [
                        "ContinuumMachine",
                        "ContinuumOps",
                        "HarnessService",
+                       "HelperSwarmClient",
                        "KernelLedgerBinding",
                        "LocalBinding",
                        "NotBoundError",
+                       "PoolError",
+                       "PoolLandError",
+                       "PoolManifest",
+                       "PoolSyncError",
                        "SeamRefusal",
+                       "SwarmCallError",
+                       "UnitSpec",
+                       "Workpool",
+                       "correlation_for",
                        "evidence_ref",
                        "receipts",
                        "resolve_evidence_ref",
                        "seam",
                        "select_binding",
                        "turnloop",
+                       "workpool",
                        "write_evidence_receipt",
                        "write_invocation_receipt",
 ]
