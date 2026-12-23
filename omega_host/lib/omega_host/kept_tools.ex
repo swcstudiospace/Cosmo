@@ -22,6 +22,17 @@ defmodule OmegaHost.KeptTools do
       `ult_sessions_list` / `ult_session_get` — riding the Wave 4
       Ultrathink connection's surface.
 
+    * **The bounded action surface (Cosmo Tool Manipulation W3,
+      owner's commission 2026-12-24):** `skill_read`, `forge_run`,
+      `dispatch` — exactly three tools added to the served set
+      (14 → 17) as the bounded exception to the refusal surface.
+      `skill_read` reads one carried skill by manifest id;
+      `forge_run` runs a forge trial that stays shadow/quarantined
+      (it never promotes); `dispatch` originates a work order
+      through the Session Provider seam (in-flight bound 3,
+      idempotency-deduplicated, store-and-forward). Every other
+      refused tool stays refused.
+
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
   """
@@ -42,7 +53,8 @@ defmodule OmegaHost.KeptTools do
     "cron_jobs_list"
   ]
   @ult_reads ["ult_status", "ult_ship_assess", "ult_sessions_list", "ult_session_get"]
-  @tools @gate_trio ++ @desk_reads ++ @ult_reads
+  @bounded_actions ["skill_read", "forge_run", "dispatch"]
+  @tools @gate_trio ++ @desk_reads ++ @ult_reads ++ @bounded_actions
 
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
@@ -367,6 +379,139 @@ defmodule OmegaHost.KeptTools do
          "status_summary" => status
        }}
     end
+  end
+
+  # ------------------------------------------------------------------
+  # The bounded action surface (Cosmo Tool Manipulation W3)
+
+  defp dispatch("skill_read", args) do
+    id = args["id"]
+
+    if is_binary(id) and String.trim(id) != "" do
+      case OmegaHost.Skills.read(id, args["correlation"] || "") do
+        {:ok, %{"entry" => entry, "content" => content}} ->
+          {:ok,
+           %{
+             "tool" => "skill_read",
+             "id" => entry["id"],
+             "name" => entry["name"],
+             "pack" => entry["pack"],
+             "path" => entry["path"],
+             "sha256" => entry["sha256"],
+             "bytes" => entry["bytes"],
+             "content" => content,
+             "sha256_verified" => OmegaHost.Skills.sha256(content) == entry["sha256"]
+           }}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:error, "skill_read requires an id (a manifest skill id, e.g. commands/omega-audit)"}
+    end
+  end
+
+  defp dispatch("forge_run", args) do
+    spec = args["spec"]
+
+    if is_map(spec) do
+      case OmegaHost.Forge.Spec.validate_job(spec) do
+        {:ok, job} -> forge_trial(job, args["files"])
+        {:error, errors} -> {:error, "forge_run: malformed spec: " <> Enum.join(List.wrap(errors), "; ")}
+      end
+    else
+      {:error, "forge_run requires a spec object (the forge job: kind, name, capability, answers_gap, category, risk_class, contract, verification_plan)"}
+    end
+  end
+
+  defp dispatch("dispatch", args) do
+    case OmegaHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"]) do
+      {:ok, receipt} -> {:ok, receipt}
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+    end
+  end
+
+  # A forge trial: propose the job, and — when candidate files are
+  # supplied — write and verify the candidate. The artefact stays
+  # quarantined in the forge staging area: this path never calls
+  # register or promote (promotion is a separate owner decision).
+  defp forge_trial(job, files) do
+    case OmegaHost.Forge.propose_job(job) do
+      {:ok, info} ->
+        forge_receipt(job, info, files)
+
+      {:gated, info} ->
+        {:ok,
+         %{
+           "tool" => "forge_run",
+           "candidate_id" => info["graph_id"],
+           "state" => "gated",
+           "verification_outcome" => "not run — the propose gate (#{job["risk_class"]}) awaits an owner answer before the write stage may open",
+           "registry_state" => "unregistered (quarantined)",
+           "promoted" => false
+         }}
+
+      {:error, :ledger_disabled} ->
+        {:error, "forge_run: continuum ledger disabled in this environment — nothing was forged (no silent forging)"}
+
+      {:error, errors} when is_list(errors) ->
+        {:error, "forge_run: malformed spec: " <> Enum.join(errors, "; ")}
+
+      {:error, reason} ->
+        {:error, "forge_run: #{inspect(reason)}"}
+    end
+  end
+
+  defp forge_receipt(job, info, files) when is_map(files) and map_size(files) > 0 do
+    graph_id = info["graph_id"]
+
+    case OmegaHost.Forge.write(graph_id, files) do
+      {:ok, written} ->
+        case OmegaHost.Forge.verify(graph_id) do
+          {:ok, outcome, report} ->
+            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
+
+          {:verify_failed, outcome, report} ->
+            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
+
+          {:error, reason} ->
+            {:error, "forge_run: verify failed to run: #{inspect(reason)}"}
+        end
+
+      {:error, reason} ->
+        {:error, "forge_run: candidate write refused: #{inspect(reason)}"}
+    end
+  end
+
+  defp forge_receipt(job, info, _files) do
+    {:ok,
+     %{
+       "tool" => "forge_run",
+       "candidate_id" => info["graph_id"],
+       "kind" => job["kind"],
+       "name" => job["name"],
+       "state" => "proposed",
+       "verification_outcome" => "not run — no candidate files supplied with the spec",
+       "registry_state" => "unregistered (quarantined)",
+       "promoted" => false
+     }}
+  end
+
+  defp forge_verified_receipt(graph_id, job, written, outcome, report) do
+    %{
+      "tool" => "forge_run",
+      "candidate_id" => graph_id,
+      "kind" => job["kind"],
+      "name" => job["name"],
+      "state" => "verified",
+      "candidate_ref" => written["candidate_ref"],
+      "verification_outcome" => report["verdict"],
+      "checks" => report["checks"],
+      "outcome_id" => outcome["outcome_id"],
+      "registry_state" => "unregistered (quarantined in forge staging — shadow discipline)",
+      "promoted" => false
+    }
   end
 
   # ------------------------------------------------------------------

@@ -55,7 +55,12 @@ defmodule OmegaHostWeb.ConnectorControllerTest do
     assert body["surface"] == "omega-host-connector/1.0.0"
     assert "qua_gates_run" in body["tools"]
     assert "lead_roster_status" in body["tools"]
-    assert length(body["tools"]) == 14
+    # Cosmo Tool Manipulation W3: the bounded action surface joins
+    # the served set (14 -> 17); nothing else does.
+    assert "skill_read" in body["tools"]
+    assert "forge_run" in body["tools"]
+    assert "dispatch" in body["tools"]
+    assert length(body["tools"]) == 17
   end
 
   test "a kept tool runs through the surface", %{conn: conn} do
