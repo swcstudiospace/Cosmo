@@ -523,10 +523,12 @@ defmodule OmegaHost.DataMesh.Certifier do
       count? and op in ["<=", "<"] -> t > @count_ceiling
       large? and op in ["<=", "<"] -> t > @large_ceiling
       op in ["<=", "<"] -> t > @count_ceiling
-      # F-4: a weak floor on any other (renamed/novel) metric is
-      # permissive too — a renamed ratio floor (e.g. yield >= 0.5)
-      # must not evade the ratio-floor rule by name alone.
-      op in [">=", ">"] and not count? and not large? and not freshness? -> t <= 1
+      # F-2: a weak floor on any other (renamed/novel) metric is
+      # permissive too — a renamed ratio floor (e.g. yield >= 0.5,
+      # upstream_indicator >= 0.01) must not evade the ratio-floor
+      # rule by name alone. Unknown-metric floors below the percent
+      # quality bar (90) are permissive regardless of name fragments.
+      op in [">=", ">"] and not count? and not large? and not freshness? -> t < 90
       true -> false
     end
   end
@@ -800,39 +802,6 @@ defmodule OmegaHost.DataMesh.Certifier do
     end
   end
 
-  defp measure_cache_get(key) do
-    case Process.whereis(__MODULE__.MeasureAgent) do
-      nil ->
-        :miss
-
-      pid ->
-        Agent.get(pid, fn {k, result, at} ->
-          if k == key and System.monotonic_time(:millisecond) - at <= 5_000, do: {:ok, result}, else: :miss
-        end)
-    end
-  rescue
-    _ -> :miss
-  end
-
-  defp measure_cache_put(key, result) do
-    pid =
-      case Process.whereis(__MODULE__.MeasureAgent) do
-        nil ->
-          case Agent.start(fn -> {nil, nil, 0} end, name: __MODULE__.MeasureAgent) do
-            {:ok, pid} -> pid
-            {:error, {:already_started, pid}} -> pid
-          end
-
-        pid ->
-          pid
-      end
-
-    Agent.update(pid, fn _ -> {key, result, System.monotonic_time(:millisecond)} end)
-    :ok
-  rescue
-    _ -> :ok
-  end
-
   # Only structured JSON rows are measurable: a list of maps, a
   # %{"rows" => [maps]} document, or a single map row. Scalar JSON
   # and non-JSON text are unmeasurable (:error), never 1.0-complete.
@@ -1030,14 +999,23 @@ defmodule OmegaHost.DataMesh.Certifier do
   defp data_sensitive?(_fun, :test_seam, _meas, _data, _checks), do: true
 
   defp data_sensitive?(fun, :app_env, meas, data, checks) when is_binary(data) and data != "" do
-    probe = data <> "\n" <> ~s({"__data_mesh_probe__":null})
+    # F-1: an error/nil on the probe is NOT data-sensitivity — a
+    # wrapper erroring on altered data must fail closed, not earn
+    # trust. The probe is a valid altered copy (extra row inside the
+    # JSON array when parseable) so honest measurers can answer it.
+    probe =
+      case Jason.decode(data) do
+        {:ok, rows} when is_list(rows) -> Jason.encode!(rows ++ [%{"__data_mesh_probe__" => nil}])
+        {:ok, %{"rows" => rows}} when is_list(rows) -> Jason.encode!(%{"rows" => rows ++ [%{"__data_mesh_probe__" => nil}]})
+        _ -> data <> "\n" <> ~s({"__data_mesh_probe__":null})
+      end
 
     case measurer_candidate(fun, probe, checks) do
-      nil -> true
-      m -> stringify_meas(m) != meas
+      nil -> false
+      m -> stringify_meas(drop_invalid_row_keys(stringify_meas(m))) != meas
     end
   rescue
-    _ -> true
+    _ -> false
   end
 
   defp data_sensitive?(_, _, _, _, _), do: true
@@ -1096,11 +1074,16 @@ defmodule OmegaHost.DataMesh.Certifier do
         cand_c = stringify_meas(cand_c)
         cand_d = stringify_meas(cand_d)
 
-        compared =
-          Enum.filter(metrics, fn k ->
-            is_number(dc[k]) and is_number(dd[k]) and is_number(cand_c[k]) and is_number(cand_d[k]) and
-              abs(dc[k] - dd[k]) > 0
-          end)
+        # F-1: compare over every comparable non-identity metric the
+        # candidate actually returns (not only requested names) — a
+        # named wrapper clamping/perturbing all of them still shows.
+        comparable =
+          (metrics ++ Map.keys(dc)) |> Enum.uniq() |> Enum.reject(&(&1 in @identity_metrics)) |>
+            Enum.filter(fn k ->
+              is_number(dc[k]) and is_number(dd[k]) and is_number(cand_c[k]) and is_number(cand_d[k])
+            end)
+
+        compared = Enum.filter(comparable, &(abs(dc[&1] - dd[&1]) > 0))
 
         delta_derived =
           compared != [] and
@@ -1111,17 +1094,22 @@ defmodule OmegaHost.DataMesh.Certifier do
         # disagrees with the known ground truth of the synthetic
         # clean/dirty probes (clean completeness is 1.0, dirty is
         # 0.5, clean freshness ~0). App-env trust requires agreeing
-        # with that ground truth on every comparable metric.
+        # with that ground truth on every comparable metric, and
+        # fails closed when no metric is comparable at all (novel
+        # names the reference cannot verify) instead of passing.
         ground_truth_bad =
-          source == :app_env and compared != [] and
-            Enum.any?(compared, fn k ->
-              abs(cand_c[k] - dc[k]) > probe_tolerance(k, dc[k]) or
-                abs(cand_d[k] - dd[k]) > probe_tolerance(k, dd[k])
-            end)
+          source == :app_env and
+            (comparable == [] or
+               Enum.any?(comparable, fn k ->
+                 abs(cand_c[k] - dc[k]) > probe_tolerance(k, dc[k]) or
+                   abs(cand_d[k] - dd[k]) > probe_tolerance(k, dd[k])
+               end))
 
         delta_derived or ground_truth_bad
       else
-        _ -> false
+        # F-1: an app-env measurer that cannot answer the valid
+        # synthetic probes (error/nil) is unverifiable — fail closed.
+        _ -> source == :app_env
       end
     end
   rescue
@@ -1866,9 +1854,10 @@ defmodule OmegaHost.DataMesh.Certifier do
   # via :data_mesh_evidence_ttl_seconds handled by cap below.
   defp effective_ttl(opts) do
     max_ttl = trusted_ttl_cap()
-    # F-29/F-41: caller TTL is a disabled-plane seam only; live uses
-    # the trusted cap. Requested 0/invalid never means "always expired".
-    requested = if(seams_allowed?(), do: Keyword.get(opts, :evidence_ttl_seconds, max_ttl), else: max_ttl)
+    # F-6: caller TTL is honoured on every plane but capped at the
+    # trusted ceiling, so it can only tighten (or reach) expiry —
+    # never disable it. Requested 0/invalid falls back to the cap.
+    requested = Keyword.get(opts, :evidence_ttl_seconds, max_ttl)
     if is_integer(requested) and requested >= 1, do: min(requested, max_ttl), else: max_ttl
   end
 
@@ -2021,7 +2010,10 @@ defmodule OmegaHost.DataMesh.Certifier do
         if seams_allowed?() do
           Keyword.take(opts, [:resolve_fun, :policy_fun, :outcome_fun, :revoke_fun, :at, :evidence_ttl_seconds])
         else
-          [revoke_fun: default_revoke]
+          # F-6: same opt surface as DataMesh.certify_and_land/3 —
+          # guard seams are forced to the trusted defaults, but the
+          # (capped) evidence TTL is forwarded, never silently dropped.
+          [revoke_fun: default_revoke] ++ Keyword.take(opts, [:evidence_ttl_seconds])
         end
         |> Keyword.merge(expected_data_hash: expected_data, expected_schema_hash: expected_schema)
         # F-56/F-58: present-but-invalid stays :invalid; absent with

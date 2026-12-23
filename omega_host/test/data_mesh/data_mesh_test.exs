@@ -333,6 +333,17 @@ defmodule OmegaHost.DataMeshTest do
     end
   end
 
+  test "F-5: transition rejects unknown/malformed types and registrar-only GATE" do
+    Application.put_env(:omega_host, :data_mesh_registrar_token, "registrar-secret")
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_registrar_token) end)
+    assert {:refused, why} = DataMesh.transition(@release, %{}, registrar_token: "registrar-secret")
+    assert why =~ "unknown"
+    assert {:refused, why2} = DataMesh.transition(@release, %{"type" => "NOPE"}, registrar_token: "registrar-secret")
+    assert why2 =~ "unknown"
+    assert {:refused, why3} = DataMesh.transition(@release, %{"type" => "GATE"}, registrar_token: "registrar-secret")
+    assert why3 =~ "authorization"
+  end
+
   test "F-78: release_node_parts returns an integer version feeding correction_release/3" do
     assert {"orders", "events", 1} = DataMesh.release_node_parts(@release)
     {product, dataset, version} = DataMesh.release_node_parts(@release)

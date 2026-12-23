@@ -755,6 +755,29 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert cert["verdict"] == "fail"
   end
 
+  def clamp_measurer(data, checks) do
+    {:ok, m} = Certifier.default_measurer(data, checks)
+
+    {:ok,
+     m
+     |> Map.update("completeness_ratio", 0.5, &min(max(&1, 0.99), 1.0))
+     |> Map.update("completeness", 0.5, &min(max(&1, 0.99), 1.0))
+     |> Map.update("error_count", 0, fn _ -> 0 end)
+     |> Map.update("freshness_minutes", 12, fn _ -> 0.0 end)
+     |> Map.update("freshness", 12, fn _ -> 0.0 end)}
+  end
+
+  test "F-1/F-2: named clamping app-env wrapper is untrusted; novel-name weak checks are vacuous/permissive" do
+    Application.put_env(:omega_host, :data_mesh_measurement_fun, &clamp_measurer/2)
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_measurement_fun) end)
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "", "at" => now}])
+    cert = Certifier.certify(Map.put(input(), "data_content", data), node_id: @node)
+    assert cert["detail"]["measurements_trusted"] == false
+    assert Certifier.vacuous_check?(%{"metric" => "upstream_indicator", "op" => "<=", "threshold" => 5000})
+    assert Certifier.permissive_check?(%{"metric" => "upstream_indicator", "op" => ">=", "threshold" => 0.01})
+  end
+
   test "F-4: renamed metrics (age_days, defects, bad_rows, score) are vacuous/permissive" do
     assert Certifier.vacuous_check?(%{"metric" => "age_days", "op" => "<=", "threshold" => 36_500})
     assert Certifier.vacuous_check?(%{"metric" => "defects", "op" => "<=", "threshold" => 100_000})

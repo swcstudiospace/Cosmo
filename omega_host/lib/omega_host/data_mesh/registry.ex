@@ -372,14 +372,15 @@ defmodule OmegaHost.DataMesh.Registry do
   defp permissive_contract_refusal(attrs, opts) when is_map(attrs) do
     checks = contract_checks_from(attrs)
 
-    # F-6: a ref-only row rebuilt from a stored row carries no
-    # checks/content to screen — it is not permissive by default
-    # (requiring approval for every normal contract would force
-    # routine sharing of the approval token). Only a contract whose
-    # screened checks (union, F-2) are actually permissive needs
-    # the second credential; vacuous checks are refused in
-    # contract_row/1 and fail certification in Certifier.certify/2.
-    if OmegaHost.DataMesh.Certifier.permissive_contract?(checks) and
+    # F-3: on the live plane a ref-only row carries no checks/content
+    # to screen, so its permissiveness is unverifiable — it needs the
+    # second credential just like a screened permissive contract
+    # (otherwise a registrar-only caller inserts a digest-matching
+    # weak body unseen). DataMesh.register_contract/2 forwards the
+    # screened checks/content, so routine registrations are unaffected.
+    unverifiable_ref_only = Ledger.enabled?() and checks == []
+
+    if (unverifiable_ref_only or OmegaHost.DataMesh.Certifier.permissive_contract?(checks)) and
          not approval_authorized?(opts) do
       {:error,
        "contract approval authorization required to register a permissive contract: " <>

@@ -370,14 +370,10 @@ defmodule OmegaHost.DataMesh do
 
     direct = if is_list(attrs["checks"]), do: attrs["checks"], else: []
 
-    # An empty direct list never shadows the (digest-bound) content
-    # checks: screen the content checks whenever "checks" is [].
-    checks =
-      if direct == [] do
-        from_content
-      else
-        from_content ++ direct
-      end
+    # F-4: always screen the union — the exact same check set
+    # Registry.contract_checks_from/1 screens — so neither source
+    # can shadow the other at either layer.
+    checks = from_content ++ direct
 
     if Certifier.permissive_contract?(checks) and not approval_authorized?(opts) do
       {:error,
@@ -410,10 +406,21 @@ defmodule OmegaHost.DataMesh do
           |> Map.delete("contract_ref")
 
         row = Registry.contract_row(attrs)
+
+        # F-4: the insert-time screen must see the same checks/content
+        # screened here — forward them alongside the rebuilt row
+        # (contract_row/1 discards them) so Registry.insert_contract/2
+        # actually screens the persisted contract, defence in depth.
+        screened_row = fn r ->
+          r
+          |> Map.put("checks", attrs["checks"])
+          |> Map.put("contract_content", c)
+        end
+
         persist =
           if Ledger.enabled?(),
-            do: fn row -> Registry.insert_contract(row, opts) end,
-            else: Keyword.get(opts, :persist_fun, fn row -> Registry.insert_contract(row, opts) end)
+            do: fn row -> Registry.insert_contract(screened_row.(row), opts) end,
+            else: Keyword.get(opts, :persist_fun, fn row -> Registry.insert_contract(screened_row.(row), opts) end)
 
         case persist.(row) do
           :ok -> {:ok, row}
@@ -466,16 +473,23 @@ defmodule OmegaHost.DataMesh do
     type = event_type(event)
     canonical = if is_map(event) and is_binary(type), do: Map.put(event, "type", type), else: event
 
+    known_types = ~w(ACTIVATE GATE GATE_APPROVE GATE_REJECT HOLD BLOCK RESUME REPROPOSE LAND)
+
     cond do
       type == "LAND" ->
         {:refused, "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
 
-      # F-10: GATE_APPROVE requires the land credential specifically
-      # — a registrar holder who registered a contract must not
-      # self-approve its gates (separation of duties, as in land/3).
-      not (land_authorized?(opts) or
-             (registrar_authorized?(opts) and type not in ["GATE_APPROVE"])) ->
-        {:refused, "transition authorization required: a land credential is required for GATE_APPROVE; a land/registrar credential for every other data-mesh event"}
+      # F-5: unknown/malformed event types fail closed BEFORE any
+      # authorization cond (nil type is not in any deny-list).
+      type not in known_types ->
+        {:refused, "unknown or malformed data-mesh event type #{inspect(type)}"}
+
+      # F-5/F-10: registrar authority is narrow — a registrar holder
+      # may only BLOCK (hold) a node; every lifecycle advance
+      # (ACTIVATE/GATE/GATE_APPROVE/GATE_REJECT/HOLD/RESUME/REPROPOSE)
+      # requires the land credential, keeping duties separated.
+      not (land_authorized?(opts) or (registrar_authorized?(opts) and type == "BLOCK")) ->
+        {:refused, "transition authorization required: a land credential is required for this data-mesh event (registrar credential suffices only for BLOCK)"}
 
       not Ledger.enabled?() ->
         {:refused, "data-mesh ledger plane is disabled: registration/ownership cannot be verified"}
