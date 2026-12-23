@@ -61,14 +61,19 @@ defmodule OmegaHost.Connections.Ultrathink do
   esac
   line=${line%"$cr"}
   key=${line#*=}
-  key=$(printf '%s' "$key" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  # Trimmed with parameter expansion, in-shell: the key value is
+  # never passed to an external process (not even sed's stdin) before
+  # the printf into curl below.
+  key=${key#"${key%%[![:space:]]*}"}
+  key=${key%"${key##*[![:space:]]}"}
   dq='"'
   sq="'"
   case "$key" in
     "$dq"*"$dq") key=${key#"$dq"}; key=${key%"$dq"} ;;
     "$sq"*"$sq") key=${key#"$sq"}; key=${key%"$sq"} ;;
   esac
-  key=$(printf '%s' "$key" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  key=${key#"${key%%[![:space:]]*}"}
+  key=${key%"${key##*[![:space:]]}"}
   if [ -z "$key" ]; then
     echo "no Ultrathink connector key readable in $1"
     exit 3
@@ -196,26 +201,17 @@ defmodule OmegaHost.Connections.Ultrathink do
     end
   end
 
-  # The connector key may only ever be sent to this host's own endpoint:
-  # exactly `https://127.0.0.1:8795/mcp` — no other port or path, and
-  # no query, fragment or userinfo that could redirect it elsewhere on
-  # loopback.
+  # The connector key may only ever be sent to this host's own
+  # endpoint, and the check is an exact string match against the
+  # canonical URL: a spelling that merely parses to the same fields
+  # (percent-encoded, case, whitespace or default-port variants) is
+  # refused, so what was validated is byte-for-byte what curl is
+  # given as its final argument.
   defp check_loopback(url) do
-    case URI.new(url) do
-      {:ok,
-       %URI{
-         scheme: "https",
-         host: "127.0.0.1",
-         port: 8795,
-         path: "/mcp",
-         query: nil,
-         fragment: nil,
-         userinfo: nil
-       }} ->
-        :ok
-
-      _ ->
-        {:error, %{exit: -1, output: "not a loopback https URL: #{inspect(url)}"}}
+    if url == @url do
+      :ok
+    else
+      {:error, %{exit: -1, output: "not a loopback https URL: #{inspect(url)}"}}
     end
   end
 
