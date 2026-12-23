@@ -14,6 +14,9 @@ on 2026-12-23 and are recalled from the archive — see
 - [Substrate leverage](substrate-leverage/) — the estate Substrate
   census, architecture and owner-switch records.
 - [ADRs](adr/) — historical architecture decisions, kept as record.
+- [Retired infrastructure](retired-infrastructure.md) — the omega-ci
+  runner pool and the Pulsar deploy, retired 2026-12-23/24: what was
+  removed, when, and what replaced it.
 
 ## The system's own docs
 
