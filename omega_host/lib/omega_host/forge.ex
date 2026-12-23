@@ -84,7 +84,9 @@ defmodule OmegaHost.Forge do
   def stage_ready?(states, stage) do
     case stage do
       "propose" -> true
-      "write" -> states["propose"] == "landed"
+      "write" ->
+        states["propose"] == "landed" and states["verify"] != "landed" and
+          states["register"] != "landed"
       "verify" -> states["write"] == "active"
       "register" -> states["verify"] == "landed"
       "promote" -> states["register"] == "landed"
@@ -359,10 +361,13 @@ defmodule OmegaHost.Forge do
   forge sandbox a proposed discard costs nothing (§5.3).
   """
   def discard(graph_id, metric) do
-    dir = staging_dir(graph_id)
-    {:ok, _} = git(dir, ["reset", "--hard", "-q", "HEAD"])
-    {:ok, _} = git(dir, ["clean", "-fdq"])
-    settle_candidate(graph_id, metric, "discard")
+    with {:ok, dir} <- confined_staging_dir(graph_id),
+         {:ok, job} <- job_for(graph_id),
+         {:ok, _probe} <- validate_metric(graph_id, job, metric) do
+      {:ok, _} = git(dir, ["reset", "--hard", "-q", "HEAD"])
+      {:ok, _} = git(dir, ["clean", "-fdq"])
+      settle_candidate(graph_id, metric, "discard")
+    end
   end
 
   defp settle_candidate(graph_id, metric, verdict) do
@@ -496,7 +501,8 @@ defmodule OmegaHost.Forge do
   def register(graph_id, _opts \\ []) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
-         :ok <- require_stage(states, "register") do
+         :ok <- require_stage(states, "register"),
+         {:ok, verified_ref} <- verified_ref_for(graph_id) do
       node = stage_node(graph_id, "register")
       {:ok, _} = Harness.activate(node)
 
@@ -517,7 +523,7 @@ defmodule OmegaHost.Forge do
             "graph_id" => graph_id,
             "category" => job["category"],
             "risk_class" => job["risk_class"] || "R0",
-            "content_sha256" => Verifier.candidate_ref(dir),
+            "content_sha256" => verified_ref,
             "note" =>
               "host leg registered in shadow; registration completes in Substrate's propose→PR pipeline (human merge) — design §5.1",
             "registered_at" => now,
@@ -565,7 +571,8 @@ defmodule OmegaHost.Forge do
       case Harness.answer_gate(node, decision, note) do
         {:ok, _} ->
           if decision == "approve" do
-            with {:ok, ref} <- answer_receipt_ref(node),
+            with {:ok, verified_ref} <- verified_ref_for(graph_id),
+                 {:ok, ref} <- answer_receipt_ref(node),
                  {:ok, outcome} <-
                    record_stage_outcome(graph_id, "register", "gate", "hitl-relay/§7.4-register", "pass", [ref]) do
               now = OmegaHost.Continuum.iso_now()
@@ -579,7 +586,7 @@ defmodule OmegaHost.Forge do
                   "graph_id" => graph_id,
                   "category" => job["category"],
                   "risk_class" => job["risk_class"] || "R0",
-                  "content_sha256" => Verifier.candidate_ref(staging_dir(graph_id)),
+                  "content_sha256" => verified_ref,
                   "note" => "registered in shadow behind its §7.4 category gate",
                   "registered_at" => now,
                   "updated_at" => now
@@ -642,11 +649,10 @@ defmodule OmegaHost.Forge do
   end
 
   defp trial_tool(row, args, correlation) do
-    file = Path.join(staging_dir(row["graph_id"]), row["artefact_id"] <> ".ex")
-
     result =
-      with {:ok, mod} <- Registry.load_module(file, row["artefact_id"]) do
-        Registry.run_contained(mod, args)
+      case require_registered_candidate(row, row["graph_id"]) do
+        :ok -> Verifier.trial_candidate(staging_dir(row["graph_id"]), row["artefact_id"], args)
+        {:error, _} = error -> error
       end
 
     outcome = case result do {:ok, _} -> "ok"; {:error, _} -> "error" end
@@ -659,6 +665,13 @@ defmodule OmegaHost.Forge do
   end
 
   defp trial_skill(row, correlation) do
+    case require_registered_candidate(row, row["graph_id"]) do
+      :ok -> trial_skill_checked(row, correlation)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp trial_skill_checked(row, correlation) do
     path = Path.join([skills_root(), row["artefact_id"], "SKILL.md"])
 
     case File.read(path) do
@@ -707,7 +720,8 @@ defmodule OmegaHost.Forge do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
          :ok <- require_stage(states, "promote"),
-         {:ok, row} <- registry_row(graph_id, job) do
+         {:ok, row} <- registry_row(graph_id, job),
+         :ok <- require_registered_candidate(row, graph_id) do
       if row["state"] != "shadow" do
         {:error, {:not_in_shadow, row["state"]}}
       else
@@ -760,7 +774,8 @@ defmodule OmegaHost.Forge do
   @doc "Consume the promote gate's answer: approve copies the artefact to the promoted area, flips the registry, and lands the stage on the gate outcome."
   def promote_answer(graph_id, decision, note \\ "") do
     with {:ok, job} <- job_for(graph_id),
-         {:ok, row} <- registry_row(graph_id, job) do
+         {:ok, row} <- registry_row(graph_id, job),
+         :ok <- require_registered_candidate(row, graph_id) do
       node = stage_node(graph_id, "promote")
 
       case Harness.answer_gate(node, decision, note) do
@@ -781,10 +796,13 @@ defmodule OmegaHost.Forge do
                 target_dir = Path.join(promoted_root(), job["name"])
                 File.mkdir_p!(target_dir)
 
-                File.cp!(
-                  Path.join(staging_dir(graph_id), job["name"] <> ".ex"),
-                  Path.join(target_dir, job["name"] <> ".ex")
-                )
+                staging_dir(graph_id)
+                |> Path.join("*.ex")
+                |> Path.wildcard()
+                |> Enum.sort()
+                |> Enum.each(fn file ->
+                  File.cp!(file, Path.join(target_dir, Path.basename(file)))
+                end)
               end
 
               now = OmegaHost.Continuum.iso_now()
@@ -959,6 +977,83 @@ defmodule OmegaHost.Forge do
       :ok
     else
       {:error, {:stage_order, stage, states}}
+    end
+  end
+
+  defp confined_staging_dir(graph_id) when is_binary(graph_id) do
+    root = Path.expand(staging_root())
+    dir = Path.expand(Path.join(root, graph_id))
+
+    if graph_id != "" and not String.contains?(graph_id, ["/", "\\"]) and
+         String.starts_with?(dir, root <> "/") do
+      {:ok, dir}
+    else
+      {:error, {:invalid_graph_id, graph_id}}
+    end
+  end
+
+  defp confined_staging_dir(graph_id), do: {:error, {:invalid_graph_id, graph_id}}
+
+  defp validate_metric(graph_id, job, metric) when is_map(metric) do
+    probe =
+      Runs.new_run(%{
+        "graph_id" => graph_id,
+        "artefact" => job["name"],
+        "candidate_ref" => "probe",
+        "metric_name" => metric["metric_name"],
+        "metric_value" => metric["metric_value"],
+        "direction" => metric["direction"] || "higher",
+        "verdict" => "discard",
+        "commit_ref" => nil
+      })
+
+    Runs.validate(probe)
+  end
+
+  defp validate_metric(_, _, _),
+    do: {:error, ["metric must be a map with metric_name and a numeric metric_value"]}
+
+  defp verified_ref_for(graph_id) do
+    case verified_candidate_ref(graph_id) do
+      nil -> {:error, {:no_verified_candidate, graph_id}}
+      ref -> require_staged_ref(graph_id, ref)
+    end
+  end
+
+  defp require_staged_ref(graph_id, expected) do
+    if Verifier.candidate_ref(staging_dir(graph_id)) == expected do
+      {:ok, expected}
+    else
+      {:error, {:candidate_changed_since_verify, graph_id, expected}}
+    end
+  end
+
+  defp require_registered_candidate(row, graph_id) do
+    case row["content_sha256"] do
+      nil -> :ok
+      "" -> :ok
+      expected ->
+        case require_staged_ref(graph_id, expected) do
+          {:ok, _} -> :ok
+          {:error, _} = error -> error
+        end
+    end
+  end
+
+  defp verified_candidate_ref(graph_id) do
+    case Ledger.receipts_for_correlation(graph_id, 200) do
+      {:ok, rows} ->
+        Enum.find_value(rows, fn r ->
+          if r["tool"] == "learning.forge.verify" and r["outcome"] == "pass" do
+            case Jason.decode(r["detail"] || "") do
+              {:ok, %{"candidate_ref" => ref}} when is_binary(ref) -> ref
+              _ -> nil
+            end
+          end
+        end)
+
+      _ ->
+        nil
     end
   end
 

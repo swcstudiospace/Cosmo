@@ -224,11 +224,20 @@ defmodule OmegaHost.Learning.Episodes do
     # failure can never fail a close — and both ledger their
     # own receipts, so the wiring is auditable from the ledger.
     if write_result == :ok do
-      OmegaHost.Learning.SessionReview.review_episode(episode_id)
+      safe_session_review(episode_id)
       OmegaHost.Learning.Suggest.on_episode_close(closed)
     end
 
     {{:ok, result}, %{entry | ep: closed}}
+  end
+
+  # Fail-soft like Suggest.safe/1: a review failure can never fail a close.
+  defp safe_session_review(episode_id) do
+    OmegaHost.Learning.SessionReview.review_episode(episode_id)
+  rescue
+    error -> {:error, {:session_review_failed, Exception.message(error)}}
+  catch
+    kind, reason -> {:error, {:session_review_failed, {kind, reason}}}
   end
 
   # The telemetry join (§1.2): tele- rows under the correlation,

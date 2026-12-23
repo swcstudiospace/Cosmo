@@ -19,8 +19,10 @@ defmodule OmegaHost.Forge.Registry do
   files the promote stage copied out of staging after the gate
   passed — and are loaded into the host VM on first invocation
   (re-loaded when their bytes change). The loader is deliberately
-  small: compile the one file, find the module whose `__forge__/0`
-  names the tool, call its `run/1`.
+  small: compile every top-level `*.ex` file in the artefact's
+  directory (the same file set `priv/forge/runner.exs` loads in
+  the subprocess), find the module whose `__forge__/0` names the
+  tool, call its `run/1`.
   """
 
   alias OmegaHost.Forge.Store
@@ -73,25 +75,38 @@ defmodule OmegaHost.Forge.Registry do
   trial path (staging area).
   """
   def load_module(file, artefact_id) do
-    if File.regular?(file) do
-      hash = file |> File.read!() |> sha256()
+    files =
+      file
+      |> Path.dirname()
+      |> Path.join("*.ex")
+      |> Path.wildcard()
+      |> Enum.sort()
+
+    if File.regular?(file) and files != [] do
+      hash =
+        Enum.reduce(files, :crypto.hash_init(:sha256), fn f, acc ->
+          :crypto.hash_update(acc, Path.basename(f) <> "\0" <> File.read!(f))
+        end)
+        |> :crypto.hash_final()
+        |> Base.encode16(case: :lower)
+
       key = {:forge_loaded, file}
 
       if :persistent_term.get(key, nil) == hash do
         case :persistent_term.get({:forge_module, file}, nil) do
-          nil -> compile(file, artefact_id, hash)
+          nil -> compile(files, artefact_id, hash, file)
           mod -> {:ok, mod}
         end
       else
-        compile(file, artefact_id, hash)
+        compile(files, artefact_id, hash, file)
       end
     else
       {:error, "forged artefact file not found: #{file}"}
     end
   end
 
-  defp compile(file, artefact_id, hash) do
-    compiled = Code.compile_file(file)
+  defp compile(files, artefact_id, hash, file) do
+    compiled = Enum.flat_map(files, &Code.compile_file/1)
     mods = Enum.map(compiled, fn {mod, _} -> mod end)
 
     mod =

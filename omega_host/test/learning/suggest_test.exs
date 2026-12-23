@@ -99,6 +99,13 @@ defmodule OmegaHost.Learning.SuggestTest do
     assert draft["proposed_forge_job"] == nil
   end
 
+  test "detect: an archived forged artefact is not a present capability" do
+    snap = snapshot([entry("tool", "old_tool", ["old_tool"], "archived")])
+    [draft] = Suggest.detect(episode(["old_tool"]), snap, [], [], @now)
+    assert draft["gap_kind"] == "missing-capability"
+    assert OmegaHost.Learning.Inventory.match_tag(snap, "old_tool") == :none
+  end
+
   test "detect: a matched tag with no efficacy history raises nothing" do
     snap = snapshot([entry("tool", "qua_secret_scan", ["qua_secret_scan"])])
     assert Suggest.detect(episode(["qua_secret_scan"]), snap, [], [], @now) == []

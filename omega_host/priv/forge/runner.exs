@@ -18,7 +18,7 @@
 # (the module name as a string), "args" and optional "expect_keys"
 # (keys the trial result must carry).
 
-[dir, mode] = System.argv()
+[dir, mode | rest] = System.argv()
 
 emit = fn kv ->
   line = Enum.map_join(kv, " ", fn {k, v} -> "#{k}=#{v}" end)
@@ -76,6 +76,36 @@ case mode do
       e -> emit.(%{"status" => "error", "error" => clean.(Exception.message(e))})
     end
 
+  "invoke" ->
+    try do
+      mods = load_modules.()
+      [artefact_id, args_path] = rest
+      {invoke_args, _} = Code.eval_file(args_path)
+
+      mod =
+        Enum.find(mods, fn m ->
+          function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id
+        end) || hd(mods)
+
+      case apply(mod, :run, [invoke_args]) do
+        {:ok, out} when is_map(out) ->
+          emit.(%{
+            "status" => "ok",
+            "outcome" => "ok",
+            "result_b64" => Base.encode64(:erlang.term_to_binary(out)),
+            "keys" => out |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort() |> Enum.join(",")
+          })
+
+        {:error, reason} ->
+          emit.(%{"status" => "ok", "outcome" => "error", "error" => clean.(inspect(reason))})
+
+        other ->
+          emit.(%{"status" => "ok", "outcome" => "bad_shape", "got" => clean.(inspect(other))})
+      end
+    rescue
+      e -> emit.(%{"status" => "error", "error" => clean.(Exception.message(e))})
+    end
+
   "trial" ->
     try do
       _mods = load_modules.()
@@ -90,6 +120,7 @@ case mode do
             emit.(%{
               "status" => "ok",
               "outcome" => "ok",
+              "result_b64" => Base.encode64(:erlang.term_to_binary(out)),
               "keys" => out |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort() |> Enum.join(",")
             })
           else

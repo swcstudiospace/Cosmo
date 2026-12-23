@@ -164,12 +164,29 @@ defmodule OmegaHost.Learning.Words do
            :ok <- check_uniqueness(valid, existing) do
         case Enum.find(existing, &(&1["word_id"] == valid["word_id"])) do
           nil -> do_register(valid)
-          prior -> {:ok, Map.put(prior, "already_registered", true)}
+          prior -> reregister(valid, prior)
         end
       end
     else
       {:error, :ledger_disabled}
     end
+  end
+
+  defp reregister(valid, prior) do
+    if same_registration?(prior, valid) do
+      {:ok, Map.put(prior, "already_registered", true)}
+    else
+      {:error,
+       ["word #{valid["word_id"]} is already registered with different spellings, capability, or version"]}
+    end
+  end
+
+  defp same_registration?(prior, valid) do
+    norm = fn s -> %{"hash" => (s || %{})["hash"], "slash" => (s || %{})["slash"]} end
+
+    norm.(prior["spellings"]) == norm.(valid["spellings"]) and
+      prior["capability"] == valid["capability"] and
+      (prior["version"] || "1.0.0") == (valid["version"] || "1.0.0")
   end
 
   defp check_uniqueness(valid, existing) do

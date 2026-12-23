@@ -60,6 +60,12 @@ defmodule OmegaHost.Learning.LessonsTest do
     assert Lessons.trust_for("gate-reject", false) == "low"
   end
 
+  test "validate refuses caller-supplied high trust outside an owner ruling" do
+    assert {:error, reasons} = Lessons.validate(attrs(%{"trust" => "high"}))
+    assert Enum.any?(reasons, &String.contains?(&1, "trust"))
+    assert {:ok, _} = Lessons.validate(attrs(%{"trust" => "high", "trigger_kind" => "owner-ruling"}))
+  end
+
   test "link document_ids carry the relations-bank shapes (§4.1)" do
     assert Lessons.document_id("les-1", "learned-from", "ep-9") == "lessonrel:les-1:from:ep-9"
     assert Lessons.document_id("les-1", "applies-to", "ops") == "lessonrel:les-1:applies:ops"

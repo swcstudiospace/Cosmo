@@ -1,38 +1,342 @@
 {
-  "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
+  "briefHash": "ecfc42ee73d472189b23fd5901cdc4a2fb5727961c4b9baaeef6c610b22e3cb0",
   "verdict": {
-    "briefHash": "af5dc885a2e8b819c3267fcaa762910b40790673f6b66d521291952124c13459",
+    "briefHash": "ecfc42ee73d472189b23fd5901cdc4a2fb5727961c4b9baaeef6c610b22e3cb0",
     "repo": "swcstudiospace/Cosmo",
-    "pr": 207,
-    "headSha": "34d4431101efa976048ce63c37bef82b519aa727",
+    "pr": 208,
+    "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 13,
+      "openMinors": 4,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 2,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge/registry.ex: load_module/2 compiles candidate files with Code.compile_file and run_contained/3 executes them with Task.async in the host VM; trial_invoke and promoted i",
+        "body": "omega_host/lib/omega_host/forge/registry.ex: load_module/2 compiles candidate files with Code.compile_file and run_contained/3 executes them with Task.async in the host VM; trial_invoke and promoted invocation therefore run staged/promoted candidate code with full host filesystem, environment and process access, and a raising linked task is not contained by the caller rescue.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge/verifier.ex and priv/forge/runner.exs: verification runs candidate code and candidate-supplied fixture.exs in a plain elixir subprocess with host privileges, and parse_",
+        "body": "omega_host/lib/omega_host/forge/verifier.ex and priv/forge/runner.exs: verification runs candidate code and candidate-supplied fixture.exs in a plain elixir subprocess with host privileges, and parse_result trusts the last FORGE_RESULT stdout line which candidate code can print after the runner emits (for example from at_exit or a spawned process); the trial leg also trusts expect_keys from the candidate fixture.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge.ex: stage_ready? for write only requires propose landed, so write/3 can overwrite staging after verify; register_answer, promote_answer and trial_tool never compare the",
+        "body": "omega_host/lib/omega_host/forge.ex: stage_ready? for write only requires propose landed, so write/3 can overwrite staging after verify; register_answer, promote_answer and trial_tool never compare the current candidate_ref with the verified report or registry content_sha256, and promote_answer copies the current staging file, so unverified bytes can be trialled and promoted.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/learning/moments.ex: file_drop/2 has no entitled? check unlike pull/2, writes the full targeted moment body to a caller-chosen workspace, and writes the file before seeding t",
+        "body": "omega_host/lib/omega_host/learning/moments.ex: file_drop/2 has no entitled? check unlike pull/2, writes the full targeted moment body to a caller-chosen workspace, and writes the file before seeding the file_drop receipt.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/learning/lessons.ex and moments.ex: Lessons.mint accepts a caller-supplied trust value overriding the trust_for/2 owner/scored rules, and Moments.record_application mints dow",
+        "body": "omega_host/lib/omega_host/learning/lessons.ex and moments.ex: Lessons.mint accepts a caller-supplied trust value overriding the trust_for/2 owner/scored rules, and Moments.record_application mints downstream pass or partial credit solely from caller opts receiver_verdict without checking the receiver episode outcome.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/learning/moments.ex: verify_and_file/2 sets broken refs to empty when the ledger is disabled and returns accepted if content checks pass, so verification fails open exactly w",
+        "body": "omega_host/lib/omega_host/learning/moments.ex: verify_and_file/2 sets broken refs to empty when the ledger is disabled and returns accepted if content checks pass, so verification fails open exactly when evidence cannot be resolved.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/learning/episodes.ex: the close seam calls SessionReview.review_episode without any rescue, and Suggest.safe/1 rescues exceptions but does not catch exits from GenServer call",
+        "body": "omega_host/lib/omega_host/learning/episodes.ex: the close seam calls SessionReview.review_episode without any rescue, and Suggest.safe/1 rescues exceptions but does not catch exits from GenServer calls to Harness or Ledger; review or detector failures can therefore crash episode open/close handling despite the stated fail-soft guarantee.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge.ex: validate_file_set allows staging entries under .git, write skips git init when .git exists, and Verifier.staged_files excludes /.git/ from candidate_ref and secret_",
+        "body": "omega_host/lib/omega_host/forge.ex: validate_file_set allows staging entries under .git, write skips git init when .git exists, and Verifier.staged_files excludes /.git/ from candidate_ref and secret_scan, so candidate repo metadata is unverified while keep/discard git commands and run commit_refs operate on it.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge.ex: discard/2 pattern-matches git reset to HEAD and settle_candidate pattern-matches rev-parse HEAD, so discarding before the first keep on an unborn branch (or before ",
+        "body": "omega_host/lib/omega_host/forge.ex: discard/2 pattern-matches git reset to HEAD and settle_candidate pattern-matches rev-parse HEAD, so discarding before the first keep on an unborn branch (or before write creates the repo) crashes with MatchError instead of a clean error and records no run.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge.ex: skill register is held on the external gate and no Forge path lands it, while stage_ready? requires register landed for promote and retire, so forged skills can nev",
+        "body": "omega_host/lib/omega_host/forge.ex: skill register is held on the external gate and no Forge path lands it, while stage_ready? requires register landed for promote and retire, so forged skills can never be promoted or retired via the API; promote_answer also does not recheck that the registry row is still shadow before flipping it to promoted.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-11",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge/store.ex: continuum_forge_runs has no flagged column, insert_run drops run flagged, and run_row hardcodes flagged false, so the flagged-run exclusion in Forge.Runs kept",
+        "body": "omega_host/lib/omega_host/forge/store.ex: continuum_forge_runs has no flagged column, insert_run drops run flagged, and run_row hardcodes flagged false, so the flagged-run exclusion in Forge.Runs kept/best_kept/summary is ineffective for persisted runs.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-12",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/forge.ex: assess_promotion compares efficacy_rec n with >= 5, which is true for nil under Elixir term ordering, so a record with missing n is reported established and can sat",
+        "body": "omega_host/lib/omega_host/forge.ex: assess_promotion compares efficacy_rec n with >= 5, which is true for nil under Elixir term ordering, so a record with missing n is reported established and can satisfy the promotion gate without a waiver.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-13",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/learning/words.ex: spelling uniqueness uses exact string sets while resolve/2 matches case-insensitively, so a second word can register a case-variant hash spelling and make ",
+        "body": "omega_host/lib/omega_host/learning/words.ex: spelling uniqueness uses exact string sets while resolve/2 matches case-insensitively, so a second word can register a case-variant hash spelling and make resolution ambiguous.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-14",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/forge.ex"
+        },
+        "title": "Verified bytes are never bound to registered/promoted bytes, and both trial and production paths compile staging/promoted files inside the host VM.",
+        "body": "Verified bytes are never bound to registered/promoted bytes, and both trial and production paths compile staging/promoted files inside the host VM.\n\nChain: 1. A tool passes verify in the subprocess runner and is registered in shadow; Store records content_sha256 from Verifier.candidate_ref(staging_dir). 2. Forge.write remains callable because stage_ready?(\"write\") only requires propose==landed, even after write/verify/register have landed; it overwrites staging/<name>.ex with new bytes. 3. trial_invoke loads that file from staging, and promote_answer copies the current staging file to promoted/<name>/<name>.ex without comparing candidate_ref or hash to registry row content_sha256. 4. Registry.load_module uses Code.compile_file in the host VM and run_contained only adds a Task timeout. 5. KeptTools.run production path therefore executes substituted code in-process as the host, persistently, despite the deterministic verifier and gates having approved different bytes.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: Registry.load_module Code.compile_file in-process (registry.ex) plus promote_answer File.cp! of current staging bytes with no content_sha256 check (forge.ex)\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-15",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/forge/verifier.ex"
+        },
+        "title": "The verifier subprocess is treated as a sandbox for untrusted candidate code but runs unsandboxed with host privileges, so a candidate can tamper with the verifier or promoted code itself.",
+        "body": "The verifier subprocess is treated as a sandbox for untrusted candidate code but runs unsandboxed with host privileges, so a candidate can tamper with the verifier or promoted code itself.\n\nChain: 1. Candidate .ex, *_test.exs and fixture.exs are model/attacker-controlled and are compiled/run by priv/forge/runner.exs. 2. Verifier.run_runner invokes plain `elixir runner.exs <dir> <mode>` via Exec.cmd with no chroot, uid drop, filesystem or network restrictions; host_suite_isolation only checks that the staging path is outside lib/, and supply_chain only string-matches Mix.install. 3. During unit_tests/trial_invocation the candidate can therefore write outside staging as the host user, e.g. overwrite priv/forge/runner.exs to emit forged FORGE_RESULT pass lines, or overwrite promoted/<tool>/<tool>.ex or another graph's staging file. 4. Later verify legs trust the tampered runner output, and Registry.invoke Code.compile_files the tampered promoted file in the host VM. 5. Result: forged deterministic evidence plus persistent in-host code execution, bypassing the intended verify/register/promote evidence chain.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: runner.exs executes candidate code in a plain elixir subprocess (verifier.ex moduledoc claims it cannot take the host down) while Registry.compile_file loads promoted files in the host VM\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-16",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/forge.ex"
+        },
+        "title": "Forge.write path checks reject .. and absolute paths but follow symlinks, and a candidate executing in the verifier subprocess can plant a symlink inside staging to redirect a later write outside the ",
+        "body": "Forge.write path checks reject .. and absolute paths but follow symlinks, and a candidate executing in the verifier subprocess can plant a symlink inside staging to redirect a later write outside the staging area.\n\nChain: 1. During verify, candidate tests/trial run in the runner subprocess with write access to the staging dir and can create symlink staging/sub -> promoted/<victim> or another host path. 2. validate_file_set only rejects keys containing .. or starting with /, so sub/<name>.ex passes. 3. Forge.write does Path.join(dir, rel), mkdir_p!(dirname) and File.write! which follow the symlink, writing attacker content outside staging (e.g. over a promoted .ex file or the runner script) on the next iteration. 4. promoted-state lookup then causes KeptTools.run -> Registry.invoke -> Code.compile_file on the overwritten file in the host VM. 5. Impact is arbitrary file overwrite chained into host code execution, defeating the staging-area confinement the write stage relies on.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: candidate code execution inside staging during verify (verifier.ex/runner.exs) combined with File.write! following symlinks and no symlink rejection in validate_file_set/write (forge.ex)\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-17",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 208,
+        "headSha": "836ee1ec2ecdcf60da12f870c7c3fd69df5eb2fc",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/forge.ex"
+        },
+        "title": "Promotion evidence and its efficacy waiver are caller-assertable, so shadow evidence can be fabricated to move a substituted/staged tool through the promote gate onto the production path.",
+        "body": "Promotion evidence and its efficacy waiver are caller-assertable, so shadow evidence can be fabricated to move a substituted/staged tool through the promote gate onto the production path.\n\nChain: 1. After shadow registration, a calling surface opens episodes, calls trial_invoke, and closes episodes with caller-supplied outcome maps citing the trial telemetry receipt with scorer_kind verifier/pass and artefact_ref set to the tool (the pattern exercised in scripts/wave4_proof.exs); Forge.Store.outcomes_for_artefact then returns these as scored outcomes. 2. assess_promotion counts >=3 scored outcomes at/after registered_at by timestamp only, without tying evidence to the registered content_sha256. 3. When efficacy n<5, Forge.promote accepts a waiver supplied by the same caller; valid_waiver? only requires non-empty by/reason strings, and the waiver receipt is seeded before the gate question. 4. The gate answer then promotes and copies current staging bytes to promoted/. 5. KeptTools.run invokes the promoted module in the host VM, giving production-path execution on self-minted evidence plus a self-authored waiver.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: Moments/Suggest/Learning outcome recording accepts caller-supplied scorer_kind/verdict/evidence (moments.ex downstream credit and wave4_proof trial-close pattern) and valid_waiver? checks only non-empty strings (forge.ex)\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 9 files"
+        "detail": "4 parts across 41 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 1 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -42,7 +346,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "4 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +356,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (41 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +465,31 @@
         }
       ]
     },
-    "synthesisAt": 1798045638830,
-    "signature": "2fa9cc0e78e8e9c6c3173fa799be6864aef0ea2c63c5019e09fafa916fff0c6e"
+    "synthesisAt": 1798049060333,
+    "signature": "5f07dbfc5fa8c3a2b5f8d4bf1742eb3b7937319a479035ff43ac179193a89dfc"
   },
   "panelScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 13,
+    "openMinors": 4,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 2,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 0,
     "rubricVersion": "v2",
-    "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openBlockers": 2,
+    "openMajors": 5,
+    "openMinors": 6,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,19 +507,49 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (41 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "omega_host/lib/omega_host/forge.ex|security|Forge.write path checks reject .. and absolute paths but follow symlinks, and a candidate executing in the verifier subp",
+      "omega_host/lib/omega_host/forge.ex|security|Promotion evidence and its efficacy waiver are caller-assertable, so shadow evidence can be fabricated to move a substit",
+      "omega_host/lib/omega_host/forge.ex|security|Verified bytes are never bound to registered/promoted bytes, and both trial and production paths compile staging/promote",
+      "omega_host/lib/omega_host/forge/verifier.ex|security|The verifier subprocess is treated as a sandbox for untrusted candidate code but runs unsandboxed with host privileges, ",
+      "|correctness|omega_host/lib/omega_host/forge.ex: assess_promotion compares efficacy_rec n with >= 5, which is true for nil under Elix",
+      "|correctness|omega_host/lib/omega_host/forge.ex: discard/2 pattern-matches git reset to HEAD and settle_candidate pattern-matches rev",
+      "|correctness|omega_host/lib/omega_host/forge.ex: skill register is held on the external gate and no Forge path lands it, while stage_",
+      "|correctness|omega_host/lib/omega_host/forge.ex: stage_ready? for write only requires propose landed, so write/3 can overwrite stagin",
+      "|correctness|omega_host/lib/omega_host/forge.ex: validate_file_set allows staging entries under .git, write skips git init when .git ",
+      "|correctness|omega_host/lib/omega_host/forge/registry.ex: load_module/2 compiles candidate files with Code.compile_file and run_conta",
+      "|correctness|omega_host/lib/omega_host/forge/store.ex: continuum_forge_runs has no flagged column, insert_run drops run flagged, and ",
+      "|correctness|omega_host/lib/omega_host/forge/verifier.ex and priv/forge/runner.exs: verification runs candidate code and candidate-su",
+      "|correctness|omega_host/lib/omega_host/learning/episodes.ex: the close seam calls SessionReview.review_episode without any rescue, an",
+      "|correctness|omega_host/lib/omega_host/learning/lessons.ex and moments.ex: Lessons.mint accepts a caller-supplied trust value overrid",
+      "|correctness|omega_host/lib/omega_host/learning/moments.ex: file_drop/2 has no entitled? check unlike pull/2, writes the full targete",
+      "|correctness|omega_host/lib/omega_host/learning/moments.ex: verify_and_file/2 sets broken refs to empty when the ledger is disabled a",
+      "|correctness|omega_host/lib/omega_host/learning/words.ex: spelling uniqueness uses exact string sets while resolve/2 matches case-ins"
+    ],
     "incumbentOnly": [
-      "assets/banner.svg|pattern-consistency|assets/banner.svg only updates aria-label, <title>, and <desc> to Cosmo; no visible <text> content is changed in the dif"
+      "omega_host/lib/omega_host/forge.ex|security|Promote copies whatever bytes are in staging at promote time, with no binding to the bytes that passed verify or were sh",
+      "omega_host/lib/omega_host/forge.ex|security|discard/2 derives the directory from the caller-supplied graph_id and runs git reset --hard and git clean -fdq there bef",
+      "omega_host/lib/omega_host/forge.ex|security|stage_ready? for write only requires propose landed, so write/2 remains callable after verify and register land and over",
+      "omega_host/lib/omega_host/forge/registry.ex|correctness|Registry.load_module compiles only the single name.ex file, while priv/forge/runner.exs loads every top-level *.ex file ",
+      "omega_host/lib/omega_host/forge/registry.ex|security|Declared risk/category are self-asserted and never technically enforced, while both the shadow trial path and the promot",
+      "omega_host/lib/omega_host/forge/registry.ex|security|trial_invoke loads shadow candidate files with Code.compile_file in the host VM and calls run/1 in a Task in the same VM",
+      "omega_host/lib/omega_host/learning/episodes.ex|runtime|The close path calls SessionReview.review_episode directly with no rescue, unlike Suggest.on_episode_close which goes th",
+      "omega_host/lib/omega_host/learning/inventory.ex|correctness|Inventory.forged includes registry rows in every state, including archived, and match_tag only checks tags. An episode n",
+      "omega_host/lib/omega_host/learning/lessons.ex|security|Lessons.mint uses caller-supplied trust when present and validate/1 never restricts it, so any mint caller can label a l",
+      "omega_host/lib/omega_host/learning/moments.ex|security|Teachable Moment delivery entitlement is a bare caller-supplied string with no authentication binding, and the ACP file-",
+      "omega_host/lib/omega_host/learning/suggest.ex|correctness|to_forge_proposal/1 handles only ok, gated and error results from Forge.propose_job/1, but Forge.propose_job can return ",
+      "omega_host/lib/omega_host/learning/words.ex|correctness|Words.register returns the prior row for any existing word_id without comparing the new spellings, capability or version",
+      "omega_host/priv/forge/runner.exs|security|Verification executes candidate-supplied code before any human gate: the runner Code.compile_file's every *.ex, Code.req"
     ]
   },
   "perLens": [
@@ -230,9 +562,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 13,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -244,9 +576,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 4,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +590,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-207-34d4431101ef",
+    "runId": "ci-swcstudiospace/Cosmo-208-836ee1ec2ecd",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

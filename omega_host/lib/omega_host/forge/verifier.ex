@@ -94,6 +94,52 @@ defmodule OmegaHost.Forge.Verifier do
     end
   end
 
+  @doc """
+  Trial-invoke a staged candidate in the subprocess runner (never
+  in the host VM). Empty `args` uses the staged `fixture.exs` when
+  present; otherwise `args` are passed to the candidate's `run/1`.
+  Returns `{:ok, result_map}` or `{:error, reason}`.
+  """
+  def trial_candidate(dir, artefact_id, args \\ %{}) do
+    if (args in [%{}, nil]) and File.regular?(Path.join(dir, "fixture.exs")) do
+      case run_runner(dir, "trial") do
+        {:ok, %{"outcome" => "ok"} = result} -> decode_result(result)
+        {:ok, result} -> {:error, result["error"] || result["outcome"] || "trial failed"}
+        {:error, _} = error -> error
+      end
+    else
+      invoke_candidate(dir, artefact_id, args || %{})
+    end
+  end
+
+  defp invoke_candidate(dir, artefact_id, args) do
+    args_path =
+      Path.join(System.tmp_dir!(), "forge-args-#{:erlang.unique_integer([:positive])}.exs")
+
+    File.write!(args_path, inspect(args))
+
+    try do
+      case run_runner(dir, "invoke", [artefact_id, args_path]) do
+        {:ok, %{"outcome" => "ok"} = result} -> decode_result(result)
+        {:ok, result} -> {:error, result["error"] || result["outcome"] || "trial failed"}
+        {:error, _} = error -> error
+      end
+    after
+      File.rm(args_path)
+    end
+  end
+
+  defp decode_result(%{"result_b64" => b64}) when is_binary(b64) do
+    result = b64 |> Base.decode64!() |> :erlang.binary_to_term([:safe])
+
+    if is_map(result), do: {:ok, result}, else: {:error, "trial result is not a map"}
+  rescue
+    _ -> {:error, "trial result could not be decoded"}
+  end
+
+  defp decode_result(%{"keys" => keys}), do: {:ok, %{"keys" => keys}}
+  defp decode_result(_), do: {:error, "trial runner returned no result"}
+
   @doc "Content hash over a staged candidate: sha256 of path-sorted `path <> content`."
   def candidate_ref(dir) do
     dir
@@ -304,8 +350,8 @@ defmodule OmegaHost.Forge.Verifier do
 
   # ------------------------------------------------------------------
 
-  defp run_runner(dir, mode) do
-    case Exec.cmd("elixir", [runner_path(), dir, mode], @timeout_s) do
+  defp run_runner(dir, mode, extra \\ []) do
+    case Exec.cmd("elixir", [runner_path(), dir, mode] ++ extra, @timeout_s) do
       {:ok, out} ->
         case parse_result(out) do
           %{"status" => "ok"} = result -> {:ok, result}

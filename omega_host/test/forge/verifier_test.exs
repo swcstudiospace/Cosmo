@@ -57,6 +57,25 @@ defmodule OmegaHost.Forge.VerifierTest do
     assert {:ok, %{"tests" => 2, "failures" => 0}} = Verifier.candidate_tests(dir)
   end
 
+  test "trial_candidate runs a multi-file candidate in the subprocess runner", %{dir: dir} do
+    File.write!(Path.join(dir, "helper.ex"), """
+    defmodule Helper do
+      def pong, do: %{"pong" => true}
+    end
+    """)
+
+    File.write!(Path.join(dir, "ping_tool.ex"), """
+    defmodule PingTool2 do
+      def __forge__, do: %{"name" => "ping_tool"}
+      def run(_args), do: {:ok, Helper.pong()}
+    end
+    """)
+
+    assert {:ok, %{"pong" => true}} = Verifier.trial_candidate(dir, "ping_tool", %{})
+    assert {:ok, mod} = OmegaHost.Forge.Registry.load_module(Path.join(dir, "ping_tool.ex"), "ping_tool")
+    assert {:ok, %{"pong" => true}} = apply(mod, :run, [%{}])
+  end
+
   test "a clean candidate passes its plan end to end", %{dir: dir} do
     File.write!(Path.join(dir, "ping_tool.ex"), @module)
     File.write!(Path.join(dir, "ping_tool_test.exs"), @tests)

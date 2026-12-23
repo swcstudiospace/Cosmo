@@ -60,9 +60,9 @@ defmodule OmegaHost.Learning.Inventory do
     }
   end
 
-  @doc "The entry whose declared tags contain `tag`, or `:none` (pure over a snapshot)."
+  @doc "The entry whose declared tags contain `tag`, or `:none` (pure over a snapshot). Archived entries are never a present capability."
   def match_tag(%{"entries" => entries}, tag) do
-    case Enum.find(entries, &(tag in &1["tags"])) do
+    case Enum.find(entries, &(tag in &1["tags"] and &1["state"] != "archived")) do
       nil -> :none
       entry -> {:ok, entry}
     end
@@ -97,7 +97,9 @@ defmodule OmegaHost.Learning.Inventory do
     case Forge.Store.list_registry() do
       {:ok, rows} ->
         entries =
-          Enum.map(rows, fn row ->
+          rows
+          |> Enum.reject(&(&1["state"] == "archived"))
+          |> Enum.map(fn row ->
             %{
               "ref" => row["artefact_kind"] <> ":" <> row["artefact_id"],
               "kind" => row["artefact_kind"],

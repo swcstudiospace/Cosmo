@@ -483,6 +483,9 @@ defmodule OmegaHost.Learning.Suggest do
             note_conversion(suggestion, job, "gated")
             gated
 
+          {:refused, _} = refused ->
+            refused
+
           {:error, _} = error ->
             error
         end

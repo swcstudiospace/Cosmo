@@ -38,6 +38,8 @@ defmodule OmegaHost.ForgeTest do
     assert Forge.stage_ready?(landed, "promote")
     assert Forge.stage_ready?(landed, "retire")
     refute Forge.stage_ready?(%{}, "write")
+    assert Forge.stage_ready?(states, "write")
+    refute Forge.stage_ready?(landed, "write")
   end
 
   test "promotion needs at least three scored shadow outcomes" do

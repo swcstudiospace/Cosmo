@@ -57,6 +57,7 @@ defmodule OmegaHost.Learning.Lessons do
       []
       |> check_slug(attrs["slug"])
       |> check_trigger(attrs["trigger_kind"])
+      |> check_trust(attrs)
       |> check_body(attrs["body"])
       |> check_targets(attrs)
 
@@ -78,6 +79,22 @@ defmodule OmegaHost.Learning.Lessons do
 
   defp check_trigger(reasons, kind) when kind in @triggers, do: reasons
   defp check_trigger(reasons, _kind), do: ["trigger_kind must be one of §4.3's closed set" | reasons]
+
+  # Supplied trust may only claim `high` for an owner ruling; mint
+  # derives the stored trust regardless (see mint/1).
+  defp check_trust(reasons, %{"trust" => nil}), do: reasons
+
+  defp check_trust(reasons, %{"trust" => "high", "trigger_kind" => "owner-ruling"}), do: reasons
+
+  defp check_trust(reasons, %{"trust" => trust}) when trust in ["standard", "low"], do: reasons
+
+  defp check_trust(reasons, attrs) do
+    if is_map(attrs) and not Map.has_key?(attrs, "trust") do
+      reasons
+    else
+      ["trust must be high (owner-ruling only), standard, or low — mint derives trust" | reasons]
+    end
+  end
 
   defp check_body(reasons, body) do
     case ContentPolicy.check_body(body) do
@@ -164,7 +181,7 @@ defmodule OmegaHost.Learning.Lessons do
           "task_classes" => valid["task_classes"] || [],
           "capability_tags" => valid["capability_tags"] || [],
           "artefact_refs" => valid["artefact_refs"] || [],
-          "trust" => valid["trust"] || trust_for(valid["trigger_kind"], scored?),
+          "trust" => trust_for(valid["trigger_kind"], scored?),
           "supersedes" => valid["supersedes"],
           "substrate_ref" => nil,
           "forwarding" => "boundary"
