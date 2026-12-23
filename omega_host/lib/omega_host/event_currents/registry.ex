@@ -89,7 +89,9 @@ defmodule OmegaHost.EventCurrents.Registry do
       "subject_pattern" => attrs["subject_pattern"] || "",
       "schema_ref" => composed_schema_ref(attrs),
       "retention" => attrs["retention"] || "",
-      "graph_id" => attrs["graph_id"] || "event-currents/" <> to_string(stream_id),
+      # The graph id is always derived from the stream id — a
+      # caller-supplied graph_id is never taken on trust.
+      "graph_id" => "event-currents/" <> to_string(stream_id),
       "defined_at" => attrs["defined_at"] || Continuum.iso_now()
     }
   end
@@ -115,9 +117,10 @@ defmodule OmegaHost.EventCurrents.Registry do
   # Writes — insert only. There is deliberately no update/delete in
   # this module: the registry is append-only (K2).
 
-  # When schema content is present the digest is computed here and any
-  # caller-supplied ref/digest is ignored; a supplied digest (no
-  # content to hash) is composed over a supplied ref as well.
+  # A caller-supplied schema_ref is never taken on trust: with
+  # content the digest is computed here, and without content only a
+  # well-formed sha256 (64 lowercase hex) over a supplied path is
+  # composed. Anything else yields no schema ref.
   defp composed_schema_ref(attrs) do
     cond do
       is_binary(attrs["schema_content"]) ->
@@ -127,16 +130,50 @@ defmodule OmegaHost.EventCurrents.Registry do
 
         "#{attrs["schema_path"]} sha256:#{digest}"
 
-      is_binary(attrs["schema_sha256"]) and attrs["schema_sha256"] != "" ->
+      is_binary(attrs["schema_sha256"]) and is_binary(attrs["schema_path"]) and
+          attrs["schema_path"] != "" and valid_sha256?(attrs["schema_sha256"]) ->
         "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}"
 
       true ->
-        attrs["schema_ref"] || "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}"
+        ""
     end
   end
 
+  defp valid_sha256?(value), do: Regex.match?(~r/^[0-9a-f]{64}$/, value)
+
+  @doc "True for a single id segment: non-empty binary with no `/`, whitespace, or `.`/`..`."
+  def valid_segment?(value) when is_binary(value) do
+    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/]/, value)
+  end
+
+  def valid_segment?(_value), do: false
+
   @doc "Insert one stream definition row (append-only; a stream may be defined once)."
   def insert_stream(row) do
+    with :ok <- validate_stream_row(row) do
+      insert_stream_checked(row)
+    end
+  end
+
+  defp validate_stream_row(row) do
+    derived = "event-currents/" <> to_string(row["stream_id"])
+
+    cond do
+      not valid_segment?(row["stream_id"]) ->
+        {:error, :invalid_stream_id}
+
+      row["graph_id"] != derived ->
+        {:error, :graph_id_mismatch}
+
+      not Enum.all?(~w(subject_pattern schema_ref retention graph_id defined_at), &(is_binary(row[&1]))) ->
+        {:error, :invalid_stream_row}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp insert_stream_checked(row) do
     case fetch_stream(row["stream_id"]) do
       {:ok, _existing} ->
         {:error, :stream_already_defined}
@@ -150,9 +187,10 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
-  @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be integers."
+  @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be non-nil integers."
   def insert_checkpoint(row) do
-    with {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
+    with :ok <- validate_checkpoint_row(row),
+         {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
          {:ok, consumer_seq} <- num(row["consumer_seq"], :consumer_seq),
          :ok <- checkpoint_absent(row["epoch_node_id"]) do
       Ledger.exec(
@@ -160,6 +198,19 @@ defmodule OmegaHost.EventCurrents.Registry do
           "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, " <>
           "#{consumer_seq}, #{lit(row["checkpoint_at"])}, #{lit(row["receipt_id"])})"
       )
+    end
+  end
+
+  defp validate_checkpoint_row(row) do
+    epoch_ok =
+      is_binary(row["epoch_node_id"]) and
+        Regex.match?(~r/^event-currents\/[^\s\/]+\/epoch-.+-\d+$/, row["epoch_node_id"])
+
+    cond do
+      not epoch_ok -> {:error, :invalid_epoch_node_id}
+      not valid_segment?(row["subscription"]) -> {:error, :invalid_subscription}
+      not (is_binary(row["receipt_id"]) and row["receipt_id"] != "") -> {:error, :invalid_receipt_id}
+      true -> :ok
     end
   end
 
@@ -177,7 +228,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   def fetch_stream(stream_id) do
     case Ledger.query(
            "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at " <>
-             "FROM continuum_current_streams WHERE stream_id = #{lit(stream_id)} ORDER BY defined_at DESC"
+             "FROM continuum_current_streams WHERE stream_id = #{lit(stream_id)} ORDER BY defined_at DESC, stream_id DESC"
          ) do
       {:ok, [row | _]} -> {:ok, stream_from_row(row)}
       {:ok, []} -> :none
@@ -189,7 +240,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   def fetch_checkpoint(epoch_node_id) do
     case Ledger.query(
            "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-             "FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(epoch_node_id)} ORDER BY checkpoint_at DESC"
+             "FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(epoch_node_id)} ORDER BY checkpoint_at DESC, epoch_node_id DESC"
          ) do
       {:ok, [row | _]} -> {:ok, checkpoint_from_row(row)}
       {:ok, []} -> :none
@@ -203,7 +254,7 @@ defmodule OmegaHost.EventCurrents.Registry do
       {:ok, limit} ->
         case Ledger.query(
                "SELECT stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at " <>
-                 "FROM continuum_current_streams LIMIT #{limit}"
+                 "FROM continuum_current_streams ORDER BY defined_at ASC, stream_id ASC LIMIT #{limit}"
              ) do
           {:ok, rows} -> {:ok, Enum.map(rows, &stream_from_row/1)}
           {:error, _} = error -> error
@@ -220,7 +271,7 @@ defmodule OmegaHost.EventCurrents.Registry do
       {:ok, limit} ->
         case Ledger.query(
                "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} LIMIT #{limit}"
+                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} ORDER BY checkpoint_at ASC, consumer_seq ASC, epoch_node_id ASC LIMIT #{limit}"
              ) do
           {:ok, rows} -> {:ok, Enum.map(rows, &checkpoint_from_row/1)}
           {:error, _} = error -> error
@@ -272,7 +323,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   # Sequences are interpolated unquoted, so only a validated integer
   # literal may pass: integers as-is, binaries only when they parse
   # wholesale as an integer; anything else is rejected, never verbatim.
-  defp num(nil, _field), do: {:ok, "NULL"}
+  defp num(nil, field), do: {:error, {:invalid_integer, field}}
   defp num(value, _field) when is_integer(value), do: {:ok, Integer.to_string(value)}
 
   defp num(value, field) when is_binary(value) do
@@ -287,13 +338,14 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp to_int(n) when is_integer(n), do: n
   defp to_int(n) when is_float(n), do: trunc(n)
 
+  # NULL/unparseable sequences stay nil (corrupt/absent) — never a
+  # fabricated proven 0.
   defp to_int(n) when is_binary(n) do
     case Integer.parse(n) do
-      {parsed, _rest} -> parsed
-      :error -> 0
+      {parsed, ""} -> parsed
+      _ -> nil
     end
   end
 
-  defp to_int(nil), do: 0
-  defp to_int(_other), do: 0
+  defp to_int(_other), do: nil
 end

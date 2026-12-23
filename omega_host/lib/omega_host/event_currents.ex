@@ -82,8 +82,19 @@ defmodule OmegaHost.EventCurrents do
   # ------------------------------------------------------------------
   # Identity: graph + node constructors (design §1.1)
 
+  # Segments are single id components: a `/` (or whitespace/empty)
+  # in a stream/consumer/name would alias another node type, so
+  # constructors fail closed instead of concatenating it.
+  defp segment!(value, label) do
+    if Registry.valid_segment?(value) do
+      value
+    else
+      raise ArgumentError, "invalid #{label} segment for event-currents id: #{inspect(value)}"
+    end
+  end
+
   @doc "The stream's graph id: `event-currents/<stream>`."
-  def graph_id(stream), do: @host_graph <> "/" <> stream
+  def graph_id(stream), do: @host_graph <> "/" <> segment!(stream, "stream")
 
   @doc "The host ledger graph key every currents node carries (`Continuum.graph_of/1`)."
   def host_graph, do: @host_graph
@@ -95,12 +106,15 @@ defmodule OmegaHost.EventCurrents do
   def node_types, do: @node_types
 
   def stream_node(stream), do: graph_id(stream) <> "/stream"
-  def subscription_node(stream, consumer), do: graph_id(stream) <> "/sub-" <> consumer
+  def subscription_node(stream, consumer), do: graph_id(stream) <> "/sub-" <> segment!(consumer, "consumer")
 
-  def epoch_node(stream, consumer, n),
-    do: graph_id(stream) <> "/epoch-" <> consumer <> "-" <> Integer.to_string(n)
+  def epoch_node(stream, consumer, n) when is_integer(n) and n >= 0,
+    do: graph_id(stream) <> "/epoch-" <> segment!(consumer, "consumer") <> "-" <> Integer.to_string(n)
 
-  def relay_node(stream, name), do: graph_id(stream) <> "/relay-" <> name
+  def epoch_node(_stream, _consumer, n),
+    do: raise(ArgumentError, "epoch number must be a non-negative integer: #{inspect(n)}")
+
+  def relay_node(stream, name), do: graph_id(stream) <> "/relay-" <> segment!(name, "name")
 
   @doc "The stream a currents node id belongs to (its graph's second segment), or nil."
   def stream_of(node_id) do
@@ -123,9 +137,9 @@ defmodule OmegaHost.EventCurrents do
   defp leaf_type(leaf) do
     cond do
       leaf == "stream" -> "stream"
-      String.starts_with?(leaf, "sub-") -> "subscription"
-      String.starts_with?(leaf, "epoch-") -> "epoch"
-      String.starts_with?(leaf, "relay-") -> "relay"
+      Regex.match?(~r/^sub-.+$/, leaf) -> "subscription"
+      Regex.match?(~r/^epoch-.+-\d+$/, leaf) -> "epoch"
+      Regex.match?(~r/^relay-.+$/, leaf) -> "relay"
       true -> nil
     end
   end
@@ -170,6 +184,14 @@ defmodule OmegaHost.EventCurrents do
   disabled; the default writes through the ledger.
   """
   def define_stream(attrs, opts \\ []) do
+    if Registry.valid_segment?(attrs["stream_id"]) do
+      do_define_stream(attrs, opts)
+    else
+      {:error, :invalid_stream_id}
+    end
+  end
+
+  defp do_define_stream(attrs, opts) do
     attrs =
       if attrs["schema_content"] do
         digest =
@@ -180,7 +202,10 @@ defmodule OmegaHost.EventCurrents do
         |> Map.put("schema_sha256", digest)
         |> Map.delete("schema_ref")
       else
+        # No content to hash: a caller schema_ref/digest is never
+        # taken on trust (Registry only composes a well-formed sha).
         attrs
+        |> Map.delete("schema_ref")
       end
 
     row = Registry.stream_row(attrs)
@@ -216,9 +241,19 @@ defmodule OmegaHost.EventCurrents do
                "retention" => row["retention"]
              }),
              row["graph_id"]
-           ),
-         :ok <- Registry.insert_stream(row) do
-      :ok
+           ) do
+      case Registry.insert_stream(row) do
+        :ok ->
+          :ok
+
+        {:error, _} = error ->
+          Ledger.exec(
+            "DELETE FROM continuum_receipts WHERE receipt_id = " <>
+              "'#{Ledger.esc("currents-define-" <> row["stream_id"])}'"
+          )
+
+          error
+      end
     end
   end
 
@@ -255,8 +290,21 @@ defmodule OmegaHost.EventCurrents do
   # ------------------------------------------------------------------
   # Lifecycle — live driver wiring (SPEC §6 via the existing Driver)
 
-  @doc "Drive one kernel event on a live currents node through the Driver."
-  def transition(node_id, event), do: Driver.transition(node_id, event)
+  @doc """
+  Drive one kernel event on a live currents node through the Driver.
+  `LAND` never forwards directly: it routes through `land/2`, so the
+  epoch-only, checkpoint-verifier and outcome-typed checks cannot
+  be bypassed through this facade.
+  """
+  def transition(node_id, event) do
+    normalized = Map.new(event || %{}, fn {k, v} -> {to_string(k), v} end)
+
+    if normalized["type"] == "LAND" do
+      land(node_id, normalized["evidenceRef"] || normalized["evidence_ref"])
+    else
+      Driver.transition(node_id, event)
+    end
+  end
 
   @doc "BLOCK a live currents node with a reason (a hold, never terminal)."
   def block(node_id, reason), do: transition(node_id, %{"type" => "BLOCK", "reason" => reason})
@@ -280,9 +328,70 @@ defmodule OmegaHost.EventCurrents do
 
       true ->
         case LandGuard.check(node_id, evidence_ref) do
-          :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
-          {:refused, _why} = refused -> refused
+          :ok ->
+            case checkpoint_evidence_bound?(node_id, evidence_ref) do
+              :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
+              {:refused, _why} = refused -> refused
+            end
+
+          {:refused, _why} = refused ->
+            refused
         end
+    end
+  end
+
+  # The cited evidence must be this node's proven checkpoint: the
+  # registry row for node_id names this receipt, the outcome row
+  # is a verifier/gate pass bound to this node citing that
+  # checkpoint, and the receipt detail proves the same sequences.
+  # An old pass for another epoch therefore cannot LAND this one.
+  defp checkpoint_evidence_bound?(node_id, evidence_ref) do
+    with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
+         {:ok, row} <- Registry.fetch_checkpoint(node_id),
+         :ok <- bound_row?(row, node_id, id),
+         {:ok, outcome} <- Store.fetch_outcome(id),
+         :ok <- bound_outcome?(outcome, node_id, row),
+         {:ok, receipt} <- Ledger.fetch_receipt(id),
+         :ok <- bound_receipt?(receipt, node_id, row) do
+      :ok
+    else
+      {:refused, _why} = refused -> refused
+      other -> {:refused, "checkpoint evidence is not bound to #{node_id}: #{inspect(other)}"}
+    end
+  end
+
+  defp bound_row?(row, node_id, receipt_id) do
+    if row["epoch_node_id"] == node_id and row["receipt_id"] == receipt_id and
+         is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"]) do
+      :ok
+    else
+      {:refused, "no proven checkpoint row for #{node_id} under receipt #{receipt_id}"}
+    end
+  end
+
+  defp bound_outcome?(outcome, node_id, row) do
+    expected = "checkpoint:#{row["epoch_node_id"]}@consumer_seq=#{row["consumer_seq"]}"
+
+    if outcome["outcome_id"] && outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
+         outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"] and
+         expected in (outcome["evidence_refs"] || []) do
+      :ok
+    else
+      {:refused, "outcome evidence is not a checkpoint-verifier pass bound to #{node_id}"}
+    end
+  end
+
+  defp bound_receipt?(receipt, node_id, row) do
+    with {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
+         true <- receipt["tool"] == Checkpoint.tool(),
+         true <- receipt["outcome"] == "pass" and receipt["correlation_id"] == node_id,
+         true <- detail["epoch_node_id"] == node_id,
+         true <- detail["observed_stream_seq"] == row["stream_seq"],
+         true <- detail["observed_consumer_seq"] == row["consumer_seq"],
+         true <- is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
+      :ok
+    else
+      _ -> {:refused, "checkpoint receipt detail is not bound to #{node_id}"}
     end
   end
 
@@ -354,31 +463,109 @@ defmodule OmegaHost.EventCurrents do
 
   defp land_verified_epoch(node_id, input, opts) do
     if epoch_node?(node_id) do
-      receipt_id = Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
-      verification = Checkpoint.verify(Map.put(input, "receipt_id", receipt_id))
-      ref = Checkpoint.evidence_ref(receipt_id)
+      case bind_live_input(node_id, input) do
+        {:refused, _why} = refused ->
+          refused
 
-      with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id) do
-        if verification["verdict"] == "pass" do
-          case LandGuard.check(node_id, ref) do
-            :ok ->
-              case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
-                {:ok, record} -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
-                other -> other
-              end
-
+        {:ok, bound} ->
+          case real_previous(bound) do
             {:refused, _why} = refused ->
               refused
+
+            {:ok, input} ->
+              receipt_id = Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
+              verification = Checkpoint.verify(Map.put(input, "receipt_id", receipt_id))
+              ref = Checkpoint.evidence_ref(receipt_id)
+
+              with :ok <- Checkpoint.seed_evidence(receipt_id, verification, node_id) do
+                if verification["verdict"] == "pass" do
+                  result =
+                    case LandGuard.check(node_id, ref) do
+                      :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref})
+                      {:refused, _why} = refused -> refused
+                    end
+
+                  case result do
+                    {:ok, record} ->
+                      {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
+
+                    other ->
+                      Checkpoint.rollback_evidence(receipt_id, node_id)
+                      other
+                  end
+                else
+                  case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Checkpoint.block_reason(verification)}) do
+                    {:ok, record} ->
+                      {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
+
+                    other ->
+                      Checkpoint.rollback_evidence(receipt_id, node_id)
+                      other
+                  end
+                end
+              end
           end
-        else
-          case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Checkpoint.block_reason(verification)}) do
-            {:ok, record} -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
-            other -> other
-          end
-        end
       end
     else
       {:refused, "only epoch nodes are verified and landed in event currents (#{node_id})"}
+    end
+  end
+
+  # Bind the caller's input to the target node before verifying:
+  # epoch/subscription/stream_subject must name this node (missing
+  # values are derived from it), never a different epoch.
+  defp bind_live_input(node_id, input) do
+    {stream, consumer} = Checkpoint.epoch_parts(node_id)
+    subscription = "sub-" <> consumer
+    subject = input["stream_subject"]
+
+    cond do
+      input["epoch_node_id"] not in [nil, node_id] ->
+        {:refused, "checkpoint epoch_node_id #{inspect(input["epoch_node_id"])} is not bound to node #{node_id}"}
+
+      input["subscription"] not in [nil, subscription] ->
+        {:refused, "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id}"}
+
+      not (is_nil(subject) or subject == stream or String.starts_with?(to_string(subject), stream <> ".")) ->
+        {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
+
+      true ->
+        {:ok,
+         input
+         |> Map.put("epoch_node_id", node_id)
+         |> Map.put("subscription", subscription)
+         |> Map.put("stream_subject", subject || stream)}
+    end
+  end
+
+  # The predecessor is the registry's last proven checkpoint for
+  # this subscription, never the caller's word: a caller-supplied
+  # "previous" that disagrees (or invents one) is refused, and
+  # previous=nil in input cannot skip monotonicity live.
+  defp real_previous(input) do
+    case Registry.checkpoints_for(input["subscription"]) do
+      {:ok, rows} ->
+        previous =
+          rows
+          |> Enum.filter(&is_integer(&1["consumer_seq"]))
+          |> List.last()
+
+        caller = input["previous"]
+
+        if is_nil(caller) or
+             (not is_nil(previous) and caller["consumer_seq"] == previous["consumer_seq"] and
+                caller["epoch_node_id"] in [nil, previous["epoch_node_id"]]) do
+          {:ok, Map.put(input, "previous", previous)}
+        else
+          {:refused, "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
+        end
+
+      {:error, _} ->
+        if Ledger.enabled?() do
+          {:refused, "cannot read the proven predecessor checkpoint for #{input["subscription"]}"}
+        else
+          {:ok, input}
+        end
     end
   end
 

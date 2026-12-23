@@ -145,7 +145,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
     mono =
       case monotonicity_check(input["previous"], window_start, observed["consumer_seq"]) do
-        :ok -> "pass"
+        # Genesis: with no predecessor the window must start at 0 —
+        # previous=nil never silently skips monotonicity.
+        :ok -> if(input["previous"] == nil and window_start != 0, do: "fail", else: "pass")
         {:refused, _why} -> "fail"
       end
 
@@ -172,6 +174,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         "result" => if(claimed == observed and observed != %{}, do: "pass", else: "fail")
       },
       %{"name" => "window-complete", "result" => if(gap == 0, do: "pass", else: "fail")},
+      %{
+        "name" => "target-binding",
+        "result" => if(target_binding_ok?(input), do: "pass", else: "fail")
+      },
       # [PROPOSED] checkpoint monotonicity — domain check, not kernel law.
       %{"name" => "checkpoint-monotonicity", "result" => mono}
     ]
@@ -217,6 +223,42 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       "checkpoint" => checkpoint,
       "at" => at
     }
+  end
+
+  # The evidence must be bound to its target: the epoch node id
+  # parses as currents epoch-<consumer>-<n>, the subscription is
+  # that epoch's sub-<consumer>, and the stream subject belongs to
+  # that stream. A checkpoint proven for epoch A therefore cannot
+  # be cited for epoch B.
+  @doc false
+  def epoch_parts(node_id) when is_binary(node_id) do
+    case String.split(node_id, "/") do
+      ["event-currents", stream, leaf] when stream != "" ->
+        case Regex.run(~r/^epoch-(.+)-(\d+)$/, leaf) do
+          [_, consumer, _n] -> {stream, consumer}
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  def epoch_parts(_node_id), do: nil
+
+  defp target_binding_ok?(input) do
+    case epoch_parts(input["epoch_node_id"]) do
+      {stream, consumer} ->
+        subject_ok =
+          is_binary(input["stream_subject"]) and
+            (input["stream_subject"] == stream or
+               String.starts_with?(input["stream_subject"], stream <> "."))
+
+        input["subscription"] == "sub-" <> consumer and subject_ok
+
+      nil ->
+        false
+    end
   end
 
   @doc "The BLOCK reason a failed verification carries: the failing checks, named."
@@ -279,22 +321,72 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def seed_evidence(receipt_id, verification, node_id) do
     if Ledger.enabled?() do
-      with {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
+      with :ok <- evidence_binding_ok?(verification, node_id),
+           {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
            :ok <- Store.ensure_tables(),
            :ok <- Registry.ensure_tables(),
-           {:ok, _seeded} <-
-             Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id),
+           :ok <- insert_checkpoint_row(verification["checkpoint"]),
            :ok <- Store.insert_outcome(validated),
-           :ok <- insert_checkpoint_row(verification["checkpoint"]) do
+           {:ok, _seeded} <-
+             Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id) do
         :ok
       else
-        {:error, reasons} when is_list(reasons) -> {:error, reasons}
-        {:error, _} = error -> error
+        {:error, reasons} when is_list(reasons) ->
+          rollback_evidence(receipt_id, node_id)
+          {:error, reasons}
+
+        {:error, _} = error ->
+          rollback_evidence(receipt_id, node_id)
+          error
       end
     else
       :ok
     end
   end
+
+  # All binding/validation happens before any write; rows are then
+  # written checkpoint-first so a duplicate/unproven row fails
+  # before receipt/outcome exist, and any later failure rolls the
+  # already-written rows back — no reusable pass evidence is left
+  # for an epoch that never landed.
+  defp evidence_binding_ok?(verification, node_id) do
+    detail = verification["detail"] || %{}
+
+    checkpoint_ok =
+      case verification["checkpoint"] do
+        nil -> verification["verdict"] != "pass"
+        %{} = row -> row["epoch_node_id"] == node_id and is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"])
+      end
+
+    if detail["epoch_node_id"] == node_id and checkpoint_ok do
+      :ok
+    else
+      {:error, :evidence_not_bound_to_target}
+    end
+  end
+
+  @doc """
+  Compensation for seeded-but-unlanded verification evidence:
+  delete the checkpoint row, outcome row and receipt this
+  verification wrote, so a pass that did not land cannot be reused.
+  Best-effort; a no-op with the plane disabled.
+  """
+  def rollback_evidence(receipt_id, node_id) do
+    if Ledger.enabled?() do
+      for sql <- [
+            "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}",
+            "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)}",
+            "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}"
+          ] do
+        Ledger.exec(sql)
+      end
+    end
+
+    :ok
+  end
+
+  defp lit(nil), do: "NULL"
+  defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
 
   defp insert_checkpoint_row(nil), do: :ok
   defp insert_checkpoint_row(row), do: Registry.insert_checkpoint(row)
@@ -338,14 +430,51 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
       true ->
         case LandGuard.check(node_id, evidence_ref, guard_opts(opts)) do
+          :ok when not is_nil(node_id) and false ->
+            {:refused, "unreachable", machine}
+
           :ok ->
-            case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
-              {:ok, landed, record} -> {:ok, landed, record}
-              :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+            if not outcome_bound?(node_id, evidence_ref, opts) do
+              {:refused, "evidence outcome is not bound to node #{node_id}", machine}
+            else
+              land_on_machine(machine, evidence_ref, at)
             end
 
           {:refused, why} ->
             {:refused, why, machine}
+        end
+      end
+    end
+  end
+
+  defp land_on_machine(machine, evidence_ref, at) do
+    case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+      {:ok, landed, record} -> {:ok, landed, record}
+      :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+    end
+  end
+
+  # When an outcome row backs the ref, any node-binding fields it
+  # carries must name this machine's node — a verifier pass for a
+  # different epoch cannot land this one. (Existence-policy refs
+  # with no outcome row keep the kernel's behaviour.)
+  defp outcome_bound?(node_id, evidence_ref, opts) do
+    outcome_fun = Keyword.get(opts, :outcome_fun, &Store.fetch_outcome/1)
+
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      nil ->
+        true
+
+      id ->
+        case outcome_fun.(id) do
+          {:ok, outcome} ->
+            Enum.all?(~w(node_id episode_id artefact_ref), fn field ->
+              value = outcome[field]
+              is_nil(value) or value == "" or value == node_id
+            end)
+
+          _ ->
+            true
         end
     end
   end
@@ -382,35 +511,113 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def verify_and_land(machine, input, opts \\ []) do
     node_id = machine["context"]["nodeId"]
-    receipt_id = Keyword.get(opts, :receipt_id, receipt_id())
-    verification = verify(Map.put(input, "receipt_id", receipt_id))
-    ref = evidence_ref(receipt_id)
-    seed_fun = Keyword.get(opts, :seed_fun, fn id, v -> seed_evidence(id, v, node_id) end)
 
-    case seed_fun.(receipt_id, verification) do
-      :ok ->
-        if verification["verdict"] == "pass" do
-          case land(machine, ref, opts) do
-            {:ok, landed, record} ->
-              {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+    case bind_input_to_node(node_id, input) do
+      {:refused, why} ->
+        {:refused, why, machine}
 
-            {:refused, why, unchanged} ->
-              {:refused, why, unchanged}
-          end
-        else
-          block = %{"type" => "BLOCK", "reason" => block_reason(verification), "at" => verification["at"]}
+      {:ok, input} ->
+        receipt_id = Keyword.get(opts, :receipt_id, receipt_id())
+        verification = verify(Map.put(input, "receipt_id", receipt_id))
+        ref = evidence_ref(receipt_id)
+        seed_fun = Keyword.get(opts, :seed_fun, fn id, v -> seed_evidence(id, v, node_id) end)
+        injected_seed = Keyword.has_key?(opts, :seed_fun)
 
-          case Machine.send(machine, block) do
-            {:ok, held, record} ->
-              {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
-
-            :refused ->
-              {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
-          end
+        cleanup = fn ->
+          cleanup_seeded(opts, injected_seed, receipt_id, verification, node_id)
         end
 
-      {:error, reason} ->
-        {:error, reason, machine}
+        event =
+          if verification["verdict"] == "pass" do
+            %{"type" => "LAND", "evidenceRef" => ref, "at" => verification["at"]}
+          else
+            %{"type" => "BLOCK", "reason" => block_reason(verification), "at" => verification["at"]}
+          end
+
+        # Preflight the pure machine before seeding anything: a
+        # machine refusal leaves no reusable evidence behind.
+        case Machine.send(machine, event) do
+          :refused ->
+            {:refused,
+             "machine refused #{event["type"]} in state #{Machine.state(machine)} (preflight; nothing seeded)",
+             machine}
+
+          {:ok, _simulated, _record} ->
+            case seed_fun.(receipt_id, verification) do
+              :ok ->
+                if verification["verdict"] == "pass" do
+                  case land(machine, ref, opts) do
+                    {:ok, landed, record} ->
+                      {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+
+                    {:refused, why, unchanged} ->
+                      cleanup.()
+                      {:refused, why, unchanged}
+                  end
+                else
+                  case Machine.send(machine, event) do
+                    {:ok, held, record} ->
+                      {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+
+                    :refused ->
+                      cleanup.()
+                      {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
+                  end
+                end
+
+              {:error, reason} ->
+                {:error, reason, machine}
+            end
+        end
+    end
+  end
+
+  # The input must name this machine's node: epoch_node_id is the
+  # machine node, subscription is that epoch's sub-<consumer>, and
+  # the stream subject belongs to that stream. Missing fields are
+  # derived from the node; mismatched fields are refused.
+  defp bind_input_to_node(node_id, input) do
+    cond do
+      input["epoch_node_id"] not in [nil, node_id] ->
+        {:refused,
+         "checkpoint epoch_node_id #{inspect(input["epoch_node_id"])} is not bound to node #{node_id}"}
+
+      true ->
+        case epoch_parts(node_id) do
+          nil ->
+            {:ok, Map.put(input, "epoch_node_id", node_id)}
+
+          {stream, consumer} ->
+            subscription = "sub-" <> consumer
+            subject = input["stream_subject"]
+
+            cond do
+              input["subscription"] not in [nil, subscription] ->
+                {:refused,
+                 "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id} (expected #{subscription})"}
+
+              not (is_nil(subject) or subject == stream or String.starts_with?(to_string(subject), stream <> ".")) ->
+                {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
+
+              true ->
+                {:ok,
+                 input
+                 |> Map.put("epoch_node_id", node_id)
+                 |> Map.put("subscription", subscription)
+                 |> Map.put("stream_subject", subject || stream)}
+            end
+        end
+    end
+  end
+
+  defp cleanup_seeded(opts, injected_seed, receipt_id, verification, node_id) do
+    fun = Keyword.get(opts, :cleanup_fun) || Keyword.get(opts, :rollback_fun)
+
+    cond do
+      is_function(fun, 2) -> fun.(receipt_id, verification)
+      is_function(fun, 1) -> fun.(receipt_id)
+      not injected_seed -> rollback_evidence(receipt_id, node_id)
+      true -> :ok
     end
   end
 end

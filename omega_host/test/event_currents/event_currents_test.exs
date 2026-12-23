@@ -209,7 +209,7 @@ defmodule OmegaHost.EventCurrentsTest do
         "stream_id" => "orders",
         "subject_pattern" => "orders.>",
         "schema_path" => "schemas/orders/events.json",
-        "schema_sha256" => "abc123",
+        "schema_sha256" => String.duplicate("a", 64),
         "retention" => "limits",
         "defined_at" => "2026-12-24T00:00:00.000Z"
       })
@@ -217,7 +217,7 @@ defmodule OmegaHost.EventCurrentsTest do
     assert stream == %{
              "stream_id" => "orders",
              "subject_pattern" => "orders.>",
-             "schema_ref" => "schemas/orders/events.json sha256:abc123",
+             "schema_ref" => "schemas/orders/events.json sha256:" <> String.duplicate("a", 64),
              "retention" => "limits",
              "graph_id" => "event-currents/orders",
              "defined_at" => "2026-12-24T00:00:00.000Z"
