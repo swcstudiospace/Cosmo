@@ -107,8 +107,13 @@ class OmegaPrimeAgent(Agent):
         )
         # The ported machinery, attached (Wave 6 core wiring): the
         # session's core bundle plus the H-2 approval gate in its
-        # shipped, yolo-off posture. The tool round consults the gate
-        # only for `approval_gated_tools`.
+        # shipped, yolo-off posture. `attach_core` is called with its
+        # default here: under the owner's H-2 ruling (2026-12-23,
+        # Option B) this surface does not enable yolo, and no loop
+        # option forwards the owner flag — a surface enables it only
+        # by passing the flag in its own code at the `attach_core`
+        # call. The tool round consults the gate only for
+        # `approval_gated_tools`.
         from omega_prime.agent.core_wiring import attach_core
 
         self.approval_gated_tools = frozenset(approval_gated_tools)

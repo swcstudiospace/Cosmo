@@ -15,12 +15,20 @@ attaches the pieces the loop path consumes:
   journaled), the auto-retry policy, the turn-boundary log, the
   auto-refine trigger, and the capability fragment naming which
   engine (rust | python) serves this process.
-- `agent.approval_gate` — the H-2 `ApprovalGate`, in its shipped
-  posture: yolo owner-gated **off**. The tool round consults it for
-  the tools the host names as gated (`agent.approval_gated_tools`);
-  a prompt or deny outcome becomes the round's
-  `approval required` refusal row, which the loop already recognises
-  as an approval refusal. Ungated tools never touch the gate.
+- `agent.approval_gate` — the H-2 `ApprovalGate`. Yolo enablement
+  is governed by the owner's H-2 ruling (2026-12-23, Option B:
+  "Enable yolo under my control, per-surface in code"): this module
+  is the ONE named surface that may enable it, through
+  `attach_core(..., yolo_owner_approved=True)` written literally in
+  code at a call site. The shipped default is **off**, every shipped
+  call site keeps the default, and no environment variable, config
+  file, session datum, or HITL answer can set the flag — the
+  parameter exists only here, as a code-level argument. The tool
+  round consults the gate for the tools the host names as gated
+  (`agent.approval_gated_tools`); a prompt or deny outcome becomes
+  the round's `approval required` refusal row, which the loop
+  already recognises as an approval refusal. Ungated tools never
+  touch the gate.
 
 Two more wirings live where the mechanics already had callers, and
 are recorded here so the map is complete: `harness.SpeculativeCache`
@@ -64,6 +72,7 @@ def attach_core(
     session_dir: str | None = None,
     session_key: str = "",
     auto_retry_max_attempts: int = 3,
+    yolo_owner_approved: bool = False,
 ) -> CoreBundle:
     """Build the core bundle for one agent session and attach it.
 
@@ -71,6 +80,15 @@ def attach_core(
     are JSONL-journaled under it (`decision-log.jsonl`,
     `compaction-trace.jsonl`) so the PA-9 host journals survive the
     process; without one they are the core's in-memory logs.
+
+    `yolo_owner_approved` is the H-2 owner ruling's named surface
+    (2026-12-23, Option B): a call site may pass `True` — literally,
+    in code — to construct this session's approval gate with the
+    yolo bypass enabled. The default is `False` and every shipped
+    call site keeps it. The flag is deliberately *not* read from the
+    environment, a config file, session data, or any other runtime
+    input, and `OmegaPrimeAgent` does not forward it from its loop
+    options: code at a named surface is the only route in.
     """
     if session_dir is not None:
         base = Path(session_dir)
@@ -89,7 +107,7 @@ def attach_core(
         capabilities=native.capability_fragment(),
     )
     agent.core_bundle = bundle
-    agent.approval_gate = ApprovalGate()
+    agent.approval_gate = ApprovalGate(yolo_owner_approved=yolo_owner_approved)
     return bundle
 
 

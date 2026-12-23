@@ -17,11 +17,15 @@ YOLO, STATED PLAINLY: Hermes' yolo is a per-session approval bypass
 surfaces, persisted per surface, carried across session rotations).
 The mechanics are ported in full below (`YoloState`: toggle /
 restore / transfer / with_session_yolo) — but *enabling* the bypass
-in Omega Prime requires the owner decision recorded in
-`ApprovalGate(yolo_owner_approved=True)`. The default gate is built
-without it, and every enable path raises `YoloNotEnabledError`. The
-prepared owner decision is in the Wave 5 phase record; until Ove
-rules, approvals still gate.
+in Omega Prime is governed by the owner's H-2 ruling (2026-12-23,
+Option B: "Enable yolo under my control, per-surface in code"). A
+gate enables yolo only when a named surface constructs it in code
+with `yolo_owner_approved=True`; the one named production surface is
+`core_wiring.attach_core(..., yolo_owner_approved=True)`. The
+default gate is built without it, and every enable path raises
+`YoloNotEnabledError`. No session input, session data, environment
+variable, or config file can enable it — approvals still gate
+everywhere the flag was not written in code.
 """
 
 from __future__ import annotations
@@ -111,8 +115,9 @@ class PendingApproval:
 
 
 class YoloNotEnabledError(RuntimeError):
-    """Raised when code tries to enable the yolo bypass on a gate the
-    owner has not approved yolo for (the Wave 5 H-2 decision point)."""
+    """Raised when code tries to enable the yolo bypass on a gate
+    whose surface did not enable it in code under the owner's H-2
+    ruling (2026-12-23, Option B: per-surface, in code only)."""
 
 
 # ---------------------------------------------------------------------------
@@ -333,12 +338,20 @@ class ApprovalGate:
         self._frozen_yolo = bool(frozen_yolo and yolo_owner_approved)
 
     # -- yolo enable paths: owner-gated ------------------------------------
+    @property
+    def yolo_owner_approved(self) -> bool:
+        """Whether this gate's surface enabled yolo in code under the
+        owner's H-2 ruling. Read-only: the flag is set only by the
+        constructor argument a named surface passes literally."""
+        return self._yolo_owner_approved
+
     def _require_yolo_owner(self) -> None:
         if not self._yolo_owner_approved:
             raise YoloNotEnabledError(
-                "yolo bypass is not enabled for Omega Prime: the H-2 "
-                "owner decision (Wave 5) has not approved it; "
-                "approvals still gate"
+                "yolo bypass is not enabled for this surface: the "
+                "H-2 owner ruling (2026-12-23) enables yolo only "
+                "where a named surface constructs the gate in code "
+                "with yolo_owner_approved=True; approvals still gate"
             )
 
     def enable_session_yolo(self, session_key: str) -> None:
