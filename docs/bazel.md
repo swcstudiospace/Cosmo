@@ -36,7 +36,9 @@ CI refuses a committed `user.bazelrc`.
    `load("@rules_python//python:defs.bzl", "py_test")`.
 2. If the rules need a new module, add `bazel_dep(name = ..., version = ...)` with an exact version to
    `MODULE.bazel`.
-3. Run `bazel mod deps --lockfile_mode=update` and commit `MODULE.bazel.lock` with the change.
+3. Run `bazel mod deps --lockfile_mode=update` and commit `MODULE.bazel.lock` with the change. (The
+   command-line flag overrides the rc file's `--lockfile_mode=error` -- command-line options take
+   precedence over rc options in Bazel -- which is what makes this one regeneration command work.)
 4. Run `bazel test //path/to/package/...` before you push.
 
 ## Lockfile policy
