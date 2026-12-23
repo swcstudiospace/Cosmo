@@ -182,6 +182,22 @@ defmodule OmegaHost.EventCurrentsTest do
     assert {:error, :unproven_checkpoint} = Registry.insert_checkpoint(unproven)
   end
 
+  test "F-4/F-5: checkpoint subscription must derive from epoch; checkpoints_for/1 (no limit) is not invalid" do
+    mismatched =
+      Registry.checkpoint_row(%{
+        "epoch_node_id" => @epoch,
+        "subscription" => "sub-other-consumer",
+        "stream_seq" => 500,
+        "consumer_seq" => 100,
+        "receipt_id" => "r1"
+      })
+
+    assert {:error, :subscription_mismatch} = Registry.insert_checkpoint(mismatched)
+    # No explicit limit: every row (paged) — plane-disabled posture
+    # is the ledger error, never :invalid_limit.
+    assert {:error, :ledger_disabled} = Registry.checkpoints_for("sub-billing")
+  end
+
   test "F-2/F-3: absent schema_content drops caller digest; bad observer arity/exception refuses" do
     assert {:ok, row} =
              EventCurrents.define_stream(

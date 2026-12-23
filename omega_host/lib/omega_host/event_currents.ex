@@ -228,11 +228,26 @@ defmodule OmegaHost.EventCurrents do
 
   defp default_define_stream(row) do
     # Insert the registry row first: a failure (incl. already-defined)
-    # leaves no graph/policy/receipt side effects behind.
+    # leaves no graph/policy/receipt side effects behind, and nothing
+    # is compensated — a duplicate define must preserve the
+    # pre-existing stream definition and its receipt (F-1).
     with :ok <- Registry.ensure_tables(),
          :ok <- stream_absent(row["stream_id"]),
-         :ok <- Registry.insert_stream(row),
-         :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], row["owner"] || ""),
+         :ok <- Registry.insert_stream(row) do
+      define_stream_side_effects(row)
+    else
+      {:error, _} = error -> error
+    end
+  end
+
+  defp define_stream_side_effects(row) do
+    pre_existing = %{
+      graph: graph_exists?(row["graph_id"]),
+      stream_policy: policy_exists?(row["graph_id"]),
+      host_policy: policy_exists?(@host_graph)
+    }
+
+    with :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], row["owner"] || ""),
          :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-event-currents"),
          :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-event-currents"),
          {:ok, _seeded} <-
@@ -249,23 +264,51 @@ defmodule OmegaHost.EventCurrents do
            ) do
       :ok
     else
-      {:error, _} = error ->
-        # Compensate the already-inserted row + any seeded receipt
-        # (scoped deletes, checked by re-fetch), so retry is clean.
-        Ledger.exec(
-          "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
-            "AND graph_id = '#{Ledger.esc(row["graph_id"])}'"
-        )
-
-        Ledger.exec(
-          "DELETE FROM continuum_receipts WHERE receipt_id = " <>
-            "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
-            "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
-        )
-
-        error
+      other ->
+        compensate_define(row, pre_existing)
+        other
     end
   end
+
+  # Only reached after this call inserted the stream row: delete it,
+  # the define receipt, and any graph/policy rows this call created
+  # (rows that pre-existed — incl. the shared host policy — stand).
+  defp compensate_define(row, pre_existing) do
+    Ledger.exec(
+      "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
+        "AND graph_id = '#{Ledger.esc(row["graph_id"])}'"
+    )
+
+    Ledger.exec(
+      "DELETE FROM continuum_receipts WHERE receipt_id = " <>
+        "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
+        "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
+    )
+
+    unless pre_existing.graph do
+      Ledger.exec("DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'")
+    end
+
+    unless pre_existing.stream_policy do
+      Ledger.exec("DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'")
+    end
+
+    unless pre_existing.host_policy do
+      Ledger.exec("DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(@host_graph)}'")
+    end
+
+    :ok
+  end
+
+  defp graph_exists?(graph_id) do
+    case Ledger.query("SELECT graph_id FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(graph_id)}'") do
+      {:ok, [_row | _]} -> true
+      {:ok, []} -> false
+      _ -> true
+    end
+  end
+
+  defp policy_exists?(graph_id), do: Store.policy(graph_id) != nil
 
   @doc """
   Open an epoch for a subscription: simply the epoch node's id —
@@ -362,11 +405,57 @@ defmodule OmegaHost.EventCurrents do
          {:ok, outcome} <- Store.fetch_outcome(id),
          :ok <- bound_outcome?(outcome, node_id, row),
          {:ok, receipt} <- Ledger.fetch_receipt(id),
-         :ok <- bound_receipt?(receipt, node_id, row) do
+         :ok <- bound_receipt?(receipt, node_id, row),
+         :ok <- reverified_checkpoint(node_id, row, receipt) do
       :ok
     else
       {:refused, _why} = refused -> refused
       other -> {:refused, "checkpoint evidence is not bound to #{node_id}: #{inspect(other)}"}
+    end
+  end
+
+  # F-2: mutual row/outcome/receipt binding is not enough — re-run
+  # the verifier from the receipt detail against the proven
+  # predecessor (excluding this epoch's own row) and require an
+  # exact reproduction, so a forged/regressed pass cannot LAND.
+  defp reverified_checkpoint(node_id, row, receipt) do
+    with {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
+         {:ok, previous} <- proven_predecessor(row, node_id),
+         :ok <-
+           Checkpoint.reverify_evidence(
+             %{
+               "tool" => receipt["tool"],
+               "outcome" => receipt["outcome"],
+               "verdict" => receipt["outcome"],
+               "checks" => detail["checks"],
+               "failing" => for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
+               "gap" => detail["gap"],
+               "detail" => detail,
+               "checkpoint" => row,
+               "at" => detail["verified_at"]
+             },
+             row["receipt_id"],
+             previous,
+             subject_pattern: registered_subject_pattern(node_id)
+           ) do
+      :ok
+    else
+      _ -> {:refused, "checkpoint evidence does not re-verify for #{node_id}"}
+    end
+  end
+
+  defp proven_predecessor(row, node_id) do
+    case Registry.predecessor_for(row["subscription"], row["consumer_seq"], node_id) do
+      {:ok, previous} -> {:ok, previous}
+      :none -> {:ok, nil}
+      {:error, _} -> {:error, :predecessor_unreadable}
+    end
+  end
+
+  defp registered_subject_pattern(node_id) do
+    case stream_of(node_id) && Registry.fetch_stream(stream_of(node_id)) do
+      {:ok, stream_row} -> stream_row["subject_pattern"]
+      _ -> nil
     end
   end
 

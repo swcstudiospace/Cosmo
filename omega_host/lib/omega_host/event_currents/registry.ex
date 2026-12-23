@@ -192,7 +192,8 @@ defmodule OmegaHost.EventCurrents.Registry do
          :ok <- non_negative(stream_seq, :stream_seq),
          :ok <- non_negative(consumer_seq, :consumer_seq),
          :ok <- checkpoint_absent(row["epoch_node_id"]),
-         :ok <- verifier_bound?(row) do
+         :ok <- verifier_bound?(row),
+         :ok <- consumer_monotonic?(row, consumer_seq) do
       Ledger.exec(
         "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
           "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, " <>
@@ -202,15 +203,39 @@ defmodule OmegaHost.EventCurrents.Registry do
   end
 
   defp validate_checkpoint_row(row) do
-    epoch_ok =
-      is_binary(row["epoch_node_id"]) and
-        Regex.match?(~r/^event-currents\/[^\s\/]+\/epoch-.+-\d+$/, row["epoch_node_id"])
+    expected_subscription =
+      case Regex.run(~r/^event-currents\/[^\s\/]+\/epoch-(.+)-\d+$/, to_string(row["epoch_node_id"])) do
+        [_, consumer] -> "sub-" <> consumer
+        _ -> nil
+      end
 
     cond do
-      not epoch_ok -> {:error, :invalid_epoch_node_id}
-      not valid_segment?(row["subscription"]) -> {:error, :invalid_subscription}
+      is_nil(expected_subscription) -> {:error, :invalid_epoch_node_id}
+      row["subscription"] != expected_subscription -> {:error, :subscription_mismatch}
       not (is_binary(row["receipt_id"]) and row["receipt_id"] != "") -> {:error, :invalid_receipt_id}
       true -> :ok
+    end
+  end
+
+  # F-4: a new proven row must strictly advance its subscription's
+  # proven consumer_seq (checked after verifier_bound? so the
+  # plane-disabled :unproven_checkpoint posture is unchanged).
+  defp consumer_monotonic?(row, consumer_seq_literal) do
+    consumer_seq = consumer_seq_literal |> Integer.parse() |> elem(0)
+
+    case latest_checkpoint_for(row["subscription"]) do
+      {:ok, previous} ->
+        if is_integer(previous["consumer_seq"]) and consumer_seq > previous["consumer_seq"] do
+          :ok
+        else
+          {:error, :checkpoint_not_monotonic}
+        end
+
+      :none ->
+        :ok
+
+      {:error, _} ->
+        {:error, :checkpoint_predecessor_unreadable}
     end
   end
 
@@ -298,17 +323,49 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
-  @doc "Every proven checkpoint row for one subscription, in insertion order. `limit` must be a non-negative integer."
-  def checkpoints_for(subscription, limit \\ 500) do
-    case valid_limit(limit) do
-      {:ok, limit} ->
-        case Ledger.query(
-               "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} ORDER BY consumer_seq ASC, epoch_node_id ASC LIMIT #{limit}"
-             ) do
-          {:ok, rows} -> {:ok, Enum.map(rows, &checkpoint_from_row/1)}
+  @doc """
+  Proven checkpoint rows for one subscription in proven order
+  (`consumer_seq` ascending — under the monotonicity enforced at
+  insert, that is insertion order). With no `limit`, every row is
+  returned (paged internally, never silently truncated at 500);
+  an explicit `limit` must be a non-negative integer and caps the
+  result. Use `latest_checkpoint_for/1` for the latest row.
+  """
+  def checkpoints_for(subscription, limit \\ nil) do
+    case limit do
+      nil ->
+        checkpoints_pages(subscription, 0, [])
+
+      _ ->
+        case valid_limit(limit) do
+          {:ok, limit} -> checkpoints_query(subscription, "LIMIT #{limit}")
           {:error, _} = error -> error
         end
+    end
+  end
+
+  defp checkpoints_query(subscription, limit_clause) do
+    case Ledger.query(
+           "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
+             "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} " <>
+             "ORDER BY consumer_seq ASC, epoch_node_id ASC #{limit_clause}"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &checkpoint_from_row/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp checkpoints_pages(subscription, offset, acc) do
+    case Ledger.query(
+           "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
+             "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} " <>
+             "ORDER BY consumer_seq ASC, epoch_node_id ASC LIMIT 500 OFFSET #{offset}"
+         ) do
+      {:ok, rows} when length(rows) == 500 ->
+        checkpoints_pages(subscription, offset + 500, acc ++ Enum.map(rows, &checkpoint_from_row/1))
+
+      {:ok, rows} ->
+        {:ok, acc ++ Enum.map(rows, &checkpoint_from_row/1)}
 
       {:error, _} = error ->
         error
@@ -324,6 +381,30 @@ defmodule OmegaHost.EventCurrents.Registry do
       {:ok, [row | _]} -> {:ok, checkpoint_from_row(row)}
       {:ok, []} -> :none
       {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  The proven predecessor of a candidate `consumer_seq` for a
+  subscription, excluding one epoch node (itself, when re-verifying
+  an already-seeded checkpoint at LAND time): `:ok, row | :none | {:error, _}`.
+  """
+  def predecessor_for(subscription, consumer_seq, exclude_epoch_node_id) do
+    case num(consumer_seq, :consumer_seq) do
+      {:ok, seq} ->
+        case Ledger.query(
+               "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
+                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} " <>
+                 "AND epoch_node_id != #{lit(exclude_epoch_node_id)} AND consumer_seq < #{seq} " <>
+                 "ORDER BY consumer_seq DESC, epoch_node_id DESC LIMIT 1"
+             ) do
+          {:ok, [row | _]} -> {:ok, checkpoint_from_row(row)}
+          {:ok, []} -> :none
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 

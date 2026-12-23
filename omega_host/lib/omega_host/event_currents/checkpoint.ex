@@ -345,10 +345,16 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def seed_evidence(receipt_id, verification, node_id) do
     if Ledger.enabled?() do
-      with :ok <- evidence_binding_ok?(verification, node_id),
-           {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
+      with :ok <- Registry.ensure_tables(),
            :ok <- Store.ensure_tables(),
-           :ok <- Registry.ensure_tables(),
+           :ok <- evidence_binding_ok?(verification, node_id),
+           {:ok, previous} <- seed_previous(node_id),
+           :ok <-
+             reverify_evidence(verification, receipt_id, previous,
+               subject_pattern: seed_subject_pattern(verification["detail"])
+             ),
+           :ok <- checkpoint_writable?(node_id),
+           {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
            :ok <- Store.insert_outcome(validated),
            {:ok, _seeded} <-
              Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id),
@@ -367,6 +373,96 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       :ok
     end
   end
+
+  # The proven predecessor is read from the registry, never taken
+  # from the caller-built verification map (F-2).
+  defp seed_previous(node_id) do
+    case epoch_parts(node_id) do
+      {_stream, consumer} ->
+        case Registry.latest_checkpoint_for("sub-" <> consumer) do
+          {:ok, row} -> {:ok, row}
+          :none -> {:ok, nil}
+          {:error, _} -> {:error, :predecessor_unreadable}
+        end
+
+      nil ->
+        {:error, :evidence_not_bound_to_target}
+    end
+  end
+
+  defp seed_subject_pattern(detail) do
+    case detail && epoch_parts(detail["epoch_node_id"]) do
+      {stream, _consumer} ->
+        case Registry.fetch_stream(stream) do
+          {:ok, row} -> row["subject_pattern"]
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  # Refuse before writing any outcome/receipt when this epoch
+  # already has a checkpoint row (F-3: no orphaned pass evidence).
+  defp checkpoint_writable?(node_id) do
+    case Registry.fetch_checkpoint(node_id) do
+      {:ok, _existing} -> {:error, :checkpoint_already_recorded}
+      :none -> :ok
+      {:error, _} -> {:error, :checkpoint_unreadable}
+    end
+  end
+
+  @doc """
+  Re-run `verify/1` from the verification's own detail (claimed /
+  observed / window / binding) against the proven `previous`
+  checkpoint and require the recomputation to reproduce the
+  supplied verdict, checks, detail and checkpoint exactly.
+  `:ok | {:error, :evidence_not_reverified}` — a caller-forged
+  pass (invented or regressed sequences, flipped verdict) is
+  refused here, before any evidence is minted from it (F-2).
+  """
+  def reverify_evidence(verification, receipt_id, previous, opts \\ [])
+
+  def reverify_evidence(verification, receipt_id, previous, opts) when is_map(verification) do
+    detail = verification["detail"]
+
+    if is_map(detail) do
+      recomputed =
+        verify(%{
+          "stream_subject" => detail["stream_subject"],
+          "epoch_node_id" => detail["epoch_node_id"],
+          "subscription" => detail["subscription"],
+          "window_start" => detail["window_start"],
+          "window_end" => detail["window_end"],
+          "claimed" => %{
+            "stream_seq" => detail["claimed_stream_seq"],
+            "consumer_seq" => detail["claimed_consumer_seq"]
+          },
+          "observed" => %{
+            "stream_seq" => detail["observed_stream_seq"],
+            "consumer_seq" => detail["observed_consumer_seq"]
+          },
+          "subject_pattern" => Keyword.get(opts, :subject_pattern),
+          "previous" => previous,
+          "receipt_id" => receipt_id,
+          "at" => verification["at"] || detail["verified_at"]
+        })
+
+      if Enum.all?(~w(tool outcome verdict checks failing gap detail checkpoint at), fn key ->
+           verification[key] == recomputed[key]
+         end) do
+        :ok
+      else
+        {:error, :evidence_not_reverified}
+      end
+    else
+      {:error, :evidence_not_reverified}
+    end
+  end
+
+  def reverify_evidence(_verification, _receipt_id, _previous, _opts),
+    do: {:error, :evidence_not_reverified}
 
   # All binding/validation happens before any write; rows are then
   # written checkpoint-first so a duplicate/unproven row fails
@@ -397,24 +493,21 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def rollback_evidence(receipt_id, node_id) do
     if Ledger.enabled?() do
-      landed? =
+      # F-6: fail closed — only a positively-read, not-landed
+      # snapshot permits compensation. {:error, _} and :none refuse.
+      # F-3: a checkpoint row under a different receipt no longer
+      # blocks deleting *this* receipt's outcome/receipt (every
+      # delete below is scoped by receipt_id, so that row stands).
+      not_landed =
         case Ledger.fetch_snapshot(node_id) do
-          {:ok, snap} -> snap["status"] == "done" or snap["value"] == "landed"
+          {:ok, snap} -> not (snap["status"] == "done" or snap["value"] == "landed")
           _ -> false
         end
 
-      checkpoint =
-        case Registry.fetch_checkpoint(node_id) do
-          {:ok, row} -> row
-          _ -> nil
-        end
-
       cond do
-        landed? ->
-          {:refused, "epoch #{node_id} already landed; evidence is append-only"}
-
-        checkpoint && checkpoint["receipt_id"] != receipt_id ->
-          {:refused, "receipt #{receipt_id} is not bound to #{node_id}"}
+        not not_landed ->
+          {:refused,
+           "cannot prove #{node_id} is not landed (snapshot landed or unreadable); evidence is append-only"}
 
         true ->
           for sql <- [
@@ -481,10 +574,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             {:refused, "unreachable", machine}
 
           :ok ->
-            if not outcome_bound?(node_id, evidence_ref, opts) do
-              {:refused, "evidence outcome is not bound to node #{node_id}", machine}
-            else
-              land_on_machine(machine, evidence_ref, at)
+            cond do
+              not outcome_bound?(node_id, evidence_ref, opts) ->
+                {:refused, "evidence outcome is not bound to node #{node_id}", machine}
+
+              not live_checkpoint_bound?(node_id, evidence_ref) ->
+                {:refused, "no proven checkpoint row bound to #{node_id} under this evidence ref", machine}
+
+              true ->
+                land_on_machine(machine, evidence_ref, at)
             end
 
           {:refused, why} ->
@@ -523,6 +621,27 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           _ ->
             true
         end
+    end
+  end
+
+  # F-3 (live plane only): the ref must name this node's proven
+  # checkpoint row under the same receipt — an orphaned seeded pass
+  # with no matching (or a mismatched) checkpoint row cannot LAND.
+  # Plane-disabled pure seams keep the injected behaviour.
+  defp live_checkpoint_bound?(node_id, evidence_ref) do
+    if Ledger.enabled?() do
+      with id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref),
+           {:ok, row} <- Registry.fetch_checkpoint(node_id),
+           true <- row["receipt_id"] == id,
+           true <- is_integer(row["stream_seq"]) and is_integer(row["consumer_seq"]),
+           {_stream, consumer} <- epoch_parts(node_id),
+           true <- row["subscription"] == "sub-" <> consumer do
+        true
+      else
+        _ -> false
+      end
+    else
+      true
     end
   end
 

@@ -157,6 +157,39 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert validated["score"] == 1.0
   end
 
+  test "F-2: reverify_evidence reproduces a genuine pass and refuses forged/regressed ones" do
+    v = Checkpoint.verify(input(%{"receipt_id" => "currents-ckpt-r1"}))
+    assert :ok = Checkpoint.reverify_evidence(v, "currents-ckpt-r1", nil)
+
+    forged_detail = put_in(v["detail"]["observed_consumer_seq"], 999)
+    forged = %{v | "detail" => forged_detail, "checkpoint" => put_in(v["checkpoint"]["consumer_seq"], 999)}
+    assert {:error, :evidence_not_reverified} = Checkpoint.reverify_evidence(forged, "currents-ckpt-r1", nil)
+
+    flipped = %{v | "verdict" => "pass", "outcome" => "pass"}
+    regressed = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 500, "consumer_seq" => 50},
+                                          "observed" => %{"stream_seq" => 500, "consumer_seq" => 50},
+                                          "window_end" => 50, "receipt_id" => "currents-ckpt-r2"}))
+    assert regressed["verdict"] == "fail"
+    assert {:error, :evidence_not_reverified} =
+             Checkpoint.reverify_evidence(%{regressed | "verdict" => "pass", "outcome" => "pass"}, "currents-ckpt-r2", nil)
+    _ = flipped
+
+    later =
+      Checkpoint.verify(
+        input(%{
+          "previous" => %{"consumer_seq" => 100},
+          "window_start" => 100,
+          "window_end" => 140,
+          "claimed" => %{"stream_seq" => 640, "consumer_seq" => 140},
+          "observed" => %{"stream_seq" => 640, "consumer_seq" => 140},
+          "receipt_id" => "currents-ckpt-r3"
+        })
+      )
+
+    assert :ok = Checkpoint.reverify_evidence(later, "currents-ckpt-r3", %{"consumer_seq" => 100})
+    assert {:error, :evidence_not_reverified} = Checkpoint.reverify_evidence(later, "currents-ckpt-r3", nil)
+  end
+
   # ----------------------------------------------------------------
   # [PROPOSED] checkpoint monotonicity — domain check, not kernel law
 
