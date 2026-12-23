@@ -764,7 +764,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           # unlanded row itself — reseeding this epoch (after the
           # fresh trusted read below) supersedes and rolls back the
           # orphaned evidence in checkpoint_writable?/1.
-          {:ok, row} when row["epoch_node_id"] == node_id ->
+          {:ok, %{"epoch_node_id" => ^node_id} = row} ->
             if non_neg_int?(row["consumer_seq"]) do
               case Registry.predecessor_for(sub, row["consumer_seq"], node_id) do
                 {:ok, previous} ->
