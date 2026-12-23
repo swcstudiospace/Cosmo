@@ -413,4 +413,9 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   test "F-55: seed_capability is nil for unknown receipt; rollback/2 needs a capability live" do
     assert Checkpoint.seed_capability("no-such-receipt") == nil
   end
+
+  test "F-76: an arbitrary caller-supplied fun is not a trusted observer" do
+    refute Checkpoint.trusted_observer?(fn _ -> %{} end)
+    refute Checkpoint.trusted_observer?(nil)
+  end
 end

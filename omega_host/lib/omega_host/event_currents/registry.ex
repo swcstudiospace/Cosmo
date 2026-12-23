@@ -1,7 +1,7 @@
 defmodule OmegaHost.EventCurrents.Registry do
   @moduledoc """
   The Event Currents Continuum's registry store (W1 design §3): the
-  two additive ledger tables the currents add to the kernel's four.
+  three additive ledger tables the currents add to the kernel's four.
 
   The kernel schema rule is obeyed (SPEC §9, the Learning Store's
   pattern): **additive only** — new tables, never altered columns on
@@ -21,9 +21,14 @@ defmodule OmegaHost.EventCurrents.Registry do
       §2). A checkpoint row is written only for a checkpoint the
       independent verifier proved (see
       `OmegaHost.EventCurrents.Checkpoint`).
+    * `continuum_current_seed_caps` — persisted sha256 of the
+      per-evidence seed capability (receipt_id, node_id), so seeded
+      evidence can be rolled back cross-process only by its holder.
 
-  Both tables are **insert-only**: this module exposes no update and
-  no delete. The registry is append-only like the ledger it sits
+  The evidence tables are **insert-only**: no update or delete is
+  exposed for streams/checkpoints. The sole delete is
+  `delete_seed_cap/1`, removing a consumed seed capability on
+  rollback. The registry is append-only like the ledger it sits
   beside (conformance K2). Timestamps are host-supplied ISO-8601
   strings, the ledger's standing convention.
   """

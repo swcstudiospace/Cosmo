@@ -248,7 +248,7 @@ defmodule OmegaHost.EventCurrents do
       end
 
     row = Registry.stream_row(attrs)
-    persist = Keyword.get(opts, :persist_fun, &default_define_stream/1)
+    persist = Keyword.get(opts, :persist_fun, fn row -> default_define_stream(row, opts) end)
 
     case persist.(row) do
       :ok -> {:ok, row}
@@ -263,17 +263,42 @@ defmodule OmegaHost.EventCurrents do
     end
   end
 
-  defp default_define_stream(row) do
+  defp default_define_stream(row, opts \\ []) do
     # Insert the registry row first: a failure (incl. already-defined)
     # leaves no graph/policy/receipt side effects behind, and nothing
     # is compensated — a duplicate define must preserve the
     # pre-existing stream definition and its receipt (F-1).
     with :ok <- Registry.ensure_tables(),
+         :ok <- owner_authenticated?(row, opts),
          :ok <- stream_absent(row["stream_id"]),
          :ok <- Registry.insert_stream(row) do
       define_stream_side_effects(row)
     else
       {:error, _} = error -> error
+    end
+  end
+
+  # F-78: live definition requires authentication separate from the
+  # self-asserted owner string: opts[:owner_token] must hash to the
+  # host-configured sha256 for that owner, and when the host config
+  # names an authorised owner for this stream_id it must match.
+  defp owner_authenticated?(row, opts) do
+    if Ledger.enabled?() do
+      token = Keyword.get(opts, :owner_token)
+      credentials = Application.get_env(:omega_host, :event_currents_owner_credentials, %{})
+      stream_owners = Application.get_env(:omega_host, :event_currents_stream_owners, %{})
+      stored = is_map(credentials) && credentials[row["owner"]]
+      authorised = is_map(stream_owners) && stream_owners[row["stream_id"]]
+
+      cond do
+        not (is_binary(token) and token != "") -> {:error, :stream_owner_unauthenticated}
+        not (is_binary(stored) and Regex.match?(~r/^[0-9a-f]{64}$/, stored)) -> {:error, :stream_owner_unauthenticated}
+        not (is_nil(authorised) or authorised == row["owner"]) -> {:error, :stream_owner_unauthenticated}
+        Base.encode16(:crypto.hash(:sha256, token), case: :lower) == stored -> :ok
+        true -> {:error, :stream_owner_unauthenticated}
+      end
+    else
+      :ok
     end
   end
 
@@ -579,9 +604,10 @@ defmodule OmegaHost.EventCurrents do
       Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
         Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
-    if is_nil(fun) or not is_function(fun) do
+    if is_nil(fun) or not is_function(fun) or
+         (Ledger.enabled?() and not Checkpoint.trusted_observer?(fun)) do
       {:refused,
-       "independent verifier position read required: supply :observe_fun; " <>
+       "independent verifier position read required: supply the host-configured trusted :observe_fun; " <>
          "a caller-supplied \"observed\" position is never trusted"}
     else
       result =
@@ -735,7 +761,7 @@ defmodule OmegaHost.EventCurrents do
         caller = input["previous"]
 
         if is_nil(caller) or
-             (not is_nil(previous) and caller["consumer_seq"] == previous["consumer_seq"] and
+             (is_map(caller) and caller["consumer_seq"] == previous["consumer_seq"] and
                 caller["epoch_node_id"] in [nil, previous["epoch_node_id"]]) do
           {:ok, Map.put(input, "previous", previous)}
         else
@@ -822,10 +848,14 @@ defmodule OmegaHost.EventCurrents do
         "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(gid)}'"
       ]
 
-    # F-58: never delete the definition under proven progress.
+    # F-58/F-79: never delete under proven progress; escape LIKE
+    # wildcards (`_` is a valid segment char) like scoped queries do.
+    escaped_stream =
+      stream_id |> String.replace("\\", "\\\\") |> String.replace("%", "\\%") |> String.replace("_", "\\_")
+
     in_use? =
       case Ledger.query(
-             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE epoch_node_id LIKE #{Ledger.esc("event-currents/" <> stream_id <> "/%") |> then(&"\'" <> &1 <> "\'")}"
+             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE epoch_node_id LIKE '#{Ledger.esc("event-currents/" <> escaped_stream <> "/%")}' ESCAPE '\\'"
            ) do
         {:ok, [[count]]} when is_integer(count) -> count > 0
         {:ok, [[count]]} -> to_string(count) not in ["0", ""]

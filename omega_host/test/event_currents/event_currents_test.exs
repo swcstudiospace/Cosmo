@@ -112,6 +112,7 @@ defmodule OmegaHost.EventCurrentsTest do
              EventCurrents.define_stream(
                %{
                  "stream_id" => "orders",
+                 "owner" => "orders-team",
                  "subject_pattern" => "orders.>",
                  "schema_path" => "schemas/orders/events.json",
                  "schema_content" => content,
@@ -136,6 +137,7 @@ defmodule OmegaHost.EventCurrentsTest do
              EventCurrents.define_stream(
                %{
                  "stream_id" => "x",
+                 "owner" => "x-team",
                  "schema_path" => "schemas/x.json",
                  "schema_content" => content,
                  "schema_ref" => "fabricated sha256:deadbeef",
@@ -201,7 +203,7 @@ defmodule OmegaHost.EventCurrentsTest do
   test "F-2/F-3: absent schema_content drops caller digest; bad observer arity/exception refuses" do
     assert {:ok, row} =
              EventCurrents.define_stream(
-               %{"stream_id" => "y", "schema_path" => "schemas/y.json", "schema_sha256" => String.duplicate("a", 64)},
+               %{"stream_id" => "y", "owner" => "y-team", "schema_path" => "schemas/y.json", "schema_sha256" => String.duplicate("a", 64)},
                persist_fun: fn _ -> :ok end
              )
 
@@ -211,15 +213,23 @@ defmodule OmegaHost.EventCurrentsTest do
     assert why =~ "position read failed"
     assert {:refused, why2} = EventCurrents.verify_and_land_epoch(@epoch, input, observe_fun: fn _ -> raise "boom" end)
     assert why2 =~ "position read failed"
+    # F-75: a bare-map observer satisfies the first read (same contract
+    # as {:ok, map}); plane-disabled it then reaches seeding.
+    assert {:error, :ledger_disabled} =
+             EventCurrents.verify_and_land_epoch(
+               @epoch,
+               %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}, "window_start" => 0, "window_end" => 1},
+               observe_fun: fn _ -> %{"stream_seq" => 1, "consumer_seq" => 1} end
+             )
   end
 
   # ----------------------------------------------------------------
   # Registry shape: additive DDL, insert-only surface
 
-  test "registry DDL is exactly the two additive tables, IF NOT EXISTS, no alterations" do
+  test "registry DDL is exactly the three additive tables, IF NOT EXISTS, no alterations" do
     ddl = Registry.ddl()
-    assert length(ddl) == 2
-    assert Registry.tables() == ["continuum_current_streams", "continuum_current_checkpoints"]
+    assert length(ddl) == 3
+    assert Registry.tables() == ["continuum_current_streams", "continuum_current_checkpoints", "continuum_current_seed_caps"]
 
     for stmt <- ddl do
       assert stmt =~ "CREATE TABLE IF NOT EXISTS"
@@ -230,14 +240,16 @@ defmodule OmegaHost.EventCurrentsTest do
     assert Enum.at(ddl, 0) =~ "continuum_current_streams"
     assert Enum.at(ddl, 1) =~ "continuum_current_checkpoints"
     assert Enum.at(ddl, 1) =~ "UNIQUE (subscription, consumer_seq)"
+    assert Enum.at(ddl, 2) =~ "continuum_current_seed_caps"
   end
 
-  test "registry surface is insert-only: no update or delete functions exist" do
+  test "registry evidence surface is insert-only: no updates; sole delete is delete_seed_cap/1" do
     names = Registry.__info__(:functions) |> Enum.map(fn {name, _arity} -> Atom.to_string(name) end)
     assert "insert_stream" in names
     assert "insert_checkpoint" in names
+    assert "delete_seed_cap" in names
     refute Enum.any?(names, &String.starts_with?(&1, "update"))
-    refute Enum.any?(names, &String.starts_with?(&1, "delete"))
+    refute Enum.any?(names -- ["delete_seed_cap"], &String.starts_with?(&1, "delete"))
   end
 
   test "registry row builders carry the design's columns" do
@@ -426,7 +438,7 @@ defmodule OmegaHost.EventCurrentsTest do
              )
 
     assert {:error, :invalid_schema_path} =
-             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_content" => "{}"}, persist_fun: fn _ -> :ok end)
+             EventCurrents.define_stream(%{"stream_id" => "orders", "owner" => "orders-team", "schema_content" => "{}"}, persist_fun: fn _ -> :ok end)
 
     assert {:error, :invalid_schema_path} =
              EventCurrents.define_stream(%{"stream_id" => "orders", "schema_path" => 123}, persist_fun: fn _ -> :ok end)
@@ -464,7 +476,7 @@ defmodule OmegaHost.EventCurrentsTest do
   test "F-44/F-48/F-50: reference-only schema keeps binding; bad retention/owner/defined_at rejected early; negative predecessor seq fails closed" do
     assert {:error, :invalid_retention} = EventCurrents.define_stream(%{"stream_id" => "z", "retention" => 123}, persist_fun: fn _ -> :ok end)
     assert {:error, :invalid_owner} = EventCurrents.define_stream(%{"stream_id" => "z", "owner" => 123}, persist_fun: fn _ -> :ok end)
-    assert {:error, :invalid_defined_at} = EventCurrents.define_stream(%{"stream_id" => "z", "defined_at" => 123}, persist_fun: fn _ -> :ok end)
+    assert {:error, :invalid_defined_at} = EventCurrents.define_stream(%{"stream_id" => "z", "owner" => "z-team", "defined_at" => 123}, persist_fun: fn _ -> :ok end)
     assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", -5, @epoch)
     assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", "-5", @epoch)
   end

@@ -416,15 +416,26 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
              {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
              :ok <- seed_preflight_ok?(verification, {:ok, previous}) do
           case write_evidence(receipt_id, verification, node_id, validated) do
-            {:ok, _written} ->
+            {:ok, written} ->
               # F-33/F-55: mint an unguessable per-evidence capability;
               # persist only its hash so rollback works cross-process.
               capability = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
               Process.put({:currents_seeded_evidence, receipt_id}, {node_id, capability})
 
               case Registry.store_seed_cap(receipt_id, node_id, capability) do
-                :ok -> :ok
-                {:error, _} = e -> e
+                :ok ->
+                  :ok
+
+                {:error, _} = e ->
+                  # F-74: never leave landable evidence behind when the
+                  # seed-cap persist fails — compensate this call's rows.
+                  Process.delete({:currents_seeded_evidence, receipt_id})
+
+                  case do_rollback_evidence(receipt_id, node_id, written) do
+                    :ok -> e
+                    {:error, _} = comp -> {:error, {:compensation_failed, e, comp}}
+                    {:refused, _} = comp -> {:error, {:compensation_failed, e, comp}}
+                  end
               end
 
             {:error, reason, written} ->
@@ -468,6 +479,16 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     end
   end
 
+  @doc false
+  # F-76: only the host/operator-configured observer fun is trusted
+  # live; a beneficiary-supplied fun is never independent proof.
+  def trusted_observer?(fun) when is_function(fun) do
+    trusted = Application.get_env(:omega_host, :event_currents_observer_fun)
+    is_function(trusted) and trusted == fun
+  end
+
+  def trusted_observer?(_fun), do: false
+
   # Minting evidence requires an independent position read agreeing
   # with the verification detail — a caller-built map alone never
   # suffices on the live plane (F-15).
@@ -476,7 +497,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
         Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
-    if is_function(fun) do
+    if is_function(fun) and trusted_observer?(fun) do
       detail = verification["detail"] || %{}
 
       # F-42: hand the observer no claimed/observed positions to
@@ -501,11 +522,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           kind, term -> {:error, {:observer_caught, kind, term}}
         end
 
-      # F-54: live seeding requires a tagged {:ok, observed} read from
-      # the trusted plane reader — a bare map echoing the detail is refused.
+      # F-75: accept the same contract as independent_observed/3 —
+      # a bare map or {:ok, map} from the trusted observer.
       observed =
         case result do
           {:ok, %{} = observed} -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
+          %{} = observed -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
           _ -> nil
         end
 
@@ -524,7 +546,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           :ok
       end
     else
-      {:error, :independent_position_read_required}
+      if is_function(fun),
+        do: {:error, :independent_observer_untrusted},
+        else: {:error, :independent_position_read_required}
     end
   end
 
@@ -825,6 +849,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         (is_nil(expected_ref) or expected_ref in (row["evidence_refs"] || []))
 
     cond do
+      is_nil(row) -> :ok
       not valid? -> {:error, :outcome_restore_invalid}
       match?({:ok, _existing}, Store.fetch_outcome(receipt_id)) -> :ok
       true ->
@@ -856,6 +881,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               detail["window_end"] == detail["observed_consumer_seq"]))
 
     cond do
+      is_nil(row) -> :ok
       not valid? -> {:error, :receipt_restore_invalid}
       match?({:ok, _existing}, Ledger.fetch_receipt(row["receipt_id"])) -> :ok
       true ->
