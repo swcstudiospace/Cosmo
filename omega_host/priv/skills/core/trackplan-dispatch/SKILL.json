@@ -30,22 +30,19 @@
     "source_bytes": 15207,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
+  "referenced_files": [],
+  "links": [
     {
-      "path": "../gotxcot-uplift/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/gotxcot-uplift"
     },
     {
-      "path": "../verification-receipts/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/verification-receipts"
     },
     {
-      "path": "../greptile-merge-gate/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/greptile-merge-gate"
     }
-  ],
-  "links": []
+  ]
 }

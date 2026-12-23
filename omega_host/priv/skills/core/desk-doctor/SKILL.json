@@ -29,12 +29,11 @@
     "source_bytes": 5554,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
+  "referenced_files": [],
+  "links": [
     {
-      "path": "../desk-bootstrap/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/desk-bootstrap"
     }
-  ],
-  "links": []
+  ]
 }

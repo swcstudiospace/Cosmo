@@ -24,12 +24,11 @@
     "source_bytes": 2990,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
+  "referenced_files": [],
+  "links": [
     {
-      "path": "../verification-receipts/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/verification-receipts"
     }
-  ],
-  "links": []
+  ]
 }

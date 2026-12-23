@@ -115,7 +115,7 @@ All 111 carried skills converted to the SKILL.json shape and the
   of this change): `skills_test.exs` (`core/omega-prime` →
   `core/prime`) and `bounded_surface_test.exs` (`commands/audit` id,
   path, sha256, bytes). No other test was touched; no test weakened.
-- **Gates (worktree, Texas):** `mix test` exit 0 — 250 passed;
+- **Gates (worktree, Texas):** `mix test` exit 0 — 255 passed (suite grew across review rounds: manifest/SKILL.json agreement, legacy-id resolution, generator refusal cases);
   `cargo test` (native/omega_native) exit 0 — 1 passed.
 - **Production is NOT relaunched in this wave.** The converted tree
   reaches production only through the normal post-merge relaunch

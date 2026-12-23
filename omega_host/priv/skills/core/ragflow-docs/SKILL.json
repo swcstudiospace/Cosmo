@@ -26,17 +26,15 @@
     "source_bytes": 6544,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
+  "referenced_files": [],
+  "links": [
     {
-      "path": "../desk-gateway/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/desk-gateway"
     },
     {
-      "path": "../verification-receipts/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/verification-receipts"
     }
-  ],
-  "links": []
+  ]
 }

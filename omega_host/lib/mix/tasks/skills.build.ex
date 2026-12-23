@@ -86,7 +86,9 @@ defmodule Mix.Tasks.Skills.Build do
             raise "skills.build --check: manifest on disk disagrees with the tree at #{root} (#{length(entries)} files found) — run `mix skills.build`"
 
           true ->
-            Mix.shell().info("skills.build --check: manifest agrees with #{length(entries)} files under #{root}")
+            Mix.shell().info(
+              "skills.build --check: manifest agrees with #{length(entries)} files under #{root}"
+            )
         end
 
       not force and is_integer(expected) and expected != length(entries) ->
@@ -172,6 +174,15 @@ defmodule Mix.Tasks.Skills.Build do
     skill_dir = Path.expand(skill_dir)
 
     for entry_ref <- referenced do
+      # A bare string that is absolute or escaping is diagnosed as a
+      # relative-path violation before the malformed-shape error
+      # (Path.type/1 is not guard-safe, so this runs in the body).
+      if is_binary(entry_ref) and
+           (Path.type(entry_ref) == :absolute or entry_ref == ".." or
+              String.starts_with?(entry_ref, "../")) do
+        raise "skill at #{rel} referenced_files entry #{inspect(entry_ref)} must be a relative path inside the skills tree"
+      end
+
       case entry_ref do
         %{"path" => path} when is_binary(path) ->
           expanded = Path.expand(path, skill_dir)
@@ -197,15 +208,6 @@ defmodule Mix.Tasks.Skills.Build do
     end
 
     :ok
-  end
-
-  # Existing manifest entries ([] when absent/unreadable count nil
-  # is distinguished by existing_entries/1 returning nil).
-  defp existing_count(manifest_path) do
-    case existing_entries(manifest_path) do
-      nil -> nil
-      entries -> length(entries)
-    end
   end
 
   defp existing_entries(manifest_path) do

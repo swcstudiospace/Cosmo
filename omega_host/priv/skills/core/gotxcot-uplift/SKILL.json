@@ -28,12 +28,11 @@
     "source_bytes": 11198,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
+  "referenced_files": [],
+  "links": [
     {
-      "path": "../trackplan-dispatch/SKILL.json",
-      "role": "reference",
-      "required": false
+      "relation": "see-also",
+      "skill": "core/trackplan-dispatch"
     }
-  ],
-  "links": []
+  ]
 }

@@ -52,12 +52,12 @@
       "sha256": "a3008d23d7112cf42c22ce347709985d29ba599d0d960cc71a03ad21b1ae8331"
     },
     {
-      "bytes": 1153,
+      "bytes": 1159,
       "id": "commands/desk-lead",
       "name": "desk-lead",
       "pack": "commands",
       "path": "commands/desk-lead/SKILL.json",
-      "sha256": "4b17a043fa5b7a6f4a41f32c9fb55ef80198d7cdf37e667bf7b4871b3c3e7365"
+      "sha256": "64c7c937177e72feffd14b69176cdd7cbf03bbe3beb4fa2d5c9bfd692121fafa"
     },
     {
       "bytes": 1016,
@@ -132,12 +132,12 @@
       "sha256": "0d07633825e772c6f161ee41b7fe6a65e18a540fb0569bd0ee7c46ff0f37de1d"
     },
     {
-      "bytes": 1215,
+      "bytes": 1221,
       "id": "commands/ultrathink-routine",
       "name": "ultrathink-routine",
       "pack": "commands",
       "path": "commands/ultrathink-routine/SKILL.json",
-      "sha256": "626d880d14aa1300fefe609f5693d97e09a82d00b24ff33b9d27ac81fa6a6ea4"
+      "sha256": "ec1b3edabd35180696aaaa8e8384a60b002353bb9977719bc770b707689ff433"
     },
     {
       "bytes": 1210,
@@ -212,12 +212,12 @@
       "sha256": "75354e878e18a6534f2fa746890724904382948e0611409a5091bf7a0c0e86fd"
     },
     {
-      "bytes": 6701,
+      "bytes": 6671,
       "id": "core/desk-doctor",
       "name": "desk-doctor",
       "pack": "core",
       "path": "core/desk-doctor/SKILL.json",
-      "sha256": "76396832d1a408d705bba2f1f30253e36230ae7d24ecb4bbca17b494e505f552"
+      "sha256": "5837f7247b3c1d6b7952abf26205c5eb57c5a37c473ab1330a6778a73ac59a7f"
     },
     {
       "bytes": 12330,
@@ -236,20 +236,20 @@
       "sha256": "5f4874c15d6aaaa05472c1d28a97be83e97c7c4bc4a20a1a86b15d5f5d6ee79c"
     },
     {
-      "bytes": 12883,
+      "bytes": 12853,
       "id": "core/gotxcot-uplift",
       "name": "gotxcot-uplift",
       "pack": "core",
       "path": "core/gotxcot-uplift/SKILL.json",
-      "sha256": "4047b5fd0b4814b232d0e431ec25a400b530f7c432a96217199e812c517cfa29"
+      "sha256": "c9cb9f1750fa8e5f202bd60b6c2b130f7a765dc8a7c1b3aee89efdeaf369f55a"
     },
     {
-      "bytes": 4009,
+      "bytes": 3979,
       "id": "core/greptile-merge-gate",
       "name": "greptile-merge-gate",
       "pack": "core",
       "path": "core/greptile-merge-gate/SKILL.json",
-      "sha256": "23e3d162980cd6661d4d22cabbabcb02dbd49dd5726365b56f8c7f0b5403b368"
+      "sha256": "d1b71563ecd445d981409a4fb331d7e0aec0663081db10f24ef3816e440c1b76"
     },
     {
       "bytes": 11352,
@@ -292,12 +292,12 @@
       "sha256": "330ebae9bdb738511abb5bad23d4cdda20ecbc3c616ef18fbceee8ea41b3a480"
     },
     {
-      "bytes": 7748,
+      "bytes": 7688,
       "id": "core/ragflow-docs",
       "name": "ragflow-docs",
       "pack": "core",
       "path": "core/ragflow-docs/SKILL.json",
-      "sha256": "bf3791308d6e0ef05e48c8b7ab7681585c51ecb475d32eb7f45c46d91514583e"
+      "sha256": "e889821bbbaba6c44711d739c29991d8572bba833c7397fc5b0caf128ed47e17"
     },
     {
       "bytes": 12353,
@@ -356,12 +356,12 @@
       "sha256": "0f7820d10e790b2c44a47171471c15e31967d654e8712fbd19621b5bdc1df095"
     },
     {
-      "bytes": 17140,
+      "bytes": 17050,
       "id": "core/trackplan-dispatch",
       "name": "trackplan-dispatch",
       "pack": "core",
       "path": "core/trackplan-dispatch/SKILL.json",
-      "sha256": "36917c773f52c81e0977d13d7e3ecafdad1f6a3b340efdad24344e57b26c5b43"
+      "sha256": "76e1e76faac180327cfe4dda178f72bcff083f33a727e323bcdb642f0bc9f71d"
     },
     {
       "bytes": 3808,
@@ -492,20 +492,20 @@
       "sha256": "46624200476c74574fe347604d4b681910fdbcbf816509ccdde3d3554c58fc61"
     },
     {
-      "bytes": 16372,
+      "bytes": 16424,
       "id": "prompts/bot-00-prime",
       "name": "bot-00-prime",
       "pack": "prompts",
       "path": "prompts/bot-00-prime/SKILL.json",
-      "sha256": "54de657097206f04d82dc9cab17f5a48e8eff4bbae20fcfe1c2098ac475e9bf1"
+      "sha256": "c5f088fae3be9786fcf7cb3a9901cd1cdbf6fe4d5d64ed374f0ae97825c8681f"
     },
     {
-      "bytes": 15954,
+      "bytes": 16031,
       "id": "prompts/core-directives",
       "name": "core-directives",
       "pack": "prompts",
       "path": "prompts/core-directives/SKILL.json",
-      "sha256": "accd6918fac19d3e80d3ee54d6fa010b1f23e8cff3980451976cec29173794a1"
+      "sha256": "ec6066104a10471e14cd30a2568da6be4fba6b543f4562dc5008fe802b4a40f3"
     },
     {
       "bytes": 4941,
@@ -884,12 +884,12 @@
       "sha256": "7fe3668cd2379a5950580d070aed1f42f81a74946b5ed0b6008236b5b2072f32"
     },
     {
-      "bytes": 6600,
+      "bytes": 6659,
       "id": "roster/prime",
       "name": "prime",
       "pack": "roster",
       "path": "roster/prime/SKILL.json",
-      "sha256": "51ff0e5fd95cbe1463f14b2a2c2d46e48e8390b3b423ef76414845a680c43b6f"
+      "sha256": "3bc82f3602b6609e62bc976096de6bfa22d05458d97a2dff83a11ab6b905c20a"
     }
   ]
 }
