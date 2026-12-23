@@ -8,9 +8,6 @@ on 2026-12-23 and are recalled from the archive — see
 
 ## Live docs
 
-- [CI runner fleet](ci-runners.md) and
-  [CI runner repository setup](ci-runners-repo-setup.md) — the
-  estate's self-hosted runner pool and how a repo joins it.
 - [The omp-sandbox engine](omp-sandbox-engine.md) and
   [omp CLI agent in a Herdr pane](omp-cli-agent-herdr.md) — the
   sandbox engine in `omp-sandbox/`.

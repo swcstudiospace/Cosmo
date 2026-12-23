@@ -5,7 +5,7 @@ on:
   pull_request:
 
 # Runner: jobs run on the estate pool (the self-hosted runners that
-# serve the ubuntu-latest label; see omega-ci-smoke.yml). Node comes
+# serve the ubuntu-latest label). Node comes
 # from the runner image tool cache; installs land in the job HOME.
 # Fork pull requests never reach the pool (job-level same-repository guard).
 
