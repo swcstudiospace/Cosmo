@@ -439,7 +439,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           # The plaintext is returned only to this seeding caller.
           capability = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
 
-          case Registry.store_seed_cap(receipt_id, node_id, capability) do
+          case store_seed_cap(receipt_id, node_id, capability) do
             :ok ->
               case write_evidence(receipt_id, verification, node_id, validated, capability) do
                 {:ok, _written} ->
@@ -578,12 +578,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         "subscription" => detail["subscription"]
       }
 
-      # F-6: when the caller already read the trusted position (the
-      # facade's first read), verify against that read instead of
-      # re-reading a consumer that may have advanced in between.
-      # The trusted-fun check above still gates this path.
-      # F-2: never shortcut to a caller-supplied cached position —
-      # the trusted observer is always invoked for this seed.
+      # F-2: never shortcut to a caller-supplied cached position
+      # (:observed_position) — the trusted observer is always invoked
+      # for this seed and its fresh read is authoritative.
       result =
         try do
           case Function.info(fun, :arity) do
@@ -607,39 +604,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           _ -> nil
         end
 
-      # The facade's first trusted read (:observed_position, from
-      # this same trusted observer) stands when the observer now
-      # read at-or-ahead of it (the consumer advanced between the
-      # facade read and seeding) — the fresh read must not spuriously
-      # mismatch the verification detail. A fresh read that regresses
-      # or diverges still fails.
-      prior =
-        case Keyword.get(opts, :observed_position) do
-          %{} = prior -> Map.new(prior, fn {k, v} -> {to_string(k), v} end)
-          _ -> nil
-        end
-
-      # F-5: the facade's first trusted read (prior) is authoritative
-      # for this verification — when it exactly matches the detail,
-      # a fresh read that advanced/diverged since (consumer moved
-      # between reads) must not spuriously mismatch.
-      prior_matches? =
-        is_map(prior) and prior["stream_seq"] == detail["observed_stream_seq"] and
-          prior["consumer_seq"] == detail["observed_consumer_seq"] and
-          is_map(observed) and non_neg_int?(observed["stream_seq"]) and
-          non_neg_int?(observed["consumer_seq"]) and
-          is_integer(detail["observed_stream_seq"]) and
-          is_integer(detail["observed_consumer_seq"])
-
+      # F-2: a caller-supplied :observed_position is never
+      # authoritative over this fresh read — the fresh trusted-observer
+      # result must equal the verification detail.
       cond do
         is_nil(observed) ->
           {:error, :independent_position_unreadable}
 
         not (non_neg_int?(observed["stream_seq"]) and non_neg_int?(observed["consumer_seq"])) ->
           {:error, :observed_position_mismatch}
-
-        prior_matches? ->
-          :ok
 
         observed["stream_seq"] != detail["observed_stream_seq"] or
             observed["consumer_seq"] != detail["observed_consumer_seq"] ->
@@ -861,6 +834,28 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
   def consume_seed_capability(receipt_id), do: consume_seed_capability(receipt_id, nil)
 
+  # F-1: the only place a seed capability is minted — inside
+  # seed_evidence/4, after its trusted-observer checks. Persist only
+  # sha256(capability); a conflicting existing cap is never
+  # overwritten (F-9/F-55).
+  defp store_seed_cap(receipt_id, node_id, capability) do
+    hash = Base.encode16(:crypto.hash(:sha256, capability), case: :lower)
+
+    with :ok <-
+           Ledger.exec(
+             "INSERT INTO continuum_current_seed_caps (receipt_id, node_id, cap_hash) VALUES (" <>
+               "#{lit(receipt_id)}, #{lit(node_id)}, #{lit(hash)}) " <>
+               "ON CONFLICT(receipt_id) DO NOTHING"
+           ) do
+      case Ledger.query(
+             "SELECT cap_hash FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
+           ) do
+        {:ok, [[stored]]} -> if Registry.secure_equal?(to_string(stored), hash), do: :ok, else: {:error, :seed_cap_conflict}
+        _ -> {:error, :seed_cap_conflict}
+      end
+    end
+  end
+
   defp capability_node(receipt_id) do
     case Ledger.query("SELECT node_id FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)}") do
       {:ok, [[node_id]]} -> to_string(node_id)
@@ -974,11 +969,32 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           do: [],
           else: deletes |> Enum.map(&Ledger.exec/1) |> Enum.reject(&(&1 == :ok))
 
+      # F-3: a successor seeded after the pre-check blocks the
+      # checkpoint DELETE (zero rows, exec :ok) after outcome/receipt
+      # already went — never report :ok (which would consume the cap
+      # and strand the successor's predecessor proof). Restore the
+      # deleted outcome/receipt and refuse instead.
+      checkpoint_blocked? =
+        written.checkpoint && not is_nil(captured) &&
+          case Registry.fetch_checkpoint(node_id) do
+            {:ok, row} -> row["receipt_id"] == receipt_id
+            _ -> false
+          end
+
       cond do
         successor_seeded? ->
           {:refused, "cannot rollback #{node_id}: a successor checkpoint was already seeded against it; evidence is append-only"}
 
         failures != [] -> {:error, {:rollback_failed, length(failures)}}
+        checkpoint_blocked? ->
+          case restore_evidence(captured_outcome, captured_receipt, captured, receipt_id, node_id, written) do
+            :ok ->
+              if not_landed?(node_id),
+                do: {:refused, "cannot rollback #{node_id}: a successor checkpoint was already seeded against it; evidence is append-only"},
+                else: {:error, :landed_during_rollback}
+
+            {:error, _} = error -> error
+          end
         not not_landed?(node_id) ->
           # F-34: restore outcome + receipt + checkpoint and surface
           # any restoration failure instead of masking it.

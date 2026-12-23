@@ -753,9 +753,6 @@ defmodule OmegaHost.EventCurrents do
                   Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
               seed_opts = if is_function(observe_fun), do: [observe_fun: observe_fun], else: []
-              # F-6: forward the first (trusted) read so seeding does
-              # not re-read a consumer that may have advanced since.
-              seed_opts = if is_map(input["observed"]), do: Keyword.put(seed_opts, :observed_position, input["observed"]), else: seed_opts
 
               with {:ok, seed_capability} <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do

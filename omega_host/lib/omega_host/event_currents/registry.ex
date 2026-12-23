@@ -146,24 +146,10 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   def secure_equal?(_, _), do: false
 
-  @doc "Persist sha256(capability) for a seeded receipt so rollback authorization works cross-process (F-55). A conflicting existing cap is never overwritten (F-9)."
-  def store_seed_cap(receipt_id, node_id, capability) do
-    hash = Base.encode16(:crypto.hash(:sha256, capability), case: :lower)
-
-    with :ok <-
-           Ledger.exec(
-             "INSERT INTO continuum_current_seed_caps (receipt_id, node_id, cap_hash) VALUES (" <>
-               "#{lit(receipt_id)}, #{lit(node_id)}, #{lit(hash)}) " <>
-               "ON CONFLICT(receipt_id) DO NOTHING"
-           ) do
-      case Ledger.query(
-             "SELECT cap_hash FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
-           ) do
-        {:ok, [[stored]]} -> if secure_equal?(to_string(stored), hash), do: :ok, else: {:error, :seed_cap_conflict}
-        _ -> {:error, :seed_cap_conflict}
-      end
-    end
-  end
+  # F-1: there is deliberately no public function to mint a seed cap
+  # here — a capability is minted only inside
+  # `Checkpoint.seed_evidence/4`, after its trusted-observer checks,
+  # so no caller can self-authorize the seed-cap gate.
 
   @doc "True when a seed cap row exists for this receipt/node (distinguishes no-row from a mismatched cap, F-9)."
   def seed_cap_registered?(receipt_id, node_id) do
@@ -650,8 +636,20 @@ defmodule OmegaHost.EventCurrents.Registry do
   end
 
   defp scoped_subscription_sql(subscription, epoch_hint) do
-    forms = Enum.uniq([subscription, bare_subscription(subscription)])
     bare = bare_subscription(subscription)
+    # F-43: epoch hint stream is mandatory/authoritative when present.
+    stream = stream_hint(epoch_hint) || stream_hint(subscription)
+
+    # F-4: expand a bare sub-<consumer> to the hinted stream's full
+    # form so canonical checkpoint rows (subscription =
+    # event-currents/<stream>/sub-<consumer>) match, not only legacy
+    # bare rows.
+    full_form =
+      if is_binary(stream) and valid_segment?(stream) and is_binary(bare),
+        do: ["event-currents/#{stream}/#{bare}"],
+        else: []
+
+    forms = Enum.uniq([subscription, bare] ++ full_form)
 
     # F-4: a bare `sub-<consumer>` carries no stream, so it can
     # never be stream-scoped — matching full-form rows by suffix
@@ -663,8 +661,6 @@ defmodule OmegaHost.EventCurrents.Registry do
         is_nil(stream_hint(epoch_hint)) and valid_segment?(bare)
 
     sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
-    # F-43: epoch hint stream is mandatory/authoritative when present.
-    stream = stream_hint(epoch_hint) || stream_hint(subscription)
 
     cond do
       bare_unscoped? ->

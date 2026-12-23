@@ -1,19 +1,19 @@
 {
-  "briefHash": "2aeeb44cb8cfa3c03c9102105dfa4dc8b01e397aacd70b6792ce78dfdbd6af30",
+  "briefHash": "e903e2a427871a0c3424fc603f4dd0d29b54820eab868a7854fc29c285c829b7",
   "verdict": {
-    "briefHash": "2aeeb44cb8cfa3c03c9102105dfa4dc8b01e397aacd70b6792ce78dfdbd6af30",
+    "briefHash": "e903e2a427871a0c3424fc603f4dd0d29b54820eab868a7854fc29c285c829b7",
     "repo": "swcstudiospace/Cosmo",
     "pr": 203,
-    "headSha": "777dce2d1bd93cbe5ecce63402a88f454e2f2233",
+    "headSha": "73b302c07818c820e92067d8b5904b0d30d2a68b",
     "round": 1,
     "score": {
-      "score": 1,
+      "score": 0.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 3,
-      "openMinors": 2,
+      "openMinors": 3,
       "openNits": 0,
-      "minorDeduction": 1,
+      "minorDeduction": 1.5,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "777dce2d1bd93cbe5ecce63402a88f454e2f2233",
+        "headSha": "73b302c07818c820e92067d8b5904b0d30d2a68b",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "Security (major): Registry.store_seed_cap/3 is public and ungated, so any co-resident caller can register a known capability for an arbitrary receipt/epoch, assemble mutually consistent outcome/receip",
-        "body": "Security (major): Registry.store_seed_cap/3 is public and ungated, so any co-resident caller can register a known capability for an arbitrary receipt/epoch, assemble mutually consistent outcome/receipt rows (Store.insert_outcome/1, Driver.seed_receipt/5, pure Checkpoint.verify/1), and pass Registry.insert_checkpoint/1 because seed_cap_authorized?/2 only checks the cap table; EventCurrents reverified_checkpoint/3 then only recomputes verify/1 from the frozen receipt detail with no trusted-observer re-read, so a forged epoch can LAND and poison successors. Cap minting is not actually gated to the trusted-observer-checked Checkpoint.seed_evidence/4 path.",
+        "title": "Security (major): Registry.store_seed_cap/3 in registry.ex is a public unauthenticated def that INSERTs any caller-chosen capability hash (ON CONFLICT DO NOTHING only protects a pre-existing cap), and",
+        "body": "Security (major): Registry.store_seed_cap/3 in registry.ex is a public unauthenticated def that INSERTs any caller-chosen capability hash (ON CONFLICT DO NOTHING only protects a pre-existing cap), and Registry.insert_checkpoint/1 seed_cap_authorized?/2 only checks that stored hash. A co-resident caller can therefore mint its own cap for a fresh receipt_id and insert a checkpoint backed only by mutually-consistent forged outcome/receipt rows written via the public Store.insert_outcome/1 and Driver.seed_receipt/4 seams used by Checkpoint.write_evidence/5, bypassing Checkpoint.seed_evidence/4 independent_position_ok?/4 entirely; seed_previous/1 and real_previous then trust that row via Registry.proven_predecessor?/1 (mutual outcome/receipt binding only, no fresh observer or landed check) as the successor predecessor, permanently poisoning monotonicity because checkpoints are append-only and rollback requires the attacker-chosen capability.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "777dce2d1bd93cbe5ecce63402a88f454e2f2233",
+        "headSha": "73b302c07818c820e92067d8b5904b0d30d2a68b",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "Correctness: Registry.latest_checkpoint_for/1 and checkpoints_for/2 called with a bare sub-<consumer> match canonical full-form rows on every stream via scoped_subscription_sql/2's suffix clause with ",
-        "body": "Correctness: Registry.latest_checkpoint_for/1 and checkpoints_for/2 called with a bare sub-<consumer> match canonical full-form rows on every stream via scoped_subscription_sql/2's suffix clause with no stream hint, so the returned latest predecessor can come from a different stream sharing the consumer name instead of being stream-scoped or refused as ambiguous.",
+        "title": "Security/correctness (major): Checkpoint.independent_position_ok?/3 accepts a caller-supplied :observed_position opt and its prior_matches? branch returns :ok when that map matches the verification de",
+        "body": "Security/correctness (major): Checkpoint.independent_position_ok?/3 accepts a caller-supplied :observed_position opt and its prior_matches? branch returns :ok when that map matches the verification detail for any valid fresh observer map, without comparing the fresh result to the detail/prior or enforcing the commented at-or-ahead/no-regression condition. Checkpoint.seed_evidence/4 is public and Checkpoint.configured_observer_fun/0 publicly returns the trusted fun, so a direct caller can pass observe_fun: configured_observer_fun() plus a spoofed observed_position equal to a forged claimed==observed detail; the real trusted observer is invoked but its divergent or regressed result is ignored, reverify_evidence/4 passes on the forged pure Checkpoint.verify/1 output, and seed_evidence/4 mints a real capability and writes the forged outcome, receipt and checkpoint row.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "777dce2d1bd93cbe5ecce63402a88f454e2f2233",
+        "headSha": "73b302c07818c820e92067d8b5904b0d30d2a68b",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "Correctness/security: Checkpoint.live_checkpoint_bound?/3 never inspects the outcome row's evidence_refs, and outcome_bound?/3 only requires checkpoint:<this-node>@consumer_seq=<digits> without bindin",
-        "body": "Correctness/security: Checkpoint.live_checkpoint_bound?/3 never inspects the outcome row's evidence_refs, and outcome_bound?/3 only requires checkpoint:<this-node>@consumer_seq=<digits> without binding the seq to the checkpoint row, so on the Checkpoint.land/3 live path an outcome citing this node at a different consumer_seq passes (unlike the exact bound_outcome?/3 check in EventCurrents.land/2).",
+        "title": "Correctness/security (major): Checkpoint.land/3 live branch live_checkpoint_bound?/3 only re-verifies the frozen receipt detail via reverify_evidence/4 against the predecessor and never performs the f",
+        "body": "Correctness/security (major): Checkpoint.land/3 live branch live_checkpoint_bound?/3 only re-verifies the frozen receipt detail via reverify_evidence/4 against the predecessor and never performs the fresh trusted-observer re-read that EventCurrents.land/2 reverified_checkpoint/3 -> fresh_position_ok/3 performs, with Checkpoint.verify_independent_position/3 deleting :observed_position to force that re-read. Forged or stale seeded evidence that is mutually bound therefore satisfies the public Checkpoint.land/3 live gate, including EventCurrents.drive_machine/5 LAND routing through it, even when the actual consumer position no longer matches the receipt detail.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,16 +76,16 @@
         "id": "F-4",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "777dce2d1bd93cbe5ecce63402a88f454e2f2233",
+        "headSha": "73b302c07818c820e92067d8b5904b0d30d2a68b",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_host/lib/omega_host/event_currents/registry.ex"
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
         },
-        "title": "Public Registry.store_seed_cap/3 lets a co-resident attacker mint the per-evidence capability that Registry.insert_checkpoint/1 requires live, so the seed-capability gate added to stop checkpoint squa",
-        "body": "Public Registry.store_seed_cap/3 lets a co-resident attacker mint the per-evidence capability that Registry.insert_checkpoint/1 requires live, so the seed-capability gate added to stop checkpoint squatting is self-authorizing: forged verifier outcome/receipt rows plus an attacker-chosen capability produce a proven checkpoint row and a forged LAND, after which latest_checkpoint_for/1 poisons successor seeding.\n\nChain: 1. Co-resident beneficiary picks a fresh receipt_id and calls Checkpoint.verify/1 with claimed==observed==window_end and previous set to the current latest row (read via Registry.latest_checkpoint_for/1), producing a self-consistent pass verification, detail and checkpoint row with window_start equal to the predecessor seq. 2. Attacker writes the outcome and receipt directly via the public Store.insert_outcome/1 (over Outcome.validate/Checkpoint.outcome_attrs output) and Driver.seed_receipt/4 seams used by Checkpoint.write_evidence/5, bypassing seed_evidence/4's independent_position_ok?/4 trusted-observer check entirely; reverify_evidence/4 is pure recomputation from the detail, so the forged detail reverifies. 3. Attacker calls the public Registry.store_seed_cap/3 with an attacker-chosen capability for that receipt/node (ON CONFLICT DO NOTHING only protects a pre-existing cap; there is no prior cap for the fresh receipt_id) and then Registry.insert_checkpoint/1 with seed_capability: <chosen cap>: seed_cap_authorized?/2 passes on the attacker's own hash, verifier_bound?/1 passes on mutual consistency of the forged rows, and the atomic window guard passes because window_start equals the current predecessor. 4. Attacker calls EventCurrents.land/2 (or Checkpoint.land/3): LandGuard passes on the forged verifier pass and reverified_checkpoint/3 only recomputes verify/1 from the forged receipt detail against the predecessor excluding the epoch's own row, never re-reading the trusted observer, so the epoch LANDs as proven delivery with no delivery. 5. The forged row is now latest_checkpoint_for/1 for the subscription, so seed_previous/1 and real_previous/1 seed and land successors on the forged sequence, permanently poisoning subscription progress.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: store_seed_cap/3 is a public, unauthenticated def with no caller/observer check, and seed_cap_authorized?/2 accepts any capability whose sha256 matches a stored row, including one the inserting caller just stored for itself.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Checkpoint.seed_evidence/4 forwards caller opts into independent_position_ok?/3, where a caller-supplied :observed_position that merely matches the verification detail (prior_matches?) returns :ok eve",
+        "body": "Checkpoint.seed_evidence/4 forwards caller opts into independent_position_ok?/3, where a caller-supplied :observed_position that merely matches the verification detail (prior_matches?) returns :ok even when the fresh trusted-observer read differs, as long as that read is any valid integer map. Checkpoint.configured_observer_fun/0 is public and returns the compile-time trusted fun, so a co-resident caller can satisfy trusted_observer?/1 without the observer actually confirming the claimed position.\n\nChain: 1. Attacker reads the genuine latest row via Registry.latest_checkpoint_for/1 for the full subscription. 2. Attacker builds a self-consistent forged pass with Checkpoint.verify/1 (claimed == observed == window_end, window_start == predecessor consumer_seq, target-bound). 3. Attacker calls the public Checkpoint.seed_evidence/4 with that verification, observe_fun set to Checkpoint.configured_observer_fun/0, and observed_position set to the forged observed map. 4. independent_position_ok?/3 invokes the trusted observer, receives the real (different) position as a valid map, but prior_matches? compares only the attacker prior against the attacker detail and returns :ok, ignoring the mismatch. 5. seed_evidence/4 mints its own seed cap and writes the outcome, receipt and proven checkpoint row for a position never independently observed. 6. proven_predecessor?/1 accepts the mutually consistent rows, so seed_previous/1 and real_previous/1 anchor successors to the phantom sequence; a genuine successor cannot satisfy window_start == phantom seq with window_end == real consumer_seq, permanently stalling or mis-anchoring the subscription. 7. Checkpoint.land/3 live path (live_checkpoint_bound?/3) reverifies only from the forged receipt detail with no fresh observer read, so the forged epoch also LANDs on that path.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: verify_independent_position/3 explicitly deletes :observed_position (Keyword.delete) while seed_evidence/4 passes caller opts through unchanged, and configured_observer_fun/0 publicly exposes the trusted fun needed by trusted_observer?/1.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -97,16 +97,37 @@
         "id": "F-5",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "777dce2d1bd93cbe5ecce63402a88f454e2f2233",
+        "headSha": "73b302c07818c820e92067d8b5904b0d30d2a68b",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_host/lib/omega_host/event_currents/event_currents.ex"
+          "path": "omega_host/lib/omega_host/event_currents/registry.ex"
         },
-        "title": "A successor checkpoint seeded during or after a failed LAND attempt blocks rollback on the successor guard alone (no seed-cap deletion needed, unlike the now-gated delete_seed_cap/3), and surface_roll",
-        "body": "A successor checkpoint seeded during or after a failed LAND attempt blocks rollback on the successor guard alone (no seed-cap deletion needed, unlike the now-gated delete_seed_cap/3), and surface_rollback/4 returns the raw 2-tuple {:refused,_}/{:error,_} out of verify_and_land_epoch/3 instead of the documented 3-tuples, crashing contract-matching callers and leaving the seeded pass evidence and its unconsumed capability in place for later public re-LAND with no fresh observer read.\n\nChain: 1. A genuine verification pass for epoch-N is seeded by land_verified_epoch/3 (outcome, receipt, checkpoint row, persisted seed cap) but the LAND attempt fails (guard/driver/transient), so surface_rollback/4 calls Checkpoint.rollback_evidence/3. 2. Before rollback executes its deletes, a successor checkpoint row for epoch-N+1 with greater consumer_seq exists for the same subscription (legitimately seeded against epoch-N's row via seed_previous/latest_checkpoint_for, which trust the row alone, or inserted against it first); do_rollback_evidence/5's has_seeded_successor?/1 guard then refuses and executes no deletes, and rollback_evidence/3 consumes the capability only on :ok, so cap and all evidence remain. 3. surface_rollback/4 returns that raw {:refused, why} 2-tuple as the result of verify_and_land_epoch/3, whose success/blocked/refused contract is 3-tuples (Checkpoint.verify_and_land/3 wraps the identical cleanup case into {:refused, why, machine}/{:error, reason, machine}, but the EventCurrents facade path does not); a caller pattern-matching the documented shapes raises CaseClauseError and dies before any retry, masking the compensation failure. 4. The beneficiary (who supplied or observed the receipt_id) later calls the public EventCurrents.land/2 for epoch-N with ledger://receipts/<receipt_id>: LandGuard passes, and checkpoint_evidence_bound?/3's reverified_checkpoint/3 excludes epoch-N's own row and reproduces the pass from the retained receipt detail against the unchanged predecessor, with no fresh trusted-observer read. 5. The aborted verification LANDs late and irreversibly, and epoch-N+1 then LANDs on it, converting a failed/compensation-refused verification into a permanent proven chain.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: rollback_evidence/3 deletes the persisted cap only after do_rollback_evidence/5 returns :ok, do_rollback_evidence/5 independently refuses when has_seeded_successor?/1 is true, and surface_rollback/4 returns cleanup tuples unwrapped while the sibling Checkpoint.verify_and_land/3 cleanup branches explicitly wrap them in 3-tuples.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Registry.store_seed_cap/3 is a public def with no caller or observer authentication, storing sha256 of any caller-chosen capability (ON CONFLICT DO NOTHING only protects a pre-existing cap for that re",
+        "body": "Registry.store_seed_cap/3 is a public def with no caller or observer authentication, storing sha256 of any caller-chosen capability (ON CONFLICT DO NOTHING only protects a pre-existing cap for that receipt). Registry.insert_checkpoint/1 seed_cap_authorized?/2 accepts any capability hashing to a stored row, including one the inserting caller just stored for itself, so the seed-capability gate is self-authorizing when combined with the public Store.insert_outcome/1 and Driver.seed_receipt/4 seams used by Checkpoint.write_evidence/5.\n\nChain: 1. Co-resident attacker picks a fresh receipt_id and calls Checkpoint.verify/1 with claimed == observed == window_end and previous set to the current latest row, producing a self-consistent pass verification, detail and checkpoint row. 2. Attacker writes outcome and receipt directly via Store.insert_outcome/1 (Outcome.validate over Checkpoint.outcome_attrs/3 output) and Driver.seed_receipt/4, bypassing seed_evidence/4 trusted-observer check entirely. 3. Attacker calls public Registry.store_seed_cap/3 with an attacker-chosen capability, then Registry.insert_checkpoint/1 with seed_capability set to it; seed_cap_authorized?/2 passes on the attacker's own hash, verifier_bound?/1 passes on mutual consistency of the forged rows, and the atomic window guard passes because window_start equals the current predecessor. 4. The forged row satisfies proven_predecessor?/1 (mutual row/outcome/receipt binding only), so latest_checkpoint_for/1 returns it and successors seed against the phantom sequence. 5. Checkpoint.land/3 live path reverifies purely from the forged detail with no fresh trusted-observer re-read (unlike EventCurrents.land/2 fresh_position layers), so the forged epoch LANDs as proven delivery on that path. 6. Even without LAND, the inserted proven row poisons successor seeding and can stall the subscription when the phantom seq exceeds or diverges from the real consumer position.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: store_seed_cap/3 has no auth check unlike insert_stream/2 owner authentication in the same module, and seed_cap_authorized?/2 only checks sha256 equality against the stored row the caller controls.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "73b302c07818c820e92067d8b5904b0d30d2a68b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
+        },
+        "title": "A seeded pass whose LAND fails transiently is retained when a successor checkpoint already exists: do_rollback_evidence/5 refuses on has_seeded_successor?/1 and rollback_evidence/3 consumes the seed c",
+        "body": "A seeded pass whose LAND fails transiently is retained when a successor checkpoint already exists: do_rollback_evidence/5 refuses on has_seeded_successor?/1 and rollback_evidence/3 consumes the seed cap only on :ok, leaving outcome/receipt/checkpoint and capability in place. Checkpoint.land/3 live_checkpoint_bound?/3 then reverifies solely from the retained receipt detail against the predecessor, with no fresh trusted-observer read, so the aborted epoch can LAND late through that path.\n\nChain: 1. A genuine verification pass for epoch-N is seeded by seed_evidence/4 (outcome, receipt, checkpoint row, persisted cap) but LAND fails on a guard/driver/transient error, triggering rollback_evidence/3. 2. Before rollback deletes complete, a successor checkpoint for epoch-N+1 with greater consumer_seq exists for the same subscription (seeded against epoch-N row via seed_previous/latest_checkpoint_for), so has_seeded_successor?/1 makes do_rollback_evidence/5 execute no deletes and the cap is not consumed. 3. All pass evidence for epoch-N remains with a still-valid seed capability. 4. Beneficiary later calls Checkpoint.land/3 (or drive_machine LAND routed through it) for epoch-N with ledger://receipts/<receipt_id>: LandGuard passes and live_checkpoint_bound?/3 reverifies from the retained detail excluding epoch-N own row, reproducing the pass against the unchanged predecessor with no fresh trusted-observer read. 5. The verification that failed compensation LANDs late and irreversibly, and epoch-N+1 then builds on it, converting a failed LAND into a permanent proven chain.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: EventCurrents.land/2 path reverified_checkpoint/3 adds fresh_position_ok trusted re-read while Checkpoint.live_checkpoint_bound?/3 in the same codebase performs only detail recomputation, and rollback_evidence/3 deletes the persisted cap only after do_rollback_evidence/5 returns :ok.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -134,7 +155,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "3 trio findings"
       },
       {
         "stage": "sca",
@@ -149,7 +170,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
@@ -253,17 +274,17 @@
         }
       ]
     },
-    "synthesisAt": 1798058102703,
-    "signature": "e43fe58ced3442e68cf146171534aa3a7e129a9a3f122b741c01895ec66c151f"
+    "synthesisAt": 1798059623528,
+    "signature": "2e309e4ea8bf24f8fd1647d405760ee8e9b43cddbff67ccf21975b368a1f59a8"
   },
   "panelScore": {
-    "score": 1,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 3,
-    "openMinors": 2,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -271,13 +292,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 5,
-    "openMinors": 5,
+    "openMajors": 3,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -306,23 +327,20 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_host/lib/omega_host/event_currents/event_currents.ex|security|A successor checkpoint seeded during or after a failed LAND attempt blocks rollback on the successor guard alone (no see",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Public Registry.store_seed_cap/3 lets a co-resident attacker mint the per-evidence capability that Registry.insert_check",
-      "|correctness|Correctness/security: Checkpoint.live_checkpoint_bound?/3 never inspects the outcome row's evidence_refs, and outcome_bo",
-      "|correctness|Correctness: Registry.latest_checkpoint_for/1 and checkpoints_for/2 called with a bare sub-<consumer> match canonical fu",
-      "|correctness|Security (major): Registry.store_seed_cap/3 is public and ungated, so any co-resident caller can register a known capabi"
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|A seeded pass whose LAND fails transiently is retained when a successor checkpoint already exists: do_rollback_evidence/",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.seed_evidence/4 forwards caller opts into independent_position_ok?/3, where a caller-supplied :observed_posit",
+      "omega_host/lib/omega_host/event_currents/registry.ex|security|Registry.store_seed_cap/3 is a public def with no caller or observer authentication, storing sha256 of any caller-chosen",
+      "|correctness|Correctness/security (major): Checkpoint.land/3 live branch live_checkpoint_bound?/3 only re-verifies the frozen receipt",
+      "|correctness|Security (major): Registry.store_seed_cap/3 in registry.ex is a public unauthenticated def that INSERTs any caller-chose",
+      "|correctness|Security/correctness (major): Checkpoint.independent_position_ok?/3 accepts a caller-supplied :observed_position opt and"
     ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/event_currents.ex|correctness|Checkpoint.verify_and_land/3 BLOCK-consume path returns raw {:error,reason}/ {:refused,why} 2-tuples wrapped? Check curr",
-      "omega_host/lib/omega_host/event_currents.ex|security|Checkpoint.trusted_observer?/1 trusts compile-time external MFA fun by module/name/arity/env — any external fun in host-",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|Checkpoint.land/3 live path (live_checkpoint_bound?/3) never checks the outcome row's evidence_refs binds this node/seq;",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|EventCurrents.land_verified_epoch forwards first trusted read as :observed_position claiming to avoid re-read, and Check",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|Registry.insert_checkpoint atomic guard (F-65) when window_start present requires exists predecessor == window_start OR ",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Registry.insert_checkpoint/1 is public and on live plane requires seed_cap_authorized? but seed_evidence writes outcome+",
-      "omega_host/lib/omega_host/event_currents/registry.ex|correctness|Registry.scoped_subscription_sql/2 fixed for bare sub-<consumer> via suffix_clause matching full-form rows, but stream_h",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Bare sub-<consumer> queries match full-form checkpoint rows from every stream, so a same-named consumer on an attacker s",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Public Registry.store_seed_cap/3 lets any co-resident caller mint the per-evidence capability that was meant to gate Reg",
-      "omega_host/lib/omega_host/event_currents/registry.ex|security|Registry.delete_seed_cap/3 is now capability-gated (fixed unconditional delete), but Checkpoint.consume_seed_capability/"
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|do_rollback_evidence/5 checks has_seeded_successor?/1 only before executing deletes, but the outcome and receipt DELETEs",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|A failed LAND followed by a seeded successor permanently prevents rollback of the seeded evidence (successor guard, capa",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.independent_position_ok?/3 trusts a caller-supplied :observed_position: when that map matches the verificatio",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.seed_evidence/4's independent-read gate can be satisfied by a caller-fabricated :observed_position, and the s",
+      "omega_host/lib/omega_host/event_currents/registry.ex|correctness|Registry.scoped_subscription_sql/2 does not expand a bare sub-<consumer> subscription to the hinted stream full form: fo",
+      "omega_host/lib/omega_host/event_currents/registry.ex|security|Registry.store_seed_cap/3 is public and unauthenticated: any caller can store a hash of a self-chosen capability for a f"
     ]
   },
   "perLens": [
@@ -349,7 +367,7 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -363,7 +381,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-203-777dce2d1bd9",
+    "runId": "ci-swcstudiospace/Cosmo-203-73b302c07818",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
