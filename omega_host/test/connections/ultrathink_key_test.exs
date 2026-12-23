@@ -33,9 +33,10 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     exec "$@"
     """)
 
+    # `curl` reads stdin only when asked to (`-H @-`), as the real one does.
     stub!(dir, "curl", """
     printf '%s\\n' "$*" >> '#{argv_log}'
-    cat > '#{stdin_log}'
+    case "$*" in *"-H @-"*) cat > '#{stdin_log}' ;; esac
     printf '%s' '#{@reply}'
     """)
 
@@ -72,8 +73,8 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
 
   defp assert_key_only_on_stdin(%{argv_log: argv_log, stdin_log: stdin_log}) do
     argv = File.read!(argv_log)
-    assert argv =~ "-H @-"
     refute argv =~ @key
+    assert argv =~ "-H @-"
     assert File.read!(stdin_log) == "x-connector-key: #{@key}\n"
   end
 
