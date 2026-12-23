@@ -37,11 +37,11 @@ defmodule OmegaHost.BoundedSurfaceTest do
     assert result["path"] == "commands/audit/SKILL.json"
     # Manifest spot-check: the sha256 recorded in
     # priv/skills/manifest.json for commands/audit.
-    assert result["sha256"] == "9637fdf29318c8b3c40b40d5ea5cb9c1c8a625a54925a9eda4590a128217e801"
-    assert result["bytes"] == 1022
+    assert result["sha256"] == "e8b1f808b0392350f357a2f2669ab37e85968f948f0fd93d0583b6836cad6d63"
+    assert result["bytes"] == 1034
     assert result["sha256_verified"] == true
     assert OmegaHost.Skills.sha256(result["content"]) == result["sha256"]
-    assert byte_size(result["content"]) == 1022
+    assert byte_size(result["content"]) == 1034
   end
 
   test "skill_read refuses an unknown id cleanly" do

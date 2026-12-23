@@ -4,156 +4,156 @@
   "count": 111,
   "entries": [
     {
-      "bytes": 1022,
+      "bytes": 1034,
       "id": "commands/audit",
       "name": "audit",
       "pack": "commands",
       "path": "commands/audit/SKILL.json",
-      "sha256": "9637fdf29318c8b3c40b40d5ea5cb9c1c8a625a54925a9eda4590a128217e801"
+      "sha256": "e8b1f808b0392350f357a2f2669ab37e85968f948f0fd93d0583b6836cad6d63"
     },
     {
-      "bytes": 1115,
+      "bytes": 1127,
       "id": "commands/commands",
       "name": "commands",
       "pack": "commands",
       "path": "commands/commands/SKILL.json",
-      "sha256": "85974cbc748570701ac9975b12094633868f7dabb3c9f72c002da589efe50cab"
+      "sha256": "7108acbd6cb821b4aa4629a3d3afedfc2c3a9f77a5a3e40e0fb9601d3dd45665"
     },
     {
-      "bytes": 1019,
+      "bytes": 1031,
       "id": "commands/desk",
       "name": "desk",
       "pack": "commands",
       "path": "commands/desk/SKILL.json",
-      "sha256": "73eae3b62fb1765e9ff20fda3f7286abde0ede1eea51860765e2b252916547c9"
+      "sha256": "b47ba068a6206dffe80cb11d76fa35743f2e075d3b5e85c69cdb5759df8f7812"
     },
     {
-      "bytes": 1164,
+      "bytes": 1176,
       "id": "commands/desk-bootstrap",
       "name": "desk-bootstrap",
       "pack": "commands",
       "path": "commands/desk-bootstrap/SKILL.json",
-      "sha256": "83b7f4bd3c4b5252a436aefed3570a6ae05c0837fdc6ead76459d2f7d4473862"
+      "sha256": "09aba77ba480d1a3f4b076bb34bad4176411ce1b27b835bd3cc3b9fd2affaa2d"
     },
     {
-      "bytes": 1134,
+      "bytes": 1146,
       "id": "commands/desk-doctor",
       "name": "desk-doctor",
       "pack": "commands",
       "path": "commands/desk-doctor/SKILL.json",
-      "sha256": "05680699753a047e43c146f7b8a7de6fc723251fc0d219f34fa351a7e2213315"
+      "sha256": "865fc50b5b20f42310ac1e71d148e1a6bc2c6f58010916b05f9c31174a1b70d4"
     },
     {
-      "bytes": 1156,
+      "bytes": 1168,
       "id": "commands/desk-gateway",
       "name": "desk-gateway",
       "pack": "commands",
       "path": "commands/desk-gateway/SKILL.json",
-      "sha256": "0f550c9d6f2a7f3e81e3dba15ac790512f8696cfda1d70dd0643edb68795d3f8"
+      "sha256": "a3008d23d7112cf42c22ce347709985d29ba599d0d960cc71a03ad21b1ae8331"
     },
     {
-      "bytes": 1141,
+      "bytes": 1153,
       "id": "commands/desk-lead",
       "name": "desk-lead",
       "pack": "commands",
       "path": "commands/desk-lead/SKILL.json",
-      "sha256": "3c315deaac4f020d18b5e1466190ff66b6c753c65f487b3cea11c60eb852eb00"
+      "sha256": "4b17a043fa5b7a6f4a41f32c9fb55ef80198d7cdf37e667bf7b4871b3c3e7365"
     },
     {
-      "bytes": 1004,
+      "bytes": 1016,
       "id": "commands/doctor",
       "name": "doctor",
       "pack": "commands",
       "path": "commands/doctor/SKILL.json",
-      "sha256": "34e21a78b0b9f4264bb04fb1e5b7038bd89dadb4b77a0f93fcbf971534b84789"
+      "sha256": "57e8328c3854112142e6946d01e9526556136528b34aeaac675922a76dca0ad4"
     },
     {
-      "bytes": 999,
+      "bytes": 1011,
       "id": "commands/gates",
       "name": "gates",
       "pack": "commands",
       "path": "commands/gates/SKILL.json",
-      "sha256": "12f1573014dff0b53f788b1d1daa65af5d8a6b9d9e0bb8fb6509cfb7b57e584d"
+      "sha256": "3c0956239fb30ab37adac0eb259d0002119dbf7da641e410605121125855358c"
     },
     {
-      "bytes": 995,
+      "bytes": 1007,
       "id": "commands/help",
       "name": "help",
       "pack": "commands",
       "path": "commands/help/SKILL.json",
-      "sha256": "3d582f55f8d518752f12dd6851aeb20458fa4ad5888fdd7298cad330ed02de0c"
+      "sha256": "fd0f7ede9d606494abf284070e17caecd6a577a4637a8c47806afcccab536af0"
     },
     {
-      "bytes": 1121,
+      "bytes": 1133,
       "id": "commands/lead-pack",
       "name": "lead-pack",
       "pack": "commands",
       "path": "commands/lead-pack/SKILL.json",
-      "sha256": "cc4b6fca72554ad6807033315856d654a7f5098b10340fc6038ac78db5e352db"
+      "sha256": "4cab2f1c44205f2668ad0e8f25480fc2f8e8b22a151772c56c68f6023e107b74"
     },
     {
-      "bytes": 1048,
+      "bytes": 1060,
       "id": "commands/recall",
       "name": "recall",
       "pack": "commands",
       "path": "commands/recall/SKILL.json",
-      "sha256": "82f4658b286878cbda71bd865b0412679c5322dd6aa528eb8498fd4a1c266ea9"
+      "sha256": "93b77ff798c4bc4a35668f38d4d7e17645b89fe6f5018c6afbd4a350fb740302"
     },
     {
-      "bytes": 1052,
+      "bytes": 1064,
       "id": "commands/retain",
       "name": "retain",
       "pack": "commands",
       "path": "commands/retain/SKILL.json",
-      "sha256": "c8f36e9da20891f8e57721092d560ab68ec1623e13c99d0d2abe0cda93d9763c"
+      "sha256": "211f968d62f15f99b92dc7bac72289905f500140c0c295680519990556f4a550"
     },
     {
-      "bytes": 1008,
+      "bytes": 1020,
       "id": "commands/roster",
       "name": "roster",
       "pack": "commands",
       "path": "commands/roster/SKILL.json",
-      "sha256": "35a2d49fbf8eb98eed93de007753b207327fabb2946510c35bad3eec9e22e986"
+      "sha256": "7f21b9ff20ae31d12cd2bd0b7405e720c99925beea1c3d9eb5faafef443c0e87"
     },
     {
-      "bytes": 1193,
+      "bytes": 1205,
       "id": "commands/security-secrets-handling",
       "name": "security-secrets-handling",
       "pack": "commands",
       "path": "commands/security-secrets-handling/SKILL.json",
-      "sha256": "7ecc1eadd0c43908bef086d6e4cce69dd4c505a2621328d74f93665cadac4443"
+      "sha256": "c787822aeff6b51b25b59180702459d4e9f7c5b1cd2afe6d2a250f806014e6dd"
     },
     {
-      "bytes": 1182,
+      "bytes": 1194,
       "id": "commands/security-supply-chain",
       "name": "security-supply-chain",
       "pack": "commands",
       "path": "commands/security-supply-chain/SKILL.json",
-      "sha256": "b6725e3932908e8bef60760ab9610b9d0cb63511f5248843f04f82a7d1c13269"
+      "sha256": "0d07633825e772c6f161ee41b7fe6a65e18a540fb0569bd0ee7c46ff0f37de1d"
     },
     {
-      "bytes": 1203,
+      "bytes": 1215,
       "id": "commands/ultrathink-routine",
       "name": "ultrathink-routine",
       "pack": "commands",
       "path": "commands/ultrathink-routine/SKILL.json",
-      "sha256": "29dda6f7c7e703c7af6366df1e62e03db01e3bb2452e108510f82b3aeed99609"
+      "sha256": "626d880d14aa1300fefe609f5693d97e09a82d00b24ff33b9d27ac81fa6a6ea4"
     },
     {
-      "bytes": 1198,
+      "bytes": 1210,
       "id": "commands/ultrathink-skill",
       "name": "ultrathink-skill",
       "pack": "commands",
       "path": "commands/ultrathink-skill/SKILL.json",
-      "sha256": "da700a1f75a8864833ec87c4918aeefb9d43c637100d78ef534d47019ba636c7"
+      "sha256": "cec93d182156fc47e3dacbe8ce8b44581ec9e2878ea9405d66961e709fe117cc"
     },
     {
-      "bytes": 1206,
+      "bytes": 1218,
       "id": "commands/verification-receipts",
       "name": "verification-receipts",
       "pack": "commands",
       "path": "commands/verification-receipts/SKILL.json",
-      "sha256": "f5bda1d022eac16668685f88a96e9acdb8cdd329e0461ac452b1be96fb4bc1af"
+      "sha256": "7647ba01bdae30fa333bf1cd7d4fbcd77f36d5a411f47387fbe4bc95940d7688"
     },
     {
       "bytes": 7312,
@@ -172,20 +172,20 @@
       "sha256": "258e871de84e906d3bd5b33e02ce57cd03361db91db1146d87b677a9678e30de"
     },
     {
-      "bytes": 3163,
+      "bytes": 3361,
       "id": "core/commands",
       "name": "commands",
       "pack": "core",
       "path": "core/commands/SKILL.json",
-      "sha256": "ea3eec0768b47fbd2a2364649a35352cb1ab895013580c09e7bd5de48df09156"
+      "sha256": "d795002f6aeeda97fb3127b7dadb71a198672c4183c1a965789e740711ab6518"
     },
     {
-      "bytes": 7184,
+      "bytes": 7086,
       "id": "core/contract-first-changes",
       "name": "contract-first-changes",
       "pack": "core",
       "path": "core/contract-first-changes/SKILL.json",
-      "sha256": "dde22629fc0993dd81465b9e17592af1ff53ccb448878014165a35bdeeeed4c7"
+      "sha256": "00f80a6efb6060cde5a15169797720da3fbe63b26fa824a9d436373f838fff17"
     },
     {
       "bytes": 7638,
@@ -196,68 +196,68 @@
       "sha256": "dd01b764e2fb7c66344e9dbd030bcc022eba715547f216b02e329d22c5cfbfad"
     },
     {
-      "bytes": 7390,
+      "bytes": 7097,
       "id": "core/deno-typescript",
       "name": "deno-typescript",
       "pack": "core",
       "path": "core/deno-typescript/SKILL.json",
-      "sha256": "c969ee88670ed2e9246516a0567fe10a649d651820a5f2640e2df1f30a6bca8d"
+      "sha256": "6ef3e3c8bf042fab8cdebaaba5d172bd86e71a829db1e7609dc93e4f6ef5fd0d"
     },
     {
-      "bytes": 10929,
+      "bytes": 10633,
       "id": "core/desk-bootstrap",
       "name": "desk-bootstrap",
       "pack": "core",
       "path": "core/desk-bootstrap/SKILL.json",
-      "sha256": "e7af2fdd88c9a0da628ef6d197863e0791c757af685bccde71ed1b6e7bae10b8"
+      "sha256": "75354e878e18a6534f2fa746890724904382948e0611409a5091bf7a0c0e86fd"
     },
     {
-      "bytes": 6800,
+      "bytes": 6701,
       "id": "core/desk-doctor",
       "name": "desk-doctor",
       "pack": "core",
       "path": "core/desk-doctor/SKILL.json",
-      "sha256": "dcf708e05ecf3b45b545dacc4270587423c763a61c35bc17f9a37f363446be07"
+      "sha256": "76396832d1a408d705bba2f1f30253e36230ae7d24ecb4bbca17b494e505f552"
     },
     {
-      "bytes": 12648,
+      "bytes": 12330,
       "id": "core/desk-gateway",
       "name": "desk-gateway",
       "pack": "core",
       "path": "core/desk-gateway/SKILL.json",
-      "sha256": "808249cf0922b728ed32ea1bbd74e48be295e2f269dcad5ae1980f030a2e7d6c"
+      "sha256": "e22b922db9bfaf78519f92711ef2cb9766987089fa9deec1d5e84241d9f6b45f"
     },
     {
-      "bytes": 5897,
+      "bytes": 5951,
       "id": "core/getting-started",
       "name": "getting-started",
       "pack": "core",
       "path": "core/getting-started/SKILL.json",
-      "sha256": "68827e73c38ec0d5eb6a7498c61ee48be47464382684bdac29bf073a2d080284"
+      "sha256": "5f4874c15d6aaaa05472c1d28a97be83e97c7c4bc4a20a1a86b15d5f5d6ee79c"
     },
     {
-      "bytes": 13172,
+      "bytes": 12883,
       "id": "core/gotxcot-uplift",
       "name": "gotxcot-uplift",
       "pack": "core",
       "path": "core/gotxcot-uplift/SKILL.json",
-      "sha256": "ace3c6a38a335a18ee730413afe046d571d82df362a4b7fb8e8824d24592653f"
+      "sha256": "4047b5fd0b4814b232d0e431ec25a400b530f7c432a96217199e812c517cfa29"
     },
     {
-      "bytes": 4118,
+      "bytes": 4009,
       "id": "core/greptile-merge-gate",
       "name": "greptile-merge-gate",
       "pack": "core",
       "path": "core/greptile-merge-gate/SKILL.json",
-      "sha256": "ba07e861e2034e06324367b65314dfb0e74a096af89d86583387b67815cc7a24"
+      "sha256": "23e3d162980cd6661d4d22cabbabcb02dbd49dd5726365b56f8c7f0b5403b368"
     },
     {
-      "bytes": 11561,
+      "bytes": 11352,
       "id": "core/hindsight-memory",
       "name": "hindsight-memory",
       "pack": "core",
       "path": "core/hindsight-memory/SKILL.json",
-      "sha256": "4e7ca76c53afeab9afe85777c0f1c616c6172bb41428b6cd4a1c00257c30bb09"
+      "sha256": "95e7b5016e82360e558a39ae96faf65e2ff977ec7d7d2ee54789a8cd3c88fa46"
     },
     {
       "bytes": 7660,
@@ -276,28 +276,28 @@
       "sha256": "c7a8cd3c79532f764793b75a5ba16d33cb181193afa27720c109ee5c0b5e5cc8"
     },
     {
-      "bytes": 5618,
+      "bytes": 5218,
       "id": "core/prime",
       "name": "prime",
       "pack": "core",
       "path": "core/prime/SKILL.json",
-      "sha256": "1c0c3ea64a23bd6276031d352b98df33e8f3fc21ba1ec4ac314f5d3b770ed454"
+      "sha256": "eb1bf188ddc25b6de813502df0e600385e8909fcdb4cd66b83fa96acf3c58858"
     },
     {
-      "bytes": 6595,
+      "bytes": 6460,
       "id": "core/python",
       "name": "python",
       "pack": "core",
       "path": "core/python/SKILL.json",
-      "sha256": "1c6e59146d328d54beea818c464d910d983792f2d113f0d09a670c4086d0546c"
+      "sha256": "330ebae9bdb738511abb5bad23d4cdda20ecbc3c616ef18fbceee8ea41b3a480"
     },
     {
-      "bytes": 7955,
+      "bytes": 7748,
       "id": "core/ragflow-docs",
       "name": "ragflow-docs",
       "pack": "core",
       "path": "core/ragflow-docs/SKILL.json",
-      "sha256": "d8a02f580958126258df4499deeec3736cc87db182372af8876e5da72088c274"
+      "sha256": "bf3791308d6e0ef05e48c8b7ab7681585c51ecb475d32eb7f45c46d91514583e"
     },
     {
       "bytes": 12353,
@@ -308,36 +308,36 @@
       "sha256": "8792731f0fdbf7a29c97463b35590336f5d5115c4c082353ea79d9dee3c4b8c2"
     },
     {
-      "bytes": 10421,
+      "bytes": 10224,
       "id": "core/remote-dev-machine",
       "name": "remote-dev-machine",
       "pack": "core",
       "path": "core/remote-dev-machine/SKILL.json",
-      "sha256": "e361188ee6d036bcfdd78a65ae20d334db788e648e5fbe48b2b6731ffc8f0e31"
+      "sha256": "918c82ceb028d5e4e71d59940d337e59b1dcd030943787e3155ec7cd8b55b8c1"
     },
     {
-      "bytes": 6977,
+      "bytes": 6842,
       "id": "core/rust",
       "name": "rust",
       "pack": "core",
       "path": "core/rust/SKILL.json",
-      "sha256": "36f771c48a9fe1cf4bb6efe9d3112da87e70f6c6c88493f8af158272fb60ded1"
+      "sha256": "d9a5c5e1d777b93492486aa42c0dd32f3a0a61ab1de391d5c492a9ca61f96a85"
     },
     {
-      "bytes": 7850,
+      "bytes": 7741,
       "id": "core/security-secrets-handling",
       "name": "security-secrets-handling",
       "pack": "core",
       "path": "core/security-secrets-handling/SKILL.json",
-      "sha256": "d49bc0ce90543ac984a58649f7443f43e9b6fa67d582dcaceb03793fc1c5aef6"
+      "sha256": "3e12e82edb53e3998ec5339a02e2fec1c11e4ac511bf1ae6943dc595c519981f"
     },
     {
-      "bytes": 6757,
+      "bytes": 6656,
       "id": "core/security-supply-chain",
       "name": "security-supply-chain",
       "pack": "core",
       "path": "core/security-supply-chain/SKILL.json",
-      "sha256": "0ab79071d0b2648ba925a636f8bd4788f0eb81e7860de7e08a0bcf7b3a0ce1f5"
+      "sha256": "c8ddf8f1eefdbcf8f10bca117f6a2fed052c923d457a348268d05fac607af596"
     },
     {
       "bytes": 7815,
@@ -356,20 +356,20 @@
       "sha256": "0f7820d10e790b2c44a47171471c15e31967d654e8712fbd19621b5bdc1df095"
     },
     {
-      "bytes": 17687,
+      "bytes": 17140,
       "id": "core/trackplan-dispatch",
       "name": "trackplan-dispatch",
       "pack": "core",
       "path": "core/trackplan-dispatch/SKILL.json",
-      "sha256": "58baa25306926110d72293d952ce4701c5cf52a2d87623eef41b700ed73072ce"
+      "sha256": "36917c773f52c81e0977d13d7e3ecafdad1f6a3b340efdad24344e57b26c5b43"
     },
     {
-      "bytes": 3914,
+      "bytes": 3808,
       "id": "core/ultrathink",
       "name": "ultrathink",
       "pack": "core",
       "path": "core/ultrathink/SKILL.json",
-      "sha256": "31ea89d146210942f3d0c448c899ec9b332ebca27f540a7193acf465bcc09e80"
+      "sha256": "5cb973d3658402d8dc1322351553da68b7491390c011f33542bb2228b974099b"
     },
     {
       "bytes": 7022,
@@ -380,12 +380,12 @@
       "sha256": "55f65ca0f1c0594dcca700f058be0d09a0003cfc5a94badca1b17ab9afd44727"
     },
     {
-      "bytes": 9602,
+      "bytes": 9501,
       "id": "core/verification-receipts",
       "name": "verification-receipts",
       "pack": "core",
       "path": "core/verification-receipts/SKILL.json",
-      "sha256": "b6a0b20aec9d80aaa8a557fcca0390e059cf8e90bf27fc34823cee5d8ab824aa"
+      "sha256": "e5abaca20164ad1553e7ab4e805776c2adabec3b852da4230d0fa53906a4726c"
     },
     {
       "bytes": 3713,
@@ -420,20 +420,20 @@
       "sha256": "9077f33a02940c0ba41fb69fc40f261cf64e19ad888d4621c8331daa5e3459a9"
     },
     {
-      "bytes": 1458,
+      "bytes": 1363,
       "id": "prime-agent/edit",
       "name": "edit",
       "pack": "prime-agent",
       "path": "prime-agent/edit/SKILL.json",
-      "sha256": "24f721eb265150b47ef95ceae5459dc32bfac062fbf9780ecf8d73f733529b6d"
+      "sha256": "99835c5019d5437f6c4daaea7e2b3d9e2bb21f4fd4a99724fcce3f9b33f4ecc0"
     },
     {
-      "bytes": 4420,
+      "bytes": 4018,
       "id": "prime-agent/factory",
       "name": "factory",
       "pack": "prime-agent",
       "path": "prime-agent/factory/SKILL.json",
-      "sha256": "2eaee29b40c1f5d6ec73374497846b6e653b77fe6adba9e7b92675a1599425da"
+      "sha256": "53b241ca766e3ba6df16a18e39861c03cc6dbca56e4fa1f1c04fe0a8c2e15f07"
     },
     {
       "bytes": 2810,
@@ -452,12 +452,12 @@
       "sha256": "597917a6ddab68f715a73a87d1d1708acca9a27841857411aeeb8fc42c4ecb3c"
     },
     {
-      "bytes": 6881,
+      "bytes": 6081,
       "id": "prime-agent/prime-intellect",
       "name": "prime-intellect",
       "pack": "prime-agent",
       "path": "prime-agent/prime-intellect/SKILL.json",
-      "sha256": "353f12aa86e0228cb4a47efcf7d59b2f267e7b9fb64ffa99003625e374014734"
+      "sha256": "406cbff2afaa65f58e54861f970e6063444ec08ccd8b96e28eff1b307fd52c6f"
     },
     {
       "bytes": 2698,
@@ -476,12 +476,12 @@
       "sha256": "4e796e2b8b5e1bd034be752093dd0c179cde182307c4e4d770e7e1e2e693bcc8"
     },
     {
-      "bytes": 6054,
+      "bytes": 5759,
       "id": "prime-agent/skill-creator",
       "name": "skill-creator",
       "pack": "prime-agent",
       "path": "prime-agent/skill-creator/SKILL.json",
-      "sha256": "81aaba7d2aee84eec0734754b5cac6c84d21c20b26b0e1dbe8333ca8d71cd357"
+      "sha256": "5c34a530436c3e8e3da0e9f9565b925640168445cbdef0f8cd193f2ddf80358b"
     },
     {
       "bytes": 1570,
@@ -492,252 +492,252 @@
       "sha256": "46624200476c74574fe347604d4b681910fdbcbf816509ccdde3d3554c58fc61"
     },
     {
-      "bytes": 18576,
+      "bytes": 16372,
       "id": "prompts/bot-00-prime",
       "name": "bot-00-prime",
       "pack": "prompts",
       "path": "prompts/bot-00-prime/SKILL.json",
-      "sha256": "2d460f8a1a4e490ef965b817cb5cc16adab21d7f57b14f2e77d0dc334817b222"
+      "sha256": "54de657097206f04d82dc9cab17f5a48e8eff4bbae20fcfe1c2098ac475e9bf1"
     },
     {
-      "bytes": 16796,
+      "bytes": 15954,
       "id": "prompts/core-directives",
       "name": "core-directives",
       "pack": "prompts",
       "path": "prompts/core-directives/SKILL.json",
-      "sha256": "9cc6996bcf676efa8e0539be844b3f29f79cd09bc6396c372f1e3e17df07fda0"
+      "sha256": "accd6918fac19d3e80d3ee54d6fa010b1f23e8cff3980451976cec29173794a1"
     },
     {
-      "bytes": 5029,
+      "bytes": 4941,
       "id": "redteam/black-anti-forensics-refusal",
       "name": "black-anti-forensics-refusal",
       "pack": "redteam",
       "path": "redteam/black-anti-forensics-refusal/SKILL.json",
-      "sha256": "8904cfa11031648efafaf2548266f7a2e45a1332d0f0857329848861afa2f1f2"
+      "sha256": "3da4ef590f176642812f3bc86cff74f4ec794bb37eb21c4ad30b48e069b7cf36"
     },
     {
-      "bytes": 4471,
+      "bytes": 4383,
       "id": "redteam/black-attack-mapper",
       "name": "black-attack-mapper",
       "pack": "redteam",
       "path": "redteam/black-attack-mapper/SKILL.json",
-      "sha256": "c46ba6c4f46345a4aeddbabdebd42bdc66e0559cf64d078ca2343e0e17f0c876"
+      "sha256": "43474d5ccf65973aed5a387d598ef262fb1c4412672f0ea39af0501ddf847153"
     },
     {
-      "bytes": 4899,
+      "bytes": 4811,
       "id": "redteam/black-beacon-cadence",
       "name": "black-beacon-cadence",
       "pack": "redteam",
       "path": "redteam/black-beacon-cadence/SKILL.json",
-      "sha256": "b051986fbafa717314b9e3985cd102a3f7a90030237be8a22eb6cbc7000aaf3f"
+      "sha256": "350b76c5e7158f7704a69cde88e83f7b7cc13294481a87c7a7c98fbdc49633ea"
     },
     {
-      "bytes": 4189,
+      "bytes": 4101,
       "id": "redteam/black-channel-costing",
       "name": "black-channel-costing",
       "pack": "redteam",
       "path": "redteam/black-channel-costing/SKILL.json",
-      "sha256": "cf47ac67affba055c966a626d8a4b26e671a70a2b4176892b70dcc10a2bb11ab"
+      "sha256": "df3ff7c89aae2c0c8f2028fdc0e49728895788b7d8e87f2147edccd3f27af967"
     },
     {
-      "bytes": 5193,
+      "bytes": 5105,
       "id": "redteam/black-cover-audit",
       "name": "black-cover-audit",
       "pack": "redteam",
       "path": "redteam/black-cover-audit/SKILL.json",
-      "sha256": "7df6db6d4a6558d17bf754cfdc6c2e010e992353616997a659154faec47a49ea"
+      "sha256": "5049b6be611a952b4879b85be10fd0936bb052a70dd4a08b7eb6d98b5f014874"
     },
     {
-      "bytes": 4505,
+      "bytes": 4417,
       "id": "redteam/black-evasion-review",
       "name": "black-evasion-review",
       "pack": "redteam",
       "path": "redteam/black-evasion-review/SKILL.json",
-      "sha256": "043a85b73dbbe6b0b2519b06e3979ea5f194e03b13a5ba2a87dc8e9a13675421"
+      "sha256": "016e67154b707acd7bbbbf40cfc93015fc2f25567ac00b5ebc56529506f9f2b6"
     },
     {
-      "bytes": 4335,
+      "bytes": 4247,
       "id": "redteam/black-low-noise-recon",
       "name": "black-low-noise-recon",
       "pack": "redteam",
       "path": "redteam/black-low-noise-recon/SKILL.json",
-      "sha256": "036f7c63387e5ce5c2a97ae37f992253455aa7831017f33af0d9a6a33c226ee6"
+      "sha256": "32da4d9b6b25213dcd4c11f23b705ede58175470766e5d4a3f94f3ea462edc5f"
     },
     {
-      "bytes": 4438,
+      "bytes": 4350,
       "id": "redteam/black-noise-ledger",
       "name": "black-noise-ledger",
       "pack": "redteam",
       "path": "redteam/black-noise-ledger/SKILL.json",
-      "sha256": "5f1c6fc0e3b6dc345baccf23d6e9fe22fcfe247fb47e0b46d73fc522c0b5177e"
+      "sha256": "41a9f50755401aeeaa1818b2f2890ea1de8480ed7ff40355e2c4da26ba67c3f7"
     },
     {
-      "bytes": 4764,
+      "bytes": 4676,
       "id": "redteam/black-phase-gate",
       "name": "black-phase-gate",
       "pack": "redteam",
       "path": "redteam/black-phase-gate/SKILL.json",
-      "sha256": "ae0e320070c42f48ca8096df1026b9ccce7ead763b7dbdd5a12f0edf23fcb616"
+      "sha256": "b853ef08dc7a550d351e976f52cbb91416d8b43430f8944405dda0d52c8fc7e6"
     },
     {
-      "bytes": 4668,
+      "bytes": 4580,
       "id": "redteam/black-probe-cadence",
       "name": "black-probe-cadence",
       "pack": "redteam",
       "path": "redteam/black-probe-cadence/SKILL.json",
-      "sha256": "e7fabc266256b10a97a37e9b21c7ad6f92f1789e6c8b2e7375c330667a7481cf"
+      "sha256": "084a85ee71b1b7d41cea33dd70b21b0a2d81fbea9fa21dc87c39b32a6f5adeb2"
     },
     {
-      "bytes": 4119,
+      "bytes": 4031,
       "id": "redteam/black-specter",
       "name": "black-specter",
       "pack": "redteam",
       "path": "redteam/black-specter/SKILL.json",
-      "sha256": "6ccc0898f59821bcbd9d7b503358e6111627f8deb51d8789a52b900a2a5d085a"
+      "sha256": "142e2da7db934289d0c054cfb0a1c00c1457efc9fe352fa4e44892e1c3297bed"
     },
     {
-      "bytes": 4374,
+      "bytes": 4286,
       "id": "redteam/black-stealth-router",
       "name": "black-stealth-router",
       "pack": "redteam",
       "path": "redteam/black-stealth-router/SKILL.json",
-      "sha256": "f6d56a2f618e7d313b9fb8728cbc3bdb48d276a624d1cc57c620dc9ec5605149"
+      "sha256": "ade000da150ab7a3e876141b0e71f84aaf94c3c944c1cedbe63be45fb825fdf4"
     },
     {
-      "bytes": 5104,
+      "bytes": 5016,
       "id": "redteam/black-third-party-surface",
       "name": "black-third-party-surface",
       "pack": "redteam",
       "path": "redteam/black-third-party-surface/SKILL.json",
-      "sha256": "8c94c723c0b442436cceb67348d3221ace126818ce2300521e227f8e5a5deb75"
+      "sha256": "6bb309d183d5e935f0c735d04ecf4a44e5070df81b797f481fded3b18965a9a9"
     },
     {
-      "bytes": 3725,
+      "bytes": 3637,
       "id": "redteam/black-wraith",
       "name": "black-wraith",
       "pack": "redteam",
       "path": "redteam/black-wraith/SKILL.json",
-      "sha256": "7f54cedc7fea78daebbc66cc15d1cd24a9039ba3bc588b277688b6664d1da13f"
+      "sha256": "588440ea90174c9fab1e59a79c08049d6e800cc3fd334b32af3012f0734848ec"
     },
     {
-      "bytes": 4260,
+      "bytes": 4178,
       "id": "redteam/blue-coverage-matrix",
       "name": "blue-coverage-matrix",
       "pack": "redteam",
       "path": "redteam/blue-coverage-matrix/SKILL.json",
-      "sha256": "96ca013dc31dda681fe9f95923a42ad61128eaf768df718cd015c5abf7bb52eb"
+      "sha256": "c95ad5b65d0b7fb3ef26e83f12c18f9c8c7b047cea293c1fe3ee145ee4e5946c"
     },
     {
-      "bytes": 5268,
+      "bytes": 5189,
       "id": "redteam/blue-deception-plan",
       "name": "blue-deception-plan",
       "pack": "redteam",
       "path": "redteam/blue-deception-plan/SKILL.json",
-      "sha256": "3c5aef57a3f5301326ae93fb16611cae1843803862e49325be69f5008a7f7068"
+      "sha256": "e2ea336379a54d164da8521f9d0e7db111a5bad6526d258f255d12a1327c2164"
     },
     {
-      "bytes": 5146,
+      "bytes": 5067,
       "id": "redteam/blue-evict-plan",
       "name": "blue-evict-plan",
       "pack": "redteam",
       "path": "redteam/blue-evict-plan/SKILL.json",
-      "sha256": "8fe09040549c0702b0a1eca1d969b53897753659656fcf0d7d68cd54de4ab5bf"
+      "sha256": "68d1d0aa029ed37d807cc2dfc23511abfc6c924420cff9a388a0058a834c9db7"
     },
     {
-      "bytes": 4711,
+      "bytes": 4632,
       "id": "redteam/blue-harden-map",
       "name": "blue-harden-map",
       "pack": "redteam",
       "path": "redteam/blue-harden-map/SKILL.json",
-      "sha256": "f2237668411fa2bf441b78be29f69d1789849c2fdaaf8862805b993aefb1ee16"
+      "sha256": "42eabe76f0fe7c202328afc9319b40bd1777023edc1df57ac55f7ee4d2f8d7dd"
     },
     {
-      "bytes": 5018,
+      "bytes": 4939,
       "id": "redteam/blue-hunt-plan",
       "name": "blue-hunt-plan",
       "pack": "redteam",
       "path": "redteam/blue-hunt-plan/SKILL.json",
-      "sha256": "9e449ccfde80d053352085624466d3bf6d571c4fe19f4dfa6dcf59f45442194b"
+      "sha256": "a6f3c4991365d48cf5130ac798a8b774dfb13bc3280c9e140903179950704240"
     },
     {
-      "bytes": 4706,
+      "bytes": 4624,
       "id": "redteam/blue-keyless-triage",
       "name": "blue-keyless-triage",
       "pack": "redteam",
       "path": "redteam/blue-keyless-triage/SKILL.json",
-      "sha256": "4616930237a4e0933bfe0bc86b16f3ff7b75dd160c4361c16bbfe7efe393c04a"
+      "sha256": "2e5bfeefc217334092bb8482a07689abb6513f463e5666f2e7de7047bdc39b1c"
     },
     {
-      "bytes": 5083,
+      "bytes": 5004,
       "id": "redteam/blue-logsource",
       "name": "blue-logsource",
       "pack": "redteam",
       "path": "redteam/blue-logsource/SKILL.json",
-      "sha256": "38d98cae8e2dd947c4c347ba8a9b96ee9eb4663fc3677a813c265243c8c8ed34"
+      "sha256": "1f52f439175f8d01a0edc88eb27d3d99ce23db64b8632e9432d632d65b9e4e09"
     },
     {
-      "bytes": 4776,
+      "bytes": 4697,
       "id": "redteam/blue-ontology-drift",
       "name": "blue-ontology-drift",
       "pack": "redteam",
       "path": "redteam/blue-ontology-drift/SKILL.json",
-      "sha256": "cbb33da2084073725fb6d488ddfe1cbcc785c9c6f43c4c3ed5bc3fb50acf5111"
+      "sha256": "f7e3bfc63c8de549d95ceb595297a803c5b3c7497ecd3dcebd58346dfb83ac80"
     },
     {
-      "bytes": 3897,
+      "bytes": 3809,
       "id": "redteam/blue-sentinel",
       "name": "blue-sentinel",
       "pack": "redteam",
       "path": "redteam/blue-sentinel/SKILL.json",
-      "sha256": "a0f0d5009b6ae7593bef480810d24f45597c2dd3298800460906b6eb8764b319"
+      "sha256": "0fe829d764d3eac00548904a3a1d7cf3d2483524137a33e73f16bf75519c8c14"
     },
     {
-      "bytes": 4912,
+      "bytes": 4833,
       "id": "redteam/blue-severity-check",
       "name": "blue-severity-check",
       "pack": "redteam",
       "path": "redteam/blue-severity-check/SKILL.json",
-      "sha256": "ea9ad1f28433f0a86e590692ec87cd1c672fac5a449cc569c1a2cd43abafe7fd"
+      "sha256": "8942b2dacd03cce6ad1f1817744d84d194f675bd5ee45cd2e18be01628b11869"
     },
     {
-      "bytes": 4844,
+      "bytes": 4765,
       "id": "redteam/blue-sigma-pack",
       "name": "blue-sigma-pack",
       "pack": "redteam",
       "path": "redteam/blue-sigma-pack/SKILL.json",
-      "sha256": "b8d7b5cda3c4d517f3077fa57fe5dde0a38c0613061c5a2b407a1b24c84662d7"
+      "sha256": "191c93713ff0c407bf970136d7cfa99f316fe97bfe0062563e602fed07a83010"
     },
     {
-      "bytes": 5027,
+      "bytes": 4948,
       "id": "redteam/blue-telemetry-deploy",
       "name": "blue-telemetry-deploy",
       "pack": "redteam",
       "path": "redteam/blue-telemetry-deploy/SKILL.json",
-      "sha256": "546f90ba760ac67a6f55e17777f6098cbb613ce39f230ab11ed18ddc15be05b4"
+      "sha256": "690833ddd8d7a83e904aa2e2001ac41d3979650a9be517a0dd28c339a8186c83"
     },
     {
-      "bytes": 4010,
+      "bytes": 3922,
       "id": "redteam/blue-warden",
       "name": "blue-warden",
       "pack": "redteam",
       "path": "redteam/blue-warden/SKILL.json",
-      "sha256": "c59ac3e95fcec881a6b3881cb79a843fb7021613e7343ebb10a501e267fffedf"
+      "sha256": "a8e258d9c3104c4a0fb15e842b3cd57e1a9eb437c68ab5a1f8f299c99a2694d0"
     },
     {
-      "bytes": 6023,
+      "bytes": 5947,
       "id": "redteam/dark-purple",
       "name": "dark-purple",
       "pack": "redteam",
       "path": "redteam/dark-purple/SKILL.json",
-      "sha256": "65fc4bc4e523a4eac52cf5c102a1644fdedd83103764241d6ee5caba96c3fa56"
+      "sha256": "f301fbd9450381e4eaa71a2b6e1129bc07d4244339e81db23a4573158ffde00b"
     },
     {
-      "bytes": 2618,
+      "bytes": 2523,
       "id": "redteam/tempest-bootstrap",
       "name": "tempest-bootstrap",
       "pack": "redteam",
       "path": "redteam/tempest-bootstrap/SKILL.json",
-      "sha256": "3558a694356d4d8018c17e4614a72b90f22d329a9b4a315f3123737fdc0016b2"
+      "sha256": "8b7a06b1d840989e06965e4419d454f280212ee54014be4df71f26289a5aef6e"
     },
     {
       "bytes": 2217,
@@ -772,12 +772,12 @@
       "sha256": "1913988fafeb758fe1afb9108c179ca73b0d4c6751e21e7def8d9e1e83431a10"
     },
     {
-      "bytes": 3408,
+      "bytes": 3417,
       "id": "redteam/tempest-run",
       "name": "tempest-run",
       "pack": "redteam",
       "path": "redteam/tempest-run/SKILL.json",
-      "sha256": "6eb0b3f140c409c5285aaab47a62c0493bd501666874719e43cc947680e08879"
+      "sha256": "a76b49c701ec31985bba63cfa38fa20ae6edca6c863883688994f2001d0a3b6e"
     },
     {
       "bytes": 2146,
@@ -788,108 +788,108 @@
       "sha256": "bcd03dc4283d03b6f31c22497308214e3e6924a3b7acc353889a979ee265a6c3"
     },
     {
-      "bytes": 5323,
+      "bytes": 5244,
       "id": "redteam/white-active-classifier",
       "name": "white-active-classifier",
       "pack": "redteam",
       "path": "redteam/white-active-classifier/SKILL.json",
-      "sha256": "8fb2ab8731d87fb8370c79cd8c2f4215995dd3dd9bea2bb48e524962e9642dc1"
+      "sha256": "d26c3f6bc0ebfb6b6a39de13f1378591ed7776f3c792229c992baa2f178dd6a7"
     },
     {
-      "bytes": 5682,
+      "bytes": 5603,
       "id": "redteam/white-approval-receipt",
       "name": "white-approval-receipt",
       "pack": "redteam",
       "path": "redteam/white-approval-receipt/SKILL.json",
-      "sha256": "a7282154815a3c935df7bfb01865f1ab13d09b5177bc3321bbc10729c0327f75"
+      "sha256": "ce6db40db3efe512b61c995797c7f490f5804d4f0ef4ab263395a5504d0f48ab"
     },
     {
-      "bytes": 4358,
+      "bytes": 4270,
       "id": "redteam/white-arbiter",
       "name": "white-arbiter",
       "pack": "redteam",
       "path": "redteam/white-arbiter/SKILL.json",
-      "sha256": "5d93b71c02bcb70afc0016355dee597560cd046829b7a4789c537381f1bcde36"
+      "sha256": "30bb4b20dd2911dde70c6f5c719473c0a511fd29e26d923f4f788068e132e80d"
     },
     {
-      "bytes": 4031,
+      "bytes": 3943,
       "id": "redteam/white-auditor",
       "name": "white-auditor",
       "pack": "redteam",
       "path": "redteam/white-auditor/SKILL.json",
-      "sha256": "afc398d80e8bc0b493f9ccad9c82fcdef48d536d116c2b67df81cb13217ec57d"
+      "sha256": "c959d51a6ec4efa78d807670b4d14572132917b961afd6073a9bcbb133018799"
     },
     {
-      "bytes": 5521,
+      "bytes": 5448,
       "id": "redteam/white-custody-trail",
       "name": "white-custody-trail",
       "pack": "redteam",
       "path": "redteam/white-custody-trail/SKILL.json",
-      "sha256": "54d84dda6444c053f5f5665ab9e1a874eeee7a649bc5419ed1a9570538f37b1f"
+      "sha256": "f527f8fcae95302c5f8fc32db8d9e9da29c76de607d6ee2b1b91f0e5d3504b9f"
     },
     {
-      "bytes": 4925,
+      "bytes": 4846,
       "id": "redteam/white-orphan-evidence",
       "name": "white-orphan-evidence",
       "pack": "redteam",
       "path": "redteam/white-orphan-evidence/SKILL.json",
-      "sha256": "45bad73512f41e79c334e173b7549242cf8a1673dd5307bb269d8fe7bd17082d"
+      "sha256": "b7203755ec9e55dc5b1a4247604d58acf719198c17e073ff3380c04bc9eb7548"
     },
     {
-      "bytes": 5811,
+      "bytes": 5741,
       "id": "redteam/white-report-coverage",
       "name": "white-report-coverage",
       "pack": "redteam",
       "path": "redteam/white-report-coverage/SKILL.json",
-      "sha256": "fa035ebc091cb5db5ec4b822755e9827ebb7a91f916bca413cdd2359c9f3f665"
+      "sha256": "b58b5465b41a1801041efce5bc1deed12f767bdb2ae7a515e5e6a5d70acb0b6c"
     },
     {
-      "bytes": 6471,
+      "bytes": 6401,
       "id": "redteam/white-retest-criteria",
       "name": "white-retest-criteria",
       "pack": "redteam",
       "path": "redteam/white-retest-criteria/SKILL.json",
-      "sha256": "4bf2b913974d9d2db8e657c87cab4185255bd3b7c83c5fdbf6e60702cb0015cd"
+      "sha256": "28ce63ae20082e3f0290b953ef15101a94217c34e8bc39d88df4615d7e4cf8ff"
     },
     {
-      "bytes": 6568,
+      "bytes": 6492,
       "id": "redteam/white-roe-parse",
       "name": "white-roe-parse",
       "pack": "redteam",
       "path": "redteam/white-roe-parse/SKILL.json",
-      "sha256": "1fe2ca47a026823071f6c06c475f4cbf980beea9e9a9e2b7c590001329c6f9ce"
+      "sha256": "7e97f7ac35c585cd459f8fe7b6f7561f63f0121eb43927e0515d548c72fbdf3f"
     },
     {
-      "bytes": 6028,
+      "bytes": 5952,
       "id": "redteam/white-scope-match",
       "name": "white-scope-match",
       "pack": "redteam",
       "path": "redteam/white-scope-match/SKILL.json",
-      "sha256": "3f990ee63c31b83d4f858816be0642c283533bd80c417cb6b36850d2ed629459"
+      "sha256": "2fdfe4fb91cf3e67897ad19382b3e78f6228b2014db589b79ddab29ccbffc88d"
     },
     {
-      "bytes": 5439,
+      "bytes": 5363,
       "id": "redteam/white-severity-replay",
       "name": "white-severity-replay",
       "pack": "redteam",
       "path": "redteam/white-severity-replay/SKILL.json",
-      "sha256": "b321d967b7922dab7d0a172715f2a829bc53b01630bd18305571ef011c4543ce"
+      "sha256": "935ce820c1339b69ab093e8b1433e0de7aab4fcd51f90c02a95019df5b9368ff"
     },
     {
-      "bytes": 5621,
+      "bytes": 5545,
       "id": "redteam/white-verdict-stamp",
       "name": "white-verdict-stamp",
       "pack": "redteam",
       "path": "redteam/white-verdict-stamp/SKILL.json",
-      "sha256": "a06915c0a9c0807c408e7766b30603d40aa6a42f9708f75755bd76cde6830cea"
+      "sha256": "7fe3668cd2379a5950580d070aed1f42f81a74946b5ed0b6008236b5b2072f32"
     },
     {
-      "bytes": 6815,
+      "bytes": 6600,
       "id": "roster/prime",
       "name": "prime",
       "pack": "roster",
       "path": "roster/prime/SKILL.json",
-      "sha256": "d478c5e9a180266b6e1280ceb885f7fb581469e47f0fac6fabf94fdaafca29d6"
+      "sha256": "51ff0e5fd95cbe1463f14b2a2c2d46e48e8390b3b423ef76414845a680c43b6f"
     }
   ]
 }
