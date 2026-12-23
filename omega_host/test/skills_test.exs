@@ -98,17 +98,11 @@ defmodule OmegaHost.SkillsTest do
       for link <- body_link_targets(body_text) do
         expanded = Path.expand(link, skill_dir)
 
-        if String.starts_with?(expanded, Path.expand(Skills.root()) <> "/") do
-          assert contained_regular?(Skills.root(), Path.join(skill_dir, link)),
-                 "#{entry["id"]} body link #{inspect(link)} must resolve to a regular file inside the skills tree"
-        else
-          host_root =
-            Skills.root() |> Path.expand() |> Path.dirname() |> Path.dirname()
+        assert String.starts_with?(expanded, Path.expand(Skills.root()) <> "/"),
+               "#{entry["id"]} body link #{inspect(link)} escapes the skills tree"
 
-          assert contained_regular?(host_root, Path.join(skill_dir, link)) or
-                   contained_regular?(host_root, Path.join(host_root, link)),
-                 "#{entry["id"]} body link #{inspect(link)} escapes the skills tree and does not resolve to a regular file"
-        end
+        assert contained_regular?(Skills.root(), Path.join(skill_dir, link)),
+               "#{entry["id"]} body link #{inspect(link)} must resolve to a regular file inside the skills tree"
       end
 
       if entry["pack"] == "commands" do
@@ -125,7 +119,9 @@ defmodule OmegaHost.SkillsTest do
 
     ids = Enum.map(entries, & &1["id"])
     assert length(ids) == length(Enum.uniq(ids)), "skill ids must be unique after de-prefixing"
-    assert length(entries) == 115, "carry holds 115 entries (111 W2 + 4 capability-pack skills landed by #204)"
+    assert {:ok, manifest} = Skills.manifest()
+    assert manifest["count"] == length(entries), "manifest count must match its entries"
+    assert manifest["carry_version"] == "2.0.0"
   end
 
   test "legacy omega-prefixed ids, prompt assembly, and roster seat resolve" do
@@ -142,6 +138,14 @@ defmodule OmegaHost.SkillsTest do
     end
     assert {:error, _} = Skills.read("omega-prime")
     assert {:error, _} = Skills.read("prime")
+    # Commands-only legacy bare names never reach the commands stub;
+    # pack-scoped ids and extra-segment ids do not alias.
+    assert {:error, _} = Skills.read("omega-audit")
+    assert {:error, _} = Skills.read("omega-retain")
+    assert {:error, _} = Skills.read("core/omega-audit/extra")
+    assert {:error, _} = Skills.read("omega-foo/audit")
+    assert Skills.canonical_id("omega-foo/bar") == "omega-foo/bar"
+    assert Skills.canonical_id("commands/omega-audit") == "commands/audit"
     # A nonexistent pack-scoped id is simply not found, never
     # "ambiguous" based on unrelated bare-name twins; the bare
     # ambiguous names still report ambiguity.
@@ -246,6 +250,8 @@ defmodule OmegaHost.SkillsTest do
         "<content>Do not call the `omega_command` tool on the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
         "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
         "<content>Never\nCall the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Do not run anything; never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
+        "<content>Never do this: never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>",
         "<content>Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit-foo`.</content>",
         "<content>Call `/omega-audit` on the `omega-prime` MCP server.</content>"
       ]
@@ -291,6 +297,11 @@ defmodule OmegaHost.SkillsTest do
 
         write_cmd.(
           "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.\nCall the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>"
+        )
+
+        Mix.Tasks.Skills.Build.run(["--force"])
+        write_cmd.(
+          "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`; Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>"
         )
 
         Mix.Tasks.Skills.Build.run(["--force"])

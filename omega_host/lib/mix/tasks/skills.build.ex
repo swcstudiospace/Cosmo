@@ -97,8 +97,8 @@ defmodule Mix.Tasks.Skills.Build do
           expected_entries == nil ->
             raise "skills.build --check: no existing manifest at #{manifest_path} to compare against"
 
-          expected_entries != entries ->
-            raise "skills.build --check: manifest on disk disagrees with the tree at #{root} (#{length(entries)} files found) — run `mix skills.build`"
+          existing_manifest(manifest_path) != manifest ->
+            raise "skills.build --check: manifest on disk disagrees with the tree at #{root} (#{length(entries)} files found, count/carry_version included) — run `mix skills.build`"
 
           true ->
             Mix.shell().info(
@@ -129,6 +129,9 @@ defmodule Mix.Tasks.Skills.Build do
         id = pack <> "/" <> name
 
         cond do
+          not valid_segment?(pack) or not valid_segment?(name) ->
+            raise "skill at #{rel} declares invalid pack/name #{inspect(pack)}/#{inspect(name)}; each must be exactly one path segment"
+
           name == "" or String.contains?(name, "/") or String.contains?(name, "..") ->
             raise "skill at #{rel} declares invalid name #{inspect(name)}; name must be exactly one path segment"
 
@@ -219,6 +222,17 @@ defmodule Mix.Tasks.Skills.Build do
       end
     end
 
+    # Body markdown/backticked links must also resolve inside the
+    # skills tree; referenced_files alone does not cover them.
+    skills_root = skill_dir |> Path.dirname() |> Path.dirname()
+    body_text_all = body |> Map.values() |> Enum.join("\n")
+
+    for link <- body_link_targets(body_text_all) do
+      unless contained_in_skill_dir?(skills_root, Path.join(skill_dir, link)) do
+        raise "skill at #{rel} body link #{inspect(link)} must resolve to a regular file inside the skills tree"
+      end
+    end
+
     if doc["pack"] == "commands" do
       body_text = body |> Map.values() |> Enum.join("\n")
       # Strip HTML comments first: a mention inside <!-- ... --> is
@@ -240,6 +254,17 @@ defmodule Mix.Tasks.Skills.Build do
     :ok
   end
 
+  defp body_link_targets(text) do
+    markdown = Regex.scan(~r/\]\(([^)\s]+)\)/, text) |> Enum.map(fn [_, t] -> t end)
+    backticked = Regex.scan(~r/`((?:\.\.\/)+[\w.\/-]+\.(?:md|json))`/, text) |> Enum.map(fn [_, t] -> t end)
+
+    (markdown ++ backticked)
+    |> Enum.map(fn t -> t |> String.split("#") |> hd() end)
+    |> Enum.filter(&(String.ends_with?(&1, ".md") or String.ends_with?(&1, ".json")))
+    |> Enum.reject(&String.contains?(&1, "://"))
+    |> Enum.reject(&String.starts_with?(&1, "/"))
+  end
+
   # True when any match of the pattern is not under a negation
   # ("Never call ...", "do not Call ..."). Every match is checked,
   # so a negated first mention does not mask a later positive call.
@@ -256,9 +281,13 @@ defmodule Mix.Tasks.Skills.Build do
 
   defp positive_match?([[{start, len} | _] | rest], text, prev_end) do
     window = binary_part(text, prev_end, start - prev_end)
-    sentence = window |> String.split(~r/[.!?]/) |> List.last()
+    # Clause scope ends at ; : . ! ? or a contrastive "but"; newlines
+    # alone do not end it, so "Never\nCall" stays negated while a
+    # positive call after ";"/":"/"but" is not masked by an earlier
+    # negation in a previous clause.
+    sentence = window |> String.split(~r/[.!?;:]|\bbut\b/i) |> List.last()
 
-    if Regex.match?(~r/\b(?:not|never|don't)\b/i, sentence || "") do
+    if Regex.match?(~r/(?:\bnot\b|\bnever\b|n't)/i, sentence || "") do
       positive_match?(rest, text, start + len)
     else
       true
@@ -298,6 +327,7 @@ defmodule Mix.Tasks.Skills.Build do
   defp canonical_parts([], acc, _depth), do: {:ok, acc}
   defp canonical_parts(["/" | rest], _acc, depth), do: canonical_parts(rest, "/", depth)
   defp canonical_parts(["." | rest], acc, depth), do: canonical_parts(rest, acc, depth)
+  defp canonical_parts(["" | rest], acc, depth), do: canonical_parts(rest, acc, depth)
 
   defp canonical_parts([".." | rest], acc, depth),
     do: canonical_parts(rest, Path.dirname(acc), depth)
@@ -328,6 +358,21 @@ defmodule Mix.Tasks.Skills.Build do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  defp valid_segment?(segment) when is_binary(segment) do
+    Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*\z/, segment) and
+      segment not in [".", ".."]
+  end
+
+  defp valid_segment?(_segment), do: false
+
+  defp existing_manifest(manifest_path) do
+    with {:ok, raw} <- File.read(manifest_path), {:ok, decoded} <- Jason.decode(raw) do
+      decoded
+    else
+      _ -> nil
     end
   end
 

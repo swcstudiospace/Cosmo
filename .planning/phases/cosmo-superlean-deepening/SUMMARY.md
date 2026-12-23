@@ -50,6 +50,13 @@ All 111 carried skills converted to the SKILL.json shape and the
   established shape (carry_version 2.0.0). Deterministic: two
   consecutive runs over the converted tree produce byte-identical
   manifests (verified). The manifest is never hand-edited again.
+- **Auxiliary files:** non-`SKILL.json` files under `priv/skills/**`
+  (e.g. `prime-agent/*/references/*.md`, `redteam/GRAMMAR.md`,
+  `gotxcot-uplift/xml-roots.md`, `trackplan-dispatch/prompt-template.md`)
+  are outside the sha256-verified manifest carry (115 entries cover
+  `SKILL.json` only); `mix skills.build` and the carried-tree test
+  validate that body links to them resolve inside the skills tree,
+  but their bytes are not hashed by the manifest.
 - **Conversion:** every entry now lives at
   `priv/skills/<pack>/<name>/SKILL.json` in the exemplar shape
   (schema_version, name, description, id, pack, frontmatter fields
@@ -66,7 +73,10 @@ All 111 carried skills converted to the SKILL.json shape and the
   skill by the converter); the two native-XML prompts and the roster
   YAML are carried verbatim as a single content section (the roster's
   parsed fields are also in `metadata`). The carried-tree test
-  asserts section wrapping, unique ids, the 111 count, exact
+  asserts section wrapping, unique ids, manifest count/carry_version
+  agreement (115 at this head: the 111 W2 conversions plus the 4
+  capability-pack skills landed by #204; the test no longer pins the
+  exact total), exact
   `/omega-<name>` command bodies, and resolvable referenced_files —
   it does not re-prove losslessness against deleted sources. 13 files had
   YAML-invalid frontmatter (plain descriptions containing `: `);

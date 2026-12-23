@@ -41,11 +41,31 @@ defmodule OmegaHost.Skills do
     end
   end
 
+  @carry_version "2.0.0"
+  @known_packs ["core", "redteam", "prime-agent", "prompts", "commands", "roster"]
+
   @doc "All carried entries (manifest order)."
   def list do
     case manifest() do
-      {:ok, %{"entries" => entries}} -> {:ok, entries}
-      {:error, _} = error -> error
+      {:ok, %{"entries" => entries} = decoded} when is_list(entries) ->
+        cond do
+          decoded["carry_version"] != @carry_version ->
+            {:error,
+             "manifest carry_version #{inspect(decoded["carry_version"])} does not match expected #{inspect(@carry_version)}"}
+
+          decoded["count"] != length(entries) ->
+            {:error,
+             "manifest count #{inspect(decoded["count"])} does not match #{length(entries)} entries"}
+
+          true ->
+            {:ok, entries}
+        end
+
+      {:ok, _decoded} ->
+        {:error, "manifest has no entries list"}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -104,7 +124,7 @@ defmodule OmegaHost.Skills do
             if String.starts_with?(path, root()) and File.regular?(path) do
               case File.read(path) do
                 {:ok, content} ->
-                  note_invocation(entry, correlation)
+                  note_invocation(entry, correlation, entries)
                   {:ok, %{"entry" => entry, "content" => content}}
 
                 {:error, reason} ->
@@ -127,18 +147,25 @@ defmodule OmegaHost.Skills do
   # `skill:verification-receipts`, a commands-pack entry).
   # Prompts and the roster are served data of other kinds —
   # loaded by the harness itself, not invoked per task — and
-  # the episode join tallies `skill:<name>` rows.
-  defp note_invocation(%{"pack" => pack} = entry, correlation)
-       when pack in ["core", "redteam", "prime-agent", "commands"],
-       do: record_skill(entry, correlation)
+  # the episode join tallies `skill:<name>` rows. Twins (same bare
+  # name in >1 pack) key by pack-scoped id (`skill:<pack>/<name>`)
+  # so core doctrine and the commands stub never merge.
+  defp note_invocation(%{"pack" => pack} = entry, correlation, entries)
+       when pack in ["core", "redteam", "prime-agent", "commands"] do
+    twin_names =
+      entries
+      |> Enum.frequencies_by(& &1["name"])
+      |> Enum.filter(fn {_name, count} -> count > 1 end)
+      |> Enum.map(fn {name, _count} -> name end)
 
-  defp note_invocation(_entry, _correlation), do: :ok
+    record_skill(entry, correlation, entry["name"] in twin_names)
+  end
 
-  defp record_skill(entry, correlation) do
-    # Keyed by the served entry's current bare name, unchanged:
-    # the skill:<name> telemetry/episode-join consumers are keyed
-    # by bare name, so a pack-scoped id would split/miss those rows.
-    OmegaHost.Learning.record_skill_invocation(entry["name"], correlation)
+  defp note_invocation(_entry, _correlation, _entries), do: :ok
+
+  defp record_skill(entry, correlation, twin?) do
+    key = if twin?, do: entry["id"], else: entry["name"]
+    OmegaHost.Learning.record_skill_invocation(key, correlation)
     :ok
   rescue
     _ -> :ok
@@ -162,9 +189,18 @@ defmodule OmegaHost.Skills do
   # mid-name bot-00 case.
   @doc "Canonical (current) id for a legacy omega-prefixed id or bare name."
   def canonical_id(id) when is_binary(id) do
-    case String.split(id, "/", parts: 2) do
-      [pack, name] -> pack <> "/" <> deprefix(name)
-      [name] -> deprefix(name)
+    # Only a known single-segment pack deprefixes its name segment;
+    # extra segments or an unknown/legacy pack segment never alias
+    # a different pack-scoped entry.
+    case String.split(id, "/") do
+      [pack, name] when pack in @known_packs and name != "" ->
+        pack <> "/" <> deprefix(name)
+
+      [name] ->
+        deprefix(name)
+
+      _ ->
+        id
     end
   end
 
@@ -194,13 +230,17 @@ defmodule OmegaHost.Skills do
       String.starts_with?(name, "omega-") or name == "bot-00-omega-prime" ->
         stripped = deprefix(name)
 
-        if stripped in ["commands", "prime"] do
-          unique_by(entries, &(&1["name"] == stripped))
-        else
-          # Same canonical name as the bare form: resolve alike
-          # (core first), never to the commands-pack stub.
-          Enum.find(entries, &(&1["name"] == stripped and &1["pack"] == "core")) ||
+        cond do
+          name == "bot-00-omega-prime" ->
             unique_by(entries, &(&1["name"] == stripped))
+
+          stripped in ["commands", "prime"] ->
+            unique_by(entries, &(&1["name"] == stripped))
+
+          true ->
+            # Bare legacy omega- forms resolve only to a core twin;
+            # commands-only names stay reachable only by pack-scoped id.
+            Enum.find(entries, &(&1["name"] == stripped and &1["pack"] == "core"))
         end
 
       name in ["commands", "prime"] ->
@@ -263,19 +303,27 @@ defmodule OmegaHost.Skills do
           |> String.replace_prefix("<content>", "")
           |> String.replace_suffix("</content>", "")
 
-        {:ok, strip_one_leading_newline(inner)}
+        {:ok, inner |> strip_one_leading_newline() |> strip_one_trailing_newline()}
 
       opens or closes ->
         :error
 
       true ->
-        {:ok, body}
+        {:ok, trimmed}
     end
   end
 
   defp strip_one_leading_newline("\r\n" <> rest), do: rest
   defp strip_one_leading_newline("\n" <> rest), do: rest
   defp strip_one_leading_newline(other), do: other
+
+  defp strip_one_trailing_newline(str) do
+    cond do
+      String.ends_with?(str, "\r\n") -> String.trim_suffix(str, "\r\n")
+      String.ends_with?(str, "\n") -> String.trim_suffix(str, "\n")
+      true -> str
+    end
+  end
 
   @doc """
   The assembled seat prompt: core directives prepended to the
@@ -286,7 +334,7 @@ defmodule OmegaHost.Skills do
   def assembled_prompt do
     with {:ok, directives} <- prompt_xml("prompts/core-directives"),
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
-      {:ok, directives <> "\n" <> seat}
+      {:ok, String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
     end
   end
 
@@ -301,12 +349,7 @@ defmodule OmegaHost.Skills do
         case Jason.decode(content) do
           {:ok, %{"body" => %{"content" => body}} = doc} when is_binary(body) ->
 
-            tools =
-              body
-              |> String.split("\n")
-              |> Enum.map(&String.trim/1)
-              |> Enum.filter(&String.starts_with?(&1, "- "))
-              |> Enum.map(&String.trim_leading(&1, "- "))
+            tools = roster_tools(body)
 
             # tool_count is derived from the body-extracted tools,
             # never carried metadata verbatim, so metadata cannot
@@ -330,6 +373,31 @@ defmodule OmegaHost.Skills do
       {:error, _} = error ->
         error
     end
+  end
+
+  # Structural roster parse: only the top-level `tools:` list;
+  # comments/blank lines inside it are skipped, trailing comments
+  # are not part of the tool name, and the first dedented line ends it.
+  defp roster_tools(body) do
+    body
+    |> String.split("\n")
+    |> Enum.drop_while(&(String.trim(&1) != "tools:"))
+    |> Enum.drop(1)
+    |> Enum.reduce_while([], fn line, acc ->
+      trimmed = String.trim(line)
+
+      cond do
+        trimmed == "" or String.starts_with?(trimmed, "#") ->
+          {:cont, acc}
+
+        match = Regex.run(~r/\A-\s+([^\s#]+)/, trimmed) ->
+          {:cont, [hd(tl(match)) | acc]}
+
+        true ->
+          {:halt, acc}
+      end
+    end)
+    |> Enum.reverse()
   end
 
   @doc "sha256 hex of a binary — the manifest's hash form."
