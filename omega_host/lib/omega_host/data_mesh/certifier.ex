@@ -289,7 +289,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       "checks" => checks,
       # Measurer-derived only (never caller input["row_count"]): the
       # proof-bound detail must agree with the hashed data_content.
-      "row_count" => measurements["row_count"] || measurements["record_count"],
+      "row_count" => valid_row_count(measurements),
       "data_hash" => data_hash,
       "certified_at" => at
     }
@@ -308,6 +308,12 @@ defmodule OmegaHost.DataMesh.Certifier do
     # caller-built map has no valid proof and can never earn the
     # verifier stamp from outcome_attrs/3 / seed_evidence/3.
     Map.put(cert, "_proof", cert_proof(cert))
+  end
+
+  # Only a non-negative integer row/record count is proof-bound;
+  # any other measurer value is dropped to nil, never HMAC-bound.
+  defp valid_row_count(measurements) do
+    Enum.find([measurements["row_count"], measurements["record_count"]], &(is_integer(&1) and &1 >= 0))
   end
 
   # F-2: fail closed — no fresh random secret per call (certify and
@@ -541,13 +547,18 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   @doc """
-  The shipped trusted measurer (F-73): derives measurements honestly
-  from the data content itself — completeness (filled-cell ratio over
-  JSON rows, or non-blank-line ratio over text), row/record and error
-  counts, byte size, and freshness from embedded timestamps. Returns
+  A reference measurer, **not** a trusted measurer: derives values
+  solely from caller-supplied data content — completeness (filled-cell
+  ratio over JSON rows), row/record and error counts, byte size, and
+  freshness from the newest embedded timestamp. Returns
   `{:ok, measurements}` only when every requested contract metric
   could actually be measured; otherwise `:error` (untrusted, fail
-  closed). Wired as the app-env default in config/runtime.exs.
+  closed). It is **not** wired as an app-env default in
+  config/runtime.exs, and `trusted_measurement_fun/1` deliberately
+  never falls back to it: configuring it as
+  `:data_mesh_measurement_fun` would make measurements self-attested
+  while earning the verifier stamp. Operators must configure an
+  independent trusted measurer instead.
   """
   def default_measurer(data, checks) when is_binary(data) and data != "" do
     case measure_rows(data) do
@@ -896,7 +907,17 @@ defmodule OmegaHost.DataMesh.Certifier do
     # (vacuous first, then untrusted) so a legitimately minted fail cert
     # whose only failure is synthetic can be consistent.
     mandatory = ["schema-hash", "data-hash", "contract-registered"]
-    contract_check_entries = Enum.reject(checks, &(is_map(&1) and &1["name"] in mandatory))
+
+    # Drop only the first occurrence of each mandatory name (the
+    # mandatory entries certify/2 prepends); a contract check sharing
+    # a mandatory name remains a contract entry.
+    contract_check_entries =
+      Enum.reduce(mandatory, checks, fn name, acc ->
+        case Enum.find_index(acc, &(is_map(&1) and &1["name"] == name)) do
+          nil -> acc
+          idx -> List.delete_at(acc, idx)
+        end
+      end)
 
     synthetic =
       []
@@ -918,7 +939,13 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     expected_failing = failing ++ synthetic
     names = Enum.map(checks, fn c -> if is_map(c), do: c["name"] end)
-    by_name = Map.new(for c <- checks, is_map(c), do: {c["name"], c})
+    # First occurrence wins: mandatory checks are prepended, so a
+    # contract check reusing a mandatory name cannot overwrite them.
+    by_name =
+      Enum.reduce(checks, %{}, fn
+        %{} = c, acc -> Map.put_new(acc, c["name"], c)
+        _, acc -> acc
+      end)
     registered_pass = match?(%{"result" => "pass"}, by_name["contract-registered"])
 
     hash_ok = fn v, required ->
@@ -927,6 +954,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     pass = cert["verdict"] == "pass"
     hashes_ok = Enum.all?(["schema_sha256", "data_hash", "contract_sha256"], &hash_ok.(detail[&1], pass))
+    row_count_ok = is_nil(detail["row_count"]) or (is_integer(detail["row_count"]) and detail["row_count"] >= 0)
     {product, dataset} = node_product_dataset(node_id)
 
     node_ok =
@@ -958,7 +986,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       detail["checks"] == cert["checks"] and mandatory_ok and contract_checks_ok and
       "schema-hash" in names and "data-hash" in names and "contract-registered" in names and
       (detail["contract_verified"] != true or registered_pass) and hashes_ok and node_ok and
-      parse_iso(cert["at"]) != :error and parse_iso(detail["certified_at"]) != :error
+      row_count_ok and parse_iso(cert["at"]) != :error and parse_iso(detail["certified_at"]) != :error
   rescue
     _ -> false
   end
@@ -1514,6 +1542,9 @@ defmodule OmegaHost.DataMesh.Certifier do
                   :ok -> {:refused, why, unchanged}
                   {:error, _} = e -> {:error, e, unchanged}
                 end
+
+              {:error, _why, unchanged} = error ->
+                error
             end
           else
             block = %{"type" => "BLOCK", "reason" => block_reason(cert), "at" => cert["at"]}

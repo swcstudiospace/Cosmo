@@ -620,4 +620,30 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert m["completeness_ratio"] < 1.0
     assert m["row_count"] == 4
   end
+
+  test "F-1: certify_and_land pass path returns revoke error tuple instead of raising" do
+    m = active_machine()
+    opts = memory_seams() |> Keyword.put(:revoke_fun, fn _id -> {:error, :revoke_failed} end)
+    assert {:error, {:error, :revoke_failed}, ^m} = Certifier.certify_and_land(m, input(), opts)
+  end
+
+  test "F-3: invalid measurer row_count is dropped, never proof-bound; valid falls back to record_count" do
+    base = %{"completeness_ratio" => 0.995, "freshness_minutes" => 12}
+    assert Certifier.certify(input(), trusted_opts(Map.put(base, "row_count", -1)))["detail"]["row_count"] == nil
+    assert Certifier.certify(input(), trusted_opts(Map.put(base, "row_count", "7")))["detail"]["row_count"] == nil
+    assert Certifier.certify(input(), trusted_opts(Map.merge(base, %{"row_count" => "7", "record_count" => 5})))["detail"]["row_count"] == 5
+  end
+
+  test "F-4: contract check reusing a mandatory name still earns verifier stamp" do
+    checks = [
+      %{"name" => "schema-hash", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99},
+      %{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 60}
+    ]
+    content = Jason.encode!(%{"checks" => checks})
+    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
+    opts = [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"completeness_ratio" => 0.995, "freshness_minutes" => 12} end]
+    cert = Certifier.certify(Map.put(input(), "contract_content", content), opts)
+    assert cert["verdict"] == "pass"
+    assert Certifier.outcome_attrs(cert, "mesh-cert-f4", @node)["scorer_kind"] == "verifier"
+  end
 end
