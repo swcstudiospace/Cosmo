@@ -141,7 +141,7 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
 
   test "C5: a non-canonical evidence ref is refused on form" do
     {store, sup} = open()
-    view = %{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "receipts/r-land"}}}
+    view = %{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "receipts/r-land"}}, landed_nodes: MapSet.new()}
     assert {:refusal, "bad_evidence_ref"} = Store.emerge_at_land(store, view, sup["superposition_id"], %{"seq" => 5}, nil, nil, "r")
   end
 

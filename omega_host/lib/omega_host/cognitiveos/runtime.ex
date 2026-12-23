@@ -545,7 +545,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
           if rt.live do
             case persist_superposition(updated_rt, sup) do
               :ok -> {:ok, updated_rt, %{base | "resuperposed" => sup}}
-              {:error, reason} -> {:error, reason, rt}
+              {:error, reason} -> {:error, reason, updated_rt}
             end
           else
             {:ok, updated_rt, %{base | "resuperposed" => sup}}
@@ -689,9 +689,16 @@ defmodule OmegaHost.Cognitiveos.Runtime do
       history
       |> Enum.filter(&(&1["snapshot_seq"] in window_seqs))
       |> Enum.map(fn snap ->
-        case Enum.find(snap["cut"], fn [n, _s] -> n == node_id end) do
-          [_n, s] -> s
-          nil -> nil
+        case snap["cut"] do
+          cut when is_list(cut) ->
+            Enum.find_value(cut, fn
+              [n, s] -> if n == node_id, do: s
+              {n, s} -> if n == node_id, do: s
+              _other -> nil
+            end)
+
+          _ ->
+            nil
         end
       end)
       |> Enum.reject(&is_nil/1)

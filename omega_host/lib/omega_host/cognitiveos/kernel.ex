@@ -353,12 +353,15 @@ defmodule OmegaHost.Cognitiveos.Kernel do
     }
   end
 
-  defp own_seq(cut, node_id) do
-    case Enum.find(cut, fn [n, _s] -> n == node_id end) do
-      [_n, s] -> s
-      nil -> nil
-    end
+  defp own_seq(cut, node_id) when is_list(cut) do
+    Enum.find_value(cut, fn
+      [n, s] -> if n == node_id, do: s
+      {n, s} -> if n == node_id, do: s
+      _other -> nil
+    end)
   end
+
+  defp own_seq(_cut, _node_id), do: nil
 
   # ------------------------------------------------------------------
   # Canonical weight-vector form (§8.2)

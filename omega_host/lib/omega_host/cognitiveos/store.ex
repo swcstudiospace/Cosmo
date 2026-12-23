@@ -90,16 +90,22 @@ defmodule OmegaHost.Cognitiveos.Store do
     sup_id = superposition_id(node_id, generation)
 
     branches =
-      branch_specs
-      |> Enum.map(fn spec ->
-        %{
-          "branch_id" => sup_id <> "/" <> spec["slug"],
-          "candidate_state" => spec["candidate_state"],
-          "label" => spec["label"],
-          "seed_weight" => spec["seed_weight"]
-        }
-      end)
-      |> Enum.sort_by(& &1["branch_id"])
+      if is_list(branch_specs) do
+        branch_specs
+        |> Enum.map(fn spec ->
+          slug = if is_map(spec), do: spec["slug"]
+
+          %{
+            "branch_id" => if(is_binary(slug), do: sup_id <> "/" <> slug),
+            "candidate_state" => if(is_map(spec), do: spec["candidate_state"]),
+            "label" => if(is_map(spec), do: spec["label"]),
+            "seed_weight" => if(is_map(spec), do: spec["seed_weight"])
+          }
+        end)
+        |> Enum.sort_by(&(&1["branch_id"] || ""))
+      else
+        []
+      end
 
     cond do
       landed?(view, node_id) ->
@@ -107,6 +113,14 @@ defmodule OmegaHost.Cognitiveos.Store do
 
       open_superposition_for(store, node_id) != nil ->
         {:refusal, "superposition_already_open"}
+
+      not is_list(branch_specs) or
+          Enum.any?(branches, fn b ->
+            not is_binary(b["branch_id"]) or b["branch_id"] == "" or
+              not is_binary(b["candidate_state"]) or b["candidate_state"] == "" or
+              not is_binary(b["label"]) or b["label"] == ""
+          end) ->
+        {:refusal, "invalid_branch_spec"}
 
       length(branches) < 2 or length(branches) > 9 ->
         {:refusal, "branch_count"}

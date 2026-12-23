@@ -179,6 +179,12 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   @doc "Insert a superposition row; a no-op returning `:already_recorded` when the id exists."
   def insert_superposition(sup) do
+    with {:ok, _} <- valid_int_fields(sup, ["generation", "opened_seq"]) do
+      insert_superposition_checked(sup)
+    end
+  end
+
+  defp insert_superposition_checked(sup) do
     case fetch_superposition(sup["superposition_id"]) do
       {:ok, _existing} ->
         :already_recorded
@@ -217,7 +223,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
-  def fetch_snapshot(superposition_id, snapshot_seq) do
+  def fetch_snapshot(superposition_id, snapshot_seq) when is_integer(snapshot_seq) do
     case Ledger.query(fetch_snapshot_sql(superposition_id, snapshot_seq)) do
       {:ok, [[_id, _seq] | _]} -> {:ok, {superposition_id, snapshot_seq}}
       {:ok, []} -> :none
@@ -225,8 +231,17 @@ defmodule OmegaHost.Cognitiveos.Tables do
     end
   end
 
+  def fetch_snapshot(_superposition_id, snapshot_seq),
+    do: {:error, {:invalid_snapshot_seq, snapshot_seq}}
+
   @doc "Insert an emergence row (insert-only; a retry after a partial live failure is a no-op)."
   def insert_emergence(record) do
+    with {:ok, _} <- valid_int_fields(record, ["transition_seq"]) do
+      insert_emergence_checked(record)
+    end
+  end
+
+  defp insert_emergence_checked(record) do
     case fetch_emergence(record["emergence_id"]) do
       {:ok, _existing} -> :already_recorded
       :none -> Ledger.exec(insert_emergence_sql(record))
@@ -243,7 +258,25 @@ defmodule OmegaHost.Cognitiveos.Tables do
   end
 
   @doc "Insert a report row (the optional §8.1 cache)."
-  def insert_report(report), do: Ledger.exec(insert_report_sql(report))
+  def insert_report(report) do
+    with {:ok, _} <- valid_int_fields(report, ["snapshot_seq"]) do
+      Ledger.exec(insert_report_sql(report))
+    end
+  end
+
+  defp valid_int_fields(map, fields) when is_map(map) do
+    Enum.reduce_while(fields, {:ok, map}, fn field, _acc ->
+      value = Map.get(map, field)
+
+      if is_integer(value) do
+        {:cont, {:ok, map}}
+      else
+        {:halt, {:error, {:invalid_numeric_field, {field, value}}}}
+      end
+    end)
+  end
+
+  defp valid_int_fields(other, _fields), do: {:error, {:invalid_numeric_field, other}}
 
   # ------------------------------------------------------------------
   # Pure SQL builders — the exact statements the inserts/fetch run,
