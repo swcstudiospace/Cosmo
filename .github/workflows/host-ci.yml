@@ -8,10 +8,10 @@ name: host-ci
 # Python shelving (2026-12-23), every CI gate on this repo served the
 # Python build and no job ran the host suite at all.
 #
-# Runner: the estate pool serves the ubuntu-latest label (the same
-# routing omega-ci-smoke.yml proves end to end). Elixir/OTP and Cargo
-# come from the runner image, mirroring the estate server where elixir
-# and cargo are on PATH; the toolchain step fails loudly if either is
+# Runner: ubuntu-latest. Cargo comes from the runner image. Elixir/OTP
+# come from the image when it has them (the estate pool); a
+# GitHub-hosted image does not, so they are installed at the estate
+# server's versions. The toolchain step fails loudly if either is still
 # missing rather than letting the gate pass vacuously.
 # Fork pull requests never reach the pool (job-level same-repository guard).
 
@@ -38,6 +38,17 @@ jobs:
         working-directory: omega_host
     steps:
       - uses: actions/checkout@v7
+      - name: look for Elixir on the image
+        id: image
+        run: |
+          if command -v elixir >/dev/null; then echo "elixir=true" >> "$GITHUB_OUTPUT"; fi
+      - name: install Elixir/OTP
+        if: steps.image.outputs.elixir != 'true'
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "29.2.1"
+          elixir-version: "1.20.5"
+          version-type: strict
       - name: toolchain
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
