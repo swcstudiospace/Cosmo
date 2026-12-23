@@ -116,3 +116,71 @@ refuses on the closed surface).
   refusal (exit 1). Production serving of the new tools awaits the
   later relaunch — production was NOT relaunched, its checkout
   NOT fast-forwarded.
+
+## W5 — Concurrency proof: COMPLETE (B blocked by pre-existing saturation)
+
+Staging worktree `.wt/w56-proof` @ origin/main bd8fe79a, dev/plane-enabled
+`mix run` against the real Texas plane; receipts in the programme folder
+(`receipts/w5-proof/PROOF.md` + raw log + driver).
+
+- Phase A PASS: 5 concurrent `skill_read` calls (Task.async) for five
+  distinct ids — all started within the same millisecond, common overlap
+  window 588 ms, all `sha256_verified: true`. True parallelism, receipted
+  with per-call start/end intervals.
+- Phase B BLOCKED: the dispatch in-flight bound (3) was already saturated
+  by pre-existing orders (dsp-6ee51103d0a8 CLAIMED, dsp-360e384f830e
+  CLAIMED, dsp-f8d883b5b238 QUEUED — the W3 staging order). Three
+  concurrent originations were all refused with the designed bound
+  message; no originations are claimed. The phase's proof rests on
+  Phase A's interval evidence + Phase C, as designed.
+- Phase C PASS: bounded refusal receipted; a duplicate retry of the W3
+  idempotency key returned `duplicate_suppressed` with the original id
+  dsp-f8d883b5b238.
+
+## W6 — Acceptance run: DOES NOT PASS (leg 3); production relaunch NOT performed
+
+One scripted host-side run (correlation `w6-acceptance-1798050621510`,
+staging worktree, real plane; receipts `receipts/w6-acceptance/RUN.md` +
+raw log + driver + forged-candidate sources). The driver is a
+single-purpose run module, not general autonomous orchestration.
+
+- Leg 1 PASS: five concurrent `skill_read`s of the census-derived top-5
+  (the LC invocation census records only two invoked readable skills —
+  commands/omega-verification-receipts, commands/omega-audit; derivation
+  and fallback rule stated in RUN.md), 931 ms common overlap, all
+  sha256-verified.
+- Leg 2 PASS: forged `reconciler_status_reporter_mk2`
+  (candidate lc-forge-tool-reconciler_status_reporter_mk2) verified —
+  unit tests, secret scan, supply chain, sandboxed trial all pass
+  (outcome outc-1798050634214-12fd72); registered in SHADOW only
+  (gate hitl-q-1798050636245-a05604) and run through the trial door:
+  all_ok **false**, 353 nodes / 325 ok, 7 held graphs — the current
+  truth, as data. NOT promoted; promotion is an owner decision.
+- Leg 3 FAIL: three parallel dispatches, zero originations — all
+  refused by the in-flight bound, still saturated by the same three
+  pre-existing orders. The leg's pass rule (≥1 origination) is not met;
+  the refusals are recorded as the bound working, not as originations.
+- Leg 4 PASS: Learnt Lesson recalled — les-1798024899136-48a744
+  (lesson:session-review-forge-trial), fetch + consult (5 hits).
+- Leg 5 PASS: Teachable Moment minted + announced —
+  tm-1798050639825-b21df4
+  (teachable:bounded-surface-prove-before-relaunch-w6).
+
+Because the acceptance did not pass in full, the production relaunch
+was NOT performed: production remains on the pre-W3 tree (8af9af96),
+healthy on 127.0.0.1:4000. Relaunch is a remainder, gated on a full
+acceptance pass — which in turn needs one in-flight slot to free (a
+CLAIMED/QUEUED order completing) or an owner ruling on the stale
+CLAIMED orders.
+
+## Remainders
+
+- Production has no systemd supervision (manual `mix phx.server`).
+- P-1 / P-2 owner switches prepared, not performed.
+- Forged reconciler-status reporter (mk1 + mk2 candidates) stays
+  quarantined in shadow; promotion is an owner decision.
+- The XSD leg of the dispatch prompt structurer was not ported
+  (parse-back check kept; produced bytes identical).
+- PR #209's review leg passed while code PRs' review legs stayed
+  pending under the standing WAIT (score-skip basis throughout; no
+  5/5 claimed anywhere in this programme).
