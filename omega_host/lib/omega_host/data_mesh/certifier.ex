@@ -386,7 +386,15 @@ defmodule OmegaHost.DataMesh.Certifier do
   # in [0,1], percent-family in [0,100], freshness/age durations are
   # non-negative with meaningful ceilings far below 1e6 minutes.
   @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate)
-  defp vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) and is_binary(metric) do
+  # Ceilings are feasible-payload bounds, not domain maxima: an upper
+  # bound at/above them can never fail on a payload this in-memory
+  # certifier can hold/measure, so it certifies nothing. Count bounds
+  # >= 100_000 errors/rows and byte-size bounds >= 1 GiB are vacuous
+  # here even though they sit below the old 1e6 / 1e12 ceilings.
+  @count_ceiling 100_000
+  @large_ceiling 1_000_000_000
+  @doc "True when a contract check can never fail for a feasible payload (vacuous; F-3)."
+  def vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) and is_binary(metric) do
     m = String.downcase(metric)
     ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
     percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
@@ -406,23 +414,23 @@ defmodule OmegaHost.DataMesh.Certifier do
       percent? and op in ["<=", "<"] -> if(op == "<=", do: t >= 100, else: t > 100)
       ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
-      freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
+      freshness? and op in ["<=", "<"] -> if(op == "<=", do: t >= @count_ceiling, else: t > @count_ceiling)
       freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       # Count metrics are non-negative too: row_count >= 0 /
       # error_count >= 0 can never fail and certify nothing.
       count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      count_metric? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
-      large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000_000_000, else: t > 1_000_000_000_000)
+      count_metric? and op in ["<=", "<"] -> if(op == "<=", do: t >= @count_ceiling, else: t > @count_ceiling)
+      large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= @large_ceiling, else: t > @large_ceiling)
       # Generic fail-closed: a lower bound at/below zero on any non-count
       # metric, or an upper bound >= 1e6 on any non-large-domain metric,
       # is tautological regardless of the metric's (novel) name.
       not count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      not count_metric? and not large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
+      not count_metric? and not large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= @count_ceiling, else: t > @count_ceiling)
       true -> false
     end
   end
 
-  defp vacuous_check?(_), do: false
+  def vacuous_check?(_), do: false
 
   defp cert_proof(cert) do
     detail = cert["detail"] || %{}
@@ -567,11 +575,26 @@ defmodule OmegaHost.DataMesh.Certifier do
   # default_measurer/2, which derives values solely from
   # caller-supplied data_content and so cannot earn verifier trust.
   defp trusted_measurement_fun(opts) do
-    case Application.get_env(:omega_host, :data_mesh_measurement_fun) do
-      fun when is_function(fun) -> fun
-      _ -> if(seams_allowed?(), do: opts[:measurement_fun])
-    end
+    fun =
+      case Application.get_env(:omega_host, :data_mesh_measurement_fun) do
+        fun when is_function(fun) -> fun
+        _ -> if(seams_allowed?(), do: opts[:measurement_fun])
+      end
+
+    # F-2: default_measurer/2 derives solely from publisher-supplied
+    # content, so wiring it (even via app env) can never earn trust.
+    if default_measurer_fun?(fun), do: nil, else: fun
   end
+
+  defp default_measurer_fun?(fun) when is_function(fun) do
+    case :erlang.fun_info(fun) do
+      info -> info[:module] == __MODULE__ and info[:function] == :default_measurer
+    end
+  rescue
+    _ -> false
+  end
+
+  defp default_measurer_fun?(_), do: false
 
   @doc """
   A reference measurer, **not** a trusted measurer: derives values
@@ -692,13 +715,30 @@ defmodule OmegaHost.DataMesh.Certifier do
       |> Enum.filter(&match?({:ok, _}, &1))
       |> Enum.map(fn {:ok, dt} -> dt end)
 
+    # F-2: freshness is the age of the OLDEST embedded stamp, and a
+    # payload mixing stamped/unstamped rows is unmeasurable — a
+    # single current timestamp must not mask bulk staleness.
+    stamped_rows =
+      Enum.count(rows, fn
+        %{} = row ->
+          Enum.any?(["at", "timestamp", "updated_at", "created_at", "time", "ts"], fn k ->
+            match?({:ok, _}, stamp_to_datetime(row_value(row, k)))
+          end)
+
+        _ ->
+          false
+      end)
+
     case stamps do
       [] ->
         base
 
+      _ when stamped_rows != length(rows) ->
+        :error
+
       _ ->
-        newest = Enum.max_by(stamps, &DateTime.to_unix(&1, :second))
-        diff = DateTime.diff(DateTime.utc_now(), newest, :second)
+        oldest = Enum.min_by(stamps, &DateTime.to_unix(&1, :second))
+        diff = DateTime.diff(DateTime.utc_now(), oldest, :second)
 
         # Future-dated rows are unmeasurable, never freshness 0:
         # signal :error so default_measurer/2 fails closed.
@@ -1106,10 +1146,16 @@ defmodule OmegaHost.DataMesh.Certifier do
       # so ledger readers can re-validate provenance offline.
       receipt_detail = Map.put(cert["detail"] || %{}, "_proof", cert["_proof"])
 
+      # F-4: re-encode AFTER downgrade (detail["checks"] is now the
+      # top-level cert checks, which may carry tuples/pids the
+      # pre-check never saw) — unencodable returns {:error,_}.
+      case safe_encode_detail(receipt_detail) do
+        {:error, _} = error -> error
+        {:ok, receipt_json} ->
       with {:ok, validated} <- Outcome.validate(outcome_attrs(cert, receipt_id, node_id)),
            :ok <- Store.ensure_tables(),
            {:ok, _seeded} <-
-             Driver.seed_receipt(receipt_id, @tool, cert["outcome"], Jason.encode!(receipt_detail), node_id) do
+             Driver.seed_receipt(receipt_id, @tool, cert["outcome"], receipt_json, node_id) do
         case Store.insert_outcome(validated) do
           :ok -> :ok
           {:error, _} = error -> _ = revoke_evidence(receipt_id); error
@@ -1118,6 +1164,7 @@ defmodule OmegaHost.DataMesh.Certifier do
         {:error, reasons} when is_list(reasons) -> {:error, reasons}
         {:error, _} = error -> error
       end
+      end
     else
       :ok
     end
@@ -1125,12 +1172,15 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp downgrade_unregistered(cert) do
+    # F-1: Map.put (never %{c | _}), so a forged contract-registered
+    # check lacking "result" downgrades instead of raising KeyError.
     checks =
-      Enum.map(cert["checks"] || [], fn c ->
-        if is_map(c) and c["name"] == "contract-registered", do: %{c | "result" => "fail"}, else: c
+      Enum.map(if(is_list(cert["checks"]), do: cert["checks"], else: []), fn c ->
+        if is_map(c) and c["name"] == "contract-registered", do: Map.put(c, "result", "fail"), else: c
       end)
 
-    synthetic = Enum.filter(cert["failing"] || [], &(&1 in ["vacuous-contract-check", "measurements-untrusted"]))
+    synthetic =
+      Enum.filter(if(is_list(cert["failing"]), do: cert["failing"], else: []), &(&1 in ["vacuous-contract-check", "measurements-untrusted"]))
     failing = (for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]) ++ synthetic
     verdict = if failing == [], do: "pass", else: "fail"
     detail = Map.put(cert["detail"] || %{}, "checks", checks)
@@ -1141,16 +1191,23 @@ defmodule OmegaHost.DataMesh.Certifier do
   # with a fresh registry lookup bound to the node-derived
   # product/dataset (never caller-chosen values, F-2).
   defp recompute_contract_verified(cert, node_id) do
-    detail = cert["detail"] || %{}
+    detail = if is_map(cert["detail"]), do: cert["detail"], else: %{}
     {product, dataset} = node_product_dataset(node_id)
 
+    # F-1: only binaries are coerced — a forged map/tuple/list digest
+    # or ref downgrades to verified=false instead of raising
+    # Protocol.UndefinedError from to_string/1 on the live plane.
     expected_hex =
-      detail["contract_sha256"] |> to_string() |> String.replace_prefix("sha256:", "") |> String.downcase()
+      if is_binary(detail["contract_sha256"]) and is_binary(detail["contract_ref"]) do
+        detail["contract_sha256"] |> String.replace_prefix("sha256:", "") |> String.downcase()
+      else
+        ""
+      end
 
     verified =
       with true <- is_binary(product) and is_binary(dataset) and is_binary(detail["contract_id"]),
            true <- is_binary(detail["contract_version"]) or is_integer(detail["contract_version"]),
-           {:ok, path, hex} <- parse_contract_ref(to_string(detail["contract_ref"] || "")),
+           {:ok, path, hex} <- parse_contract_ref(if(is_binary(detail["contract_ref"]), do: detail["contract_ref"], else: "")),
            true <- hex == expected_hex and Regex.match?(~r/\A[0-9a-f]{64}\z/, expected_hex),
            true <-
              verify_registered_contract(
