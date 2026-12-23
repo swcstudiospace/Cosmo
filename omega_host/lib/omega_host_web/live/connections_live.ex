@@ -21,7 +21,7 @@ defmodule OmegaHostWeb.ConnectionsLive do
     {:ok,
      socket
      |> assign(:active, :connections)
-     |> assign(:page_title, "Connections · Omega Prime Console")
+     |> assign(:page_title, "Connections · Cosmo Console")
      |> load()}
   end
 
