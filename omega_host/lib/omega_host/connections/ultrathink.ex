@@ -25,21 +25,24 @@ defmodule OmegaHost.Connections.Ultrathink do
                " --key /etc/ultrathink/tls/edge/key.pem"
 
   # $1 is the env file, $2 the URL, $3 the body file. Values arrive as
-  # positional parameters, so the shell never parses them as code.
-  # The last assignment wins, as it does for the service that loads the
-  # file; a missing or unreadable key stops here, before any request.
+  # positional parameters, so the shell never parses them as code, and
+  # `--` keeps them from being read as options. The key is read once:
+  # the last assignment wins, as it does for the service that loads the
+  # file, and a missing or unreadable key stops before any request. It
+  # reaches curl through `printf`, a shell builtin, so it is never an
+  # argument of any process.
   @request_script """
-  key_line() { sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' "$1" | tail -n 1; }
-  key_line "$1" | grep -q '=.' || {
+  line=$(sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' -- "$1" | tail -n 1 | tr -d '\\r')
+  key=${line#*=}
+  if [ -z "$key" ]; then
     echo "no Ultrathink connector key readable in $1"
     exit 3
-  }
-  key_line "$1" |
-    sed 's/^[^=]*=/x-connector-key: /' |
-    sudo -n curl -s -m 90 #{@tls_flags} -X POST "$2" \
-      -H 'Content-Type: application/json' \
-      -H 'Accept: application/json, text/event-stream' \
-      -H @- -d @"$3"
+  fi
+  printf 'x-connector-key: %s\\n' "$key" |
+    sudo -n curl -s -m 90 #{@tls_flags} -X POST \\
+      -H 'Content-Type: application/json' \\
+      -H 'Accept: application/json, text/event-stream' \\
+      -H @- -d @"$3" -- "$2"
   """
 
   @doc """
@@ -88,25 +91,36 @@ defmodule OmegaHost.Connections.Ultrathink do
 
   # One request to the MCP endpoint, in the helper's shape. The JSON-RPC
   # body (no secrets) rides a temp file because curl's stdin carries the
-  # key: `sed` rewrites the env-file line into a header line and pipes it
-  # straight to `-H @-`. Never move the key into an argument or a shell
-  # variable that is expanded into one.
+  # key header. Never move the key into an argument of a process.
   defp post(payload) do
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "omega-connections-ultrathink-#{System.unique_integer([:positive])}.json"
-      )
-
     env_file = Connections.cfg(:ultrathink_env_file, @env_file)
     url = Connections.cfg(:ultrathink_url, @url)
 
-    File.write!(path, payload)
+    with :ok <- check_loopback(url) do
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "omega-connections-ultrathink-#{System.unique_integer([:positive])}.json"
+        )
 
-    try do
-      Exec.shell(@request_script, [env_file, url, path], 120)
-    after
-      File.rm(path)
+      File.write!(path, payload)
+
+      try do
+        Exec.shell(@request_script, 120, args: [env_file, url, path])
+      after
+        File.rm(path)
+      end
+    end
+  end
+
+  # The connector key may only ever be sent to this host's own endpoint.
+  defp check_loopback(url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: "https", host: "127.0.0.1", userinfo: nil}} ->
+        :ok
+
+      _ ->
+        {:error, %{exit: -1, output: "not a loopback https URL: #{inspect(url)}"}}
     end
   end
 

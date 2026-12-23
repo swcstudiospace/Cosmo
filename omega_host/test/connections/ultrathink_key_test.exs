@@ -88,6 +88,32 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     assert_key_only_on_stdin(context)
   end
 
+  test "CRLF line endings do not reach the header", context do
+    File.write!(context.env_file, "ULTRATHINK_CONNECTOR_KEY=#{@key}\r\n")
+
+    assert {:ok, _} = Ultrathink.read()
+    assert_key_only_on_stdin(context)
+  end
+
+  test "a URL that is not the loopback endpoint never gets the key", context do
+    for url <- [
+          "https://evil.example/mcp",
+          "https://127.0.0.1:8795@evil.example/mcp",
+          "http://127.0.0.1:8795/mcp",
+          "-K/tmp/curlrc"
+        ] do
+      configure(context.config,
+        ultrathink_env_file: context.env_file,
+        ultrathink_url: url
+      )
+
+      assert {:error, reason} = Ultrathink.read()
+      assert reason =~ "not a loopback https URL"
+      refute File.exists?(context.argv_log)
+      refute File.exists?(context.stdin_log)
+    end
+  end
+
   test "a missing or empty key is named as such and no request is made", context do
     for contents <- ["OTHER=1\n", "ULTRATHINK_CONNECTOR_KEY=\n"] do
       File.write!(context.env_file, contents)
@@ -101,14 +127,12 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
   end
 
   test "configured values are passed as data, never run by the shell", context do
-    marker = Path.join(context.dir, "injected")
     env_file = Path.join(context.dir, "odd name; $(exit 9) `exit 9`.env")
     File.cp!(context.env_file, env_file)
-    url = "https://127.0.0.1:8795/mcp; touch #{marker}"
+    url = "https://127.0.0.1:8795/mcp?a=$(exit);b&c"
     configure(context.config, ultrathink_env_file: env_file, ultrathink_url: url)
 
     assert {:ok, _} = Ultrathink.read()
-    refute File.exists?(marker)
     assert url in (context.argv_log |> File.read!() |> String.split("\n"))
     assert_key_only_on_stdin(context)
   end
