@@ -5,7 +5,7 @@ defmodule OmegaHost.Connections.Exec do
   Every estate connector helper runs its on-host command under the
   system `timeout` binary with a hard cap (the helpers' own discipline:
   `timeout 60 python3 …`, `curl -m 120`, …). The transports here do the
-  same: `cmd/4` runs an argv under `timeout`, `shell/2` runs a shell
+  same: `cmd/4` runs an argv under `timeout`, `shell/4` runs a shell
   pipeline under `timeout`. Output is returned whole on exit 0; on any
   other exit the tail of the output rides the error — a transport
   failure is data for the caller, never a raise.
@@ -28,9 +28,13 @@ defmodule OmegaHost.Connections.Exec do
   where the estate's own seam is a shell pipeline (the Ultrathink
   helper's on-host curl, whose connector key is extracted inside the
   shell and never crosses into this process).
+
+  `script` is fixed text. Anything that varies goes in `args`, which
+  the script reads as `"$1"`, `"$2"` and so on: never interpolate a
+  value into the script.
   """
-  def shell(script, timeout_s, opts \\ []) do
-    argv = [Integer.to_string(timeout_s), "sh", "-c", script]
+  def shell(script, args, timeout_s, opts \\ []) do
+    argv = [Integer.to_string(timeout_s), "sh", "-c", script, "sh" | args]
     run("timeout", argv, opts)
   end
 

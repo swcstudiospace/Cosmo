@@ -24,6 +24,24 @@ defmodule OmegaHost.Connections.Ultrathink do
                " --cert /etc/ultrathink/tls/edge/cert.pem" <>
                " --key /etc/ultrathink/tls/edge/key.pem"
 
+  # $1 is the env file, $2 the URL, $3 the body file. Values arrive as
+  # positional parameters, so the shell never parses them as code.
+  # The last assignment wins, as it does for the service that loads the
+  # file; a missing or unreadable key stops here, before any request.
+  @request_script """
+  key_line() { sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' "$1" | tail -n 1; }
+  key_line "$1" | grep -q '=.' || {
+    echo "no Ultrathink connector key readable in $1"
+    exit 3
+  }
+  key_line "$1" |
+    sed 's/^[^=]*=/x-connector-key: /' |
+    sudo -n curl -s -m 90 #{@tls_flags} -X POST "$2" \
+      -H 'Content-Type: application/json' \
+      -H 'Accept: application/json, text/event-stream' \
+      -H @- -d @"$3"
+  """
+
   @doc """
   The live read: recent Ultrathink sessions. `{:ok, summary}` with
   the session count, per-status counts and the newest session ids, or
@@ -70,9 +88,9 @@ defmodule OmegaHost.Connections.Ultrathink do
 
   # One request to the MCP endpoint, in the helper's shape. The JSON-RPC
   # body (no secrets) rides a temp file because curl's stdin carries the
-  # key: `sed` rewrites the env-file line into a header line and pipes
-  # it straight to `-H @-`. Never move the key into an argument or a
-  # shell variable that is expanded into one.
+  # key: `sed` rewrites the env-file line into a header line and pipes it
+  # straight to `-H @-`. Never move the key into an argument or a shell
+  # variable that is expanded into one.
   defp post(payload) do
     path =
       Path.join(
@@ -83,18 +101,10 @@ defmodule OmegaHost.Connections.Ultrathink do
     env_file = Connections.cfg(:ultrathink_env_file, @env_file)
     url = Connections.cfg(:ultrathink_url, @url)
 
-    script =
-      "sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{env_file} | " <>
-        "sed \"s/^[^=]*=/x-connector-key: /\" | " <>
-        "sudo -n curl -s -m 90 #{@tls_flags} -X POST #{url} " <>
-        "-H 'Content-Type: application/json' " <>
-        "-H 'Accept: application/json, text/event-stream' " <>
-        "-H @- -d @#{path}"
-
     File.write!(path, payload)
 
     try do
-      Exec.shell(script, 120)
+      Exec.shell(@request_script, [env_file, url, path], 120)
     after
       File.rm(path)
     end
