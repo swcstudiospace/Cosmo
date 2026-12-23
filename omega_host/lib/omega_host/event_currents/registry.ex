@@ -312,8 +312,23 @@ defmodule OmegaHost.EventCurrents.Registry do
     case Ledger.exec(sql) do
       :ok ->
         case fetch_checkpoint(row["epoch_node_id"]) do
-          {:ok, _inserted} -> :ok
-          _ -> {:error, :checkpoint_not_monotonic}
+          # F-88: a guarded INSERT that lost a race inserts zero rows
+          # yet execs :ok and fetches the winner's row — only return
+          # :ok when the fetched row is exactly this candidate.
+          {:ok, inserted} ->
+            if inserted["epoch_node_id"] == row["epoch_node_id"] and
+                 inserted["subscription"] == row["subscription"] and
+                 inserted["stream_seq"] == to_int(stream_seq) and
+                 inserted["consumer_seq"] == to_int(consumer_seq) and
+                 inserted["checkpoint_at"] == row["checkpoint_at"] and
+                 inserted["receipt_id"] == row["receipt_id"] do
+              :ok
+            else
+              {:error, :checkpoint_not_monotonic}
+            end
+
+          _ ->
+            {:error, :checkpoint_not_monotonic}
         end
 
       {:error, _} = error ->

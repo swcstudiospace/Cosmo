@@ -710,6 +710,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     end
   end
 
+  # F-89: revoke a minted seed capability (process entry + persisted
+  # hash) without deleting the evidence it seeded — used when a
+  # BLOCK intentionally retains the fail evidence.
+  @doc false
+  def consume_seed_capability(receipt_id) do
+    Process.delete({:currents_seeded_evidence, receipt_id})
+    if Ledger.enabled?(), do: Registry.delete_seed_cap(receipt_id), else: :ok
+  end
+
   def rollback_evidence(receipt_id, node_id) do
     rollback_evidence(receipt_id, node_id, nil)
   end
@@ -740,13 +749,25 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           {:refused, "cannot prove #{node_id} is not landed; evidence is append-only"}
 
         true ->
-          Process.delete({:currents_seeded_evidence, receipt_id})
-          _ = Registry.delete_seed_cap(receipt_id)
-
+          # F-90: consume the capability only after the DELETEs succeed
+          # (and only when the persisted-cap delete succeeds), so a
+          # failed rollback keeps a public retry path.
           case do_rollback_evidence(receipt_id, node_id, %{checkpoint: true, outcome: true, receipt: true}) do
-            :ok -> :ok
-            {:error, _} = e -> e
-            {:refused, _} = r -> r
+            :ok ->
+              case Registry.delete_seed_cap(receipt_id) do
+                :ok ->
+                  Process.delete({:currents_seeded_evidence, receipt_id})
+                  :ok
+
+                {:error, _} = e ->
+                  e
+              end
+
+            {:error, _} = e ->
+              e
+
+            {:refused, _} = r ->
+              r
           end
       end
     else
@@ -1104,7 +1125,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                %{"tool" => receipt["tool"], "outcome" => receipt["outcome"], "verdict" => receipt["outcome"],
                  "checks" => detail["checks"],
                  "failing" => for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
-                 "gap" => detail["gap"], "detail" => detail, "checkpoint" => row, "at" => detail["verified_at"]},
+                 "gap" => detail["gap"], "detail" => detail, "checkpoint" => Registry.checkpoint_row(Map.put_new(row, "window_start", detail["window_start"])), "at" => detail["verified_at"]},
                id, previous, subject_pattern: pattern
              ) do
         true
@@ -1207,17 +1228,35 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                       {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
                     {:refused, why, unchanged} ->
-                      cleanup.()
-                      {:refused, why, unchanged}
+                      # F-87: surface rollback failure, as the facade does.
+                      case cleanup.() do
+                        :ok -> {:refused, why, unchanged}
+                        {:error, _} = error -> error
+                        {:refused, _} = refused -> refused
+                        _other -> {:refused, why, unchanged}
+                      end
                   end
                 else
                   case Machine.send(machine, event) do
                     {:ok, held, record} ->
-                      {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+                      # F-89: a BLOCK retains its fail evidence, so the
+                      # seed capability must not survive to delete it.
+                      case consume_seed_capability(receipt_id) do
+                        :ok ->
+                          {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+
+                        {:error, _} = error ->
+                          error
+                      end
 
                     :refused ->
-                      cleanup.()
-                      {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
+                      # F-87: surface rollback failure, as the facade does.
+                      case cleanup.() do
+                        :ok -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
+                        {:error, _} = error -> error
+                        {:refused, _} = refused -> refused
+                        _other -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
+                      end
                   end
                 end
 

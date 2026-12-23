@@ -495,7 +495,10 @@ defmodule OmegaHost.EventCurrents do
                "failing" => for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
                "gap" => detail["gap"],
                "detail" => detail,
-               "checkpoint" => row,
+               # F-84: fetched rows carry no window_start; rebuild the
+               # candidate through checkpoint_row/1 (as verify/1 does)
+               # so reverify_evidence/4's exact comparison can match.
+               "checkpoint" => Registry.checkpoint_row(Map.put_new(row, "window_start", detail["window_start"])),
                "at" => detail["verified_at"]
              },
              row["receipt_id"],
@@ -676,7 +679,12 @@ defmodule OmegaHost.EventCurrents do
                 else
                   case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Checkpoint.block_reason(verification)}) do
                     {:ok, record} ->
-                      {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
+                      # F-89: a BLOCK retains its fail evidence, so the
+                      # seed capability must not survive to delete it.
+                      case Checkpoint.consume_seed_capability(receipt_id) do
+                        :ok -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
+                        {:error, _} = error -> error
+                      end
 
                     other ->
                       surface_rollback(receipt_id, node_id, other)
@@ -792,7 +800,9 @@ defmodule OmegaHost.EventCurrents do
   be corrected by its owner (F-16). Deletes are checked and failures
   surfaced; the shared host policy is never deleted.
   """
-  def undefine_stream(stream_id, owner \\ nil) do
+  def undefine_stream(stream_id, owner \\ nil, opts \\ []) do
+    {owner, opts} = normalize_undefine_args(owner, opts)
+
     cond do
       not Registry.valid_segment?(stream_id) ->
         {:error, :invalid_stream_id}
@@ -804,9 +814,24 @@ defmodule OmegaHost.EventCurrents do
         {:error, :ledger_disabled}
 
       true ->
-        do_undefine_stream(stream_id, owner || "")
+        do_undefine_stream(stream_id, owner || "", opts)
     end
   end
+
+  # F-86: undefine accepts the same separate credential as define —
+  # a bare token binary or opts[:owner_token] (also accepted inside
+  # an owner-keyword second argument for older call shapes).
+  defp normalize_undefine_args(owner, opts) when is_list(owner) do
+    if Keyword.keyword?(owner) do
+      merged = if is_list(opts), do: Keyword.merge(owner, opts), else: owner
+      {Keyword.get(merged, :owner), merged}
+    else
+      {owner, opts}
+    end
+  end
+
+  defp normalize_undefine_args(owner, opts) when is_binary(opts), do: {owner, [owner_token: opts]}
+  defp normalize_undefine_args(owner, opts), do: {owner, if(is_list(opts), do: opts, else: [])}
 
   # F-35: the graph row stores sha256(owner), never the readable
   # owner string, so reading graphs() does not disclose the secret.
@@ -831,7 +856,16 @@ defmodule OmegaHost.EventCurrents do
     end
   end
 
-  defp do_undefine_stream(stream_id, owner) do
+  # F-86: the owner string alone never authorizes deletion — the
+  # caller must also present the owner credential (opts[:owner_token]
+  # hashing to the configured sha256 for that owner), exactly as
+  # define_stream/1 requires on the live plane.
+  defp owner_token_ok?(owner, stream_id, opts) do
+    opts = if is_binary(opts), do: [owner_token: opts], else: opts
+    owner_authenticated?(%{"owner" => owner, "stream_id" => stream_id}, opts) == :ok
+  end
+
+  defp do_undefine_stream(stream_id, owner, opts \\ []) do
     gid = graph_id(stream_id)
 
     graph_owner =
@@ -867,6 +901,7 @@ defmodule OmegaHost.EventCurrents do
       Registry.fetch_stream(stream_id) == :none -> {:error, :stream_not_defined}
       in_use? -> {:error, :stream_in_use}
       not owner_authorized?(graph_owner, owner) -> {:error, :stream_owner_mismatch}
+      not owner_token_ok?(owner, stream_id, opts) -> {:error, :stream_owner_unauthenticated}
       true ->
         failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
         if failures == [], do: :ok, else: {:error, {:undefine_failed, length(failures)}}
