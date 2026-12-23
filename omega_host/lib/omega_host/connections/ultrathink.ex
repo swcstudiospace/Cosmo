@@ -58,7 +58,7 @@ defmodule OmegaHost.Connections.Ultrathink do
     exit 3
   fi
   case "$key" in
-    *[! -~]*|*[[:space:]]*)
+    *[![:graph:]]*)
       echo "Ultrathink connector key in $1 is not a single printable token"
       exit 3
       ;;
