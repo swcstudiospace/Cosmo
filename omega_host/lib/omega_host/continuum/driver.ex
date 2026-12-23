@@ -87,7 +87,7 @@ defmodule OmegaHost.Continuum.Driver do
       # F-4: a currents epoch LAND here must carry the same proven
       # checkpoint binding the facades enforce — resolvable evidence
       # alone never lands an epoch, bypassable or not.
-      currents_epoch?(node_id) and Ledger.enabled?() and
+      currents_epoch?(node_id) and
           not OmegaHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, ref) ->
         {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
 
@@ -211,6 +211,9 @@ defmodule OmegaHost.Continuum.Driver do
   defp attempt_refusal!(node_id, event) do
     if event["type"] == "LAND" and currents_non_epoch_land?(node_id) do
       %{"event" => event["type"], "refused" => true, "why" => "only epoch nodes LAND in event currents (#{node_id})"}
+    else if event["type"] == "LAND" and currents_epoch?(node_id) and
+             not OmegaHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, event["evidenceRef"]) do
+      %{"event" => event["type"], "refused" => true, "why" => "no proven checkpoint bound to #{node_id} under this evidence ref"}
     else if event["type"] == "LAND" and Ledger.resolve_evidence(event["evidenceRef"]) == :unresolvable do
       %{"event" => event["type"], "refused" => true, "why" => "evidence ref does not resolve"}
     else

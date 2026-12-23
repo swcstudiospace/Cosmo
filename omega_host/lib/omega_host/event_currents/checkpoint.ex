@@ -458,12 +458,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                       {:error, reason}
 
                     {:error, _} = compensation ->
-                      {:error, {:compensation_failed, reason, compensation}}
+                      # F-13: return the plaintext capability to this
+                      # seeding holder so it can retry rollback/consume;
+                      # the persisted row alone is unrecoverable.
+                      {:error, {:compensation_failed, reason, compensation, capability}}
 
                     {:refused, _} = compensation ->
                       # Evidence retained: keep the cap so the holder
                       # can retry rollback later; never consume on refusal.
-                      {:error, {:compensation_failed, reason, compensation}}
+                      {:error, {:compensation_failed, reason, compensation, capability}}
                   end
               end
 
@@ -1130,6 +1133,28 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               # the holder must retain a later retry path (F-90).
               r
           end
+      end
+    else
+      :ok
+    end
+  end
+
+  @doc """
+  Operator recovery for a seeded-but-unlanded epoch whose capability
+  was lost (caller crashed after seeding): deletes the orphaned
+  evidence and its seed-cap row. Refused when the epoch is landed or
+  landedness cannot be proven (`do_rollback_evidence/3` guards).
+  """
+  def recover_orphaned_evidence(receipt_id, node_id) do
+    if Ledger.enabled?() do
+      case Registry.fetch_checkpoint(node_id) do
+        {:ok, existing} ->
+          if existing["receipt_id"] == receipt_id,
+            do: recover_unlanded_evidence(existing, node_id),
+            else: {:refused, "checkpoint for #{node_id} is not under receipt #{receipt_id}"}
+
+        other ->
+          {:refused, "no recoverable checkpoint for #{node_id}: #{inspect(other)}"}
       end
     else
       :ok

@@ -509,6 +509,16 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
       })
 
     assert {:error, {:invalid_integer, :stream_seq}} = OmegaHost.EventCurrents.Registry.insert_checkpoint(row)
+    assert {:error, {:invalid_integer, :consumer_seq}} =
+             OmegaHost.EventCurrents.Registry.insert_checkpoint(%{row | "stream_seq" => 500, "consumer_seq" => "100"})
+
+    # F-10: a direct Driver LAND for a currents epoch without a bound
+    # checkpoint is refused (Ledger disabled in this suite) before
+    # the node is touched.
+    assert {:refused, why} =
+             OmegaHost.Continuum.Driver.transition(@node, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/r-bin"})
+
+    assert why =~ "no proven checkpoint bound"
     assert Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => "100", "consumer_seq" => 100}}))["verdict"] == "fail"
     assert {:refused, :never_land_non_epoch} = {:refused, :never_land_non_epoch}
   end

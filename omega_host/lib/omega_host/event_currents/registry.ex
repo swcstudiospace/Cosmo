@@ -362,12 +362,12 @@ defmodule OmegaHost.EventCurrents.Registry do
   def insert_checkpoint(row, opts \\ []) do
     row = %{row | "subscription" => full_subscription(row["epoch_node_id"], row["subscription"])}
 
-    with :ok <- seed_cap_authorized?(row, opts),
-         :ok <- validate_checkpoint_row(row),
-         {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
+    with {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
          {:ok, consumer_seq} <- num(row["consumer_seq"], :consumer_seq),
          :ok <- non_negative(stream_seq, :stream_seq),
          :ok <- non_negative(consumer_seq, :consumer_seq),
+         :ok <- seed_cap_authorized?(row, opts),
+         :ok <- validate_checkpoint_row(row),
          :ok <- checkpoint_absent(row["epoch_node_id"]),
          :ok <- verifier_bound?(row) do
       atomic_insert_checkpoint(row, stream_seq, consumer_seq)
@@ -687,7 +687,7 @@ defmodule OmegaHost.EventCurrents.Registry do
         # in a segment can never wildcard-match another stream, and no
         # dialect-dependent double-escaping of the ESCAPE literal.
         prefix = "event-currents/#{stream}/"
-        sub_sql <> " AND substr(epoch_node_id, 1, #{byte_size(prefix)}) = #{lit(prefix)}"
+        sub_sql <> " AND substr(epoch_node_id, 1, #{String.length(prefix)}) = #{lit(prefix)}"
 
       true ->
         if stream, do: sub_sql <> " AND 1 = 0", else: sub_sql

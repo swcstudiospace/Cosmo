@@ -542,7 +542,7 @@ defmodule OmegaHost.EventCurrents do
                             "node is landed — restore the evidence, do not retry as unlanded"
 
                         Logger.warning(warning)
-                        {:ok, record, %{"evidence_warning" => warning}}
+                        {:error, {:evidence_lost_after_land, node_id, record, other}}
                     end
 
                   other ->
@@ -842,23 +842,12 @@ defmodule OmegaHost.EventCurrents do
                         consume_error -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
                       end
 
-                    {:ok, record, %{"evidence_warning" => warning}} ->
-                      # F-5: post-LAND evidence loss propagates into
-                      # this result map instead of reading as clean.
-                      case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
-                        :ok ->
-                          {:ok, record,
-                           %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => warning}}
-
-                        consume_error ->
-                          {:ok, record,
-                           %{
-                             "evidence_ref" => ref,
-                             "verification" => verification,
-                             "evidence_warning" => warning,
-                             "seed_capability_error" => inspect(consume_error)
-                           }}
-                      end
+                    {:error, {:evidence_lost_after_land, _node, record, _other}} = lost ->
+                      # F-12: post-LAND evidence loss is an error, never
+                      # a clean ok (seed cap already revoked by land/2;
+                      # never roll back a landed epoch).
+                      _ = Checkpoint.consume_seed_capability(receipt_id, seed_capability)
+                      {:error, {:evidence_lost_after_land, record, %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => inspect(lost)}}}
 
                     other ->
                       surface_rollback(receipt_id, node_id, other, seed_capability)
@@ -870,8 +859,7 @@ defmodule OmegaHost.EventCurrents do
                       # seed capability must not survive to delete it.
                       case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
                         :ok -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
-                        {:error, _} = error -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(error)}}
-                        {:refused, _} = refused -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(refused)}}
+                        consume_error -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
                       end
 
                     other ->
@@ -1085,7 +1073,7 @@ defmodule OmegaHost.EventCurrents do
     # a retry even when the graph row is already gone.
     deletes =
       [
-        "DELETE FROM continuum_current_seed_caps WHERE substr(node_id, 1, #{byte_size("event-currents/" <> stream_id <> "/")}) = '#{Ledger.esc("event-currents/" <> stream_id <> "/")}'",
+        "DELETE FROM continuum_current_seed_caps WHERE substr(node_id, 1, #{String.length("event-currents/" <> stream_id <> "/")}) = '#{Ledger.esc("event-currents/" <> stream_id <> "/")}'",
         "DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc("currents-define-" <> stream_id)}' AND correlation_id = '#{Ledger.esc(gid)}' AND tool = 'event-currents.define'",
         "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(gid)}'",
         "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(gid)}'",
@@ -1098,7 +1086,7 @@ defmodule OmegaHost.EventCurrents do
 
     in_use? =
       case Ledger.query(
-             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE substr(epoch_node_id, 1, #{byte_size(prefix)}) = '#{Ledger.esc(prefix)}'"
+             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE substr(epoch_node_id, 1, #{String.length(prefix)}) = '#{Ledger.esc(prefix)}'"
            ) do
         {:ok, [[count]]} when is_integer(count) -> count > 0
         {:ok, [[count]]} -> to_string(count) not in ["0", ""]
