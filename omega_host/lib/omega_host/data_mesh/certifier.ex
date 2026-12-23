@@ -518,7 +518,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # ephemeral proof secret, or verifier stamping.
   def test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
-      config_env() == :test
+      Mix.env() == :test
   rescue
     _ -> false
   end
@@ -610,8 +610,8 @@ defmodule OmegaHost.DataMesh.Certifier do
 
         filled =
           Enum.reduce(rows, 0, fn
-            %{} = row -> Enum.count(Map.values(row), &(not blank?.(&1)))
-            _ -> 0
+            %{} = row, acc -> acc + Enum.count(Map.values(row), &(not blank?.(&1)))
+            _, acc -> acc
           end)
 
         total = length(rows) * length(columns)
@@ -897,7 +897,11 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     synthetic =
       []
-      |> then(&if(Enum.any?(contract_check_entries, &vacuous_check?/1), do: &1 ++ ["vacuous-contract-check"], else: &1))
+      |> then(fn acc ->
+        if Enum.any?(contract_check_entries, &vacuous_check?/1),
+          do: acc ++ ["vacuous-contract-check"],
+          else: acc
+      end)
       |> then(fn acc ->
         # F-55: mirror certify/1 exactly — checks_source is a
         # non-empty list iff there is a real (non-placeholder)
@@ -1534,6 +1538,7 @@ defmodule OmegaHost.DataMesh.Certifier do
           end
     end
   end
+  end
 
   defp drop_absent_expected(land_opts, opts, key) do
     if opt_present?(opts, key) or not is_nil(land_opts[key]),
@@ -1549,9 +1554,5 @@ defmodule OmegaHost.DataMesh.Certifier do
     end
   rescue
     _ -> {:error, :revoke_failed}
-  end
-end
-      end
-    end
   end
 end

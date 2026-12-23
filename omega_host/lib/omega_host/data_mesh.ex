@@ -277,7 +277,7 @@ defmodule OmegaHost.DataMesh do
   # runtime-disabled plane.
   def test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true and
-      config_env() == :test
+      Mix.env() == :test
   rescue
     _ -> false
   end
