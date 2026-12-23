@@ -45,6 +45,9 @@ defmodule OmegaHost.Cognitiveos.Canonical do
     "{" <> body <> "}"
   end
 
+  def encode(other),
+    do: raise(ArgumentError, "non-canonical value: #{inspect(other)}")
+
   @doc "SPEC §4.1 string escaping — only quote, backslash, and control characters below U+0020 are escaped."
   def escape(value) do
     value

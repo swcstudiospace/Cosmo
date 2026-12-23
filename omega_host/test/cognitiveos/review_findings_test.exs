@@ -166,4 +166,22 @@ defmodule OmegaHost.Cognitiveos.ReviewFindingsTest do
     assert readout["sustain_mult"] == false
     assert readout["sustain_conv"] == false
   end
+
+  test "F26-F28: malformed batches/cuts/spacetime/extra_batches refuse, never crash" do
+    {store, sup} = opened()
+    sup_id = sup["superposition_id"]
+    assert {:refusal, "invalid_batch"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], nil)
+    assert {:refusal, "invalid_batch"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], "x")
+    assert {:refusal, "invalid_batch"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [nil])
+    assert {:refusal, "invalid_batch"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [%{item(sup_id, 2, 1) | "note" => 1.5}])
+    assert {:refusal, "invalid_cut"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2.5]], [item(sup_id, 2, 1)])
+    assert_raise ArgumentError, fn -> Canonical.encode(1.5) end
+    assert_raise ArgumentError, fn -> Canonical.encode(-1) end
+    assert_raise ArgumentError, fn -> Canonical.encode(%{atom: 1}) end
+    assert {:error, _} = Tables.insert_snapshot(%{"superposition_id" => "s", "snapshot_seq" => 0, "cut" => [], "batch" => [%{"note" => 1.5}], "weights" => []})
+    assert {:refusal, "invalid_extra_batches"} = Store.resuperpose(store, full_view(%{transitions: %{{"g/n", 6} => %{"event" => "REPROPOSE", "cut" => [["g/n", 6]]}}}), "g/n", %{"seq" => 6}, [:bogus])
+    view = %{transitions: %{{"g/n", 4} => %{"event" => "GATE", "question" => "Q?"}}}
+    assert {:ok, _store, record} = Store.emerge_at_gate(store, view, sup_id, %{"seq" => 4}, nil, "bogus", "rcpt")
+    assert record["spacetime_collapse_id"] == nil
+  end
 end

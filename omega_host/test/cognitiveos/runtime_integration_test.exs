@@ -420,4 +420,45 @@ defmodule OmegaHost.Cognitiveos.RuntimeIntegrationTest do
     assert json =~ "\"level\":\"delta\""
     assert json =~ "\"sustain_mult\":true"
   end
+
+  test "F23-F25: live LAND persist failure is retryable and lands on retry" do
+    plane = start_plane()
+    node = "#{@graph}/landretry-#{System.unique_integer([:positive])}"
+    rt = Runtime.new(driver: injected_driver(plane))
+    {:ok, rt, _} = Runtime.transition(rt, node, %{"type" => "ACTIVATE"})
+    {:ok, rt, sup} = Runtime.open_phase(rt, node, specs())
+    sup_id = sup["superposition_id"]
+    rt = seed_receipt(rt, plane, "w5-land-retry-work")
+    {:ok, rt, _} = Runtime.accrue(rt, node, [item(sup_id, "land-direct", 20, 1, "w5-land-retry-work")])
+    rt = seed_receipt(rt, plane, "w5-land-retry-evidence")
+    live_rt = %{rt | live: true}
+    assert {:error, _reason, rt2} = Runtime.transition(live_rt, node, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/w5-land-retry-evidence"})
+    assert Store.emergences(Runtime.store(rt2)) == []
+    assert Store.status(Runtime.store(rt2), sup) == "open"
+    seq = Runtime.seq_of(rt2, node)
+    assert {:ok, rt3, result} = Runtime.retry_emergence(%{rt2 | live: false}, node, seq)
+    assert result["emergence"]["kind"] == "land"
+    assert Store.status(Runtime.store(rt3), sup) == "land_emerged"
+  end
+
+  test "F24-F25: live REPROPOSE persist failure returns pre-resuperpose runtime and is retryable" do
+    plane = start_plane()
+    node = "#{@graph}/reproposeretry-#{System.unique_integer([:positive])}"
+    rt = Runtime.new(driver: injected_driver(plane))
+    {:ok, rt, _} = Runtime.transition(rt, node, %{"type" => "ACTIVATE"})
+    {:ok, rt, sup} = Runtime.open_phase(rt, node, specs())
+    sup_id = sup["superposition_id"]
+    rt = seed_receipt(rt, plane, "w5-repropose-retry-work")
+    {:ok, rt, _} = Runtime.accrue(rt, node, [item(sup_id, "gate-review", 3, 1, "w5-repropose-retry-work")])
+    {:ok, rt, _} = Runtime.transition(rt, node, %{"type" => "GATE", "question" => "Ship?"})
+    {:ok, rt, _} = Runtime.transition(rt, node, %{"type" => "GATE_REJECT", "reason" => "not yet"})
+    assert {:error, _reason, rt2} = Runtime.transition(%{rt | live: true}, node, %{"type" => "REPROPOSE"})
+    assert Enum.map(Store.superpositions(Runtime.store(rt2)), & &1["generation"]) == [1]
+    assert Store.status(Runtime.store(rt2), sup) == "gate_emerged"
+    seq = Runtime.seq_of(rt2, node)
+    assert {:ok, rt3, result} = Runtime.retry_resuperpose(%{rt2 | live: false}, node, seq)
+    assert result["resuperposed"]["generation"] == 2
+    assert Store.status(Runtime.store(rt3), sup) == "resuperposed"
+    _ = sup_id
+  end
 end

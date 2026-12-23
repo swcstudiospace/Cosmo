@@ -357,7 +357,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
             try do
               attach(rt, node_id, event, record, seq, opts)
             rescue
-              e in ArgumentError -> {:error, {:invalid_transition_payload, e.message}, rt}
+              e -> {:error, {:invalid_transition_payload, Exception.message(e)}, rt}
             end
 
           {:refused, why} ->
@@ -370,6 +370,66 @@ defmodule OmegaHost.Cognitiveos.Runtime do
       {:refusal, why} ->
         {:refused, why, rt}
     end
+  end
+
+  @doc """
+  Retry the emergence attach for an already-driven GATE/LAND transition
+  (`seq` as recorded by this runtime), e.g. after a live persist failure
+  returned the pre-emergence store. The kernel transition is not driven
+  again. Options are those of `transition/4` (`:designated`, `:spacetime`).
+  Returns `{:ok, runtime, result}`, `{:error, reason, runtime}`.
+  """
+  def retry_emergence(rt, node_id, seq, opts \\ []) do
+    case Map.fetch(rt.transitions, {node_id, seq}) do
+      {:ok, %{"event" => event}} when event in ["GATE", "LAND"] ->
+        kind = if event == "GATE", do: "gate", else: "land"
+        base = transition_base(node_id, seq, event, if(kind == "gate", do: "gated", else: "landed"))
+
+        try do
+          emerge_and_reply(rt, node_id, kind, seq, base, opts)
+        rescue
+          e -> {:error, {:invalid_transition_payload, Exception.message(e)}, rt}
+        end
+
+      _ ->
+        {:error, {:no_such_transition, {node_id, seq}}, rt}
+    end
+  end
+
+  @doc """
+  Retry the re-superposition attach for an already-driven REPROPOSE
+  transition (`seq`), e.g. after a live persist failure returned the
+  pre-resuperpose runtime. The kernel transition is not driven again.
+  """
+  def retry_resuperpose(rt, node_id, seq, opts \\ []) do
+    case Map.fetch(rt.transitions, {node_id, seq}) do
+      {:ok, %{"event" => "REPROPOSE"}} ->
+        base = transition_base(node_id, seq, "REPROPOSE", "proposed")
+
+        try do
+          resuperpose_and_reply(rt, node_id, seq, base, opts)
+        rescue
+          e -> {:error, {:invalid_transition_payload, Exception.message(e)}, rt}
+        end
+
+      _ ->
+        {:error, {:no_such_transition, {node_id, seq}}, rt}
+    end
+  end
+
+  defp transition_base(node_id, seq, event, to) do
+    %{
+      "node_id" => node_id,
+      "seq" => seq,
+      "event" => event,
+      "from" => nil,
+      "to" => to,
+      "emergence" => nil,
+      "emergence_refusal" => nil,
+      "resuperposed" => nil,
+      "resuperpose_refusal" => nil,
+      "currency" => nil
+    }
   end
 
   # §5.3 order of operations, steps (1)–(2): before a LAND is driven
@@ -466,7 +526,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
         sup_id = sup["superposition_id"]
         designated = Keyword.get(opts, :designated)
         spacetime = Keyword.get(opts, :spacetime) || spacetime_for(rt, node_id, seq, kind)
-        view = view(rt, node_id)
+        view = if kind == "land", do: view(rt, node_id, {node_id, seq}), else: view(rt, node_id)
 
         result =
           cond do
@@ -545,7 +605,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
           if rt.live do
             case persist_superposition(updated_rt, sup) do
               :ok -> {:ok, updated_rt, %{base | "resuperposed" => sup}}
-              {:error, reason} -> {:error, reason, updated_rt}
+              {:error, reason} -> {:error, reason, rt}
             end
           else
             {:ok, updated_rt, %{base | "resuperposed" => sup}}
@@ -754,11 +814,11 @@ defmodule OmegaHost.Cognitiveos.Runtime do
   # the transitions it drove, the receipts it recorded, and the
   # §5.3(b) facts — never a live external read inside an operation.
 
-  defp view(rt, node_id) do
+  defp view(rt, node_id, exclude_transition \\ nil) do
     %{
       transitions: rt.transitions,
       resolves: fn id -> receipt_resolves?(rt, id) end,
-      landed_nodes: landed_nodes(rt),
+      landed_nodes: landed_nodes(rt, exclude_transition),
       current: pending_evidence(rt, node_id) == [],
       settled: settled?(rt, node_id)
     }
@@ -768,8 +828,9 @@ defmodule OmegaHost.Cognitiveos.Runtime do
     Store.fetch_receipt(rt.store, id) != :error or MapSet.member?(rt.external_receipts, id)
   end
 
-  defp landed_nodes(rt) do
+  defp landed_nodes(rt, exclude_transition) do
     rt.transitions
+    |> Enum.reject(fn {key, _transition} -> key == exclude_transition end)
     |> Enum.filter(fn {{_node, _seq}, transition} -> transition["event"] == "LAND" end)
     |> Enum.map(fn {{node, _seq}, _transition} -> node end)
     |> MapSet.new()

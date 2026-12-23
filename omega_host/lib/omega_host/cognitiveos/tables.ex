@@ -180,7 +180,11 @@ defmodule OmegaHost.Cognitiveos.Tables do
   @doc "Insert a superposition row; a no-op returning `:already_recorded` when the id exists."
   def insert_superposition(sup) do
     with {:ok, _} <- valid_int_fields(sup, ["generation", "opened_seq"]) do
-      insert_superposition_checked(sup)
+      try do
+        insert_superposition_checked(sup)
+      rescue
+        e in ArgumentError -> {:error, {:invalid_row, e.message}}
+      end
     end
   end
 
@@ -211,15 +215,21 @@ defmodule OmegaHost.Cognitiveos.Tables do
 
   @doc "Insert a snapshot row; a no-op returning `:already_recorded` when the key exists."
   def insert_snapshot(snapshot) do
-    case fetch_snapshot(snapshot["superposition_id"], snapshot["snapshot_seq"]) do
-      {:ok, _existing} ->
-        :already_recorded
+    with {:ok, _} <- valid_int_fields(snapshot, ["snapshot_seq"]) do
+      try do
+        case fetch_snapshot(snapshot["superposition_id"], snapshot["snapshot_seq"]) do
+          {:ok, _existing} ->
+            :already_recorded
 
-      :none ->
-        Ledger.exec(insert_snapshot_sql(snapshot))
+          :none ->
+            Ledger.exec(insert_snapshot_sql(snapshot))
 
-      {:error, _} = error ->
-        error
+          {:error, _} = error ->
+            error
+        end
+      rescue
+        e in ArgumentError -> {:error, {:invalid_row, e.message}}
+      end
     end
   end
 
@@ -237,7 +247,11 @@ defmodule OmegaHost.Cognitiveos.Tables do
   @doc "Insert an emergence row (insert-only; a retry after a partial live failure is a no-op)."
   def insert_emergence(record) do
     with {:ok, _} <- valid_int_fields(record, ["transition_seq"]) do
-      insert_emergence_checked(record)
+      try do
+        insert_emergence_checked(record)
+      rescue
+        e in ArgumentError -> {:error, {:invalid_row, e.message}}
+      end
     end
   end
 
@@ -260,7 +274,11 @@ defmodule OmegaHost.Cognitiveos.Tables do
   @doc "Insert a report row (the optional §8.1 cache)."
   def insert_report(report) do
     with {:ok, _} <- valid_int_fields(report, ["snapshot_seq"]) do
-      Ledger.exec(insert_report_sql(report))
+      try do
+        Ledger.exec(insert_report_sql(report))
+      rescue
+        e in ArgumentError -> {:error, {:invalid_row, e.message}}
+      end
     end
   end
 
@@ -345,10 +363,13 @@ defmodule OmegaHost.Cognitiveos.Tables do
   # literal or be corrupted by escape-rule mismatches.
   defp lit(nil), do: "NULL"
 
-  defp lit(value) do
-    hex = value |> to_string() |> Base.encode16(case: :lower)
+  defp lit(value) when is_binary(value) do
+    hex = value |> Base.encode16(case: :lower)
     "CAST(unhex('#{hex}') AS VARCHAR)"
   end
+
+  defp lit(value),
+    do: raise(ArgumentError, "SQL string literal requires a string or nil, got: #{inspect(value)}")
 
   defp num(value) when is_integer(value), do: Integer.to_string(value)
 

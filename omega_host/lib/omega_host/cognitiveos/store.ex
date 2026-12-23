@@ -41,7 +41,7 @@ defmodule OmegaHost.Cognitiveos.Store do
   `OmegaHost.Cognitiveos.Tables` (Databend DDL in the host's style).
   """
 
-  alias OmegaHost.Cognitiveos.Kernel
+  alias OmegaHost.Cognitiveos.{Canonical, Kernel}
 
   defstruct superpositions: %{}, snapshots: %{}, emergences: %{}, receipts: %{}, reports: []
 
@@ -236,7 +236,7 @@ defmodule OmegaHost.Cognitiveos.Store do
   """
   def accrue_evidence(store, view, sup_id, cut, batch) do
     with {:ok, sup} <- fetch_superposition(store, sup_id),
-         :ok <- accrue_guards(store, view, sup, batch) do
+         :ok <- accrue_guards(store, view, sup, batch, cut) do
       weights = Kernel.apply_batch(current_weights(store, sup_id), batch)
       snapshot_seq = latest_snapshot(store, sup_id)["snapshot_seq"] + 1
       store = write_snapshot(store, sup_id, snapshot_seq, cut, batch, weights)
@@ -247,7 +247,7 @@ defmodule OmegaHost.Cognitiveos.Store do
     end
   end
 
-  defp accrue_guards(store, view, sup, batch) do
+  defp accrue_guards(store, view, sup, batch, cut \\ nil) do
     branch_ids = MapSet.new(Enum.map(sup["branches"], & &1["branch_id"]))
     resolves = Map.get(view, :resolves, fn _ -> false end)
 
@@ -264,18 +264,40 @@ defmodule OmegaHost.Cognitiveos.Store do
       batch == [] ->
         {:refusal, "empty_batch"}
 
+      not is_list(batch) ->
+        {:refusal, "invalid_batch"}
+
+      Enum.any?(batch, &(not is_map(&1))) ->
+        {:refusal, "invalid_batch"}
+
       Enum.any?(batch, &(not MapSet.member?(branch_ids, &1["target_branch_id"]))) ->
         {:refusal, "unknown_branch"}
 
       Enum.any?(batch, &degenerate?(&1["factor"])) ->
         {:refusal, "degenerate_factor"}
 
-      Enum.any?(batch, &(not resolves.(&1["provenance"]["id"]))) ->
+      Enum.any?(batch, &(not resolves.(provenance_id(&1)))) ->
         {:refusal, "unresolvable_provenance"}
+
+      not canonical?(batch) ->
+        {:refusal, "invalid_batch"}
+
+      not canonical?(cut) ->
+        {:refusal, "invalid_cut"}
 
       true ->
         :ok
     end
+  end
+
+  defp provenance_id(%{"provenance" => %{} = provenance}), do: provenance["id"]
+  defp provenance_id(_item), do: nil
+
+  defp canonical?(term) do
+    Canonical.encode(term)
+    true
+  rescue
+    ArgumentError -> false
   end
 
   defp degenerate?(%{"num" => num, "den" => den})
@@ -459,8 +481,8 @@ defmodule OmegaHost.Cognitiveos.Store do
           "evidence_ref" => evidence_ref,
           "weights_at_emergence" => Kernel.weight_vector(weights),
           "decision_trace" => trace,
-          "spacetime_collapse_id" => spacetime && spacetime["collapse_id"],
-          "spacetime_assembly_id" => spacetime && spacetime["assembly_id"],
+          "spacetime_collapse_id" => spacetime_field(spacetime, "collapse_id"),
+          "spacetime_assembly_id" => spacetime_field(spacetime, "assembly_id"),
           "emergence_receipt_id" => receipt_id
         }
 
@@ -477,6 +499,9 @@ defmodule OmegaHost.Cognitiveos.Store do
         {:ok, store, record}
     end
   end
+
+  defp spacetime_field(%{} = spacetime, key), do: spacetime[key]
+  defp spacetime_field(_spacetime, _key), do: nil
 
   defp entry(branch_id, kind, weight, reason) do
     %{
@@ -528,10 +553,21 @@ defmodule OmegaHost.Cognitiveos.Store do
       status(store, prior) == "land_emerged" or landed?(view, node_id) ->
         {:refusal, "node_landed"}
 
+      not is_list(extra_batches) ->
+        {:refusal, "invalid_extra_batches"}
+
+      Enum.any?(extra_batches, &(not (is_tuple(&1) and tuple_size(&1) == 2))) ->
+        {:refusal, "invalid_extra_batches"}
+
+      Enum.any?(superpositions(store), fn s ->
+        s["supersedes"] != nil and s["node_id"] == node_id and s["opened_seq"] == seq
+      end) ->
+        {:refusal, "duplicate_resuperposition"}
+
       true ->
         refused =
-          Enum.reduce_while(extra_batches, nil, fn {_cut, batch}, _acc ->
-            case accrue_guards(store, view, prior, batch) do
+          Enum.reduce_while(extra_batches, nil, fn {cut, batch}, _acc ->
+            case accrue_guards(store, view, prior, batch, cut) do
               :ok -> {:cont, nil}
               {:refusal, _why} = refusal -> {:halt, refusal}
             end
