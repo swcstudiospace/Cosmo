@@ -14,6 +14,11 @@ defmodule OmegaHostWeb.Router do
     plug :accepts, ["json"]
   end
 
+  pipeline :connector_api do
+    plug :accepts, ["json"]
+    plug OmegaHostWeb.Plugs.ConnectorAuth
+  end
+
   scope "/", OmegaHostWeb do
     pipe_through :api
 
@@ -53,6 +58,15 @@ defmodule OmegaHostWeb.Router do
     get "/connections", ConnectionController, :index
     post "/connections/probe", ConnectionController, :probe
     post "/connections/kill", ConnectionController, :kill
+  end
+
+  scope "/connector", OmegaHostWeb do
+    pipe_through :connector_api
+
+    # The connector surface (repoint serving leg): exactly the kept
+    # tools, behind the bearer-token plug. Loopback only.
+    get "/tools", ConnectorController, :tools
+    post "/tools/run", ConnectorController, :run_tool
   end
 
   scope "/", OmegaHostWeb do
