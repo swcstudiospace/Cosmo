@@ -1,0 +1,143 @@
+{
+ "candidate": "b-content-hash",
+ "predicate": "OmegaHost.Forge.Verifier.candidate_ref/1",
+ "rule": "sha256 hex (lowercase) over files sorted by relative path, updating rel <> NUL <> content",
+ "note": "The host receipts ledger carries no hash chain (see phase record); this is the estate's content-hash verification the candidate maps to.",
+ "cases": [
+  {
+   "files": {},
+   "expected_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+   "files": {
+    "a.txt": {
+     "utf8": ""
+    }
+   },
+   "expected_sha256": "40fb1ab3f43bd42982c481268fb2c92314a54cd286ab9b8fe30b11024e21cbf3"
+  },
+  {
+   "files": {
+    "a.txt": {
+     "utf8": "hello"
+    }
+   },
+   "expected_sha256": "83eb0df169264277633baff1a9f594717691a83c07501eb1e7fa7325c1bc0584"
+  },
+  {
+   "files": {
+    "a.txt": {
+     "utf8": "hello"
+    },
+    "b.txt": {
+     "utf8": "world"
+    }
+   },
+   "expected_sha256": "ffc467f8a8b1333a348909d978a580511f142351c218ab670cda1fac7f9a225d"
+  },
+  {
+   "files": {
+    "b.txt": {
+     "utf8": "world"
+    },
+    "a.txt": {
+     "utf8": "hello"
+    }
+   },
+   "expected_sha256": "ffc467f8a8b1333a348909d978a580511f142351c218ab670cda1fac7f9a225d"
+  },
+  {
+   "files": {
+    "lib/tool.ex": {
+     "utf8": "defmodule T do\nend\n"
+    },
+    "README.md": {
+     "utf8": "# t\n"
+    }
+   },
+   "expected_sha256": "5ae3880734bbd3a7560fc25dd674423afba442a784584e28b12e937d20f8f0c4"
+  },
+  {
+   "files": {
+    "z/last.txt": {
+     "utf8": "z"
+    },
+    "a/first.txt": {
+     "utf8": "a"
+    },
+    "m/mid.txt": {
+     "utf8": "m"
+    }
+   },
+   "expected_sha256": "57e08e6b7215d8919736b4e560782936618bbc3002c045724259159a81808f5c"
+  },
+  {
+   "files": {
+    "empty": {
+     "utf8": ""
+    },
+    "also-empty": {
+     "utf8": ""
+    }
+   },
+   "expected_sha256": "e8677cddc8e16dcf055f0e76f98d81cc87d79d5cb7e107098a2659ded6a3f2ca"
+  },
+  {
+   "files": {
+    "bin.dat": {
+     "b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w=="
+    }
+   },
+   "expected_sha256": "460fb8dbb55aff503f37c5bbd623d4801a0fc04224793743fe967be13fba9a7f"
+  },
+  {
+   "files": {
+    "üñïçødé.txt": {
+     "utf8": "contént"
+    }
+   },
+   "expected_sha256": "8df1fd523d0f5487c942c9617e927ca7ea2bd2c9f1139ea1e428c90f1d6d3316"
+  },
+  {
+   "files": {
+    "a.txt": {
+     "utf8": "hellp"
+    }
+   },
+   "expected_sha256": "8836322206a846a1b7e3b0c3e561ea4e7f79149a81e9e82195adab109f7b057b"
+  },
+  {
+   "files": {
+    "a.txt": {
+     "utf8": "hello"
+    },
+    "b.txt": {
+     "utf8": "world"
+    },
+    "c.txt": {
+     "utf8": ""
+    }
+   },
+   "expected_sha256": "abbb095a30247fba814275c99e7d40afd206d05f202824d30bcea6b077155ac4"
+  },
+  {
+   "files": {
+    "deep/a/b/c/d.txt": {
+     "utf8": "deep"
+    }
+   },
+   "expected_sha256": "50030d79b0ee909b8ef447b7619edf87ffbfebd04f0c77f2d25d68f318d14eef"
+  },
+  {
+   "files": {
+    "UPPER.txt": {
+     "utf8": "case"
+    },
+    "upper.txt": {
+     "utf8": "case"
+    }
+   },
+   "expected_sha256": "4320a4c3de20a807981bd1890e2c16d3f0968b575cf6b6aa3b16cdd3747ab91d"
+  }
+ ]
+}

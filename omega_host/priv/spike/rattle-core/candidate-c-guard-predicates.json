@@ -1,0 +1,486 @@
+{
+ "candidate": "c-guard-predicates",
+ "predicates": "OmegaHost.Learning.Outcome.satisfies_land_guard?/1 (A-1); OmegaHost.Continuum.Machine LAND layer-1 evidence non-emptiness; Machine hold-origin (HOLD/BLOCK/GATE_REJECT record origin, RESUME returns to it)",
+ "a1_truth_table": [
+  {
+   "verdict": "pass",
+   "scorer_kind": "verifier",
+   "expected": true
+  },
+  {
+   "verdict": "pass",
+   "scorer_kind": "gate",
+   "expected": true
+  },
+  {
+   "verdict": "pass",
+   "scorer_kind": "downstream",
+   "expected": false
+  },
+  {
+   "verdict": "pass",
+   "scorer_kind": "self",
+   "expected": false
+  },
+  {
+   "verdict": "partial",
+   "scorer_kind": "verifier",
+   "expected": false
+  },
+  {
+   "verdict": "partial",
+   "scorer_kind": "gate",
+   "expected": false
+  },
+  {
+   "verdict": "partial",
+   "scorer_kind": "downstream",
+   "expected": false
+  },
+  {
+   "verdict": "partial",
+   "scorer_kind": "self",
+   "expected": false
+  },
+  {
+   "verdict": "fail",
+   "scorer_kind": "verifier",
+   "expected": false
+  },
+  {
+   "verdict": "fail",
+   "scorer_kind": "gate",
+   "expected": false
+  },
+  {
+   "verdict": "fail",
+   "scorer_kind": "downstream",
+   "expected": false
+  },
+  {
+   "verdict": "fail",
+   "scorer_kind": "self",
+   "expected": false
+  },
+  {
+   "verdict": "refused",
+   "scorer_kind": "verifier",
+   "expected": false
+  },
+  {
+   "verdict": "refused",
+   "scorer_kind": "gate",
+   "expected": false
+  },
+  {
+   "verdict": "refused",
+   "scorer_kind": "downstream",
+   "expected": false
+  },
+  {
+   "verdict": "refused",
+   "scorer_kind": "self",
+   "expected": false
+  },
+  {
+   "verdict": "unverifiable",
+   "scorer_kind": "verifier",
+   "expected": false
+  },
+  {
+   "verdict": "unverifiable",
+   "scorer_kind": "gate",
+   "expected": false
+  },
+  {
+   "verdict": "unverifiable",
+   "scorer_kind": "downstream",
+   "expected": false
+  },
+  {
+   "verdict": "unverifiable",
+   "scorer_kind": "self",
+   "expected": false
+  },
+  {
+   "verdict": null,
+   "scorer_kind": "verifier",
+   "expected": false
+  },
+  {
+   "verdict": "pass",
+   "scorer_kind": null,
+   "expected": false
+  },
+  {
+   "verdict": "PASS",
+   "scorer_kind": "verifier",
+   "expected": false
+  },
+  {
+   "verdict": "pass",
+   "scorer_kind": "Verifier",
+   "expected": false
+  },
+  {
+   "verdict": "pass ",
+   "scorer_kind": "gate",
+   "expected": false
+  }
+ ],
+ "land_evidence_layer1": [
+  {
+   "evidence": "ledger://receipts/x",
+   "expected": "land"
+  },
+  {
+   "evidence": "x",
+   "expected": "land"
+  },
+  {
+   "evidence": " ",
+   "expected": "land"
+  },
+  {
+   "evidence": "",
+   "expected": "refuse"
+  },
+  {
+   "evidence": null,
+   "expected": "refuse"
+  },
+  {
+   "evidence": "__MISSING__",
+   "expected": "refuse"
+  },
+  {
+   "evidence": 0,
+   "expected": "refuse"
+  },
+  {
+   "evidence": 42,
+   "expected": "refuse"
+  },
+  {
+   "evidence": true,
+   "expected": "refuse"
+  },
+  {
+   "evidence": [],
+   "expected": "refuse"
+  },
+  {
+   "evidence": {},
+   "expected": "refuse"
+  }
+ ],
+ "hold_origin_sequences": [
+  {
+   "name": "hold-from-active-resume",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    },
+    {
+     "type": "RESUME"
+    }
+   ],
+   "final_state": "active",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "hold-from-gated-resume-returns-to-gate-question-preserved",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "GATE",
+     "question": "q?"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    },
+    {
+     "type": "RESUME"
+    }
+   ],
+   "final_state": "gated",
+   "hold_origin": null,
+   "gate_question": "q?"
+  },
+  {
+   "name": "gate-reject-then-resume-returns-to-gate-question-cleared",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "GATE",
+     "question": "q?"
+    },
+    {
+     "type": "GATE_REJECT",
+     "reason": "no"
+    },
+    {
+     "type": "RESUME"
+    }
+   ],
+   "final_state": "gated",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "block-from-active-resume",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "BLOCK",
+     "reason": "r"
+    },
+    {
+     "type": "RESUME"
+    }
+   ],
+   "final_state": "active",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "block-from-gated-resume",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "GATE",
+     "question": "q?"
+    },
+    {
+     "type": "BLOCK",
+     "reason": "r"
+    },
+    {
+     "type": "RESUME"
+    }
+   ],
+   "final_state": "gated",
+   "hold_origin": null,
+   "gate_question": "q?"
+  },
+  {
+   "name": "hold-then-repropose",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    },
+    {
+     "type": "REPROPOSE",
+     "note": "n"
+    }
+   ],
+   "final_state": "proposed",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "hold-resume-land",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    },
+    {
+     "type": "RESUME"
+    },
+    {
+     "type": "LAND",
+     "evidenceRef": "ledger://receipts/x"
+    }
+   ],
+   "final_state": "landed",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "resume-from-proposed-refused",
+   "steps": [
+    {
+     "type": "RESUME",
+     "expect": "refused"
+    }
+   ],
+   "final_state": "proposed",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "landed-is-terminal",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "LAND",
+     "evidenceRef": "ledger://receipts/x"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r",
+     "expect": "refused"
+    }
+   ],
+   "final_state": "landed",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "double-hold-refused",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r2",
+     "expect": "refused"
+    }
+   ],
+   "final_state": "held",
+   "hold_origin": "active",
+   "gate_question": null
+  },
+  {
+   "name": "resume-to-gate-then-approve",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "GATE",
+     "question": "q?"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    },
+    {
+     "type": "RESUME"
+    },
+    {
+     "type": "GATE_APPROVE",
+     "note": "ok"
+    }
+   ],
+   "final_state": "active",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "gate-reject-then-repropose",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "GATE",
+     "question": "q?"
+    },
+    {
+     "type": "GATE_REJECT",
+     "reason": "no"
+    },
+    {
+     "type": "REPROPOSE",
+     "note": "n"
+    }
+   ],
+   "final_state": "proposed",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "hold-from-gated-then-repropose-clears-question",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "GATE",
+     "question": "q?"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    },
+    {
+     "type": "REPROPOSE",
+     "note": "n"
+    }
+   ],
+   "final_state": "proposed",
+   "hold_origin": null,
+   "gate_question": null
+  },
+  {
+   "name": "held-in-gate-origin-visible-mid-sequence",
+   "steps": [
+    {
+     "type": "ACTIVATE"
+    },
+    {
+     "type": "GATE",
+     "question": "q?"
+    },
+    {
+     "type": "HOLD",
+     "reason": "r"
+    }
+   ],
+   "final_state": "held",
+   "hold_origin": "gated",
+   "gate_question": "q?"
+  },
+  {
+   "name": "restore-held-without-origin-resume-defaults-active",
+   "restore": {
+    "value": "held",
+    "context": {
+     "nodeId": "n-restore",
+     "title": "t",
+     "owner": "o",
+     "history": [],
+     "holdReason": "r"
+    }
+   },
+   "steps": [
+    {
+     "type": "RESUME"
+    }
+   ],
+   "final_state": "active",
+   "hold_origin": null,
+   "gate_question": null
+  }
+ ]
+}

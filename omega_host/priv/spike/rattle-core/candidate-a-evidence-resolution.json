@@ -1,0 +1,603 @@
+{
+ "candidate": "a-evidence-resolution",
+ "predicate": "OmegaHost.Continuum.Ledger.resolve_evidence/1 (shape leg) + OmegaHost.Learning.LandGuard.outcome_id_from_ref/1",
+ "rule": "id captured by ^ledger://receipts/(.+)$, else nil",
+ "cases": [
+  {
+   "ref": "ledger://receipts/tele-1798021019042-ab12cd",
+   "expected_id": "tele-1798021019042-ab12cd"
+  },
+  {
+   "ref": "ledger://receipts/outc-1798021019042-00ff99",
+   "expected_id": "outc-1798021019042-00ff99"
+  },
+  {
+   "ref": "ledger://receipts/rcpt-1",
+   "expected_id": "rcpt-1"
+  },
+  {
+   "ref": "ledger://receipts/x",
+   "expected_id": "x"
+  },
+  {
+   "ref": "ledger://receipts/a/b/c",
+   "expected_id": "a/b/c"
+  },
+  {
+   "ref": "ledger://receipts/with space",
+   "expected_id": "with space"
+  },
+  {
+   "ref": "ledger://receipts/with%20encoding",
+   "expected_id": "with%20encoding"
+  },
+  {
+   "ref": "ledger://receipts/..",
+   "expected_id": ".."
+  },
+  {
+   "ref": "ledger://receipts/../escape",
+   "expected_id": "../escape"
+  },
+  {
+   "ref": "ledger://receipts/id?query=1",
+   "expected_id": "id?query=1"
+  },
+  {
+   "ref": "ledger://receipts/id#frag",
+   "expected_id": "id#frag"
+  },
+  {
+   "ref": "ledger://receipts/üñïçødé",
+   "expected_id": "üñïçødé"
+  },
+  {
+   "ref": "ledger://receipts/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "expected_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+   "ref": "ledger://receipts/x\n",
+   "expected_id": "x"
+  },
+  {
+   "ref": "ledger://receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger:/receipts/x",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipt/x",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receiptsx",
+   "expected_id": null
+  },
+  {
+   "ref": "LEDGER://receipts/x",
+   "expected_id": null
+  },
+  {
+   "ref": "Ledger://receipts/x",
+   "expected_id": null
+  },
+  {
+   "ref": " ledger://receipts/x",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/x ",
+   "expected_id": "x "
+  },
+  {
+   "ref": "xledger://receipts/x",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/x\ny",
+   "expected_id": null
+  },
+  {
+   "ref": "",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/x",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "http://example.com/receipts/x",
+   "expected_id": null
+  },
+  {
+   "ref": "//%ledger:///é",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://ledger://ledger://receipts//%outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/é-ledger://receipts/%",
+   "expected_id": "é-ledger://receipts/%"
+  },
+  {
+   "ref": "/ledger://receipts/ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "./f//ledger://receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "outc--0ledger://éé",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-%",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-/ledger://receipts/ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "éf.ledger://%.",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "tele- -%",
+   "expected_id": null
+  },
+  {
+   "ref": "0outc-é%",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://éledger://receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "",
+   "expected_id": null
+  },
+  {
+   "ref": "éoutc-ledger://f/",
+   "expected_id": null
+  },
+  {
+   "ref": " ledger://  receipts/%.",
+   "expected_id": null
+  },
+  {
+   "ref": ".0/tele-",
+   "expected_id": null
+  },
+  {
+   "ref": "0__receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "outc- 0",
+   "expected_id": null
+  },
+  {
+   "ref": "%receipts/f_",
+   "expected_id": null
+  },
+  {
+   "ref": "/ledger://receipts/%",
+   "expected_id": null
+  },
+  {
+   "ref": "_ftele-",
+   "expected_id": null
+  },
+  {
+   "ref": ".",
+   "expected_id": null
+  },
+  {
+   "ref": "éledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/é receipts/.receipts/",
+   "expected_id": "é receipts/.receipts/"
+  },
+  {
+   "ref": "receipts//",
+   "expected_id": null
+  },
+  {
+   "ref": "éf--_ledger://receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "/_.",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/ledger:// .%",
+   "expected_id": null
+  },
+  {
+   "ref": "_",
+   "expected_id": null
+  },
+  {
+   "ref": "freceipts//tele-ledger://receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "%.é/é",
+   "expected_id": null
+  },
+  {
+   "ref": " ",
+   "expected_id": null
+  },
+  {
+   "ref": "%outc-éoutc-receipts//",
+   "expected_id": null
+  },
+  {
+   "ref": "%ledger://receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "0",
+   "expected_id": null
+  },
+  {
+   "ref": "",
+   "expected_id": null
+  },
+  {
+   "ref": ".f-ledger://éreceipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "foutc-0ledger://outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "%",
+   "expected_id": null
+  },
+  {
+   "ref": "-tele-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/0._-ledger://receipts/",
+   "expected_id": "0._-ledger://receipts/"
+  },
+  {
+   "ref": "_%%ledger://receipts/-_",
+   "expected_id": null
+  },
+  {
+   "ref": "/ledger:// outc-é",
+   "expected_id": null
+  },
+  {
+   "ref": "tele-é",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "- ",
+   "expected_id": null
+  },
+  {
+   "ref": "-é.0_",
+   "expected_id": null
+  },
+  {
+   "ref": "%receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "/receipts/outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/éledger://outc-__",
+   "expected_id": null
+  },
+  {
+   "ref": ".tele-",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-ftele-tele-/",
+   "expected_id": null
+  },
+  {
+   "ref": "outc- tele- ",
+   "expected_id": null
+  },
+  {
+   "ref": "%%ledger://tele--",
+   "expected_id": null
+  },
+  {
+   "ref": "tele-outc-outc-ledger://receipts/ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": ".0ledger://receipts/ledger://receipts/ -",
+   "expected_id": null
+  },
+  {
+   "ref": "0ledger://receipts/_",
+   "expected_id": null
+  },
+  {
+   "ref": ".%",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/0tele-_fledger://-",
+   "expected_id": "0tele-_fledger://-"
+  },
+  {
+   "ref": "-éledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "0ledger:// receipts/0",
+   "expected_id": null
+  },
+  {
+   "ref": "%ledger:// ",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-éledger://receipts/receipts/ledger://ledger://receipts//",
+   "expected_id": null
+  },
+  {
+   "ref": "tele-receipts/_",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger:///%",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://%_outc-",
+   "expected_id": null
+  },
+  {
+   "ref": ".receipts/receipts/.tele-",
+   "expected_id": null
+  },
+  {
+   "ref": "-ftele-f-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://outc-tele--",
+   "expected_id": null
+  },
+  {
+   "ref": " ledger://receipts/receipts/ledger://receipts/tele- ",
+   "expected_id": null
+  },
+  {
+   "ref": "tele-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/tele-.",
+   "expected_id": "tele-."
+  },
+  {
+   "ref": "receipts/-receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "_outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "f",
+   "expected_id": null
+  },
+  {
+   "ref": "_",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://outc-outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/-%/_0",
+   "expected_id": "-%/_0"
+  },
+  {
+   "ref": "é/0",
+   "expected_id": null
+  },
+  {
+   "ref": "é",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/.ledger://receipts/ledger://receipts/",
+   "expected_id": ".ledger://receipts/ledger://receipts/"
+  },
+  {
+   "ref": ".tele-_ledger://receipts/0tele-outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/.receipts/0_f",
+   "expected_id": ".receipts/0_f"
+  },
+  {
+   "ref": "%ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/é_0receipts/outc-ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": " ",
+   "expected_id": null
+  },
+  {
+   "ref": "é-f.é",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://éledger://receipts//receipts/ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": " % ",
+   "expected_id": null
+  },
+  {
+   "ref": "tele-0",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-/_",
+   "expected_id": null
+  },
+  {
+   "ref": "0tele-tele--étele-f",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/tele-",
+   "expected_id": null
+  },
+  {
+   "ref": "éf/",
+   "expected_id": null
+  },
+  {
+   "ref": "%",
+   "expected_id": null
+  },
+  {
+   "ref": "00 0.ledger://é",
+   "expected_id": null
+  },
+  {
+   "ref": "outc-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts//  ",
+   "expected_id": "/  "
+  },
+  {
+   "ref": "éreceipts/0",
+   "expected_id": null
+  },
+  {
+   "ref": "f f%",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/-ledger://-ledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/ledger://receipts/f/",
+   "expected_id": "ledger://receipts/f/"
+  },
+  {
+   "ref": " tele-",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://éledger://",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/tele-",
+   "expected_id": "tele-"
+  },
+  {
+   "ref": "0/-%é ",
+   "expected_id": null
+  },
+  {
+   "ref": "receipts/é_",
+   "expected_id": null
+  },
+  {
+   "ref": "é0receipts/",
+   "expected_id": null
+  },
+  {
+   "ref": "ledger://receipts/-tele-f",
+   "expected_id": "-tele-f"
+  },
+  {
+   "ref": "f",
+   "expected_id": null
+  },
+  {
+   "ref": "0 %",
+   "expected_id": null
+  },
+  {
+   "ref": "/.0",
+   "expected_id": null
+  },
+  {
+   "ref": "_",
+   "expected_id": null
+  }
+ ]
+}
