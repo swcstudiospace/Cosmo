@@ -348,9 +348,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
   @doc "A fresh verification receipt/outcome id (`currents-ckpt-<ms>-<hex6>`)."
   def receipt_id do
+    # F-8: 128-bit randomness — a receipt id must never be
+    # predictable/guessable enough to squat its seed-cap slot.
     "currents-ckpt-" <>
       Integer.to_string(:os.system_time(:millisecond)) <>
-      "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
+      "-" <> (:crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower))
   end
 
   @doc "The evidence ref a verification receipt resolves under."
@@ -424,6 +426,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                reverify_evidence(verification, receipt_id, previous,
                  subject_pattern: subject_pattern
                ),
+             :ok <- seed_cap_absent?(receipt_id),
              :ok <- receipt_id_absent?(receipt_id),
              :ok <- checkpoint_writable?(node_id),
              {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
@@ -522,7 +525,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         # only a bare external MFA fun with no captured environment
         # (no attacker-chosen pre-bound arguments) is trusted.
         case trusted do
-          {mod, fname, arity} when is_atom(mod) and is_atom(fname) and is_integer(arity) ->
+          {mod, fname, arity} when is_atom(mod) and is_atom(fname) and arity in [1, 2] ->
             Function.info(fun, :module) == {:module, mod} and
               Function.info(fun, :name) == {:name, fname} and
               Function.info(fun, :arity) == {:arity, arity} and
@@ -537,6 +540,24 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   end
 
   def trusted_observer?(_fun), do: false
+
+  @doc false
+  # The host-configured trusted observer as a callable fun (F-2 fresh
+  # re-read at LAND time); nil when none is configured.
+  def configured_observer_fun do
+    case @trusted_observer do
+      fun when is_function(fun) -> fun
+      {mod, fname, arity} when is_atom(mod) and is_atom(fname) and arity in [1, 2] ->
+        try do :erlang.make_fun(mod, fname, arity) rescue _ -> nil catch _, _ -> nil end
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # Fresh independent-position check for a verification-shaped map
+  # (F-2): always invokes the trusted observer (no cached position).
+  def verify_independent_position(verification, node_id, opts \\ []),
+    do: independent_position_ok?(verification, node_id, Keyword.delete(opts, :observed_position))
 
   # Minting evidence requires an independent position read agreeing
   # with the verification detail — a caller-built map alone never
@@ -598,15 +619,17 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           _ -> nil
         end
 
+      # F-5: the facade's first trusted read (prior) is authoritative
+      # for this verification — when it exactly matches the detail,
+      # a fresh read that advanced/diverged since (consumer moved
+      # between reads) must not spuriously mismatch.
       prior_matches? =
         is_map(prior) and prior["stream_seq"] == detail["observed_stream_seq"] and
           prior["consumer_seq"] == detail["observed_consumer_seq"] and
           is_map(observed) and non_neg_int?(observed["stream_seq"]) and
           non_neg_int?(observed["consumer_seq"]) and
           is_integer(detail["observed_stream_seq"]) and
-          is_integer(detail["observed_consumer_seq"]) and
-          observed["stream_seq"] >= detail["observed_stream_seq"] and
-          observed["consumer_seq"] >= detail["observed_consumer_seq"]
+          is_integer(detail["observed_consumer_seq"])
 
       cond do
         is_nil(observed) ->
@@ -639,7 +662,14 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       {stream, consumer} ->
         case Registry.latest_checkpoint_for("event-currents/#{stream}/sub-#{consumer}") do
           # F-61/F-64: a corrupt predecessor row is refused, never downgraded to genesis.
-          {:ok, row} -> if non_neg_int?(row["consumer_seq"]) and non_neg_int?(row["stream_seq"]), do: {:ok, row}, else: {:error, :predecessor_unreadable}
+          # F-2: a row-only (unproven) predecessor is never trusted —
+          # its receipt/outcome must exist and bind it.
+          {:ok, row} ->
+            cond do
+              not (non_neg_int?(row["consumer_seq"]) and non_neg_int?(row["stream_seq"])) -> {:error, :predecessor_unreadable}
+              Ledger.enabled?() and not Registry.proven_predecessor?(row) -> {:error, :predecessor_unproven}
+              true -> {:ok, row}
+            end
           :none -> {:ok, nil}
           {:error, _} -> {:error, :predecessor_unreadable}
         end
@@ -674,6 +704,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # Refuse before writing any outcome/receipt when this epoch
   # already has a checkpoint row (F-3: no orphaned pass evidence).
   # F-9: receipt ids are single-use — reject reuse before any write.
+  # F-8: a receipt whose seed-cap slot is already taken (any node)
+  # is squatted/reused — refuse before any write/store.
+  defp seed_cap_absent?(receipt_id) do
+    if is_nil(capability_node(receipt_id)), do: :ok, else: {:error, :receipt_id_reused}
+  end
+
   defp receipt_id_absent?(receipt_id) do
     cond do
       match?({:ok, _}, Store.fetch_outcome(receipt_id)) -> {:error, :receipt_id_reused}
@@ -927,7 +963,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         []
         |> append_delete(written.outcome, "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}" <> guard)
         |> append_delete(written.receipt, "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <> guard)
-        |> append_delete(written.checkpoint, "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard)
+        |> append_delete(written.checkpoint, checkpoint_delete_sql(receipt_id, node_id, captured, guard))
 
       # F-4: never delete a checkpoint a successor already seeded
       # against — it is that successor's proven predecessor.
@@ -1071,6 +1107,31 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         end
     end
   end
+
+  # F-6: the checkpoint DELETE itself carries a successor guard, so
+  # a successor seeded after the pre-delete has_seeded_successor?
+  # check still blocks the delete atomically (no TOCTOU window).
+  defp checkpoint_delete_sql(receipt_id, node_id, captured, guard) when is_map(captured) do
+    {stream, consumer} = epoch_parts(node_id) || {nil, nil}
+    prefix = if stream, do: "event-currents/#{stream}/", else: ""
+    full = captured["subscription"]
+    bare = if consumer, do: "sub-#{consumer}", else: full
+
+    succ_guard =
+      if is_integer(captured["consumer_seq"]) and stream do
+        " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints s WHERE s.epoch_node_id != #{lit(node_id)}" <>
+          " AND (s.subscription = #{lit(full)} OR s.subscription = #{lit(bare)})" <>
+          " AND substr(s.epoch_node_id, 1, #{byte_size(prefix)}) = #{lit(prefix)}" <>
+          " AND s.consumer_seq > #{captured["consumer_seq"]})"
+      else
+        ""
+      end
+
+    "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard <> succ_guard
+  end
+
+  defp checkpoint_delete_sql(receipt_id, node_id, _captured, guard),
+    do: "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}" <> guard
 
   defp append_delete(acc, true, sql), do: acc ++ [sql]
   defp append_delete(acc, false, _sql), do: acc
@@ -1295,6 +1356,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
            true <- non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]),
            {stream, consumer} <- epoch_parts(node_id),
            true <- row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"],
+           {:ok, outcome} <- Store.fetch_outcome(id),
+           # F-1: exact-seq binding — the outcome must cite THIS
+           # node's checkpoint at THIS row's consumer_seq.
+           true <- ("checkpoint:#{node_id}@consumer_seq=#{row["consumer_seq"]}") in (outcome["evidence_refs"] || []) and
+                     outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
+                     outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"],
            {:ok, receipt} <- Ledger.fetch_receipt(id),
            true <- receipt["tool"] == @tool and receipt["outcome"] == "pass" and
                      receipt["correlation_id"] == node_id,
@@ -1429,7 +1496,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         {:refused, why, machine}
 
       {:ok, input} ->
-        receipt_id = Keyword.get(opts, :receipt_id, receipt_id())
+        # F-8: live receipt ids are always freshly generated, never
+        # caller-controllable (squattable seed-cap slot).
+        receipt_id = if Ledger.enabled?(), do: receipt_id(), else: Keyword.get(opts, :receipt_id, receipt_id())
         verification = verify(Map.put(input, "receipt_id", receipt_id))
         ref = evidence_ref(receipt_id)
         # Forward opts (incl. :observe_fun, and its aliases) so the

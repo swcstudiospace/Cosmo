@@ -653,38 +653,64 @@ defmodule OmegaHost.EventCurrents.Registry do
     forms = Enum.uniq([subscription, bare_subscription(subscription)])
     bare = bare_subscription(subscription)
 
-    # A bare `sub-<consumer>` argument must also match canonical
-    # full-form rows (`event-currents/<stream>/sub-<consumer>`)
-    # written by checkpoint_row/1, not only legacy bare rows. Match
-    # by exact suffix (substr equality, no LIKE) so `%`/`_` in a
-    # segment cannot wildcard-match; an epoch hint's stream prefix
-    # below still scopes it when a hint is present.
-    suffix_clause =
-      if is_binary(subscription) and subscription == bare and
-           String.starts_with?(bare, "sub-") and valid_segment?(bare) do
-        suffix = "/" <> bare
+    # F-4: a bare `sub-<consumer>` carries no stream, so it can
+    # never be stream-scoped — matching full-form rows by suffix
+    # would share a predecessor sequence across every stream with
+    # the same consumer. Fail closed (match nothing) unless an
+    # epoch hint or a full-form subscription supplies the stream.
+    bare_unscoped? =
+      is_binary(subscription) and subscription == bare and
+        is_nil(stream_hint(epoch_hint)) and valid_segment?(bare)
 
-        " OR (substr(subscription, 1, 15) = 'event-currents/' AND " <>
-          "substr(subscription, length(subscription) - #{byte_size(suffix)} + 1) = #{lit(suffix)})"
-      else
-        ""
-      end
-
-    sub_sql =
-      "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> suffix_clause <> ")"
+    sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
     # F-43: epoch hint stream is mandatory/authoritative when present.
     stream = stream_hint(epoch_hint) || stream_hint(subscription)
 
-    if stream && valid_segment?(stream) do
-      # F-6: exact prefix via substr equality — no LIKE, so `%`/`_`/`\`
-      # in a segment can never wildcard-match another stream, and no
-      # dialect-dependent double-escaping of the ESCAPE literal.
-      prefix = "event-currents/#{stream}/"
-      sub_sql <> " AND substr(epoch_node_id, 1, #{byte_size(prefix)}) = #{lit(prefix)}"
-    else
-      if stream, do: sub_sql <> " AND 1 = 0", else: sub_sql
+    cond do
+      bare_unscoped? ->
+        sub_sql <> " AND 1 = 0"
+
+      stream && valid_segment?(stream) ->
+        # F-6: exact prefix via substr equality — no LIKE, so `%`/`_`/`\`
+        # in a segment can never wildcard-match another stream, and no
+        # dialect-dependent double-escaping of the ESCAPE literal.
+        prefix = "event-currents/#{stream}/"
+        sub_sql <> " AND substr(epoch_node_id, 1, #{byte_size(prefix)}) = #{lit(prefix)}"
+
+      true ->
+        if stream, do: sub_sql <> " AND 1 = 0", else: sub_sql
     end
   end
+
+  @doc """
+  True when a checkpoint row is proven: its receipt and outcome rows
+  exist and bind this epoch/sequences. A row-only predecessor (e.g.
+  seeded but never landed, or written directly) is not proven and
+  must not be trusted as a successor's predecessor (F-2).
+  """
+  def proven_predecessor?(row) when is_map(row) do
+    epoch = row["epoch_node_id"]
+    receipt_id = row["receipt_id"]
+    expected_ref = "checkpoint:#{epoch}@consumer_seq=#{row["consumer_seq"]}"
+
+    with {:ok, outcome} <- Store.fetch_outcome(receipt_id),
+         true <- outcome["node_id"] == epoch and outcome["episode_id"] == epoch and
+                   outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"] and
+                   expected_ref in (outcome["evidence_refs"] || []),
+         {:ok, receipt} <- Ledger.fetch_receipt(receipt_id),
+         true <- receipt["tool"] == "event-currents.checkpoint" and receipt["outcome"] == "pass" and
+                   receipt["correlation_id"] == epoch,
+         {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
+         true <- detail["epoch_node_id"] == epoch and
+                   detail["observed_stream_seq"] == row["stream_seq"] and
+                   detail["observed_consumer_seq"] == row["consumer_seq"] do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  def proven_predecessor?(_row), do: false
 
   defp stream_hint(value) when is_binary(value) do
     case String.split(value, "/") do

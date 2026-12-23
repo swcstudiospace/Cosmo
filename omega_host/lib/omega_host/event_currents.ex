@@ -566,10 +566,24 @@ defmodule OmegaHost.EventCurrents do
              row["receipt_id"],
              previous,
              subject_pattern: subject_pattern
-           ) do
+           ),
+         # F-2: fresh trusted-observer re-read at LAND time — a
+         # seeded-but-unlanded row cannot LAND later on stale detail.
+         :ok <- fresh_position_ok(node_id, detail) do
       :ok
     else
       _ -> {:refused, "checkpoint evidence does not re-verify for #{node_id}"}
+    end
+  end
+
+  defp fresh_position_ok(node_id, detail) do
+    if Ledger.enabled?() do
+      case Checkpoint.configured_observer_fun() do
+        nil -> {:error, :no_trusted_observer}
+        fun -> Checkpoint.verify_independent_position(%{"detail" => detail}, node_id, observe_fun: fun)
+      end
+    else
+      :ok
     end
   end
 
@@ -680,13 +694,23 @@ defmodule OmegaHost.EventCurrents do
        "independent verifier position read required: supply the host-configured trusted :observe_fun; " <>
          "a caller-supplied \"observed\" position is never trusted"}
     else
-      stripped = Map.take(input, ["epoch_node_id", "stream_subject", "subscription"])
+      # F-7: observer identity is derived from node_id, never from
+      # caller-supplied input fields an echoing observer could spoof.
+      stripped =
+        case Checkpoint.epoch_parts(node_id) do
+          {stream, consumer} ->
+            %{"epoch_node_id" => node_id, "stream_subject" => stream,
+              "subscription" => "event-currents/#{stream}/sub-#{consumer}"}
+          _ ->
+            %{"epoch_node_id" => node_id, "stream_subject" => nil, "subscription" => nil}
+        end
 
       result =
         try do
           case Function.info(fun, :arity) do
             {:arity, 2} -> fun.(node_id, stripped)
-            {:arity, 0} -> fun.()
+            # F-7: arity-0 observers receive no node binding — refused.
+            {:arity, 0} -> {:error, {:unsupported_observer_arity, 0}}
             {:arity, 1} -> fun.(stripped)
             {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
           end
@@ -719,7 +743,8 @@ defmodule OmegaHost.EventCurrents do
               refused
 
             {:ok, input} ->
-              receipt_id = Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
+              # F-8: live receipt ids are always freshly generated.
+              receipt_id = if Ledger.enabled?(), do: Checkpoint.receipt_id(), else: Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
               verification = Checkpoint.verify(Map.put(input, "receipt_id", receipt_id))
               ref = Checkpoint.evidence_ref(receipt_id)
 
@@ -773,11 +798,20 @@ defmodule OmegaHost.EventCurrents do
 
   # Surface compensation failure instead of proceeding as if a
   # pass that did not land had been cleanly discarded (F-14).
+  # F-3: verify_and_land_epoch's contract is {:ok,_}/{:blocked,_}/
+  # {:refused,_} — normalize every failure (including rollback
+  # failures) to {:refused, why} naming the original refusal.
   defp surface_rollback(receipt_id, node_id, other, seed_capability) do
+    original =
+      case other do
+        {:refused, why} -> why
+        {:error, reason} -> inspect(reason)
+        _ -> inspect(other)
+      end
+
     case Checkpoint.rollback_evidence(receipt_id, node_id, seed_capability) do
-      :ok -> other
-      {:error, _} = error -> error
-      {:refused, _} = refused -> refused
+      :ok -> {:refused, original}
+      rollback_result -> {:refused, "rollback of seeded evidence failed (#{inspect(rollback_result)}); original refusal: #{original}"}
     end
   end
 
@@ -836,7 +870,9 @@ defmodule OmegaHost.EventCurrents do
     case Registry.latest_checkpoint_for(input["subscription"]) do
       {:ok, row} ->
         # F-64: corrupt predecessor row is refused, never downgraded to genesis.
-        if not (is_integer(row["consumer_seq"]) and is_integer(row["stream_seq"])) do
+        # F-2: a row-only (unproven) predecessor is not trusted live.
+        if not (is_integer(row["consumer_seq"]) and is_integer(row["stream_seq"])) or
+             (Ledger.enabled?() and not Registry.proven_predecessor?(row)) do
           {:refused, "proven predecessor checkpoint for #{input["subscription"]} has an unreadable consumer_seq"}
         else
         previous = row
