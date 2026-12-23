@@ -430,7 +430,7 @@ defmodule OmegaHost.Learning.Moments do
   """
   def record_application(moment, receiver_episode_id, opts \\ []) do
     if Ledger.enabled?() do
-      with :ok <- require_receiver_evidence(receiver_episode_id, opts) do
+      with :ok <- require_receiver_evidence(moment, receiver_episode_id, opts) do
         applied_id = new_id("tma")
 
         detail =
@@ -456,16 +456,17 @@ defmodule OmegaHost.Learning.Moments do
   # Downstream credit may only rest on a receiver episode that
   # exists and whose effective outcome actually is the claimed
   # verdict — never on the caller's assertion alone.
-  defp require_receiver_evidence(_receiver_episode_id, opts) when opts == [], do: :ok
+  defp require_receiver_evidence(_moment, _receiver_episode_id, opts) when opts == [], do: :ok
 
-  defp require_receiver_evidence(receiver_episode_id, opts) do
+  defp require_receiver_evidence(moment, receiver_episode_id, opts) do
     case opts[:receiver_verdict] do
       nil ->
         :ok
 
       verdict ->
-        with {:ok, _episode} <- fetch_receiver(receiver_episode_id),
-             {:ok, effective} <- Learning.effective_outcome(receiver_episode_id) do
+        with {:ok, episode} <- fetch_receiver(receiver_episode_id),
+             {:ok, effective} <- Learning.effective_outcome(receiver_episode_id),
+             :ok <- require_moment_citation(moment, episode, receiver_episode_id) do
           case effective do
             %{"verdict" => ^verdict} -> :ok
             _ -> {:error, {:receiver_verdict_unverified, receiver_episode_id, verdict}}
@@ -473,6 +474,57 @@ defmodule OmegaHost.Learning.Moments do
         end
     end
   end
+
+  # Downstream credit requires the receiver episode itself to
+  # cite this moment (its task_shape consulted list, its
+  # evidence refs, or a prior teachable receipt under its
+  # correlation) — a scored passing episode paired with any
+  # unrelated moment mints no credit on the moment's source.
+  defp require_moment_citation(moment, episode, receiver_episode_id) do
+    moment_id = moment["moment_id"]
+
+    if cites_moment?(episode, moment_id) or
+         prior_teachable_receipt?(receiver_episode_id, moment_id) do
+      :ok
+    else
+      {:error, {:receiver_did_not_cite_moment, receiver_episode_id, moment_id}}
+    end
+  end
+
+  defp prior_teachable_receipt?(receiver_episode_id, moment_id)
+       when is_binary(moment_id) do
+    case Ledger.receipts_for_correlation(receiver_episode_id, 200) do
+      {:ok, rows} ->
+        Enum.any?(rows, fn r ->
+          r["tool"] in [
+            "learning.teachable.applied",
+            "learning.teachable.received",
+            "learning.teachable.delivered"
+          ] and String.contains?(r["detail"] || "", moment_id)
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  defp prior_teachable_receipt?(_, _), do: false
+
+  @doc """
+  Does an episode record cite this moment? (pure) The episode's
+  task_shape (the consulted list the §6 detector reads, among
+  other shapes) and evidence refs are searched for the moment
+  id — in bare, `moment:`-prefixed or ledger-ref form.
+  """
+  def cites_moment?(episode, moment_id) when is_map(episode) and is_binary(moment_id) do
+    shape_text = Jason.encode!(episode["task_shape"] || %{})
+    refs_text = Jason.encode!(episode["evidence_refs"] || [])
+    String.contains?(shape_text, moment_id) or String.contains?(refs_text, moment_id)
+  rescue
+    _ -> false
+  end
+
+  def cites_moment?(_, _), do: false
 
   defp fetch_receiver(id) do
     case Store.fetch_episode(id) do

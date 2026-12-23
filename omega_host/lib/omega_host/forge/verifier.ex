@@ -234,7 +234,7 @@ defmodule OmegaHost.Forge.Verifier do
   defp run_leg("trial_invocation", "tool", job, dir) do
     case run_runner(dir, "trial") do
       {:ok, %{"outcome" => "ok"} = result} ->
-        expected = (((job["contract"] || {})["outputs"]) || []) |> Enum.map(&to_string/1)
+        expected = contract_output_names(job)
         keys = (result["keys"] || "") |> String.split(",") |> Enum.reject(&(&1 == ""))
         missing = expected -- keys
 
@@ -251,6 +251,21 @@ defmodule OmegaHost.Forge.Verifier do
         leg("trial_invocation", "fail", "trial runner failed: #{inspect(reason)}")
     end
   end
+
+  # Contract outputs arrive as bare names (hand-written jobs) or
+  # as %{"name" => _, "type" => _} maps (Suggest.forge_job/1);
+  # anything else is not a name and names nothing.
+  defp contract_output_names(job) do
+    (((job["contract"] || {})["outputs"]) || [])
+    |> Enum.map(&output_name/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp output_name(%{"name" => name}) when is_binary(name), do: name
+  defp output_name(%{name: name}) when is_atom(name), do: Atom.to_string(name)
+  defp output_name(name) when is_binary(name), do: name
+  defp output_name(name) when is_atom(name), do: Atom.to_string(name)
+  defp output_name(_other), do: nil
 
   defp run_leg("trial_invocation", "skill", _job, dir) do
     path = Path.join(dir, "SKILL.md")
@@ -393,12 +408,16 @@ defmodule OmegaHost.Forge.Verifier do
       end)
 
       args = Enum.map(extra, &sandbox_extra_arg(&1, dir, sandbox))
-      {cmd, argv} = runner_command(sandbox, mode, args, nonce)
+      {cmd, argv} = runner_command(sandbox, mode, args)
 
+      # The nonce travels on stdin, consumed by the runner before
+      # any candidate code loads — never in the environment, which
+      # candidate code could recover from /proc/self/environ.
       result =
         Exec.cmd(cmd, argv, @timeout_s,
           cd: sandbox,
-          env: [{"HOME", sandbox}, {"PATH", System.get_env("PATH") || ""}, {"FORGE_RESULT_NONCE", nonce}]
+          env: [{"HOME", sandbox}, {"PATH", System.get_env("PATH") || ""}],
+          stdin: nonce <> "\n"
         )
 
       cond do
@@ -424,7 +443,7 @@ defmodule OmegaHost.Forge.Verifier do
     end
   end
 
-  defp runner_command(sandbox, mode, args, nonce \\ "") do
+  defp runner_command(sandbox, mode, args) do
     elixir = System.find_executable("elixir") || "elixir"
 
     case System.find_executable("bwrap") do
@@ -439,34 +458,78 @@ defmodule OmegaHost.Forge.Verifier do
             "--proc",
             "/proc",
             "--dev",
-            "/dev",
-            "--ro-bind",
-            "/",
-            "/",
-            "--tmpfs",
-            "/tmp",
-            "--bind",
-            sandbox,
-            sandbox,
-            "--chdir",
-            sandbox,
-            "--setenv",
-            "HOME",
-            sandbox,
-            "--setenv",
-            "PATH",
-            System.get_env("PATH") || "",
-            "--setenv",
-            "FORGE_RESULT_NONCE",
-            nonce,
-            elixir,
-            runner_path(),
-            sandbox,
-            mode
-          ] ++ args
+            "/dev"
+          ] ++
+            sandbox_ro_binds(elixir) ++
+            [
+              "--tmpfs",
+              "/tmp",
+              "--bind",
+              sandbox,
+              sandbox,
+              "--chdir",
+              sandbox,
+              "--setenv",
+              "HOME",
+              sandbox,
+              "--setenv",
+              "PATH",
+              System.get_env("PATH") || "",
+              elixir,
+              runner_path(),
+              sandbox,
+              mode
+            ] ++ args
 
         {"bwrap", argv}
     end
+  end
+
+  # The sandbox sees only the runtime it needs read-only — the
+  # system prefixes, the Elixir/Erlang install trees, the elixir
+  # shim's own directory and the runner's directory — never the
+  # whole host root: candidate code runs as the host user and
+  # must not be able to read host files (home directory, ledger
+  # or connection config, other staging/promoted trees) outside
+  # the sandbox, whether into its return map or its error text.
+  defp sandbox_ro_binds(elixir) do
+    elixir_dir =
+      if String.contains?(to_string(elixir), "/"),
+        do: Path.dirname(Path.expand(to_string(elixir))),
+        else: nil
+
+    sources =
+      [
+        "/usr",
+        "/lib",
+        "/lib64",
+        elixir_dir,
+        otp_root(),
+        elixir_root(),
+        Path.dirname(runner_path())
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(&Path.expand/1)
+      |> Enum.uniq()
+      |> Enum.filter(&File.exists?/1)
+
+    sources
+    |> Enum.reject(fn p ->
+      Enum.any?(sources, fn q -> q != p and String.starts_with?(p, q <> "/") end)
+    end)
+    |> Enum.flat_map(fn p -> ["--ro-bind", p, p] end)
+  end
+
+  defp otp_root do
+    :code.root_dir() |> to_string()
+  rescue
+    _ -> nil
+  end
+
+  defp elixir_root do
+    :code.lib_dir(:elixir) |> to_string() |> Path.dirname() |> Path.dirname()
+  rescue
+    _ -> nil
   end
 
   # Extra runner args that are files outside the staged dir (the

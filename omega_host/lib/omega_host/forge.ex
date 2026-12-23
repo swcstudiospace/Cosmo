@@ -301,12 +301,13 @@ defmodule OmegaHost.Forge do
             File.write!(path, content)
           end)
 
-          # A pre-existing .git is candidate-controlled metadata
-          # (hooks/config git executes) — never trusted: replace it
-          # with a fresh forge-owned repo.
-          git_dir = Path.join(dir, ".git")
-          if File.exists?(git_dir), do: File.rm_rf!(git_dir)
-          {:ok, _} = git(dir, ["init", "-q"])
+          # A pre-existing .git with no kept commit is untrusted
+          # candidate-controlled metadata (hooks/config git
+          # executes): replace it with a fresh forge-owned repo.
+          # A repo holding a kept commit is forge history from
+          # earlier iterations of this candidate — re-initialising
+          # it would destroy the history discard/2 resets to.
+          ensure_candidate_repo(dir)
 
           if states["write"] == "proposed" do
             {:ok, _} = Harness.activate(stage_node(graph_id, "write"))
@@ -430,6 +431,23 @@ defmodule OmegaHost.Forge do
     end
   end
 
+  defp ensure_candidate_repo(dir) do
+    git_dir = Path.join(dir, ".git")
+
+    kept? =
+      File.dir?(git_dir) and
+        match?({:ok, _}, git(dir, ["rev-parse", "--verify", "-q", "HEAD"]))
+
+    if kept? do
+      {:ok, _} = git(dir, ["init", "-q"])
+      :ok
+    else
+      if File.exists?(git_dir), do: File.rm_rf!(git_dir)
+      {:ok, _} = git(dir, ["init", "-q"])
+      :ok
+    end
+  end
+
   defp bad_candidate_path?(path) when is_binary(path) do
     String.starts_with?(path, "/") or String.contains?(path, "\\") or
       Enum.any?(String.split(path, "/"), &(&1 in ["", "..", ".git"]))
@@ -462,17 +480,15 @@ defmodule OmegaHost.Forge do
   end
 
   defp settle_candidate(graph_id, metric, verdict) do
+    # Validate the metric and the full run record BEFORE any
+    # commit: an invalid metric (or a non-map metric) must leave
+    # the candidate uncommitted with no run-ledger row, exactly
+    # as discard/2 already validated first.
     with {:ok, job} <- job_for(graph_id),
-         :ok <- maybe_commit(staging_dir(graph_id), job, verdict) do
+         {:ok, _probe} <- validate_metric(graph_id, job, metric) do
       dir = staging_dir(graph_id)
 
-      commit_ref =
-        case git(dir, ["rev-parse", "HEAD"]) do
-          {:ok, out} -> String.trim(out)
-          {:error, _} -> nil
-        end
-
-      run =
+      probe_run =
         Runs.new_run(%{
           "graph_id" => graph_id,
           "artefact" => job["name"],
@@ -481,14 +497,25 @@ defmodule OmegaHost.Forge do
           "metric_value" => metric["metric_value"],
           "direction" => metric["direction"] || "higher",
           "verdict" => verdict,
-          "commit_ref" => commit_ref
+          "commit_ref" => nil
         })
 
-      with {:ok, run} <- Runs.validate(run),
-           :ok <- Store.insert_run(run),
-           {:ok, _} <-
-             seed("frun", "learning.forge.run", verdict, Jason.encode!(run), graph_id) do
-        {:ok, run}
+      with {:ok, _validated} <- Runs.validate(probe_run),
+           :ok <- maybe_commit(dir, job, verdict) do
+        commit_ref =
+          case git(dir, ["rev-parse", "HEAD"]) do
+            {:ok, out} -> String.trim(out)
+            {:error, _} -> nil
+          end
+
+        run = Map.put(probe_run, "commit_ref", commit_ref)
+
+        with {:ok, run} <- Runs.validate(run),
+             :ok <- Store.insert_run(run),
+             {:ok, _} <-
+               seed("frun", "learning.forge.run", verdict, Jason.encode!(run), graph_id) do
+          {:ok, run}
+        end
       end
     end
   end
@@ -578,9 +605,9 @@ defmodule OmegaHost.Forge do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
          :ok <- require_stage(states, "register"),
-         {:ok, verified_ref} <- verified_ref_for(graph_id) do
+         {:ok, verified_ref} <- verified_ref_for(graph_id),
+         :ok <- ensure_stage_active(graph_id, "register", states) do
       node = stage_node(graph_id, "register")
-      {:ok, _} = Harness.activate(node)
 
       if job["kind"] == "skill" do
         dir = staging_dir(graph_id)
@@ -762,21 +789,54 @@ defmodule OmegaHost.Forge do
 
   defp trial_skill_checked(row, correlation) do
     path = Path.join([skills_root(), row["artefact_id"], "SKILL.md"])
+    skills_dir = Path.join(skills_root(), row["artefact_id"])
+    staged_path = Path.join(staging_dir(row["graph_id"]), "SKILL.md")
 
     case File.read(path) do
       {:ok, content} ->
-        {:ok, _} = Learning.record_skill_invocation(row["artefact_id"], correlation)
+        if skill_content_matches_registry?(row, skills_dir, staged_path, content) do
+          {:ok, _} = Learning.record_skill_invocation(row["artefact_id"], correlation)
 
-        {:ok,
-         %{
-           "skill" => row["artefact_id"],
-           "loaded" => true,
-           "sha256" => :crypto.hash(:sha256, content) |> Base.encode16(case: :lower),
-           "bytes" => byte_size(content)
-         }}
+          {:ok,
+           %{
+             "skill" => row["artefact_id"],
+             "loaded" => true,
+             "sha256" => :crypto.hash(:sha256, content) |> Base.encode16(case: :lower),
+             "bytes" => byte_size(content)
+           }}
+        else
+          {:error,
+           {:skill_content_mismatch, row["artefact_id"], row["content_sha256"],
+            Verifier.candidate_ref(skills_dir)}}
+        end
 
       {:error, reason} ->
         {:error, "forged skill unreadable: #{inspect(reason)}"}
+    end
+  end
+
+  # The skills-area bytes are the registered skill only if they
+  # still match the registry row: as a candidate ref over the
+  # skills area, as the raw file sha256, or byte-for-byte against
+  # the staged SKILL.md the registry hash covers. A replaced
+  # skills-area SKILL.md is never reported as the registered skill.
+  defp skill_content_matches_registry?(row, skills_dir, staged_path, content) do
+    expected = row["content_sha256"]
+
+    staged =
+      case File.read(staged_path) do
+        {:ok, bytes} -> bytes
+        _ -> nil
+      end
+
+    cond do
+      is_binary(expected) and expected != "" ->
+        Verifier.candidate_ref(skills_dir) == expected or
+          (:crypto.hash(:sha256, content) |> Base.encode16(case: :lower)) == expected or
+          content == staged
+
+      true ->
+        staged != nil and content == staged
     end
   end
 
@@ -815,6 +875,7 @@ defmodule OmegaHost.Forge do
         {:error, {:not_in_shadow, row["state"]}}
       else
         {:ok, outcomes} = Store.outcomes_for_artefact(job["name"])
+        outcomes = bound_shadow_outcomes(outcomes, job, row)
 
         efficacy =
           case LStore.fetch_efficacy(job["kind"], job["name"], job["version"]) do
@@ -839,8 +900,8 @@ defmodule OmegaHost.Forge do
             end
 
             node = stage_node(graph_id, "promote")
-            {:ok, _} = Harness.activate(node)
 
+            with :ok <- ensure_stage_active(graph_id, "promote", states) do
             question =
               "Promote forged #{job["kind"]} #{job["name"]} v#{job["version"]} out of shadow? " <>
                 "Shadow evidence: #{evidence["shadow_count"]} scored outcomes #{inspect(evidence["shadow_outcomes"])}; " <>
@@ -854,6 +915,7 @@ defmodule OmegaHost.Forge do
 
               other ->
                 other
+            end
             end
         end
       end
@@ -971,8 +1033,8 @@ defmodule OmegaHost.Forge do
             end
 
           node = stage_node(graph_id, "retire")
-          {:ok, _} = Harness.activate(node)
 
+          with :ok <- ensure_stage_active(graph_id, "retire", states) do
           question =
             "Retire forged #{job["kind"]} #{job["name"]} v#{job["version"]} (registry state #{row["state"]})? " <>
               "Efficacy: n=#{efficacy["n"]}, mean=#{Float.round(Efficacy.mean(efficacy), 3)}, state=#{efficacy["state"]}. " <>
@@ -981,6 +1043,7 @@ defmodule OmegaHost.Forge do
           case Harness.gate(node, question) do
             {:ok, gated} -> {:gated, %{"graph_id" => graph_id, "node_id" => node, "relay_receipt" => gated["relay_receipt"]}}
             other -> other
+          end
           end
       end
     end
@@ -1138,7 +1201,41 @@ defmodule OmegaHost.Forge do
   defp require_shadow(%{"state" => "shadow"}), do: :ok
   defp require_shadow(row), do: {:error, {:not_in_shadow, row["state"]}}
 
+  # Activate a stage node only from `proposed` (the write/verify
+  # guard shape): an already-active node proceeds, a gated node
+  # answers with its existing gated result, and a landed node is
+  # an error tuple — never a MatchError from an {:ok, _} pattern
+  # on a refused activation (a retry after an ambiguous response
+  # must be safe).
+  defp ensure_stage_active(graph_id, stage, states) do
+    node = stage_node(graph_id, stage)
+
+    case states[stage] do
+      "active" ->
+        :ok
+
+      "gated" ->
+        {:gated, %{"graph_id" => graph_id, "node_id" => node, "stage" => stage, "state" => "gated"}}
+
+      "landed" ->
+        {:error, {:stage_already_landed, stage}}
+
+      _ ->
+        case Harness.activate(node) do
+          {:ok, _} -> :ok
+          other -> other
+        end
+    end
+  end
+
   defp bound_shadow_outcomes(outcomes, job, row) do
+    # Only outcomes bound to this exact version and content hash
+    # count: an outcome recorded with no binding (nil version or
+    # hash) is not evidence for this registered artefact.
+    bound? =
+      is_binary(row["version"]) and row["version"] != "" and
+        is_binary(row["content_sha256"]) and row["content_sha256"] != ""
+
     Enum.filter(outcomes, fn outcome ->
       tele_ok? =
         case Ledger.receipts_for_correlation(outcome["episode_id"], 200) do
@@ -1146,8 +1243,8 @@ defmodule OmegaHost.Forge do
           _ -> false
         end
 
-      tele_ok? and (outcome["artefact_version"] in [nil, row["version"]]) and
-        (outcome["content_sha256"] in [nil, row["content_sha256"]])
+      bound? and tele_ok? and outcome["artefact_version"] == row["version"] and
+        outcome["content_sha256"] == row["content_sha256"]
     end)
   end
 

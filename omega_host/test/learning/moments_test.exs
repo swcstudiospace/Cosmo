@@ -111,4 +111,16 @@ defmodule OmegaHost.Learning.MomentsTest do
 
     assert :no_moment_ref = RealmPull.map_search_hit(%{"name" => "plain-note", "excerpt" => "nothing here"})
   end
+
+  test "cites_moment? finds a moment cited in task_shape or evidence, and only there (F-58)" do
+    cited = %{"task_shape" => %{"consulted" => ["moment:tm-123-abc"]}, "evidence_refs" => []}
+    assert Moments.cites_moment?(cited, "tm-123-abc")
+
+    by_ref = %{"task_shape" => %{}, "evidence_refs" => ["ledger://teachables/tm-123-abc"]}
+    assert Moments.cites_moment?(by_ref, "tm-123-abc")
+
+    uncited = %{"task_shape" => %{"consulted" => ["moment:tm-other"]}, "evidence_refs" => []}
+    refute Moments.cites_moment?(uncited, "tm-123-abc")
+    refute Moments.cites_moment?(%{}, "tm-123-abc")
+  end
 end

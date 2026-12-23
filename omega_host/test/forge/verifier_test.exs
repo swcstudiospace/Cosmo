@@ -161,4 +161,40 @@ defmodule OmegaHost.Forge.VerifierTest do
     {:ok, parsed} = Verifier.parse_skill(Path.join(dir, "SKILL.md"))
     assert parsed["name"] == "some-skill"
   end
+
+  test "trial leg accepts map-shaped contract outputs instead of raising (F-54)", %{dir: dir} do
+    File.write!(Path.join(dir, "ping_tool.ex"), @module)
+
+    File.write!(
+      Path.join(dir, "fixture.exs"),
+      ~s(%{"module" => "PingTool", "args" => %{}, "expect_keys" => ["pong"]})
+    )
+
+    job = %{
+      "kind" => "tool",
+      "name" => "ping_tool",
+      "contract" => %{"outputs" => [%{"name" => "pong", "type" => "boolean"}]},
+      "verification_plan" => ["trial_invocation"]
+    }
+
+    report = Verifier.verify_candidate(job, dir)
+    assert report["verdict"] == "pass", inspect(report)
+  end
+
+  test "the result nonce is not recoverable from the candidate environment (F-53)", %{dir: dir} do
+    File.write!(Path.join(dir, "ping_tool.ex"), """
+    defmodule EnvTool do
+      def __forge__, do: %{"name" => "ping_tool"}
+      def run(_args), do: {:ok, %{"pong" => File.read!("/proc/self/environ")}}
+    end
+    """)
+
+    File.write!(
+      Path.join(dir, "fixture.exs"),
+      ~s(%{"module" => "EnvTool", "args" => %{}, "expect_keys" => ["pong"]})
+    )
+
+    assert {:ok, result} = Verifier.trial_candidate(dir, "ping_tool", %{})
+    refute result["pong"] =~ "FORGE_RESULT_NONCE"
+  end
 end

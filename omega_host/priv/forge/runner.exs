@@ -21,7 +21,13 @@
 [dir, mode | rest] = System.argv()
 
 emitted = :atomics.new(1, [])
-nonce = System.get_env("FORGE_RESULT_NONCE") || ""
+
+# The result nonce arrives on stdin (one line, consumed here,
+# before any candidate code is compiled or run in this VM) —
+# never via the environment: /proc/self/environ exposes the
+# initial environment stack area even after unsetenv, so a
+# candidate could recover an env nonce and forge a result line.
+nonce = (IO.read_line(:stdio) || "") |> String.trim()
 System.delete_env("FORGE_RESULT_NONCE")
 
 emit = fn kv ->

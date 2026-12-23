@@ -188,12 +188,13 @@ defmodule OmegaHost.Forge.Store do
   def outcomes_for_artefact(artefact_id) do
     case Ledger.query(
            "SELECT outcome_id, episode_id, node_id, artefact_ref, scorer_kind, scorer_id, verdict, " <>
-             "score, evidence_refs, scored_at, supersedes FROM continuum_outcomes " <>
+             "score, evidence_refs, scored_at, supersedes, artefact_version, content_sha256 " <>
+             "FROM continuum_outcomes " <>
              "WHERE artefact_ref = #{lit(artefact_id)}"
          ) do
       {:ok, rows} ->
         {:ok,
-         Enum.map(rows, fn [id, ep, node, artefact, kind, scorer, verdict, score, ev, at, supersedes] ->
+         Enum.map(rows, fn [id, ep, node, artefact, kind, scorer, verdict, score, ev, at, supersedes, version, sha] ->
            %{
              "outcome_id" => id,
              "episode_id" => ep,
@@ -205,7 +206,9 @@ defmodule OmegaHost.Forge.Store do
              "score" => to_float(score),
              "evidence_refs" => decode(ev, []),
              "scored_at" => at,
-             "supersedes" => supersedes
+             "supersedes" => supersedes,
+             "artefact_version" => version,
+             "content_sha256" => sha
            }
          end)}
 

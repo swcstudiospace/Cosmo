@@ -73,7 +73,9 @@ defmodule OmegaHost.Learning.Store do
         score        DOUBLE,
         evidence_refs VARCHAR,
         scored_at    VARCHAR,
-        supersedes   VARCHAR
+        supersedes   VARCHAR,
+        artefact_version VARCHAR,
+        content_sha256 VARCHAR
     )
     """,
     """
@@ -149,12 +151,22 @@ defmodule OmegaHost.Learning.Store do
 
   @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS)."
   def ensure_tables do
-    Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
-      case Ledger.exec(stmt) do
-        :ok -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
-      end
-    end)
+    result =
+      Enum.reduce_while(@ddl, :ok, fn stmt, :ok ->
+        case Ledger.exec(stmt) do
+          :ok -> {:cont, :ok}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+
+    # Tables created before the artefact version/content binding
+    # existed gain the columns additively (best-effort: fresh
+    # tables already carry them from the DDL above).
+    for col <- ["artefact_version", "content_sha256"] do
+      _ = Ledger.exec("ALTER TABLE continuum_outcomes ADD COLUMN IF NOT EXISTS #{col} VARCHAR")
+    end
+
+    result
   end
 
   # ------------------------------------------------------------------
@@ -249,17 +261,18 @@ defmodule OmegaHost.Learning.Store do
   def insert_outcome(o) do
     Ledger.exec(
       "INSERT INTO continuum_outcomes (outcome_id, episode_id, node_id, artefact_ref, scorer_kind, " <>
-        "scorer_id, verdict, score, evidence_refs, scored_at, supersedes) VALUES (" <>
+        "scorer_id, verdict, score, evidence_refs, scored_at, supersedes, artefact_version, content_sha256) VALUES (" <>
         "#{lit(o["outcome_id"])}, #{lit(o["episode_id"])}, #{lit(o["node_id"])}, #{lit(o["artefact_ref"])}, " <>
         "#{lit(o["scorer_kind"])}, #{lit(o["scorer_id"])}, #{lit(o["verdict"])}, #{num(o["score"])}, " <>
-        "#{lit(Jason.encode!(o["evidence_refs"] || []))}, #{lit(o["scored_at"])}, #{lit(o["supersedes"])})"
+        "#{lit(Jason.encode!(o["evidence_refs"] || []))}, #{lit(o["scored_at"])}, #{lit(o["supersedes"])}, " <>
+        "#{lit(o["artefact_version"])}, #{lit(o["content_sha256"])})"
     )
   end
 
   def fetch_outcome(outcome_id) do
     case Ledger.query(
            "SELECT outcome_id, episode_id, node_id, artefact_ref, scorer_kind, scorer_id, verdict, score, " <>
-             "evidence_refs, scored_at, supersedes FROM continuum_outcomes WHERE outcome_id = #{lit(outcome_id)}"
+             "evidence_refs, scored_at, supersedes, artefact_version, content_sha256 FROM continuum_outcomes WHERE outcome_id = #{lit(outcome_id)}"
          ) do
       {:ok, [row | _]} -> {:ok, outcome_row(row)}
       {:ok, []} -> :none
@@ -270,14 +283,14 @@ defmodule OmegaHost.Learning.Store do
   def outcomes_for_episode(episode_id) do
     case Ledger.query(
            "SELECT outcome_id, episode_id, node_id, artefact_ref, scorer_kind, scorer_id, verdict, score, " <>
-             "evidence_refs, scored_at, supersedes FROM continuum_outcomes WHERE episode_id = #{lit(episode_id)}"
+             "evidence_refs, scored_at, supersedes, artefact_version, content_sha256 FROM continuum_outcomes WHERE episode_id = #{lit(episode_id)}"
          ) do
       {:ok, rows} -> {:ok, Enum.map(rows, &outcome_row/1)}
       {:error, _} = error -> error
     end
   end
 
-  defp outcome_row([id, ep, node, artefact, kind, scorer, verdict, score, ev, at, supersedes]) do
+  defp outcome_row([id, ep, node, artefact, kind, scorer, verdict, score, ev, at, supersedes, version, sha]) do
     %{
       "outcome_id" => id,
       "episode_id" => ep,
@@ -289,7 +302,9 @@ defmodule OmegaHost.Learning.Store do
       "score" => to_float(score),
       "evidence_refs" => decode(ev, []),
       "scored_at" => at,
-      "supersedes" => supersedes
+      "supersedes" => supersedes,
+      "artefact_version" => version,
+      "content_sha256" => sha
     }
   end
 
