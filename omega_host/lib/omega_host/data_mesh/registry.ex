@@ -185,13 +185,22 @@ defmodule OmegaHost.DataMesh.Registry do
         _ -> raise ArgumentError, "contract_path is required to compose contract_ref"
       end
 
+    # F-49: declared_at is validated like every other free-text field;
+    # a non-string (JSON object/array/number) raises ArgumentError here
+    # instead of crashing lit/1 with Protocol.UndefinedError at insert.
+    declared_at =
+      case attrs["declared_at"] do
+        nil -> Continuum.iso_now()
+        value -> valid_text!(value, "declared_at")
+      end
+
     %{
       "contract_id" => valid_segment!(attrs["contract_id"], "contract"),
       "product_id" => valid_segment!(attrs["product_id"], "product"),
       "dataset" => valid_segment!(attrs["dataset"], "dataset"),
       "version" => valid_version!(attrs["version"]),
       "contract_ref" => "#{path} sha256:#{digest}",
-      "declared_at" => attrs["declared_at"] || Continuum.iso_now()
+      "declared_at" => declared_at
     }
   end
 

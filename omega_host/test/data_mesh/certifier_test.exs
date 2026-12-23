@@ -499,4 +499,19 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert Certifier.outcome_expired(fresh, at: DateTime.utc_now(), evidence_ttl_seconds: 0) == nil
     assert Certifier.outcome_expired(fresh, at: NaiveDateTime.utc_now()) == nil
   end
+
+  test "F-48: receipt_id carries 128 bits of randomness" do
+    assert Certifier.receipt_id() =~ ~r/\Amesh-cert-\d+-[0-9a-f]{32}\z/
+    assert Certifier.receipt_id() != Certifier.receipt_id()
+  end
+
+  test "F-51: a vacuous-only fail cert is consistent and verifier-stamped" do
+    weak = Jason.encode!(%{"checks" => [%{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0}]})
+    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(weak)}
+    opts = [node_id: @node, contract_fun: fn _contract_id -> {:ok, row} end, measurement_fun: fn _data -> %{"completeness_ratio" => 1.0} end]
+    cert = Certifier.certify(Map.put(input(), "contract_content", weak), opts)
+    assert cert["verdict"] == "fail"
+    assert cert["failing"] == ["vacuous-contract-check"]
+    assert Certifier.outcome_attrs(cert, "mesh-cert-vacuous", @node)["scorer_kind"] == "verifier"
+  end
 end

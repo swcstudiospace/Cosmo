@@ -262,6 +262,46 @@ defmodule OmegaHost.DataMeshTest do
     assert why =~ "expected_data_hash"
   end
 
+  test "F-47/F-52: owner alone never authorizes or leaks; land/2 is a documented deprecated stub" do
+    hash = "sha256:" <> String.duplicate("a", 64)
+
+    assert {:refused, why} =
+             DataMesh.land(@release, "ledger://receipts/mesh-cert-x",
+               owner: "secret-owner-name",
+               expected_data_hash: hash,
+               expected_schema_hash: hash
+             )
+
+    refute why =~ "secret-owner-name"
+
+    {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(DataMesh)
+    {{:function, :land, 2}, _, _, %{"en" => doc}, _} = Enum.find(docs, &match?({{:function, :land, 2}, _, _, _, _}, &1))
+    assert doc =~ "Deprecated always-refusing stub"
+  end
+
+  test "F-49: non-string declared_at is refused as ArgumentError, not a crash" do
+    base = %{
+      "contract_id" => "c-1",
+      "product_id" => "orders",
+      "dataset" => "events",
+      "version" => 2,
+      "contract_path" => "contracts/c.json",
+      "contract_sha256" => String.duplicate("a", 64)
+    }
+
+    assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", %{"at" => "x"})) end
+    assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", ["2026-01-01"])) end
+    assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", "bad'quote")) end
+
+    assert {:error, why} =
+             DataMesh.register_contract(
+               Map.merge(base, %{"contract_content" => ~s({"checks":[]}), "declared_at" => %{"x" => 1}}),
+               persist_fun: fn _row -> :ok end
+             )
+
+    assert why =~ "declared_at"
+  end
+
   test "F-38: fetch paths reject SQL-metachar segments before querying" do
     assert {:error, why} = Registry.fetch_product("bad'id")
     assert why =~ "invalid"

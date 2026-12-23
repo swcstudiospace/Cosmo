@@ -577,11 +577,14 @@ defmodule OmegaHost.DataMesh.Certifier do
     "quality checks failed: " <> Enum.join(cert["failing"], ", ")
   end
 
-  @doc "A fresh certification receipt/outcome id (`mesh-cert-<ms>-<hex6>`)."
+  # F-48: the receipt id is the LAND bearer credential, so it carries
+  # 128 bits of strong randomness (16 bytes, hex), not a guessable
+  # 24-bit suffix on a predictable timestamp.
+  @doc "A fresh certification receipt/outcome id (`mesh-cert-<ms>-<32 hex chars, 128 bits of randomness>`)."
   def receipt_id do
     "mesh-cert-" <>
       Integer.to_string(:os.system_time(:millisecond)) <>
-      "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
+      "-" <> (:crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower))
   end
 
   @doc "The evidence ref a certification receipt resolves under."
@@ -644,6 +647,26 @@ defmodule OmegaHost.DataMesh.Certifier do
     checks = if is_list(checks), do: checks, else: []
     all_maps = checks != [] and Enum.all?(checks, &is_map/1)
     failing = for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]
+
+    # F-51: certify/1 appends synthetic failures that are not per-check
+    # results; recompute them exactly as certify/1 derives the verdict
+    # (vacuous first, then untrusted) so a legitimately minted fail cert
+    # whose only failure is synthetic can be consistent.
+    mandatory = ["schema-hash", "data-hash", "contract-registered"]
+    contract_check_entries = Enum.reject(checks, &(is_map(&1) and &1["name"] in mandatory))
+
+    synthetic =
+      []
+      |> then(&if(Enum.any?(contract_check_entries, &vacuous_check?/1), do: &1 ++ ["vacuous-contract-check"], else: &1))
+      |> then(fn acc ->
+        untrusted? =
+          detail["measurements_trusted"] == false and
+            Enum.any?(contract_check_entries, &(is_map(&1) and &1["name"] != "contract-checks"))
+
+        if untrusted?, do: acc ++ ["measurements-untrusted"], else: acc
+      end)
+
+    expected_failing = failing ++ synthetic
     names = Enum.map(checks, fn c -> if is_map(c), do: c["name"] end)
     by_name = Map.new(for c <- checks, is_map(c), do: {c["name"], c})
     registered_pass = match?(%{"result" => "pass"}, by_name["contract-registered"])
@@ -681,7 +704,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     is_list(cert["checks"]) and all_maps and cert["tool"] == @tool and
       cert["verdict"] in ["pass", "fail"] and cert["outcome"] == cert["verdict"] and
-      pass == (failing == []) and is_list(cert["failing"]) and failing == cert["failing"] and
+      pass == (expected_failing == []) and is_list(cert["failing"]) and expected_failing == cert["failing"] and
       detail["checks"] == cert["checks"] and mandatory_ok and contract_checks_ok and
       "schema-hash" in names and "data-hash" in names and "contract-registered" in names and
       (detail["contract_verified"] != true or registered_pass) and hashes_ok and node_ok and

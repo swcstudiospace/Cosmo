@@ -36,10 +36,12 @@ defmodule OmegaHost.DataMesh do
 
   ## Rules the layer enforces
 
-    * **Only `release` nodes LAND** (`land/2`, `certify_and_land/3`
+    * **Only `release` nodes LAND** (`land/3`, `certify_and_land/3`
       refuse any other node type before any guard runs). A product
       or dataset is landed *by* its release, citing the same
-      receipt — it never LANDs itself.
+      receipt — it never LANDs itself. `land/2` is a deprecated
+      always-refusing stub (see its doc): it forwards no content
+      binding, so it can never succeed — use `land/3`.
     * **Quality failure is a BLOCK**, never a state: a failed
       certification holds the release (origin recorded), and the
       release is RESUMEd, re-certified and landed once fixed.
@@ -336,10 +338,15 @@ defmodule OmegaHost.DataMesh do
   the node is touched — the harness `land` composition). Any other
   node type is refused outright: only release nodes LAND.
   """
-  # F-31: land/2 must not derive owner/hashes from the receipt or
-  # registry itself (self-referential binding is no binding). The
-  # 2-arity form refuses until the caller supplies independent
-  # content binding via land/3.
+  @doc """
+  Deprecated always-refusing stub: forwards empty opts to `land/3`,
+  where the mandatory content binding is absent, so it can never
+  succeed on a release node. Retained only for call-shape
+  compatibility — new callers must use `land/3` with independent
+  content binding and a land credential.
+  """
+  # F-31/F-52: land/2 must not derive owner/hashes from the receipt or
+  # registry itself (self-referential binding is no binding).
   def land(node_id, evidence_ref) do
     land(node_id, evidence_ref, [])
   end
@@ -353,8 +360,11 @@ defmodule OmegaHost.DataMesh do
   end
 
   @doc """
-  `land/2` with options: `:owner` (must own the registered product,
-  F-7), `:expected_data_hash` / `:expected_schema_hash` or
+  LAND with options: `:land_token` (or the registrar token as
+  `:registrar_token`) — a real secret credential checked against
+  app env `:data_mesh_land_token` / `:data_mesh_registrar_token`
+  (F-47; the registered owner string is public and never a
+  credential) — `:expected_data_hash` / `:expected_schema_hash` or
   `:data_content` / `:schema_content` (the content actually being
   released, compared against the outcome/receipt hashes, F-6), and
   `:evidence_ttl_seconds` for outcome expiry.
@@ -476,31 +486,42 @@ defmodule OmegaHost.DataMesh do
     _ -> {:error, :revoke_failed}
   end
 
-  # F-7: the registry is the ownership record — on the live plane a
-  # release lands only for a registered product, and only for its
-  # registered owner when a caller owner is supplied. Fail-closed.
+  # F-50: a failed revocation surfaces {:error, :revoke_failed} instead
+  # of the refusal, so seeded evidence is never silently left replayable.
+  defp revoke_or(receipt_id, fallback) do
+    case revoke_checked(receipt_id) do
+      :ok -> fallback
+      {:error, _} -> {:error, :revoke_failed}
+    end
+  end
+
+  # F-47: the registered owner string is public (fetch_product/
+  # list_products return it unauthenticated) — never a credential and
+  # never interpolated into a refusal. On the live plane LAND/BLOCK
+  # requires a real secret: opts[:land_token] or opts[:registrar_token]
+  # constant-time-matched against app env. Fail-closed.
+  defp land_authorized?(opts) do
+    supplied = Enum.find([opts[:land_token], opts[:registrar_token]], &is_binary/1)
+
+    tokens =
+      [
+        Application.get_env(:omega_host, :data_mesh_land_token),
+        Application.get_env(:omega_host, :data_mesh_registrar_token)
+      ]
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+
+    is_binary(supplied) and supplied != "" and Enum.any?(tokens, &secure_compare(supplied, &1))
+  end
+
   defp registered_product_refusal(node_id, opts) do
-    # F-9: fail closed — a disabled plane never silently bypasses
-    # the registration/ownership gates on the live facade.
     if not Ledger.enabled?() do
       "data-mesh ledger plane is disabled: registration/ownership cannot be verified"
     else
       product = product_of(node_id)
 
       case Registry.fetch_product(product) do
-        {:ok, row} ->
-          caller = opts[:owner]
-          owner = row["owner"]
-
-          # F-32: caller owner is required and must match the
-          # registered owner — omitting :owner never lands for any
-          # registered product.
-          cond do
-            owner in [nil, ""] -> "data product #{product} has no registered owner"
-            caller in [nil, ""] -> "owner is required to land data product #{product}"
-            owner != caller -> "caller #{inspect(caller)} does not own data product #{product} (owner #{owner})"
-            true -> nil
-          end
+        {:ok, _row} ->
+          if land_authorized?(opts), do: nil, else: "land authorization required for data product #{product}"
 
         _ ->
           "data product #{inspect(product)} is not registered"
@@ -705,8 +726,7 @@ defmodule OmegaHost.DataMesh do
                             end
 
                           other ->
-                            _ = revoke_checked(receipt_id)
-                            other
+                            revoke_or(receipt_id, other)
                         end
 
                       _ ->
@@ -714,13 +734,11 @@ defmodule OmegaHost.DataMesh do
                     end
 
                   {:refused, _why} = refused ->
-                    _ = revoke_checked(receipt_id)
-                    refused
+                    revoke_or(receipt_id, refused)
                 end
 
               why ->
-                _ = revoke_checked(receipt_id)
-                {:refused, why}
+                revoke_or(receipt_id, {:refused, why})
             end
           else
             case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
