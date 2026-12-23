@@ -83,8 +83,8 @@ All 111 carried skills converted to the SKILL.json shape and the
   now match that executable form. Legacy ids (`core/omega-prime`,
   `commands/omega-audit`, `prompts/bot-00-omega-prime`,
   `roster/omega-prime`) resolve via `OmegaHost.Skills.canonical_id/1`
-  in `find_entry/2`, and `Learning.record_skill_invocation/2`
-  canonicalises legacy names so telemetry joins under the new names.
+  in `find_entry/2`; `Learning.record_skill_invocation/2` records the
+  served entry's current name unchanged (no prefix rewriting).
   Prompt assembly is `OmegaHost.Skills.assembled_prompt/0`
   (core-directives prepended to bot-00-prime, unwrapped from
   `body.content`), superseding `prompts-assembled/OMEGA_PRIME.xml`;
@@ -109,7 +109,8 @@ All 111 carried skills converted to the SKILL.json shape and the
   layout and new ids, and the `skill_read` error example names
   `commands/audit`. `skill_read` serves converted skills by the new
   ids with live sha256 verification intact — proven end-to-end in
-  the host suite (`bounded_surface_test.exs` pins `commands/audit`:
+  the host suite (`bounded_surface_test.exs` pins `commands/audit` at its
+  manifest entry in `priv/skills/manifest.json`:
   sha256 `e8b1f808b0392350f357a2f2669ab37e85968f948f0fd93d0583b6836cad6d63`, 1034 bytes, `sha256_verified == true`;
   a new `skills_test.exs` test decodes a served SKILL.json and
   asserts its XML-tagged section structure).

@@ -91,7 +91,10 @@ defmodule Mix.Tasks.Skills.Build do
             )
         end
 
-      not force and is_integer(expected) and expected != length(entries) ->
+      not force and expected_entries == nil ->
+        raise "skills.build: refusing to rewrite manifest with #{length(entries)} entries — no existing manifest at #{manifest_path} to compare against; tree under #{root} looks partial. Re-run over a complete checkout or pass --force for an intentional recount"
+
+      not force and expected != length(entries) ->
         raise "skills.build: refusing to rewrite manifest with #{length(entries)} entries — existing manifest records #{expected}; tree under #{root} looks partial. Re-run over a complete checkout or pass --force for an intentional recount"
 
       true ->

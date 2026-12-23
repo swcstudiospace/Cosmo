@@ -44,13 +44,6 @@ defmodule OmegaHost.Learning do
   correlation — the episode join picks it up like any invocation.
   """
   def record_skill_invocation(skill_name, correlation \\ "") do
-    # Canonicalise legacy omega-prefixed names so pre-rename
-    # telemetry joins post-rename rows under the new name.
-    skill_name =
-      skill_name
-      |> String.replace_prefix("omega-", "")
-      |> then(fn n -> if n == "bot-00-omega-prime", do: "bot-00-prime", else: n end)
-
     if Ledger.enabled?() do
       # The tele- row is the record; the episode join reads it.
       Telemetry.record("skill:" <> skill_name, "invoked", "skill invocation", correlation)

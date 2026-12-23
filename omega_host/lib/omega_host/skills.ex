@@ -77,7 +77,19 @@ defmodule OmegaHost.Skills do
       {:ok, entries} ->
         case find_entry(entries, name) do
           nil ->
-            {:error, "no carried skill/prompt file named #{inspect(name)}"}
+            stripped = name |> String.split("/") |> List.last() |> deprefix()
+
+            candidates =
+              Enum.filter(entries, &(&1["name"] == name or &1["name"] == stripped))
+
+            if length(candidates) > 1 do
+              ids = candidates |> Enum.map(& &1["id"]) |> Enum.sort()
+
+              {:error,
+               "ambiguous skill name #{inspect(name)} matches multiple carried skills (#{Enum.join(ids, ", ")}); use a pack-scoped id"}
+            else
+              {:error, "no carried skill/prompt file named #{inspect(name)}"}
+            end
 
           entry ->
             path = Path.join(root(), entry["path"])
@@ -253,7 +265,11 @@ defmodule OmegaHost.Skills do
               |> Map.put("seat", "bot-00-omega-prime")
               |> Map.put("legacy_seat", "bot-00-omega-prime")
 
-            {:ok, doc |> Map.put("metadata", metadata) |> Map.put("tools", tools)}
+            if tools == [] do
+              {:error, "roster skill body contains no tool entries"}
+            else
+              {:ok, doc |> Map.put("metadata", metadata) |> Map.put("tools", tools)}
+            end
 
           _ ->
             {:error, "roster skill is not valid SKILL.json"}

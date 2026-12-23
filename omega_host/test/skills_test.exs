@@ -104,6 +104,12 @@ defmodule OmegaHost.SkillsTest do
         if String.starts_with?(expanded, Path.expand(Skills.root()) <> "/") do
           assert File.regular?(expanded),
                  "#{entry["id"]} body link #{inspect(link)} must resolve to a regular file inside the skills tree"
+        else
+          host_root =
+            Skills.root() |> Path.expand() |> Path.dirname() |> Path.dirname()
+
+          assert File.regular?(expanded) or File.regular?(Path.expand(link, host_root)),
+                 "#{entry["id"]} body link #{inspect(link)} escapes the skills tree and does not resolve to a regular file"
         end
       end
 
@@ -168,6 +174,11 @@ defmodule OmegaHost.SkillsTest do
         assert_raise RuntimeError, ~r/relative path/, fn -> write_skill.(["/etc/passwd"]); Mix.Tasks.Skills.Build.run(["--force"]) end
         assert_raise RuntimeError, ~r/relative path/, fn -> write_skill.(["../../outside"]); Mix.Tasks.Skills.Build.run(["--force"]) end
         assert File.read!(Path.join(tmp, "priv/skills/manifest.json")) == manifest_before
+        File.rm!(Path.join(tmp, "priv/skills/manifest.json"))
+        assert_raise RuntimeError, ~r/refusing to rewrite/, fn -> Mix.Tasks.Skills.Build.run([]) end
+        refute File.exists?(Path.join(tmp, "priv/skills/manifest.json"))
+        File.write!(Path.join(tmp, "priv/skills/manifest.json"), "not json")
+        assert_raise RuntimeError, ~r/refusing to rewrite/, fn -> Mix.Tasks.Skills.Build.run([]) end
       end)
     after
       File.rm_rf!(tmp)

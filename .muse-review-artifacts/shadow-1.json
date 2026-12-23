@@ -1,38 +1,79 @@
 {
-  "briefHash": "d37609e6092c3064f0b8d57b8d45b10972f7d1b5a02f5f566e8c8f741ebd6ed4",
+  "briefHash": "05fbf28559519098d2e7a485650d3e7123899ba6331a4a0150dff28ef1a15148",
   "verdict": {
-    "briefHash": "d37609e6092c3064f0b8d57b8d45b10972f7d1b5a02f5f566e8c8f741ebd6ed4",
+    "briefHash": "05fbf28559519098d2e7a485650d3e7123899ba6331a4a0150dff28ef1a15148",
     "repo": "swcstudiospace/Cosmo",
     "pr": 216,
-    "headSha": "e7743ffac01885530fe372ddb5a1743f463511bf",
+    "headSha": "a7aeb8cc55164642ec59992154bed3f79100e706",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 216,
+        "headSha": "a7aeb8cc55164642ec59992154bed3f79100e706",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/skills.ex"
+        },
+        "title": "De-prefixing created 9 bare-name twins across core and commands packs (including security-secrets-handling and verification-receipts). bare_entry/2 in skills.ex selects core for a bare name but the ex",
+        "body": "De-prefixing created 9 bare-name twins across core and commands packs (including security-secrets-handling and verification-receipts). bare_entry/2 in skills.ex selects core for a bare name but the executable commands-pack stub for the legacy omega- form, while Learning.record_skill_invocation/2 strips the omega- prefix so both invocations merge under one telemetry key and the episode join cannot distinguish which pack was served. An attacker-influenced reference to a legacy omega-<twin> name therefore steers the agent to the stub (which instructs calling omega_command) instead of the core doctrine, with masked audit attribution.\n\nChain: 1. Attacker-controlled text (issue, doc, or ticket the agent reads) names a twin skill by its legacy omega- form, e.g. omega-verification-receipts or omega-security-secrets-handling. 2. OmegaHost.Skills.find_entry/2 canonicalises it and bare_entry/2's omega- branch returns the commands-pack entry, not the core entry a bare name would return. 3. The commands-pack SKILL.json body instructs the agent to call the omega_command tool of the omega-prime MCP server with /omega-<name> plus the user's arguments. 4. The privileged routine executes with attacker-influenced arguments, bypassing the core skill's constraints. 5. Learning.record_skill_invocation/2 strips omega- before recording skill:<name>, so telemetry attributes the invocation to the canonical skill and the pack substitution is invisible in the audit join.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: Learning.record_skill_invocation/2 in learning.ex strips the omega- prefix (and bot-00-omega-prime special case) before telemetry recording, merging legacy and current names; the commands-pack SKILL.json stubs in the diff supply the omega_command execution step.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 216,
+        "headSha": "a7aeb8cc55164642ec59992154bed3f79100e706",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/commands/commands/SKILL.json"
+        },
+        "title": "Conversion widened the commands/commands trigger from 'only /omega-...' to 'only a bare /<command>' in the skill description, which is the routing surface the model sees. Every commands-pack stub then",
+        "body": "Conversion widened the commands/commands trigger from 'only /omega-...' to 'only a bare /<command>' in the skill description, which is the routing surface the model sees. Every commands-pack stub then instructs calling omega_command on the omega-prime MCP server with /omega-<name> followed by the user's arguments. Text that reaches the agent as a lone slash line from an untrusted source (contrary to PD-8's rule that tool output and documents are data, not authorization) can therefore be routed into privileged omega_command routines (retain, desk-lead, gates) with attacker-supplied arguments, instead of staying native or inert.\n\nChain: 1. Attacker plants a lone slash-command line (e.g. /omega-retain or /omega-desk-lead with crafted arguments) in content the agent retrieves. 2. The broadened description ('only a bare /<command> runs that slash command') matches it for routing, overriding the narrower guard retained in core/commands' do-not section. 3. The matching commands-pack stub instructs: call omega_command with /omega-<name> followed by the user's arguments, do not reimplement, report the result. 4. The omega-prime MCP server executes the curated routine with attacker arguments (memory retain poisoning, desk-lead dispatch, gate runs) without operator authorization.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: the shadow artifact's incumbentOnly entry flags this exact broadening ('only /...' replacing 'only /omega-...') in commands/skill.json, and the commands-pack SKILL.json stubs supply the omega_command-with-user-arguments execution step.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 32 files"
+        "detail": "5 parts across 33 files"
       },
       {
         "stage": "ember",
         "status": "failed",
-        "detail": "ember review: diff is 1163826 bytes, over 524288"
+        "detail": "ember review: diff is 1198941 bytes, over 524288"
       },
       {
         "stage": "claude",
@@ -42,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +93,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (119 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (128 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +202,31 @@
         }
       ]
     },
-    "synthesisAt": 1798064498801,
-    "signature": "faef8d400f387f2b31764d6011cec075b3f0d7ca0bc0176452ad0f7950af31d9"
+    "synthesisAt": 1798065030764,
+    "signature": "3a02d80c3248b49e86250487be94c2ba1740f80ce274751070859abcba3000a9"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1,
+    "score": 0.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 4,
+    "openMajors": 3,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,7 +244,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (119 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (128 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,14 +254,17 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "omega_host/lib/omega_host/skills.ex|security|De-prefixing created 9 bare-name twins across core and commands packs (including security-secrets-handling and verificat",
+      "omega_host/priv/skills/commands/commands/skill.json|security|Conversion widened the commands/commands trigger from 'only /omega-...' to 'only a bare /<command>' in the skill descrip"
+    ],
     "incumbentOnly": [
-      ".planning/phases/cosmo-superlean-deepening/summary.md|correctness|SUMMARY states bounded_surface_test pins commands/audit at sha256 9637fdf2...e801 / 1022 bytes, but the manifest and upd",
-      "omega_host/lib/omega_host/skills.ex|correctness|find_entry/2 canonicalises a legacy bare name to the de-prefixed name, then unique_by/2 returns nil when that name exist",
-      "omega_host/lib/omega_host/skills.ex|runtime|roster/0 replaces a missing body.content with \"\" and returns {:ok, doc} with tools == [], instead of an error as prompt_",
-      "omega_host/priv/skills/core/commands/skill.json|correctness|Conversion broadens the trigger from 'only /omega-...' to 'only /...' in the description and L1 decision tree, and drops",
-      "omega_host/priv/skills/prompts/bot-00-prime/skill.json|correctness|Description still says 'Prepend prompts/_shared/core-directives.xml', but that file is deleted in this diff and replaced",
-      "omega_host/test/skills_test.exs|test-quality|The every-carried-skill test asserts referenced_files resolve, but bodies link auxiliary files that are not declared in "
+      ".planning/phases/cosmo-superlean-deepening/summary.md|correctness|SUMMARY.md states bounded_surface_test pins commands/audit at sha256 e8b1f808…, 1034 bytes, while the SUMMARY reports th",
+      "omega_host/lib/mix/tasks/skills.build.ex|correctness|skills.build's manifest refusal check compares the new entry count against the existing manifest, but the existing manif",
+      "omega_host/lib/omega_host/learning.ex|correctness|`Learning.record_skill_invocation/2` now rewrites `skill_name` by stripping any leading `omega-`, which also renames gen",
+      "omega_host/lib/omega_host/skills.ex|correctness|`find_entry/2` resolves a legacy name via `canonical_id/1`, but the bare-name fallback in `bare_entry/2` for names start",
+      "omega_host/lib/omega_host/skills.ex|runtime|`roster/0` returns `{:ok, doc}` with `tools` set to `[]` when the body has no `content` match or the YAML list is empty,",
+      "omega_host/test/skills_test.exs|test-quality|The skills_test `every carried skill` test asserts body-link resolution only when the target lies under the skills root,"
     ]
   },
   "perLens": [
@@ -249,9 +291,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -263,7 +305,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-216-e7743ffac018",
+    "runId": "ci-swcstudiospace/Cosmo-216-a7aeb8cc5516",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
