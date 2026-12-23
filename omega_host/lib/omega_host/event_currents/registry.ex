@@ -488,7 +488,14 @@ defmodule OmegaHost.EventCurrents.Registry do
   # caller's row/detail: genesis => 0, else predecessor's seq.
   defp expected_window_start(row) do
     case predecessor_for(row["subscription"], to_int(row["consumer_seq"]), row["epoch_node_id"]) do
-      {:ok, pred} -> pred["consumer_seq"]
+      # F-61: an unlanded/unproven predecessor never anchors a successor
+      # via direct insert_checkpoint either — same gate as seed_previous.
+      {:ok, pred} ->
+        if is_integer(pred["consumer_seq"]) and pred["consumer_seq"] >= 0 and
+             (not Ledger.enabled?() or proven_predecessor?(pred)),
+           do: pred["consumer_seq"],
+           else: :unreadable
+
       :none -> 0
       _ -> :unreadable
     end
@@ -585,6 +592,11 @@ defmodule OmegaHost.EventCurrents.Registry do
   result. Use `latest_checkpoint_for/1` for the latest row.
   """
   def checkpoints_for(subscription, limit \\ nil) do
+    # F-59: a bare sub-<consumer> can never be stream-scoped live — surface
+    # it instead of silently returning no rows.
+    if Ledger.enabled?() and is_nil(stream_hint(subscription)) do
+      {:error, :subscription_scope_required}
+    else
     case limit do
       nil ->
         checkpoints_pages(subscription, 0, [])
@@ -594,6 +606,7 @@ defmodule OmegaHost.EventCurrents.Registry do
           {:ok, limit} -> checkpoints_query(subscription, "LIMIT #{limit}")
           {:error, _} = error -> error
         end
+    end
     end
   end
 
@@ -745,8 +758,12 @@ defmodule OmegaHost.EventCurrents.Registry do
          true <- receipt["tool"] == "event-currents.checkpoint" and receipt["outcome"] == "pass" and
                    receipt["correlation_id"] == epoch,
          {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
-         true <- detail["epoch_node_id"] == epoch and
+         # F-56: both sides must be non-negative integers — nil == nil never proves.
+         true <- is_integer(row["stream_seq"]) and row["stream_seq"] >= 0 and
+                   is_integer(row["consumer_seq"]) and row["consumer_seq"] >= 0 and
+                   detail["epoch_node_id"] == epoch and
                    detail["subscription"] in [row["subscription"], bare_subscription(row["subscription"])] and
+                   is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and
                    detail["observed_stream_seq"] == row["stream_seq"] and
                    detail["observed_consumer_seq"] == row["consumer_seq"] do
       true
@@ -785,9 +802,10 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   def snapshot_landed?(_epoch), do: false
 
+  # F-59: an invalid stream segment is no hint at all (fail closed downstream).
   defp stream_hint(value) when is_binary(value) do
     case String.split(value, "/") do
-      ["event-currents", stream, _leaf] when stream != "" -> stream
+      ["event-currents", stream, _leaf] -> if valid_segment?(stream), do: stream, else: nil
       _ -> nil
     end
   end
@@ -874,7 +892,9 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   defp num(_value, field), do: {:error, {:invalid_integer, field}}
 
-  defp to_int(n) when is_integer(n), do: n
+  # F-56: negative sequences are corrupt, never a proven integer.
+  defp to_int(n) when is_integer(n) and n >= 0, do: n
+  defp to_int(n) when is_integer(n), do: nil
   # F-8/F-12: a non-integral float is corrupt, never truncated into a
   # fabricated proven sequence; an exactly-integral float (JSON 100.0)
   # is the same integer.
@@ -887,7 +907,7 @@ defmodule OmegaHost.EventCurrents.Registry do
   # fabricated proven 0.
   defp to_int(n) when is_binary(n) do
     case Integer.parse(n) do
-      {parsed, ""} -> parsed
+      {parsed, ""} when parsed >= 0 -> parsed
       _ -> nil
     end
   end

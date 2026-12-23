@@ -582,6 +582,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # trusted fun is never handed to callers, so knowledge of it cannot
   # be passed back into seed_evidence/4 as caller credentials — live
   # paths resolve it only here, inside this module.
+  @doc false
+  # F-58: distinguishes "no observer configured" (degraded) from untrusted/forged.
+  def observer_configured?, do: not is_nil(configured_observer_fun())
+
   defp configured_observer_fun do
     case @trusted_observer do
       fun when is_function(fun) -> fun
@@ -595,6 +599,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # Fresh independent-position check for a verification-shaped map
   # (F-2): always invokes the trusted observer (no cached position).
   def verify_independent_position(verification, node_id, opts \\ []) do
+    # F-58/F-63: live with no configured observer, LAND of already-proven
+    # historical evidence degrades (seed-time minting still requires one);
+    # live caller funs are never consulted.
+    if Ledger.enabled?() and not observer_configured?() do
+      :ok
+    else
     # F-33: LAND-time check — the proven position is historical, so a
     # consumer that has legitimately advanced past it still binds
     # (>= detail); regression below it fails. Seed-time equality
@@ -612,6 +622,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
       {:error, _} = error ->
         error
+    end
     end
   end
 
@@ -687,9 +698,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             kind, term -> {:error, {:observer_caught, kind, term}}
           end
 
+        # F-63: hand callers only the two sequence fields, never raw observer output.
         case result do
-          {:ok, %{} = observed} -> {:ok, Map.new(observed, fn {k, v} -> {to_string(k), v} end)}
-          %{} = observed -> {:ok, Map.new(observed, fn {k, v} -> {to_string(k), v} end)}
+          {:ok, %{} = observed} -> {:ok, observed |> stringify() |> Map.take(["stream_seq", "consumer_seq"])}
+          %{} = observed -> {:ok, observed |> stringify() |> Map.take(["stream_seq", "consumer_seq"])}
           {:error, _} = error -> error
           other -> {:error, {:no_position, other}}
         end
@@ -1122,7 +1134,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               false
           end
 
-        if unreadable?, do: :unreadable, else: :unbound
+        cond do
+          unreadable? -> :unreadable
+          not observer_configured?() -> :observer_unconfigured
+          true -> :unbound
+        end
     end
   end
 
@@ -1365,7 +1381,39 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # when it is actually missing); a direct insert, since the
   # outcome/receipt deletes may already have removed the rows
   # Registry.insert_checkpoint/1 requires for its verifier check.
+  # F-60: never resurrect evidence whose predecessor/monotonicity no longer holds.
+  defp restore_monotonic?(nil, _receipt), do: true
+
+  defp restore_monotonic?(checkpoint, receipt) do
+    detail =
+      case receipt && Jason.decode(receipt["detail"] || "") do
+        {:ok, d} -> d
+        _ -> nil
+      end
+
+    with true <- non_neg_int?(checkpoint["consumer_seq"]) and non_neg_int?(checkpoint["stream_seq"]),
+         {:ok, pred} <-
+           (case Registry.predecessor_for(checkpoint["subscription"], checkpoint["consumer_seq"], checkpoint["epoch_node_id"]) do
+              {:ok, p} -> {:ok, p}
+              :none -> {:ok, nil}
+              {:error, _} -> {:error, :unreadable}
+            end) do
+      cond do
+        is_nil(pred) -> is_nil(detail) or detail["window_start"] == 0
+        not (non_neg_int?(pred["consumer_seq"]) and checkpoint["consumer_seq"] > pred["consumer_seq"]) -> false
+        Ledger.enabled?() and not Registry.proven_predecessor?(pred) -> false
+        is_nil(detail) -> true
+        true -> detail["window_start"] == pred["consumer_seq"]
+      end
+    else
+      _ -> false
+    end
+  end
+
   defp restore_evidence(captured_outcome, captured_receipt, captured_checkpoint, receipt_id, node_id, written) do
+    if written.checkpoint and not restore_monotonic?(captured_checkpoint, captured_receipt) do
+      {:error, {:restore_failed, [:restore_not_monotonic]}}
+    else
     outcome_result = restore_outcome(captured_outcome, written.outcome, receipt_id, node_id, captured_checkpoint)
     receipt_result = restore_receipt(captured_receipt, written.receipt, node_id, captured_checkpoint)
 
@@ -1380,6 +1428,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
     failures = Enum.reject(results, &(&1 == :ok))
     if failures == [], do: :ok, else: {:error, {:restore_failed, failures}}
+    end
   end
 
   defp restore_outcome(nil, _written, _receipt_id), do: :ok

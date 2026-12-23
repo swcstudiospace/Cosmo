@@ -561,8 +561,9 @@ defmodule OmegaHost.EventCurrents do
                             "node is landed — restore the evidence, do not retry as unlanded"
 
                         Logger.warning(warning)
-                        # F-32: keep land/2's {:ok,_}|{:refused,_} contract.
-                        {:refused, {:evidence_lost_after_land, node_id, record, other}}
+                        # F-62: distinct landed tag (not {:refused,_}) so callers
+                        # never retry a landed epoch as unlanded.
+                        {:landed_evidence_lost, record, warning}
                     end
 
                   other ->
@@ -842,7 +843,9 @@ defmodule OmegaHost.EventCurrents do
                 Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
                   Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
-              seed_opts = if is_function(observe_fun), do: [observe_fun: observe_fun], else: []
+              # F-57: live, caller observer funs are never forwarded (seed uses
+              # only the configured observer); disabled keeps the test seam.
+              seed_opts = if not Ledger.enabled?() and is_function(observe_fun), do: [observe_fun: observe_fun], else: []
 
               with {:ok, seed_capability} <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do
@@ -861,11 +864,8 @@ defmodule OmegaHost.EventCurrents do
                       # back; nothing further to consume.
                       {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
 
-                    {:refused, {:evidence_lost_after_land, _node, record, _other}} = lost ->
-                      # F-12: post-LAND evidence loss is an error, never
-                      # a clean ok (seed cap already revoked by land/2;
-                      # never roll back a landed epoch).
-                      {:error, {:evidence_lost_after_land, record, %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => inspect(lost)}}}
+                    {:landed_evidence_lost, record, lost} ->
+                      {:error, {:evidence_lost_after_land, record, %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => lost}}}
 
                     other ->
                       surface_rollback(receipt_id, node_id, other, seed_capability)

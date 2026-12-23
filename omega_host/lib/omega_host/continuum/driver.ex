@@ -90,6 +90,14 @@ defmodule OmegaHost.Continuum.Driver do
       currents_epoch?(node_id) and Ledger.enabled?() ->
         case OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, ref) do
           :bound -> :ok
+          # F-58: degraded (not bricked) when no observer is configured —
+          # fall back to generic evidence resolution for proven refs.
+          :observer_unconfigured ->
+            case Ledger.resolve_evidence(ref) do
+              {:ok, _receipt_id} -> :ok
+              :unresolvable -> {:refused, "evidence ref does not resolve"}
+            end
+
           :unreadable -> {:error, {:evidence_unreadable, node_id}}
           _ -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
         end
