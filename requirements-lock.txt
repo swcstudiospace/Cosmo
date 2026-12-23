@@ -1,7 +1,8 @@
 # Omega Prime verified lockfile (Python 3.12, 2026-10-07).
 # Exact reproduction: pip install -r requirements-lock.txt
 # Regenerate after dependency changes: .venv/bin/pip freeze | grep -vE '^-e |^omega-prime' | sort -f > requirements-lock.txt
-# CI installs from pyproject floors instead, to catch fresh-resolve drift.
+# The test jobs install from pyproject floors, to catch fresh-resolve drift; the
+# supply-chain `lockfile` job installs this file and fails if it is incomplete.
 aiofiles==25.1.0
 aiogram==3.32.0
 aiohappyeyeballs==2.7.1

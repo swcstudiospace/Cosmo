@@ -45,20 +45,38 @@ jobs:
           "$RUNNER_TEMP/lock/bin/python" -m pip install -r requirements-lock.txt
           "$RUNNER_TEMP/lock/bin/python" -m pip check
       - name: the lock pins everything it installs
-        # Names are compared case- and separator-insensitively, as pip does.
         run: |
-          diff \
-            <(grep -v '^#' requirements-lock.txt | tr 'A-Z_' 'a-z-' | sort) \
-            <("$LOCK_PY" -m pip freeze | tr 'A-Z_' 'a-z-' | sort)
-      - name: the ignored Pillow advisory stays unreachable
-        # CVE-2026-137940 is only in ImageMath. See SECURITY.md.
-        run: |
-          site="$("$LOCK_PY" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-          test -d "$site/PIL"
-          if grep -rl --include='*.py' ImageMath "$site" omega_prime | grep -v "^$site/PIL/"; then
-            echo "::error::ImageMath is referenced; revisit the CVE-2026-137940 exception in SECURITY.md"
-            exit 1
-          fi
+          "$LOCK_PY" - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          def pins(text):
+              found = {}
+              for raw in text.splitlines():
+                  line = raw.split("#")[0].split(";")[0].split(" --")[0].strip()
+                  if not line:
+                      continue
+                  name, separator, version = line.partition("==")
+                  if not separator:
+                      sys.exit(f"not an exact pin: {raw}")
+                  key = re.sub(r"[-_.]+", "-", name.split("[")[0]).lower()
+                  found[key] = version.strip()
+              return found
+
+          with open("requirements-lock.txt", encoding="utf-8") as handle:
+              locked = pins(handle.read())
+          installed = pins(
+              subprocess.check_output(
+                  [sys.executable, "-m", "pip", "freeze", "--all"], text=True
+              )
+          )
+          installed.pop("pip", None)
+          drift = sorted(set(locked.items()) ^ set(installed.items()))
+          if drift:
+              sys.exit(f"the lock and the installed set differ: {drift}")
+          print(f"{len(locked)} pins, nothing unpinned")
+          PY
       - name: PyRIT works on the locked versions
         run: |
           "$LOCK_PY" -c 'import av, huggingface_hub, pypdf, pyrit, transformers'

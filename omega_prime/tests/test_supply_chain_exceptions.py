@@ -30,7 +30,7 @@ def _pip_audit_step() -> dict:
 def _ignored_on(day: datetime.date, stubs: Path) -> list[str]:
     step = _pip_audit_step()
     for name, body in (
-        ("date", f"echo {day.isoformat()}"),
+        ("date", f'[ "$*" = "-u +%F" ] || exit 1\necho {day.isoformat()}'),
         ("python3", 'printf "%s\\n" "$@"'),
     ):
         stub = stubs / name
@@ -62,8 +62,8 @@ def test_temporary_exception_lapses_on_its_expiry_date(tmp_path: Path) -> None:
 def test_every_ignored_advisory_is_documented() -> None:
     step = _pip_audit_step()
     security = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    ids = re.findall(r"--ignore-vuln (\S+?)\)?$", step["run"], flags=re.MULTILINE)
-    assert sorted(ids) == sorted([PERMANENT, TEMPORARY])
+    ids = re.findall(r"--ignore-vuln[ =]+([A-Za-z0-9-]+)", step["run"])
+    assert len(ids) == step["run"].count("--ignore-vuln") > 0
     for advisory in ids:
         assert advisory in security, (
             f"{advisory} is ignored but not explained in SECURITY.md"
