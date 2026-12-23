@@ -11,11 +11,21 @@ defmodule OmegaHost.Continuum.Flow do
   A publish that is not acked by JetStream fails loudly to the
   caller (taxonomy rule 3: the driver retries the publish, never the
   transition; there is no dead-letter for transitions).
+
+  Stream envelopes (json-xml-continuum W4) ride the same flow:
+  `publish_envelope/1` puts the W2 envelope JSON on its
+  `continuum.<continuum_id>.<stage_id>` subject after the
+  transition publish (the driver emits one per transition), and
+  `ingest_envelope/1` is the decode side of the boundary. The
+  transition records above keep their existing shape — the
+  reconciler's three-way agreement is untouched.
   """
 
   use GenServer
 
   require Logger
+
+  alias OmegaHost.Continuum.Envelope
 
   @stream "CONTINUUM_MACHINES"
   @retry_ms 5_000
@@ -41,7 +51,12 @@ defmodule OmegaHost.Continuum.Flow do
   """
   def publish_transition(node_id, seq, record) do
     payload = Map.merge(record, %{"node_id" => node_id, "seq" => seq})
-    GenServer.call(__MODULE__, {:publish_transition, "continuum.machine." <> node_id, payload}, 30_000)
+
+    GenServer.call(
+      __MODULE__,
+      {:publish_transition, "continuum.machine." <> node_id, payload},
+      30_000
+    )
   end
 
   @doc """
@@ -53,6 +68,42 @@ defmodule OmegaHost.Continuum.Flow do
   """
   def publish_event(subject, payload) do
     GenServer.call(__MODULE__, {:publish_event, subject, payload}, 30_000)
+  end
+
+  @doc """
+  Publish one stream envelope (json-xml-continuum W4: the W2
+  stream-envelope schema, implemented by
+  `OmegaHost.Continuum.Envelope`) on its JetStream subject —
+  `transport.subject` when the envelope carries one, else
+  `continuum.<continuum_id>.<stage.id>` (the W2 naming, adopted in
+  W4). The envelope is validated and JSON-encoded at this boundary;
+  the bytes on the flow are exactly the envelope JSON, XML-tagged
+  payload inside. Returns `{:ok, seq}`, `{:error, errors}` for an
+  invalid envelope (it never reaches the flow), or
+  `{:error, :flow_unavailable}` when the plane is not connected.
+  """
+  def publish_envelope(envelope) do
+    with {:ok, json} <- Envelope.encode(envelope),
+         {:ok, subject} <- envelope_subject(envelope) do
+      GenServer.call(__MODULE__, {:publish_envelope, subject, json}, 30_000)
+    end
+  end
+
+  @doc """
+  Ingest one envelope JSON document from the flow: decode and
+  validate it (`OmegaHost.Continuum.Envelope.decode/1`), stamping
+  `timestamps.received_at` on the working copy.
+  """
+  def ingest_envelope(json), do: Envelope.decode(json)
+
+  defp envelope_subject(envelope) do
+    case get_in(envelope, ["transport", "subject"]) do
+      subject when is_binary(subject) and subject != "" ->
+        {:ok, subject}
+
+      _ ->
+        {:ok, Envelope.subject(envelope["continuum_id"], envelope["stage"]["id"])}
+    end
   end
 
   @doc "Publish a graph-level announcement (taxonomy: `continuum.graph.<graph_id>`)."
@@ -123,6 +174,14 @@ defmodule OmegaHost.Continuum.Flow do
 
   def handle_call({:publish_event, subject, payload}, _from, %{conn: conn} = state) do
     {:reply, js_publish(conn, subject, Jason.encode!(payload)), state}
+  end
+
+  def handle_call({:publish_envelope, _subject, _json}, _from, %{conn: nil} = state) do
+    {:reply, {:error, :flow_unavailable}, state}
+  end
+
+  def handle_call({:publish_envelope, subject, json}, _from, %{conn: conn} = state) do
+    {:reply, js_publish(conn, subject, json), state}
   end
 
   def handle_call({:announce, _subject, _payload}, _from, %{conn: nil} = state) do

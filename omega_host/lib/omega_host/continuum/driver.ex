@@ -10,7 +10,9 @@ defmodule OmegaHost.Continuum.Driver do
     3. if the machine's history did not grow, stop: a refusal, named
        in the run record, never mirrored;
     4. insert the transition row into the ledger;
-    5. publish the transition to the flow;
+    5. publish the transition to the flow, then emit the
+       transition's stream envelope (json-xml-continuum W4) on the
+       same flow;
     6. persist the node's snapshot.
 
   `drive/1` runs a whole scenario (the reference driver's shape:
@@ -25,7 +27,7 @@ defmodule OmegaHost.Continuum.Driver do
   require Logger
 
   alias OmegaHost.Continuum
-  alias OmegaHost.Continuum.{Flow, Ledger, Machine, Node}
+  alias OmegaHost.Continuum.{Envelope, Flow, Ledger, Machine, Node}
 
   # ------------------------------------------------------------------
   # Receipts + graph registry
@@ -35,7 +37,8 @@ defmodule OmegaHost.Continuum.Driver do
       {:ok,
        %{
          "receipt" => receipt_id,
-         "resolves" => Ledger.resolve_evidence("ledger://receipts/" <> receipt_id) != :unresolvable
+         "resolves" =>
+           Ledger.resolve_evidence("ledger://receipts/" <> receipt_id) != :unresolvable
        }}
     end
   end
@@ -84,11 +87,36 @@ defmodule OmegaHost.Continuum.Driver do
 
     with :ok <- Ledger.insert_transition(node_id, graph_id, seq, record, evidence_ref),
          {:ok, _flow_seq} <- Flow.publish_transition(node_id, seq, record),
+         {:ok, _envelope} <- emit_envelope(node_id, graph_id, seq, record, machine, evidence_ref),
          :ok <- Ledger.upsert_snapshot(node_id, graph_id, machine) do
       {:ok, record}
     else
       {:error, reason} -> {:error, {:mirror_failed, record["event"], reason}}
       other -> {:error, {:mirror_failed, record["event"], other}}
+    end
+  end
+
+  # Stream-format carriage (json-xml-continuum W4): after the
+  # transition publish, emit the transition's W2 stream envelope on
+  # the same flow, before the snapshot. The envelope is the
+  # transition in stream format (JSON out, XML-tagged payload), and
+  # its sequence is the ledger seq, so envelope, ledger row and
+  # transition publish cross-check. Same loud discipline as the
+  # transition publish: a failed envelope publish is a mirror
+  # failure (taxonomy rule 3 — retry the publish, never the
+  # transition); there is no silent drop.
+  defp emit_envelope(node_id, graph_id, seq, record, machine, evidence_ref) do
+    with {:ok, envelope} <-
+           Envelope.from_transition(%{
+             continuum_id: graph_id,
+             stage_id: node_id,
+             stage_name: machine["context"]["title"],
+             sequence: seq,
+             record: record,
+             evidence_ref: evidence_ref
+           }),
+         {:ok, _envelope_seq} <- Flow.publish_envelope(envelope) do
+      {:ok, envelope}
     end
   end
 
@@ -133,7 +161,11 @@ defmodule OmegaHost.Continuum.Driver do
 
       {:ok, 0} ->
         {:ok, _pid} =
-          Node.ensure_node(node_id, node_spec["title"] || node_id, node_spec["owner"] || scenario["owner"] || "")
+          Node.ensure_node(
+            node_id,
+            node_spec["title"] || node_id,
+            node_spec["owner"] || scenario["owner"] || ""
+          )
 
         driven =
           Enum.map(node_spec["events"] || [], fn raw_event ->
