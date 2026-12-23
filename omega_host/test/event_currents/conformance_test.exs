@@ -101,7 +101,7 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
 
   test "K3: no-ref refused, fabricated-ref refused, real-ref lands" do
     m = active()
-    resolving = [resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end, policy_fun: fn _ -> nil end]
+    resolving = [resolve_fun: fn _ref -> {:ok, "currents-ckpt-k"} end, policy_fun: fn _ -> nil end, outcome_fun: fn _id -> {:ok, %{"verdict" => "pass", "scorer_kind" => "verifier"}} end]
 
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, "", resolving)
     assert {:refused, "empty evidence ref", ^m} = Checkpoint.land(m, nil, resolving)

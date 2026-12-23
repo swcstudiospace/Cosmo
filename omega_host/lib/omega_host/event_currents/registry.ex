@@ -130,15 +130,49 @@ defmodule OmegaHost.EventCurrents.Registry do
     }
   end
 
-  @doc "Persist sha256(capability) for a seeded receipt so rollback authorization works cross-process (F-55)."
+  @doc "Constant-time-ish equality for fixed-length hex digests (never `==` on a secret hash)."
+  def secure_equal?(a, b) when is_binary(a) and is_binary(b) do
+    if byte_size(a) == byte_size(b) do
+      a_bytes = :binary.bin_to_list(a)
+      b_bytes = :binary.bin_to_list(b)
+
+      Enum.zip(a_bytes, b_bytes)
+      |> Enum.reduce(0, fn {x, y}, acc -> Bitwise.bor(acc, Bitwise.bxor(x, y)) end)
+      |> Kernel.==(0)
+    else
+      false
+    end
+  end
+
+  def secure_equal?(_, _), do: false
+
+  @doc "Persist sha256(capability) for a seeded receipt so rollback authorization works cross-process (F-55). A conflicting existing cap is never overwritten (F-9)."
   def store_seed_cap(receipt_id, node_id, capability) do
     hash = Base.encode16(:crypto.hash(:sha256, capability), case: :lower)
 
-    Ledger.exec(
-      "INSERT INTO continuum_current_seed_caps (receipt_id, node_id, cap_hash) VALUES (" <>
-        "#{lit(receipt_id)}, #{lit(node_id)}, #{lit(hash)}) " <>
-        "ON CONFLICT(receipt_id) DO UPDATE SET node_id = excluded.node_id, cap_hash = excluded.cap_hash"
-    )
+    with :ok <-
+           Ledger.exec(
+             "INSERT INTO continuum_current_seed_caps (receipt_id, node_id, cap_hash) VALUES (" <>
+               "#{lit(receipt_id)}, #{lit(node_id)}, #{lit(hash)}) " <>
+               "ON CONFLICT(receipt_id) DO NOTHING"
+           ) do
+      case Ledger.query(
+             "SELECT cap_hash FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
+           ) do
+        {:ok, [[stored]]} -> if secure_equal?(to_string(stored), hash), do: :ok, else: {:error, :seed_cap_conflict}
+        _ -> {:error, :seed_cap_conflict}
+      end
+    end
+  end
+
+  @doc "True when a seed cap row exists for this receipt/node (distinguishes no-row from a mismatched cap, F-9)."
+  def seed_cap_registered?(receipt_id, node_id) do
+    case Ledger.query(
+           "SELECT cap_hash FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
+         ) do
+      {:ok, [[_stored]]} -> true
+      _ -> false
+    end
   end
 
   @doc "True when `capability` hashes to the stored seed cap for this receipt/node."
@@ -148,7 +182,7 @@ defmodule OmegaHost.EventCurrents.Registry do
     case Ledger.query(
            "SELECT cap_hash FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
          ) do
-      {:ok, [[stored]]} -> stored == hash
+      {:ok, [[stored]]} -> secure_equal?(to_string(stored), hash)
       {:ok, []} -> false
       _ -> false
     end
@@ -164,9 +198,13 @@ defmodule OmegaHost.EventCurrents.Registry do
   @doc "The full subscription node id for an epoch/subscription pair (F-32); a bare `sub-<consumer>` is scoped to the epoch's stream."
   def full_subscription(epoch_node_id, subscription) when is_binary(subscription) do
     case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+$/, to_string(epoch_node_id)) do
-      [_, stream, consumer] ->
-        bare = "sub-" <> consumer
-        if subscription == bare or subscription == "event-currents/#{stream}/#{bare}", do: "event-currents/#{stream}/#{bare}", else: subscription
+      [_, stream, consumer] when is_binary(stream) ->
+        if valid_segment?(stream) and valid_segment?(consumer) do
+          bare = "sub-" <> consumer
+          if subscription == bare or subscription == "event-currents/#{stream}/#{bare}", do: "event-currents/#{stream}/#{bare}", else: subscription
+        else
+          subscription
+        end
 
       _ ->
         subscription
@@ -226,6 +264,26 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
+  @doc "True for a registrable NATS subject pattern: non-empty tokens, `>` only as the final token, `*` only as a whole token, no wildcard embedded in a literal. `\"\"`/nil mean no pattern and are not registrable patterns (F-11)."
+  def valid_subject_pattern?(pattern) when is_binary(pattern) and pattern != "" do
+    tokens = String.split(pattern, ".")
+    last = length(tokens) - 1
+
+    tokens
+    |> Enum.with_index()
+    |> Enum.all?(fn {token, idx} ->
+      cond do
+        token == "" -> false
+        token == ">" -> idx == last
+        token == "*" -> true
+        String.contains?(token, ["*", ">"]) -> false
+        true -> true
+      end
+    end)
+  end
+
+  def valid_subject_pattern?(_pattern), do: false
+
   defp validate_stream_row(row) do
     derived = "event-currents/" <> to_string(row["stream_id"])
 
@@ -239,6 +297,9 @@ defmodule OmegaHost.EventCurrents.Registry do
       not Enum.all?(~w(subject_pattern schema_ref retention graph_id defined_at), &(is_binary(row[&1]))) ->
         {:error, :invalid_stream_row}
 
+      row["subject_pattern"] != "" and not valid_subject_pattern?(row["subject_pattern"]) ->
+        {:error, :invalid_subject_pattern}
+
       true ->
         :ok
     end
@@ -249,12 +310,15 @@ defmodule OmegaHost.EventCurrents.Registry do
       {:ok, _existing} ->
         {:error, :stream_already_defined}
 
-      _ ->
+      :none ->
         Ledger.exec(
           "INSERT INTO continuum_current_streams (stream_id, subject_pattern, schema_ref, retention, graph_id, defined_at) " <>
             "VALUES (#{lit(row["stream_id"])}, #{lit(row["subject_pattern"])}, #{lit(row["schema_ref"])}, " <>
             "#{lit(row["retention"])}, #{lit(row["graph_id"])}, #{lit(row["defined_at"])})"
         )
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -339,8 +403,13 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp validate_checkpoint_row(row) do
     expected =
       case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+$/, to_string(row["epoch_node_id"])) do
-        [_, stream, consumer] -> {"sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"}
-        _ -> nil
+        [_, stream, consumer] when true ->
+          if valid_segment?(stream) and valid_segment?(consumer),
+            do: {"sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"},
+            else: nil
+
+        _ ->
+          nil
       end
 
     cond do
@@ -532,17 +601,14 @@ defmodule OmegaHost.EventCurrents.Registry do
     # F-43: epoch hint stream is mandatory/authoritative when present.
     stream = stream_hint(epoch_hint) || stream_hint(subscription)
 
-    if stream do
-      # F-59: escape LIKE wildcards in the stream segment.
-      escaped =
-        stream
-        |> String.replace("\\", "\\\\")
-        |> String.replace("%", "\\%")
-        |> String.replace("_", "\\_")
-
-      sub_sql <> " AND epoch_node_id LIKE #{lit("event-currents/#{escaped}/%")} ESCAPE '\\'"
+    if stream && valid_segment?(stream) do
+      # F-6: exact prefix via substr equality — no LIKE, so `%`/`_`/`\`
+      # in a segment can never wildcard-match another stream, and no
+      # dialect-dependent double-escaping of the ESCAPE literal.
+      prefix = "event-currents/#{stream}/"
+      sub_sql <> " AND substr(epoch_node_id, 1, #{byte_size(prefix)}) = #{lit(prefix)}"
     else
-      sub_sql
+      if stream, do: sub_sql <> " AND 1 = 0", else: sub_sql
     end
   end
 
@@ -580,7 +646,9 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp checkpoint_from_row([epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id]) do
     %{
       "epoch_node_id" => epoch_node_id,
-      "subscription" => subscription,
+      # F-7: canonical full form on read, so legacy bare rows share the
+      # identity (and comparisons) of full-form rows.
+      "subscription" => full_subscription(epoch_node_id, subscription),
       "stream_seq" => to_int(stream_seq),
       "consumer_seq" => to_int(consumer_seq),
       "checkpoint_at" => checkpoint_at,
@@ -611,7 +679,13 @@ defmodule OmegaHost.EventCurrents.Registry do
   defp num(_value, field), do: {:error, {:invalid_integer, field}}
 
   defp to_int(n) when is_integer(n), do: n
-  defp to_int(n) when is_float(n), do: trunc(n)
+  # F-8/F-12: a non-integral float is corrupt, never truncated into a
+  # fabricated proven sequence; an exactly-integral float (JSON 100.0)
+  # is the same integer.
+  defp to_int(n) when is_float(n) do
+    t = trunc(n)
+    if t == n, do: t, else: nil
+  end
 
   # NULL/unparseable sequences stay nil (corrupt/absent) — never a
   # fabricated proven 0.

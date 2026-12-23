@@ -177,7 +177,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     later =
       Checkpoint.verify(
         input(%{
-          "previous" => %{"consumer_seq" => 100},
+          "previous" => %{"consumer_seq" => 100, "stream_seq" => 500},
           "window_start" => 100,
           "window_end" => 140,
           "claimed" => %{"stream_seq" => 640, "consumer_seq" => 140},
@@ -186,7 +186,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
         })
       )
 
-    assert :ok = Checkpoint.reverify_evidence(later, "currents-ckpt-r3", %{"consumer_seq" => 100})
+    assert :ok = Checkpoint.reverify_evidence(later, "currents-ckpt-r3", %{"consumer_seq" => 100, "stream_seq" => 500})
     assert {:error, :evidence_not_reverified} = Checkpoint.reverify_evidence(later, "currents-ckpt-r3", nil)
   end
 
@@ -194,7 +194,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   # [PROPOSED] checkpoint monotonicity — domain check, not kernel law
 
   test "[PROPOSED] monotonicity: a regression in proven consumer_seq is refused" do
-    previous = %{"consumer_seq" => 100}
+    previous = %{"consumer_seq" => 100, "stream_seq" => 500}
     assert {:refused, why} = Checkpoint.monotonicity_check(previous, 100, 100)
     assert why =~ "PROPOSED checkpoint monotonicity"
     assert {:refused, _} = Checkpoint.monotonicity_check(previous, 100, 90)
@@ -203,7 +203,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   end
 
   test "[PROPOSED] monotonicity: a window that does not start at the predecessor's proven end is a silent gap, refused" do
-    previous = %{"consumer_seq" => 100}
+    previous = %{"consumer_seq" => 100, "stream_seq" => 500}
     assert {:refused, why} = Checkpoint.monotonicity_check(previous, 105, 140)
     assert why =~ "silent gap"
   end
@@ -212,7 +212,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     v =
       Checkpoint.verify(
         input(%{
-          "previous" => %{"consumer_seq" => 100},
+          "previous" => %{"consumer_seq" => 100, "stream_seq" => 500},
           "window_start" => 100,
           "window_end" => 100,
           "claimed" => %{"stream_seq" => 500, "consumer_seq" => 100},
@@ -286,9 +286,13 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert length(Machine.history(m)) == 1
   end
 
-  test "land: a graph with no outcome-typed policy keeps the existence policy exactly" do
+  test "land: a currents epoch never lands on bare existence-policy evidence; a non-currents node keeps it" do
     m = active_machine()
-    assert {:ok, landed, _record} = Checkpoint.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+    assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+
+    other = Machine.new("other-graph/node-1", "node", "currents-tests")
+    {:ok, other, _} = Machine.send(other, %{"type" => "ACTIVATE", "at" => @at})
+    assert {:ok, landed, _record} = Checkpoint.land(other, "ledger://receipts/anything", fixed_guard(:none, nil))
     assert Machine.state(landed) == "landed"
   end
 
@@ -417,5 +421,18 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   test "F-76: an arbitrary caller-supplied fun is not a trusted observer" do
     refute Checkpoint.trusted_observer?(fn _ -> %{} end)
     refute Checkpoint.trusted_observer?(nil)
+  end
+
+  test "F-1/F-2/F-3/F-12: invalid segments, stream_seq-less predecessor, non-genesis window, float seqs all fail" do
+    assert Checkpoint.epoch_parts("event-currents/a%/epoch-x-1") == nil
+    assert Checkpoint.epoch_parts("event-currents/../epoch-x-1") == nil
+    assert Checkpoint.epoch_parts("event-currents/orders/epoch-bad%-1") == nil
+    assert {:refused, _} = Checkpoint.monotonicity_check(nil, 500, 600)
+    assert {:refused, _} = Checkpoint.monotonicity_check(%{"consumer_seq" => 100}, 100, 140)
+    v = Checkpoint.verify(input(%{"previous" => %{"consumer_seq" => 100}, "window_start" => 100, "window_end" => 140, "claimed" => %{"stream_seq" => 640, "consumer_seq" => 140}, "observed" => %{"stream_seq" => 640, "consumer_seq" => 140}}))
+    assert v["verdict"] == "fail"
+    assert "integer-sequences" in v["failing"]
+    vf = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 500.0, "consumer_seq" => 100.0}, "observed" => %{"stream_seq" => 500.0, "consumer_seq" => 100.0}}))
+    assert vf["verdict"] == "fail"
   end
 end

@@ -1,1 +1,376 @@
-{}
+{
+  "briefHash": "38504e4271cc7c637a84cd01d1435d630b25c6c79a47f6e519658211d3d62903",
+  "verdict": {
+    "briefHash": "38504e4271cc7c637a84cd01d1435d630b25c6c79a47f6e519658211d3d62903",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 203,
+    "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
+    "round": 1,
+    "score": {
+      "score": 3,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 4,
+      "openNits": 0,
+      "minorDeduction": 2,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex",
+          "lineStart": 1050,
+          "side": "RIGHT"
+        },
+        "title": "Pure-machine LAND (Checkpoint.land/3, verify_and_land/3) accepts any in-memory machine and any resolvable evidence without the live stream/subscription/predecessor binding that the ledger path enforce",
+        "body": "Pure-machine LAND (Checkpoint.land/3, verify_and_land/3) accepts any in-memory machine and any resolvable evidence without the live stream/subscription/predecessor binding that the ledger path enforces; combined with drive_machine/4, which sends a raw LAND event to Machine.send with no LandGuard, epoch-only, or checkpoint-binding check, a caller who can submit events or call the pure API can land an epoch it never proved. Tests explicitly land via drive_machine with a fabricated ledger://receipts/currents-ckpt-x ref, and Checkpoint.land's own test lands on existence policy with outcome :none when the graph policy lookup returns nil. Since the host graph event-currents is declared outcome-typed only when define_stream side effects ran, any epoch node created outside define_stream (graph/policy never declared) keeps existence policy and lands on any resolvable receipt. This is a chain: (1) create/activate an epoch node directly via Machine/Driver without the currents registration that declares the outcome-typed policy on event-currents/<stream> and event-currents; (2) call EventCurrents.drive_machine with a LAND event carrying any resolvable ref, or Checkpoint.land with no outcome row; (3) the machine lands because neither path consults LandGuard.checkpoint_evidence_bound?/2, Registry.fetch_checkpoint, or the outcome-typed policy; (4) downstream consumers treat landed as proven delivery despite no verifier pass, no checkpoint row, and no monotonicity check ever running.\n\nChain: Unregistered epoch node -> policy lookup returns nil/existence -> drive_machine raw LAND or Checkpoint.land with bare resolvable ref -> landed state with no verifier outcome or checkpoint row -> downstream accepts landed epoch as proven progress, skipping monotonicity and gap checks.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: EventCurrents.drive_machine/4 in event_currents.ex sends LAND directly via Machine.send, and checkpoint_test.exs 'land: a graph with no outcome-typed policy keeps the existence policy exactly' lands with outcome :none\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex",
+          "lineStart": 660,
+          "side": "RIGHT"
+        },
+        "title": "verify_and_land_epoch's trusted-observer check compares the supplied fun by equality to Application env :event_currents_observer_fun (Checkpoint.trusted_observer?/1: trusted == fun). Elixir fun equali",
+        "body": "verify_and_land_epoch's trusted-observer check compares the supplied fun by equality to Application env :event_currents_observer_fun (Checkpoint.trusted_observer?/1: trusted == fun). Elixir fun equality: the same captured fun value can be reconstructed? Actually captured funs from same module/function/env are == in Erlang if identical... More importantly owner_authenticated?/2 and trusted_observer?/1 both key off Application env hashes/funs that any in-VM caller who can call define_stream/verify_and_land_epoch with opts can also set via Application.put_env, since these are plain library functions with no caller authentication boundary in the diff. Chain: attacker with code/API access to the host process (the threat model these F-78/F-76/F-15 fixes assume: a beneficiary-supplied observer/owner token must not suffice) sets Application env observer fun to their own echo fun and owner credentials hash to their token, then (1) define_stream passes owner_authenticated?, (2) verify_and_land_epoch's independent_observed accepts their fun as trusted, (3) seed_evidence's independent_position_ok? re-calls the same attacker fun which echoes the claimed position, (4) Checkpoint.verify passes and the epoch LANDs on self-reported progress. The checks only prove the fun/token matches mutable host config, not an independent principal, so a compromised or co-resident beneficiary process collapses verifier independence and stream ownership in one step.\n\nChain: In-VM beneficiary sets :event_currents_observer_fun / :event_currents_owner_credentials env -> trusted_observer? and owner_authenticated? pass -> observer echoes claimed seqs at both read points -> verifier pass seeded -> epoch LANDs on self-report.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: owner_authenticated? in event_currents.ex reads Application.get_env(:event_currents_owner_credentials) and compares sha256(token)==stored, the same mutable-config trust root as trusted_observer?\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/registry.ex",
+          "lineStart": 190,
+          "side": "RIGHT"
+        },
+        "title": "define_stream's live auth (owner_authenticated?) is skipped entirely when Ledger.enabled?() is false, while the pure/test path via persist_fun injection is the documented plane-disabled posture; howev",
+        "body": "define_stream's live auth (owner_authenticated?) is skipped entirely when Ledger.enabled?() is false, while the pure/test path via persist_fun injection is the documented plane-disabled posture; however do_define_stream computes schema digest and builds the row before persist, and Registry.stream_row/1 is public and composes a caller-supplied 64-hex schema_sha256 verbatim when no content is given (F-44 reference-only binding). Chain: (1) attacker defines a stream with a victim's subject_pattern but a fabricated schema_path+sha256 (any 64-hex, never verified against content or an artefact store in this diff); (2) bind_live_input and target_binding_ok? only check stream_subject against that attacker-chosen subject_pattern; (3) checkpoints for attacker-chosen subjects under the squatted stream_id verify and LAND, because the stream definition itself was never bound to a real artefact or to the JetStream stream it names - the registry row is the sole authority and it accepted an unverified digest. Combined with stream squatting this lets an attacker pre-register event-currents/<victim-stream> with a permissive subject_pattern (e.g. '>'-style or mismatching the real stream), after which legitimate checkpoints are refused (DoS/squat) or attacker subjects are accepted as belonging to the victim stream.\n\nChain: Fabricated schema_path+64hex digest accepted by stream_row/composed_schema_ref -> stream registered with attacker subject_pattern and no artefact verification -> bind_live_input trusts registry pattern -> attacker subjects verify/LAND under victim stream_id, or squatting blocks the legitimate definition (stream_already_defined).",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: stream_absent/insert_stream_checked in registry.ex permanently rejects redefinition of an existing stream_id, so the first (fabricated) definition wins\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 203,
+        "headSha": "690feecd2577cf56bd1069d6dc07b3c63ca61596",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex",
+          "lineStart": 760,
+          "side": "RIGHT"
+        },
+        "title": "Checkpoint.seed_evidence mints a per-evidence rollback capability but stores the live capability in the seeding process dictionary (Process.put {:currents_seeded_evidence, receipt_id}) and Checkpoint.",
+        "body": "Checkpoint.seed_evidence mints a per-evidence rollback capability but stores the live capability in the seeding process dictionary (Process.put {:currents_seeded_evidence, receipt_id}) and Checkpoint.seed_capability/1 returns it to any same-process caller; rollback_evidence/3 accepts either the persisted-hash match or the process-dictionary entry. Combined with surface_rollback in the facade, which calls rollback with seed_capability(receipt_id) after a failed LAND transition, an attacker who can run code in or spawn tasks inheriting... (process dict is per-process, so requires same process) — more concretely, land_verified_epoch seeds evidence (checkpoint row becomes the proven predecessor for the subscription) and then, if the Driver LAND transition races or fails for a transient reason, surface_rollback deletes outcome+receipt+checkpoint. Chain: (1) legitimate verifier seeds a pass and inserts the checkpoint row, advancing latest_checkpoint_for; (2) a concurrent LAND failure triggers rollback deleting that checkpoint row while a successor epoch may already have read it as 'previous' and verified against it (window_start == its consumer_seq); (3) successor's reverify at its own LAND time now finds predecessor_for returning a different (earlier/nil) row, or seed_preflight/atomic_insert window_guard fails closed — but if the successor already seeded, its checkpoint insert's window_guard (EXISTS consumer_seq=ws OR ws=0 genesis clause) can resurrect monotonicity against a predecessor that no longer exists, or conversely the rolled-back epoch can be re-verified genesis-style (window_start=0 required) and re-land out of order. The capability-in-process-dict plus delete-then-restore logic (do_rollback_evidence/restore_evidence) is the only guard, and restore re-validates from captured rows that a concurrent deleter could have already removed.\n\nChain: Seed pass inserts checkpoint row -> successor reads it as predecessor -> LAND transition fails/races -> rollback deletes predecessor row -> successor reverify/insert window guard evaluates against missing predecessor -> monotonicity proven against a deleted checkpoint or genesis clause, breaking the strictly-increasing chain.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Registry.atomic_insert_checkpoint window_guard in registry.ex treats ws==0 as genesis (OR NOT EXISTS any row < candidate), so a predecessor deleted by rollback reopens the genesis path for a later epoch\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "2 parts across 6 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "4 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798055019730,
+    "signature": "3aae8bbfd7ae8810d46db66c53c13d578767b57d7cc597ae08409f1e3cf86daa"
+  },
+  "panelScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 10,
+    "openMinors": 8,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (6 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Checkpoint.seed_evidence mints a per-evidence rollback capability but stores the live capability in the seeding process ",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|Pure-machine LAND (Checkpoint.land/3, verify_and_land/3) accepts any in-memory machine and any resolvable evidence witho",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|verify_and_land_epoch's trusted-observer check compares the supplied fun by equality to Application env :event_currents_",
+      "omega_host/lib/omega_host/event_currents/registry.ex|security|define_stream's live auth (owner_authenticated?) is skipped entirely when Ledger.enabled?() is false, while the pure/tes"
+    ],
+    "incumbentOnly": [
+      "omega_host/lib/omega_host/event_currents.ex|correctness|define_stream_side_effects/1 snapshots pre_existing via graph_exists?/policy_exists? then registers graph + declares pol",
+      "omega_host/lib/omega_host/event_currents.ex|correctness|monotonicity_check/3 for previous=nil accepts any window_start (only non-negative), and verify/1 layers a separate windo",
+      "omega_host/lib/omega_host/event_currents.ex|correctness|stream_of/1 and node_type/1 validate only segment shape, never Registry.valid_segment?: ids like event-currents/a%/epoch",
+      "omega_host/lib/omega_host/event_currents.ex|runtime|checkpoint_evidence_bound?/2 chains LandGuard.check/2 then bound checks, but land_verified_epoch/3 calls checkpoint_evid",
+      "omega_host/lib/omega_host/event_currents.ex|runtime|do_undefine_stream/3 checks in_use? via LIKE on epoch_node_id but deletes stream row, define receipt, graph and stream p",
+      "omega_host/lib/omega_host/event_currents.ex|security|Per-stream authorisation is optional: owner_authenticated?/2 only enforces :event_currents_stream_owners when the stream",
+      "omega_host/lib/omega_host/event_currents.ex|security|owner_authenticated?/2 compares hash with == (not constant-time) and, when Application config has no credentials entry f",
+      "omega_host/lib/omega_host/event_currents.ex|security|verify_and_land_epoch/3 accepts any arity-0/1/2 observe_fun and in independent_observed/3 rejects untrusted funs only wh",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|outcome_bound?/3 in Checkpoint.land/3: when LandGuard.outcome_id_from_ref returns nil and graph is NOT outcome-typed and",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|restore_checkpoint/2 validates row[\"subscription\"] against epoch_parts(row[\"epoch_node_id\"]) but then inserts row values",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|reverify_evidence/4 compares verification[key]==recomputed[key] for keys including \"checkpoint\" - recomputed checkpoint ",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|subject_matches_pattern?/2: match_tokens([_|_],[\">\"]) returns true, and the recursive clause match_tokens([x|xs],[t|ts])",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|verify/1's monotonicity only checks previous[\"consumer_seq\"] while previous_seqs_ok?/1 in integer-sequences permits a ni",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|A stream defined without subject_pattern gets the empty-string default, and both bind_live_input/2 and Checkpoint.subjec",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|seed_cap_valid?/3 and rollback_evidence/3: capability is 32 random bytes hex stored only as sha256, but Process.get fall",
+      "omega_host/lib/omega_host/event_currents/registry.ex|correctness|Registry.insert_checkpoint/1's atomic guard: window_guard for ws>0 requires EXISTS consumer_seq=ws AND NOT EXISTS ws<seq",
+      "omega_host/lib/omega_host/event_currents/registry.ex|security|Ledger.esc/1-escaped string interpolation is used for all SQL including compensate_define/2, do_undefine_stream/2 delete",
+      "omega_host/test/event_currents/event_currents_test.exs|test-quality|Tests are plane-disabled and inject persist_fun/resolve_fun/outcome_fun/policy_fun/memory seams everywhere; no test exer"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-203-690feecd2577",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

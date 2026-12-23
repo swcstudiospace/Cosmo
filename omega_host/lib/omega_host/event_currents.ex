@@ -117,18 +117,23 @@ defmodule OmegaHost.EventCurrents do
   def relay_node(stream, name), do: graph_id(stream) <> "/relay-" <> segment!(name, "name")
 
   @doc "The stream a currents node id belongs to (its graph's second segment), or nil."
-  def stream_of(node_id) do
+  def stream_of(node_id) when is_binary(node_id) do
     case String.split(node_id, "/") do
-      [@host_graph, stream, _node] -> stream
+      [@host_graph, stream, _node] -> if Registry.valid_segment?(stream), do: stream, else: nil
       _ -> nil
     end
   end
 
+  def stream_of(_node_id), do: nil
+
   @doc "The currents node type a node id names (`stream|subscription|epoch|relay`), or nil (currents prefix required)."
   def node_type(node_id) when is_binary(node_id) do
     case String.split(node_id, "/") do
-      [@host_graph, stream, leaf] when stream != "" -> leaf_type(leaf)
-      _ -> nil
+      [@host_graph, stream, leaf] when stream != "" ->
+        if Registry.valid_segment?(stream), do: leaf_type(leaf), else: nil
+
+      _ ->
+        nil
     end
   end
 
@@ -136,11 +141,23 @@ defmodule OmegaHost.EventCurrents do
 
   defp leaf_type(leaf) do
     cond do
-      leaf == "stream" -> "stream"
-      Regex.match?(~r/^sub-.+$/, leaf) -> "subscription"
-      Regex.match?(~r/^epoch-.+-\d+$/, leaf) -> "epoch"
-      Regex.match?(~r/^relay-.+$/, leaf) -> "relay"
-      true -> nil
+      leaf == "stream" ->
+        "stream"
+
+      Regex.match?(~r/^sub-(.+)$/, leaf) ->
+        suffix = Regex.run(~r/^sub-(.+)$/, leaf, capture: :all_but_first) |> hd()
+        if Registry.valid_segment?(suffix), do: "subscription", else: nil
+
+      Regex.match?(~r/^epoch-(.+)-(\d+)$/, leaf) ->
+        consumer = Regex.run(~r/^epoch-(.+)-(\d+)$/, leaf, capture: :all_but_first) |> hd()
+        if Registry.valid_segment?(consumer), do: "epoch", else: nil
+
+      Regex.match?(~r/^relay-(.+)$/, leaf) ->
+        suffix = Regex.run(~r/^relay-(.+)$/, leaf, capture: :all_but_first) |> hd()
+        if Registry.valid_segment?(suffix), do: "relay", else: nil
+
+      true ->
+        nil
     end
   end
 
@@ -216,6 +233,13 @@ defmodule OmegaHost.EventCurrents do
           not (is_binary(attrs["schema_path"]) and attrs["schema_path"] != "") ->
         {:error, :invalid_schema_path}
 
+      is_binary(attrs["subject_pattern"]) and attrs["subject_pattern"] != "" and
+          not Registry.valid_subject_pattern?(attrs["subject_pattern"]) ->
+        {:error, :invalid_subject_pattern}
+
+      Ledger.enabled?() and is_list(opts) and Keyword.has_key?(opts, :persist_fun) ->
+        {:error, :persist_fun_not_allowed_live}
+
       true ->
         do_define_stream(attrs, opts)
     end
@@ -259,7 +283,8 @@ defmodule OmegaHost.EventCurrents do
   defp stream_absent(stream_id) do
     case Registry.fetch_stream(stream_id) do
       {:ok, _existing} -> {:error, :stream_already_defined}
-      _ -> :ok
+      :none -> :ok
+      {:error, _} = error -> error
     end
   end
 
@@ -294,7 +319,7 @@ defmodule OmegaHost.EventCurrents do
         not (is_binary(token) and token != "") -> {:error, :stream_owner_unauthenticated}
         not (is_binary(stored) and Regex.match?(~r/^[0-9a-f]{64}$/, stored)) -> {:error, :stream_owner_unauthenticated}
         not (is_nil(authorised) or authorised == row["owner"]) -> {:error, :stream_owner_unauthenticated}
-        Base.encode16(:crypto.hash(:sha256, token), case: :lower) == stored -> :ok
+        Registry.secure_equal?(Base.encode16(:crypto.hash(:sha256, token), case: :lower), stored) -> :ok
         true -> {:error, :stream_owner_unauthenticated}
       end
     else
@@ -350,7 +375,11 @@ defmodule OmegaHost.EventCurrents do
           "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
           "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
       ] ++
-        (if pre_existing.graph, do: [], else: ["DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"]) ++
+        (if pre_existing.graph,
+           do: [],
+           else: [
+             "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(row["graph_id"])}' AND owner = '#{Ledger.esc(owner_hash(row["owner"] || ""))}'"
+           ]) ++
         (if pre_existing.stream_policy,
            do: [],
            else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"]) ++
@@ -446,7 +475,12 @@ defmodule OmegaHost.EventCurrents do
         case LandGuard.check(node_id, evidence_ref) do
           :ok ->
             case checkpoint_evidence_bound?(node_id, evidence_ref) do
-              :ok -> Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
+              :ok ->
+                # F-4: revalidate immediately before the transition to
+                # narrow the check-to-LAND rollback window.
+                with :ok <- checkpoint_evidence_bound?(node_id, evidence_ref) do
+                  Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref})
+                end
               {:refused, _why} = refused -> refused
             end
 
@@ -553,8 +587,8 @@ defmodule OmegaHost.EventCurrents do
          true <- receipt["tool"] == Checkpoint.tool(),
          true <- receipt["outcome"] == "pass" and receipt["correlation_id"] == node_id,
          true <- detail["epoch_node_id"] == node_id,
-         true <- detail["observed_stream_seq"] == row["stream_seq"],
-         true <- detail["observed_consumer_seq"] == row["consumer_seq"],
+         true <- is_integer(detail["observed_stream_seq"]) and detail["observed_stream_seq"] == row["stream_seq"],
+         true <- is_integer(detail["observed_consumer_seq"]) and detail["observed_consumer_seq"] == row["consumer_seq"],
          # F-67: window must be complete in the detail itself.
          true <- is_integer(detail["window_start"]) and detail["window_end"] == detail["observed_consumer_seq"],
          true <- is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
@@ -613,12 +647,14 @@ defmodule OmegaHost.EventCurrents do
        "independent verifier position read required: supply the host-configured trusted :observe_fun; " <>
          "a caller-supplied \"observed\" position is never trusted"}
     else
+      stripped = Map.take(input, ["epoch_node_id", "stream_subject", "subscription"])
+
       result =
         try do
           case Function.info(fun, :arity) do
-            {:arity, 2} -> fun.(node_id, input)
+            {:arity, 2} -> fun.(node_id, stripped)
             {:arity, 0} -> fun.()
-            {:arity, 1} -> fun.(input)
+            {:arity, 1} -> fun.(stripped)
             {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
           end
         rescue
@@ -726,7 +762,8 @@ defmodule OmegaHost.EventCurrents do
 
     pattern_ok =
       is_nil(stream_row) or is_nil(stream_row["subject_pattern"]) or stream_row["subject_pattern"] == "" or
-        Checkpoint.subject_matches_pattern?(subject || stream, stream_row["subject_pattern"])
+        (Registry.valid_subject_pattern?(stream_row["subject_pattern"]) and
+           Checkpoint.subject_matches_pattern?(subject || stream, stream_row["subject_pattern"]))
 
     cond do
       Ledger.enabled?() and is_nil(stream_row) ->
@@ -762,7 +799,7 @@ defmodule OmegaHost.EventCurrents do
     case Registry.latest_checkpoint_for(input["subscription"]) do
       {:ok, row} ->
         # F-64: corrupt predecessor row is refused, never downgraded to genesis.
-        if not is_integer(row["consumer_seq"]) do
+        if not (is_integer(row["consumer_seq"]) and is_integer(row["stream_seq"])) do
           {:refused, "proven predecessor checkpoint for #{input["subscription"]} has an unreadable consumer_seq"}
         else
         previous = row
@@ -879,17 +916,17 @@ defmodule OmegaHost.EventCurrents do
         "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(stream_id)}' AND graph_id = '#{Ledger.esc(gid)}'",
         "DELETE FROM continuum_receipts WHERE receipt_id = '#{Ledger.esc("currents-define-" <> stream_id)}' AND correlation_id = '#{Ledger.esc(gid)}' AND tool = 'event-currents.define'",
         "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(gid)}'",
-        "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(gid)}'"
+        "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(gid)}'",
+        "DELETE FROM continuum_current_seed_caps WHERE substr(node_id, 1, #{byte_size("event-currents/" <> stream_id <> "/")}) = '#{Ledger.esc("event-currents/" <> stream_id <> "/")}'"
       ]
 
-    # F-58/F-79: never delete under proven progress; escape LIKE
-    # wildcards (`_` is a valid segment char) like scoped queries do.
-    escaped_stream =
-      stream_id |> String.replace("\\", "\\\\") |> String.replace("%", "\\%") |> String.replace("_", "\\_")
+    # F-6/F-14: never delete under proven progress; exact substr
+    # prefix (no LIKE) so `_`/`%` in a segment cannot spoof a prefix.
+    prefix = "event-currents/" <> stream_id <> "/"
 
     in_use? =
       case Ledger.query(
-             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE epoch_node_id LIKE '#{Ledger.esc("event-currents/" <> escaped_stream <> "/%")}' ESCAPE '\\'"
+             "SELECT COUNT(*) FROM continuum_current_checkpoints WHERE substr(epoch_node_id, 1, #{byte_size(prefix)}) = '#{Ledger.esc(prefix)}'"
            ) do
         {:ok, [[count]]} when is_integer(count) -> count > 0
         {:ok, [[count]]} -> to_string(count) not in ["0", ""]

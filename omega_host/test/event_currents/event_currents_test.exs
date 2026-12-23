@@ -37,6 +37,12 @@ defmodule OmegaHost.EventCurrentsTest do
     assert EventCurrents.node_type("other-graph/epoch-x-1") == nil
     assert EventCurrents.node_type("event-currents/orders/sub-billing/extra") == nil
     refute EventCurrents.epoch_node?("other-graph/epoch-x-1")
+    assert EventCurrents.node_type("event-currents/a%/epoch-x-1") == nil
+    assert EventCurrents.node_type("event-currents/../epoch-x-1") == nil
+    assert EventCurrents.node_type("event-currents/orders/epoch-bad%-1") == nil
+    assert EventCurrents.node_type("event-currents/orders/sub-bad%-x") == nil
+    assert EventCurrents.stream_of("event-currents/a%/epoch-x-1") == nil
+    assert EventCurrents.stream_of("event-currents/orders-1_east/epoch-x-1") == "orders-1_east"
     assert EventCurrents.stream_of(@epoch) == "orders"
     assert EventCurrents.stream_of("other-graph/node") == nil
     assert EventCurrents.epoch_node?(@epoch)
@@ -490,5 +496,16 @@ defmodule OmegaHost.EventCurrentsTest do
 
     refute Registry.valid_segment?("a%")
     assert {:error, :stream_owner_required} = EventCurrents.define_stream(%{"stream_id" => "x2", "owner" => ""}, persist_fun: fn _ -> :ok end)
+  end
+
+  test "F-11: misplaced/invalid subject patterns are rejected at define" do
+    for pattern <- ["orders.>.extra", ">.foo", "orders..events", "ord*ers.events"] do
+      assert {:error, :invalid_subject_pattern} =
+               EventCurrents.define_stream(%{"stream_id" => "p1", "owner" => "o", "subject_pattern" => pattern}, persist_fun: fn _ -> :ok end),
+             pattern
+    end
+
+    assert Registry.valid_subject_pattern?("orders.>")
+    refute Registry.valid_subject_pattern?("orders.>.v1")
   end
 end
