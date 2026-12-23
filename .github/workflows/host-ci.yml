@@ -1,0 +1,59 @@
+name: host-ci
+
+# The merge gate for the Super Intelligence host (omega_host/).
+#
+# This is exactly how the host is verified on the estate server:
+# `mix test` and `cargo test` run in the host tree, nothing else
+# (see OmegaHost.KeptTools qua_gates_run). It exists because, until the
+# Python shelving (2026-12-23), every CI gate on this repo served the
+# Python build and no job ran the host suite at all.
+#
+# Runner: the estate pool serves the ubuntu-latest label (the same
+# routing omega-ci-smoke.yml proves end to end). Elixir/OTP and Cargo
+# come from the runner image, mirroring the estate server where elixir
+# and cargo are on PATH; the toolchain step fails loudly if either is
+# missing rather than letting the gate pass vacuously.
+# Fork pull requests never reach the pool (job-level same-repository guard).
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  host:
+    if: github.event_name != pull_request || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: omega_host
+    steps:
+      - uses: actions/checkout@v7
+      - name: toolchain
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          elixir --version
+          cargo --version
+          rustc --version
+      - name: fetch dependencies
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get
+      - name: mix test
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mix test
+      - name: cargo test
+        working-directory: omega_host/native/omega_native
+        run: cargo test
