@@ -132,7 +132,8 @@ defmodule OmegaHost.DataMesh.Certifier do
   """
   def certify(input, opts \\ []) do
     input = if is_map(input), do: input, else: %{}
-    at = input["at"] || Continuum.iso_now()
+    # F-7: an unparseable caller timestamp is never trusted — stamp now.
+    at = if parse_iso(input["at"]) == :error, do: Continuum.iso_now(), else: input["at"]
     contract = if is_map(input["contract"]), do: input["contract"], else: %{}
     contract_id = contract["contract_id"] || input["contract_id"]
     contract_version = contract["version"] || input["contract_version"]
@@ -245,6 +246,9 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     checks = [schema_check, data_check, registered_check] ++ contract_checks
     failing = for c <- checks, c["result"] == "fail", do: c["name"]
+    # F-3/F-12: a vacuous contract check (>= threshold <= 0 can never
+    # fail a non-negative metric) certifies nothing — fail closed.
+    failing = if Enum.any?(contract_checks, &vacuous_check?/1), do: failing ++ ["vacuous-contract-check"], else: failing
     verdict = if failing == [], do: "pass", else: "fail"
 
     detail = %{
@@ -281,6 +285,13 @@ defmodule OmegaHost.DataMesh.Certifier do
     Map.put(cert, "_proof", cert_proof(cert))
   end
 
+  # F-2: fail closed — no fresh random secret per call (certify and
+  # seed in one call must share one secret, and an unavailable secret
+  # must never mint a valid proof). Configure
+  # :data_mesh_certifier_secret in app env for durable proofs; the
+  # ephemeral Agent secret is per-boot only. Note: any in-process
+  # (BEAM VM) caller is inside the trust boundary — app env/Agent
+  # secrets stop out-of-process forgery, not same-VM callers.
   defp proof_secret do
     case Application.get_env(:omega_host, :data_mesh_certifier_secret) do
       s when is_binary(s) and s != "" ->
@@ -304,30 +315,55 @@ defmodule OmegaHost.DataMesh.Certifier do
         Agent.get(pid, & &1)
     end
   rescue
-    _ -> :crypto.strong_rand_bytes(32)
+    _ -> nil
   end
+
+  defp vacuous_check?(%{"op" => ">=", "threshold" => t}) when is_number(t), do: t <= 0
+  defp vacuous_check?(%{"op" => ">", "threshold" => t}) when is_number(t), do: t < 0
+  defp vacuous_check?(_), do: false
 
   defp cert_proof(cert) do
     detail = cert["detail"] || %{}
 
+    # F-15: contract_verified is proof-bound, so the write-time
+    # recompute in seed_evidence/3 cannot flip it under a stolen proof.
     payload =
       {cert["tool"], cert["verdict"], cert["outcome"], cert["failing"], cert["checks"], cert["at"],
        detail["schema_sha256"], detail["data_hash"], detail["contract_sha256"], detail["contract_ref"],
        detail["contract_id"], detail["contract_version"], detail["node_id"], detail["product_id"],
        detail["dataset"], detail["measurements_trusted"], detail["schema"], detail["row_count"],
-       detail["certified_at"]}
+       detail["certified_at"], detail["contract_verified"]}
 
-    :crypto.mac(:hmac, :sha256, proof_secret(), :erlang.term_to_binary(payload))
-    |> Base.encode16(case: :lower)
+    case proof_secret() do
+      s when is_binary(s) ->
+        :crypto.mac(:hmac, :sha256, s, :erlang.term_to_binary(payload))
+        |> Base.encode16(case: :lower)
+
+      _ ->
+        ""
+    end
   rescue
     _ -> ""
   end
 
+  # F-2: constant-time proof comparison (digest both sides first so
+  # length differences do not short-circuit the fold).
   defp proof_valid?(cert) do
-    is_binary(cert["_proof"]) and cert["_proof"] != "" and cert["_proof"] == cert_proof(cert)
+    is_binary(cert["_proof"]) and cert["_proof"] != "" and
+      secure_compare(cert["_proof"], cert_proof(cert))
   rescue
     _ -> false
   end
+
+  defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
+    da = :crypto.hash(:sha256, a)
+    db = :crypto.hash(:sha256, b)
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+  rescue
+    _ -> false
+  end
+
+  defp secure_compare(_, _), do: false
 
   defp hash_or_nil(content) when is_binary(content) and content != "", do: schema_hash(content)
   defp hash_or_nil(_), do: nil
@@ -622,10 +658,14 @@ defmodule OmegaHost.DataMesh.Certifier do
       # claiming verified=true is downgraded to self-scored here.
       cert = recompute_contract_verified(cert, node_id)
 
+      # F-2: carry the certify proof into the stored receipt detail
+      # so ledger readers can re-validate provenance offline.
+      receipt_detail = Map.put(cert["detail"] || %{}, "_proof", cert["_proof"])
+
       with {:ok, validated} <- Outcome.validate(outcome_attrs(cert, receipt_id, node_id)),
            :ok <- Store.ensure_tables(),
            {:ok, _seeded} <-
-             Driver.seed_receipt(receipt_id, @tool, cert["outcome"], Jason.encode!(cert["detail"]), node_id) do
+             Driver.seed_receipt(receipt_id, @tool, cert["outcome"], Jason.encode!(receipt_detail), node_id) do
         case Store.insert_outcome(validated) do
           :ok -> :ok
           {:error, _} = error -> _ = revoke_evidence(receipt_id); error
@@ -737,8 +777,12 @@ defmodule OmegaHost.DataMesh.Certifier do
               nil ->
                 case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
                   {:ok, landed, record} ->
-                    consume_evidence(evidence_ref, opts)
-                    {:ok, landed, record}
+                    # F-1: revoke failure surfaces; evidence must not
+                    # silently remain replayable after a LAND.
+                    case consume_evidence(evidence_ref, opts) do
+                      :ok -> {:ok, landed, record}
+                      {:error, _} = e -> {:error, e, landed}
+                    end
                   :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
                 end
 
@@ -752,15 +796,19 @@ defmodule OmegaHost.DataMesh.Certifier do
     end
   end
 
-  # F-6: single-use consumption after a successful LAND, when the
-  # caller wired a revoke seam (the live facade revokes directly).
+  # F-1/F-6: single-use consumption after a successful LAND — the
+  # default revoke is always applied (plane-disabled it is a no-op
+  # :ok), and a revoke failure is never silently discarded.
   defp consume_evidence(evidence_ref, opts) do
-    with fun when is_function(fun, 1) <- Keyword.get(opts, :revoke_fun),
-         id when is_binary(id) <- LandGuard.outcome_id_from_ref(evidence_ref) do
-      fun.(id)
-    end
+    fun =
+      if seams_allowed?(),
+        do: Keyword.get(opts, :revoke_fun, &revoke_evidence/1),
+        else: &revoke_evidence/1
 
-    :ok
+    case LandGuard.outcome_id_from_ref(evidence_ref) do
+      id when is_binary(id) -> revoke_checked(fun, id)
+      _ -> :ok
+    end
   end
 
   @doc """
@@ -783,7 +831,10 @@ defmodule OmegaHost.DataMesh.Certifier do
       exp = normalize_hash(exp)
       cited = outcome[label] || outcome[String.replace(label, "_hash", "_sha256")]
 
-      if is_binary(exp) and exp not in refs and normalize_hash(cited) != exp do
+      # F-11: a present cited hash that disagrees refuses even if the
+      # expected hash appears somewhere in evidence_refs.
+      if is_binary(exp) and
+           ((is_binary(cited) and normalize_hash(cited) != exp) or exp not in refs) do
         "evidence outcome is not bound to the expected #{label} #{exp}"
       end
     end)
@@ -815,8 +866,16 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     with {:ok, scored, _} <- parse_iso(outcome["scored_at"]),
          {:ok, now, _} <- parse_iso(to_string(at)) do
-      if DateTime.diff(now, scored, :second) > ttl do
-        "evidence outcome expired (scored_at #{outcome["scored_at"]}, ttl #{ttl}s)"
+      diff = DateTime.diff(now, scored, :second)
+
+      cond do
+        # F-7: far-future scored_at (beyond a 48h clock-skew
+        # allowance) never expires on its own terms — refuse it.
+        diff < -172_800 ->
+          "evidence outcome scored_at #{outcome["scored_at"]} is in the future"
+
+        diff > ttl ->
+          "evidence outcome expired (scored_at #{outcome["scored_at"]}, ttl #{ttl}s)"
       end
     else
       _ -> nil
@@ -862,8 +921,10 @@ defmodule OmegaHost.DataMesh.Certifier do
       id ->
         case outcome_fun.(id) do
           {:ok, outcome} ->
-            outcome_binding_mismatch(outcome, node_id) || outcome_verdict_mismatch(outcome) ||
-              outcome_hash_mismatch(outcome, opts) || outcome_expired(outcome, opts)
+            # F-14: content binding is mandatory in the pure path too.
+            missing_expected_hash(opts) || outcome_binding_mismatch(outcome, node_id) ||
+              outcome_verdict_mismatch(outcome) || outcome_hash_mismatch(outcome, opts) ||
+              outcome_expired(outcome, opts)
 
           _ ->
             "evidence outcome #{id} could not be verified as bound to #{node_id}"

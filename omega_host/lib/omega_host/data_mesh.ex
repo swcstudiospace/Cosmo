@@ -100,9 +100,14 @@ defmodule OmegaHost.DataMesh do
   # A path segment (product, dataset name) must be one non-empty
   # segment: a `/` or an empty value would smuggle extra segments
   # into the composed id and forge another node's type/product.
+  # F-13: same strictness as Registry.valid_segment!/2 — whitespace,
+  # quotes, SQL metachars and ".." are refused at construction too.
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
-    if String.contains?(segment, "/") do
-      raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must not contain \"/\""
+    if String.contains?(segment, "/") or segment in [".", ".."] or
+         String.contains?(segment, "..") or
+         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
+      raise ArgumentError,
+            "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
 
     segment
@@ -180,9 +185,32 @@ defmodule OmegaHost.DataMesh do
   registry row) so the pure shape is testable with the plane
   disabled; the default writes through the ledger.
   """
+  # F-4: on the live plane, registration needs the operator
+  # registrar token (app env :data_mesh_registrar_token, supplied as
+  # opts[:registrar_token]); unconfigured/disabled-plane callers use
+  # the pure persist_fun seam only. Contract registration may
+  # alternatively be authorized by the registered product owner.
+  defp registrar_authorized?(opts) do
+    token = Application.get_env(:omega_host, :data_mesh_registrar_token)
+    is_binary(token) and token != "" and opts[:registrar_token] == token
+  end
+
+  defp product_registration_refusal(opts) do
+    if Ledger.enabled?() and not registrar_authorized?(opts) do
+      "registrar authorization required to register data-mesh products/contracts"
+    end
+  end
+
   def register_product(attrs, opts \\ []) do
+    case product_registration_refusal(opts) do
+      why when is_binary(why) -> {:error, why}
+      nil -> do_register_product(attrs, opts)
+    end
+  end
+
+  defp do_register_product(attrs, opts) do
     row = Registry.product_row(attrs)
-    persist = Keyword.get(opts, :persist_fun, &default_register_product/1)
+    persist = Keyword.get(opts, :persist_fun, fn row -> default_register_product(row, opts) end)
 
     case persist.(row) do
       :ok -> {:ok, row}
@@ -192,12 +220,12 @@ defmodule OmegaHost.DataMesh do
     e in ArgumentError -> {:error, e.message}
   end
 
-  defp default_register_product(row) do
+  defp default_register_product(row, opts \\ []) do
     with :ok <- Registry.ensure_tables(),
          :ok <- Ledger.register_graph(row["graph_id"], "Data product " <> row["product_id"], row["owner"]),
          :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-data-mesh"),
          :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-data-mesh"),
-         :ok <- Registry.insert_product(row) do
+         :ok <- Registry.insert_product(row, opts) do
       :ok
     end
   end
@@ -209,7 +237,30 @@ defmodule OmegaHost.DataMesh do
   taken on trust). Persistence injectable as in
   `register_product/2`. Returns `{:ok, row}` or `{:error, reason}`.
   """
+  # F-4: live contract registration requires the registrar token or
+  # the registered product's owner (opts[:owner] matching the row).
+  defp contract_registration_refusal(attrs, opts) do
+    if Ledger.enabled?() and not registrar_authorized?(opts) do
+      owner_ok =
+        with {:ok, product} <- Registry.fetch_product(attrs["product_id"]),
+             owner when is_binary(owner) and owner != "" <- opts[:owner] do
+          product["owner"] == owner
+        else
+          _ -> false
+        end
+
+      if owner_ok, do: nil, else: "registrar or registered product owner authorization required to register a contract"
+    end
+  end
+
   def register_contract(attrs, opts \\ []) do
+    case contract_registration_refusal(attrs, opts) do
+      why when is_binary(why) -> {:error, why}
+      nil -> do_register_contract(attrs, opts)
+    end
+  end
+
+  defp do_register_contract(attrs, opts) do
     # Content is required and its digest computed here; any caller
     # contract_ref/contract_sha256 is discarded, never trusted.
     case attrs["contract_content"] do
@@ -222,7 +273,7 @@ defmodule OmegaHost.DataMesh do
           |> Map.delete("contract_ref")
 
         row = Registry.contract_row(attrs)
-        persist = Keyword.get(opts, :persist_fun, &Registry.insert_contract/1)
+        persist = Keyword.get(opts, :persist_fun, fn row -> Registry.insert_contract(row, opts) end)
 
         case persist.(row) do
           :ok -> {:ok, row}
@@ -308,12 +359,13 @@ defmodule OmegaHost.DataMesh do
                 case bound_outcome_mismatch(node_id, evidence_ref, opts) do
                   nil ->
                     case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
-                      {:ok, record} = ok ->
-                        # F-6: single-use — a successful standalone
-                        # LAND consumes its evidence; it cannot be
-                        # replayed to land different content.
-                        consume_evidence_ref(evidence_ref)
-                        ok
+                      {:ok, record} ->
+                        # F-1/F-6: single-use — revoke failure after
+                        # LAND surfaces as an error, never discarded.
+                        case consume_evidence_ref(evidence_ref) do
+                          :ok -> {:ok, record}
+                          {:error, _} -> {:error, :revoke_failed}
+                        end
 
                       other ->
                         other
@@ -332,16 +384,38 @@ defmodule OmegaHost.DataMesh do
 
   defp consume_evidence_ref(evidence_ref) do
     case LandGuard.outcome_id_from_ref(evidence_ref) do
-      id when is_binary(id) -> Certifier.revoke_evidence(id)
-      _ -> :ok
+      id when is_binary(id) ->
+        case Certifier.revoke_evidence(id) do
+          :ok -> :ok
+          other -> other
+        end
+
+      _ ->
+        :ok
     end
+  rescue
+    _ -> {:error, :revoke_failed}
+  end
+
+  defp revoke_checked(receipt_id) do
+    case Certifier.revoke_evidence(receipt_id) do
+      :ok -> :ok
+      {:error, _} = e -> e
+      _ -> {:error, :revoke_failed}
+    end
+  rescue
+    _ -> {:error, :revoke_failed}
   end
 
   # F-7: the registry is the ownership record — on the live plane a
   # release lands only for a registered product, and only for its
   # registered owner when a caller owner is supplied. Fail-closed.
   defp registered_product_refusal(node_id, opts) do
-    if Ledger.enabled?() do
+    # F-9: fail closed — a disabled plane never silently bypasses
+    # the registration/ownership gates on the live facade.
+    if not Ledger.enabled?() do
+      "data-mesh ledger plane is disabled: registration/ownership cannot be verified"
+    else
       product = product_of(node_id)
 
       case Registry.fetch_product(product) do
@@ -407,8 +481,9 @@ defmodule OmegaHost.DataMesh do
         {:ok, %{"detail" => detail_json}} ->
           with {:ok, detail} <- Jason.decode(to_string(detail_json)) do
             cond do
-              detail["node_id"] not in [nil, node_id] ->
-                "evidence receipt is bound to #{detail["node_id"]}, not #{node_id}"
+              # F-16: receipt detail must name this node — nil is not a binding.
+              detail["node_id"] != node_id ->
+                "evidence receipt is bound to #{inspect(detail["node_id"])}, not #{node_id}"
 
               mismatch_hash(detail["data_hash"], opts[:expected_data_hash] || hash_content(opts[:data_content])) ->
                 "evidence receipt data_hash does not match the content being released"
@@ -508,10 +583,16 @@ defmodule OmegaHost.DataMesh do
       receipt_id = Certifier.receipt_id()
       ref = Certifier.evidence_ref(receipt_id)
 
+      # F-5: expected hashes are derived independently from the
+      # caller-supplied content/expected opts — never copied from
+      # the cert being checked (self-referential binding).
       hash_opts =
         Keyword.merge(opts,
-          expected_data_hash: cert["detail"]["data_hash"],
-          expected_schema_hash: cert["detail"]["schema_sha256"]
+          expected_data_hash:
+            opts[:expected_data_hash] || hash_content(input["data_content"]) || cert["detail"]["data_hash"],
+          expected_schema_hash:
+            opts[:expected_schema_hash] || hash_content(input["schema_content"]) ||
+              cert["detail"]["schema_sha256"]
         )
 
       case Certifier.seed_evidence(receipt_id, cert, node_id) do
@@ -523,22 +604,24 @@ defmodule OmegaHost.DataMesh do
                   :ok ->
                     case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
                       {:ok, record} ->
-                        # F-6: single-use — the minted evidence is consumed by its LAND.
-                        Certifier.revoke_evidence(receipt_id)
-                        {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+                        # F-1: single-use revoke failure surfaces.
+                        case revoke_checked(receipt_id) do
+                          :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+                          {:error, _} -> {:error, :revoke_failed}
+                        end
 
                       other ->
-                        Certifier.revoke_evidence(receipt_id)
+                        _ = revoke_checked(receipt_id)
                         other
                     end
 
                   {:refused, _why} = refused ->
-                    Certifier.revoke_evidence(receipt_id)
+                    _ = revoke_checked(receipt_id)
                     refused
                 end
 
               why ->
-                Certifier.revoke_evidence(receipt_id)
+                _ = revoke_checked(receipt_id)
                 {:refused, why}
             end
           else
@@ -547,13 +630,13 @@ defmodule OmegaHost.DataMesh do
                 {:blocked, record, %{"evidence_ref" => ref, "certification" => cert}}
 
               other ->
-                Certifier.revoke_evidence(receipt_id)
+                _ = revoke_checked(receipt_id)
                 other
             end
           end
 
         {:error, _} = error ->
-          Certifier.revoke_evidence(receipt_id)
+          _ = revoke_checked(receipt_id)
           error
       end
     else

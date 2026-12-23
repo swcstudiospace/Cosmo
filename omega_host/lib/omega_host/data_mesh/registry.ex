@@ -98,11 +98,11 @@ defmodule OmegaHost.DataMesh.Registry do
 
     %{
       "product_id" => product_id,
-      "owner" => owner,
-      "domain" => attrs["domain"] || "",
-      "description" => attrs["description"] || "",
+      "owner" => valid_text!(owner, "owner"),
+      "domain" => valid_text!(attrs["domain"] || "", "domain"),
+      "description" => valid_text!(attrs["description"] || "", "description"),
       "graph_id" => graph_id,
-      "registered_at" => attrs["registered_at"] || Continuum.iso_now()
+      "registered_at" => valid_text!(attrs["registered_at"] || Continuum.iso_now(), "registered_at")
     }
   end
 
@@ -124,6 +124,18 @@ defmodule OmegaHost.DataMesh.Registry do
   defp valid_segment!(segment, label) do
     raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must be a non-empty string"
   end
+
+  # F-10: free-text fields (owner/domain/description/paths/timestamps)
+  # must never carry SQL metachars or controls into lit() interpolation.
+  defp valid_text!(value, label) when is_binary(value) do
+    if Regex.match?(~r/['";\\\x00-\x1F\x7F]/, value) do
+      raise ArgumentError, "invalid #{label} #{inspect(value)}: must not contain quotes, semicolons, backslashes or controls"
+    end
+
+    value
+  end
+
+  defp valid_text!(value, label), do: raise(ArgumentError, "invalid #{label} #{inspect(value)}: must be a string")
 
   defp valid_version!(version) when is_integer(version) and version >= 1, do: Integer.to_string(version)
 
@@ -166,9 +178,10 @@ defmodule OmegaHost.DataMesh.Registry do
           raise ArgumentError, "contract_sha256 is required: a contract_ref is never taken on trust"
       end
 
+    # F-10: free-text paths are validated, never lit()-escaped alone.
     path =
       case attrs["contract_path"] do
-        path when is_binary(path) and path != "" -> path
+        path when is_binary(path) and path != "" -> valid_text!(path, "contract_path")
         _ -> raise ArgumentError, "contract_path is required to compose contract_ref"
       end
 
@@ -193,10 +206,51 @@ defmodule OmegaHost.DataMesh.Registry do
   exactly as `product_row/1` refuses it — inserts never bypass the
   row builders (F-4).
   """
-  def insert_product(row) do
-    case rebuild_product(row) do
-      {:ok, row} -> do_insert_product(row)
-      {:error, _} = error -> error
+  # F-4: on the live plane, direct inserts require the registrar
+  # token (app env :data_mesh_registrar_token via
+  # opts[:registrar_token] or row["registrar_token"]); the
+  # plane-disabled pure path is unaffected.
+  defp registrar_token_ok?(supplied) do
+    token = Application.get_env(:omega_host, :data_mesh_registrar_token)
+    is_binary(token) and token != "" and supplied == token
+  end
+
+  defp insert_authorized?(row, opts, kind) do
+    if not Ledger.enabled?() do
+      :ok
+    else
+      supplied = Keyword.get(opts, :registrar_token) || (is_map(row) && row["registrar_token"])
+
+      cond do
+        registrar_token_ok?(supplied) ->
+          :ok
+
+        kind == :contract ->
+          owner = Keyword.get(opts, :owner)
+
+          with {:ok, product} <- fetch_product(row["product_id"]),
+               true <- is_binary(owner) and owner != "" and product["owner"] == owner do
+            :ok
+          else
+            _ -> {:error, "registrar or registered product owner authorization required"}
+          end
+
+        true ->
+          {:error, "registrar authorization required"}
+      end
+    end
+  end
+
+  def insert_product(row, opts \\ []) do
+    case insert_authorized?(row, opts, :product) do
+      :ok ->
+        case rebuild_product(row) do
+          {:ok, row} -> do_insert_product(row)
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -233,10 +287,16 @@ defmodule OmegaHost.DataMesh.Registry do
   exactly as `contract_row/1` refuses it — direct inserts cannot
   persist a fake-digest row bypassing `register_contract/2` (F-4).
   """
-  def insert_contract(row) do
-    case rebuild_contract(row) do
-      {:ok, rebuilt} -> do_insert_contract(rebuilt)
-      {:error, _} = error -> error
+  def insert_contract(row, opts \\ []) do
+    case insert_authorized?(row, opts, :contract) do
+      :ok ->
+        case rebuild_contract(row) do
+          {:ok, rebuilt} -> do_insert_contract(rebuilt)
+          {:error, _} = error -> error
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 

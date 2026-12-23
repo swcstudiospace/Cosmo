@@ -218,7 +218,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   test "F-6: land refuses an outcome minted for different data content" do
     m = active_machine()
     ref = "ledger://receipts/mesh-cert-x"
-    opts = fixed_guard(outcome(%{})) ++ [expected_data_hash: Certifier.schema_hash("other-data")]
+    opts = Keyword.put(fixed_guard(outcome(%{})), :expected_data_hash, Certifier.schema_hash("other-data"))
     assert {:refused, why, ^m} = Certifier.land(m, ref, opts)
     assert why =~ "data_hash"
   end
@@ -229,6 +229,34 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     opts = fixed_guard(outcome(%{"scored_at" => "2026-12-20T00:00:00.000Z"})) ++ [at: "2026-12-24T00:00:00.000Z"]
     assert {:refused, why, ^m} = Certifier.land(m, ref, opts)
     assert why =~ "expired"
+  end
+
+  test "F-14: land without expected content hashes is refused" do
+    m = active_machine()
+    opts = fixed_guard(outcome(%{})) |> Keyword.delete(:expected_data_hash)
+    assert {:refused, why, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
+    assert why =~ "expected"
+  end
+
+  test "F-1: revoke failure after LAND surfaces as an error" do
+    m = active_machine()
+    opts = fixed_guard(outcome(%{})) ++ [revoke_fun: fn _id -> {:error, :revoke_failed} end]
+    assert {:error, {:error, :revoke_failed}, landed} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
+    assert Machine.state(landed) == "landed"
+  end
+
+  test "F-7: a far-future scored_at outcome is refused" do
+    m = active_machine()
+    opts = fixed_guard(outcome(%{"scored_at" => "2999-01-01T00:00:00.000Z"})) ++ [at: "2026-12-24T00:00:00.000Z"]
+    assert {:refused, why, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
+    assert why =~ "future"
+  end
+
+  test "F-3: a vacuous contract check (threshold 0) never certifies pass" do
+    weak = Jason.encode!(%{"checks" => [%{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0}]})
+    cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts())
+    assert cert["verdict"] == "fail"
+    assert "vacuous-contract-check" in cert["failing"]
   end
 
   test "outcome_attrs: the certifier scores as verifier, the outcome id is the receipt id" do
@@ -252,11 +280,16 @@ defmodule OmegaHost.DataMesh.CertifierTest do
   # ----------------------------------------------------------------
   # The three-layer LAND guard over a pure machine
 
+  @data_hash "sha256:" <> "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  @schema_hash "sha256:" <> "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
   defp fixed_guard(outcome_result, policy \\ "outcome-typed") do
     [
       resolve_fun: fn _ref -> {:ok, "mesh-cert-x"} end,
       policy_fun: fn _graph -> policy end,
-      outcome_fun: fn _id -> outcome_result end
+      outcome_fun: fn _id -> outcome_result end,
+      expected_data_hash: @data_hash,
+      expected_schema_hash: @schema_hash
     ]
   end
 
@@ -267,7 +300,7 @@ defmodule OmegaHost.DataMesh.CertifierTest do
       "episode_id" => @node,
       "node_id" => @node,
       "artefact_ref" => @node,
-      "evidence_refs" => [@node]
+      "evidence_refs" => [@node, @data_hash, @schema_hash]
     }
 
     {:ok, Map.merge(bound, overrides)}
