@@ -11647,9 +11647,9 @@ function ShellNav({
   }
   return (
     <div className="ath-shell-nav-wrap" style={{ width }}>
-      <nav className="ath-shell-nav" aria-label="Omega Prime sections" style={{ width }}>
+      <nav className="ath-shell-nav" aria-label="Cosmo sections" style={{ width }}>
         <div className="ath-shell-nav-head">
-          <span className="text-sm font-semibold">Omega Prime</span>
+          <span className="text-sm font-semibold">Cosmo</span>
           <button type="button" className="ath-shell-nav-toggle" aria-label="Collapse navigation menu"
             onClick={() => onPrefs({ navWidth: width, navCollapsed: true, lastView: listView })}>
             «
@@ -11947,7 +11947,7 @@ function TaskList({
           {!glance && (
             <>
               <p className="mt-1 text-sm text-[var(--dim)]">
-                Omega Prime — every prompt, followed from the raw ask to the last ticked
+                Cosmo — every prompt, followed from the raw ask to the last ticked
                 wave.
               </p>
               <p className="mt-1 flex items-center gap-1.5 text-xs text-[var(--dim)]" aria-live="polite">
@@ -12387,8 +12387,8 @@ function NewTaskForm({
 // — Commission form (Wave 35) ——————————————————————————————————————————————
 // "Start a task": commissions a new programme the way the Wave 2
 // scaffolding does — prompt, optional uplift, one wave title per line.
-// Submitting does NOT start any agent: it creates the task in Omega
-// Prime and records the handoff (a thread status entry + a
+// Submitting does NOT start any agent: it creates the task in Cosmo
+// and records the handoff (a thread status entry + a
 // task.commissioned bus event) for the main seat to pick up. The copy on
 // the form says exactly that, before and after submission.
 function CommissionForm({
@@ -12449,7 +12449,7 @@ function CommissionForm({
 
       <p className="mb-4 rounded-[var(--radius)] border px-4 py-3 text-sm leading-relaxed" style={{ background: "var(--surface)", borderColor: "var(--border)" }}>
         Commissioning records the programme here and queues a handoff for the main seat.
-        Omega Prime cannot spawn agents — nothing starts until the main seat picks the
+        Cosmo cannot spawn agents — nothing starts until the main seat picks the
         commission up and creates the tracked parent, one tracked child per wave, and the
         programme state file. The new task's thread opens with that handoff record, marked
         “Commissioned from the Harness — awaiting main-seat pickup”.

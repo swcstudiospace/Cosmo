@@ -6,7 +6,7 @@ Omega-Prime repo* programme, behind the 12 interfaces named by the
 Wave 1 seam census (`.planning/phases/wave1-seam-census.md` in the
 programme record).
 
-**Provider-in-Reverse:** Omega Prime / KanbanOS do not embed a model
+**Provider-in-Reverse:** Cosmo / KanbanOS do not embed a model
 provider. Muse *is* the provider — whole Muse sessions on the app
 token pool, dispatched asynchronously, store-and-forward. A live
 synchronous app-pool endpoint cannot exist; this component models the

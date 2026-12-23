@@ -1,6 +1,6 @@
-# Omega Prime Console (`console/`)
+# Cosmo Console (`console/`)
 
-The TypeScript source of the **Omega Prime** Space (formerly "Agent Tasks") —
+The TypeScript source of the **Cosmo** Space (formerly "Agent Tasks") —
 the Agent Tasks Harness: programme threads, waves, tool-call receipts, the
 event bus, planner, IDE shell and the rest of the Harness surfaces. This
 workspace is the source of record for the Space from Wave 74 of the Harness
@@ -28,7 +28,7 @@ PR diff like any other reviewed value.
 - `vendor/space-sdk.tgz` — the Hatch Space SDK, vendored so installs and CI
   work anywhere (the platform path `/opt/hatch/...` does not exist off the
   Muse VM). Pinned by `bun.lock`.
-- `space.json` — the Space manifest (name "Omega Prime", slug `agent-tasks`).
+- `space.json` — the Space manifest (name "Cosmo", slug `agent-tasks`).
 
 ## Develop
 

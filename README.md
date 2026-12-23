@@ -58,7 +58,7 @@ one checkout, and removed from this branch. See
 | Path | What it is |
 | --- | --- |
 | `omega_host/` | The Super Intelligence host (Phoenix/Elixir + Rust NIFs) and the data it carries |
-| `console/` | The Omega Prime Space app (Bun/Drizzle) — a separate surface, not the host's console |
+| `console/` | The Cosmo Space app (Bun/Drizzle) — a separate surface, not the host's console |
 | `omp-sandbox/` | The sandbox engine (Rust/TS), with its own workflow |
 | `packages/eventstream-ts/` | The TypeScript eventstream package |
 | `kb/` | Knowledge-base documents, kept as static docs |

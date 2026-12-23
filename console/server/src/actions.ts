@@ -7816,7 +7816,7 @@ async function insertTaskWithThread(
 // handoff record, never a dispatch that already happened.
 const COMMISSION_MARKER = "Commissioned from the Harness — awaiting main-seat pickup";
 const COMMISSION_HANDOFF_NOTE =
-  "This commission is a handoff record, not a dispatch: Omega Prime cannot spawn agents, so the commission is queued for the main seat to pick up. On pickup the main seat creates the tracked parent task, one tracked child per wave, and the programme state file. Nothing outside this Space has been created yet.";
+  "This commission is a handoff record, not a dispatch: Cosmo cannot spawn agents, so the commission is queued for the main seat to pick up. On pickup the main seat creates the tracked parent task, one tracked child per wave, and the programme state file. Nothing outside this Space has been created yet.";
 const COMMISSION_PICKUP_MARKER = "Commission picked up by the main seat";
 
 export const Actions = {
