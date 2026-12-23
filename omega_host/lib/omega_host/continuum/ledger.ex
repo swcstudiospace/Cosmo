@@ -45,7 +45,8 @@ defmodule OmegaHost.Continuum.Ledger do
     case path |> Path.expand() |> File.read() do
       {:ok, contents} ->
         case String.trim(contents) do
-          "" -> {:error, {:missing_databend_password, path}}
+          # F-33: one consistent 3-tuple shape for both failures.
+          "" -> {:error, {:missing_databend_password, path, :empty_password}}
           pw -> {:ok, pw}
         end
 

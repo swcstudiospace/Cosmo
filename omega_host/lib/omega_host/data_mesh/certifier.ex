@@ -299,8 +299,12 @@ defmodule OmegaHost.DataMesh.Certifier do
     # F-13: a permissive contract registered through the approval
     # path certifies when the same second credential is presented
     # here; without it the permissive failure stands.
+    # F-31: an identity-only contract enforces no quality at all —
+    # approval never makes it certifiable (other permissive contracts
+    # may still be approved per F-13).
     contract_approval_accepted =
-      permissive_contract?(contract_checks) and contract_approval_authorized?(opts, input)
+      permissive_contract?(contract_checks) and not identity_only_contract?(contract_checks) and
+        contract_approval_authorized?(opts, input)
 
     failing =
       if permissive_contract?(contract_checks) and not contract_approval_accepted,
@@ -381,7 +385,10 @@ defmodule OmegaHost.DataMesh.Certifier do
               end)
 
           _ ->
-            true
+            # F-28: every data_rows :error case (scalar/non-row JSON
+            # and non-JSON text alike) fails conformance when
+            # required == [] — no vacuous pass for unstructured data.
+            false
         end
       required ->
         case data_rows(data_content) do
@@ -519,13 +526,15 @@ defmodule OmegaHost.DataMesh.Certifier do
       # Count metrics are non-negative too: row_count >= 0 /
       # error_count >= 0 can never fail and certify nothing.
       count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      count_metric? and op in ["<=", "<"] -> if(op == "<=", do: t >= @count_ceiling, else: t > @count_ceiling)
+      # F-27: strict > ceiling — a bound exactly at the ceiling can
+      # still fail (100 errors / 100 rows), so it is permissive (below),
+      # not vacuous. No generic unknown-metric upper bound: latency_ms
+      # <= 500 is a legitimate strong check on a millisecond scale.
+      count_metric? and op in ["<=", "<"] -> t > @count_ceiling
       large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= @large_ceiling, else: t > @large_ceiling)
-      # Generic fail-closed: a lower bound at/below zero on any non-count
-      # metric, or an upper bound >= 1e6 on any non-large-domain metric,
-      # is tautological regardless of the metric's (novel) name.
+      # Generic fail-closed: only a lower bound at/below zero on any
+      # non-count metric is tautological regardless of novel name.
       not count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
-      not count_metric? and not large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= @count_ceiling, else: t > @count_ceiling)
       true -> false
     end
   end
@@ -606,7 +615,8 @@ defmodule OmegaHost.DataMesh.Certifier do
       (m in @identity_metrics) and op == "==" -> true
       op == "==" and not count? and not large? and not freshness? -> t < 90
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
-      count? and op in ["<=", "<"] -> t > @count_ceiling
+      # F-27: exactly at the ceiling is permissive, not vacuous.
+      count? and op in ["<=", "<"] -> if(op == "<=", do: t >= @count_ceiling, else: t > @count_ceiling)
       large? and op in ["<=", "<"] -> t > @large_ceiling
       op in ["<=", "<"] -> t > @count_ceiling
       # F-2: a weak floor on any other (renamed/novel) metric is
@@ -683,6 +693,14 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp secure_compare(_, _), do: false
+
+  # F-30: land credential for the pure certify_and_land/3 path
+  # (mirrors DataMesh.land_authorized?/1: land token only).
+  defp land_token_ok?(opts) do
+    token = Application.get_env(:omega_host, :data_mesh_land_token)
+    supplied = if is_list(opts), do: opts[:land_token], else: nil
+    is_binary(token) and token != "" and is_binary(supplied) and secure_compare(supplied, token)
+  end
 
   # F-13: the second contract-approval credential (app env
   # :data_mesh_contract_approval_token), presented via opts or input.
@@ -1240,7 +1258,14 @@ defmodule OmegaHost.DataMesh.Certifier do
 
         delta_derived =
           compared != [] and
-            Enum.all?(compared, fn k -> abs((cand_c[k] - cand_d[k]) - (dc[k] - dd[k])) <= 0.05 end)
+            # F-26: per-metric delta bound is the sum of both probe
+            # tolerances, so offsets within ground-truth tolerance on
+            # both probes (±tolerance, incl. boundary equality) can
+            # never break delta_derived while passing ground truth.
+            Enum.all?(compared, fn k ->
+              abs((cand_c[k] - cand_d[k]) - (dc[k] - dd[k])) <=
+                probe_tolerance(k, dc[k]) + probe_tolerance(k, dd[k])
+            end)
 
         # F-1: a named app-env wrapper inverting/clamping
         # default_measurer/2 output preserves no delta, but it
@@ -2131,9 +2156,17 @@ defmodule OmegaHost.DataMesh.Certifier do
   def certify_and_land(machine, input, opts \\ []) do
     node_id = machine["context"]["nodeId"]
 
-    if not OmegaHost.DataMesh.release_node?(node_id) do
-      {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})", machine}
-    else
+    # F-30: outside the pure test seams, the pure path requires the
+    # same land credential as the live facade — holding a machine
+    # alone never lands.
+    cond do
+      not seams_allowed?() and not land_token_ok?(opts) ->
+        {:refused, "land authorization required: a land credential is required to certify and land a data-mesh release", machine}
+
+      not OmegaHost.DataMesh.release_node?(node_id) ->
+        {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})", machine}
+
+      true ->
       cert = certify(input, Keyword.put(opts, :node_id, node_id))
       receipt_id = receipt_id()
       ref = evidence_ref(receipt_id)

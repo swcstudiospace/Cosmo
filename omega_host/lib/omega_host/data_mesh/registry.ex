@@ -412,13 +412,26 @@ defmodule OmegaHost.DataMesh.Registry do
     # checks/content, so routine registrations are unaffected.
     unverifiable_ref_only = checks == []
 
-    if (unverifiable_ref_only or OmegaHost.DataMesh.Certifier.permissive_contract?(checks)) and
-         not approval_authorized?(opts) do
+    # F-29: a row with neither checks nor bound content can never
+    # rebuild (contract_row/1 requires bound content), with or
+    # without approval — refuse here with that reason instead of
+    # passing the approval gate into a rebuild failure.
+    has_bound_content =
+      is_binary(attrs["contract_content"]) and attrs["contract_content"] != ""
+
+    if unverifiable_ref_only and not has_bound_content do
+      {:error,
+       "contract_content bound to contract_sha256 is required to register a contract: " <>
+         "a ref-only row cannot be screened or rebuilt"}
+    else
+      if (unverifiable_ref_only or OmegaHost.DataMesh.Certifier.permissive_contract?(checks)) and
+           not approval_authorized?(opts) do
       {:error,
        "contract approval authorization required to register a permissive contract: " <>
          "a second credential (opts[:contract_approval_token]) is required in addition to the registrar token"}
-    else
-      :ok
+      else
+        :ok
+      end
     end
   end
 

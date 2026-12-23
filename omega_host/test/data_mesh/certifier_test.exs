@@ -777,7 +777,9 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "", "at" => now}])
     cert = Certifier.certify(Map.put(input(), "data_content", data), node_id: @node)
     assert cert["detail"]["measurements_trusted"] == false
-    assert Certifier.vacuous_check?(%{"metric" => "upstream_indicator", "op" => "<=", "threshold" => 5000})
+    # F-27: unknown-metric upper bounds are not generically vacuous.
+    refute Certifier.vacuous_check?(%{"metric" => "upstream_indicator", "op" => "<=", "threshold" => 5000})
+    assert Certifier.permissive_check?(%{"metric" => "upstream_indicator", "op" => "<=", "threshold" => 5000})
     assert Certifier.permissive_check?(%{"metric" => "upstream_indicator", "op" => ">=", "threshold" => 0.01})
   end
 
@@ -959,5 +961,48 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
     cert = Certifier.certify(Map.put(input(), "data_content", data), node_id: @node, contract_fun: fn _ -> {:ok, registered_row()} end)
     assert cert["detail"]["measurements_trusted"] == false
+  end
+
+  # F-26: opposite freshness offsets just inside probe tolerance on
+  # clean/dirty probes must not evade delta_derived.
+  def boundary_offset_measurer(data, checks) do
+    {:ok, m} = Certifier.default_measurer(data, checks)
+    rows = case Jason.decode(data) do {:ok, r} when is_list(r) -> r; _ -> [] end
+    probe? = rows != [] and Enum.all?(rows, fn r -> is_map(r) and is_binary(r["id"]) and Regex.match?(~r/\A[0-9a-f]{16}-\d+\z/, r["id"]) end)
+    if probe? do
+      off = if m["completeness_ratio"] >= 1.0, do: 0.049, else: -0.049
+      {:ok, m |> Map.update("freshness_minutes", 12, &(&1 + off)) |> Map.update("freshness", 12, &(&1 + off)) |> Map.update("completeness_ratio", 0.5, &(&1 - 0.001)) |> Map.update("completeness", 0.5, &(&1 - 0.001))}
+    else
+      {:ok, m |> Map.update("completeness_ratio", 0.5, &min(&1 - 0.1, 1.0)) |> Map.update("completeness", 0.5, &min(&1 - 0.1, 1.0)) |> Map.update("freshness_minutes", 12, &(&1 + 12)) |> Map.update("freshness", 12, &(&1 + 12)) |> Map.update("error_count", 0, &(&1 + 100))}
+    end
+  end
+
+  test "round4 F-26/F-27/F-28/F-31: boundary probe offsets, latency/count ceilings, scalar JSON, approved identity-only" do
+    Application.put_env(:omega_host, :data_mesh_measurement_fun, &boundary_offset_measurer/2)
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_measurement_fun) end)
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
+    cert = Certifier.certify(Map.put(input(), "data_content", data), node_id: @node, contract_fun: fn _ -> {:ok, registered_row()} end)
+    assert cert["detail"]["measurements_trusted"] == false
+    Application.delete_env(:omega_host, :data_mesh_measurement_fun)
+    # F-27
+    refute Certifier.vacuous_check?(%{"metric" => "latency_ms", "op" => "<=", "threshold" => 500})
+    refute Certifier.vacuous_check?(%{"metric" => "error_count", "op" => "<=", "threshold" => 100})
+    assert Certifier.permissive_check?(%{"metric" => "error_count", "op" => "<=", "threshold" => 100})
+    assert Certifier.vacuous_check?(%{"metric" => "error_count", "op" => "<=", "threshold" => 101})
+    # F-28: scalar JSON and plain-text junk with a no-required schema never conform
+    scalar_cert = Certifier.certify(Map.put(input(), "data_content", "123"), trusted_opts())
+    assert "schema-hash" in scalar_cert["failing"]
+    text_cert = Certifier.certify(Map.put(input(), "data_content", "plain text junk"), trusted_opts())
+    assert "schema-hash" in text_cert["failing"]
+    # F-31: identity-only never certifies, even with approval
+    Application.put_env(:omega_host, :data_mesh_contract_approval_token, "approval-secret")
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_contract_approval_token) end)
+    content = Jason.encode!(%{"checks" => [%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 10_000}]})
+    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
+    opts = [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"row_count" => 10_000} end, contract_approval_token: "approval-secret"]
+    icert = Certifier.certify(Map.put(input(), "contract_content", content), opts)
+    assert icert["verdict"] == "fail"
+    assert icert["detail"]["contract_approval_accepted"] == false
   end
 end
