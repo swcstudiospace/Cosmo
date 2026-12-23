@@ -73,7 +73,16 @@ defmodule OmegaHost.KeptTools do
     result
   end
 
-  def run(tool, _args), do: {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
+  def run(tool, args) do
+    # A refusal is an invocation too (K13): the Python gate ledgered
+    # every GATE_REFUSAL, and a closed surface that refuses silently
+    # would repeat the census defect. Record it, then refuse.
+    if Ledger.enabled?() do
+      Telemetry.record(tool, "refused", "unknown or archived tool — the kept surface is closed", args["correlation"] || "")
+    end
+
+    {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
+  end
 
   # ------------------------------------------------------------------
   # The gate trio (K6)
