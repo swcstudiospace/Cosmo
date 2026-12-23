@@ -223,22 +223,26 @@ defmodule OmegaHost.DataMesh.Registry do
     Enum.any?(contract_checks_from(attrs), &OmegaHost.DataMesh.Certifier.vacuous_check?/1)
   end
 
+  # F-2: screen the union of content and direct checks — the same
+  # set DataMesh.permissive_registration_refusal/2 screens — so no
+  # source can shadow the other at registration (strong content
+  # hiding weak direct checks, or vice versa).
   defp contract_checks_from(attrs) when is_map(attrs) do
     direct = if is_list(attrs["checks"]), do: attrs["checks"], else: []
 
-    case attrs["contract_content"] do
-      c when is_binary(c) and c != "" ->
-        # Content is digest-bound and authoritative: an empty (or any)
-        # direct "checks" list never shadows it, and strong content is
-        # not over-blocked by weak direct checks.
-        case Jason.decode(c) do
-          {:ok, %{"checks" => checks}} when is_list(checks) -> checks
-          _ -> []
-        end
+    from_content =
+      case attrs["contract_content"] do
+        c when is_binary(c) and c != "" ->
+          case Jason.decode(c) do
+            {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+            _ -> []
+          end
 
-      _ ->
-        direct
-    end
+        _ ->
+          []
+      end
+
+    from_content ++ direct
   end
 
   defp contract_checks_from(_attrs), do: []
@@ -267,13 +271,13 @@ defmodule OmegaHost.DataMesh.Registry do
 
   defp registrar_token_ok?(_), do: false
 
-  defp secure_compare(a, b) do
-    da = :crypto.hash(:sha256, a)
-    db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+  defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
+    :crypto.hash_equal(:crypto.hash(:sha256, a), :crypto.hash(:sha256, b))
   rescue
     _ -> false
   end
+
+  defp secure_compare(_, _), do: false
 
   # F-22: the owner string is not a credential (it is stored and
   # returned by fetch_product/1), so owner-only authorization never
@@ -368,12 +372,14 @@ defmodule OmegaHost.DataMesh.Registry do
   defp permissive_contract_refusal(attrs, opts) when is_map(attrs) do
     checks = contract_checks_from(attrs)
 
-    # Unknown checks (ref-only row: no checks/content to screen, or
-    # checks=[] shadowing nothing) fail closed like a permissive
-    # contract: the approval credential is required. When content is
-    # present its checks are screened via contract_checks_from/1
-    # regardless of a direct (possibly empty) "checks" list.
-    if (checks == [] or OmegaHost.DataMesh.Certifier.permissive_contract?(checks)) and
+    # F-6: a ref-only row rebuilt from a stored row carries no
+    # checks/content to screen — it is not permissive by default
+    # (requiring approval for every normal contract would force
+    # routine sharing of the approval token). Only a contract whose
+    # screened checks (union, F-2) are actually permissive needs
+    # the second credential; vacuous checks are refused in
+    # contract_row/1 and fail certification in Certifier.certify/2.
+    if OmegaHost.DataMesh.Certifier.permissive_contract?(checks) and
          not approval_authorized?(opts) do
       {:error,
        "contract approval authorization required to register a permissive contract: " <>

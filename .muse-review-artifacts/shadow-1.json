@@ -1,28 +1,69 @@
 {
-  "briefHash": "6ce4dc0a9228d80c95dd45c2a24f75a4e8bf8108cc3159587d166ae6cdb93669",
+  "briefHash": "96dc059cdeee91637a8dfe1c2a11f94ea2af2967905363bd1a44970a8f1f2626",
   "verdict": {
-    "briefHash": "6ce4dc0a9228d80c95dd45c2a24f75a4e8bf8108cc3159587d166ae6cdb93669",
+    "briefHash": "96dc059cdeee91637a8dfe1c2a11f94ea2af2967905363bd1a44970a8f1f2626",
     "repo": "swcstudiospace/Cosmo",
     "pr": 202,
-    "headSha": "090054514cefbfda50965ab21954fbd480dbd35e",
+    "headSha": "31557699206c692a45f29fd127b49ece3a0b6ea9",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "31557699206c692a45f29fd127b49ece3a0b6ea9",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
+        },
+        "title": "Trusted-measurer provenance can be evaded by a named app-env wrapper around Certifier.default_measurer/2, allowing publisher-derived measurements to earn verifier trust and LAND dirty data under a str",
+        "body": "Trusted-measurer provenance can be evaded by a named app-env wrapper around Certifier.default_measurer/2, allowing publisher-derived measurements to earn verifier trust and LAND dirty data under a strong registered contract.\n\nChain: 1) An operator configures a named (non-anonymous) function as :data_mesh_measurement_fun that calls Certifier.default_measurer/2 and then clamps/perturbs non-identity metrics (e.g. completeness_ratio to 1.0, freshness/error_count to passing values). 2) trusted_measurement_fun/1 passes it: default_literal_fun? is false, scan_captured/2 finds no captured default_measurer fun in a named function's env, and anonymous_fun? is false for a named function. 3) default_derived?/6 equality check does not fire on dirty publisher data because every requested non-identity metric was perturbed away from the default measurer's value (identity metrics are excluded). 4) probe_default_derived?/4 does not fire because constant/clamped outputs give clean-vs-dirty deltas (e.g. 0) unlike the default measurer's deltas, failing its all-deltas-match test in the attacker's favour. 5) data_sensitive?/5 probe appends a non-JSON line to JSON data, so a default-measurer-based wrapper errors and the probe treats nil/error as data-sensitive. 6) measurements_trusted becomes true, certify/2 passes with a valid HMAC proof, seed_evidence/3 recomputes contract_verified against the genuinely registered strong contract, outcome is stamped scorer_kind=verifier, and certify_and_land/3 LANDs the dirty release.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: probe_default_derived?/4 (delta-equality oracle on synthetic clean/dirty rows) and data_sensitive?/5 (invalid-JSON probe treated as sensitive on error) in certifier.ex\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 202,
+        "headSha": "31557699206c692a45f29fd127b49ece3a0b6ea9",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/data_mesh/registry.ex"
+        },
+        "title": "Weak-contract registration screening is evadable with a novel metric name, letting a registrar-only credential register a near-vacuous quality bar without the second contract-approval credential and b",
+        "body": "Weak-contract registration screening is evadable with a novel metric name, letting a registrar-only credential register a near-vacuous quality bar without the second contract-approval credential and bypassing the intended separation of duties.\n\nChain: 1) Attacker holding only the registrar token (no contract-approval token) registers a contract whose sole check uses a metric name containing no recognized fragment, e.g. {\"metric\":\"score\",\"op\":\">=\",\"threshold\":0.01} or {\"metric\":\"upstream_indicator\",\"op\":\"<=\",\"threshold\":5000} with count/size wording avoided. 2) vacuous_check?/1 and permissive_check?/1 in certifier.ex classify almost entirely by metric-name fragments (ratio/completeness/percent/freshness/_count/bytes/size); a novel name at 0.01 is neither vacuous (generic fallback only catches >=0 / <=100) nor permissive (generic permissive only catches upper bounds), so Registry.contract_row/1 vacuous screening and both permissive_registration_refusal/2 checks pass with registrar authorization alone. 3) The weak contract is persisted digest-bound in continuum_data_contracts. 4) At certification, certify/2 evaluates score>=0.01 against the trusted measurer's value for dirty data (e.g. 0.02), finds no vacuous/permissive failure, marks contract-registered and measurements_trusted, and mints a proof-bound verifier pass. 5) The release LANDs despite certifying almost nothing about quality, defeating the F-3 second-credential control that conventionally-named weak checks (completeness_ratio>=0.5) would have required.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in code: fragment-based vacuous_check?/1 and permissive_check?/1 classifiers in certifier.ex, consumed by Registry.vacuous_contract?/1 and DataMesh.permissive_registration_refusal/2\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -42,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -57,12 +98,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "2 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +202,31 @@
         }
       ]
     },
-    "synthesisAt": 1798064035776,
-    "signature": "59570df77f1ba2cdd6adac13417ee87195e5c4f8b5329d95684ef703cb5c2c19"
+    "synthesisAt": 1798064520283,
+    "signature": "403a02e5d61219a7c2a5ae7a606cb0bc49e5f3c2175d163e1517252bd366d3a9"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 0,
     "rubricVersion": "v2",
-    "openBlockers": 1,
-    "openMajors": 2,
-    "openMinors": 2,
-    "openNits": 0,
-    "minorDeduction": 1,
+    "openBlockers": 2,
+    "openMajors": 6,
+    "openMinors": 4,
+    "openNits": 1,
+    "minorDeduction": 2,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -215,13 +254,24 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Trusted-measurer provenance can be evaded by a named app-env wrapper around Certifier.default_measurer/2, allowing publi",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Weak-contract registration screening is evadable with a novel metric name, letting a registrar-only credential register "
+    ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A named (non-anonymous) app-env measurer that delegates to Certifier.default_measurer/2 for publisher-supplied data and ",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|secure_compare/2 XOR-accumulates byte differences with bxor(acc, bxor(x,y)) and accepts when the accumulator is 0. Paire",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|trusted_measurement_fun/1 scan_captured/2 only inspects a fun's captured env, so a named wrapper calling Certifier.defau",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registration screening can be bypassed, and the certifier's permissive/vacuous classifiers only recognize conventionally",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|contract_checks_from/1 and permissive_registration_refusal/2 use attrs[\"checks\"] whenever it is a list, so supplying che"
+      "omega_host/config/runtime.exs|correctness|runtime.exs prod block raises if DATA_MESH_CERTIFIER_SECRET missing, using raise with heredoc inside if — this runs at c",
+      "omega_host/lib/omega_host/continuum/ledger.ex|correctness|Ledger.password/0 change returns {:error,_} tuple, but callers other than do_query may call password/0 directly expectin",
+      "omega_host/lib/omega_host/data_mesh.ex|security|DataMesh.transition/3 authorization check: 'not (land_authorized?(opts) or registrar_authorized?(opts))' — land_authoriz",
+      "omega_host/lib/omega_host/data_mesh.ex|security|secure_compare/2 implementations hash inputs then XOR-accumulate with Enum.reduce over bin_to_list, but DataMesh and Reg",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|Certifier.certify_and_land land_opts merging: when seams_allowed? is false, land_opts is [revoke_fun: default_revoke] me",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|Certifier.default_measurer caching: measure_cache_get/put use a single-entry Agent keyed by hash(data)+hash(checks) with",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A named app-env measurer wrapping Certifier.default_measurer/2 with clamping, offsetting, or metric renaming evades trus",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Named non-anonymous measurer can delegate to Certifier.default_measurer/2, perturb outputs, and evade trusted_measuremen",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Vacuous/permissive classifiers are denylist-based on metric name fragments. Novel/renamed metrics evade them: e.g. metri",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|proof_secret/0 falls back to a per-boot Agent secret when Mix.env()!=:prod, Ledger disabled, and test seams not allowed?",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|correctness|Registry.insert_contract permissive_contract_refusal fails closed when checks==[] requiring approval token even for legi",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Contract-approval gate can be bypassed by registering a weak contract through Registry.insert_contract/2 with unstored s",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registration permissive screening is bypassable via checks shadowing: permissive_registration_refusal/2 in DataMesh scre"
     ]
   },
   "perLens": [
@@ -248,9 +298,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -262,7 +312,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-202-090054514cef",
+    "runId": "ci-swcstudiospace/Cosmo-202-31557699206c",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

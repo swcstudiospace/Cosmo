@@ -401,35 +401,12 @@ defmodule OmegaHost.DataMesh.Certifier do
   # (BEAM VM) caller is inside the trust boundary — app env/Agent
   # secrets stop out-of-process forgery, not same-VM callers.
   defp proof_secret do
+    # F-5: no per-boot Agent secret — any in-process caller could
+    # Agent.get/2 it and forge proofs. App-env secret only (test
+    # config sets a test value); absent secret fails closed (nil).
     case Application.get_env(:omega_host, :data_mesh_certifier_secret) do
-      s when is_binary(s) and s != "" ->
-        s
-
-      _ when Mix.env() == :prod or Ledger.enabled?() or not test_seams_allowed?() ->
-        nil
-
-      _ ->
-        # F-73: outside prod, a durable app-env secret is preferred,
-        # but its absence must not make the pass path unreachable —
-        # fall back to a per-boot strong-random secret (proofs minted
-        # and consumed by seed_evidence/3 in the same boot stay
-        # valid; after a restart old cert maps simply fail proof
-        # validation and are stamped self-scored, never trusted).
-        name = __MODULE__.SecretAgent
-
-        pid =
-          case Process.whereis(name) do
-            nil ->
-              case Agent.start(fn -> :crypto.strong_rand_bytes(32) end, name: name) do
-                {:ok, pid} -> pid
-                {:error, {:already_started, pid}} -> pid
-              end
-
-            pid ->
-              pid
-          end
-
-        Agent.get(pid, & &1)
+      s when is_binary(s) and s != "" -> s
+      _ -> nil
     end
   rescue
     _ -> nil
@@ -440,7 +417,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # (`completeness >= 0`) cannot evade it: ratio-family metrics live
   # in [0,1], percent-family in [0,100], freshness/age durations are
   # non-negative with meaningful ceilings far below 1e6 minutes.
-  @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate)
+  @ratio_fragments ~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate score)
   # Ceilings are feasible-payload bounds, not domain maxima: an upper
   # bound at/above them can never fail on a payload this in-memory
   # certifier can hold/measure, so it certifies nothing. Count bounds
@@ -460,11 +437,18 @@ defmodule OmegaHost.DataMesh.Certifier do
     m = String.downcase(metric)
     ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
     percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
-    freshness? = String.contains?(m, "freshness") or String.ends_with?(m, "_minutes") or String.ends_with?(m, "_age") or String.contains?(m, "staleness")
+    freshness? =
+      String.contains?(m, "freshness") or String.contains?(m, "staleness") or
+        String.contains?(m, "recency") or String.contains?(m, "age") or
+        String.ends_with?(m, "_minutes") or String.ends_with?(m, "_seconds") or
+        String.ends_with?(m, "_hours") or String.ends_with?(m, "_days") or
+        String.ends_with?(m, "_hour") or String.ends_with?(m, "_day")
 
     count_metric? =
       m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or
-        String.contains?(m, "row_count")
+        String.contains?(m, "row_count") or String.contains?(m, "record_count") or
+        String.contains?(m, "error") or String.contains?(m, "defect") or
+        String.contains?(m, "bad_row") or String.contains?(m, "invalid")
 
     large_domain? =
       String.contains?(m, "bytes") or String.contains?(m, "size")
@@ -477,7 +461,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
       freshness? and op in ["<=", "<"] ->
-        ceiling = if String.contains?(m, "second"), do: @freshness_ceiling_seconds, else: @freshness_ceiling_minutes
+        ceiling = freshness_ceiling_minutes(m)
         if(op == "<=", do: t >= ceiling, else: t > ceiling)
       freshness? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
       # Count metrics are non-negative too: row_count >= 0 /
@@ -496,6 +480,17 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   def vacuous_check?(_), do: false
 
+  # Unit-aware freshness ceiling (F-4): renamed units (age_days,
+  # recency_hours) get their own 24h ceiling, not the minutes one.
+  defp freshness_ceiling_minutes(m) do
+    cond do
+      String.contains?(m, "second") -> @freshness_ceiling_seconds
+      String.contains?(m, "hour") -> 24
+      String.contains?(m, "day") -> 1
+      true -> @freshness_ceiling_minutes
+    end
+  end
+
   # F-3: a *permissive* (non-vacuous but weak) check — a ratio floor
   # below 0.9/90%, staleness beyond 24h, or an error/size allowance
   # above the vacuity ceilings. Registering one weakens the quality
@@ -506,9 +501,19 @@ defmodule OmegaHost.DataMesh.Certifier do
     m = String.downcase(metric)
     percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
     ratio? = Enum.any?(@ratio_fragments, &String.contains?(m, &1))
-    freshness_ceiling = if String.contains?(m, "second"), do: @freshness_ceiling_seconds, else: @freshness_ceiling_minutes
-    freshness? = String.contains?(m, "freshness") or String.ends_with?(m, "_minutes") or String.ends_with?(m, "_seconds") or String.ends_with?(m, "_age") or String.contains?(m, "staleness")
-    count? = m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or String.contains?(m, "row_count") or String.contains?(m, "record_count")
+    freshness_ceiling = freshness_ceiling_minutes(m)
+    freshness? =
+      String.contains?(m, "freshness") or String.contains?(m, "staleness") or
+        String.contains?(m, "recency") or String.contains?(m, "age") or
+        String.ends_with?(m, "_minutes") or String.ends_with?(m, "_seconds") or
+        String.ends_with?(m, "_hours") or String.ends_with?(m, "_days") or
+        String.ends_with?(m, "_hour") or String.ends_with?(m, "_day")
+
+    count? =
+      m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or
+        String.contains?(m, "row_count") or String.contains?(m, "record_count") or
+        String.contains?(m, "error") or String.contains?(m, "defect") or
+        String.contains?(m, "bad_row") or String.contains?(m, "invalid")
     large? = String.contains?(m, "bytes") or String.contains?(m, "size")
 
     cond do
@@ -518,6 +523,10 @@ defmodule OmegaHost.DataMesh.Certifier do
       count? and op in ["<=", "<"] -> t > @count_ceiling
       large? and op in ["<=", "<"] -> t > @large_ceiling
       op in ["<=", "<"] -> t > @count_ceiling
+      # F-4: a weak floor on any other (renamed/novel) metric is
+      # permissive too — a renamed ratio floor (e.g. yield >= 0.5)
+      # must not evade the ratio-floor rule by name alone.
+      op in [">=", ">"] and not count? and not large? and not freshness? -> t <= 1
       true -> false
     end
   end
@@ -562,10 +571,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
-    da = :crypto.hash(:sha256, a)
-    db = :crypto.hash(:sha256, b)
-    Enum.zip(:binary.bin_to_list(da), :binary.bin_to_list(db))
-    |> Enum.reduce(0, fn {x, y}, acc -> :erlang.bor(acc, :erlang.bxor(x, y)) end) == 0
+    :crypto.hash_equal(:crypto.hash(:sha256, a), :crypto.hash(:sha256, b))
   rescue
     _ -> false
   end
@@ -748,30 +754,14 @@ defmodule OmegaHost.DataMesh.Certifier do
   while earning the verifier stamp. Operators must configure an
   independent trusted measurer instead.
   """
+  # F-11: no shared mutable measurement cache — concurrent certify
+  # calls raced the single-entry Agent slot and could serve stale
+  # results. Recompute per call (data is hashed/bound elsewhere).
   def default_measurer(data, checks) when is_binary(data) and data != "" do
-    key =
-      try do
-        {:crypto.hash(:sha256, data), :crypto.hash(:sha256, :erlang.term_to_binary(checks))}
-      rescue
-        _ -> nil
-      end
-
-    result =
-      case key && measure_cache_get(key) do
-        {:ok, result} -> result
-        _ -> compute_default_measurer(data, checks)
-      end
-
-    if key && !freshness_result?(result), do: measure_cache_put(key, result)
-    result
+    compute_default_measurer(data, checks)
   rescue
     _ -> :error
   end
-
-  defp freshness_result?({:ok, m}) when is_map(m),
-    do: Map.has_key?(m, "freshness_minutes") or Map.has_key?(m, "freshness")
-
-  defp freshness_result?(_), do: false
 
   def default_measurer(_, _), do: :error
 
@@ -1077,7 +1067,7 @@ defmodule OmegaHost.DataMesh.Certifier do
           source == :app_env
       end
 
-    derived or probe_default_derived?(fun, data, checks, requested)
+    derived or probe_default_derived?(fun, data, checks, requested, source)
   rescue
     _ -> source == :app_env
   end
@@ -1088,7 +1078,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # rows: a wrapper preserving default deltas (by any offset) is
   # still default-derived, while constant test doubles (zero delta)
   # and independent measurers (different deltas) are not flagged.
-  defp probe_default_derived?(fun, _data, checks, requested) when is_function(fun) do
+  defp probe_default_derived?(fun, _data, checks, requested, source) when is_function(fun) do
     metrics = Enum.filter(requested, &(&1 not in @identity_metrics))
 
     if metrics == [] do
@@ -1112,8 +1102,24 @@ defmodule OmegaHost.DataMesh.Certifier do
               abs(dc[k] - dd[k]) > 0
           end)
 
-        compared != [] and
-          Enum.all?(compared, fn k -> abs((cand_c[k] - cand_d[k]) - (dc[k] - dd[k])) <= 0.05 end)
+        delta_derived =
+          compared != [] and
+            Enum.all?(compared, fn k -> abs((cand_c[k] - cand_d[k]) - (dc[k] - dd[k])) <= 0.05 end)
+
+        # F-1: a named app-env wrapper inverting/clamping
+        # default_measurer/2 output preserves no delta, but it
+        # disagrees with the known ground truth of the synthetic
+        # clean/dirty probes (clean completeness is 1.0, dirty is
+        # 0.5, clean freshness ~0). App-env trust requires agreeing
+        # with that ground truth on every comparable metric.
+        ground_truth_bad =
+          source == :app_env and compared != [] and
+            Enum.any?(compared, fn k ->
+              abs(cand_c[k] - dc[k]) > probe_tolerance(k, dc[k]) or
+                abs(cand_d[k] - dd[k]) > probe_tolerance(k, dd[k])
+            end)
+
+        delta_derived or ground_truth_bad
       else
         _ -> false
       end
@@ -1122,7 +1128,19 @@ defmodule OmegaHost.DataMesh.Certifier do
     _ -> false
   end
 
-  defp probe_default_derived?(_, _, _, _), do: false
+  defp probe_default_derived?(_, _, _, _, _), do: false
+
+  defp probe_tolerance(metric, value) do
+    m = String.downcase(to_string(metric))
+
+    cond do
+      String.contains?(m, "fresh") or String.contains?(m, "stale") or
+          String.contains?(m, "age") or String.contains?(m, "recency") -> 10.0
+      String.contains?(m, "byte") or String.contains?(m, "size") -> max(1.0, abs(value) * 0.02)
+      String.contains?(m, "count") or String.contains?(m, "error") -> 0.0
+      true -> max(0.02, abs(value) * 0.02)
+    end
+  end
 
   defp stringify_meas(m), do: Map.new(m, fn {k, v} -> {to_string(k), v} end)
 
@@ -1982,13 +2000,22 @@ defmodule OmegaHost.DataMesh.Certifier do
 
       # F-40: expected hashes derive independently from caller opts /
       # input content hashes — never copied from the cert just minted.
+      # F-7: present-but-empty content derives a present-but-invalid
+      # expected hash ("" sentinel, kept by drop_absent_expected/3 as
+      # :invalid) — never silently absent when content was supplied.
       expected_data =
-        if opt_present?(opts, :expected_data_hash), do: opts[:expected_data_hash], else: hash_or_nil(input["data_content"])
+        cond do
+          opt_present?(opts, :expected_data_hash) -> opts[:expected_data_hash]
+          is_map(input) and Map.has_key?(input, "data_content") -> hash_or_nil(input["data_content"]) || ""
+          true -> nil
+        end
 
       expected_schema =
-        if opt_present?(opts, :expected_schema_hash),
-          do: opts[:expected_schema_hash],
-          else: hash_or_nil(input["schema_content"])
+        cond do
+          opt_present?(opts, :expected_schema_hash) -> opts[:expected_schema_hash]
+          is_map(input) and Map.has_key?(input, "schema_content") -> hash_or_nil(input["schema_content"]) || ""
+          true -> nil
+        end
 
       land_opts =
         if seams_allowed?() do

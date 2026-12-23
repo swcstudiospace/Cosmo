@@ -59,9 +59,11 @@ defmodule OmegaHost.DataMesh.EnabledPlaneTest do
         "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64)
       })
 
-    # Ref-only row (no checks/content to screen) requires approval.
+    # F-6: ref-only row (no checks/content to screen) is not
+    # permissive by default — the registrar token alone suffices
+    # and the insert proceeds to the plane (fails closed there).
     assert {:error, why0} = Registry.insert_contract(contract, registrar_token: "enabled-test-registrar")
-    assert why0 =~ "contract approval"
+    assert why0 =~ "not registered"
 
     Application.put_env(:omega_host, :data_mesh_contract_approval_token, "approval-secret")
     on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_contract_approval_token) end)

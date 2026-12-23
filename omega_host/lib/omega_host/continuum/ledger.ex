@@ -31,7 +31,9 @@ defmodule OmegaHost.Continuum.Ledger do
   defp database, do: Keyword.get(cfg(), :database, "kanbanos_bridge")
   defp role, do: Keyword.get(cfg(), :role, "omega_plane")
 
-  defp password do
+  # F-8: private, tuple-returning by contract — the only caller is
+  # do_query/1 below, which pattern-matches {:ok, pw} | {:error, _}.
+  defp password_result do
     path =
       System.get_env("OMEGA_DATABEND_PASSWORD_PATH") ||
         Keyword.get(cfg(), :password_path, "~/.omega-bridge/databend-omega.pass")
@@ -75,7 +77,7 @@ defmodule OmegaHost.Continuum.Ledger do
   end
 
   defp do_query(sql) do
-    with {:ok, pw} <- password() do
+    with {:ok, pw} <- password_result() do
     body =
       Jason.encode!(%{
         sql: sql,

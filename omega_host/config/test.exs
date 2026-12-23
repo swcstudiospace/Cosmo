@@ -25,6 +25,8 @@ config :phoenix,
 # env runs the OTP layer with the plane clients disabled.
 config :omega_host, OmegaHost.Continuum.Ledger, enabled: false
 config :omega_host, :data_mesh_allow_test_seams, true
+# F-5: fixed test-only proof secret (app-env only, no ephemeral Agent).
+config :omega_host, :data_mesh_certifier_secret, "data-mesh-test-certifier-secret"
 config :omega_host, OmegaHost.Continuum.Flow, enabled: false
 config :omega_host, OmegaHost.Continuum.Reconciler, enabled: false
 

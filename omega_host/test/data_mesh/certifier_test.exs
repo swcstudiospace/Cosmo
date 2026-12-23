@@ -732,4 +732,49 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     assert cert["detail"]["measurements_trusted"] == false
     assert cert["verdict"] == "fail"
   end
+
+  # F-1: named app-env wrapper inverting default_measurer output
+  # preserves no delta but disagrees with synthetic ground truth.
+  def invert_measurer(data, checks) do
+    {:ok, m} = Certifier.default_measurer(data, checks)
+
+    {:ok,
+     m
+     |> Map.update("completeness_ratio", 0.5, &(1.0 - &1))
+     |> Map.update("completeness", 0.5, &(1.0 - &1))
+     |> Map.update("error_count", 0, &max(&1 - 1, 0))}
+  end
+
+  test "F-1: named inverting app-env wrapper is untrusted" do
+    Application.put_env(:omega_host, :data_mesh_measurement_fun, &invert_measurer/2)
+    on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_measurement_fun) end)
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
+    cert = Certifier.certify(Map.put(input(), "data_content", data), node_id: @node)
+    assert cert["detail"]["measurements_trusted"] == false
+    assert cert["verdict"] == "fail"
+  end
+
+  test "F-4: renamed metrics (age_days, defects, bad_rows, score) are vacuous/permissive" do
+    assert Certifier.vacuous_check?(%{"metric" => "age_days", "op" => "<=", "threshold" => 36_500})
+    assert Certifier.vacuous_check?(%{"metric" => "defects", "op" => "<=", "threshold" => 100_000})
+    assert Certifier.vacuous_check?(%{"metric" => "bad_rows", "op" => "<=", "threshold" => 999_999})
+    assert Certifier.vacuous_check?(%{"metric" => "score", "op" => ">=", "threshold" => 0})
+    assert Certifier.permissive_check?(%{"metric" => "recency_hours", "op" => "<=", "threshold" => 999_999})
+    assert Certifier.permissive_check?(%{"metric" => "score", "op" => ">=", "threshold" => 0.5})
+    assert Certifier.permissive_check?(%{"metric" => "quality_score", "op" => "<=", "threshold" => 1_000_000_000})
+  end
+
+  test "F-2: weak direct checks are screened even when content checks are strong" do
+    strong = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99}]})
+
+    assert_raise ArgumentError, ~r/vacuous/, fn ->
+      OmegaHost.DataMesh.Registry.contract_row(%{
+        "contract_id" => "c-1", "product_id" => "orders", "dataset" => "events", "version" => 1,
+        "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64),
+        "checks" => [%{"name" => "w", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0}],
+        "contract_content" => strong
+      })
+    end
+  end
 end

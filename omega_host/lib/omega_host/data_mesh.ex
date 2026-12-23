@@ -264,13 +264,13 @@ defmodule OmegaHost.DataMesh do
     is_binary(token) and token != "" and is_binary(supplied) and secure_compare(supplied, token)
   end
 
-  defp secure_compare(a, b) do
-    da = :crypto.hash(:sha256, a)
-    db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+  defp secure_compare(a, b) when is_binary(a) and is_binary(b) do
+    :crypto.hash_equal(:crypto.hash(:sha256, a), :crypto.hash(:sha256, b))
   rescue
     _ -> false
   end
+
+  defp secure_compare(_, _), do: false
 
   # F-53/F-59/F-75: explicit test-only opt-in (app env + :test build,
   # mirroring Registry.test_seams_allowed?/0), never inferred from a
@@ -470,8 +470,12 @@ defmodule OmegaHost.DataMesh do
       type == "LAND" ->
         {:refused, "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
 
-      not (land_authorized?(opts) or registrar_authorized?(opts)) ->
-        {:refused, "transition authorization required: a land/registrar credential is required for every data-mesh event"}
+      # F-10: GATE_APPROVE requires the land credential specifically
+      # — a registrar holder who registered a contract must not
+      # self-approve its gates (separation of duties, as in land/3).
+      not (land_authorized?(opts) or
+             (registrar_authorized?(opts) and type not in ["GATE_APPROVE"])) ->
+        {:refused, "transition authorization required: a land credential is required for GATE_APPROVE; a land/registrar credential for every other data-mesh event"}
 
       not Ledger.enabled?() ->
         {:refused, "data-mesh ledger plane is disabled: registration/ownership cannot be verified"}

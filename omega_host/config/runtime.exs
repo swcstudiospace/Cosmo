@@ -41,6 +41,18 @@ end
 if config_env() == :dev do
   if secret = System.get_env("DATA_MESH_CERTIFIER_SECRET") do
     config :omega_host, :data_mesh_certifier_secret, secret
+  else
+    # F-9: on an enabled dev plane every live certification fails
+    # closed without a proof secret — fail loudly at boot instead
+    # of silently at certification time.
+    ledger_cfg = Application.get_env(:omega_host, OmegaHost.Continuum.Ledger, [])
+
+    if Keyword.get(ledger_cfg, :enabled, true) do
+      raise """
+      environment variable DATA_MESH_CERTIFIER_SECRET is missing but the data-mesh ledger plane is enabled in dev.
+      Live certifications would fail closed with empty proofs; configure a durable secret or disable the ledger plane.
+      """
+    end
   end
 end
 
