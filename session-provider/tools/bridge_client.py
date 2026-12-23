@@ -65,11 +65,15 @@ def load_claim_token(dispatch_id):
 
 
 def host_exec_secret():
-    """F-2: the wrapper-held HMAC secret (host_exec.py only). Env
-    overrides are seat-controlled and never trusted for the secret."""
-    override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
-    path = Path(override) if override else _run_dir() / "host-exec-token"
+    """F-2/F-45: the wrapper-held HMAC secret (host_exec.py only).
+    The secret-file env override is seat-controlled and is IGNORED
+    here, exactly as the docstring always claimed; the path is the
+    run dir's host-exec-token, and a group/other-accessible file is
+    refused (mode 600), mirroring server-side load_host_exec_secret."""
+    path = _run_dir() / "host-exec-token"
     try:
+        if path.stat().st_mode & 0o077:
+            return ""
         return path.read_text().strip()
     except OSError:
         return ""

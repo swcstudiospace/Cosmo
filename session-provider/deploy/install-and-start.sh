@@ -6,6 +6,17 @@
 set -euo pipefail
 BASE="${KBRIDGE_BASE:-$HOME/workspace/harness/kanbanos-bridge}"
 mkdir -p "$BASE/run" "$BASE/logs"
+# F-49: resolve the package src from THIS component checkout
+# (deploy/ sits beside src/), falling back to a $BASE mirror only
+# when the checkout layout is absent — never assume $BASE/src.
+_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "$BASE")"
+if [ -d "$_SCRIPT_DIR/../src/muse_session_provider" ]; then
+  SRC_DIR="$(cd "$_SCRIPT_DIR/.." && pwd)/src"
+elif [ -d "$BASE/session-provider/src/muse_session_provider" ]; then
+  SRC_DIR="$BASE/session-provider/src"
+else
+  SRC_DIR="$BASE/src"
+fi
 
 # ---------------------------------------------------------------------------
 # Wave-2 deployment modes (features 38/39/40):
@@ -102,7 +113,7 @@ canary() {
     set +a
     KBRIDGE_PORT="$port" KBRIDGE_LINK_ENABLED=0 \
     KBRIDGE_TAILNET_IP="" KBRIDGE_RUN_DIR="$BASE/run" \
-    PYTHONPATH="$BASE/src" \
+    PYTHONPATH="$SRC_DIR" \
     KBRIDGE_LAUNCHER="${KBRIDGE_LAUNCHER:-$BASE/bridge.py}" \
       python3 -m muse_session_provider.server
   ) >"$canary_log" 2>&1 &
@@ -201,8 +212,15 @@ TUNNEL_HOST="$(python3 -c "from urllib.parse import urlparse; import os; print(u
   echo "KBRIDGE_LINK_HOST=$LINK_HOST"
   echo "KBRIDGE_LINK_PORT=443"
   echo "KBRIDGE_LINK_PATH=/bridge/v1"
-  echo "PYTHONPATH=$BASE/src"
-  echo "KBRIDGE_LAUNCHER=${KBRIDGE_LAUNCHER:-$BASE/bridge.py}"
+  echo "PYTHONPATH=$SRC_DIR"
+  # F-49: only bind a launcher that exists; a phantom bridge.py path
+  # made the service exit 78 with nothing started. The host launcher
+  # is VM-provided — warn loudly when it is absent instead.
+  if [ -f "${KBRIDGE_LAUNCHER:-$BASE/bridge.py}" ]; then
+    echo "KBRIDGE_LAUNCHER=${KBRIDGE_LAUNCHER:-$BASE/bridge.py}"
+  else
+    echo "WARNING: no host launcher at ${KBRIDGE_LAUNCHER:-$BASE/bridge.py} — muse_session_provider.server will refuse to serve (78) until the host bridge launcher is installed" >&2
+  fi
   if [ -n "$LINK_TLS_NAME" ]; then
     echo "KBRIDGE_LINK_TLS_NAME=$LINK_TLS_NAME"
   fi

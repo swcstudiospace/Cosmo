@@ -60,10 +60,19 @@ def seat_contract_check():
     if not contract.exists():
         contract = home / "SEAT-CONTRACT.md"
     if not gen.exists() or not contract.exists():
-        # F-31: no fallback to the code-shipped package text — it
-        # always contains the verbs, so it can never detect a
-        # missing/tampered generator in exactly the deployments it
-        # fell back for. Absent files fail closed (False).
+        # F-46: a pip/minimal install ships SEAT-CONTRACT.md as
+        # package data but no tools/generate_seat.py tree; refusing
+        # there 503s every seat route forever and makes the package
+        # copy dead code. Fall back to the package-local contract —
+        # but VERIFY its verbs, so a tampered/short copy still fails
+        # closed. An explicit MSEAT_CONTRACT_HOME override is honoured
+        # strictly (no package fallback) and stays fail-closed.
+        if not os.environ.get("MSEAT_CONTRACT_HOME", "").strip():
+            pkg = Path(__file__).resolve().parent / "SEAT-CONTRACT.md"
+            if pkg.exists():
+                _text = pkg.read_text(errors="replace")
+                _missing = [v for v in SEAT_VERBS if v not in _text]
+                return (not _missing), _missing
         missing = [n for n, p in (("generate_seat.py", gen),
                                   ("SEAT-CONTRACT.md", contract))
                    if not p.exists()]

@@ -91,18 +91,28 @@ def main(argv):
     allowed = {a.strip() for a in DEFAULT_ALLOWLIST.split(",")
                if a.strip()}
     joined = " ".join(cmd).lower()
-    _default_run = str(Path.home() / "workspace" / "harness"
+    # F-44: defended dirs are anchored on trusted, non-seat-controlled
+    # locations — the uid's real home from the password database
+    # (never seat-set $HOME / Path.home()) and this script's own
+    # tree — with the env-derived candidates kept only as EXTRA
+    # defended dirs. Fake KBRIDGE_* paths can no longer un-defend
+    # the real bridge run dir.
+    try:
+        import pwd as _pwd
+        _trusted_home = _pwd.getpwuid(os.getuid()).pw_dir
+    except Exception:
+        _trusted_home = "/nonexistent"
+    _default_run = str(Path(_trusted_home) / "workspace" / "harness"
                        / "kanbanos-bridge" / "run")
-    _home_run = str(Path(os.environ.get(
-        "KBRIDGE_HOME", str(Path.home() / "workspace" / "harness"
-                            / "kanbanos-bridge"))) / "run")
+    _script_run = str(Path(__file__).resolve().parent.parent / "run")
+    _home_run = _default_run
     # F-12: defend every plausible run dir, not only the seat- (or
     # launcher-) supplied KBRIDGE_RUN_DIR: a fake KBRIDGE_RUN_DIR
     # must not un-defend the real bridge home, and the real secret
     # file's directory is defended too.
     _defended = []
-    for _cand in (os.environ.get("KBRIDGE_RUN_DIR", ""), _home_run,
-                  _default_run,
+    for _cand in (_script_run, os.environ.get("KBRIDGE_RUN_DIR", ""),
+                  _home_run, _default_run,
                   str(Path(os.environ.get(
                       "KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()).parent)
                   if os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
@@ -129,8 +139,16 @@ def main(argv):
         # read run/); root-safe via _path_within (F-12).
         return any(_path_within(ap, d) or _path_within(d, ap)
                    for d in defended_dirs)
+    # F-53/F-44: the inherited cwd is an implicit search root for
+    # pattern-only rg/grep — refuse when cwd is a defended dir, is
+    # inside one, or is an ancestor of one (recursive search would
+    # read run/ tokens), even with no explicit path argv.
+    _cwd_real = os.path.realpath(os.getcwd())
+    _cwd_refused = any(_path_within(_cwd_real, d)
+                       or _path_within(d, _cwd_real)
+                       for d in defended_dirs)
     if tool not in allowed or any(_arg_refuses(a) for a in cmd[1:]) \
-            or "/" in cmd[0]:
+            or "/" in cmd[0] or _cwd_refused:
         print(f"host_exec: command refused by allowlist/denylist: {tool}",
               file=sys.stderr)
         return 70
@@ -164,7 +182,8 @@ def main(argv):
               "command NOT run (fail-closed)", file=sys.stderr)
         return 70
     child_env = {"PATH": SAFE_PATH,
-                 "HOME": os.environ.get("HOME", "/tmp"),
+                 # F-53: fixed HOME — never the seat-process HOME.
+                 "HOME": "/tmp",
                  "LANG": os.environ.get("LANG", "C.UTF-8"),
                  "TMPDIR": "/tmp"}
     try:

@@ -9,7 +9,10 @@ After=network.target
 Environment=HOME=/home/hatch
 Environment=KBRIDGE_HOME=/home/hatch/workspace/harness/kanbanos-bridge
 Environment=KBRIDGE_PORT=18743
-Environment=PYTHONPATH=/home/hatch/workspace/harness/kanbanos-bridge/src
+Environment=PYTHONPATH=/home/hatch/workspace/harness/kanbanos-bridge/session-provider/src
+# Host-provided legacy launcher (composition root binding the plane/
+# flow adapters); absent in a bare repo checkout — server.py fails
+# closed (78) with a clear message until the host bridge is present.
 Environment=KBRIDGE_LAUNCHER=/home/hatch/workspace/harness/kanbanos-bridge/bridge.py
 EnvironmentFile=-/home/hatch/workspace/harness/kanbanos-bridge/run/bridge.env
 WorkingDirectory=/home/hatch/workspace/harness/kanbanos-bridge

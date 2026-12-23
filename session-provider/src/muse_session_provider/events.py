@@ -31,11 +31,24 @@ from .xml_hooks import xml_event_envelope
 
 PLANE = None  # Ledger adapter — bound by bind_host()
 NATS = None   # Flow adapter — bound by bind_host()
+import contextvars as _ctxvars
+# F-47/F-48: per-instance adapters ride a contextvar (set by
+# ProviderService.handle_post) so two instances never overwrite
+# each other's module globals; explicit plane=/nats= args win,
+# the bind_host globals are the last fallback.
+PLANE_CTX = _ctxvars.ContextVar("provider_plane", default=None)
+NATS_CTX = _ctxvars.ContextVar("provider_nats", default=None)
 
-def emit_event(dispatch_id, cls, author, payload):
-    """Append a session/event record: Databend row + JetStream publish."""
+def emit_event(dispatch_id, cls, author, payload, plane=None, nats=None):
+    """Append a session/event record: Databend row + JetStream publish.
+    plane/nats thread the caller's instance adapters (F-47/F-48);
+    None falls back to the bind_host module globals."""
+    _plane = plane if plane is not None else (
+        PLANE_CTX.get() if PLANE_CTX.get() is not None else PLANE)
+    _nats = nats if nats is not None else (
+        NATS_CTX.get() if NATS_CTX.get() is not None else NATS)
     with STORE_LOCK:
-        rows = PLANE.rows(
+        rows = _plane.rows(
             f"SELECT max(seq) AS m FROM events WHERE dispatch_id='{sql_escape(dispatch_id)}'")
         seq = int((rows[0][0] if rows and rows[0][0] is not None else 0)) + 1
         ts = now_iso()
@@ -47,11 +60,11 @@ def emit_event(dispatch_id, cls, author, payload):
         payload.setdefault("schema_version", "1")
         payload["xml"] = xml_event_envelope(
             dispatch_id, cls, author, seq, ts, payload)
-        PLANE.query(
+        _plane.query(
             "INSERT INTO events VALUES ("
             f"'{sql_escape(dispatch_id)}',{seq},'{sql_escape(cls)}','{sql_escape(author)}',"
             f"'{sql_escape(json.dumps(payload))}','{ts}')", database=DB_NAME)
-    ack = NATS.js_publish(f"kb.event.{dispatch_id}",
+    ack = _nats.js_publish(f"kb.event.{dispatch_id}",
                           {"dispatch_id": dispatch_id, "seq": seq, "class": cls,
                            "author": author, "payload": payload, "ts": ts})
     # Reverse-dial delivery rides THIS publish: the link consumes

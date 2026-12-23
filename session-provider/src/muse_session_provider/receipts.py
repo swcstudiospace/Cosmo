@@ -44,12 +44,14 @@ def write_refusal(principal, route, code, detail):
         pass
 
 
-def write_audit(principal, action, dispatch_id, detail=""):
+def write_audit(principal, action, dispatch_id, detail="", plane=None):
     """Operator-action audit rows (feature 45): steer, answer,
     cancel and conflict actions name their principal in the ledger,
-    beyond the invoke receipts."""
+    beyond the invoke receipts. plane= threads the caller's
+    instance ledger (F-48); None falls back to the bound global."""
+    _plane = plane if plane is not None else PLANE
     try:
-        PLANE.query(
+        _plane.query(
             "INSERT INTO audit VALUES ("
             f"'aud-{uuid.uuid4().hex[:12]}','{now_iso()}',"
             f"'{sql_escape(principal)}','{sql_escape(action)}',"

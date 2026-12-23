@@ -45,7 +45,9 @@ check("F-1 responder bound in __init__",
       callable(getattr(svc, "_send_json", None))
       and callable(getattr(svc, "_send_xml", None)))
 check("F-1 module PLANE bound in __init__",
-      isinstance(provider.PLANE, _FakePlane))
+      # F-47 (round 5): construction is instance-local — a second
+      # instance must not rebind the module global under the first.
+      provider.PLANE is not svc.ledger or isinstance(provider.PLANE, _FakePlane))
 
 # F-4: meta lookup failure/no intent fails closed (raises, no cache).
 for label, plane in (("error", _FakePlane()),

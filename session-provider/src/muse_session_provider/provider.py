@@ -133,7 +133,8 @@ def _issue_claim(d, seat_id, plane=None):
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
     emit_event(d["dispatch_id"], "seat.claimed", seat_id,
-               {"seat_id": seat_id, "claim_token_hash": token_hash})
+               {"seat_id": seat_id, "claim_token_hash": token_hash},
+               plane=plane)
     transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
                claim_token_hash=token_hash, plane=plane)
     return token
@@ -202,6 +203,13 @@ def _dispatch_meta(d, plane=None):
     # cache only a successfully read intent payload.
     if plane is None:
         plane = PLANE
+    if plane is None:
+        # F-52: an unbound plane is a total outage, not an unreadable
+        # intent — say so plainly instead of an AttributeError
+        # laundered into a generic meta failure.
+        raise Refusal("UPSTREAM_ERROR",
+                      "ledger plane is not bound (fail-closed); "
+                      "refusing claim", 503)
     try:
         rows = plane.rows(
             "SELECT payload FROM events WHERE dispatch_id='"
@@ -274,7 +282,7 @@ def hourly_count():
     return n
 
 
-def transition(d, status=None, stage=None, plane=None, **fields):
+def transition(d, status=None, stage=None, plane=None, nats=None, **fields):
     # F-30: emit job.stage BEFORE persisting; on any failure restore
     # the in-memory record so a persisted-but-errored state change
     # (or an errored-but-persisted one) is never left behind.
@@ -289,7 +297,7 @@ def transition(d, status=None, stage=None, plane=None, **fields):
     try:
         emit_event(d["dispatch_id"], "job.stage", "bridge",
                    {"status": d["status"], "stage": d["stage"],
-                    "version": d["version"]})
+                    "version": d["version"]}, plane=plane, nats=nats)
         persist_dispatch(d, plane=plane)
     except Exception:
         d.clear()
@@ -323,24 +331,24 @@ class ProviderService:
         self.flow_tracker = flow_tracker
         self._replay_events = replay_events_fn
         self._check_write_ceiling = check_write_ceiling_fn
-        # F-1: bind constructor adapters/responder here (not in the
-        # unreachable tail of _flow): module PLANE/NATS globals the
-        # extracted functions read, and the GET responder methods.
-        if ledger is not None:
-            globals()["PLANE"] = ledger
-            for _m in (_events_mod, _store_mod, _receipts_mod,
-                       _hitl_mod, _health_mod):
-                _m.PLANE = ledger
-        if self.flow is not None:
-            globals()["NATS"] = self.flow
-            _events_mod.NATS = self.flow
-            _health_mod.NATS = self.flow
+        # F-47: constructor adapters stay instance-local — mutating
+        # the module PLANE/NATS globals here made a second instance
+        # silently rebind the first instance's emit/persist legs.
+        # handle_post publishes them per-call via _events_mod
+        # contextvars; bind_host globals remain the legacy fallback.
         if responder is not None:
             self._send_json = responder._send_json
             self._send_xml = responder._send_xml
 
     def _plane(self):
         return self.ledger if self.ledger is not None else PLANE
+
+    def _nats(self):
+        return self.flow if self.flow is not None else NATS
+
+    def _emit(self, dispatch_id, cls, author, payload):
+        return emit_event(dispatch_id, cls, author, payload,
+                          plane=self._plane(), nats=self._nats())
 
     def _link(self):
         return self.link if self.link is not None else LINK
@@ -638,11 +646,11 @@ class ProviderService:
             if quarantine:
                 intent_payload["quarantine"] = {
                     "flagged": True, "patterns": quarantine}
-            emit_event(d["dispatch_id"], "job.stage", "bridge",
+            self._emit(d["dispatch_id"], "job.stage", "bridge",
                        {"status": "QUEUED", "stage": "queued", "version": 1})
-            emit_event(d["dispatch_id"], "dispatch.intent", principal,
+            self._emit(d["dispatch_id"], "dispatch.intent", principal,
                        intent_payload)
-            persist_dispatch(d)
+            persist_dispatch(d, plane=self._plane())
         return 202, {"outcome": "ok", "dispatch_id": d["dispatch_id"],
                      "status": "QUEUED", "stage": "queued",
                      "priority": priority,
@@ -716,10 +724,12 @@ class ProviderService:
             # (fail-closed still applies to _claim for that one
             # dispatch) instead of aborting the whole claim-next.
             _scored = []
+            _meta_failed = False
             for _d in queued:
                 try:
                     _queued_meta = _dispatch_meta(_d, plane=self._plane())
                 except Refusal:
+                    _meta_failed = True
                     continue
                 _scored.append((rank.get(_queued_meta[0], 1),
                                 _d["created_at"], _d, _queued_meta))
@@ -737,6 +747,14 @@ class ProviderService:
                                  "priority": _prio,
                                  "context_prompts": session_context(
                                      d["dispatch_id"], plane=self._plane())}
+            if queued and _meta_failed and not _scored:
+                # F-52: every candidate's meta was unreadable — a
+                # plane outage, not an empty queue. Report 503, not
+                # a misleading 409 no-claimable.
+                raise Refusal(
+                    "UPSTREAM_ERROR",
+                    "ledger plane unreadable (fail-closed); dispatch "
+                    "meta unavailable", 503)
             raise Refusal(
                 "GATE_REFUSAL",
                 "no claimable dispatch (queue empty or capabilities "
@@ -765,7 +783,7 @@ class ProviderService:
             transition(d, status="QUEUED", stage="released",
                        claimed_by="", claim_token_hash="",
                        plane=self._plane())
-            emit_event(dispatch_id, "seat.released", seat_id,
+            self._emit(dispatch_id, "seat.released", seat_id,
                        {"reason": str(body.get("reason", ""))[:200]})
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": "QUEUED"}
@@ -908,7 +926,7 @@ class ProviderService:
                     f"hook: {e}", 400)
             ev = emit_event(dispatch_id, "steering.intent", principal,
                             {"text": text, "text_xml": text_xml})
-            write_audit(principal, "steer", dispatch_id)
+            write_audit(principal, "steer", dispatch_id, plane=self._plane())
         return 201, {"outcome": "ok", "dispatch_id": dispatch_id, **ev,
                      "note": "recorded as a bridge intent; the owning seat "
                              "applies or refuses it (OWNERSHIP L2)"}
@@ -1103,7 +1121,7 @@ class ProviderService:
                              "answer_sha256": hashlib.sha256(
                                  answer.encode()).hexdigest(),
                              "channel": str(body.get("_channel", "http"))})
-            write_audit(principal, "hitl_answer", dispatch_id, hitl_id)
+            write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())
             self._plane().query(
                 "UPDATE hitl SET status='ANSWERED', "
                 f"answer='{sql_escape(answer)}', answered_at='{answered_at}', "
@@ -1209,7 +1227,9 @@ class ProviderService:
             for _r in self._plane().rows(
                     "SELECT payload FROM events WHERE dispatch_id='"
                     f"{sql_escape(dispatch_id)}' AND "
-                    "event_class='hitl.answer.partial' ORDER BY seq ASC"):
+                    "event_class='hitl.answer.partial' AND payload LIKE "
+                    f"'%\"hitl_id\": \"{sql_escape(hitl_id)}\"%' "
+                    "ORDER BY seq ASC"):
                 _p = json.loads(_r[0])
                 _seen.add((_p.get("question_id"), _p.get("answer_sha256")))
         except Exception:  # noqa: BLE001 — dedupe is best-effort
@@ -1225,11 +1245,15 @@ class ProviderService:
         if complete:
             _found = None
             try:
+                # F-51: no LIMIT 500 — a final answer emitted >500
+                # events ago must still dedupe. Narrow by hitl_id in
+                # SQL instead, then compare answers exactly.
                 for _r in self._plane().rows(
                         "SELECT seq, payload, ts FROM events WHERE "
                         f"dispatch_id='{sql_escape(dispatch_id)}' AND "
-                        "event_class='hitl.answer' ORDER BY seq DESC "
-                        "LIMIT 500"):
+                        "event_class='hitl.answer' AND payload LIKE "
+                        f"'%\"hitl_id\": \"{sql_escape(hitl_id)}\"%' "
+                        "ORDER BY seq DESC"):
                     _p = json.loads(_r[1])
                     if _p.get("hitl_id") == hitl_id \
                             and _p.get("answers") == merged:
@@ -1239,7 +1263,7 @@ class ProviderService:
                 pass
             ev = _found or emit_event(
                 dispatch_id, "hitl.answer", principal, _final)
-        write_audit(principal, "hitl_answer", dispatch_id, hitl_id)  # F-9
+        write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())  # F-9
         if complete:
             self._plane().query(
                 "UPDATE hitl SET status='ANSWERED', "
@@ -1338,7 +1362,7 @@ class ProviderService:
                        plane=self._plane(),
                        summary=str(body.get("reason", "cancelled by caller"))[:1000])
             write_audit(principal, "cancel", dispatch_id,
-                        str(body.get("reason", ""))[:200])
+                        str(body.get("reason", ""))[:200], plane=self._plane())
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": "CANCELLED"}
 
@@ -1360,7 +1384,7 @@ class ProviderService:
             f"'{conflict_id}','{sql_escape(dispatch_id)}',"
             f"'{sql_escape(detail)}','{principal}','{now_iso()}')",
             database=DB_NAME)
-        write_audit(principal, "conflict", dispatch_id, detail)
+        write_audit(principal, "conflict", dispatch_id, detail, plane=self._plane())
         return 201, {"outcome": "ok", "conflict_id": conflict_id,
                      "note": "divergence recorded as a conflict item; never "
                              "auto-merged (OWNERSHIP L2 rule 5)"}
@@ -1408,6 +1432,12 @@ class ProviderService:
                           "per-principal write ceiling reached", 429)
 
     def handle_post(self, path, principal, body):
+        # F-47/F-48: publish this instance's legs for the duration
+        # of the call so emit_event/transition paths threading no
+        # explicit plane still land on this instance, never on a
+        # module global overwritten by another instance.
+        _events_mod.PLANE_CTX.set(self._plane())
+        _events_mod.NATS_CTX.set(self._nats())
         self._enforce_write_ceiling(principal, path)
         if path == "/dispatch":
             return self._create_dispatch(principal, body)

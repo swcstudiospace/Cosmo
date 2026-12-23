@@ -37,6 +37,19 @@ def load_tokens():
     out = {}
     for principal, path in TOKEN_FILES.items():
         try:
+            # F-50: a token file is a credential only at mode 600 and
+            # owned by this uid (or root); anything else — a seat-
+            # plantable group/other-readable or foreign-owned file —
+            # mints no principal.
+            _st = path.lstat()
+            import stat as _stat
+            if _stat.S_ISLNK(_st.st_mode) or (_st.st_mode & 0o077) \
+                    or _st.st_uid not in (os.geteuid(), 0):
+                log(f"auth DEGRADED: token file {path} is a symlink, "
+                    f"group/other-accessible, or not owned by the "
+                    f"service uid; refusing it (must be a 600 "
+                    f"service-owned regular file)")
+                continue
             tok = path.read_text().strip()
         except OSError:
             log(f"auth DEGRADED: token file missing for principal "
@@ -55,8 +68,10 @@ def load_host_exec_secret():
     separate file the seat tools never read; host_exec.py alone
     presents signatures made with it. Empty when unprovisioned —
     callers fail closed."""
-    override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
-    path = Path(override) if override else RUN / "host-exec-token"
+    # F-45: no env override on either side — a seat-controlled
+    # KBRIDGE_HOST_EXEC_SECRET_FILE must never redefine the
+    # provenance secret the server verifies against.
+    path = RUN / "host-exec-token"
     try:
         if path.stat().st_mode & 0o077:
             log(f"host-exec secret file {path} is group/other accessible; "
