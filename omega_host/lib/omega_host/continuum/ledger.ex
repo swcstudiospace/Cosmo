@@ -306,6 +306,161 @@ defmodule OmegaHost.Continuum.Ledger do
     end
   end
 
+
+  # ------------------------------------------------------------------
+  # Receipt reads + the receipt check (Wave 5: the harness's layer-2
+  # LAND guard and the desk's lead_receipt_check share this validator)
+
+  @doc """
+  One receipt row by id: `{:ok, map} | :none | {:error, _}`.
+  """
+  def fetch_receipt(receipt_id) do
+    if enabled?() do
+      case query(
+             "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
+               "FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}"
+           ) do
+        {:ok, [[id, ts, correlation, caller, tool, outcome, detail] | _]} ->
+          {:ok,
+           %{
+             "receipt_id" => id,
+             "ts" => ts,
+             "correlation_id" => correlation,
+             "caller" => caller,
+             "tool" => tool,
+             "outcome" => outcome,
+             "detail" => detail
+           }}
+
+        {:ok, []} ->
+          :none
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:error, :ledger_disabled}
+    end
+  end
+
+  @doc """
+  The receipt check (the host's form of `lead_receipt_check`): a
+  `ledger://receipts/<id>` ref passes only when it resolves AND the
+  row it resolves to is a real receipt — a tool and an outcome, both
+  present. A verdict value alone never passes; the row must exist.
+  """
+  def receipt_check(ref) when is_binary(ref) do
+    case resolve_evidence(ref) do
+      {:ok, receipt_id} ->
+        case fetch_receipt(receipt_id) do
+          {:ok, %{"tool" => tool, "outcome" => outcome} = receipt}
+          when is_binary(tool) and tool != "" and is_binary(outcome) and outcome != "" ->
+            {:ok, receipt}
+
+          {:ok, _} ->
+            {:error, "receipt fails validation: tool/outcome missing"}
+
+          :none ->
+            {:error, "receipt row vanished after resolve"}
+
+          {:error, _} = error ->
+            error
+        end
+
+      :unresolvable ->
+        {:error, "evidence ref does not resolve"}
+    end
+  end
+
+  def receipt_check(_), do: {:error, "evidence ref does not resolve"}
+
+  @doc "Receipts under one correlation, newest first."
+  def receipts_for_correlation(correlation, limit \\ 100) do
+    case query(
+           "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
+             "FROM continuum_receipts WHERE correlation_id = #{lit(correlation)} " <>
+             "ORDER BY ts DESC LIMIT #{limit}"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &receipt_row/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "The newest receipts in the ledger, newest first."
+  @doc """
+  The newest receipts whose id starts with `prefix` (the K13
+  telemetry read-back path: prefix "tele-").
+  """
+  def recent_receipts_by_prefix(prefix, limit \\ 50) do
+    case query(
+           "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
+             "FROM continuum_receipts WHERE receipt_id LIKE " <>
+             lit(to_string(prefix) <> "%") <> " ORDER BY ts DESC LIMIT #{limit}"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &receipt_row/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  def recent_receipts(limit \\ 50) do
+    case query(
+           "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
+             "FROM continuum_receipts ORDER BY ts DESC LIMIT #{limit}"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &receipt_row/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp receipt_row([id, ts, correlation, caller, tool, outcome, detail]) do
+    %{
+      "receipt_id" => id,
+      "ts" => ts,
+      "correlation_id" => correlation,
+      "caller" => caller,
+      "tool" => tool,
+      "outcome" => outcome,
+      "detail" => detail
+    }
+  end
+
+  @doc "All registered graphs."
+  def graphs do
+    case query(
+           "SELECT graph_id, title, owner, kernel_version, machine_version, created_at " <>
+             "FROM continuum_graphs ORDER BY graph_id"
+         ) do
+      {:ok, rows} ->
+        {:ok,
+         Enum.map(rows, fn [id, title, owner, kernel, machine, created] ->
+           %{
+             "graph_id" => id,
+             "title" => title,
+             "owner" => owner,
+             "kernel_version" => kernel,
+             "machine_version" => machine,
+             "created_at" => created
+           }
+         end)}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc "Ledger table counts — the durable journal's shape."
+  def counts do
+    tables = ["continuum_graphs", "continuum_transitions", "continuum_snapshots", "continuum_receipts"]
+
+    Enum.reduce_while(tables, {:ok, %{}}, fn table, {:ok, acc} ->
+      case query("SELECT count() FROM " <> table) do
+        {:ok, [[n] | _]} -> {:cont, {:ok, Map.put(acc, table, to_int(n))}}
+        {:ok, []} -> {:cont, {:ok, Map.put(acc, table, 0)}}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
   defp to_int(n) when is_integer(n), do: n
   defp to_int(n) when is_float(n), do: trunc(n)
   defp to_int(n) when is_binary(n), do: String.to_integer(n)

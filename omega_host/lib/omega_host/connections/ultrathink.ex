@@ -10,7 +10,7 @@ defmodule OmegaHost.Connections.Ultrathink do
   adaptation for the estate's `administrator` SSH user): key material
   never enters this process, is never logged, and never leaves the
   host. The admitted scope is the connector's 9 planning-loop tools;
-  this wave's live read is `ultrathink_sessions`.
+  Wave 4's live read is `ultrathink_sessions`; Wave 5 adds `call_tool/2` for the kept Ultrathink reads over the same surface.
   """
 
   alias OmegaHost.Connections
@@ -64,6 +64,73 @@ defmodule OmegaHost.Connections.Ultrathink do
       {:error, e} -> {:error, "ultrathink_sessions exec exit #{e.exit}: #{e.output}"}
     end
   end
+
+
+  @doc """
+  Call any of the connector's 9 admitted planning-loop tools by name
+  (Wave 5 — the kept Ultrathink reads ride this). Same surface, same
+  key discipline as `read/0`: the key is extracted inside the shell
+  pipeline and never enters this process. Returns `{:ok, summary}`
+  where the summary is the result's structured content when the
+  server provides it, else a truncated text form — the server's own
+  answer, labelled with the tool that produced it.
+  """
+  def call_tool(name, arguments) when is_binary(name) and is_map(arguments) do
+    payload =
+      Jason.encode!(%{
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: %{name: name, arguments: arguments}
+      })
+
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-connections-ultrathink-call-#{System.unique_integer([:positive])}.json"
+      )
+
+    File.write!(path, payload)
+    url = Connections.cfg(:ultrathink_url, "https://127.0.0.1:8795/mcp")
+
+    script =
+      "KEY=$(sudo -n grep \"^ULTRATHINK_CONNECTOR_KEY=\" #{@env_file} | cut -d= -f2-); " <>
+        "sudo -n curl -s -m 90 #{@tls_flags} -X POST #{url} " <>
+        "-H 'Content-Type: application/json' " <>
+        "-H 'Accept: application/json, text/event-stream' " <>
+        "-H \"x-connector-key: $KEY\" -d @#{path}"
+
+    result = Exec.shell(script, 120)
+    File.rm(path)
+
+    case result do
+      {:ok, out} -> parse_call(name, out)
+      {:error, e} -> {:error, "#{name} exec exit #{e.exit}: #{e.output}"}
+    end
+  end
+
+  @doc "Parse a generic tools/call response (pure). Prefers structured content."
+  def parse_call(name, body) do
+    with {:ok, rpc} <- decode_rpc(body),
+         :ok <- check_rpc_error(rpc) do
+      summarise_call(name, rpc)
+    end
+  end
+
+  defp summarise_call(name, %{"result" => %{"structuredContent" => %{"error" => error} = structured}}) do
+    {:error, "#{name}: tool error #{inspect(error)} — #{inspect(structured["errors"] || structured["detail"] || "")}"}
+  end
+
+  defp summarise_call(name, %{"result" => %{"structuredContent" => structured}})
+       when is_map(structured) do
+    {:ok, Map.put(structured, "tool", name)}
+  end
+
+  defp summarise_call(name, %{"result" => %{"content" => [%{"type" => "text", "text" => text} | _]}}) do
+    {:ok, %{"tool" => name, "text" => String.slice(text, 0, 1000)}}
+  end
+
+  defp summarise_call(name, _other), do: {:error, "#{name}: unexpected result shape"}
 
   @doc """
   Parse the `ultrathink_sessions` MCP response (plain JSON or

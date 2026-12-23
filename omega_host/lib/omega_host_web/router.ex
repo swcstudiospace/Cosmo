@@ -29,6 +29,27 @@ defmodule OmegaHostWeb.Router do
 
     # The five connections (Wave 4): status, live probes (each
     # recorded in the continuum), and the supervision kill proof.
+    # The harness surface (Wave 5): continuum operations in the
+    # kernel vocabulary, the HITL relay's answer leg, the kept
+    # tools, skills-as-data, Swarm workpools, the dispatch-wait.
+    post "/harness/op", HarnessController, :op
+    post "/harness/gate-answer", HarnessController, :gate_answer
+    get "/harness/graphs", HarnessController, :graphs
+    get "/harness/node", HarnessController, :node
+    get "/harness/receipts", HarnessController, :receipts
+    get "/harness/health", HarnessController, :health
+    get "/tools", HarnessController, :tools
+    post "/tools/run", HarnessController, :run_tool
+    get "/skills", HarnessController, :skills
+    get "/skills/*name", HarnessController, :skill
+    post "/workpool/open", HarnessController, :workpool_open
+    post "/workpool/claim", HarnessController, :workpool_claim
+    post "/workpool/block", HarnessController, :workpool_block
+    post "/workpool/release", HarnessController, :workpool_release
+    post "/workpool/complete", HarnessController, :workpool_complete
+    post "/dispatch-wait", HarnessController, :dispatch_wait
+    get "/dispatch-wait", HarnessController, :dispatch_wait_status
+
     get "/connections", ConnectionController, :index
     post "/connections/probe", ConnectionController, :probe
     post "/connections/kill", ConnectionController, :kill

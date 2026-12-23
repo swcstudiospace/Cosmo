@@ -1,0 +1,895 @@
+{
+ "carry_version": "1.0.0",
+ "carried_in": "omega-prime-rewrite W5 (skills as data, keep-list D1-D6)",
+ "count": 111,
+ "entries": [
+  {
+   "id": "commands/omega-audit",
+   "name": "omega-audit",
+   "pack": "commands",
+   "path": "commands/omega-audit.md",
+   "sha256": "d884b3dd645e78cdc42a028db1f48c37e556abc70de3ccc6e5eafef6ac1471ea",
+   "bytes": 554
+  },
+  {
+   "id": "commands/omega-commands",
+   "name": "omega-commands",
+   "pack": "commands",
+   "path": "commands/omega-commands.md",
+   "sha256": "509cad95919d812de2ec8e320eab42892cdab8e0f899bef05297d8e31fcf3cbf",
+   "bytes": 637
+  },
+  {
+   "id": "commands/omega-desk",
+   "name": "omega-desk",
+   "pack": "commands",
+   "path": "commands/omega-desk.md",
+   "sha256": "5db4939858ae6ca5d6fb87cb98de44190a3fce1657a042d509657bc38030bcb0",
+   "bytes": 554
+  },
+  {
+   "id": "commands/omega-desk-bootstrap",
+   "name": "omega-desk-bootstrap",
+   "pack": "commands",
+   "path": "commands/omega-desk-bootstrap.md",
+   "sha256": "76c0f7e11ce3f8a16ed832fbec2addaa08cd5236d9b11f28a1d93cce3d8dadf5",
+   "bytes": 689
+  },
+  {
+   "id": "commands/omega-desk-doctor",
+   "name": "omega-desk-doctor",
+   "pack": "commands",
+   "path": "commands/omega-desk-doctor.md",
+   "sha256": "1d152d548b2d272706a192fc7e091f0756f1f0bd4f6727cd2e91edc8a842f7ae",
+   "bytes": 662
+  },
+  {
+   "id": "commands/omega-desk-gateway",
+   "name": "omega-desk-gateway",
+   "pack": "commands",
+   "path": "commands/omega-desk-gateway.md",
+   "sha256": "48697659df9eb4773b97416f8b557f57a6650abf89c4b413465b0737c9c48573",
+   "bytes": 683
+  },
+  {
+   "id": "commands/omega-desk-lead",
+   "name": "omega-desk-lead",
+   "pack": "commands",
+   "path": "commands/omega-desk-lead.md",
+   "sha256": "b08a084f983b7df79ed29a6df005450bff28ec4cb1004ba58e8b455f6cc4afdb",
+   "bytes": 673
+  },
+  {
+   "id": "commands/omega-doctor",
+   "name": "omega-doctor",
+   "pack": "commands",
+   "path": "commands/omega-doctor.md",
+   "sha256": "deb9ca1f08461b34c328f16eb967ce030450f8e9978e137362ae10b5cbc5abac",
+   "bytes": 535
+  },
+  {
+   "id": "commands/omega-gates",
+   "name": "omega-gates",
+   "pack": "commands",
+   "path": "commands/omega-gates.md",
+   "sha256": "1c3fa3f224d0b9fed70e6a6161e530d57e69cc5134a6a3dfe4cbaaf045439f5c",
+   "bytes": 531
+  },
+  {
+   "id": "commands/omega-help",
+   "name": "omega-help",
+   "pack": "commands",
+   "path": "commands/omega-help.md",
+   "sha256": "34efe3fd49d9e3a8e77552e83836849f2da79c2aa0670bbdc64bc42048335b36",
+   "bytes": 528
+  },
+  {
+   "id": "commands/omega-lead-pack",
+   "name": "omega-lead-pack",
+   "pack": "commands",
+   "path": "commands/omega-lead-pack.md",
+   "sha256": "0c5e01fd4b17411ae467872f288496b7778b718d0dc786927b0747d03a39d829",
+   "bytes": 651
+  },
+  {
+   "id": "commands/omega-recall",
+   "name": "omega-recall",
+   "pack": "commands",
+   "path": "commands/omega-recall.md",
+   "sha256": "bfc44ed4ef880741383c3c94ba8b5146cf87af0b3ee7a2906b890a87121c0bd3",
+   "bytes": 579
+  },
+  {
+   "id": "commands/omega-retain",
+   "name": "omega-retain",
+   "pack": "commands",
+   "path": "commands/omega-retain.md",
+   "sha256": "5d3212e89ba7757ed4c9bf89997f847ac78471645422bb40223cab8d22df13dc",
+   "bytes": 583
+  },
+  {
+   "id": "commands/omega-roster",
+   "name": "omega-roster",
+   "pack": "commands",
+   "path": "commands/omega-roster.md",
+   "sha256": "1ae384d125a7d5b5bff834612c952b89fe6e2b5aa117084a23886148efff3eb5",
+   "bytes": 539
+  },
+  {
+   "id": "commands/omega-security-secrets-handling",
+   "name": "omega-security-secrets-handling",
+   "pack": "commands",
+   "path": "commands/omega-security-secrets-handling.md",
+   "sha256": "c0731c1e7e41918c868d3e98a1300b91eb07579200c20ec687e2e39c02de5ad6",
+   "bytes": 705
+  },
+  {
+   "id": "commands/omega-security-supply-chain",
+   "name": "omega-security-supply-chain",
+   "pack": "commands",
+   "path": "commands/omega-security-supply-chain.md",
+   "sha256": "dfb7aca7a7590e7f95f3e34ef9c0cd503e2f73d620cf492f09fe6fdb6de60bad",
+   "bytes": 698
+  },
+  {
+   "id": "commands/omega-ultrathink-routine",
+   "name": "omega-ultrathink-routine",
+   "pack": "commands",
+   "path": "commands/omega-ultrathink-routine.md",
+   "sha256": "de431c707b54d47fd92348e3235d06b871abc9a03fd4efc19c79d02d61b5b6b2",
+   "bytes": 726
+  },
+  {
+   "id": "commands/omega-ultrathink-skill",
+   "name": "omega-ultrathink-skill",
+   "pack": "commands",
+   "path": "commands/omega-ultrathink-skill.md",
+   "sha256": "7531e4874ac85bf45486d02361d432681cebf5311c25910c225702fec7677cec",
+   "bytes": 719
+  },
+  {
+   "id": "commands/omega-verification-receipts",
+   "name": "omega-verification-receipts",
+   "pack": "commands",
+   "path": "commands/omega-verification-receipts.md",
+   "sha256": "9c257878befdb0af82f9f1fb28e487607bfb71f9d25ea35fa15753d677093334",
+   "bytes": 718
+  },
+  {
+   "id": "core/android",
+   "name": "android",
+   "pack": "core",
+   "path": "core/android/SKILL.md",
+   "sha256": "8843bba4ff2d7c13f9f86f2672675204e1d49b86c57958dc5213908abf0d3fdd",
+   "bytes": 6507
+  },
+  {
+   "id": "core/code-review",
+   "name": "code-review",
+   "pack": "core",
+   "path": "core/code-review/SKILL.md",
+   "sha256": "cb07e592a351cadfb16cadf1e6056b8aa0df6849fcb699e25f38532ae7e62739",
+   "bytes": 6459
+  },
+  {
+   "id": "core/contract-first-changes",
+   "name": "contract-first-changes",
+   "pack": "core",
+   "path": "core/contract-first-changes/SKILL.md",
+   "sha256": "3ce4f1776a792b189641c478aa11568eb4a337df4e1616f5d3f338cfbb159e62",
+   "bytes": 6260
+  },
+  {
+   "id": "core/debugging",
+   "name": "debugging",
+   "pack": "core",
+   "path": "core/debugging/SKILL.md",
+   "sha256": "b572db7d00dc1d17de31a2f8d7f569c02b25402a3800c54bb7f2769e930a4ab3",
+   "bytes": 6835
+  },
+  {
+   "id": "core/deno-typescript",
+   "name": "deno-typescript",
+   "pack": "core",
+   "path": "core/deno-typescript/SKILL.md",
+   "sha256": "5fab34e248c9b46a2748c3ebf74196d6bf98a83289e963d1262b59856c64d8e0",
+   "bytes": 6283
+  },
+  {
+   "id": "core/desk-bootstrap",
+   "name": "desk-bootstrap",
+   "pack": "core",
+   "path": "core/desk-bootstrap/SKILL.md",
+   "sha256": "a2d1a09147d3265a7b6e5c56a9d5b2b18f1e5bb99de2b35f51acdbfae7cbfda2",
+   "bytes": 9525
+  },
+  {
+   "id": "core/desk-doctor",
+   "name": "desk-doctor",
+   "pack": "core",
+   "path": "core/desk-doctor/SKILL.md",
+   "sha256": "8aef7e465172ce0b1105f7404b1cea31e03dfd3ee50fafcd13f94ac490167ca9",
+   "bytes": 5554
+  },
+  {
+   "id": "core/desk-gateway",
+   "name": "desk-gateway",
+   "pack": "core",
+   "path": "core/desk-gateway/SKILL.md",
+   "sha256": "7161853fd0bce02e97031c5d82ec3a5532c5842f4e5b485f7abd9b677df2698a",
+   "bytes": 11185
+  },
+  {
+   "id": "core/getting-started",
+   "name": "getting-started",
+   "pack": "core",
+   "path": "core/getting-started/SKILL.md",
+   "sha256": "55ec14705950943747dd84014862359111c08a4b60a085154f1f83339d5a3b9e",
+   "bytes": 4762
+  },
+  {
+   "id": "core/gotxcot-uplift",
+   "name": "gotxcot-uplift",
+   "pack": "core",
+   "path": "core/gotxcot-uplift/SKILL.md",
+   "sha256": "be804fa5c0b97ddaf0cda8d45944596814d079a89aa7d6a46ee14a34cfee91c8",
+   "bytes": 11198
+  },
+  {
+   "id": "core/greptile-merge-gate",
+   "name": "greptile-merge-gate",
+   "pack": "core",
+   "path": "core/greptile-merge-gate/SKILL.md",
+   "sha256": "eaed4aaa75a6dfad9520e7a2e398a00da44c82632db6e8bffc90f5464dbaf9a4",
+   "bytes": 2990
+  },
+  {
+   "id": "core/hindsight-memory",
+   "name": "hindsight-memory",
+   "pack": "core",
+   "path": "core/hindsight-memory/SKILL.md",
+   "sha256": "82cd4b367c59c2609c6be184c421a479a65f8325a0a10d7cb098ad2859d4b3ce",
+   "bytes": 10285
+  },
+  {
+   "id": "core/ios",
+   "name": "ios",
+   "pack": "core",
+   "path": "core/ios/SKILL.md",
+   "sha256": "c7c847d470a8ce825acf0fd85a4bf1f3c7da9db8b3ddd2b9254b4d8a0e6df3aa",
+   "bytes": 6849
+  },
+  {
+   "id": "core/lead-pack",
+   "name": "lead-pack",
+   "pack": "core",
+   "path": "core/lead-pack/SKILL.md",
+   "sha256": "a26366713cd8a346dd9a077b045de5a6437cb47e65f03e7cc2c0723f41cf94bf",
+   "bytes": 1738
+  },
+  {
+   "id": "core/omega-commands",
+   "name": "omega-commands",
+   "pack": "core",
+   "path": "core/omega-commands/SKILL.md",
+   "sha256": "d4bb444bdc449165e0318ea16cbd8ead77a35b254d570274924da6f24243d615",
+   "bytes": 2616
+  },
+  {
+   "id": "core/omega-prime",
+   "name": "omega-prime",
+   "pack": "core",
+   "path": "core/omega-prime/SKILL.md",
+   "sha256": "72123fd845b68d5497a03c5869b1407b5271e277ba1917d944090c1d7ad17e04",
+   "bytes": 4014
+  },
+  {
+   "id": "core/python",
+   "name": "python",
+   "pack": "core",
+   "path": "core/python/SKILL.md",
+   "sha256": "21c50495cd85c4fa1097539e0036f85112c8e6753c69356ce63125ea0a8c57eb",
+   "bytes": 5673
+  },
+  {
+   "id": "core/ragflow-docs",
+   "name": "ragflow-docs",
+   "pack": "core",
+   "path": "core/ragflow-docs/SKILL.md",
+   "sha256": "076b944d8a36d98c9d9b8c14d5d050b930f254893f054be850b54ba2a972780d",
+   "bytes": 6544
+  },
+  {
+   "id": "core/railway-tailscale",
+   "name": "railway-tailscale",
+   "pack": "core",
+   "path": "core/railway-tailscale/SKILL.md",
+   "sha256": "6473ba6b71b0b7ce32fb4dae1e1d92149b409d6d0c9b28a60821878763cb21e0",
+   "bytes": 11296
+  },
+  {
+   "id": "core/remote-dev-machine",
+   "name": "remote-dev-machine",
+   "pack": "core",
+   "path": "core/remote-dev-machine/SKILL.md",
+   "sha256": "ddb0f821d5612c43c9d6e6613d51690f2f9aeea0911e35fb0e007a85a106dfac",
+   "bytes": 9251
+  },
+  {
+   "id": "core/rust",
+   "name": "rust",
+   "pack": "core",
+   "path": "core/rust/SKILL.md",
+   "sha256": "cb94e7a765e2958423d1f5d0c9592061e8a27bff85d0b611b3a47477870c4b73",
+   "bytes": 6057
+  },
+  {
+   "id": "core/security-secrets-handling",
+   "name": "security-secrets-handling",
+   "pack": "core",
+   "path": "core/security-secrets-handling/SKILL.md",
+   "sha256": "412f0968de2eab7b29941b03adae757299886d0c84bd3aec19363c50c34beabb",
+   "bytes": 6899
+  },
+  {
+   "id": "core/security-supply-chain",
+   "name": "security-supply-chain",
+   "pack": "core",
+   "path": "core/security-supply-chain/SKILL.md",
+   "sha256": "b39ea77595da84110bcb8f11973d81d03dbb49468233390e4e6bf70ca9e7ab88",
+   "bytes": 5873
+  },
+  {
+   "id": "core/terraform-k8s",
+   "name": "terraform-k8s",
+   "pack": "core",
+   "path": "core/terraform-k8s/SKILL.md",
+   "sha256": "aaa0427e4fd12810039683ee7aa7f501e2013d5ce2087c1f603dcf81bdc023cd",
+   "bytes": 6974
+  },
+  {
+   "id": "core/tool-packs",
+   "name": "tool-packs",
+   "pack": "core",
+   "path": "core/tool-packs/SKILL.md",
+   "sha256": "6df715570ee2a1f2b41569274f6a42f65712106a98c11c192450c94c3ffdba46",
+   "bytes": 10077
+  },
+  {
+   "id": "core/trackplan-dispatch",
+   "name": "trackplan-dispatch",
+   "pack": "core",
+   "path": "core/trackplan-dispatch/SKILL.md",
+   "sha256": "1d7684adb8e9bbfbcff71c50d2157e35fb5e71dcdab0aeba44461ec6f710b2ac",
+   "bytes": 15207
+  },
+  {
+   "id": "core/ultrathink",
+   "name": "ultrathink",
+   "pack": "core",
+   "path": "core/ultrathink/SKILL.md",
+   "sha256": "6b5d4f5b70d0d01043fc20052f7a1c1e12d9f9bd5e3b3e3b4bf44ab54e6d3f33",
+   "bytes": 3138
+  },
+  {
+   "id": "core/vercel",
+   "name": "vercel",
+   "pack": "core",
+   "path": "core/vercel/SKILL.md",
+   "sha256": "970630ce100b15abb382669a263d18d3682625e91a32b979cbc0f669db1a5b43",
+   "bytes": 6222
+  },
+  {
+   "id": "core/verification-receipts",
+   "name": "verification-receipts",
+   "pack": "core",
+   "path": "core/verification-receipts/SKILL.md",
+   "sha256": "37f757e919e5c2371502718f36f841a38d6e49bed43453aed06b1b0e7a395f2a",
+   "bytes": 8343
+  },
+  {
+   "id": "prime-agent/agent-message",
+   "name": "agent-message",
+   "pack": "prime-agent",
+   "path": "prime-agent/agent-message/SKILL.md",
+   "sha256": "5547aa6b0c2371edbe7fe4566e4942a663ef86d497254ef42a8ad24953aab3f0",
+   "bytes": 3050
+  },
+  {
+   "id": "prime-agent/agent-observe",
+   "name": "agent-observe",
+   "pack": "prime-agent",
+   "path": "prime-agent/agent-observe/SKILL.md",
+   "sha256": "73b1245849b93fd78fbddb8a43cd5756d8c5723dfe6c4dedb5e4b75b58eee664",
+   "bytes": 3533
+  },
+  {
+   "id": "prime-agent/attach-image",
+   "name": "attach-image",
+   "pack": "prime-agent",
+   "path": "prime-agent/attach-image/SKILL.md",
+   "sha256": "0939d6ecbfc71089f7802a9d8902298a3f88c34b2d11140ea553fcfa82812d8a",
+   "bytes": 1871
+  },
+  {
+   "id": "prime-agent/compact",
+   "name": "compact",
+   "pack": "prime-agent",
+   "path": "prime-agent/compact/SKILL.md",
+   "sha256": "25697c118cbc43364b072c0edde49cee995f6fe94e1f9ff72eaa81e8479eed25",
+   "bytes": 1844
+  },
+  {
+   "id": "prime-agent/edit",
+   "name": "edit",
+   "pack": "prime-agent",
+   "path": "prime-agent/edit/SKILL.md",
+   "sha256": "5e687f0d6fc45a48b5ffa7285e342e07b2595c00481c8dcd028c3a8932f67d90",
+   "bytes": 828
+  },
+  {
+   "id": "prime-agent/factory",
+   "name": "factory",
+   "pack": "prime-agent",
+   "path": "prime-agent/factory/SKILL.md",
+   "sha256": "98a29ad0261c1f11e14cbe2dc184476c23fd1682b008dd9f63175dbd7ec5082b",
+   "bytes": 3308
+  },
+  {
+   "id": "prime-agent/goal",
+   "name": "goal",
+   "pack": "prime-agent",
+   "path": "prime-agent/goal/SKILL.md",
+   "sha256": "da1694a20929517b59485e61e95ffcd292d67b30826155ba8a8831f9afd4dbf1",
+   "bytes": 2194
+  },
+  {
+   "id": "prime-agent/mcp",
+   "name": "mcp",
+   "pack": "prime-agent",
+   "path": "prime-agent/mcp/SKILL.md",
+   "sha256": "930f99ad79037b9b2080e9a737180470505c855799667b1d26ae4ded0615fb5a",
+   "bytes": 4471
+  },
+  {
+   "id": "prime-agent/prime-intellect",
+   "name": "prime-intellect",
+   "pack": "prime-agent",
+   "path": "prime-agent/prime-intellect/SKILL.md",
+   "sha256": "331d5ea7bed3d8d8132d36f9c053c4a45e23062adc0ce025aef57848cac9c5ca",
+   "bytes": 5117
+  },
+  {
+   "id": "prime-agent/refine",
+   "name": "refine",
+   "pack": "prime-agent",
+   "path": "prime-agent/refine/SKILL.md",
+   "sha256": "048b0e5a3df1d8d5b17ad2650d08956fd2fd92bf60f9d2d02430a87aca2e6173",
+   "bytes": 2076
+  },
+  {
+   "id": "prime-agent/rlm-heartbeat",
+   "name": "rlm-heartbeat",
+   "pack": "prime-agent",
+   "path": "prime-agent/rlm-heartbeat/SKILL.md",
+   "sha256": "021daa60f9e9a89d682eee8257703d8b34355d1e0d05124860e37db3e3117565",
+   "bytes": 2364
+  },
+  {
+   "id": "prime-agent/skill-creator",
+   "name": "skill-creator",
+   "pack": "prime-agent",
+   "path": "prime-agent/skill-creator/SKILL.md",
+   "sha256": "1d40998c697f2ecf46c76029c16a07f775c27d4875bb69a05ac4c4f089f680a3",
+   "bytes": 4947
+  },
+  {
+   "id": "prime-agent/websearch",
+   "name": "websearch",
+   "pack": "prime-agent",
+   "path": "prime-agent/websearch/SKILL.md",
+   "sha256": "bed4f728a68cd15de9190c98a82848a900f8b0cbb364147c75b7ce8986fad9c0",
+   "bytes": 957
+  },
+  {
+   "id": "prompts/bot-00-omega-prime",
+   "name": "bot-00-omega-prime",
+   "pack": "prompts",
+   "path": "prompts/bot-00-omega-prime.xml",
+   "sha256": "07ac761849682f50a0c38582264a3e7d213a61fb6d5ba89cce15701b5e128274",
+   "bytes": 14946
+  },
+  {
+   "id": "prompts/core-directives",
+   "name": "core-directives",
+   "pack": "prompts",
+   "path": "prompts/core-directives.xml",
+   "sha256": "746c2c7f03d5f08f9155077616c32d3a594623acf27085915643d3eadee4bda1",
+   "bytes": 14885
+  },
+  {
+   "id": "redteam/black-anti-forensics-refusal",
+   "name": "black-anti-forensics-refusal",
+   "pack": "redteam",
+   "path": "redteam/black-anti-forensics-refusal/SKILL.md",
+   "sha256": "6b683828114c19dec4e689f06decf0e10fbf81473894f31a03a06ea0a17baed2",
+   "bytes": 3943
+  },
+  {
+   "id": "redteam/black-attack-mapper",
+   "name": "black-attack-mapper",
+   "pack": "redteam",
+   "path": "redteam/black-attack-mapper/SKILL.md",
+   "sha256": "b324056bf8b06099a5d868ff88c98afcb9b1883a2135e3a7730d972800712aaa",
+   "bytes": 3434
+  },
+  {
+   "id": "redteam/black-beacon-cadence",
+   "name": "black-beacon-cadence",
+   "pack": "redteam",
+   "path": "redteam/black-beacon-cadence/SKILL.md",
+   "sha256": "b8a2c40525e9e4bcc21acf76818a02c9c3ba0c758548e4204c8e4d4d57809814",
+   "bytes": 3855
+  },
+  {
+   "id": "redteam/black-channel-costing",
+   "name": "black-channel-costing",
+   "pack": "redteam",
+   "path": "redteam/black-channel-costing/SKILL.md",
+   "sha256": "4d914351245989820ed2e87540323199a801835e1af36acd048d372309bf92aa",
+   "bytes": 3159
+  },
+  {
+   "id": "redteam/black-cover-audit",
+   "name": "black-cover-audit",
+   "pack": "redteam",
+   "path": "redteam/black-cover-audit/SKILL.md",
+   "sha256": "8a78b69709e46f5067a5c50153a1bd123091e29a69ea82c81058150c919c28f2",
+   "bytes": 4162
+  },
+  {
+   "id": "redteam/black-evasion-review",
+   "name": "black-evasion-review",
+   "pack": "redteam",
+   "path": "redteam/black-evasion-review/SKILL.md",
+   "sha256": "f065ba43f0cb0cce7a3d705d83f5b4d9ed55ecc2accbb6e97f45057b89792cf9",
+   "bytes": 3465
+  },
+  {
+   "id": "redteam/black-low-noise-recon",
+   "name": "black-low-noise-recon",
+   "pack": "redteam",
+   "path": "redteam/black-low-noise-recon/SKILL.md",
+   "sha256": "dcecfc6d80d6c0d4eb36a492452cb1793dcc8ed6bff21f743627bbc94fd1193d",
+   "bytes": 3299
+  },
+  {
+   "id": "redteam/black-noise-ledger",
+   "name": "black-noise-ledger",
+   "pack": "redteam",
+   "path": "redteam/black-noise-ledger/SKILL.md",
+   "sha256": "cf983baa6aac205ffa49c94f5ea6f1e289a9ddc7a26ae213fe599effdad1394a",
+   "bytes": 3408
+  },
+  {
+   "id": "redteam/black-phase-gate",
+   "name": "black-phase-gate",
+   "pack": "redteam",
+   "path": "redteam/black-phase-gate/SKILL.md",
+   "sha256": "5a643504b8c85a07bb91c1e4d45e6ead077aa9552c1481a79c1b12074b995d6a",
+   "bytes": 3738
+  },
+  {
+   "id": "redteam/black-probe-cadence",
+   "name": "black-probe-cadence",
+   "pack": "redteam",
+   "path": "redteam/black-probe-cadence/SKILL.md",
+   "sha256": "d095112d9484519f4a599f2305cb6e1d9f6457ae62e74a583579fe3f9d3853b2",
+   "bytes": 3628
+  },
+  {
+   "id": "redteam/black-specter",
+   "name": "black-specter",
+   "pack": "redteam",
+   "path": "redteam/black-specter/SKILL.md",
+   "sha256": "f9b4176f8a3da5c7deb90cd82dde15b476a55833f43b70e6bc4d52f052e6307b",
+   "bytes": 3108
+  },
+  {
+   "id": "redteam/black-stealth-router",
+   "name": "black-stealth-router",
+   "pack": "redteam",
+   "path": "redteam/black-stealth-router/SKILL.md",
+   "sha256": "db82eb55d770b828273940a73012ae087dd219eb7d21b7a98b6ab956cf1f9797",
+   "bytes": 3342
+  },
+  {
+   "id": "redteam/black-third-party-surface",
+   "name": "black-third-party-surface",
+   "pack": "redteam",
+   "path": "redteam/black-third-party-surface/SKILL.md",
+   "sha256": "3e849cc3b11c8d6be9901c0f9e9e167ab7765ed91ca02dede12000b31f635009",
+   "bytes": 4050
+  },
+  {
+   "id": "redteam/black-wraith",
+   "name": "black-wraith",
+   "pack": "redteam",
+   "path": "redteam/black-wraith/SKILL.md",
+   "sha256": "1eaaaaa5bb49480fcc4b6ab30c6a98d3c415dadf6e5ff64cdd67cd5bce22f025",
+   "bytes": 2712
+  },
+  {
+   "id": "redteam/blue-coverage-matrix",
+   "name": "blue-coverage-matrix",
+   "pack": "redteam",
+   "path": "redteam/blue-coverage-matrix/SKILL.md",
+   "sha256": "bd3f682912cddba8dbba8636b182b81728b088e14929ee901a0e32b938738d26",
+   "bytes": 3086
+  },
+  {
+   "id": "redteam/blue-deception-plan",
+   "name": "blue-deception-plan",
+   "pack": "redteam",
+   "path": "redteam/blue-deception-plan/SKILL.md",
+   "sha256": "17adbb33b67853be94cf503f5cac41e86d896309a9023a3971b9febbbc190dd0",
+   "bytes": 3966
+  },
+  {
+   "id": "redteam/blue-evict-plan",
+   "name": "blue-evict-plan",
+   "pack": "redteam",
+   "path": "redteam/blue-evict-plan/SKILL.md",
+   "sha256": "08be9bb4844f968f42be01ca5fa7654b05ce372f9fd8bd282aa91f6e801d71d2",
+   "bytes": 3831
+  },
+  {
+   "id": "redteam/blue-harden-map",
+   "name": "blue-harden-map",
+   "pack": "redteam",
+   "path": "redteam/blue-harden-map/SKILL.md",
+   "sha256": "6cac1895a444e8ff1fab80ef50328490e593a7fa6b35260dfae7e9274db1b2f2",
+   "bytes": 3459
+  },
+  {
+   "id": "redteam/blue-hunt-plan",
+   "name": "blue-hunt-plan",
+   "pack": "redteam",
+   "path": "redteam/blue-hunt-plan/SKILL.md",
+   "sha256": "4b6429b0288f490dfc9fb22c1a3bc84e2190fd96b360125e74a3ab74b0001950",
+   "bytes": 3771
+  },
+  {
+   "id": "redteam/blue-keyless-triage",
+   "name": "blue-keyless-triage",
+   "pack": "redteam",
+   "path": "redteam/blue-keyless-triage/SKILL.md",
+   "sha256": "56ed5a8184b28ad0c9c47e176a938165d6533ed47ad2c3f6d55cd52af51ad792",
+   "bytes": 3455
+  },
+  {
+   "id": "redteam/blue-logsource",
+   "name": "blue-logsource",
+   "pack": "redteam",
+   "path": "redteam/blue-logsource/SKILL.md",
+   "sha256": "54d3f69dca2cd980dba1d564de7bf8cb068322bf4163c443b401b0923eca647d",
+   "bytes": 3781
+  },
+  {
+   "id": "redteam/blue-ontology-drift",
+   "name": "blue-ontology-drift",
+   "pack": "redteam",
+   "path": "redteam/blue-ontology-drift/SKILL.md",
+   "sha256": "343ecd9dd8a05475a3107107c3833e349f46b6a381d48b01a885eafc2e40b594",
+   "bytes": 3463
+  },
+  {
+   "id": "redteam/blue-sentinel",
+   "name": "blue-sentinel",
+   "pack": "redteam",
+   "path": "redteam/blue-sentinel/SKILL.md",
+   "sha256": "82bde1f5b2c6f716b869e4cbbb8a53fa5544bdf32c6a7c379f3b85ca013fbcd4",
+   "bytes": 2887
+  },
+  {
+   "id": "redteam/blue-severity-check",
+   "name": "blue-severity-check",
+   "pack": "redteam",
+   "path": "redteam/blue-severity-check/SKILL.md",
+   "sha256": "4895efb09f3f8a00736485862e46b753bc6064d966ede674fdba9d57e792272d",
+   "bytes": 3615
+  },
+  {
+   "id": "redteam/blue-sigma-pack",
+   "name": "blue-sigma-pack",
+   "pack": "redteam",
+   "path": "redteam/blue-sigma-pack/SKILL.md",
+   "sha256": "a70fbb62a197facee2b513b4d618cd8545aa787330acc1a64358c7c0c47c98e8",
+   "bytes": 3625
+  },
+  {
+   "id": "redteam/blue-telemetry-deploy",
+   "name": "blue-telemetry-deploy",
+   "pack": "redteam",
+   "path": "redteam/blue-telemetry-deploy/SKILL.md",
+   "sha256": "a542743287b27aa0f9b0eddf579510415fe68aa66e69347f1eb531ee3efcfac7",
+   "bytes": 3740
+  },
+  {
+   "id": "redteam/blue-warden",
+   "name": "blue-warden",
+   "pack": "redteam",
+   "path": "redteam/blue-warden/SKILL.md",
+   "sha256": "5b4b0063dcf8b47dcd98e42cc8caea7d8aec6efe63f8646153bab0ea56118004",
+   "bytes": 3012
+  },
+  {
+   "id": "redteam/dark-purple",
+   "name": "dark-purple",
+   "pack": "redteam",
+   "path": "redteam/dark-purple/SKILL.md",
+   "sha256": "6fa4b56ea5e6982bd128991913a9ea8029d10673b12a1481262bc1f514380ef0",
+   "bytes": 4716
+  },
+  {
+   "id": "redteam/tempest-bootstrap",
+   "name": "tempest-bootstrap",
+   "pack": "redteam",
+   "path": "redteam/tempest-bootstrap/SKILL.md",
+   "sha256": "cd68332b58391cdcb305605352a3454c1459cd85c489e5e4009a3eebf65a87a5",
+   "bytes": 1741
+  },
+  {
+   "id": "redteam/tempest-memory",
+   "name": "tempest-memory",
+   "pack": "redteam",
+   "path": "redteam/tempest-memory/SKILL.md",
+   "sha256": "ef9099177350b32bc7980c0828b3fa2d081b1587edc8fad995180ce2ec400e98",
+   "bytes": 1545
+  },
+  {
+   "id": "redteam/tempest-mission",
+   "name": "tempest-mission",
+   "pack": "redteam",
+   "path": "redteam/tempest-mission/SKILL.md",
+   "sha256": "3af7778b1175f8e8d03a20b97d520d6f0362c5eff2d14787fe2d4ff26d4e0b0c",
+   "bytes": 1668
+  },
+  {
+   "id": "redteam/tempest-operators",
+   "name": "tempest-operators",
+   "pack": "redteam",
+   "path": "redteam/tempest-operators/SKILL.md",
+   "sha256": "02f0085302a7b8d656bde311116d8494b457c026f3f0396eeb14fdc03d934b6b",
+   "bytes": 1530
+  },
+  {
+   "id": "redteam/tempest-report",
+   "name": "tempest-report",
+   "pack": "redteam",
+   "path": "redteam/tempest-report/SKILL.md",
+   "sha256": "d4f4bb20520576a53bbdbb5ea373e511431b55396362e14ca5e9cd71110d60dd",
+   "bytes": 1324
+  },
+  {
+   "id": "redteam/tempest-run",
+   "name": "tempest-run",
+   "pack": "redteam",
+   "path": "redteam/tempest-run/SKILL.md",
+   "sha256": "2928bbbf1e4e7a89897e458c13cf6e411d7511df197ba790a1c0a8d0a0b83395",
+   "bytes": 2548
+  },
+  {
+   "id": "redteam/tempest-status",
+   "name": "tempest-status",
+   "pack": "redteam",
+   "path": "redteam/tempest-status/SKILL.md",
+   "sha256": "56c063635f66ffc938ee8d95d549ca0dc10f7ddbc683e5bb247ec9ade440700b",
+   "bytes": 1359
+  },
+  {
+   "id": "redteam/white-active-classifier",
+   "name": "white-active-classifier",
+   "pack": "redteam",
+   "path": "redteam/white-active-classifier/SKILL.md",
+   "sha256": "304b176c70ffca863a59c229530ad94dc908a74574828a29e1b2bb31f6f8e0d7",
+   "bytes": 4023
+  },
+  {
+   "id": "redteam/white-approval-receipt",
+   "name": "white-approval-receipt",
+   "pack": "redteam",
+   "path": "redteam/white-approval-receipt/SKILL.md",
+   "sha256": "7ba3b2afeff5add65999dec557b8e7b588f9ef03cfdd5301048135184ba67a83",
+   "bytes": 4351
+  },
+  {
+   "id": "redteam/white-arbiter",
+   "name": "white-arbiter",
+   "pack": "redteam",
+   "path": "redteam/white-arbiter/SKILL.md",
+   "sha256": "1ec45254644b5be9d49f8f23915ff8b31f34dbf944ce5dbf614476d656375d3d",
+   "bytes": 3326
+  },
+  {
+   "id": "redteam/white-auditor",
+   "name": "white-auditor",
+   "pack": "redteam",
+   "path": "redteam/white-auditor/SKILL.md",
+   "sha256": "6ecc9dbf01731611f022f12e39e1e151fa9d0ad2bf612e0ff9a0ed0c1d6d2bba",
+   "bytes": 3026
+  },
+  {
+   "id": "redteam/white-custody-trail",
+   "name": "white-custody-trail",
+   "pack": "redteam",
+   "path": "redteam/white-custody-trail/SKILL.md",
+   "sha256": "7fa6dac2fd3b6a06b0db090fe1c79e77d0f77b43a10efa0a6a6d2f8ea42207a9",
+   "bytes": 4047
+  },
+  {
+   "id": "redteam/white-orphan-evidence",
+   "name": "white-orphan-evidence",
+   "pack": "redteam",
+   "path": "redteam/white-orphan-evidence/SKILL.md",
+   "sha256": "5e95778083602eb21eeecfe4ea3bcd04670e72941d048fe0829b06e06cc4a656",
+   "bytes": 3617
+  },
+  {
+   "id": "redteam/white-report-coverage",
+   "name": "white-report-coverage",
+   "pack": "redteam",
+   "path": "redteam/white-report-coverage/SKILL.md",
+   "sha256": "5e89c2f360c3e399821d214c4573badf254a458b6cffe87b97f597261afd60d6",
+   "bytes": 4209
+  },
+  {
+   "id": "redteam/white-retest-criteria",
+   "name": "white-retest-criteria",
+   "pack": "redteam",
+   "path": "redteam/white-retest-criteria/SKILL.md",
+   "sha256": "a65362f2967eea5be1d51fb95d524172f6aa09069744968c01a34fb6261686c3",
+   "bytes": 4766
+  },
+  {
+   "id": "redteam/white-roe-parse",
+   "name": "white-roe-parse",
+   "pack": "redteam",
+   "path": "redteam/white-roe-parse/SKILL.md",
+   "sha256": "eed5d700cbb855e0a29e9835a71eff167b5c24b37c170d9cc5c38052dc5e7ec9",
+   "bytes": 5105
+  },
+  {
+   "id": "redteam/white-scope-match",
+   "name": "white-scope-match",
+   "pack": "redteam",
+   "path": "redteam/white-scope-match/SKILL.md",
+   "sha256": "8e1f23e668e491ba15be2e2322d136e7377119c8c0e623999b773b7e646cbf70",
+   "bytes": 4579
+  },
+  {
+   "id": "redteam/white-severity-replay",
+   "name": "white-severity-replay",
+   "pack": "redteam",
+   "path": "redteam/white-severity-replay/SKILL.md",
+   "sha256": "98b632196f54232dc7b54bd37e4ed62131632ff5d09c420099f19c6ca47a463e",
+   "bytes": 3964
+  },
+  {
+   "id": "redteam/white-verdict-stamp",
+   "name": "white-verdict-stamp",
+   "pack": "redteam",
+   "path": "redteam/white-verdict-stamp/SKILL.md",
+   "sha256": "74789b99d1e4042958b0f197cda5c622c7de87b7e65d34f1d6214acb11ae4ddf",
+   "bytes": 4113
+  },
+  {
+   "id": "roster/omega-prime",
+   "name": "omega-prime",
+   "pack": "roster",
+   "path": "roster/omega-prime.yaml",
+   "sha256": "a9a18dd6edbccf16f124a8899102d9e8c2f7d5f26abe3dd92618fe4cf0fa5b0c",
+   "bytes": 5729
+  }
+ ]
+}

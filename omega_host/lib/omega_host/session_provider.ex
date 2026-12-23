@@ -52,6 +52,44 @@ defmodule OmegaHost.SessionProvider do
     end
   end
 
+
+  @doc """
+  Submit one dispatch through the bridge surface and return its id
+  (Wave 5: the dispatch-wait surface submits through this same seam
+  — no second bridge client, no new route). Options: `tier`,
+  `reason`, `title`.
+  """
+  def submit(prompt, opts \\ []) do
+    url = base_url()
+    token = read_token()
+
+    body = %{
+      "contract_version" => "1.0.0",
+      "plugin_id" => "muse-session-provider",
+      "correlation_id" => "corr-omega-host-" <> unique(),
+      "idempotency_key" => "idem-omega-host-" <> unique(),
+      "caller" => %{"harness" => "omega-host-phoenix"},
+      "tool" => "session.dispatch",
+      "arguments" => %{
+        "prompt" => prompt,
+        "tier" => Keyword.get(opts, :tier, "ember"),
+        "reason" => Keyword.get(opts, :reason, "Omega Prime rewrite — dispatch-wait"),
+        "title" => Keyword.get(opts, :title, "omega-host dispatch-wait")
+      }
+    }
+
+    create_dispatch(url, token, body)
+  end
+
+  @doc "Fetch one dispatch's current meta from the bridge surface."
+  def fetch(dispatch_id) do
+    case http(:get, base_url() <> "/dispatch/" <> dispatch_id, read_token(), nil) do
+      {:ok, 200, meta} -> {:ok, meta}
+      {:ok, status, resp} -> {:error, {:status_http, status, resp}}
+      {:error, reason} -> {:error, {:status_transport, reason}}
+    end
+  end
+
   defp create_dispatch(url, token, body) do
     case http(:post, url <> "/dispatch", token, Jason.encode!(body)) do
       {:ok, status, resp} when status in 200..299 ->
@@ -113,6 +151,11 @@ defmodule OmegaHost.SessionProvider do
     end
   end
 
+  @doc "The dispatch's events from the bridge surface (after=0, limit 500)."
+  def fetch_events(dispatch_id) do
+    fetch_events(base_url(), read_token(), dispatch_id)
+  end
+
   defp fetch_events(url, token, dispatch_id) do
     case http(:get, url <> "/dispatch/" <> dispatch_id <> "/events?after=0&limit=500", token, nil) do
       {:ok, 200, %{"events" => events}} -> events
@@ -123,7 +166,8 @@ defmodule OmegaHost.SessionProvider do
 
   # The model's reply text: prefer an explicit result on the dispatch meta;
   # otherwise take the text of the last event that carries one.
-  defp extract_reply(meta, events) do
+  @doc "The model's reply text from a dispatch meta + events (W2 extraction, unchanged)."
+  def extract_reply(meta, events) do
     result_text =
       case meta do
         %{"result" => %{"text" => t}} -> t

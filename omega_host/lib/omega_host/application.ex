@@ -26,6 +26,9 @@ defmodule OmegaHost.Application do
       # admitted scope.
       {Registry, keys: :unique, name: OmegaHost.Connections.Registry},
       OmegaHost.Connections.Supervisor,
+      # The dispatch-wait surface (Wave 5): supervised waits on
+      # bridge dispatches, surfaced as continuum events.
+      OmegaHost.DispatchWait,
       # Start to serve requests, typically the last entry
       OmegaHostWeb.Endpoint
     ]
