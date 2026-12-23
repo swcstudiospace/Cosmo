@@ -1,10 +1,10 @@
 {
-  "briefHash": "387af2246d5083c59417513694c6a90f4ee80cabc0ed76881bf8f3105f2bddc5",
+  "briefHash": "a8021cf95666c234d4af63db79c830ca2952773445c9f9c656fad22d055c6613",
   "verdict": {
-    "briefHash": "387af2246d5083c59417513694c6a90f4ee80cabc0ed76881bf8f3105f2bddc5",
+    "briefHash": "a8021cf95666c234d4af63db79c830ca2952773445c9f9c656fad22d055c6613",
     "repo": "swcstudiospace/Cosmo",
     "pr": 202,
-    "headSha": "55471e50c5e5053f5fdc57c04044a21b7cc72196",
+    "headSha": "f058543b844dec624d7b57330021be834ae574b1",
     "round": 1,
     "score": {
       "score": 2,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "55471e50c5e5053f5fdc57c04044a21b7cc72196",
+        "headSha": "f058543b844dec624d7b57330021be834ae574b1",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex: Certifier.default_measurer/2 docstring calls it the shipped trusted measurer 'Wired as the app-env default in config/runtime.exs', but omega_host/conf",
-        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex: Certifier.default_measurer/2 docstring calls it the shipped trusted measurer 'Wired as the app-env default in config/runtime.exs', but omega_host/config/runtime.exs wires no measurer and warns one must be independent because default_measurer/2 derives all metrics solely from caller-supplied data_content; an operator following the docstring and wiring it as :data_mesh_measurement_fun lets a publisher/land-token holder self-attest fabricated measurements into a verifier-stamped LAND receipt.",
+        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1: count-metric and large-domain upper bounds are exempt from vacuity (the count clause handles only >=/>; the generic <=/< clause requi",
+        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1: count-metric and large-domain upper bounds are exempt from vacuity (the count clause handles only >=/>; the generic <=/< clause requires not count_metric? and not large_domain?), so a sole contract check such as error_count <= 1000000000000 or data_size_bytes <= 1000000000000000 passes the vacuous-contract gate and can certify a release on the schema/data/registered checks alone.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "55471e50c5e5053f5fdc57c04044a21b7cc72196",
+        "headSha": "f058543b844dec624d7b57330021be834ae574b1",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/data_mesh/certifier.ex: Certifier.certify/2 sets detail row_count from measurements[\"row_count\"] || measurements[\"record_count\"] with no non-negative-integer validation and c",
-        "body": "omega_host/lib/omega_host/data_mesh/certifier.ex: Certifier.certify/2 sets detail row_count from measurements[\"row_count\"] || measurements[\"record_count\"] with no non-negative-integer validation and cert_consistent?/2 never checks row_count, so a measurer returning a negative, float, string or otherwise inconsistent count gets that value proof-bound via cert_proof/1 (which includes detail row_count) into the receipt.",
+        "title": "Certifier.seed_evidence/3: recompute_contract_verified/2 calls to_string/1 on detail contract_sha256/contract_ref and downgrade_unregistered/1 uses %{c | 'result' => 'fail'}; a hand-built cert with a ",
+        "body": "Certifier.seed_evidence/3: recompute_contract_verified/2 calls to_string/1 on detail contract_sha256/contract_ref and downgrade_unregistered/1 uses %{c | 'result' => 'fail'}; a hand-built cert with a map/tuple hash or ref, or a contract-registered check lacking 'result', raises Protocol.UndefinedError/KeyError on the enabled plane instead of being downgraded to an error/self-scored outcome as forged certs are intended to be.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,16 +59,16 @@
         "id": "F-3",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "55471e50c5e5053f5fdc57c04044a21b7cc72196",
+        "headSha": "f058543b844dec624d7b57330021be834ae574b1",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
         },
-        "title": "If default_measurer/2 is wired as the trusted measurement fun, its measurements are computed solely from publisher-supplied data_content yet earn verifier trust: completeness uses only the union of ke",
-        "body": "If default_measurer/2 is wired as the trusted measurement fun, its measurements are computed solely from publisher-supplied data_content yet earn verifier trust: completeness uses only the union of keys present in the supplied rows (never schema/contract-expected columns), a row is an error only for blank values among its own present keys, and freshness uses the newest embedded timestamp only. A fabricated minimal payload therefore measures as complete, fresh and error-free, passes the registered contract checks with measurements_trusted=true, is proof-bound and stamped scorer_kind=verifier by seed_evidence/3, and LANDs. The docstring calling default_measurer/2 'the shipped trusted measurer' 'wired as the app-env default in config/runtime.exs' contradicts runtime.exs, which wires no measurer and warns one must be independent, inviting exactly this miswiring.\n\nChain: 1. Operator follows default_measurer/2 docstring and sets :data_mesh_measurement_fun to it (or adopts it as the shipped trusted measurer). 2. Publisher/land-token holder submits under an existing registered contract (e.g. completeness_ratio>=0.99, freshness_minutes<=60) a fabricated payload such as a single row [{\"id\":\"1\",\"at\":\"<now>\"}] omitting all other expected fields, or a mostly-stale bulk plus one now-timestamped row. 3. json_rows_stats/1 derives columns solely from keys present in those rows, so completeness=1.0 and error_count=0 despite omitted schema fields; no code validates rows against schema_content (schema is only hashed). 4. maybe_freshness/2 takes the maximum timestamp, so freshness_minutes is near 0. 5. derive_measurements/3 marks measurements_trusted=true because every requested metric is present; certify/2 hashes the same supplied content that certify_and_land_go derives expected hashes from, so all bindings pass self-consistently. 6. seed_evidence/3 stamps verifier, LandGuard and receipt checks pass, Driver LANDs the fabricated release with a verifier receipt attesting completeness/freshness never independently measured.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signals in same diff: default_measurer docstring claims app-env default wiring while config/runtime.exs states no default measurer is wired and one must be independent; json_rows_stats union-of-present-keys denominator; maybe_freshness newest-timestamp-only.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "vacuous_check?/1 exempts count metrics (error_count, row_count) and large-domain metrics (size/bytes) from any upper-bound vacuity clause, and contract registration performs no vacuity screening. A co",
+        "body": "vacuous_check?/1 exempts count metrics (error_count, row_count) and large-domain metrics (size/bytes) from any upper-bound vacuity clause, and contract registration performs no vacuity screening. A contract whose only quality check is an astronomical upper bound therefore certifies nothing yet passes certification with an honestly measured dirty payload.\n\nChain: 1. Publisher proposes a plausible-looking contract whose sole quality check is error_count <= 1000000000000 (or data_size_bytes <= 1000000000000000); the registrar registers it because register_contract/2 and Registry.insert_contract/2 hash and store it without vacuity screening. 2. Publisher submits a dirty payload under that registered contract version; the independent trusted measurer honestly reports its real error_count/byte_size, far below the astronomical bound for any feasible in-memory payload. 3. vacuous_check?/1 flags count lower bounds >= 0 but its generic upper-bound clause is guarded by 'not count_metric?' and excludes large_domain? metrics, so the check is not classified vacuous. 4. Schema-hash, data-hash and contract-registered mandatory checks pass, derive_measurements/3 marks measurements_trusted=true, the verdict is pass and proof-bound. 5. seed_evidence/3 stamps scorer_kind=verifier, LandGuard and Driver LAND the release despite the contract certifying no quality property.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: vacuous_check? comments acknowledge count metrics are non-negative so >= 0 can never fail, but no corresponding upper-bound clause exists for count or large-domain families unlike ratio, percent, freshness and generic families; register_contract/2 in data_mesh.ex performs no vacuity check at registration time.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -80,16 +80,16 @@
         "id": "F-4",
         "repo": "swcstudiospace/Cosmo",
         "pr": 202,
-        "headSha": "55471e50c5e5053f5fdc57c04044a21b7cc72196",
+        "headSha": "f058543b844dec624d7b57330021be834ae574b1",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
         },
-        "title": "vacuous_check?/1 flags meaningless lower bounds for count metrics (row_count/error_count >= 0) but exempts count metrics from its upper-bound vacuity clauses entirely, and large-domain metrics from th",
-        "body": "vacuous_check?/1 flags meaningless lower bounds for count metrics (row_count/error_count >= 0) but exempts count metrics from its upper-bound vacuity clauses entirely, and large-domain metrics from the generic upper-bound clause. A registered contract whose only effective check is an astronomical count/size upper bound (e.g. error_count <= 10^12) therefore passes the vacuous-contract-check gate even though no feasible payload measurable in memory can fail it, and certification can pass on that check alone combined with the mandatory hash/registered checks.\n\nChain: 1. Publisher proposes a contract artefact with a plausible-looking error budget such as error_count <= 1000000000000; a registrar-token holder registers it (register_contract/2 hashes and stores it without vacuity screening). 2. At certify time vacuous_check?/1: count_metric? is true for error_count, the count clause only handles >=/> lower bounds, and the generic upper-bound clause is guarded by 'not count_metric?', so the check is not classified vacuous. 3. Publisher lands a dirty payload under that contract version; the trusted measurer reports its actual error_count (far below 10^12 for any feasible payload), the check passes, and with schema/data/registered checks passing the verdict is pass. 4. seed_evidence/3 stamps verifier and the release LANDs despite a contract that certifies nothing about quality.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: vacuous_check? comments state count metrics are non-negative so >=0 can never fail, but no corresponding upper-bound clause exists for count/large-domain metrics unlike ratio (<=1), percent (<=100), freshness and generic (<=10^6) families.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "The only measurer shipped in the codebase, Certifier.default_measurer/2, derives every metric solely from publisher-supplied data_content: completeness uses the union of keys present in the submitted ",
+        "body": "The only measurer shipped in the codebase, Certifier.default_measurer/2, derives every metric solely from publisher-supplied data_content: completeness uses the union of keys present in the submitted rows (never schema-required columns, and schema_content is only hashed, never validated against rows), and freshness uses only the newest embedded timestamp. derive_measurements/3 nevertheless marks its output measurements_trusted=true whenever requested metrics are present, so wiring it (the only ready implementation, when no independent measurer is supplied live certification otherwise fails closed) lets a publisher self-attest fabricated measurements that earn the verifier stamp.\n\nChain: 1. Operator configures the shipped default_measurer/2 as :data_mesh_measurement_fun to make live certification reachable, since config/runtime.exs wires no measurer and trusted_measurement_fun/1 fails closed without one. 2. Publisher/land-token holder submits under an existing registered contract (e.g. completeness_ratio >= 0.99, freshness_minutes <= 60) a fabricated payload: a single row with only id and a current timestamp, omitting all other schema-required fields, or a mostly-stale bulk plus one now-timestamped row. 3. json_rows_stats/1 derives columns solely from keys present in those rows, so completeness is 1.0 and error_count is 0 despite omitted schema fields; schema_content is only sha256-hashed and never checked against the rows. 4. maybe_freshness/2 takes the maximum timestamp, so freshness_minutes is near 0 regardless of bulk staleness. 5. derive_measurements/3 marks measurements_trusted=true because every requested metric key is present; certify/2 hashes the same supplied content used for binding, so all checks pass self-consistently, are HMAC proof-bound via cert_proof/1, and seed_evidence/3 stamps scorer_kind=verifier. 6. LandGuard and the Driver LAND the fabricated release with a verifier receipt attesting completeness and freshness that were never independently measured.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signals in same diff: config/runtime.exs states no default measurer is wired and an independent trusted measurer is required because default_measurer/2 derives values solely from caller-supplied content; json_rows_stats/1 union-of-present-keys denominator; maybe_freshness/2 newest-timestamp-only; schema_content is hashed but never parsed or compared to rows in certify/2.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -102,7 +102,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 10 files"
+        "detail": "4 parts across 11 files"
       },
       {
         "stage": "ember",
@@ -127,7 +127,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -236,8 +236,8 @@
         }
       ]
     },
-    "synthesisAt": 1798057513098,
-    "signature": "c4fa6ae4061eb9b80da0a51be249c4a7b3ea612a8dcb35b99bb45d4a3564b838"
+    "synthesisAt": 1798058625359,
+    "signature": "09fca75f24aaebf9af9ab75824677278d7ff2a647e6496bf337f90099ae946ae"
   },
   "panelScore": {
     "score": 2,
@@ -278,7 +278,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (11 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -289,18 +289,18 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|If default_measurer/2 is wired as the trusted measurement fun, its measurements are computed solely from publisher-suppl",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|vacuous_check?/1 flags meaningless lower bounds for count metrics (row_count/error_count >= 0) but exempts count metrics",
-      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex: Certifier.certify/2 sets detail row_count from measurements[\"row_count",
-      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex: Certifier.default_measurer/2 docstring calls it the shipped trusted me"
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The only measurer shipped in the codebase, Certifier.default_measurer/2, derives every metric solely from publisher-supp",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|vacuous_check?/1 exempts count metrics (error_count, row_count) and large-domain metrics (size/bytes) from any upper-bou",
+      "|correctness|Certifier.seed_evidence/3: recompute_contract_verified/2 calls to_string/1 on detail contract_sha256/contract_ref and do",
+      "|correctness|omega_host/lib/omega_host/data_mesh/certifier.ex vacuous_check?/1: count-metric and large-domain upper bounds are exempt"
     ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|cert_consistent?/2 indexes checks by name with Map.new/1, so a contract check named schema-hash, data-hash or contract-r",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|certify/2 copies row_count/record_count from the measurer map into the proof-bound detail without checking that a presen",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|runtime|Certifier.land/3 returns {:error, {:error, :revoke_failed}, machine} when consume_evidence/2 or refuse_consuming/4 fails",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Residual self-attested measurement chain: Certifier.default_measurer/2's docstring still claims it is wired as the trust",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|The @doc for default_measurer/2 calls it the shipped trusted measurer and says it is wired as the app-env default in con",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Vacuous-check evasion for upper-bounded count and size metrics: vacuous_check?/1 has a clause for count metrics only on "
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|Out-of-domain measurer values are accepted: evaluate_check only requires is_number, so error_count=-1 passes error_count",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|cert_consistent?/2 contract_checks_ok exempts every check named schema-hash, data-hash or contract-registered from numer",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|runtime|seed_evidence/3 calls Jason.encode!(receipt_detail) with no rescue, but receipt_detail embeds checks whose measured valu",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Self-attested measurement chain: trusted_measurement_fun/1 accepts any app-env :data_mesh_measurement_fun with no exclus",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|Vacuous-contract chain: vacuous_check?/1 flags meaningless lower bounds for count metrics but exempts count metrics from",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|vacuous_check?/1 never flags upper-bound checks on count metrics (e.g. error_count <= 1000000000000) or large-domain met"
     ]
   },
   "perLens": [
@@ -341,7 +341,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-202-55471e50c5e5",
+    "runId": "ci-swcstudiospace/Cosmo-202-f058543b844d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

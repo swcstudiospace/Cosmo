@@ -71,6 +71,7 @@ defmodule OmegaHost.DataMesh.Certifier do
 
     result =
       if is_number(measured) and is_number(threshold) and
+           measured_in_domain?(check["metric"], measured) and
            compare(check["op"], measured, threshold) do
         "pass"
       else
@@ -111,6 +112,30 @@ defmodule OmegaHost.DataMesh.Certifier do
   defp compare("<", measured, threshold), do: measured < threshold
   defp compare("==", measured, threshold), do: measured == threshold
   defp compare(_other, _measured, _threshold), do: false
+
+  # Out-of-domain measurer values fail closed (F-3): ratio metrics
+  # live in [0,1], percent in [0,100], counts/sizes are non-negative
+  # integers, freshness/duration families are non-negative.
+  defp measured_in_domain?(metric, value) when is_binary(metric) and is_number(value) do
+    m = String.downcase(metric)
+    percent? = String.contains?(m, "percent") or String.ends_with?(m, "_pct") or String.contains?(m, "_percentage")
+    ratio? = Enum.any?(~w(ratio completeness coverage accuracy quality proportion validity integrity compliance pass_rate success_rate), &String.contains?(m, &1))
+    count? = m == "count" or String.ends_with?(m, "_count") or String.contains?(m, "num_rows") or String.contains?(m, "row_count") or String.contains?(m, "record_count")
+    large? = String.contains?(m, "bytes") or String.contains?(m, "size")
+    integral? = is_integer(value) or (is_float(value) and value == trunc(value))
+    non_neg_duration? = String.contains?(m, "freshness") or String.contains?(m, "staleness") or String.ends_with?(m, "_minutes") or String.ends_with?(m, "_seconds") or String.ends_with?(m, "_age") or String.contains?(m, "duration") or String.contains?(m, "latency") or String.contains?(m, "elapsed")
+
+    cond do
+      percent? -> value >= 0 and value <= 100
+      ratio? -> value >= 0 and value <= 1
+      count? -> integral? and value >= 0
+      large? -> integral? and value >= 0
+      non_neg_duration? -> value >= 0
+      true -> true
+    end
+  end
+
+  defp measured_in_domain?(_, _value), do: false
 
   @doc """
   Certify a release candidate. Pure: no plane, no process.
@@ -386,6 +411,8 @@ defmodule OmegaHost.DataMesh.Certifier do
       # Count metrics are non-negative too: row_count >= 0 /
       # error_count >= 0 can never fail and certify nothing.
       count_metric? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      count_metric? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000, else: t > 1_000_000)
+      large_domain? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1_000_000_000_000, else: t > 1_000_000_000_000)
       # Generic fail-closed: a lower bound at/below zero on any non-count
       # metric, or an upper bound >= 1e6 on any non-large-domain metric,
       # is tautological regardless of the metric's (novel) name.
@@ -736,7 +763,9 @@ defmodule OmegaHost.DataMesh.Certifier do
           |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end)
           |> Enum.filter(&is_binary/1)
 
-        trusted = meas != %{} and Enum.all?(requested, &Map.has_key?(meas, &1))
+        row_keys_present = Map.has_key?(meas, "row_count") or Map.has_key?(meas, "record_count")
+        row_absent_or_valid = not row_keys_present or is_integer(meas["row_count"] && meas["row_count"]) and meas["row_count"] >= 0 or is_integer(meas["record_count"]) and meas["record_count"] >= 0
+        trusted = meas != %{} and Enum.all?(requested, &Map.has_key?(meas, &1)) and row_absent_or_valid
         if(trusted, do: {meas, true}, else: {%{}, false})
     end
   rescue
@@ -961,21 +990,37 @@ defmodule OmegaHost.DataMesh.Certifier do
       is_binary(node_id) and is_binary(product) and detail["node_id"] == node_id and
         detail["product_id"] == product and detail["dataset"] == dataset
 
+    mandatory_shapes = %{"schema-hash" => {"schema_sha256", "present"}, "data-hash" => {"data_sha256", "present"}, "contract-registered" => {"contract_sha256", "registered"}}
+
+    mandatory_indices =
+      Enum.reduce(mandatory_shapes, MapSet.new(), fn {name, {metric, op}}, acc ->
+        case Enum.find_index(checks, &(is_map(&1) and &1["name"] == name and &1["metric"] == metric and &1["op"] == op and is_nil(&1["threshold"]))) do
+          nil -> acc
+          idx -> MapSet.put(acc, idx)
+        end
+      end)
+
     mandatory_ok =
       match?(%{"result" => r, "measured" => m} when r in ["pass", "fail"], by_name["schema-hash"]) and
         by_name["schema-hash"]["measured"] == detail["schema_sha256"] and
+        by_name["schema-hash"]["metric"] == "schema_sha256" and by_name["schema-hash"]["op"] == "present" and is_nil(by_name["schema-hash"]["threshold"]) and
         by_name["data-hash"]["measured"] == detail["data_hash"] and
-        by_name["contract-registered"]["measured"] == detail["contract_sha256"]
+        by_name["data-hash"]["metric"] == "data_sha256" and by_name["data-hash"]["op"] == "present" and is_nil(by_name["data-hash"]["threshold"]) and
+        by_name["contract-registered"]["measured"] == detail["contract_sha256"] and
+        by_name["contract-registered"]["metric"] == "contract_sha256" and by_name["contract-registered"]["op"] == "registered" and is_nil(by_name["contract-registered"]["threshold"]) and
+        map_size(mandatory_indices) == 3
 
     contract_checks_ok =
-      Enum.all?(checks, fn c ->
+      checks
+      |> Enum.with_index()
+      |> Enum.all?(fn {c, idx} ->
         cond do
-          c["name"] in ["schema-hash", "data-hash", "contract-registered"] ->
+          idx in mandatory_indices ->
             c["result"] in ["pass", "fail"]
 
           true ->
-            is_binary(c["name"]) and c["name"] != "" and is_number(c["measured"]) and
-              is_number(c["threshold"]) and c["op"] in [">=", "<=", ">", "<", "=="] and
+            is_map(c) and is_binary(c["name"]) and c["name"] != "" and is_number(c["measured"]) and
+              is_number(c["threshold"]) and measured_in_domain?(c["metric"], c["measured"]) and c["op"] in [">=", "<=", ">", "<", "=="] and
               (c["result"] == "pass") == compare(c["op"], c["measured"], c["threshold"])
         end
       end)
@@ -1003,7 +1048,30 @@ defmodule OmegaHost.DataMesh.Certifier do
   `OmegaHost.Learning.record_outcome/1`); live, any write failure is
   an error, never a silent pass.
   """
+  defp safe_encode_detail(term) do
+    case Jason.encode(term) do
+      {:ok, json} -> {:ok, json}
+      {:error, _} -> {:error, :unencodable_receipt_detail}
+    end
+  rescue
+    _ -> {:error, :unencodable_receipt_detail}
+  end
+
+  defp receipt_detail_candidate(cert) when is_map(cert) do
+    detail = if is_map(cert["detail"]), do: cert["detail"], else: %{}
+    Map.put(detail, "_proof", cert["_proof"])
+  end
+
+  defp receipt_detail_candidate(_cert), do: %{}
+
   def seed_evidence(receipt_id, cert, node_id) do
+    case safe_encode_detail(receipt_detail_candidate(cert)) do
+      {:ok, _json} -> seed_evidence_checked(receipt_id, cert, node_id)
+      {:error, _} = error -> error
+    end
+  end
+
+  defp seed_evidence_checked(receipt_id, cert, node_id) do
     # F-53: disabled plane without explicit test opt-in never mints
     # verifier-stamped evidence.
     if not Ledger.enabled?() and not test_seams_allowed?() do
