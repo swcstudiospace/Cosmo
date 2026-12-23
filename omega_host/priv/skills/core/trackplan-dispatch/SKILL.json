@@ -30,7 +30,11 @@
     "source_bytes": 15207,
     "source_wrapper": "skill"
   },
-  "referenced_files": [],
+  "referenced_files": [
+    {
+      "path": "prompt-template.md"
+    }
+  ],
   "links": [
     {
       "relation": "see-also",

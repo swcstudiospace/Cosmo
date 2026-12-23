@@ -123,15 +123,19 @@ defmodule OmegaHost.Skills do
   end
 
   # Resolve by unique id ("core/python") first; a bare name
-  # resolves only when exactly one pack carries it (a few names —
-  # commands, prime, desk-bootstrap and other desk twins — exist in
-  # two packs each, so those are id-only, as they were in the old
-  # estate).
+  # resolves only when exactly one pack carries it, except the
+  # desk/security/verification twins de-prefixing collided: their
+  # pre-de-prefix bare forms were unique (core carried the bare
+  # name, commands carried the omega- name), so bare resolution
+  # restores those targets — bare -> core, legacy omega- ->
+  # commands. `commands` and `prime` were bare-name collisions
+  # (omega-commands x2, omega-prime x2) before de-prefixing too,
+  # so they stay id-only.
   # Legacy (pre-de-prefix) ids resolve to their current entry:
   # commands/omega-audit -> commands/audit, core/omega-prime ->
   # core/prime, prompts/bot-00-omega-prime -> prompts/bot-00-prime,
   # roster/omega-prime -> roster/prime. Generic rule plus the
-  # mid-name bot-00 case; applied only when it resolves uniquely.
+  # mid-name bot-00 case.
   @doc "Canonical (current) id for a legacy omega-prefixed id or bare name."
   def canonical_id(id) when is_binary(id) do
     case String.split(id, "/", parts: 2) do
@@ -149,8 +153,34 @@ defmodule OmegaHost.Skills do
 
     Enum.find(entries, &(&1["id"] == name)) ||
       Enum.find(entries, &(&1["id"] == canonical)) ||
-      unique_by(entries, &(&1["name"] == name)) ||
-      unique_by(entries, &(&1["name"] == canonical))
+      bare_entry(entries, name)
+  end
+
+  # Bare names de-prefixing collided (core bare + commands omega-
+  # forms) restore their pre-de-prefix target; `commands`/`prime`
+  # were collisions before too, so they keep unique-only semantics.
+  defp bare_entry(entries, name) do
+    cond do
+      String.contains?(name, "/") ->
+        unique_by(entries, &(&1["name"] == name))
+
+      String.starts_with?(name, "omega-") or name == "bot-00-omega-prime" ->
+        stripped = deprefix(name)
+
+        if stripped in ["commands", "prime"] do
+          unique_by(entries, &(&1["name"] == stripped))
+        else
+          Enum.find(entries, &(&1["name"] == stripped and &1["pack"] == "commands")) ||
+            unique_by(entries, &(&1["name"] == stripped))
+        end
+
+      name in ["commands", "prime"] ->
+        unique_by(entries, &(&1["name"] == name))
+
+      true ->
+        Enum.find(entries, &(&1["name"] == name and &1["pack"] == "core")) ||
+          unique_by(entries, &(&1["name"] == name))
+    end
   end
 
   defp unique_by(entries, fun) do
@@ -209,8 +239,7 @@ defmodule OmegaHost.Skills do
     case read("roster/prime") do
       {:ok, %{"content" => content}} ->
         case Jason.decode(content) do
-          {:ok, doc} ->
-            body = get_in(doc, ["body", "content"]) || ""
+          {:ok, %{"body" => %{"content" => body}} = doc} when is_binary(body) ->
 
             tools =
               body

@@ -93,6 +93,20 @@ defmodule OmegaHost.SkillsTest do
                "#{entry["id"]} referenced_files entry #{inspect(path)} must resolve to a regular file inside its skill directory"
       end
 
+      # Bodies also link auxiliary files (e.g. trackplan-dispatch's
+      # prompt-template.md, redteam's ../GRAMMAR.md) that may not be
+      # declared in referenced_files; those links must resolve too.
+      body_text = doc["body"] |> Map.values() |> Enum.join("\n")
+
+      for link <- body_link_targets(body_text) do
+        expanded = Path.expand(link, skill_dir)
+
+        if String.starts_with?(expanded, Path.expand(Skills.root()) <> "/") do
+          assert File.regular?(expanded),
+                 "#{entry["id"]} body link #{inspect(link)} must resolve to a regular file inside the skills tree"
+        end
+      end
+
       if entry["pack"] == "commands" do
         body_text = doc["body"] |> Map.values() |> Enum.join("\n")
 
@@ -113,6 +127,15 @@ defmodule OmegaHost.SkillsTest do
     assert {:ok, %{"entry" => %{"id" => "commands/audit"}}} = Skills.read("commands/omega-audit")
     assert {:ok, %{"entry" => %{"id" => "core/prime"}}} = Skills.read("core/omega-prime")
     assert {:ok, %{"entry" => %{"id" => "prompts/bot-00-prime"}}} = Skills.read("prompts/bot-00-omega-prime")
+    # Bare twins de-prefixing collided restore pre-de-prefix targets.
+    assert {:ok, %{"entry" => %{"id" => "commands/desk-bootstrap"}}} = Skills.read("omega-desk-bootstrap")
+    assert {:ok, %{"entry" => %{"id" => "core/desk-bootstrap"}}} = Skills.read("desk-bootstrap")
+    assert {:ok, %{"entry" => %{"id" => "commands/lead-pack"}}} = Skills.read("omega-lead-pack")
+    assert {:ok, %{"entry" => %{"id" => "core/lead-pack"}}} = Skills.read("lead-pack")
+    assert {:ok, %{"entry" => %{"id" => "commands/verification-receipts"}}} = Skills.read("omega-verification-receipts")
+    assert {:ok, %{"entry" => %{"id" => "core/verification-receipts"}}} = Skills.read("verification-receipts")
+    assert {:error, _} = Skills.read("omega-prime")
+    assert {:error, _} = Skills.read("prime")
     assert {:ok, xml} = Skills.assembled_prompt()
     assert xml =~ "<core_directives" and xml =~ "<agent id="
     assert {:ok, roster} = Skills.roster()
@@ -198,5 +221,20 @@ defmodule OmegaHost.SkillsTest do
       assert doc["pack"] == entry["pack"]
       assert doc["name"] == entry["name"]
     end
+  end
+
+  defp body_link_targets(text) do
+    markdown =
+      Regex.scan(~r/\]\(([^)\s]+)\)/, text) |> Enum.map(fn [_, t] -> t end)
+
+    backticked =
+      Regex.scan(~r/`((?:\.\.\/)+[\w.\/-]+\.(?:md|json))`/, text)
+      |> Enum.map(fn [_, t] -> t end)
+
+    (markdown ++ backticked)
+    |> Enum.map(fn t -> t |> String.split("#") |> hd() end)
+    |> Enum.filter(&(String.ends_with?(&1, ".md") or String.ends_with?(&1, ".json")))
+    |> Enum.reject(&String.contains?(&1, "://"))
+    |> Enum.reject(&String.starts_with?(&1, "/"))
   end
 end
