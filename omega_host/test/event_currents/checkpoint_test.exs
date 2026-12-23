@@ -375,6 +375,22 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert result["record"]["event"] == "LAND"
   end
 
+  # F-78: a successful pure LAND consumes/revokes the held seed cap
+  # (as BLOCK does) instead of stranding/discarding it — land/3's
+  # pure Machine.send proof must not surface a spurious
+  # seed_capability_error, and the landed result carries none.
+  test "F-78: verify_and_land pass with a held seed cap lands with no seed_capability_error" do
+    m = active_machine()
+    seams = memory_seams()
+    base_seed = Keyword.fetch!(seams, :seed_fun)
+    cap_seed = fn receipt_id, verification -> {:ok, _ = base_seed.(receipt_id, verification); "held-seed-cap"} end
+    opts = [receipt_id: "currents-ckpt-pass-cap"] ++ Keyword.merge(seams, seed_fun: cap_seed)
+
+    assert {:ok, landed, result} = Checkpoint.verify_and_land(m, input(), opts)
+    assert Machine.state(landed) == "landed"
+    refute Map.has_key?(result, "seed_capability_error")
+  end
+
   test "progress lives in receipts/registry rows, never in machine state" do
     m = active_machine()
     opts = [receipt_id: "currents-ckpt-pass-2"] ++ memory_seams()

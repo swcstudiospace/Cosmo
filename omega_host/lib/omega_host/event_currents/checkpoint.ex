@@ -1697,8 +1697,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     # F-5: a raising Machine.send seam is a refusal, never a crash.
     case safe_machine_send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
       {:ok, landed, record} ->
-        # F-6: revoke the seed cap at landing, whoever drove it.
-        revoke_seed_capability_after_landing(machine["context"]["nodeId"], evidence_ref)
+        # F-6/F-78: revoke the seed cap at landing, whoever drove it.
+        # The pure Machine.send/2 success IS the landing proof here:
+        # it writes no snapshot/transition row, so the DB-gated
+        # revoke_seed_capability_after_landing/2 (Registry.landed?/1)
+        # would be a no-op and strand the cap minted by
+        # seed_evidence/4. Revoke assertively on the pure proof.
+        revoke_seed_cap_after_pure_landing(machine["context"]["nodeId"], evidence_ref)
         {:ok, landed, record}
       _ -> {:refused, "machine refused LAND in state #{safe_state(machine)}", machine}
     end
@@ -1706,6 +1711,29 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     _ -> {:refused, "machine refused LAND", machine}
   catch
     _, _ -> {:refused, "machine refused LAND", machine}
+  end
+
+  # F-78: pure-landing revoke — called only after Machine.send/2 has
+  # accepted the LAND, so no DB landed? proof is required (and none
+  # is ever written by the pure path). Mirrors the assertive delete
+  # in revoke_seed_capability_after_landing/2 (F-69).
+  defp revoke_seed_cap_after_pure_landing(node_id, evidence_ref) do
+    if Ledger.enabled?() do
+      case LandGuard.outcome_id_from_ref(evidence_ref) do
+        id when is_binary(id) ->
+          _ =
+            Ledger.exec(
+              "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(id)} AND node_id = #{lit(node_id)}"
+            )
+
+          :ok
+
+        _ ->
+          :ok
+      end
+    else
+      :ok
+    end
   end
 
   defp safe_machine_send(machine, event) do
@@ -2056,13 +2084,20 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 if verification["verdict"] == "pass" do
                   case land(machine, ref, opts) do
                     {:ok, landed, record} ->
-                      # F-52: land/3 already revoked the seed cap on
-                      # landing (revoke_seed_capability_after_landing/2),
-                      # so consuming it again here would spuriously
-                      # surface {:error, :seed_capability_missing} on
-                      # every successful live pass. Landed — never roll
-                      # back landed evidence; nothing further to consume.
-                      {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+                      # F-52/F-78: land/3 revokes the seed cap on the
+                      # pure landing proof (land_on_machine/3), and the
+                      # held cap is consumed here as on the BLOCK path
+                      # so no capability minted by seed_evidence/4 is
+                      # discarded stranded. A missing cap means land/3
+                      # already revoked it — the goal state, not an
+                      # error. Landed — never roll back landed evidence.
+                      base = %{"record" => record, "evidence_ref" => ref, "verification" => verification}
+
+                      case consume_seed_capability(receipt_id, seed_cap) do
+                        :ok -> {:ok, landed, base}
+                        {:error, :seed_capability_missing} -> {:ok, landed, base}
+                        consume_error -> {:ok, landed, Map.put(base, "seed_capability_error", inspect(consume_error))}
+                      end
 
                     {:refused, why, unchanged} ->
                       # F-87/F-6: normalised to {:refused,_,_} contract.
