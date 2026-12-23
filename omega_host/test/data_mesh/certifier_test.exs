@@ -709,4 +709,27 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     checks = [%{"metric" => "completeness_ratio"}]
     assert Certifier.default_measurer(data, checks) == Certifier.default_measurer(data, checks)
   end
+
+  # Named wrapper (no captured env) perturbing every non-identity
+  # metric by a delta evades scan_captured/equality; probe deltas catch it.
+  def delta_measurer(data, checks) do
+    {:ok, m} = Certifier.default_measurer(data, checks)
+
+    {:ok,
+     m
+     |> Map.update("completeness_ratio", 0.5, &min(&1 - 0.1, 1.0))
+     |> Map.update("completeness", 0.5, &min(&1 - 0.1, 1.0))
+     |> Map.update("freshness_minutes", 12, &(&1 + 12))
+     |> Map.update("freshness", 12, &(&1 + 12))
+     |> Map.update("error_count", 0, &(&1 + 100))}
+  end
+
+  test "F-3: named delta wrapper around default_measurer is untrusted" do
+    now = OmegaHost.Continuum.iso_now()
+    data = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "", "at" => now}])
+    opts = [node_id: @node, contract_fun: fn _ -> {:ok, registered_row()} end, measurement_fun: &delta_measurer/2]
+    cert = Certifier.certify(Map.put(input(), "data_content", data), opts)
+    assert cert["detail"]["measurements_trusted"] == false
+    assert cert["verdict"] == "fail"
+  end
 end

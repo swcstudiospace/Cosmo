@@ -369,7 +369,15 @@ defmodule OmegaHost.DataMesh do
       end
 
     direct = if is_list(attrs["checks"]), do: attrs["checks"], else: []
-    checks = from_content ++ direct
+
+    # An empty direct list never shadows the (digest-bound) content
+    # checks: screen the content checks whenever "checks" is [].
+    checks =
+      if direct == [] do
+        from_content
+      else
+        from_content ++ direct
+      end
 
     if Certifier.permissive_contract?(checks) and not approval_authorized?(opts) do
       {:error,

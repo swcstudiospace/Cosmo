@@ -997,7 +997,7 @@ defmodule OmegaHost.DataMesh.Certifier do
         trusted =
           meas != %{} and
             Enum.all?(requested, fn k -> is_number(meas[k]) and measured_in_domain?(k, meas[k]) end) and
-            row_keys_absent_or_valid?(meas) and not default_derived?(meas, data, checks, requested, source) and
+            row_keys_absent_or_valid?(meas) and not default_derived?(meas, data, checks, requested, source, fun) and
             data_sensitive?(fun, source, meas, data, checks)
 
         if(trusted, do: {meas, true}, else: {%{}, false})
@@ -1061,20 +1061,68 @@ defmodule OmegaHost.DataMesh.Certifier do
   # Identity metrics (row/record count, byte size) are excluded —
   # every honest measurer of the same bytes agrees on them.
   @identity_metrics ["row_count", "record_count", "data_size_bytes", "size_bytes"]
-  defp default_derived?(meas, data, checks, requested, source \\ :test_seam) do
-    case default_measurer(data, checks) do
-      {:ok, dm} ->
-        meas == dm or
-          Enum.any?(requested, fn k ->
-            k not in @identity_metrics and Map.has_key?(dm, k) and Map.has_key?(meas, k) and meas[k] == dm[k]
-          end)
+  defp default_derived?(meas, data, checks, requested, source \\ :test_seam, fun \\ nil) do
+    derived =
+      case default_measurer(data, checks) do
+        {:ok, dm} ->
+          meas == dm or
+            Enum.any?(requested, fn k ->
+              k not in @identity_metrics and Map.has_key?(dm, k) and Map.has_key?(meas, k) and meas[k] == dm[k]
+            end)
 
-      _ ->
-        source == :app_env and is_binary(data) and match?({:ok, _}, data_rows(data))
-    end
+        _ ->
+          # Fail closed for app-env measurers: when the reference
+          # measurer cannot measure this data, fabricated values earn
+          # no trust. Test-seam doubles may still be probed below.
+          source == :app_env
+      end
+
+    derived or probe_default_derived?(fun, data, checks, requested)
   rescue
     _ -> source == :app_env
   end
+
+  # A (possibly named) wrapper around default_measurer/2 evades the
+  # captured-env scan and, by perturbing every non-identity metric,
+  # the equality check above. Probe with clean vs dirty synthetic
+  # rows: a wrapper preserving default deltas (by any offset) is
+  # still default-derived, while constant test doubles (zero delta)
+  # and independent measurers (different deltas) are not flagged.
+  defp probe_default_derived?(fun, _data, checks, requested) when is_function(fun) do
+    metrics = Enum.filter(requested, &(&1 not in @identity_metrics))
+
+    if metrics == [] do
+      false
+    else
+      now = Continuum.iso_now()
+      old = DateTime.utc_now() |> DateTime.add(-2 * 86_400, :second) |> DateTime.to_iso8601()
+      clean = Jason.encode!([%{"id" => "1", "at" => now}, %{"id" => "2", "at" => now}])
+      dirty = Jason.encode!([%{"id" => "1", "at" => old}, %{"id" => "", "at" => old}])
+
+      with {:ok, dc} <- default_measurer(clean, checks),
+           {:ok, dd} <- default_measurer(dirty, checks),
+           cand_c when is_map(cand_c) <- measurer_candidate(fun, clean, checks),
+           cand_d when is_map(cand_d) <- measurer_candidate(fun, dirty, checks) do
+        cand_c = stringify_meas(cand_c)
+        cand_d = stringify_meas(cand_d)
+
+        compared =
+          Enum.filter(metrics, fn k ->
+            is_number(dc[k]) and is_number(dd[k]) and is_number(cand_c[k]) and is_number(cand_d[k]) and
+              abs(dc[k] - dd[k]) > 0
+          end)
+
+        compared != [] and
+          Enum.all?(compared, fn k -> abs((cand_c[k] - cand_d[k]) - (dc[k] - dd[k])) <= 0.05 end)
+      else
+        _ -> false
+      end
+    end
+  rescue
+    _ -> false
+  end
+
+  defp probe_default_derived?(_, _, _, _), do: false
 
   defp stringify_meas(m), do: Map.new(m, fn {k, v} -> {to_string(k), v} end)
 

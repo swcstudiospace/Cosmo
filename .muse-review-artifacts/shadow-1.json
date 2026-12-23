@@ -1,141 +1,28 @@
 {
-  "briefHash": "5bb410c6020d3ece5d243a173094e6fc41eccd545d7c496c1a4af570c1d3572f",
+  "briefHash": "6ce4dc0a9228d80c95dd45c2a24f75a4e8bf8108cc3159587d166ae6cdb93669",
   "verdict": {
-    "briefHash": "5bb410c6020d3ece5d243a173094e6fc41eccd545d7c496c1a4af570c1d3572f",
+    "briefHash": "6ce4dc0a9228d80c95dd45c2a24f75a4e8bf8108cc3159587d166ae6cdb93669",
     "repo": "swcstudiospace/Cosmo",
     "pr": 202,
-    "headSha": "a0f8ef30f4b87429be6b71a4ad5a2f2d86dead56",
+    "headSha": "090054514cefbfda50965ab21954fbd480dbd35e",
     "round": 1,
     "score": {
-      "score": 0.5,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 3,
-      "openMinors": 3,
+      "openMajors": 0,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 1.5,
-      "caps": [],
+      "minorDeduction": 0,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "a0f8ef30f4b87429be6b71a4ad5a2f2d86dead56",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "Security blocker: secure_compare/2 in omega_host/lib/omega_host/data_mesh/certifier.ex, omega_host/lib/omega_host/data_mesh.ex, and omega_host/lib/omega_host/data_mesh/registry.ex XOR-accumulates :erl",
-        "body": "Security blocker: secure_compare/2 in omega_host/lib/omega_host/data_mesh/certifier.ex, omega_host/lib/omega_host/data_mesh.ex, and omega_host/lib/omega_host/data_mesh/registry.ex XOR-accumulates :erlang.bxor(acc, :erlang.bxor(x, y)) over SHA-256 bytes and accepts when the accumulator is 0. That is an 8-bit XOR checksum, not equality, so roughly 1/256 of random wrong land, registrar, or contract-approval tokens and forged Certifier _proof values pass proof_valid?/1; accumulate with bitwise OR instead.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "a0f8ef30f4b87429be6b71a4ad5a2f2d86dead56",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "Security: Registry.contract_checks_from/1 and DataMesh.permissive_registration_refusal/2 return attrs['checks'] whenever it is a list, so a registrar-token holder supplying 'checks' => [] alongside we",
-        "body": "Security: Registry.contract_checks_from/1 and DataMesh.permissive_registration_refusal/2 return attrs['checks'] whenever it is a list, so a registrar-token holder supplying 'checks' => [] alongside weak contract_content screens an empty list. Registry.rebuild_contract/1 has the same gap on direct Registry.insert_contract/2 (checks/content are nil on a ref-only row), registering a permissive contract_ref without the required approval credential; Certifier.certify/2 rejects vacuous checks but not permissive sub-vacuous ones such as completeness_ratio >= 0.5.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "a0f8ef30f4b87429be6b71a4ad5a2f2d86dead56",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "Security: Certifier.trusted_measurement_fun/1 scan_captured/2 only inspects a fun's captured env, so a wrapper calling Certifier.default_measurer/2 directly evades it, and default_derived?/4 flags onl",
-        "body": "Security: Certifier.trusted_measurement_fun/1 scan_captured/2 only inspects a fun's captured env, so a wrapper calling Certifier.default_measurer/2 directly evades it, and default_derived?/4 flags only exact equality on a non-identity requested metric and returns false on :error/rescue. An app-env wrapper perturbing every non-identity requested metric, tweaking an identity-only measurement, or fabricating freshness when default_measurer/2 errors therefore earns measurements_trusted=true and the verifier stamp from publisher-derived data.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-4",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "a0f8ef30f4b87429be6b71a4ad5a2f2d86dead56",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/data_mesh.ex"
-        },
-        "title": "All three data-mesh credentials (registrar, contract-approval, and land tokens) share the same XOR-accumulating secure_compare/2, collapsing their intended separation of duties; combined with a permis",
-        "body": "All three data-mesh credentials (registrar, contract-approval, and land tokens) share the same XOR-accumulating secure_compare/2, collapsing their intended separation of duties; combined with a permissive contract and the service-mediated certify_and_land flow, a registrar-only holder can land a dirty release carrying a verifier receipt.\n\nChain: 1. secure_compare/2 in DataMesh (also duplicated in Registry and Certifier.proof_valid?/1) hashes both sides then accepts iff the XOR of all byte differences is 0 — an 8-bit checksum, so a random guessed token passes with probability ~1/256 regardless of the real token. 2. An attacker holding only the registrar token (or none, brute-forcing it in ~256 tries) separately brute-forces the contract-approval token in approval_authorized?/1 and the land token in land_authorized?/3, each in ~256 tries, defeating the registrar != approver != lander separation. 3. With the approval token 'acquired', the attacker registers a permissive but non-vacuous contract (e.g. completeness_ratio >= 0.5, freshness_minutes <= 1440, error_count <= 100). 4. The attacker submits a dirty payload (completeness 0.6, ~23h stale, 99 errors) honestly measured by the trusted measurer; it passes the weak bar, certify/2 HMAC-binds the pass, and seed_evidence/3 stamps scorer_kind=verifier after recomputing contract_verified against the attacker-registered row. 5. certify_and_land_go/3 derives expected data/schema hashes from the submitted content itself, so bound_outcome_mismatch/3 matches tautologically, LandGuard passes, and Driver LANDs the dirty release with a verifier receipt.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: the identical bxor-accumulating secure_compare/2 is used for registrar tokens (registrar_authorized?/1, Registry.registrar_token_ok?/1), approval tokens (approval_authorized?/1 in both DataMesh and Registry), land tokens (land_authorized?/3), and cert proofs (Certifier.proof_valid?/1), so one primitive flaw breaks every credential boundary at once\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-5",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "a0f8ef30f4b87429be6b71a4ad5a2f2d86dead56",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/data_mesh/registry.ex"
-        },
-        "title": "Registration screening for vacuous/permissive contracts can be bypassed with an empty checks list or a ref-only row, after which the normal certify_and_land flow lands a dirty release under the weak c",
-        "body": "Registration screening for vacuous/permissive contracts can be bypassed with an empty checks list or a ref-only row, after which the normal certify_and_land flow lands a dirty release under the weak contract with a verifier receipt — no approval token needed.\n\nChain: 1. Registry.contract_checks_from/1 and DataMesh.permissive_registration_refusal/2 both select attrs[\"checks\"] whenever it is a list, so supplying \"checks\" => [] alongside a weak contract_content (completeness_ratio >= 0.5, freshness_minutes <= 1440, error_count <= 100) screens an empty list; on the direct Registry.insert_contract/2 path, rebuild_contract/1 rebuilds a ref-only row carrying nil checks/content, so vacuous/permissive screening again sees []. 2. The weak row persists with contract_ref binding the weak content's sha256, and no approval credential is ever required. 3. A publisher submits a stale/dirty payload under that contract through the service-mediated certify_and_land path (which supplies the land credential internally); the honest trusted measurer reports true values, derive_measurements/3 marks measurements_trusted=true, and vacuous_check?/1 does not flag the sub-ceiling thresholds (permissive checks are only screened at registration, which was bypassed). 4. certify/2 HMAC-binds the pass, seed_evidence/3 stamps scorer_kind=verifier after recomputing contract_verified against the attacker-registered row. 5. certify_and_land_go/3 derives expected hashes from the submitted content itself, bound_outcome_mismatch/3 matches tautologically, LandGuard passes, and Driver LANDs the dirty release with a verifier receipt.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: both screening sites short-circuit on a list-valued checks field (DataMesh.permissive_registration_refusal/2 and Registry.contract_checks_from/1), and Certifier.vacuous_check?/1 ceilings (@count_ceiling 100, @freshness_ceiling_minutes 1440, @large_ceiling 10_000_000) leave permissive-but-non-vacuous bounds unscreened at certify time\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-6",
-        "repo": "swcstudiospace/Cosmo",
-        "pr": 202,
-        "headSha": "a0f8ef30f4b87429be6b71a4ad5a2f2d86dead56",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/data_mesh/certifier.ex"
-        },
-        "title": "A forged verifier-stamped outcome can be minted without any trusted measurement by combining the XOR proof comparison, registration of a matching weak contract, and seed-time recompute that only reche",
-        "body": "A forged verifier-stamped outcome can be minted without any trusted measurement by combining the XOR proof comparison, registration of a matching weak contract, and seed-time recompute that only rechecks registration — the flawed proof check is what preserves the verifier stamp.\n\nChain: 1. Attacker brute-forces the registrar token (~1/256 per guess via the flawed secure_compare/2) and registers a weak contract whose path+sha256 will match the forged cert. 2. Attacker crafts an internally consistent pass cert (correct tool/verdict/failing recomputation, mandatory schema-hash/data-hash/contract-registered shapes, 64-hex hashes, node/product/dataset binding) with detail contract_verified=true and measurements_trusted=true, but no trusted measurer ever ran. 3. Attacker guesses cert[\"_proof\"]; proof_valid?/1 uses the same XOR secure_compare/2 against the real HMAC proof, so a random proof string validates with probability ~1/256 per attempt. 4. seed_evidence/3 recomputes contract_verified from the registry: because the attacker-registered weak row matches, verified does not flip, so the (collision-guessed) proof is preserved instead of cleared, and outcome_attrs/3 stamps scorer_kind=verifier. 5. The attacker lands through land/3 supplying expected hashes equal to the forged cert's cited hashes (and a brute-forced land token if needed); bound/verdict/expiry checks pass on the verifier-pass outcome and Driver LANDs the fabricated release.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in same diff: Certifier.proof_valid?/1 and the registrar/land token checks all use the identical bxor(acc, bxor(x, y)) == 0 comparison, and seed_evidence_checked/3 preserves the original proof whenever recomputed contract_verified equals the cert's claimed value\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -144,8 +31,8 @@
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 1 confidence 0.9"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       },
       {
         "stage": "claude",
@@ -155,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -170,12 +57,12 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+        "detail": "0 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -274,31 +161,33 @@
         }
       ]
     },
-    "synthesisAt": 1798063670637,
-    "signature": "90e70639ac736af379cd0bba99ed04b924fe992aaad9ecf1222b3205f7150416"
+    "synthesisAt": 1798064035776,
+    "signature": "59570df77f1ba2cdd6adac13417ee87195e5c4f8b5329d95684ef703cb5c2c19"
   },
   "panelScore": {
-    "score": 0.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 3,
+    "openMajors": 0,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1.5,
-    "caps": [],
+    "minorDeduction": 0,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 0,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 3,
-    "openMajors": 6,
-    "openMinors": 8,
+    "openBlockers": 1,
+    "openMajors": 2,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -326,32 +215,13 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "omega_host/lib/omega_host/data_mesh.ex|security|All three data-mesh credentials (registrar, contract-approval, and land tokens) share the same XOR-accumulating secure_c",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A forged verifier-stamped outcome can be minted without any trusted measurement by combining the XOR proof comparison, r",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registration screening for vacuous/permissive contracts can be bypassed with an empty checks list or a ref-only row, aft",
-      "|correctness|Security blocker: secure_compare/2 in omega_host/lib/omega_host/data_mesh/certifier.ex, omega_host/lib/omega_host/data_m",
-      "|correctness|Security: Certifier.trusted_measurement_fun/1 scan_captured/2 only inspects a fun's captured env, so a wrapper calling C",
-      "|correctness|Security: Registry.contract_checks_from/1 and DataMesh.permissive_registration_refusal/2 return attrs['checks'] whenever"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/continuum/ledger.ex|runtime|Ledger.password change returns \"\" on file error instead of raising, causing downstream Databend query to attempt auth wi",
-      "omega_host/lib/omega_host/data_mesh.ex|security|Schema binding is tautological in live facade: certify_and_land_go/3 derives expected_data_hash/expected_schema_hash fro",
-      "omega_host/lib/omega_host/data_mesh.ex|security|The XOR-accumulator secure_compare/2 (bxor(acc, bxor(x,y)) == 0) used for the registrar, land, and contract-approval tok",
-      "omega_host/lib/omega_host/data_mesh.ex|security|secure_compare/2 has same XOR-accumulate flaw as Certifier: bxor(acc, bxor(x,y)) == 0 is an 8-bit checksum, not equality",
-      "omega_host/lib/omega_host/data_mesh.ex|security|transition/3 separation incomplete: it refuses LAND and requires land_authorized? for other events, but land_authorized?",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|Certifier.land/3 (pure) and DataMesh.land/3 consume evidence on LandGuard/bound refusals even when outcome_id_from_ref r",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|outcome_expired/2 and effective_ttl: on live plane caller TTL ignored but trusted_ttl_cap defaults 3600; parse_iso accep",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|permissive/vacuous thresholds in Certifier still allow sub-ceiling weak contracts at certify time: vacuous_check? ceilin",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|correctness|schema_rows_conform?/2 fails open: rescues to true, returns true for non-JSON data_rows (:error), for single %{} row han",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|runtime|default_measurer memo cache: single-entry Agent with 5s TTL keyed by sha256(data)+sha256(term_to_binary(checks)). Concur",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|default_derived?/4 only detects exact equality to default_measurer/2 output or exact per-key equality for requested non-",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|derive_measurements/3 marks measurements trusted when the configured measurer returns in-domain values for every request",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|proof_secret/0 outside prod falls back to per-boot Agent secret when :data_mesh_certifier_secret unset, contrary to fail",
-      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|secure_compare/2 XOR-accumulates byte differences with bxor(acc, bxor(x,y)) and accepts when accumulator is 0. XOR cance",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|correctness|valid_segment!/valid_text! regex ~r/[^\\s'\";\\\\\\x00-\\x1F\\x7F]+/ is applied with Regex.match? without anchors on valid_text",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registration screening bypass: contract_checks_from/1 selects attrs[\"checks\"] whenever it is a list, so \"checks\"=>[] hid",
-      "omega_host/lib/omega_host/data_mesh/registry.ex|security|secure_compare/2 has same XOR-accumulate flaw: pairs of differing hash bytes cancel under bxor, so ~1/256 wrong registra"
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|A named (non-anonymous) app-env measurer that delegates to Certifier.default_measurer/2 for publisher-supplied data and ",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|secure_compare/2 XOR-accumulates byte differences with bxor(acc, bxor(x,y)) and accepts when the accumulator is 0. Paire",
+      "omega_host/lib/omega_host/data_mesh/certifier.ex|security|trusted_measurement_fun/1 scan_captured/2 only inspects a fun's captured env, so a named wrapper calling Certifier.defau",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|Registration screening can be bypassed, and the certifier's permissive/vacuous classifiers only recognize conventionally",
+      "omega_host/lib/omega_host/data_mesh/registry.ex|security|contract_checks_from/1 and permissive_registration_refusal/2 use attrs[\"checks\"] whenever it is a list, so supplying che"
     ]
   },
   "perLens": [
@@ -364,9 +234,9 @@
     },
     {
       "lens": "ember",
-      "raised": 3,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -378,9 +248,9 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -392,7 +262,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-202-a0f8ef30f4b8",
+    "runId": "ci-swcstudiospace/Cosmo-202-090054514cef",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

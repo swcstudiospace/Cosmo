@@ -224,20 +224,21 @@ defmodule OmegaHost.DataMesh.Registry do
   end
 
   defp contract_checks_from(attrs) when is_map(attrs) do
-    from_content =
-      case attrs["contract_content"] do
-        c when is_binary(c) ->
-          case Jason.decode(c) do
-            {:ok, %{"checks" => checks}} when is_list(checks) -> checks
-            _ -> []
-          end
-
-        _ ->
-          []
-      end
-
     direct = if is_list(attrs["checks"]), do: attrs["checks"], else: []
-    from_content ++ direct
+
+    case attrs["contract_content"] do
+      c when is_binary(c) and c != "" ->
+        # Content is digest-bound and authoritative: an empty (or any)
+        # direct "checks" list never shadows it, and strong content is
+        # not over-blocked by weak direct checks.
+        case Jason.decode(c) do
+          {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+          _ -> []
+        end
+
+      _ ->
+        direct
+    end
   end
 
   defp contract_checks_from(_attrs), do: []
@@ -365,7 +366,14 @@ defmodule OmegaHost.DataMesh.Registry do
   end
 
   defp permissive_contract_refusal(attrs, opts) when is_map(attrs) do
-    if OmegaHost.DataMesh.Certifier.permissive_contract?(contract_checks_from(attrs)) and
+    checks = contract_checks_from(attrs)
+
+    # Unknown checks (ref-only row: no checks/content to screen, or
+    # checks=[] shadowing nothing) fail closed like a permissive
+    # contract: the approval credential is required. When content is
+    # present its checks are screened via contract_checks_from/1
+    # regardless of a direct (possibly empty) "checks" list.
+    if (checks == [] or OmegaHost.DataMesh.Certifier.permissive_contract?(checks)) and
          not approval_authorized?(opts) do
       {:error,
        "contract approval authorization required to register a permissive contract: " <>
