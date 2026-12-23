@@ -94,7 +94,11 @@ All 111 carried skills converted to the SKILL.json shape and the
   `commands/omega-audit`, `prompts/bot-00-omega-prime`,
   `roster/omega-prime`) resolve via `OmegaHost.Skills.canonical_id/1`
   in `find_entry/2`; `Learning.record_skill_invocation/2` records the
-  served entry's current name unchanged (no prefix rewriting).
+  served entry's current name for non-twins (no prefix rewriting) and
+  the pack-scoped id (`skill:<pack>/<name>`) for bare-name twins (the
+  seven core/commands twins and `commands`), so core doctrine and the
+  commands stub never merge — episode-join consumers key twin rows by
+  pack-scoped id, not bare name.
   Prompt assembly is `OmegaHost.Skills.assembled_prompt/0`
   (core-directives prepended to bot-00-prime, unwrapped from
   `body.content`), superseding `prompts-assembled/OMEGA_PRIME.xml`;

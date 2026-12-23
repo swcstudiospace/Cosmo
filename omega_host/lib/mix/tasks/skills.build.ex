@@ -120,6 +120,16 @@ defmodule Mix.Tasks.Skills.Build do
 
   defp entry(root, path) do
     rel = Path.relative_to(path, root)
+
+    # Canonical containment of the SKILL.json itself, before reading
+    # it: a symlinked SKILL.json (or symlinked pack/name component)
+    # must not carry a file from outside the skills root into the
+    # manifest. validate_doc!/3 only checks referenced_files/body
+    # links relative to the (possibly resolved) skill dir.
+    unless contained_in_skill_dir?(root, path) do
+      raise "skill at #{rel} escapes the skills root: its canonical path resolves outside #{root}"
+    end
+
     raw = File.read!(path)
 
     case {Path.split(rel), Jason.decode(raw)} do

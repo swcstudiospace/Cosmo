@@ -40,8 +40,12 @@ defmodule OmegaHost.Learning do
   @doc """
   Record a skill invocation (census gap 6: host skills were inert
   data with no invocation telemetry — §2 has no skill feed without
-  this). One `tele-` row, tool `skill:<name>`, under the caller's
+  this). One `tele-` row, tool `skill:<key>`, under the caller's
   correlation — the episode join picks it up like any invocation.
+  The key is the skill's bare name, except for bare-name twins
+  (same name in more than one invocable pack) where
+  `OmegaHost.Skills` passes the pack-scoped id (`<pack>/<name>`),
+  so twin tallies key by `skill:<pack>/<name>`, never bare name.
   """
   def record_skill_invocation(skill_name, correlation \\ "") do
     if Ledger.enabled?() do

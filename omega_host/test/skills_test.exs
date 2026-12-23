@@ -165,7 +165,17 @@ defmodule OmegaHost.SkillsTest do
     assert roster["metadata"]["seat"] == "bot-00-omega-prime"
     assert roster["metadata"]["short"] == "omega_prime"
     assert "omega_command" in roster["tools"]
-    assert length(roster["tools"]) == roster["metadata"]["tool_count"]
+    # Independent oracle: roster/0 derives metadata.tool_count from
+    # its own extracted tools, so comparing length(tools) to it is
+    # tautological. Pin against the tool_count carried in the raw
+    # SKILL.json metadata plus the first/last tool names instead.
+    raw_roster =
+      Skills.root() |> Path.join("roster/prime/SKILL.json") |> File.read!() |> Jason.decode!()
+
+    assert raw_roster["metadata"]["tool_count"] == 171
+    assert length(roster["tools"]) == raw_roster["metadata"]["tool_count"]
+    assert hd(roster["tools"]) == "read_file"
+    assert List.last(roster["tools"]) == "tempest_hat_dispatch"
   end
 
   test "skills.build refuses partial, malformed, absolute and escaping referenced_files" do
@@ -362,6 +372,67 @@ defmodule OmegaHost.SkillsTest do
       assert doc["id"] == entry["id"]
       assert doc["pack"] == entry["pack"]
       assert doc["name"] == entry["name"]
+    end
+  end
+
+  test "twin skill invocations key telemetry by pack-scoped id, non-twins by name" do
+    id = "lc-skills-twin-#{:os.system_time(:millisecond)}"
+
+    assert {:ok, _ep} =
+             OmegaHost.Learning.open_episode(%{
+               "episode_id" => id,
+               "task_class" => "other",
+               "surface" => "test",
+               "principal" => "test"
+             })
+
+    assert {:ok, %{"entry" => %{"id" => "core/verification-receipts"}}} =
+             Skills.read("core/verification-receipts", id)
+
+    assert {:ok, %{"entry" => %{"id" => "commands/verification-receipts"}}} =
+             Skills.read("commands/verification-receipts", id)
+
+    assert {:ok, %{"entry" => %{"id" => "commands/commands"}}} =
+             Skills.read("commands/commands", id)
+
+    assert {:ok, %{"entry" => %{"id" => "core/rust"}}} = Skills.read("core/rust", id)
+    assert {:ok, result} = OmegaHost.Learning.close_episode(id)
+    tools = Enum.map(result["episode"]["invocations"], & &1["tool"])
+
+    assert "skill:core/verification-receipts" in tools
+    assert "skill:commands/verification-receipts" in tools
+    assert "skill:commands/commands" in tools
+    assert "skill:rust" in tools
+    refute "skill:verification-receipts" in tools
+  end
+
+  test "skills.build refuses a symlinked SKILL.json escaping the skills root" do
+    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-build-#{:erlang.unique_integer([:positive])}")
+    skill_dir = Path.join(tmp, "priv/skills/core/widget")
+    outside_dir = Path.join(tmp, "outside")
+
+    try do
+      File.mkdir_p!(skill_dir)
+      File.mkdir_p!(outside_dir)
+
+      doc = %{
+        "name" => "widget",
+        "id" => "core/widget",
+        "pack" => "core",
+        "body" => %{"content" => "<content>x</content>"},
+        "referenced_files" => []
+      }
+
+      File.write!(Path.join(outside_dir, "SKILL.json"), Jason.encode!(doc))
+      File.ln_s!(Path.join(outside_dir, "SKILL.json"), Path.join(skill_dir, "SKILL.json"))
+
+      File.cd!(tmp, fn ->
+        assert_raise RuntimeError, ~r/escapes the skills root/, fn ->
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+      end)
+    after
+      File.rm_rf!(tmp)
     end
   end
 
