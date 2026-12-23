@@ -366,10 +366,18 @@ defmodule OmegaHost.DataMesh.Certifier do
       required when required == [] ->
         case data_rows(data_content) do
           {:ok, rows} ->
-            rows != [] and
+            # F-19: with no required fields, conformance binds to the
+            # declared properties instead — padded id+timestamp rows
+            # missing declared fields (or a schema declaring no
+            # fields at all) never conform.
+            declared = schema_declared_fields(schema_content)
+            declared != [] and rows != [] and
               Enum.all?(rows, fn row ->
                 is_map(row) and row != %{} and
-                  Enum.all?(Map.values(row), fn v -> not (is_nil(v) or (is_binary(v) and String.trim(v) == "")) end)
+                  Enum.all?(Map.values(row), fn v -> not (is_nil(v) or (is_binary(v) and String.trim(v) == "")) end) and
+                  Enum.all?(declared, fn k ->
+                    Map.has_key?(row, k) and not (is_nil(row[k]) or (is_binary(row[k]) and String.trim(row[k]) == ""))
+                  end)
               end)
 
           _ ->
@@ -394,6 +402,18 @@ defmodule OmegaHost.DataMesh.Certifier do
   end
 
   defp schema_rows_conform?(_, _), do: false
+
+  # F-19: fields a schema declares via `properties` (top-level or
+  # under `items`), even when none are `required`.
+  defp schema_declared_fields(content) do
+    case Jason.decode(content) do
+      {:ok, %{"properties" => props}} when is_map(props) -> Map.keys(props)
+      {:ok, %{"items" => %{"properties" => props}}} when is_map(props) -> Map.keys(props)
+      _ -> []
+    end
+  rescue
+    _ -> []
+  end
 
   defp schema_required_fields(content) do
     case Jason.decode(content) do
@@ -577,6 +597,13 @@ defmodule OmegaHost.DataMesh.Certifier do
       freshness? and op == "==" -> t > 0
       lower_better_count? and op == "==" -> t > 0
       large? and op == "==" -> t > @large_ceiling
+      # F-20: equality on an identity/count metric (row_count,
+      # record_count, num_rows, data size) certifies only padding —
+      # permissive at any threshold, not only below 90. (Lower-better
+      # counts already handled above: ==0 is strong, >0 permissive;
+      # freshness ==0 strong likewise.)
+      count? and op == "==" -> true
+      (m in @identity_metrics) and op == "==" -> true
       op == "==" and not count? and not large? and not freshness? -> t < 90
       freshness? and op in ["<=", "<"] -> t > freshness_ceiling
       count? and op in ["<=", "<"] -> t > @count_ceiling
@@ -1104,8 +1131,17 @@ defmodule OmegaHost.DataMesh.Certifier do
       end
 
     case measurer_candidate(fun, probe, checks) do
-      nil -> false
-      m -> stringify_meas(drop_invalid_row_keys(stringify_meas(m))) != meas
+      nil ->
+        false
+
+      m ->
+        # F-21: whole-map inequality is satisfied by an identity
+        # metric alone (honest row_count while clamping every
+        # quality metric) — require a non-identity metric to move.
+        probe_meas = stringify_meas(drop_invalid_row_keys(stringify_meas(m)))
+        requested = (checks || []) |> Enum.map(fn c -> if(is_map(c), do: c["metric"] || c[:metric]) end) |> Enum.filter(&is_binary/1)
+        quality_keys = (requested ++ Map.keys(meas)) |> Enum.uniq() |> Enum.reject(&(&1 in @identity_metrics))
+        quality_keys != [] and Enum.any?(quality_keys, fn k -> probe_meas[k] != meas[k] end)
     end
   rescue
     _ -> false
@@ -1175,7 +1211,9 @@ defmodule OmegaHost.DataMesh.Certifier do
         Enum.map(1..n, fn i ->
           id = if blank_even? and rem(i, 2) == 0, do: "", else: token <> "-" <> Integer.to_string(i)
           stamp = base |> DateTime.add(-:rand.uniform(1800), :second) |> DateTime.to_iso8601()
-          %{"id" => id, "at" => stamp, "seq" => i}
+          # F-18: no "seq" (or any constant marker) field — probe
+          # rows must not be recognisable by a measurer.
+          %{"id" => id, "at" => stamp}
         end)
       end
 
@@ -1760,7 +1798,10 @@ defmodule OmegaHost.DataMesh.Certifier do
         {:refused, "empty evidence ref", machine}
 
       resolve_fun.(evidence_ref) == :unresolvable ->
-        {:refused, "evidence ref does not resolve", machine}
+        # F-22: unresolvable refs consume parseable evidence like
+        # bound/guard refusals, so a real outcome whose receipt was
+        # deleted cannot be replayed/probed alive via another ref.
+        refuse_consuming(evidence_ref, opts, "evidence ref does not resolve", machine)
 
       Machine.state(machine) != "active" ->
         # F-65: a non-landable machine refuses before any consuming

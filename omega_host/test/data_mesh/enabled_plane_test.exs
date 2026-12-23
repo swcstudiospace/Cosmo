@@ -56,8 +56,11 @@ defmodule OmegaHost.DataMesh.EnabledPlaneTest do
     contract =
       Registry.contract_row(%{
         "contract_id" => "c-1", "product_id" => "orders", "dataset" => "events", "version" => 1,
-        "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64)
+        "contract_path" => "contracts/c.json",
+        "contract_sha256" => Base.encode16(:crypto.hash(:sha256, "{}"), case: :lower),
+        "contract_content" => "{}"
       })
+      |> Map.put("contract_content", "{}")
 
     # F-3: a ref-only row has no checks/content to screen on the live
     # plane, so the registrar token alone never suffices — the second
@@ -112,9 +115,12 @@ defmodule OmegaHost.DataMesh.EnabledPlaneTest do
     contract =
       Registry.contract_row(%{
         "contract_id" => "c-weak", "product_id" => "orders", "dataset" => "events", "version" => 1,
-        "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64)
+        "contract_path" => "contracts/c.json",
+        "contract_sha256" => Base.encode16(:crypto.hash(:sha256, "{}"), case: :lower),
+        "contract_content" => "{}"
       })
       |> Map.put("checks", [%{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.5}])
+      |> Map.put("contract_content", "{}")
 
     assert {:error, why} = Registry.insert_contract(contract, registrar_token: "enabled-test-registrar")
     assert why =~ "contract approval"

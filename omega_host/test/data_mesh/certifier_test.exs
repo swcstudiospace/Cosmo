@@ -881,6 +881,29 @@ defmodule OmegaHost.DataMesh.CertifierTest do
     end
   end
 
+  test "F-18/F-19/F-20/F-22/F-23 (round 3): seq-less probes, declared-field conformance, count equality, unresolvable consumption, bound content" do
+    # F-20
+    assert Certifier.permissive_check?(%{"metric" => "row_count", "op" => "==", "threshold" => 10_000})
+    assert Certifier.permissive_check?(%{"metric" => "num_rows", "op" => "==", "threshold" => 0})
+    assert Certifier.permissive_contract?([%{"name" => "r", "metric" => "row_count", "op" => "==", "threshold" => 10_000}, %{"name" => "c", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99}])
+    # F-23
+    assert_raise ArgumentError, ~r/bound/, fn ->
+      OmegaHost.DataMesh.Registry.contract_row(%{"contract_id" => "c-1", "product_id" => "orders", "dataset" => "events", "version" => 1, "contract_path" => "contracts/c.json", "contract_sha256" => String.duplicate("a", 64)})
+    end
+    # F-19: schema declaring properties but no required — padded id/at rows missing declared amount do not conform
+    schema = Jason.encode!(%{"type" => "object", "properties" => %{"id" => %{}, "amount" => %{}}})
+    padded = Jason.encode!(List.duplicate(%{"id" => "x", "at" => OmegaHost.Continuum.iso_now()}, 100))
+    cert = Certifier.certify(input() |> Map.put("schema_content", schema) |> Map.put("data_content", padded), trusted_opts())
+    assert "schema-hash" in cert["failing"]
+    nofields = Jason.encode!(%{"type" => "object"})
+    cert2 = Certifier.certify(input() |> Map.put("schema_content", nofields) |> Map.put("data_content", padded), trusted_opts())
+    assert "schema-hash" in cert2["failing"]
+    # F-22: unresolvable ref with parseable id consumes evidence
+    m = active_machine()
+    assert {:refused, "evidence ref does not resolve", ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-gone", resolve_fun: fn _ -> :unresolvable end, revoke_fun: fn _id -> send(self(), :revoked_unresolvable); :ok end)
+    assert_received :revoked_unresolvable
+  end
+
   test "F-12: freshness-offset probe wrapper is untrusted" do
     Application.put_env(:omega_host, :data_mesh_measurement_fun, &offset_measurer/2)
     on_exit(fn -> Application.delete_env(:omega_host, :data_mesh_measurement_fun) end)

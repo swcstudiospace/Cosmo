@@ -165,6 +165,9 @@ defmodule OmegaHost.DataMeshTest do
              "registered_at" => "2026-12-24T00:00:00.000Z"
            }
 
+    content = "{}"
+    digest = Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
     contract =
       Registry.contract_row(%{
         "contract_id" => "c-1",
@@ -172,11 +175,12 @@ defmodule OmegaHost.DataMeshTest do
         "dataset" => "events",
         "version" => 2,
         "contract_path" => "contracts/c.json",
-        "contract_sha256" => String.duplicate("a", 64),
+        "contract_sha256" => digest,
+        "contract_content" => content,
         "declared_at" => "2026-12-24T00:00:00.000Z"
       })
 
-    assert contract["contract_ref"] == "contracts/c.json sha256:" <> String.duplicate("a", 64)
+    assert contract["contract_ref"] == "contracts/c.json sha256:" <> digest
     assert contract["version"] == "2"
 
     # F-4: a short/hand-made digest is refused, never composed.
@@ -289,7 +293,8 @@ defmodule OmegaHost.DataMeshTest do
       "dataset" => "events",
       "version" => 2,
       "contract_path" => "contracts/c.json",
-      "contract_sha256" => String.duplicate("a", 64)
+      "contract_sha256" => Base.encode16(:crypto.hash(:sha256, "{}"), case: :lower),
+      "contract_content" => "{}"
     }
 
     # F-7/F-11: dotted product segments parse to nil; digest-smuggling paths are refused.

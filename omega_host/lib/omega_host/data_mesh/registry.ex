@@ -196,6 +196,9 @@ defmodule OmegaHost.DataMesh.Registry do
             "contract checks require contract_content bound to contract_sha256: screened checks cannot be registered unbound"
     end
 
+    # F-23: content bound to the digest is required, not optional —
+    # a ref is composed only from path + sha256 of bound content,
+    # never for an arbitrary digest with no checks/content.
     case attrs["contract_content"] do
       content when is_binary(content) and content != "" ->
         computed = "sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
@@ -206,7 +209,8 @@ defmodule OmegaHost.DataMesh.Registry do
         end
 
       _ ->
-        :ok
+        raise ArgumentError,
+              "contract_content bound to contract_sha256 is required: a contract_ref is composed only from bound content"
     end
 
     # F-10: free-text paths are validated, never lit()-escaped alone.
