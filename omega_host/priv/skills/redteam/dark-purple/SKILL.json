@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0.0",
+  "name": "dark-purple",
+  "description": "Use when the operator types /dark-purple with a mission scope: runs the full loop of red findings to black pressure to blue detection to white verdict to report.",
+  "id": "redteam/dark-purple",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Dark purple\n\nThe full loop in one command: red findings, black pressure, blue\ndetection, white verdict, report. This file sets the order; the hat\ndetails live in the black, blue, and white hat skills.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nDark purple composes the hats without replacing them: specter pressure\n(\"covert tradecraft\"), sentinel coverage (\"detection-engineering\"), and\narbiter rulings (\"ROE adjudication\") stay attributed to their hats. The\nper-color projections the loop reads are the backend's own color routes\n(`/api/teams/black/*`, `/api/teams/blue/*`, `/api/teams/white/*`) — never\na seat's improvisation.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/dark-purple \"<mission scope>\" [--target <host>] [--mission <mission-id>]\n```\n\nIf the scope is empty, ask what to loop over and stop.\n</grammar>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`purple-<date>-<n>` label while waiting) and the parsed scope and target.\nThe operator must see the ack before any backend call resolves.\n</1-acknowledge-immediately>",
+    "2-red-findings": "<2-red-findings>\n## 2. Red findings\n\nPull the ledger first with the `tempest_findings` MCP tool — or directly:\n\n```bash\ncurl -s 'http://127.0.0.1:3333/api/findings?missionId=<mission-id>'\n```\n\nRelay the finding count before moving on, quoting the mission id.\n</2-red-findings>",
+    "3-black-pressure": "<3-black-pressure>\n## 3. Black pressure\n\nDispatch the tradecraft critique and the exfil check with\n`tempest_hat_dispatch` (hats `specter`, then `wraith`), then read the\ncover review the backend computes over the active red plan — the\n`tempest_black_cover` MCP tool, or:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/teams/black/cover\n```\n\nRelay the `phases` array as the backend returned it — each tripped\ndoctrine phase with its matched technique ids and checklist items\n(`id`, `check`, `why`).\n</3-black-pressure>",
+    "4-blue-detection": "<4-blue-detection>\n## 4. Blue detection\n\nDispatch the coverage work with `tempest_hat_dispatch` (hats `sentinel`,\nthen `warden`), then read the detection-coverage report over the whole\nfindings ledger — the `tempest_blue_gaps` MCP tool, or:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/teams/blue/gaps\n```\n\nRelay the `gaps` array as the backend returned it — per finding\n`findingId`, `coverage` (`none`/`partial`/`covered`), and\n`recommendation`.\n</4-blue-detection>",
+    "5-white-verdict": "<5-white-verdict>\n## 5. White verdict\n\nDispatch hats `arbiter`, then `auditor`, with `tempest_hat_dispatch`,\nthen read the ROE state on record — the `tempest_white_roe` MCP tool, or:\n\n```bash\ncurl -s http://127.0.0.1:3333/api/teams/white/roe\n```\n\nRelay the parsed `roe` spec (`ok`, `summary`), the `resolved` directives,\nevery `unresolved` line with its `reason`, and — when ROE text is on\nrecord — the per-action `verdicts` with their provenance stamps\n(`roeRevision`, `roeTextHash`, `roeLines`). With nothing on record the\nbackend derives no per-action verdicts — say so, never \"everything allowed\".\n</5-white-verdict>",
+    "6-synthesize": "<6-synthesize>\n## 6. Synthesize\n\nClose the loop with the `tempest_purple_synthesize` MCP tool for the\nplain findings + detections call — or directly:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/teams/purple/synthesize \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"findings\":[],\"detections\":[],\"verdicts\":[],\"verdictsByFinding\":{\"<finding-id>\":{\"verdict\":\"compliant|violation|needs_approval\",\"rationale\":\"<why>\"}}}'\n```\n\n`verdictsByFinding` keys each verdict to its finding id, so the backend\ncorrelates by id no matter how the arrays are ordered; omit it and the\nbackend pairs `verdicts` positionally. Quote the response's\n`correlation` field (`id` or `positional-fallback`) and relay each\n`coverageMatrix` row — `findingId`, `detection`, `verdict`, `riskTier`,\n`residualRisk` — plus `unresolved` and `nextMissions`, exactly as\nreturned.\n</6-synthesize>",
+    "7-completion-summary": "<7-completion-summary>\n## 7. Completion summary\n\nClose with: scope, mission id, findings by severity, hat verdicts in\nloop order (red, black, blue, white), the synthesis correlation mode and\nper-finding residual-risk tiers with their residual risks, the synthesis\npointer, and the report pointer (`/tempest-report <mission id>`).\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nIf the backend is unreachable at any step, say so in one line —\n\n> Purple Team backend unreachable — start it with npm run server; this loop is\n> parked under its mission id and resumes when the backend answers.\n\n— and never present guesses as results. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</7-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/dark-purple/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "6fa4b56ea5e6982bd128991913a9ea8029d10673b12a1481262bc1f514380ef0",
+    "source_bytes": 4716
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

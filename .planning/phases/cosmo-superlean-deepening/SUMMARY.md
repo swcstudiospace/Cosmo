@@ -1,0 +1,105 @@
+# Cosmo Superlean Deepening — programme record
+
+Commissioned 2026-12-24 by the owner (design law: the Super Intelligence
+is a superlean rewrite — skills carry no `omega-` prefix and are
+structured as SKILL.json, XML-tagged). Census and design: W1 below.
+Coordination: the sibling cosmo-sota-cleanup merge train lands first on
+overlaps; every wave here rebases on current main at its start and
+again before opening its PR.
+
+## W1 — Census & design: COMPLETE
+
+Three censuses over Texas main @ `753f2d0e` (language census,
+skills/hook census, Quantum Rainforest + cloned-agents census):
+
+- Skills: 111 manifest entries, all sha256-verified, **zero**
+  SKILL.json-shaped (108 `.md`, 2 `.xml`, 1 `.yaml`; only 51/111 with
+  any XML-tagged body). 22 names carry the `omega-` prefix (23 ids).
+  Bare-name collisions exist (`omega-commands` ×2, `omega-prime` ×2);
+  ids (`<pack>/<name>`) are the unique key. **No manifest generator
+  existed in-repo.** Serving: `skill_read` → `KeptTools.dispatch` →
+  `OmegaHost.Skills.read`, app-priv root only, live sha256
+  verification; the host never reads Muse-side custom-skills.
+- Structured-output hook absent (17/17 tool outputs are plain Jason
+  JSON); the only XML machinery structures dispatch *inputs*. The
+  xmerl non-ASCII crash in `OmegaHost.Dispatch.canonicalize/1` was
+  pinned (exit, not exception; any codepoint >127) — W4 fixes it
+  before building the hook on the same machinery.
+- Host proper: zero Python, but only 82 lines of Rust vs 24,229 of
+  Elixir — the "bulk in Rust" gap is W6/W7. TypeScript lives outside
+  the host proper (Console 33k lines, eventstream-ts consumer-less,
+  omp-sandbox) — W3. Quantum Rainforest: the term appears nowhere in
+  the repo; a narrow CognitiveOS slice exists against a SPEC 1.0.0
+  that exists nowhere — W5 authors the full spec as JSON/XML-tagged
+  data. Cloned agents (Omp, Evot, Hermes, Prime-Agent) all found on
+  Texas with a 19-row porting table — W6.
+
+Wave designs W2–W7 + close-out, with decisions D1–D5 taken on
+defaults, are recorded in the programme design (W1 design §2).
+
+## W2 — Skills fixed: COMPLETE (this PR)
+
+All 111 carried skills converted to the SKILL.json shape and the
+`omega-` prefix dropped, per the design law.
+
+- **Manifest generator (new):** `mix skills.build`
+  (`omega_host/lib/mix/tasks/skills.build.ex`) scans
+  `priv/skills/**/SKILL.json`, derives each entry's id/name/pack/path
+  from the tree, computes sha256/bytes, refuses duplicate ids or a
+  directory/id disagreement, and writes `manifest.json` in its
+  established shape (carry_version 2.0.0). Deterministic: two
+  consecutive runs over the converted tree produce byte-identical
+  manifests (verified). The manifest is never hand-edited again.
+- **Conversion:** every entry now lives at
+  `priv/skills/<pack>/<name>/SKILL.json` in the exemplar shape
+  (schema_version, name, description, id, pack, frontmatter fields
+  such as bots/gates, body of XML-tagged sections, provenance with
+  the source path/format/sha256, referenced_files, links).
+  Conversion was line-lossless: frontmatter became JSON fields,
+  existing `<skill>`/`<command>` wrappers were unwrapped into
+  sections, Markdown bodies were sectioned on their level-2 headings
+  with every non-blank source line preserved in order (asserted per
+  skill by the converter); the two native-XML prompts and the roster
+  YAML are carried verbatim as a single content section (the roster's
+  parsed fields are also in `metadata`). 13 files had
+  YAML-invalid frontmatter (plain descriptions containing `: `);
+  a tolerant fallback parser handled them — no skill was left
+  unconverted and none was mangled.
+- **De-prefixing:** 23 entries renamed (22 distinct names; the
+  `bot-00-omega-prime` prompt id contains the prefix mid-name).
+  Content self-references were updated with the names (frontmatter
+  `name:`, `<skill name=>`/`<command name=>` attributes, `/omega-…`
+  command references to carried skills, `skill:omega-…` telemetry
+  keys, `bot-00-omega-prime` seat references). Learning telemetry is
+  keyed by entry name, so invocation history continues under the new
+  names. Remaining `omega-` strings in content are (a) provenance
+  `converted_from` source paths, kept deliberately, and (b) archival
+  prose about the retired Python bot's own command set
+  (`/omega-onboard`, `/omega-python`, the `omega-ci` runner label) —
+  not carried skill names, left as historical record.
+- **Collisions:** after de-prefixing, 9 bare names exist in two packs
+  each (commands, prime, desk-bootstrap, desk-doctor, desk-gateway,
+  lead-pack, security-secrets-handling, security-supply-chain,
+  verification-receipts — the commands/core desk twins). Resolved by
+  pack-scoped ids: all 111 ids are globally unique (asserted by the
+  converter and by `mix skills.build`); bare-name resolution keeps
+  its existing unique-only semantics, so those 9 names are id-only.
+- **Serving:** `OmegaHost.Skills.read` is format-agnostic (bytes +
+  manifest hash), so the reader change is documentation-level: the
+  moduledoc and resolution comments now describe the SKILL.json
+  layout and new ids, and the `skill_read` error example names
+  `commands/audit`. `skill_read` serves converted skills by the new
+  ids with live sha256 verification intact — proven end-to-end in
+  the host suite (`bounded_surface_test.exs` pins `commands/audit`:
+  sha256 `9637fdf2…e801`, 1022 bytes, `sha256_verified == true`;
+  a new `skills_test.exs` test decodes a served SKILL.json and
+  asserts its XML-tagged section structure).
+- **Pinned tests updated** (the pins encode the old names by design
+  of this change): `skills_test.exs` (`core/omega-prime` →
+  `core/prime`) and `bounded_surface_test.exs` (`commands/audit` id,
+  path, sha256, bytes). No other test was touched; no test weakened.
+- **Gates (worktree, Texas):** `mix test` exit 0 — 250 passed;
+  `cargo test` (native/omega_native) exit 0 — 1 passed.
+- **Production is NOT relaunched in this wave.** The converted tree
+  reaches production only through the normal post-merge relaunch
+  step, which is separate from this PR.

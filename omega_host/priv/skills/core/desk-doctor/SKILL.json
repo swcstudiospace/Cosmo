@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0.0",
+  "name": "desk-doctor",
+  "description": "Run and read the desk integrity report (lead_doctor check): prompt SHA, skills, memory bank, tool roster, connector, roster registration.",
+  "id": "core/desk-doctor",
+  "pack": "core",
+  "bots": [
+    "bot-00-prime"
+  ],
+  "gates": [
+    "G-7"
+  ],
+  "body": {
+    "content": "<content>\n# Desk Doctor\n</content>",
+    "served-tools": "<served-tools>\n## Served tools\n\nUse only tools available in the Omega Prime registry. The external Desk Gateway is optional. In Solo mode, `not_configured: solo` is terminal and never authorizes an external transport. Use an external Desk only when Solo is off and Desk is explicitly configured, and only after a served tool returns `not_configured`.\n</served-tools>",
+    "omega-prime-adaptation": "<omega-prime-adaptation>\n## Omega Prime adaptation\n\nOmega Prime runs `lead_doctor` through its local tool registry. It checks the local bot configuration available to that tool, and its memory rows run a read-only recall probe against local memory and every configured Substrate and Hindsight source, in Solo mode too. A remote memory outage or auth failure can therefore turn the memory rows red; read each source's state (`answered`, `empty`, `not_configured`, `unreachable`, `unauthorized`) before troubleshooting locally. Doctor does not probe other external services (Desk bus, notify, docs index). Desk-specific checks below apply only to an explicitly configured Desk.\n</omega-prime-adaptation>",
+    "when-this-applies-l1": "<when-this-applies-l1>\n## When this applies (L1)\n\n`/desk doctor` is `lead_doctor` with `action: check`. It reports the configured integrity checks for the current bot. Run it after local setup or a relevant prompt/roster change. Apart from the configured memory sources above, do not infer network health or external service availability from this report.\nDetailed Desk rows later in this skill apply only when Desk is explicitly configured; they are not\nrequired for Solo integrity.\n\n**Doctor reports; it does not fix a red integrity row.** Use only actions exposed by the local\n`lead_doctor` tool. Do not edit a receipt or change a gate result to make it green.\n\n```\nRunning `lead_doctor`?\n│\n├─ Result green ──▶ Record the result tail in the current receipt if one is open.\n├─ Result red ──▶ Report the row verbatim; follow only a repair action the tool exposes.\n└─ A gate row red ──▶ Blocker for LEAD, not a repair. Fix the cause under the owning skill.\n```\n\nA red row is information. Two red rows are two pieces of information. The only wrong response is\nto make them green by editing what they measure.\n\n---\n</when-this-applies-l1>",
+    "method-l2": "<method-l2>\n## Method (L2)\n\n### §1 Running it\n\nCall `lead_doctor` with:\n\n| Input | Value | Why it matters |\n|---|---|---|\n| `action` | `check` | Requests the integrity report |\n| `prompt_sha256` | SHA-256 of the installed prompt, when required by the local tool | Lets the configured check compare the supplied prompt hash |\n| `installed_skills` | Names shown by the local skill composer, when required | Lets the configured check compare installed skills; for legacy Desk bootstrap see [desk-bootstrap](../desk-bootstrap/SKILL.md) |\n\nCompute the hash on the Bot computer (`sha256sum SYSTEM_PROMPT.xml`). Do not type a hash from\nmemory or from a previous run; the point is to detect a file that changed.\n\n### §2 Reading the report\n\n| Result | What to do |\n|---|---|\n| A named local check is green or red | Report the result as returned; do not infer checks the tool did not perform |\n| A service-dependent check is unavailable or skipped | Record it as unverified; it is not evidence of health or absence |\n| A Desk connector or registration check appears | Treat it as Desk-specific; it is not a default Solo requirement |\n\nThe row text names the check that failed. Report it verbatim. A paraphrase (\"memory is broken\")\nloses the detail the owning seat needs and costs a round trip.\n\n### §3 Repair\n\nIf `lead_doctor` exposes a repair action for a failed local check, use only that documented action\nand then re-run the check. Do not assume it can repair a service, connector, or external system.\nIf no repair action is available, report the failed row and blocker to LEAD.\n\n### §4 Where the result goes\n\nWhen a receipt is open, include the doctor result tail in its evidence. A doctor run is evidence\nabout the checks it performed; it never substitutes for the task's own verification commands (G-2).\n\n---\n</method-l2>",
+    "worked-example": "<worked-example>\n## Worked example\n\nReport the exact `lead_doctor` result in the receipt. Do not infer network health from a local\nintegrity check or treat an unavailable check as green.\n\nNo invented example output: record only the checks and result actually returned by the tool.\n\n---\n</worked-example>",
+    "failure-modes": "<failure-modes>\n## Failure modes\n\n| Mode | Symptom | Fix |\n|---|---|---|\n| Incorrect hash or omitted local input | Prompt or skills check cannot be interpreted | Use the current local value required by the tool |\n| Hand-editing evidence | Report becomes unreliable | Do not edit the prompt, receipt, or gate to change the result |\n| A check is unavailable | Result is unknown, not green | Record it as unverified and report the blocker |\n| Desk connector, cross-seat, or pack row | Desk-specific check appears | Apply only to an explicitly configured Desk |\n| Doctor as task evidence | Receipt cites a doctor run for \"tests pass\" | Doctor proves only the checks it performed, not the work |\n\n---\n</failure-modes>",
+    "gate-mapping": "<gate-mapping>\n## Gate mapping\n\n| Rule | Gate or directive | Why |\n|---|---|---|\n| Integrity report records a result, not a task verification | G-2 | The task's own verification evidence remains required |\n| Doctor never edits a receipt or gate | G-2 | A report must not alter the evidence it describes |\n| Doctor output tail goes in the receipt when one is open | G-2 | The check result is part of what the reviewer needs |\n</gate-mapping>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "core/desk-doctor/SKILL.md",
+    "source_pack": "core",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "8aef7e465172ce0b1105f7404b1cea31e03dfd3ee50fafcd13f94ac490167ca9",
+    "source_bytes": 5554,
+    "source_wrapper": "skill"
+  },
+  "referenced_files": [
+    {
+      "path": "../desk-bootstrap/SKILL.md",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "SYSTEM_PROMPT.xml",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

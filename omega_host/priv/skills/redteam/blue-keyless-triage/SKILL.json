@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0.0",
+  "name": "blue-keyless-triage",
+  "description": "Use when the operator types /blue-keyless-triage with findings: lists findings that carry no D3FEND countermeasure keys and names the keys each one needs.",
+  "id": "redteam/blue-keyless-triage",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Blue keyless triage\n\nKeyless findings are scored by the v1 finding-id fallback. That cannot key a\nSigma rule or a D3FEND cell. This skill lists them and states which\ncountermeasure keys each needs before its coverage can be trusted.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nA finding with no countermeasure keys can be called covered only by finding-id\nmatch. That is not a countermeasure verdict. Say so every time.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/blue-keyless-triage \"<finding ids or scope>\" [--mission <mission-id>]\n```\n</grammar>",
+    "module": "<module>\n## Module\n\nRelies on the keyless branch of `coverageGaps()` in\n`src/teams/blue/coverage.ts`. When `countermeasures` is empty, `buildGap()`\neither reports `covered` by a direct finding-id match (\"directly covers ... by\nfinding id\"), or `partial` or `none` with a recommendation saying the finding\n\"carries no D3FEND countermeasure keys\". Keyless gaps never produce a Sigma rule\nin `src/teams/blue/rulepacks.ts`, because `sigmaRuleForGap()` returns null when\nno uncovered id exists.\n</module>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`keyless-<date>-<n>` label while waiting) and the parsed findings scope.\n</1-acknowledge-immediately>",
+    "2-dispatch-the-read": "<2-dispatch-the-read>\n## 2. Dispatch the read\n\nPull findings with `tempest_findings` (or\n`curl -s http://127.0.0.1:3333/api/findings?missionId=<mission-id>`). Then pull\nthe gap report with `tempest_blue_gaps` or\n`curl -s http://127.0.0.1:3333/api/teams/blue/gaps`. Off loopback, add\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or use\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay short progress updates quoting the mission id.\n</2-dispatch-the-read>",
+    "3-identify-keyless-findings": "<3-identify-keyless-findings>\n## 3. Identify keyless findings\n\nA gap is keyless when its `countermeasures` array is empty. Also check the\nledger: a finding with no `countermeasures` field is keyless even when the gap\ntext is ambiguous. For each, record the `findingId`, the backend `coverage`, the\nverdict basis (direct finding-id match, or absence of telemetry), and the\nrecorded title and severity.\n</3-identify-keyless-findings>",
+    "4-name-the-keys-it-needs": "<4-name-the-keys-it-needs>\n## 4. Name the keys it needs\n\nPropose countermeasure ids the red team should tag. Rules:\n\n- Every proposed id must be a real D3FEND id, checked against the vendored\n  ontology in `src/teams/blue/d3fend-ontology.ts` through the same lookup\n  `D3FEND_BY_ID` uses. If you cannot check it, say so and do not propose it.\n- Propose only ids that match the finding's described weakness or detection\n  surface. A guess is not a key.\n- Never write a key into the ledger from this seat. Output the proposal for the\n  red team to apply.\n</4-name-the-keys-it-needs>",
+    "5-completion-summary": "<5-completion-summary>\n## 5. Completion summary\n\nClose with: scope and mission id; the keyless list with coverage and verdict\nbasis; the proposed keys, each marked checked or unchecked against the ontology;\nthe note that keyless findings have no Sigma rule until tagged; the report\npointer (`/tempest-report <mission id>`).\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this triage is\n> parked under its mission id and resumes when the backend answers.\n\nNever present a keyless verdict as a countermeasure verdict. The seat never\nopens a browser panel; every step goes through the MCP tools or the loopback\nHTTP API.\n</5-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/blue-keyless-triage/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "56ed5a8184b28ad0c9c47e176a938165d6533ed47ad2c3f6d55cd52af51ad792",
+    "source_bytes": 3455
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "name": "websearch",
+  "description": "Search Google via the Serper API. Configure access via /mcp, then Serper (web search). Takes one query and returns titles, URLs, snippets, and knowledge-graph data.",
+  "id": "prime-agent/websearch",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# Web Search\n\nSearch the web via the Serper Google Search API.\n</content>",
+    "setup": "<setup>\n## Setup\n\nGet a free API key at https://serper.dev, then run `/mcp` in Prime Agent and\nchoose **Serper (web search)** to paste it.\nThe key is stored in Prime Agent and made available to this skill automatically.\n\nIf web search reports a missing key, walk the user through those two steps;\ndon't ask them to set environment variables.\n\nOptional overrides (environment variables):\n\n- `PRIME_AGENT_WEBSEARCH_TIMEOUT` - HTTP timeout in seconds (default 45).\n- `PRIME_AGENT_WEBSEARCH_NUM_RESULTS` - number of organic results to return (default 5).\n</setup>",
+    "usage": "<usage>\n## Usage\n\nCall the prepared `websearch` import directly in the Python kernel:\n\n```python\nprint(await websearch(\"latest Prime Agent release\"))\n```\n</usage>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/websearch/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "bed4f728a68cd15de9190c98a82848a900f8b0cbb364147c75b7ce8986fad9c0",
+    "source_bytes": 957
+  },
+  "referenced_files": [],
+  "links": []
+}

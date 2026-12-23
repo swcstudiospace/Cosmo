@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0.0",
+  "name": "contract-first-changes",
+  "description": "Changing a shared contract safely — breaking-change analysis, versioning, consumer impact. Use before any change to contracts/, .proto files, or openapi.yaml.",
+  "id": "core/contract-first-changes",
+  "pack": "core",
+  "bots": [
+    "bot-00-prime"
+  ],
+  "gates": [
+    "G-4"
+  ],
+  "body": {
+    "content": "<content>\n# Contract-First Changes\n</content>",
+    "l1-summary": "<l1-summary>\n## L1 — Summary\n\nContracts are the only shared surface in a platform-decomposed system. **A change that takes\nthirty seconds in the API repo can break the iOS client silently, and be discovered weeks later by\na user.**\n\n**Decision tree:**\n\n```\nIs the change breaking?  (§1 — the list is longer than people expect)\n│\n├─ NO  ──▶ Contract PR first anyway. Acks informational. Version minor bump.\n│\n└─ YES ──▶ Full protocol. §2\n           Version major bump + migration note + ack from EVERY consumer.\n           Gate G-4 blocks the merge without them.\n           │\n           Can you avoid breaking it?  ──▶ §3 expand-contract. Usually yes,\n                                           and usually worth the extra deploy.\n```\n\n**The most dangerous change is the one no tool detects:** a field whose *meaning* changed while its\nname and type stayed the same. Nothing catches it. Declare it explicitly or it ships.\n\n---\n</l1-summary>",
+    "l2-method": "<l2-method>\n## L2 — Method\n\n### §1 What counts as breaking\n\n**Breaking:**\n\n- Removing or renaming a field, endpoint, event, or method\n- Making an optional field required\n- Narrowing a type — `string` → `enum`, `int64` → `int32`\n- Removing an enum value\n- Tightening validation on an existing input\n- Changing a default in a way that alters behaviour\n- Changing error codes or their meanings\n- **Changing what a field means without changing its name or type**\n\n**Not breaking:**\n\n- Adding an optional field\n- Adding an endpoint or method\n- Adding an enum value *where consumers handle unknown values* — verify that they do; a client\n  with an exhaustive switch crashes on a new variant\n- Widening a type\n- Relaxing validation\n\n**The semantic change deserves its own attention.** `timeout_ms` reinterpreted from \"per attempt\"\nto \"total across retries\" is the same name, the same type, the same JSON — and every consumer's\nbehaviour silently changes. No schema diff, no compiler error, no test failure. The only defence is\ndeclaring it, which requires noticing it, which requires asking the question deliberately.\n\n### §2 The protocol\n\n```\n1. DRAFT       Contract change with version, breaking flag, migration note\n2. IDENTIFY    Consumers from ownership.yaml → contract_consumers\n3. ACKNOWLEDGE Every consumer confirms it can implement against this\n4. MERGE       Contract lands BEFORE any implementation\n5. IMPLEMENT   Each bot, in its own paths, in parallel\n```\n\n**Acknowledgement is a commitment, not a formality.** A consumer acking a contract says \"I can\nbuild this\". Acking without checking the field types reintroduces exactly the bug the protocol\nprevents, one step later and with a paper trail suggesting it was agreed.\n\nA consumer that **cannot** implement must reject with the specific blocker. That is a cheap, early\nconversation. The alternative is an expensive, late one.\n\n### §3 Expand-contract\n\nThe technique that turns most breaking changes into non-breaking ones. Three deploys:\n\n```\nEXPAND    Add the new field alongside the old. Write both. Read either.\n          → Non-breaking. Consumers migrate on their own schedule.\n\nMIGRATE   Consumers move to the new field, independently, over a release or two.\n          → Track who has migrated. This is where the real work is.\n\nCONTRACT  Once every consumer has migrated, remove the old field.\n          → Breaking, but by now nobody is using it.\n```\n\nWorth it because it decouples release schedules. Mobile clients cannot be updated in lockstep with\na backend deploy — users update when they choose, over weeks — so any change requiring\nsimultaneous client and server deployment is a change that will break someone.\n\n**Renaming `user_id` to `account_id`:**\n\n```\nv1.1  Serve both user_id and account_id. Same value. Deprecate user_id in the schema.\nv1.2  Web, Android, iOS each migrate. Track adoption in telemetry.\nv2.0  Remove user_id — once telemetry shows no traffic on it.\n```\n\nThree deploys instead of one, and no coordinated release across four teams.\n\n### §4 Versioning\n\nSemantic versioning on the contract:\n\n| Bump | For |\n|---|---|\n| Major | Any breaking change |\n| Minor | Additive, non-breaking |\n| Patch | Documentation, clarification, no behavioural change |\n\nWhere clients cannot be forced to upgrade — mobile, third parties — run the previous major version\nin parallel with a stated sunset date and telemetry showing who is still on it. A sunset date with\nno usage data behind it gets missed.\n\n### §5 The migration note\n\nWhat a consumer needs in order to act:\n\n```markdown\n</l2-method>",
+    "v2-0-user-id-account-id": "<v2-0-user-id-account-id>\n## v2.0 — user_id → account_id\n\n**Breaking.** `user_id` removed from all account endpoints.\n\n**Why:** the field held an account identifier, not a user identifier, and the mismatch caused\nrepeated confusion in client code.\n\n**Migrate:** replace `user_id` with `account_id`. Identical value, identical type — no data\ntransformation needed.\n\n**Timeline:** both fields served since v1.1 (2026-06-01). v1.x sunsets 2026-12-01.\n\n**Verify:** no requests reading `user_id` in the last 30 days of telemetry.\n```\n\nState **why**, not only what. A consumer that understands the reason can spot related cases in its\nown code that the note did not mention.\n\n---\n</v2-0-user-id-account-id>",
+    "failure-modes": "<failure-modes>\n## Failure modes\n\n| Mode | Symptom | Fix |\n|---|---|---|\n| Semantic change undeclared | Consumers silently behave differently | Ask deliberately; declare it |\n| Rubber-stamp ack | The bug the protocol prevents, one step later | Check field types before acking |\n| Implementation before contract | Contract retrofitted to one implementation's accidents | Contract merges first |\n| Enum value added carelessly | Client with exhaustive switch crashes | Verify consumers handle unknowns |\n| Breaking change with no expand | Coordinated release across four platforms | §3 |\n| Sunset with no telemetry | Removed while still in use | Measure before contracting |\n| Migration note without \"why\" | Consumers miss related cases | Explain the reason |\n</failure-modes>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "core/contract-first-changes/SKILL.md",
+    "source_pack": "core",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "3ce4f1776a792b189641c478aa11568eb4a337df4e1616f5d3f338cfbb159e62",
+    "source_bytes": 6260,
+    "source_wrapper": "skill"
+  },
+  "referenced_files": [
+    {
+      "path": "ownership.yaml",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

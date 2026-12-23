@@ -24,6 +24,21 @@ defmodule OmegaHost.SkillsTest do
 
   test "an unknown name is refused, and the router skill is carried" do
     assert {:error, _} = Skills.read("no-such-skill")
-    assert {:ok, _} = Skills.read("core/omega-prime")
+    assert {:ok, _} = Skills.read("core/prime")
+  end
+
+  test "a converted skill serves as SKILL.json with XML-tagged body sections" do
+    assert {:ok, %{"entry" => entry, "content" => content}} = Skills.read("core/rust")
+    assert entry["path"] == "core/rust/SKILL.json"
+    assert {:ok, doc} = Jason.decode(content)
+    assert doc["schema_version"] == "1.0.0"
+    assert doc["name"] == "rust"
+    assert doc["id"] == "core/rust"
+    assert is_map(doc["body"]) and map_size(doc["body"]) > 0
+
+    for {section, text} <- doc["body"] do
+      assert String.starts_with?(text, "<" <> section <> ">")
+      assert String.ends_with?(text, "</" <> section <> ">")
+    end
   end
 end

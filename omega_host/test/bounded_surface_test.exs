@@ -30,18 +30,18 @@ defmodule OmegaHost.BoundedSurfaceTest do
   # skill_read
 
   test "skill_read returns the carried content and its manifest metadata, sha256 verified" do
-    assert {:ok, result} = KeptTools.run("skill_read", %{"id" => "commands/omega-audit"})
+    assert {:ok, result} = KeptTools.run("skill_read", %{"id" => "commands/audit"})
     assert result["tool"] == "skill_read"
-    assert result["id"] == "commands/omega-audit"
+    assert result["id"] == "commands/audit"
     assert result["pack"] == "commands"
-    assert result["path"] == "commands/omega-audit.md"
+    assert result["path"] == "commands/audit/SKILL.json"
     # Manifest spot-check: the sha256 recorded in
-    # priv/skills/manifest.json for commands/omega-audit.
-    assert result["sha256"] == "d884b3dd645e78cdc42a028db1f48c37e556abc70de3ccc6e5eafef6ac1471ea"
-    assert result["bytes"] == 554
+    # priv/skills/manifest.json for commands/audit.
+    assert result["sha256"] == "9637fdf29318c8b3c40b40d5ea5cb9c1c8a625a54925a9eda4590a128217e801"
+    assert result["bytes"] == 1022
     assert result["sha256_verified"] == true
     assert OmegaHost.Skills.sha256(result["content"]) == result["sha256"]
-    assert byte_size(result["content"]) == 554
+    assert byte_size(result["content"]) == 1022
   end
 
   test "skill_read refuses an unknown id cleanly" do

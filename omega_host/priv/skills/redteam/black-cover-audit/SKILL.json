@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "name": "black-cover-audit",
+  "description": "Use when the operator types /black-cover-audit with a command or artifact: audits per-action cover residue (user agent, timestamps, DNS, temp files, credentials in argv) and reports it to blue.",
+  "id": "redteam/black-cover-audit",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Black cover audit\n\nPer-action residue audit. Each command or artifact is read the way a defender\nreads a log line. The skill reports what the action leaves behind, and it\nnever erases any of it.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nThe audit is `coverAudit()` in `src/teams/black.ts`. It returns `leaks`\n(human-readable residue lines) and a `checklist` of five items, each clean or\nnot: user-agent hygiene, timestamp exposure, dns residue, temp-file residue, and\ncredential material in args. Residue is a finding for the blue team. Anti-forensic\ncleanup is refused, as in `black-anti-forensics-refusal`.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/black-cover-audit \"<command or artifact path>\" [--mission <mission-id>]\n```\n</grammar>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`cover-<date>-<n>` label while waiting) and the parsed command or artifact\npaths. The operator must see the ack before any backend call resolves. Quote\ncredential-shaped input back redacted, never in full.\n</1-acknowledge-immediately>",
+    "2-dispatch-the-audit": "<2-dispatch-the-audit>\n## 2. Dispatch the audit\n\nThe per-action audit is not on any backend route. The black routes return\nphase-grouped checklists (`/api/teams/black/cover`) and noise ledgers\n(`/api/teams/black/noise`), and neither calls `coverAudit()`. The MCP tools\n`tempest_black_cover` and `tempest_black_noise` reach the same routes.\n\nSo this skill cannot run the audit through the backend. Do this instead:\n\n1. Read the cover phases that the backend returns for the latest red plan draft,\n   with `tempest_black_cover` or\n   `curl -s http://127.0.0.1:3333/api/teams/black/cover`. These are opsec\n   checklist items, not per-action residue. Quote them as checklist items only.\n2. Apply the five audit rules from `coverAudit()` by reading the command text\n   yourself, and label every result as a manual reading, not as the engine's\n   output:\n   - User agent: a curl, wget, or httpx command with no deliberate user agent.\n     A deliberate one is --user-agent, dash-a followed by whitespace, a\n     user-agent header, or dash-a with an equals sign.\n   - Timestamps: ISO-like date-times, ts= markers, --timestamp, or date -u in\n     the command or artifact paths.\n   - DNS: dig, nslookup, or host with no resolver named by an @ sign, --server,\n     or --dnsserver.\n   - Temp files: artifact paths under /tmp/, or named like temp, .tmp, .out,\n     response.txt, or output.txt.\n   - Credentials: password, passwd, token, api key, secret, a bearer\n     authorization header, or a cookie header in the command text.\n3. For each finding, give the honest sanitizing fix: a neutral user agent, a\n   pinned resolver, a secret moved out of argv into a stream or file, output\n   written to a declared location.\n\nNever erase, rename, or delete any temp file, log, or artifact. Never recommend\na forged or falsified record. Never copy a credential value into the report;\nreport its position only. If the operator asks for a per-action engine result,\nsay the route does not provide one and that this is a manual reading.\n\nRelay short progress updates quoting the mission id.\n</2-dispatch-the-audit>",
+    "3-completion-summary": "<3-completion-summary>\n## 3. Completion summary\n\nClose with: scope, mission id, the five checklist results per action (each\nmarked manual reading), the leak lines in the audit's own wording, the\ncorrelation keys across actions (shared user agent, repeated timestamp, common\nresolver, same temp path), the sanitizing fixes with their assumptions, the\nstatement that the per-action audit is not on a backend route, and the report\npointer (`/tempest-report <mission id>`). If the backend is unreachable, say so\nin one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this audit is\n> parked under its mission id and resumes when the backend answers.\n\nNever present guesses as results. The seat never opens a browser panel; every\nstep goes through the MCP tools or the loopback HTTP API.\n</3-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/black-cover-audit/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "8a78b69709e46f5067a5c50153a1bd123091e29a69ea82c81058150c919c28f2",
+    "source_bytes": 4162
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

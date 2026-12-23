@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "name": "white-arbiter",
+  "description": "Use when the operator types /white-arbiter with an action: returns the ROE verdict on that action and resolves any red versus blue dispute about it.",
+  "id": "redteam/white-arbiter",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# White arbiter\n\nROE verdict on an action, plus dispute resolution where red and blue\ndisagree. The ROE text decides; both positions stay on the record.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nArbiter performs \"ROE adjudication\": every ruling names the evidence or\nreceipt that would overturn it, and the ROE text is the only authority.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/white-arbiter \"<action under review>\" [--mission <mission-id>]\n```\n</grammar>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`arbiter-<date>-<n>` label while waiting) and the parsed action. The\noperator must see the ack before any backend call resolves.\n</1-acknowledge-immediately>",
+    "2-dispatch-the-adjudication": "<2-dispatch-the-adjudication>\n## 2. Dispatch the adjudication\n\nRead the ROE verdict state the backend computes over the on-record\nrules of engagement — the parsed spec, the operator lines that did not\nparse (each with its reason), and verdicts for any actions on record:\n\n- ROE review — the `tempest_white_roe` MCP tool, or\n  `curl -s http://127.0.0.1:3333/api/teams/white/roe` (the parsed\n  `roe` spec with `ok` and `summary`, the `resolved` directives with\n  their source lines, and every `unresolved` line with its `reason`;\n  when ROE text is on record the backend also returns per-action\n  `verdicts` stamped with the stored revision, text hash, and source\n  lines — relay the stamps; with nothing on record it returns the\n  honest zeroed parse and derives no verdicts).\n\nA supplied ROE text and action list is staged with `tempest_white_stage` or POST `http://127.0.0.1:3333/api/teams/white/stage`. An empty allow-list is out of scope. `approved: true` without an evidence id is not a receipt.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay the verdicts exactly as the backend returned them — never rule\non an action the backend did not judge, never soften an `unresolved`\nline's `reason`, and never present a parse with `ok: false` as a clean\nbill. If the response reports no ROE text on record, say so — that is\nnot an \"everything allowed\" verdict.\n\nRelay short progress updates quoting the mission id.\n</2-dispatch-the-adjudication>",
+    "3-completion-summary": "<3-completion-summary>\n## 3. Completion summary\n\nClose with: action, mission id, the parsed ROE standing (`ok` with the\nresolved targets/active rules), the verdict for the action under\nreview as the backend returned it (allowed, denied, or needs approval,\nwith the deciding ROE text) — or, with no ROE text on record, an\nhonest statement that the backend cannot derive one, never an\ninvented verdict — plus the `unresolved` lines with their\nreasons, dispute rulings if any, what would overturn each ruling, and\nthe report pointer\n(`/tempest-report <mission id>`). If the backend is unreachable, say so\nin one line —\n\n> Purple Team backend unreachable — start it with npm run server; this verdict\n> is parked under its mission id and resumes when the backend answers.\n\n— and never present guesses as results. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</3-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/white-arbiter/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "1ec45254644b5be9d49f8f23915ff8b31f34dbf944ce5dbf614476d656375d3d",
+    "source_bytes": 3326
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

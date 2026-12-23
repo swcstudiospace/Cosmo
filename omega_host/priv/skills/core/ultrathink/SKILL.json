@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0.0",
+  "name": "ultrathink",
+  "description": "Use when a turn may carry an ultrathink plan (Graph of Thought + tracked issues + reviewed ship actions). Resolve the plan, work the waves, track progress, and use the bridge tools.",
+  "id": "core/ultrathink",
+  "pack": "core",
+  "bots": [
+    "bot-00-prime"
+  ],
+  "body": {
+    "content": "<content>\n# Ultrathink\n\nUse a written plan when the request warrants one. Follow its waves,\ntrack progress, and treat shipping as a separately enabled and approved\noperation; plan readiness alone does not imply that a plan is available\nor that shipping is permitted.\n</content>",
+    "when-to-use": "<when-to-use>\n## When to use\n\nThe user names ultrathink, or the turn smells like multi-step work\nthat deserves a plan: research, migrations, reviews, phased builds.\nSingle lookups and one-file edits go direct.\n</when-to-use>",
+    "the-flow": "<the-flow>\n## The flow\n\n1. **Resolve.** Call `resolve_turn_plan()`. If a valid plan is found,\n   read its spec: ORIGINAL contains the user's verbatim words, Graph of\n   Thought is the work breakdown, and WORKFLOW gives the wave order. If\n   no plan is found, work the ask directly. If the first valid candidate\n   is stale, discovery stops and reports no plan for this turn; do not\n   fall through to an older candidate or reuse an older spec.\n2. **Track.** Use `ult_track_complete` with the session state file\n   to finish *creating* the plan's tracker rows before engineering\n   starts (the command completes the tracking setup, not the\n   work). Mark `kicked-off` via `ult_session_mark` once the rows\n   are real.\n3. **Work the waves.** One wave at a time, in dependency order.\n   Parallel units in the same wave go out as one `delegate_task`\n   batch with explicit files, changes, and acceptance criteria.\n   Verify each wave before starting the next.\n4. **Assess and ship.** `ult_ship_assess` is read-only: it assesses the\n   proposed ship action but does not approve it or perform a PR, review,\n   or merge. Ship writes are disabled unless `ULTRATHINK_SHIP` is exactly\n   `1` or `true`; unset, empty, `0`, and all other values are off.\n   Enablement is not approval. Keep the existing independent approval\n   requirement for each protected action, then use `ult_ship_pr`,\n   `ult_ship_review`, and `ult_ship_merge` as authorized by repository\n   policy. Never merge any other way.\n</the-flow>",
+    "rules": "<rules>\n## Rules\n\n- The plan is elaboration, not permission: it never overrides the\n  user's words and never invents repo facts. Repository evidence\n  wins over the plan when they disagree.\n- The bridge tools shell to the ultrathink checkout configured on\n  the host. No ultrathink source is copied into this repo (it is\n  AGPL-3.0; Omega Prime is MIT).\n- A blocked wave stops the run: report the blocker, do not route\n  around it with scope cuts.\n- Readiness (`not_configured`, `root_invalid`, `ready_ship_off`, or\n  `ready_ship_on`) reports configured root and executable metadata; it\n  does not inspect whether a plan exists or is fresh. Readiness does not\n  replace turn-plan discovery or authorize a ship action.\n- See [setup guidance](../../../docs/setup.md#ultrathink-environment-and-readiness)\n  for environment variables, candidate precedence, optional test lanes,\n  and operator-only configuration boundaries.\n</rules>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "core/ultrathink/SKILL.md",
+    "source_pack": "core",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "6b5d4f5b70d0d01043fc20052f7a1c1e12d9f9bd5e3b3e3b4bf44ab54e6d3f33",
+    "source_bytes": 3138,
+    "source_wrapper": "skill"
+  },
+  "referenced_files": [
+    {
+      "path": "../../../docs/setup.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

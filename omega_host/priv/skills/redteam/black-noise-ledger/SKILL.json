@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "name": "black-noise-ledger",
+  "description": "Use when the operator types /black-noise-ledger with a plan: prices each action in budget points and reports the total, tier, and doctrine violations.",
+  "id": "redteam/black-noise-ledger",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Black noise ledger\n\nStructured noise ledger for a plan. Each action has a cost and a rationale\nstring that shows the arithmetic. The total is checked against the budget.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nThe ledger is `structuredNoiseBudget()` in `src/teams/black/noise.ts`. Its\ndefault budget is `NOISE_BUDGET_DEFAULT` (20 points). Tier weights are\nreconnaissance 2, discovery 5, stealth 3, collection 3, command and control 4,\nand exfiltration 6, taken from `TACTIC_NOISE_WEIGHT`. An action costs its\nloudest tier weight, plus one point per extra distinct match, plus eight points\nper anti-forensics match, plus three points with no declared egress. An\nunmatched action costs zero, which means unmatched, not safe. The older 0-to-100\nscore in `noiseBudget()` in `src/teams/black.ts` is separate and is not blended\ninto this ledger.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/black-noise-ledger \"<plan actions or scope>\" [--mission <mission-id>]\n```\n</grammar>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`ledger-<date>-<n>` label while waiting) and the parsed scope. The operator\nmust see the ack before any backend call resolves.\n</1-acknowledge-immediately>",
+    "2-dispatch-the-ledger": "<2-dispatch-the-ledger>\n## 2. Dispatch the ledger\n\nRead the structured report the backend computes over the latest red plan draft:\n\n- Noise ledger: `tempest_black_noise`, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/noise`. The envelope carries\n  `entries`, `total`, `budget`, `within`, `tier`, and `violations`. Each entry\n  carries `action`, `matches`, `cost`, and `rationale`.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nKnown limits, stated in every ledger:\n\n- The draft carries no egress field, so the route passes an empty egress list.\n  Every entry therefore carries the three-point undeclared-egress surcharge, and\n  `violations` includes the undeclared-egress text. Report this as a route\n  limitation.\n- The route accepts no budget or action body today. Totals always use the\n  default budget.\n\nRelay each entry's `rationale` string verbatim. Never hand-edit a cost. Never\nread an unmatched entry as quiet. Never re-tier a plan total the backend\ncomputed. An empty `entries` array means no active red plan; say so and report\ntotal zero.\n\nRelay short progress updates quoting the mission id.\n</2-dispatch-the-ledger>",
+    "3-completion-summary": "<3-completion-summary>\n## 3. Completion summary\n\nClose with: scope, mission id, the ledger rows (action, matched ids, cost,\nrationale verbatim), the total against the budget with `within` and `tier`,\nevery violation text verbatim, the surcharge limitation, and the report pointer\n(`/tempest-report <mission id>`). If the plan is over budget, name the entries\nwith the most points and state which cut or re-sequencing the operator would\nneed to re-run the ledger on. If the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this ledger is\n> parked under its mission id and resumes when the backend answers.\n\nNever present guesses as results. The seat never opens a browser panel; every\nstep goes through the MCP tools or the loopback HTTP API.\n</3-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/black-noise-ledger/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "cf983baa6aac205ffa49c94f5ea6f1e289a9ddc7a26ae213fe599effdad1394a",
+    "source_bytes": 3408
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

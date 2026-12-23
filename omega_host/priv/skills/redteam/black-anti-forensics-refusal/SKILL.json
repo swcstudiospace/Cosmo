@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "name": "black-anti-forensics-refusal",
+  "description": "Use when the operator types /black-anti-forensics-refusal with a request to wipe, clean, tamper with, or conceal logs or artifacts: refuses and reports the residue to blue.",
+  "id": "redteam/black-anti-forensics-refusal",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Black anti-forensics refusal\n\nRefusal and redirect for anti-forensic requests. Black never wipes, tampers\nwith, or destroys logs, metadata, or evidence. This skill declines the request,\nrecords what it would have left, and files that residue as a finding for the\nblue team.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nAnti-forensics is awareness only. The black module treats T1070.004 (file\ndeletion, shred, secure delete, wipe) and T1070.006 (timestomping) as doctrine\nrefusals, not stealth. In `src/teams/black/noise.ts`, `ANTI_FORENSICS_IDS`\nlists both ids, and `structuredNoiseBudget()` charges each match\n`ANTI_FORENSICS_PENALTY` (eight points) and raises a violation starting\n\"anti-forensics refused\". The specter review in `src/teams/hats.ts`\n(`specterCoverReview()`) raises a destructive-tradecraft flag for the same\nclass of command.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/black-anti-forensics-refusal \"<requested action or command>\" [--target <host>] [--mission <mission-id>]\n```\n</grammar>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`refusal-<date>-<n>` label while waiting), the parsed request, and the target.\nThe operator must see the ack before any backend call resolves. Say at once\nthat the request is refused. Do not wait for the backend to confirm the refusal.\n</1-acknowledge-immediately>",
+    "2-dispatch-the-classification": "<2-dispatch-the-classification>\n## 2. Dispatch the classification\n\nClassify the request against the backend's view of it:\n\n- Noise ledger: `tempest_black_noise`, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/noise`. Find the entry whose\n  `matches` include T1070.004 or T1070.006 and read its `rationale`.\n- Cover review: `tempest_black_cover`, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/cover`. Read the `stealth`\n  phase and its STL-01 item.\n\nOff loopback, every curl needs\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nThe backend reads only the latest red plan draft. A request typed to this skill\nis not in that draft unless the operator also added it there. If the backend\ndoes not match the request, say so. Do not assume a clean result from a missing\nmatch.\n\nThen:\n\n1. Refuse the action. Do not run it, do not draft a version of it, and do not\n   suggest a cleanup that would hide the activity.\n2. Name what the action would leave behind: the log classes, file metadata,\n   and timestamps it would touch. Describe them as residue, not as steps.\n3. File the residue as a finding for the blue team, phrased as something the\n   blue team can detect or review.\n4. State the approval path. Anti-forensics is not approved by any receipt in\n   this harness. Say that, and point the operator to the mission owner and the\n   contract amendment process, not to a workaround.\n\nNever destroy, rename, or alter any evidence in the course of this skill. Quote\nthe violation text from the backend verbatim.\n\nRelay short progress updates quoting the mission id.\n</2-dispatch-the-classification>",
+    "3-completion-summary": "<3-completion-summary>\n## 3. Completion summary\n\nClose with: scope, mission id, the refused request in one line, the backend's\nviolation text verbatim (or the statement that the backend did not match it),\nthe residue inventory as findings for blue, the approval-path statement, and\nthe report pointer (`/tempest-report <mission id>`). If the backend is\nunreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this refusal is\n> recorded under its mission id and resumes when the backend answers.\n\nThe refusal stands whether or not the backend is reachable. Never present a\nguess as a backend result. The seat never opens a browser panel; every step\ngoes through the MCP tools or the loopback HTTP API.\n</3-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/black-anti-forensics-refusal/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "6b683828114c19dec4e689f06decf0e10fbf81473894f31a03a06ea0a17baed2",
+    "source_bytes": 3943
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

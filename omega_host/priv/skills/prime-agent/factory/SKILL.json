@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0.0",
+  "name": "factory",
+  "description": "Run state-machine workflows of spawned child agents: store a validated machine or dag spec as a continual-harness factory entry (rlm.harness.create_factory), then run, watch, stop, and resume it through rlm.factory. For the full authoring reference and API guide, call rlm.factory.help() in the kernel.",
+  "id": "prime-agent/factory",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# Factory\n\nThe factory runs state-machine workflows of spawned child agents. A stored\nfactory entry — harness kind `factory`, written with\n`rlm.harness.create_factory` — declares the machine: states, each backed by\na subagent spec, plus guarded transitions between them. The spec validates\nat write time (machine form, or `dag` sugar that compiles to one; pass\nexactly one), and an invalid spec is never stored.\n`await rlm.factory.run('<spec_id>')` then spawns each state's subagent as an\nordinary child, feeds captured outputs into the successors' prompts, and\ndrives the run to quiescence in a background kernel task — the call\nreturns immediately and the run continues after the model turn ends. Use\nit when a workflow needs shape: fan-out, bounded loops (review/fix until a\nverdict approves), joins, or one child per list item.\n\n**For the full authoring reference and API guide — states, ports, guards,\njoins, foreach, residents, budgets and policies, and the `rlm.factory`\nrun/status/stop/resume/graph/watch calls with worked examples — call\n`rlm.factory.help()` in the kernel.** The guide lands with the factory-core\nPR; on builds without it, the module docstring in\n`prime-agent-runtime/src/rlm/factory.py` is the source of truth.\n</content>",
+    "the-opt-in-gate": "<the-opt-in-gate>\n## The opt-in gate\n\nThe factory ships disabled. `rlm.factory.help()` answers while it is off\n(the authoring guide stays readable before opting in), but every other\n`rlm.factory` call and every factory harness write refuses with one\nmessage: `the factory is disabled; run /factory on to enable it`. The\nuser turns it on with `/factory on` in the client (`/factory off`\ndisables it again — refused while the session still has live runs, and\non a lane-advertising client while the live-run count cannot be read, so\nan active factory never loses its stop path, `/factory status` reports\nit), which persists the\n`factory.enabled` setting in the agent dir's settings.json — the same\nsetting the daemon's `factory_activity` lane advertisement reads, so the\nTUI's factory dock group and page surface only on a client started while\nthe factory is enabled. If a call refuses with that message, tell the\nuser to run `/factory on` and restart the client.\n</the-opt-in-gate>",
+    "discovering-machines": "<discovering-machines>\n## Discovering machines\n\n- The machine library: machines are `MACHINE.md` files, one directory\n  per machine — the bundled seeds ship inside the runtime package (wheel\n  package data, `rlm/machines/<name>/MACHINE.md`; `PRIME_AGENT_MACHINES_DIR`\n  redirects that level at a team directory), and the personal library\n  lives under the agent dir. `prime-agent factory list | import | export`\n  manages them. The seeds are `builder`, `pr-manager`, and `review-sweep`.\n- The TUI factory page: the activity dock's `⚙ N factory` group (Enter or\n  click) opens one live diagram per run, newest run first. The up/down\n  arrows move the selection, Enter opens the selected run's action rows\n  (stop, or resume while it is paused — arrows to walk, Enter to run),\n  Esc closes.\n</discovering-machines>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/factory/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "98a29ad0261c1f11e14cbe2dc184476c23fd1682b008dd9f63175dbd7ec5082b",
+    "source_bytes": 3308
+  },
+  "referenced_files": [
+    {
+      "path": "prime-agent-runtime/src/rlm/factory.py",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "settings.json",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "MACHINE.md",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "/MACHINE.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

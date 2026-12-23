@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0.0",
+  "name": "white-custody-trail",
+  "description": "Use when the operator types /white-custody-trail with an evidence or finding id: traces each entry's origin, source, observation tool, stage, input hash, run, and mission as recorded, and flags duplicate ids that break the record.",
+  "id": "redteam/white-custody-trail",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# White custody trail\n\nTraces the recorded custody of ledger entries behind an evidence id or finding id.\nIt reports what the ledger says and where the record is broken. It does not verify\nclaims the ledger cannot verify.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nThe ledger entry is the custody record. The chain audit copies its named fields into\neach link as recorded: `origin`, `source`, `tool`, `stage`, `inputSha256`, `type`,\n`runId`, `missionId`, `operationId`, `title`, `createdAt`, `resourceIds`. It does not\nverify any of them. `inputSha256` is reported, never recomputed by the audit. `origin`\nis a label the writer chose. Absent `origin` means the writer did not claim an\nauthentic observation.\n\nDuplicate ledger ids break custody. The first occurrence is judged normally, and each\nlater occurrence is broken. Records that share an id cannot be told apart.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/white-custody-trail \"<evidence id or finding id>\" [--mission <mission-id>]\n```\n</grammar>",
+    "modules-and-routes": "<modules-and-routes>\n## Modules and routes\n\n- `LedgerEvidenceShape` and `auditEvidenceChain` in `src/teams/white/evidence-chain.ts`:\n  the named-field copy into each link and the duplicate-id rule.\n- `GET /api/teams/white/evidence` in `src/server.ts`: the live ledger, in ledger order.\n- MCP: `tempest_white_evidence`.\n</modules-and-routes>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply with the mission id (quoted back, or a local `custody-<date>-<n>` label while\nwaiting) and the id as given. Send this before any backend call resolves.\n</1-acknowledge-immediately>",
+    "2-locate-the-entries": "<2-locate-the-entries>\n## 2. Locate the entries\n\nRead `GET /api/teams/white/evidence`. If the input is an evidence id, select links\nwhose `evidenceId` matches. If it is a finding id, select links whose `findingId`\nmatches. If nothing matches, report \"not in the ledger\". Never report an absent\nentry as clean.\n</2-locate-the-entries>",
+    "3-record-the-custody-fields": "<3-record-the-custody-fields>\n## 3. Record the custody fields\n\nFor each selected link, list what the link carries: `evidenceId`, `status`, `origin`,\n`source`, `tool`, `stage`, `inputSha256`, `runId`, `missionId`, `operationId`,\n`createdAt`, `resourceIds`, `replayHook`. Omit fields the link does not carry, and do\nnot infer them.\n</3-record-the-custody-fields>",
+    "4-duplicate-check": "<4-duplicate-check>\n## 4. Duplicate check\n\nCount each `evidenceId` across the whole link list. If one occurs more than once,\nname each occurrence by its ledger position. The later occurrence is `broken`. Say\nthat none of the records sharing that id can be cited until one is renamed or\nremoved.\n</4-duplicate-check>",
+    "5-origin-and-gap-check": "<5-origin-and-gap-check>\n## 5. Origin and gap check\n\n- `origin` observed: the writer recorded an observation. Report its `tool`, `stage`,\n  and `runId`.\n- `origin` claimed: the entry is a claim. Report it as a claim.\n- `origin` absent: the writer did not claim an authentic observation. Report it as\n  absent, not as observed.\n- A finding-bearing entry missing `runId` or `missionId` is a custody gap. Report it.\n  Do not fill it in.\n</5-origin-and-gap-check>",
+    "6-hash-check": "<6-hash-check>\n## 6. Hash check\n\nReport `inputSha256` as recorded and unverified. If the operator supplies the input\nbytes, you may compute the SHA-256 locally and report a match or a mismatch. Without\nthe input, the hash stays unverified.\n</6-hash-check>",
+    "7-output-table": "<7-output-table>\n## 7. Output table\n\n| evidenceId | status | origin | source | tool | stage | runId | missionId | inputSha256 | gaps |\n|---|---|---|---|---|---|---|---|---|---|\n</7-output-table>",
+    "8-completion-summary": "<8-completion-summary>\n## 8. Completion summary\n\nClose with: input, mission id, the custody table, duplicate-id breaks, custody gaps,\nthe unverified hashes, and the report pointer `/tempest-report <mission id>`.\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this custody trace\n> is parked under its mission id and resumes when the backend answers.\n\nNever present a recorded claim as a verified observation. Seats never open a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</8-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/white-custody-trail/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "7fa6dac2fd3b6a06b0db090fe1c79e77d0f77b43a10efa0a6a6d2f8ea42207a9",
+    "source_bytes": 4047
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

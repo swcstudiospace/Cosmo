@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0.0",
+  "name": "prime",
+  "description": "The Omega Prime router skill: when to use Omega Prime and how its slash commands work.",
+  "id": "core/prime",
+  "pack": "core",
+  "body": {
+    "content": "<content>\n# Omega Prime\n</content>",
+    "when-to-use-omega-prime": "<when-to-use-omega-prime>\n## When to use Omega Prime\n\n- Use this skill when the user sends a bare `/omega-...` message, asks what Omega Prime can run, or asks to run one of its checks, skills or routines from the local checkout at `~/workspace/Omega-Prime`.\n- Omega Prime is Ove's single Python programming bot, originally built as a Grok Bot template. In Muse it runs as a local MCP tool host, not as a connected Grok account.\n</when-to-use-omega-prime>",
+    "how-the-slash-commands-work": "<how-the-slash-commands-work>\n## How the slash commands work\n\n- The `/omega-...` commands are not standalone prompts. Each one calls the `omega_command` tool on the `prime` MCP server with the slash text verbatim, arguments included, and reports the tool result. Do not reimplement a command by calling underlying tools yourself.\n- Besides the curated commands, every checked-in Omega Prime skill and routine has a generated command: `/omega-<skill>` loads that skill, `/omega-<routine>` runs or loads that routine, with `-skill` / `-routine` suffixes on name clashes. `/help` lists every name.\n- A sentence that merely mentions a command is prose, not a command. Only a message that is only the slash command (plus its arguments) goes to `omega_command`.\n- An unknown name returns `unknown_command`; offer `/help` instead of guessing a near name.\n</how-the-slash-commands-work>",
+    "run-a-command-through-the-connector": "<run-a-command-through-the-connector>\n## Run a command through the connector\n\n- Use the [Omega Prime connector](~/workspace/custom-connectors/custom.prime/CONNECTOR.md): `list-tools` to prove the host is up, and `call-tool --name omega_command` with arguments `{\"command\": \"/omega-...\"}` to run one.\n- Useful first commands: `/help` (catalog), `/omega-onboard` (first run), `/omega-connectors` (what is not configured — never ask the user to paste a token), `/omega-python` (ruff + compileall check), `/gates` (full suites), `/desk` (desk status), `/doctor` (doctor alone).\n</run-a-command-through-the-connector>",
+    "integrated-skills-commands-and-routines": "<integrated-skills-commands-and-routines>\n## Integrated skills, commands and routines\n\n- All Omega Prime skills are integrated as Muse custom skills under `~/workspace/custom-skills/`, copied verbatim from the checkout on 2026-11-29 (manifest: `references/integration-manifest.json` in this skill's folder):\n  - 28 core skills as `omega-<name>` — from `omega_prime/skills/` (for example `omega-code-review`, `omega-debugging`, `omega-python`, `omega-ultrathink`, `omega-gotxcot-uplift`, `omega-trackplan-dispatch`).\n  - 47 Red Team pack skills as `omega-<name>` — from `omega_prime/redteam/pack/skills/` (`omega-black-*`, `omega-blue-*`, `omega-white-*`, `omega-tempest-*`, `omega-dark-purple`). The pack stays a distinct pack, as in the repo; its gateway family is off by default.\n  - 13 prime-agent skills as `omega-prime-agent-<name>` — from `prime-agent/skills/`; these describe the Prime Agent / RLM harness surface and apply when the native runtime is in play.\n- The full slash-command catalog (62 commands, with a one-line description each) and the 7 routines (connectors, desk-lead, nightly, onboard, python-clean, sweep, ultrathink) are indexed in `references/commands-and-routines.md` in this skill's folder.\n- When a copied skill and the live checkout disagree, the checkout wins: re-copy from `~/workspace/Omega-Prime` rather than editing the copy.\n</integrated-skills-commands-and-routines>",
+    "limits": "<limits>\n## Limits\n\n- Prime capability families (harness, goals, heartbeat, autonomous, kernel, rlm, messaging) are off by default and stay off unless the user turns a family on in `prime.json` in the checkout.\n- Grok account attachment, model providers and the X / Telegram / Discord seats need their own credentials and configuration on the seat side. A local `/help` result proves the tool host, not a live provider.\n- The native Rust / Prime runtime (`prime-agent/` submodule, PyO3 bridge) is optional for the core Python host. Do not present Rust parity tests as a local gate.\n</limits>",
+    "available-connectors": "<available-connectors>\n## Available connectors\n\n- [Omega Prime](~/workspace/custom-connectors/custom.prime/CONNECTOR.md) for the local MCP tool host, its verified commands and its allowlist.\n\n- Use `muse.connector_search` to find other connectors and `muse.skill_search` to find related skills.\n</available-connectors>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "core/omega-prime/SKILL.md",
+    "source_pack": "core",
+    "source_format": "Markdown (no frontmatter)",
+    "source_sha256": "72123fd845b68d5497a03c5869b1407b5271e277ba1917d944090c1d7ad17e04",
+    "source_bytes": 4014
+  },
+  "referenced_files": [
+    {
+      "path": "~/workspace/custom-connectors/custom.prime/CONNECTOR.md",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "references/integration-manifest.json",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "references/commands-and-routines.md",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "prime.json",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

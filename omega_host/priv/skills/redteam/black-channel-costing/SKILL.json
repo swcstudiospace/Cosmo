@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "name": "black-channel-costing",
+  "description": "Use when the operator types /black-channel-costing with exfil paths: prices each channel with the disclosed exfil cost table and states feasibility, without moving data.",
+  "id": "redteam/black-channel-costing",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Black channel costing\n\nCost arithmetic for planned exfil channels. Each path is priced from the\ndisclosed channel table. The skill reports tier, feasibility, and pressure\nnotes, and never moves a byte.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nCosting is `exfilCostModel()` in `src/teams/black/exfil.ts`. A path costs its\nchannel base, plus `ceil(volumeMb / 100)`, plus two points if the path is\ncleartext. Tiers are high at eight or more points, medium at four or more, and\nlow below four. A path is feasible only when egress is declared and its tier\nis not high. The run budget defaults to `EXFIL_BUDGET_DEFAULT` (ten points).\nChannel keys come from `EXFIL_CHANNELS`. Unknown channels resolve to\n`unspecified` and use the default T1041 profile with base 2. This is analysis,\nnever execution.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/black-channel-costing \"<exfil paths or scope>\" [--mission <mission-id>]\n```\n</grammar>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`channel-<date>-<n>` label while waiting), the parsed paths, and the scope. The\noperator must see the ack before any backend call resolves.\n</1-acknowledge-immediately>",
+    "2-dispatch-the-costing": "<2-dispatch-the-costing>\n## 2. Dispatch the costing\n\nRead the cost report the backend computes:\n\n- Exfil cost: `tempest_black_exfil`, or\n  `curl -s http://127.0.0.1:3333/api/teams/black/exfil`. The envelope carries\n  `paths`, `totalVolumeMb`, `totalCost`, `budget`, and `within`. Each path\n  carries `pathId`, `channel`, `techniqueId`, `baseCost`, `volumeCost`,\n  `penalty`, `totalCost`, `tier`, `feasible`, and `notes`.\n\nImportant limit: the backend stores no exfil paths today. Its mission drafts\ncarry no channel or volume fields, so the GET route costs zero paths and\nreports a zero total with `within` true. That is an empty report, not a clean\nresult. State it in every costing.\n\nShow the arithmetic for each path: base, volume blocks, penalty, total, tier,\nand feasibility, with the notes verbatim. Never re-tier a path the arithmetic\nplaced. Never call a high-tier path feasible. A zero-megabyte path is costed at\nbase only; flag it as needing a real volume.\n\nRelay short progress updates quoting the mission id.\n</2-dispatch-the-costing>",
+    "3-completion-summary": "<3-completion-summary>\n## 3. Completion summary\n\nClose with: scope, mission id, the path table (`pathId`, channel, technique id,\nvolume, encryption, total, tier, feasibility), the run total against the budget\nwith the `within` call, the notes verbatim, the statement that no stored paths\nexist on the backend (or the paths costed through the MCP argument), and the\nreport pointer (`/tempest-report <mission id>`). If the backend is unreachable,\nsay so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this costing is\n> parked under its mission id and resumes when the backend answers.\n\nNever present guesses as results. The seat never opens a browser panel; every\nstep goes through the MCP tools or the loopback HTTP API.\n</3-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/black-channel-costing/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "4d914351245989820ed2e87540323199a801835e1af36acd048d372309bf92aa",
+    "source_bytes": 3159
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

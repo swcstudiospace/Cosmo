@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0.0",
+  "name": "blue-harden-map",
+  "description": "Use when the operator types /blue-harden-map with findings: maps uncovered preventive countermeasures (Harden and Isolate) to each finding's controls.",
+  "id": "redteam/blue-harden-map",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Blue harden map\n\nThe preventive view of the gap report: which uncovered countermeasures sit in\nthe Harden and Isolate tactics, grouped per finding, so a hardening control is\nchosen against a named D3FEND technique rather than a generic severity label.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nPrevention maps to Harden and Isolate. Detection maps to Detect. A finding can be\nprevented without being detected, and this map keeps the two apart.\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/blue-harden-map \"<finding ids or scope>\" [--mission <mission-id>]\n```\n</grammar>",
+    "module": "<module>\n## Module\n\nRelies on `coverageGaps()` in `src/teams/blue/coverage.ts` for the uncovered\nids, and on `d3fendLabel()` and `D3FEND_BY_ID` in `src/teams/blue/d3fend.ts` for\nlabels. `D3FEND_TACTICS` lists the tactics in file order: Model, Harden, Detect,\nIsolate, Deceive, Evict, Restore. The gap response does not carry a tactic per\nid, so confirm each id's tactic against the parsed term in `d3fend.ts`.\n</module>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`harden-<date>-<n>` label while waiting) and the parsed findings scope.\n</1-acknowledge-immediately>",
+    "2-dispatch-the-read": "<2-dispatch-the-read>\n## 2. Dispatch the read\n\nPull findings with `tempest_findings` (or\n`curl -s http://127.0.0.1:3333/api/findings?missionId=<mission-id>`). Then pull\nthe gap report with `tempest_blue_gaps` or\n`curl -s http://127.0.0.1:3333/api/teams/blue/gaps`. Off loopback, add\n`-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or use\n`T3MP3ST_BEARER_TOKEN_FILE`); loopback needs no token.\n\nRelay short progress updates quoting the mission id.\n</2-dispatch-the-read>",
+    "3-select-preventive-ids": "<3-select-preventive-ids>\n## 3. Select preventive ids\n\nFrom each gap, take the `uncoveredCountermeasures` whose tactic is Harden or\nIsolate. If you cannot confirm an id's tactic, list it under \"tactic unconfirmed\"\nand do not place it. Do not select Detect ids here; those belong to\n`/blue-sigma-pack` and `/blue-coverage-matrix`.\n</3-select-preventive-ids>",
+    "4-build-the-map": "<4-build-the-map>\n## 4. Build the map\n\nFor each finding with preventive ids, write the finding id, the backend\n`coverage`, and each preventive id with its label and tactic. Propose one control\nper id, phrased as a configuration or isolation change the blue team can make.\nControls must be specific. \"Harden the service\" is not a control. \"Enforce\nmulti-factor authentication on the affected account class\" is one, when the id\nis the matching multi-factor countermeasure.\n</4-build-the-map>",
+    "5-ordering": "<5-ordering>\n## 5. Ordering\n\nOrder findings by the severity recorded on the finding, critical first, and keep\nthe backend `coverage` beside it. Do not re-tier. Hardening priority belongs to\n`hardeningPlan()` in `src/teams/blue.ts`; reference it, do not reproduce it.\n</5-ordering>",
+    "6-completion-summary": "<6-completion-summary>\n## 6. Completion summary\n\nClose with: scope and mission id; the preventive map, one block per finding; the\ntactic-unconfirmed list, if any; a line pairing this map with the warden's\nhardening items for the same findings; the report pointer\n(`/tempest-report <mission id>`).\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this map is parked\n> under its mission id and resumes when the backend answers.\n\nNever present a remembered control as current. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</6-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/blue-harden-map/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "6cac1895a444e8ff1fab80ef50328490e593a7fa6b35260dfae7e9274db1b2f2",
+    "source_bytes": 3459
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

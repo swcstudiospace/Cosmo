@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0.0",
+  "name": "python",
+  "description": "Writing and reviewing Python in this codebase. Use for any change to .py files, pyproject.toml, or Python packaging.",
+  "id": "core/python",
+  "pack": "core",
+  "bots": [
+    "bot-00-prime"
+  ],
+  "body": {
+    "content": "<content>\n# Python\n</content>",
+    "l1-summary": "<l1-summary>\n## L1 — Summary\n\nPython gives you almost no compile-time safety, so the discipline has to be deliberate: **types,\ntests and explicit boundaries**. Code that \"runs\" proves far less here than in Rust or Swift.\n\n**Decision tree:**\n\n```\nWriting new code?\n├─▶ Type hints on every public function. mypy/pyright must pass. §1\n│\nHandling errors?\n├─▶ Never bare `except:`. Never catch-log-continue. §2\n│\nWriting async?\n├─▶ §4. Blocking in async stalls the loop, same as Rust, same silent symptom.\n│\nAdding a dependency?\n├─▶ Check pyproject.toml. Then omega_prime/skills/security-supply-chain/SKILL.md.\n│\nTouching data or a migration?\n└─▶ Migrations must be reversible, or explicitly approved.\n```\n\n**Verification:** `pytest`, `ruff check`, `mypy` (or `pyright`) on changed modules. A passing\nimport is not a passing test.\n\n---\n</l1-summary>",
+    "l2-method": "<l2-method>\n## L2 — Method\n\n### §1 Typing\n\nType hints on every public function, every dataclass, every module-level constant that is not\nobvious.\n\n```python\ndef fetch_account(\n    account_id: AccountId, *, include_closed: bool = False\n) -> Account | None: ...\n```\n\n- `X | None`, not bare `Optional` imports in new code (3.10+).\n- `NewType` for identifiers that should not be interchangeable:\n  `AccountId = NewType(\"AccountId\", UUID)`. The type checker then catches the argument swap.\n- `Protocol` for structural interfaces rather than ABCs, unless you need the runtime check.\n- `TypedDict` for dict-shaped payloads at boundaries.\n- `Literal` for finite string sets.\n- **Never** `Any` to silence the checker. If a type is genuinely dynamic, say so with a comment.\n\n`mypy --strict` on new modules. Existing modules: do not weaken settings to make a change pass.\n\n### §2 Errors\n\n```python\n# bad — swallows everything including KeyboardInterrupt and real bugs\ntry:\n    result = risky()\nexcept:\n    logger.error(\"failed\")\n\n# bad — the caller believes it succeeded\ntry:\n    result = risky()\nexcept ValueError:\n    logger.error(\"failed\")\n    result = None\n```\n\n- Catch the specific exception you can act on.\n- Never catch and continue as though nothing happened — either handle it meaningfully or let it\n  propagate to something that can.\n- Custom exceptions for domain errors, inheriting from a package base.\n- `raise ... from e` to preserve the chain. Losing the original traceback makes the incident\n  harder for whoever picks it up.\n\n### §3 Structure\n\n- `pyproject.toml` only. No `setup.py`, no `requirements.txt` in new work.\n- `uv` for dependency resolution and locking; commit `uv.lock`.\n- Keep modules focused. A 2,000-line `utils.py` is where code goes to become undiscoverable.\n- Dataclasses or Pydantic models for structured data — not dicts passed between layers. A dict\n  has no contract and no type checking, and its keys drift.\n- `from __future__ import annotations` for cleaner forward references.\n\n### §4 Async\n\n- `asyncio` throughout. Do not mix with threads unless you know precisely why.\n- **Never block the loop:** `time.sleep`, `requests`, synchronous DB drivers, CPU-bound work.\n  Use `asyncio.to_thread` or a process pool. The symptom is the same as Rust's — latency degrades\n  under load with nothing in the logs.\n- `asyncio.TaskGroup` (3.11+) over bare `gather` — it cancels siblings on failure rather than\n  leaving orphans running.\n- Always `await` or explicitly store a task. A fire-and-forget coroutine can be garbage collected\n  mid-execution, which produces a warning nobody reads and work that silently did not happen.\n\n### §5 Testing\n\n- `pytest`, with fixtures for setup. Parametrise instead of copy-pasting cases.\n- **Assert on behaviour, not implementation.** A test asserting internal call order breaks on\n  every refactor and catches no bugs.\n- Mock at boundaries only — the network, the clock, the filesystem. Mocking your own code means\n  testing your mocks.\n- Real database for anything touching persistence.\n- `hypothesis` for input-space-heavy code.\n- Coverage is a signal, not a target. 100% coverage with weak assertions is worse than 70% with\n  strong ones, because it looks safe.\n\n**Assertions that never fire are common.** Read the test before trusting it:\n\n```python\ndef test_rejects_negative():\n    with pytest.raises(ValueError):\n        validate(-1)  # passes if validate raises ValueError for ANY reason,\n        # including a typo in the function name\n```\n\n### §6 Performance\n\n- Profile before optimising — `cProfile`, `py-spy` for live processes.\n- The usual real culprits: N+1 queries, repeated work in a loop, unnecessary serialisation.\n- Numeric work belongs in `numpy`/`polars` rather than Python loops.\n- Before reaching for multiprocessing, check whether the work is actually CPU-bound. Most\n  \"slow Python\" is I/O waiting.\n\n---\n</l2-method>",
+    "failure-modes": "<failure-modes>\n## Failure modes\n\n| Mode | Symptom | Fix |\n|---|---|---|\n| Bare `except:` | Bugs and Ctrl-C swallowed | Catch what you can act on |\n| Catch-log-continue | Silent data corruption downstream | Handle or propagate |\n| `Any` to pass mypy | Type checking disabled where it mattered | Model the type properly |\n| Blocking in async | Latency cliff, no errors | `asyncio.to_thread` |\n| Dicts between layers | Key drift, no type safety | Dataclass or Pydantic model |\n| Over-mocking | Tests pass, production breaks | Mock boundaries only |\n| Unawaited coroutine | Work silently not done | Await it or hold the task |\n| Coverage as a target | High coverage, weak assertions | Read the tests |\n</failure-modes>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "core/python/SKILL.md",
+    "source_pack": "core",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "21c50495cd85c4fa1097539e0036f85112c8e6753c69356ce63125ea0a8c57eb",
+    "source_bytes": 5673,
+    "source_wrapper": "skill"
+  },
+  "referenced_files": [
+    {
+      "path": "omega_prime/skills/security-supply-chain/SKILL.md",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "setup.py",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "utils.py",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}

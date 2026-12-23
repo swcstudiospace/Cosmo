@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0.0",
+  "name": "tempest-mission",
+  "description": "Use when the operator starts, parks, resumes, pauses, or stops a mission: owns mission ids and the parked/resumable lifecycle.",
+  "id": "redteam/tempest-mission",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# Purple Team mission\n\nMissions are the per-user session: the mission id is carried in skill text,\nso no separate session store exists. Every reply that names a mission quotes\nits id back.\n</content>",
+    "start": "<start>\n## Start\n\nDrive the `tempest_mission_start` MCP tool with a name, targets, and\noperators — or directly:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/start \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"name\":\"<name>\",\"targets\":[{\"host\":\"<host>\"}],\"operators\":[\"recon\",\"scanner\"]}'\n```\n\nReturn the mission id first, then the parsed scope. If the scope is empty or\nambiguous, ask before starting.\n</start>",
+    "park-and-resume": "<park-and-resume>\n## Park and resume\n\nA parked mission keeps its id and its findings; nothing is deleted. Park by\npausing:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/pause\n```\n\nResume by id:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/resume\n```\n\nList parked missions with `tempest_status` and offer each id back to the\noperator. A mission id quoted from an earlier run always resolves here —\nnever mint a replacement id while the quoted one still exists.\n</park-and-resume>",
+    "stop": "<stop>\n## Stop\n\nDrive `tempest_mission_stop`, or directly:\n\n```bash\ncurl -s -X POST http://127.0.0.1:3333/api/mission/stop\n```\n\nStopping ends the active mission; findings stay in the ledger and remain\nreportable by mission id. If the backend is unreachable, say so in one line\nand keep the mission parked under its id. The seat never opens a browser\npanel; every step goes through the MCP tools or the loopback HTTP API.\n</stop>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/tempest-mission/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "3af7778b1175f8e8d03a20b97d520d6f0362c5eff2d14787fe2d4ff26d4e0b0c",
+    "source_bytes": 1668
+  },
+  "referenced_files": [],
+  "links": []
+}

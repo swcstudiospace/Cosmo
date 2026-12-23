@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "name": "goal",
+  "description": "Manage the persistent thread goal from the Python REPL. Use to read goal status and budget usage, to start a goal when the user explicitly asks for one, or to mark the active goal complete once its objective is fully achieved.",
+  "id": "prime-agent/goal",
+  "pack": "prime-agent",
+  "body": {
+    "content": "<content>\n# Goal\n\nThe thread goal is a persistent objective the harness keeps re-prompting you to\npursue across turns until it is complete. Goal state (status, token budget,\nusage accounting) lives in the host; this skill is the kernel-side interface to\nit. Call it directly from the Python REPL:\n\n```python\nawait goal.get()\nawait goal.create(\"ship the release notes\")\n# Only pass token_budget when the user explicitly asks for one:\n# await goal.create(\"ship the release notes\", token_budget=200000)\nawait goal.complete()\n```\n</content>",
+    "api": "<api>\n## API\n\n- `await goal.get()` — current goal as a dict: `goal` (or `None` when no goal\n  is set), `remaining_tokens`, and `completion_budget_report`. The `goal` dict\n  carries `objective`, `status`, `token_budget`, `tokens_used`,\n  `time_used_seconds`, and timestamps.\n- `await goal.create(objective, token_budget=None)` — start a new active goal.\n  Fails while a goal is still pending (active, paused, or budget-limited); a\n  completed or errored goal is replaced by the new one. Only create a goal when\n  the user or system/developer instructions explicitly ask for a persistent\n  long-running goal; do not infer goals from ordinary tasks. Set `token_budget`\n  only when an explicit token budget is requested.\n- `await goal.complete()` — mark the existing goal achieved. Use only when the\n  objective has actually been achieved and no required work remains; do not\n  call it merely because the budget is nearly exhausted or because you are\n  stopping work. When the result includes a `completion_budget_report`, report\n  that final usage to the user.\n</api>",
+    "rules": "<rules>\n## Rules\n\n- Goal status transitions other than completion (pause, resume, clear,\n  budget-limiting) are controlled by the user and the host; there is no API for\n  them here.\n- When an active goal is actually complete, call `await goal.complete()`; do\n  not merely say it is done — the harness keeps continuing the goal until the\n  completion call arrives.\n</rules>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "prime-agent/goal/SKILL.md",
+    "source_pack": "prime-agent",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "da1694a20929517b59485e61e95ffcd292d67b30826155ba8a8831f9afd4dbf1",
+    "source_bytes": 2194
+  },
+  "referenced_files": [],
+  "links": []
+}

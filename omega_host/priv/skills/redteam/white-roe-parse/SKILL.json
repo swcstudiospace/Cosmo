@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0.0",
+  "name": "white-roe-parse",
+  "description": "Use when the operator types /white-roe-parse with ROE text or a scope question: accounts for every line of the on-record ROE text and reports whether the spec is safe to adjudicate against.",
+  "id": "redteam/white-roe-parse",
+  "pack": "redteam",
+  "body": {
+    "content": "<content>\n# White ROE parse\n\nLine-by-line accounting of the on-record Rules of Engagement text. Every line lands\nin the spec or is reported unresolved with its reason, then a standing verdict says\nwhether the spec can be adjudicated against.\n\nShared grammar (quoting, `<target>`/`<scope>`/`<mission-id>`, fallback,\nlifecycle, parked/resume): see `../GRAMMAR.md`.\n</content>",
+    "doctrine": "<doctrine>\n## Doctrine\n\nThe parser in `src/teams/white/roe-parser.ts` never guesses. A spec is safe to\nadjudicate only when `ok` is true, a scope directive has produced `allowedTargets`,\nand no allow-active conflict remains. Both `parseRoe` and `roeAudit` in\n`src/teams/white.ts` fail closed when `allowedTargets` is absent or empty (`ok: false`\nand `violation`).\n</doctrine>",
+    "grammar": "<grammar>\n## Grammar\n\n```\n/white-roe-parse \"<roe text or question>\" [--mission <mission-id>]\n```\n\nRead-only by default. Recording new text is a separate step that needs operator\nconfirmation (procedure 3).\n</grammar>",
+    "modules-and-routes": "<modules-and-routes>\n## Modules and routes\n\n- `parseRoe(text)` in `src/teams/white/roe-parser.ts`: returns `roe`, `resolved`,\n  `unresolved`, `commentLines`, `ok`, `summary`.\n- `GET /api/teams/white/roe` in `src/server.ts`: parses the on-record text and returns\n  the parse with `provenance` (revision, textHash, recordedAt). Verdicts from\n  `roeAudit` appear only when `ok` is true.\n- `PUT /api/teams/white/roe`: records text and actions. Empty text answers 400;\n  text over the 64 KiB cap answers 413.\n- MCP: `tempest_white_roe` (GET when no text is supplied, PUT when both text and\n  actions are supplied).\n</modules-and-routes>",
+    "1-acknowledge-immediately": "<1-acknowledge-immediately>\n## 1. Acknowledge immediately\n\nReply at once with the mission id (quoted back, or a local\n`roe-parse-<date>-<n>` label while waiting) and the question. The operator must see\nthe acknowledgement before any backend call resolves.\n</1-acknowledge-immediately>",
+    "2-read-the-stored-parse": "<2-read-the-stored-parse>\n## 2. Read the stored parse\n\nCall `tempest_white_roe`, or `curl -s http://127.0.0.1:3333/api/teams/white/roe`.\nOff loopback, add `-H \"Authorization: Bearer $T3MP3ST_BEARER_TOKEN\"` (or use\n`T3MP3ST_BEARER_TOKEN_FILE`). Keep the full response.\n\nIf the response says no ROE text is on record, report that and stop. There is no\nspec to parse, and an empty record is not permission.\n</2-read-the-stored-parse>",
+    "3-parse-new-text-only-on-request": "<3-parse-new-text-only-on-request>\n## 3. Parse new text only on request\n\n`parseRoe` runs on the server only through the PUT route, and the PUT stores the\ntext. Ask the operator to confirm the recording before sending it. Then send `text`\nand `actions` (an empty array is allowed). A successful parse writes an observed\nreceipt; a failed parse stores the text without one. Read the `ok` field of the PUT\nresponse and report which case happened.\n</3-parse-new-text-only-on-request>",
+    "4-account-for-every-line": "<4-account-for-every-line>\n## 4. Account for every line\n\n- Count resolved lines, unresolved lines, and comment lines. Every content line must\n  appear in the resolved or unresolved list.\n- Quote every unresolved line with its reason exactly as returned. Do not paraphrase.\n- Check each resolved line against the vocabulary: scope aliases (`scope:`,\n  `allowed targets:`, `targets:`, `in scope:`), bullets that continue a scope list,\n  allow-active aliases (`allow active:`, `active testing:`, `active techniques:`), and\n  the yes/no tokens (yes, true, permitted, allowed, no, false, forbidden, denied,\n  disallowed, prohibited).\n</4-account-for-every-line>",
+    "5-check-the-standing": "<5-check-the-standing>\n## 5. Check the standing\n\n- `allowedTargets` present and non-empty? If not, the standing is \"no scope defined\",\n  whatever `ok` says. Report it as a blocking gap.\n- `allowActive` present? If absent, `roeAudit` applies no active-technique rule. Say\n  so; do not describe the spec as permitting or forbidding active work.\n- Conflicting allow-active lines: report both source line numbers. The later value\n  wins, but the spec is not clean until one line is removed.\n- Targets: list them verbatim. Entries beginning with a `*.` wildcard prefix match\n  label-bounded subdomains (`sub.example.com`) under `hostInScope` in `roeAudit`,\n  while excluding the bare apex (`example.com`). Note whether apex coverage was also\n  intended. Run `white-scope-match` on any target the operator asks about.\n</5-check-the-standing>",
+    "6-repair-list": "<6-repair-list>\n## 6. Repair list\n\nFor each defect, give one repair line: add a scope directive with explicit targets,\ndelete one of two conflicting allow-active lines, or replace an unrecognized directive\nwith an accepted one. Do not rewrite the operator's text. Label any suggested wording\nas a suggestion.\n</6-repair-list>",
+    "7-completion-summary": "<7-completion-summary>\n## 7. Completion summary\n\nClose with: scope, mission id, standing (`ok`, `summary`, revision, text hash,\nresolved targets, allowActive), line counts, the unresolved lines with reasons, the\nblocking gaps with their repairs, and the report pointer `/tempest-report <mission id>`.\n\nIf the backend is unreachable, say so in one line:\n\n> t3mp3st backend unreachable — start it with npm run server; this parse\n> is parked under its mission id and resumes when the backend answers.\n\nNever present a parse with `ok: false` as a clean bill. Never present a guess as a result.\nSeats never open a browser panel; every step goes through the MCP tools or the loopback HTTP API.\n</7-completion-summary>"
+  },
+  "provenance": {
+    "converted_at": "2026-12-24T07:51:15+11:00",
+    "converted_from": "redteam/white-roe-parse/SKILL.md",
+    "source_pack": "redteam",
+    "source_format": "Markdown with YAML frontmatter",
+    "source_sha256": "eed5d700cbb855e0a29e9835a71eff167b5c24b37c170d9cc5c38052dc5e7ec9",
+    "source_bytes": 5105
+  },
+  "referenced_files": [
+    {
+      "path": "../GRAMMAR.md",
+      "role": "reference",
+      "required": false
+    },
+    {
+      "path": "sub.ex",
+      "role": "reference",
+      "required": false
+    }
+  ],
+  "links": []
+}
