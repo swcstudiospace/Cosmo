@@ -68,6 +68,29 @@ defmodule OmegaHost.KeptToolsTest do
     assert never["status"] == "unreachable"
   end
 
+  test "a failed forge verification never reports state=verified" do
+    job = %{"kind" => "tool", "name" => "x"}
+    written = %{"candidate_ref" => "abc"}
+    outcome = %{"outcome_id" => "out-1"}
+
+    failed =
+      KeptTools.forge_verified_receipt("graph-1", job, written, outcome, %{
+        "verdict" => "fail",
+        "checks" => []
+      })
+
+    assert failed["state"] == "verify_failed"
+    assert failed["verification_outcome"] == "fail"
+
+    passed =
+      KeptTools.forge_verified_receipt("graph-1", job, written, outcome, %{
+        "verdict" => "pass",
+        "checks" => []
+      })
+
+    assert passed["state"] == "verified"
+  end
+
   test "omega_capacity reports the estate truth: no plan allowlisted (P-1 stands)" do
     {:ok, summary} = KeptTools.run("omega_capacity")
     assert summary["selected"] == nil

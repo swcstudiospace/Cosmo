@@ -498,13 +498,19 @@ defmodule OmegaHost.KeptTools do
      }}
   end
 
-  defp forge_verified_receipt(graph_id, job, written, outcome, report) do
+  @doc """
+  Receipt for a forge trial that ran verification. `state` is
+  `"verified"` only on a pass verdict; a failed trial reports
+  `"verify_failed"`, so a consumer keying on `state` never mistakes
+  a failed candidate for a verified one.
+  """
+  def forge_verified_receipt(graph_id, job, written, outcome, report) do
     %{
       "tool" => "forge_run",
       "candidate_id" => graph_id,
       "kind" => job["kind"],
       "name" => job["name"],
-      "state" => "verified",
+      "state" => if(report["verdict"] == "pass", do: "verified", else: "verify_failed"),
       "candidate_ref" => written["candidate_ref"],
       "verification_outcome" => report["verdict"],
       "checks" => report["checks"],

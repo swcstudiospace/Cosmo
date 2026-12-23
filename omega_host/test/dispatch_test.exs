@@ -80,6 +80,38 @@ defmodule OmegaHost.DispatchTest do
     assert Dispatch.sql_escape("plain") == "plain"
   end
 
+  test "structure_prompt accepts CRLF/CR endings, normalized to LF for the CDATA parse-back" do
+    assert {:ok, xml} = Dispatch.structure_prompt("dispatch", "line one\r\nline two\rline three", @meta)
+    assert xml =~ "<![CDATA[line one\nline two\nline three]]>"
+    refute xml =~ "\r"
+  end
+
+  test "rollback_sql deletes the events rows then the dispatch row of a partial origination" do
+    assert [events, dispatches] = Dispatch.rollback_sql("dsp-x")
+    assert events == "DELETE FROM events WHERE dispatch_id = 'dsp-x'"
+    assert dispatches == "DELETE FROM dispatches WHERE dispatch_id = 'dsp-x'"
+    assert hd(Dispatch.rollback_sql("dsp-'x")) =~ "dsp-''x"
+  end
+
+  test "with_origination_lock admits one origination at a time" do
+    {:ok, counter} = Agent.start_link(fn -> {0, 0} end)
+
+    tasks =
+      for _ <- 1..5 do
+        Task.async(fn ->
+          Dispatch.with_origination_lock(fn ->
+            Agent.update(counter, fn {c, m} -> {c + 1, max(m, c + 1)} end)
+            Process.sleep(30)
+            Agent.update(counter, fn {c, m} -> {c - 1, m} end)
+            :done
+          end)
+        end)
+      end
+
+    assert Enum.map(tasks, &Task.await/1) == List.duplicate(:done, 5)
+    assert Agent.get(counter, fn {_c, m} -> m end) == 1
+  end
+
   test "now_iso is AEDT ISO-8601 at second precision (the provider's shape)" do
     assert Dispatch.now_iso() =~ ~r/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+11:00$/
   end

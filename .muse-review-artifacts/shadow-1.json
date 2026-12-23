@@ -1,1 +1,357 @@
-{}
+{
+  "briefHash": "01903014974d75ab12ffa2d88e6c3d8639cc06b6f9942e9b5a4572f79d4f27c5",
+  "verdict": {
+    "briefHash": "01903014974d75ab12ffa2d88e6c3d8639cc06b6f9942e9b5a4572f79d4f27c5",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 210,
+    "headSha": "59debab49e195a6cdf10dc18327d325bf6e86288",
+    "round": 1,
+    "score": {
+      "score": 3,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 4,
+      "openNits": 0,
+      "minorDeduction": 2,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 210,
+        "headSha": "59debab49e195a6cdf10dc18327d325bf6e86288",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/dispatch.ex"
+        },
+        "title": "dispatch enforces the in-flight bound (3), hourly bound (10) and idempotency dedupe by check-then-write with no lock, transaction or unique constraint visible in the origination path. Count queries (c",
+        "body": "dispatch enforces the in-flight bound (3), hourly bound (10) and idempotency dedupe by check-then-write with no lock, transaction or unique constraint visible in the origination path. Count queries (count_in_flight/count_last_hour) and find_by_idempotency_key run before persist_dispatch, which itself is separate DELETE and INSERT Ledger.exec calls followed by per-event inserts and JetStream publishes. Flow's GenServer serializes publishes only. Concurrent tool invocations can therefore all observe a count below the bound and all persist, and concurrent retries with the same idempotency_key can all observe no existing row and create distinct dispatches, defeating the commissioned bounds that are the safety justification for exposing dispatch.\n\nChain: 1. Caller able to invoke the dispatch kept tool fires multiple originate() calls in parallel (HTTP connector surface). 2. Each call passes validate() and find_by_idempotency_key()/count_in_flight()/count_last_hour() before any of them persists. 3. All pass the bound checks against the same stale counts. 4. Each persist_and_publish writes a QUEUED dispatches row plus job.stage/dispatch.intent events and publishes to KANBANOS_BRIDGE. 5. Production bridge claims work beyond MAX_IN_FLIGHT=3/MAX_PER_HOUR=10, flooding ledger/JetStream and spawning seats past the owner-commissioned bound; same-key races likewise create duplicate work orders the dedupe was meant to suppress.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: originate_fresh performs count-then-persist in Dispatch with no serialization, while Continuum.Flow handle_call serialization covers only the JetStream publish step, not counting or ledger writes\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 210,
+        "headSha": "59debab49e195a6cdf10dc18327d325bf6e86288",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/kept_tools.ex"
+        },
+        "title": "forge_run trusts caller-supplied spec fields, including risk_class, and caller-supplied candidate files, then calls Forge.propose_job, and for non-gated jobs Forge.write and Forge.verify. The KeptTool",
+        "body": "forge_run trusts caller-supplied spec fields, including risk_class, and caller-supplied candidate files, then calls Forge.propose_job, and for non-gated jobs Forge.write and Forge.verify. The KeptTools layer performs no independent classification of the file contents and no size/path validation before write, and the gated branch is reached only when propose_job gates on the caller's own risk_class. Quarantine ('promoted: false', staging) prevents registry promotion but does not prevent write/verify from acting on the candidate on the host, and the test fixture's verification_plan includes trial_invocation. An R0 self-declaration therefore steers a candidate past the owner-answer gate into host-side trial handling.\n\nChain: 1. Caller invokes forge_run with a spec declaring risk_class R0/read category and a verification_plan including trial_invocation, plus candidate files containing attacker-chosen code/content. 2. validate_job accepts the well-formed spec; propose_job sees the caller-declared low risk and does not return the gated state. 3. Forge.write stages the caller files on the host and Forge.verify runs the plan's checks including trial_invocation against that candidate. 4. Candidate code/content is exercised on the host before any owner promotion decision, bypassing the R1/R2 owner-answer gate that was supposed to precede the write stage; quarantine after verification does not undo execution during verification.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the PR: staging evidence and bounded_surface_test.exs list trial_invocation among verification checks that pass, while kept_tools forge_trial branches gated vs write/verify solely on propose_job's result for the caller-provided spec\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 210,
+        "headSha": "59debab49e195a6cdf10dc18327d325bf6e86288",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/dispatch.ex"
+        },
+        "title": "Origination is a non-atomic multi-step write with no compensation on failure. persist_and_publish inserts the dispatches row (status QUEUED), then emit_event inserts the job.stage event row and publis",
+        "body": "Origination is a non-atomic multi-step write with no compensation on failure. persist_and_publish inserts the dispatches row (status QUEUED), then emit_event inserts the job.stage event row and publishes it, then inserts and publishes dispatch.intent. If a later Ledger.exec or Flow.publish_bridge_event fails, originate returns an error but earlier writes remain. Because find_by_idempotency_key is checked before the bounds and returns the existing receipt as duplicate_suppressed, a retry with the same key reports success against an incomplete work order and never repairs the missing intent event. The orphaned QUEUED row still counts toward the in-flight bound of only 3.\n\nChain: 1. dispatch originates a work order; the dispatches row is persisted QUEUED. 2. JetStream publish for job.stage or dispatch.intent fails transiently (or the intent insert fails). 3. Caller receives an error, but the QUEUED row and possibly the stage event remain in kanbanos_bridge and on the stream. 4. Retry with the same idempotency_key returns duplicate_suppressed with the original receipt, so the missing prompt/intent is never re-emitted. 5. The production bridge either claims a promptless work order or the orphan permanently occupies one of only 3 in-flight slots; repeated partial failures exhaust the bound and deny all further dispatch until manual ledger cleanup.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: emit_event sequences Ledger INSERT before Flow.publish_bridge_event and persist_and_publish's with-chain has no compensating delete, while do_originate's idempotency lookup precedes originate_fresh and returns duplicate_receipt without completeness checks\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 210,
+        "headSha": "59debab49e195a6cdf10dc18327d325bf6e86288",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/dispatch.ex"
+        },
+        "title": "The dispatch replication explicitly drops the provider's principal-auth and bridge kill-switch legs, hardcodes caller='operator', and originates using the host's own Texas-plane Ledger role against th",
+        "body": "The dispatch replication explicitly drops the provider's principal-auth and bridge kill-switch legs, hardcodes caller='operator', and originates using the host's own Texas-plane Ledger role against the production kanbanos_bridge database and the KANBANOS_BRIDGE stream the production bridge consumes. KeptTools.dispatch passes only seat/task/idempotency_key from tool arguments; no per-caller identity reaches Dispatch. Any principal able to invoke the kept tool through the connector surface (expanded 74 to 77 tools in this PR) can therefore originate production work orders impersonating the operator, including on the wonder escalation-only seat, and nothing at this layer honors a host-side kill switch.\n\nChain: 1. A less-trusted or compromised caller reaches the connector's kept-tool surface. 2. It calls dispatch with seat=wonder (or any roster seat) and arbitrary task text up to 64KiB. 3. Dispatch stamps caller=operator, writes the dispatches row with host plane credentials, and publishes job.stage/dispatch.intent to KANBANOS_BRIDGE, with quarantine patterns flagged but not refused. 4. The production bridge claims the work order asynchronously and a seat executes the task through its sanctioned surfaces. 5. The caller has crossed from tool-surface access into production plane writes and seat execution without principal auth or a kill switch at the origination layer.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the Dispatch moduledoc names principal auth, the kill-switch file and link-lag legs as not replicated, and @caller is hardcoded to operator while writes use OmegaHost.Continuum.Ledger and Flow.publish_bridge_event\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "4 parts across 9 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "4 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 3 match(es) on added lines (9 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798049913826,
+    "signature": "301a2487b619b110d81ec474a7f4840d1137d9fc99a669976bc2327a05586f3b"
+  },
+  "panelScore": {
+    "score": 3,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 4,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 1,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 2,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 3 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_host/lib/omega_host/dispatch.ex|security|Origination is a non-atomic multi-step write with no compensation on failure. persist_and_publish inserts the dispatches",
+      "omega_host/lib/omega_host/dispatch.ex|security|The dispatch replication explicitly drops the provider's principal-auth and bridge kill-switch legs, hardcodes caller='o",
+      "omega_host/lib/omega_host/dispatch.ex|security|dispatch enforces the in-flight bound (3), hourly bound (10) and idempotency dedupe by check-then-write with no lock, tr",
+      "omega_host/lib/omega_host/kept_tools.ex|security|forge_run trusts caller-supplied spec fields, including risk_class, and caller-supplied candidate files, then calls Forg"
+    ],
+    "incumbentOnly": [
+      "omega_host/lib/omega_host/dispatch.ex|correctness|Bounds and idempotency are check-then-act across separate Ledger queries with no transaction, lock, or database uniquene",
+      "omega_host/lib/omega_host/dispatch.ex|correctness|persist_and_publish inserts the dispatches row before emitting job.stage/dispatch.intent, and emit_event inserts the eve",
+      "omega_host/lib/omega_host/dispatch.ex|correctness|structure_prompt embeds raw in CDATA and then requires parse_back_raw to return the byte-identical original, but XML lin",
+      "omega_host/lib/omega_host/dispatch.ex|security|The in-flight (3) and hourly (10) dispatch bounds are check-then-act over separate ledger queries with no lock or transa",
+      "omega_host/lib/omega_host/dispatch.ex|security|dispatch originates production work orders as hardcoded 'operator' with quarantine-flagged prompts still published to th",
+      "omega_host/lib/omega_host/kept_tools.ex|correctness|The {:verify_failed, outcome, report} branch returns the same forge_verified_receipt as a passing verification, and that",
+      "omega_host/lib/omega_host/kept_tools.ex|security|forge_run accepts caller-supplied candidate files and a caller-supplied risk_class, then writes and trial-verifies the f"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 4,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-210-59debab49e19",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}

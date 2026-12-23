@@ -81,7 +81,46 @@ defmodule OmegaHost.Dispatch do
   def originate(seat, task, idempotency_key) do
     with :ok <- validate(seat, task, idempotency_key),
          :ok <- require_ledger() do
-      do_originate(seat, task, String.trim(idempotency_key))
+      # Serialize origination in-process: the idempotency lookup and
+      # both bound counts are check-then-act reads over separate
+      # Ledger queries, so without this lock concurrent request
+      # processes could all pass the checks against the same
+      # snapshot and exceed the bounds (or duplicate one key).
+      with_origination_lock(fn -> do_originate(seat, task, String.trim(idempotency_key)) end)
+    end
+  end
+
+  @lock_timeout_ms 30_000
+  @lock_retry_ms 25
+
+  @doc false
+  def with_origination_lock(fun) do
+    lock = {__MODULE__.OriginationLock, node()}
+
+    case acquire_lock(lock, System.monotonic_time(:millisecond) + @lock_timeout_ms) do
+      :ok ->
+        try do
+          fun.()
+        after
+          :global.del_lock(lock)
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp acquire_lock(lock, deadline) do
+    cond do
+      :global.set_lock(lock) ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        {:error, "dispatch: origination lock timeout — another origination is in progress"}
+
+      true ->
+        Process.sleep(@lock_retry_ms)
+        acquire_lock(lock, deadline)
     end
   end
 
@@ -239,8 +278,17 @@ defmodule OmegaHost.Dispatch do
            "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
        }}
     else
-      {:error, reason} when is_binary(reason) -> {:error, "dispatch: " <> reason}
-      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+      {:error, reason} ->
+        # Roll back any partial origination: a QUEUED row left behind
+        # by a failed publish would count against the in-flight bound
+        # forever and make a retry with the same idempotency_key
+        # return duplicate_suppressed for events that never reached
+        # the bridge. Deleting the rows frees both the bound slot and
+        # the key, so the caller can simply retry.
+        rollback_origination(dispatch_id, correlation)
+
+        {:error,
+         if(is_binary(reason), do: "dispatch: " <> reason, else: "dispatch: #{inspect(reason)}")}
     end
   end
 
@@ -297,6 +345,44 @@ defmodule OmegaHost.Dispatch do
     with :ok <- Ledger.exec(delete), :ok <- Ledger.exec(insert), do: :ok
   end
 
+  @doc false
+  def rollback_sql(dispatch_id) do
+    id = sql_escape(dispatch_id)
+
+    [
+      "DELETE FROM events WHERE dispatch_id = '#{id}'",
+      "DELETE FROM dispatches WHERE dispatch_id = '#{id}'"
+    ]
+  end
+
+  defp rollback_origination(dispatch_id, correlation) do
+    result =
+      Enum.reduce_while(rollback_sql(dispatch_id), :ok, fn sql, :ok ->
+        case Ledger.exec(sql) do
+          :ok -> {:cont, :ok}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+
+    case result do
+      :ok ->
+        note(
+          "origination_rolled_back",
+          "removed partial origination #{dispatch_id} after a persist/publish failure (no live QUEUED row remains; the idempotency_key is free for a retry)",
+          correlation
+        )
+
+      {:error, reason} ->
+        note(
+          "origination_rollback_failed",
+          "partial origination #{dispatch_id} could not be rolled back: #{inspect(reason)}",
+          correlation
+        )
+    end
+
+    result
+  end
+
   @doc """
   Append one session/event record exactly as the provider's
   `emit_event` does: allocate `seq` as max(seq)+1 under the
@@ -317,16 +403,32 @@ defmodule OmegaHost.Dispatch do
                "'#{sql_escape(class)}','#{sql_escape(author)}'," <>
                "'#{sql_escape(Jason.encode!(payload))}','#{ts}')"
            ),
-         {:ok, stream_seq} <-
-           Flow.publish_bridge_event("kb.event." <> dispatch_id, %{
-             "dispatch_id" => dispatch_id,
-             "seq" => seq,
-             "class" => class,
-             "author" => author,
-             "payload" => payload,
-             "ts" => ts
-           }) do
+         {:ok, stream_seq} <- publish_event_or_rollback(dispatch_id, seq, class, author, payload, ts) do
       {:ok, %{"class" => class, "seq" => seq, "stream_seq" => stream_seq, "ts" => ts}}
+    end
+  end
+
+  # Ack-after-persist ordering means the events row exists before the
+  # publish; if the publish is not acked, delete that row again so a
+  # failed emit leaves no orphan event behind.
+  defp publish_event_or_rollback(dispatch_id, seq, class, author, payload, ts) do
+    case Flow.publish_bridge_event("kb.event." <> dispatch_id, %{
+           "dispatch_id" => dispatch_id,
+           "seq" => seq,
+           "class" => class,
+           "author" => author,
+           "payload" => payload,
+           "ts" => ts
+         }) do
+      {:ok, stream_seq} ->
+        {:ok, stream_seq}
+
+      {:error, _} = error ->
+        Ledger.exec(
+          "DELETE FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}' AND seq = #{seq}"
+        )
+
+        error
     end
   end
 
@@ -469,6 +571,12 @@ defmodule OmegaHost.Dispatch do
   end
 
   defp build_dispatch_prompt(raw, meta) do
+    # XML line-end normalization converts CRLF/CR to LF while parsing,
+    # so embed (and parse back) the LF-normalized text; otherwise any
+    # task with \r\n or \r — which check_representable allows — would
+    # fail the byte-identical parse-back check and be refused.
+    raw = normalize_line_endings(raw)
+
     attrs =
       [ {"kind", "dispatch"}, {"version", @xml_hook_version} ] ++
         if_present(meta, "dispatch_id") ++
@@ -747,6 +855,10 @@ defmodule OmegaHost.Dispatch do
   defp xattr(s), do: s |> xesc() |> String.replace("\"", "&quot;")
 
   defp cdata(text), do: "<![CDATA[" <> String.replace(text, "]]>", "]]]]><![CDATA[>") <> "]]>"
+
+  defp normalize_line_endings(text) do
+    text |> String.replace("\r\n", "\n") |> String.replace("\r", "\n")
+  end
 
   defp first_line(text, cap \\ 200) do
     text
