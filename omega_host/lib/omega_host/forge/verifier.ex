@@ -350,39 +350,150 @@ defmodule OmegaHost.Forge.Verifier do
 
   # ------------------------------------------------------------------
 
+  # The candidate runs from an isolated sandbox copy of the staged
+  # files (never the staging dir in place), under bwrap when
+  # available (host filesystem read-only, network unshared, only
+  # the sandbox writable) and otherwise in a minimal-env subprocess
+  # cwd'd into the sandbox. The runner script is hash-checked after
+  # the run: a candidate that rewrote it forges nothing. Exactly
+  # one FORGE_RESULT line is accepted — candidate output (incl.
+  # System.at_exit hooks and spawned processes) printing its own
+  # is a second line and fails the run.
   defp run_runner(dir, mode, extra \\ []) do
-    case Exec.cmd("elixir", [runner_path(), dir, mode] ++ extra, @timeout_s) do
-      {:ok, out} ->
-        case parse_result(out) do
-          %{"status" => "ok"} = result -> {:ok, result}
-          %{"status" => "error"} = result -> {:error, result["error"] || "runner error"}
-          _ -> {:error, "runner printed no FORGE_RESULT line"}
-        end
+    sandbox =
+      Path.join(System.tmp_dir!(), "forge-sandbox-#{:erlang.unique_integer([:positive])}")
 
-      {:error, e} ->
-        {:error, "runner exit #{e.exit}: #{e.output}"}
+    File.mkdir_p!(sandbox)
+    runner_before = file_sha256(runner_path())
+
+    try do
+      Enum.each(staged_files(dir), fn file ->
+        rel = Path.relative_to(file, dir)
+        dest = Path.join(sandbox, rel)
+        File.mkdir_p!(Path.dirname(dest))
+        File.cp!(file, dest)
+      end)
+
+      args = Enum.map(extra, &sandbox_extra_arg(&1, dir, sandbox))
+      {cmd, argv} = runner_command(sandbox, mode, args)
+
+      result =
+        Exec.cmd(cmd, argv, @timeout_s,
+          cd: sandbox,
+          env: [{"HOME", sandbox}, {"PATH", System.get_env("PATH") || ""}]
+        )
+
+      cond do
+        file_sha256(runner_path()) != runner_before ->
+          {:error, "runner script changed during candidate run — evidence rejected"}
+
+        true ->
+          case result do
+            {:ok, out} ->
+              case parse_result(out) do
+                {:ok, %{"status" => "ok"} = parsed} -> {:ok, parsed}
+                {:ok, %{"status" => "error"} = parsed} -> {:error, parsed["error"] || "runner error"}
+                {:ok, _} -> {:error, "runner printed no FORGE_RESULT line"}
+                {:error, _} = error -> error
+              end
+
+            {:error, e} ->
+              {:error, "runner exit #{e.exit}: #{e.output}"}
+          end
+      end
+    after
+      File.rm_rf!(sandbox)
+    end
+  end
+
+  defp runner_command(sandbox, mode, args) do
+    elixir = System.find_executable("elixir") || "elixir"
+
+    case System.find_executable("bwrap") do
+      nil ->
+        {"elixir", [runner_path(), sandbox, mode] ++ args}
+
+      _bwrap ->
+        argv =
+          [
+            "--unshare-all",
+            "--die-with-parent",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--ro-bind",
+            "/",
+            "/",
+            "--tmpfs",
+            "/tmp",
+            "--bind",
+            sandbox,
+            sandbox,
+            "--chdir",
+            sandbox,
+            "--setenv",
+            "HOME",
+            sandbox,
+            "--setenv",
+            "PATH",
+            System.get_env("PATH") || "",
+            elixir,
+            runner_path(),
+            sandbox,
+            mode
+          ] ++ args
+
+        {"bwrap", argv}
+    end
+  end
+
+  # Extra runner args that are files outside the staged dir (the
+  # invoke args file) are copied into the sandbox so the sandboxed
+  # runner can read them.
+  defp sandbox_extra_arg(arg, dir, sandbox) do
+    expanded = Path.expand(to_string(arg))
+
+    if File.regular?(expanded) and not String.starts_with?(expanded, Path.expand(dir) <> "/") do
+      dest = Path.join(sandbox, Path.basename(expanded))
+      File.cp!(expanded, dest)
+      dest
+    else
+      arg
+    end
+  end
+
+  defp file_sha256(path) do
+    case File.read(path) do
+      {:ok, content} -> :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)
+      _ -> nil
     end
   end
 
   defp parse_result(out) do
-    out
-    |> String.split("\n")
-    |> Enum.filter(&String.starts_with?(&1, "FORGE_RESULT "))
-    |> List.last()
-    |> case do
-      nil ->
-        %{}
+    lines =
+      out
+      |> String.split("\n")
+      |> Enum.filter(&String.starts_with?(&1, "FORGE_RESULT "))
 
-      line ->
-        line
-        |> String.trim_leading("FORGE_RESULT ")
-        |> String.split(" ")
-        |> Enum.reduce(%{}, fn pair, acc ->
-          case String.split(pair, "=", parts: 2) do
-            [k, v] -> Map.put(acc, k, v)
-            _ -> acc
-          end
-        end)
+    case lines do
+      [] ->
+        {:ok, %{}}
+
+      [line] ->
+        {:ok,
+         line
+         |> String.trim_leading("FORGE_RESULT ")
+         |> String.split(" ")
+         |> Enum.reduce(%{}, fn pair, acc ->
+           case String.split(pair, "=", parts: 2) do
+             [k, v] -> Map.put(acc, k, v)
+             _ -> acc
+           end
+         end)}
+
+      _ ->
+        {:error, "multiple FORGE_RESULT lines — candidate output suspected, evidence rejected"}
     end
   end
 

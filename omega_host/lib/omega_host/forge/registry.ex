@@ -58,12 +58,58 @@ defmodule OmegaHost.Forge.Registry do
     dir = Path.join(OmegaHost.Forge.promoted_root(), tool)
     file = Path.join(dir, tool <> ".ex")
 
-    with {:ok, mod} <- load_module(file, tool),
+    with {:ok, row} <- Store.registry_for(tool),
+         :ok <- check_promoted_bytes(dir, row),
+         {:ok, mod} <- load_module(file, tool),
          true <- function_exported?(mod, :run, 1) do
       run_contained(mod, args)
     else
       false -> {:error, "forged tool #{tool}: promoted module does not export run/1"}
       {:error, _} = error -> error
+    end
+  end
+
+  # The promoted bytes must hash (candidate_ref over the promoted
+  # dir, which promotion fills with the full staged set) to the
+  # registry row's content_sha256 — a substituted/extra .ex then
+  # refuses instead of executing in the host VM. Fail closed on a
+  # missing hash, a non-promoted row, or a planted .git.
+  defp check_promoted_bytes(dir, row) do
+    expected = row["content_sha256"]
+
+    cond do
+      row["state"] != "promoted" ->
+        {:error, "forged tool #{row["artefact_id"]}: registry state is #{inspect(row["state"])}, not promoted"}
+
+      not (is_binary(expected) and expected != "") ->
+        {:error, "forged tool #{row["artefact_id"]}: no content_sha256 on registry row — refusing to load"}
+
+      File.dir?(Path.join(dir, ".git")) ->
+        {:error, "forged tool #{row["artefact_id"]}: promoted dir carries a .git — refusing to load"}
+
+      promoted_ref(dir) != expected ->
+        {:error, "forged tool #{row["artefact_id"]}: promoted bytes do not match registry content_sha256 — refusing to load"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp promoted_ref(dir) do
+    if File.dir?(dir) do
+      dir
+      |> Path.join("**/*")
+      |> Path.wildcard()
+      |> Enum.filter(&File.regular?/1)
+      |> Enum.reject(&String.contains?(&1, "/.git/"))
+      |> Enum.sort()
+      |> Enum.reduce(:crypto.hash_init(:sha256), fn file, acc ->
+        :crypto.hash_update(acc, Path.relative_to(file, dir) <> "\0" <> File.read!(file))
+      end)
+      |> :crypto.hash_final()
+      |> Base.encode16(case: :lower)
+    else
+      nil
     end
   end
 
@@ -110,7 +156,7 @@ defmodule OmegaHost.Forge.Registry do
     mods = Enum.map(compiled, fn {mod, _} -> mod end)
 
     mod =
-      Enum.find(mods, List.first(mods), fn m ->
+      Enum.find(mods, fn m ->
         function_exported?(m, :__forge__, 0) and m.__forge__()["name"] == artefact_id
       end)
 
@@ -125,19 +171,52 @@ defmodule OmegaHost.Forge.Registry do
     e -> {:error, "candidate failed to compile: #{Exception.message(e)}"}
   end
 
-  @doc "Invoke a loaded candidate module's run/1 under a timeout, containing raises/exits."
+  @doc "Invoke a loaded candidate module's run/1 under a timeout, containing raises/exits. Unlinked monitored spawn: a raising candidate cannot kill the caller via an exit signal."
   def run_contained(mod, args, timeout_ms \\ 30_000) do
-    task = Task.async(fn -> apply(mod, :run, [args]) end)
+    parent = self()
+    ref = make_ref()
 
-    case Task.yield(task, timeout_ms) do
-      {:ok, {:ok, result}} when is_map(result) -> {:ok, result}
-      {:ok, {:error, reason}} -> {:error, reason}
-      {:ok, other} -> {:error, "forged tool returned a non-contract shape: #{inspect(other)}"}
-      {:exit, reason} -> {:error, "forged tool exited: #{inspect(reason)}"}
-      nil -> Task.shutdown(task, :brutal_kill); {:error, "forged tool timed out after #{timeout_ms} ms"}
+    {pid, mon} =
+      spawn_monitor(fn ->
+        result =
+          try do
+            apply(mod, :run, [args])
+          rescue
+            e -> {:error, "forged tool raised: #{Exception.message(e)}"}
+          catch
+            kind, reason -> {:error, "forged tool exited: #{kind} #{inspect(reason)}"}
+          end
+
+        send(parent, {ref, result})
+      end)
+
+    receive do
+      {^ref, {:ok, result}} when is_map(result) ->
+        Process.demonitor(mon, [:flush])
+        {:ok, result}
+
+      {^ref, {:error, reason}} ->
+        Process.demonitor(mon, [:flush])
+        {:error, reason}
+
+      {^ref, other} ->
+        Process.demonitor(mon, [:flush])
+        {:error, "forged tool returned a non-contract shape: #{inspect(other)}"}
+
+      {:DOWN, ^mon, _, _, reason} ->
+        {:error, "forged tool exited: #{inspect(reason)}"}
+    after
+      timeout_ms ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^mon, _, _, _} -> :ok
+        after
+          1_000 -> :ok
+        end
+
+        {:error, "forged tool timed out after #{timeout_ms} ms"}
     end
-  rescue
-    e -> {:error, "forged tool raised: #{Exception.message(e)}"}
   end
 
   defp sha256(content), do: :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)

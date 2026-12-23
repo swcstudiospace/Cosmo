@@ -84,6 +84,12 @@ defmodule OmegaHost.Learning.MomentsTest do
     assert {:error, :ledger_disabled} = Moments.pull("tm-1-abcdef", "kanbanos")
   end
 
+  test "verify_and_file and file_drop refuse with the ledger disabled (F-21/F-22)" do
+    {:ok, moment} = Moments.validate(attrs())
+    assert {:error, :ledger_disabled} = Moments.verify_and_file(moment, "kanbanos")
+    assert {:error, :ledger_disabled} = Moments.file_drop("tm-1-abcdef", "/tmp/ws", "kanbanos")
+  end
+
   test "RealmPull refuses until admitted, naming the boundary and the steps (Q2)" do
     assert {:error, :not_admitted, detail} = RealmPull.search("teachable")
     assert detail["boundary"] =~ "realm-lessons-not-admitted"

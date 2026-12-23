@@ -319,24 +319,43 @@ defmodule OmegaHost.Learning.Moments do
   to an agent — ACP's catalogue is frozen at six tools and has
   no push (§3.2 leg 4, census P-ES-16).
   """
-  def file_drop(moment_id, workspace_root) do
+  def file_drop(moment_id, workspace_root, requester_surface \\ nil) do
     if Ledger.enabled?() do
       case Store.fetch_teachable(moment_id) do
         {:ok, moment} ->
           dir = Path.join(workspace_root, "teachable-moments")
           path = Path.join(dir, moment_id <> ".json")
 
-          with :ok <- File.mkdir_p(dir),
-               :ok <- File.write(path, Jason.encode!(moment, pretty: true)),
-               :ok <-
-                 Ledger.seed_receipt(
-                   new_id("tmx"),
-                   "learning.teachable.file_drop",
-                   "dropped",
-                   Jason.encode!(%{"moment_id" => moment_id, "transport" => "acp-file-drop", "path" => path}),
-                   moment_id
-                 ) do
-            {:ok, path}
+          if entitled?(moment, requester_surface) do
+            # Receipt first (the pull shape): a drop whose receipt
+            # fails never lands an unledgered file.
+            with :ok <-
+                   Ledger.seed_receipt(
+                     new_id("tmx"),
+                     "learning.teachable.file_drop",
+                     "dropped",
+                     Jason.encode!(%{
+                       "moment_id" => moment_id,
+                       "requester" => requester_surface,
+                       "transport" => "acp-file-drop",
+                       "path" => path
+                     }),
+                     moment_id
+                 ),
+                 :ok <- File.mkdir_p(dir),
+                 :ok <- File.write(path, Jason.encode!(moment, pretty: true)) do
+              {:ok, path}
+            end
+          else
+            Ledger.seed_receipt(
+              new_id("tmx"),
+              "learning.teachable.file_drop_refused",
+              "refused",
+              Jason.encode!(%{"moment_id" => moment_id, "requester" => requester_surface, "reason" => "not-entitled"}),
+              moment_id
+            )
+
+            {:error, :not_entitled}
           end
 
         :none ->
@@ -362,6 +381,14 @@ defmodule OmegaHost.Learning.Moments do
   design's named decline).
   """
   def verify_and_file(moment, receiver_surface) do
+    if Ledger.enabled?() do
+      do_verify_and_file(moment, receiver_surface)
+    else
+      {:error, :ledger_disabled}
+    end
+  end
+
+  defp do_verify_and_file(moment, receiver_surface) do
     broken =
       if Ledger.enabled?() do
         Enum.reject(moment["evidence_refs"] || [], &(Ledger.resolve_evidence(&1) != :unresolvable))
@@ -412,21 +439,55 @@ defmodule OmegaHost.Learning.Moments do
   """
   def record_application(moment, receiver_episode_id, opts \\ []) do
     if Ledger.enabled?() do
-      applied_id = new_id("tma")
+      with :ok <- require_receiver_evidence(receiver_episode_id, opts) do
+        applied_id = new_id("tma")
 
-      detail =
-        Jason.encode!(%{
-          "moment_id" => moment["moment_id"],
-          "receiver_episode_id" => receiver_episode_id
-        })
+        detail =
+          Jason.encode!(%{
+            "moment_id" => moment["moment_id"],
+            "receiver_episode_id" => receiver_episode_id
+          })
 
-      with :ok <-
-             Ledger.seed_receipt(applied_id, "learning.teachable.applied", "applied", detail, receiver_episode_id) do
-        maybe_downstream_credit(moment, receiver_episode_id, applied_id, opts)
-        {:ok, "ledger://receipts/" <> applied_id}
+        with :ok <-
+               Ledger.seed_receipt(applied_id, "learning.teachable.applied", "applied", detail, receiver_episode_id) do
+          case maybe_downstream_credit(moment, receiver_episode_id, applied_id, opts) do
+            :ok -> {:ok, "ledger://receipts/" <> applied_id}
+            {:ok, _outcome} -> {:ok, "ledger://receipts/" <> applied_id}
+            {:error, _} = error -> error
+          end
+        end
       end
     else
       {:error, :ledger_disabled}
+    end
+  end
+
+  # Downstream credit may only rest on a receiver episode that
+  # exists and whose effective outcome actually is the claimed
+  # verdict — never on the caller's assertion alone.
+  defp require_receiver_evidence(_receiver_episode_id, opts) when opts == [], do: :ok
+
+  defp require_receiver_evidence(receiver_episode_id, opts) do
+    case opts[:receiver_verdict] do
+      nil ->
+        :ok
+
+      verdict ->
+        with {:ok, _episode} <- fetch_receiver(receiver_episode_id),
+             {:ok, effective} <- Learning.effective_outcome(receiver_episode_id) do
+          case effective do
+            %{"verdict" => ^verdict} -> :ok
+            _ -> {:error, {:receiver_verdict_unverified, receiver_episode_id, verdict}}
+          end
+        end
+    end
+  end
+
+  defp fetch_receiver(id) do
+    case Store.fetch_episode(id) do
+      {:ok, _} = ok -> ok
+      :none -> {:error, :receiver_episode_not_found}
+      {:error, _} = error -> error
     end
   end
 
@@ -442,9 +503,9 @@ defmodule OmegaHost.Learning.Moments do
         "verdict" => verdict,
         "evidence_refs" => ["ledger://receipts/" <> applied_id]
       })
+    else
+      :ok
     end
-
-    :ok
   end
 
   @doc "Obligation 3, the decline: ledgered with its reason — silence is the only breach (§3.3)."

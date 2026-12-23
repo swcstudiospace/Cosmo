@@ -186,7 +186,7 @@ defmodule OmegaHost.Learning.Suggest do
       end)
 
     case record && Efficacy.class_view(record, task_class) do
-      %{"n" => n} = view when n >= 5 ->
+      %{"n" => n} = view when is_number(n) and n >= 5 ->
         mean = Efficacy.class_mean(record, task_class, now)
 
         if mean < 0.5 do
@@ -588,6 +588,9 @@ defmodule OmegaHost.Learning.Suggest do
     fun.()
   rescue
     error -> {:error, {:suggest_hook_failed, Exception.message(error)}}
+  catch
+    :exit, reason -> {:error, {:suggest_hook_failed, inspect(reason)}}
+    kind, reason -> {:error, {:suggest_hook_failed, "#{kind}: #{inspect(reason)}"}}
   end
 
   defp slug(text) do

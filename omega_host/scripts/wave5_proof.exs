@@ -336,7 +336,7 @@ check.("targeted pull delivers, delivery ledgered first", pulled["delivery_ref"]
 check.("receiver obligation 1-2: verified and filed as accepted", verdict == "accepted")
 
 # The ACP file-drop leg (marked transport, into a scratch workspace).
-{:ok, drop_path} = Moments.file_drop(moment["moment_id"], Path.join(root, "workspace"))
+{:ok, drop_path} = Moments.file_drop(moment["moment_id"], Path.join(root, "workspace"), "kanbanos")
 check.("ACP file-drop landed in the workspace", File.exists?(drop_path) and File.read!(drop_path) =~ moment["moment_id"])
 
 # The Realm receive leg refuses until admitted (Q2).

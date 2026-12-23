@@ -180,7 +180,8 @@ defmodule OmegaHost.Learning do
   def pull_moment(moment_id, puller_surface), do: Moments.pull(moment_id, puller_surface)
 
   @doc "The ACP file-drop leg for a moment (marked transport, never the governed path)."
-  def file_drop_moment(moment_id, workspace_root), do: Moments.file_drop(moment_id, workspace_root)
+  def file_drop_moment(moment_id, workspace_root, requester_surface \\ nil),
+    do: Moments.file_drop(moment_id, workspace_root, requester_surface)
 
   @doc "Receiver obligations 1–2 for a pulled moment: verify its evidence, file the received receipt."
   def file_teachable_receipt(moment, receiver_surface), do: Moments.verify_and_file(moment, receiver_surface)

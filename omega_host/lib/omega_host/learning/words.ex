@@ -190,14 +190,15 @@ defmodule OmegaHost.Learning.Words do
   end
 
   defp check_uniqueness(valid, existing) do
-    mine = spellings_of(valid)
+    mine = Enum.map(spellings_of(valid), &String.downcase/1)
 
     clash =
       Enum.find_value(existing, fn word ->
         if word["word_id"] == valid["word_id"] do
           nil
         else
-          shared = MapSet.intersection(MapSet.new(mine), MapSet.new(spellings_of(word)))
+          theirs = Enum.map(spellings_of(word), &String.downcase/1)
+          shared = MapSet.intersection(MapSet.new(mine), MapSet.new(theirs))
           if MapSet.size(shared) > 0, do: {word["word_id"], MapSet.to_list(shared)}
         end
       end)

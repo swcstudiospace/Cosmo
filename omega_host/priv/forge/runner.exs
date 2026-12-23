@@ -20,7 +20,11 @@
 
 [dir, mode | rest] = System.argv()
 
+emitted = :atomics.new(1, [])
+
 emit = fn kv ->
+  if :atomics.get(emitted, 1) == 1, do: raise("FORGE_RESULT already emitted")
+  :atomics.put(emitted, 1, 1)
   line = Enum.map_join(kv, " ", fn {k, v} -> "#{k}=#{v}" end)
   IO.puts("FORGE_RESULT " <> line)
 end

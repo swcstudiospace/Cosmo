@@ -108,12 +108,14 @@ defmodule OmegaHost.Forge do
       |> Enum.filter(&Outcome.scored?/1)
       |> Enum.filter(&(is_nil(registered_at) or (&1["scored_at"] || "") >= registered_at))
 
+    established = is_number(efficacy_rec["n"]) and efficacy_rec["n"] >= 5
+
     evidence = %{
       "shadow_outcomes" => Enum.map(scored, & &1["outcome_id"]),
       "shadow_count" => length(scored),
       "efficacy_n" => efficacy_rec["n"],
       "efficacy_state" => efficacy_rec["state"],
-      "established" => efficacy_rec["n"] >= 5,
+      "established" => established,
       "waiver" => nil
     }
 
@@ -121,7 +123,7 @@ defmodule OmegaHost.Forge do
       length(scored) < 3 ->
         {:error, :insufficient_shadow_outcomes, evidence}
 
-      efficacy_rec["n"] >= 5 ->
+      established ->
         {:ok, evidence}
 
       valid_waiver?(waiver) ->
@@ -299,9 +301,12 @@ defmodule OmegaHost.Forge do
             File.write!(path, content)
           end)
 
-          unless File.dir?(Path.join(dir, ".git")) do
-            {:ok, _} = git(dir, ["init", "-q"])
-          end
+          # A pre-existing .git is candidate-controlled metadata
+          # (hooks/config git executes) — never trusted: replace it
+          # with a fresh forge-owned repo.
+          git_dir = Path.join(dir, ".git")
+          if File.exists?(git_dir), do: File.rm_rf!(git_dir)
+          {:ok, _} = git(dir, ["init", "-q"])
 
           if states["write"] == "proposed" do
             {:ok, _} = Harness.activate(stage_node(graph_id, "write"))
@@ -331,8 +336,8 @@ defmodule OmegaHost.Forge do
       not is_map(files) or files == %{} ->
         {:error, "the candidate file set is empty"}
 
-      Enum.any?(Map.keys(files), &(String.contains?(&1, "..") or String.starts_with?(&1, "/"))) ->
-        {:error, "candidate paths must be relative and inside the staging area"}
+      Enum.any?(Map.keys(files), &bad_candidate_path?/1) ->
+        {:error, "candidate paths must be relative, inside the staging area, and carry no .git component"}
 
       job["kind"] == "tool" and not Map.has_key?(files, job["name"] <> ".ex") ->
         {:error, "a tool candidate must stage its module file #{job["name"]}.ex"}
@@ -363,38 +368,67 @@ defmodule OmegaHost.Forge do
   def discard(graph_id, metric) do
     with {:ok, dir} <- confined_staging_dir(graph_id),
          {:ok, job} <- job_for(graph_id),
-         {:ok, _probe} <- validate_metric(graph_id, job, metric) do
-      {:ok, _} = git(dir, ["reset", "--hard", "-q", "HEAD"])
-      {:ok, _} = git(dir, ["clean", "-fdq"])
+         {:ok, _probe} <- validate_metric(graph_id, job, metric),
+         :ok <- reset_candidate(dir) do
       settle_candidate(graph_id, metric, "discard")
     end
   end
 
+  # Before the first keep HEAD is unborn: reset --hard HEAD fails.
+  # Skip the reset then; cleaning untracked files is the discard.
+  defp reset_candidate(dir) do
+    case git(dir, ["rev-parse", "--verify", "-q", "HEAD"]) do
+      {:ok, _} ->
+        with {:ok, _} <- git(dir, ["reset", "--hard", "-q", "HEAD"]),
+             {:ok, _} <- git(dir, ["clean", "-fdq"]),
+             do: :ok
+
+      {:error, _} ->
+        with {:ok, _} <- git(dir, ["clean", "-fdq"]), do: :ok
+    end
+  end
+
+  defp bad_candidate_path?(path) when is_binary(path) do
+    String.starts_with?(path, "/") or String.contains?(path, "\\") or
+      Enum.any?(String.split(path, "/"), &(&1 in ["", "..", ".git"]))
+  end
+
+  defp bad_candidate_path?(_path), do: true
+
+  defp maybe_commit(_dir, _job, "discard"), do: :ok
+
+  defp maybe_commit(dir, job, _verdict) do
+    with {:ok, status} <- git(dir, ["status", "--porcelain"]) do
+      if String.trim(status) == "" do
+        :ok
+      else
+        with {:ok, _} <- git(dir, ["add", "-A"]),
+             {:ok, _} <-
+               git(dir, [
+                 "-c",
+                 "user.email=forge@omega-host.local",
+                 "-c",
+                 "user.name=omega-forge",
+                 "commit",
+                 "-q",
+                 "-m",
+                 "forge candidate: " <> job["name"]
+               ]),
+             do: :ok
+      end
+    end
+  end
+
   defp settle_candidate(graph_id, metric, verdict) do
-    with {:ok, job} <- job_for(graph_id) do
+    with {:ok, job} <- job_for(graph_id),
+         :ok <- maybe_commit(staging_dir(graph_id), job, verdict) do
       dir = staging_dir(graph_id)
 
-      if verdict == "keep" do
-        {:ok, status} = git(dir, ["status", "--porcelain"])
-
-        if String.trim(status) != "" do
-          {:ok, _} = git(dir, ["add", "-A"])
-
-          {:ok, _} =
-            git(dir, [
-              "-c",
-              "user.email=forge@omega-host.local",
-              "-c",
-              "user.name=omega-forge",
-              "commit",
-              "-q",
-              "-m",
-              "forge candidate: " <> job["name"]
-            ])
+      commit_ref =
+        case git(dir, ["rev-parse", "HEAD"]) do
+          {:ok, out} -> String.trim(out)
+          {:error, _} -> nil
         end
-      end
-
-      {:ok, commit_ref} = git(dir, ["rev-parse", "HEAD"])
 
       run =
         Runs.new_run(%{
@@ -405,7 +439,7 @@ defmodule OmegaHost.Forge do
           "metric_value" => metric["metric_value"],
           "direction" => metric["direction"] || "higher",
           "verdict" => verdict,
-          "commit_ref" => String.trim(commit_ref)
+          "commit_ref" => commit_ref
         })
 
       with {:ok, run} <- Runs.validate(run),
@@ -775,12 +809,30 @@ defmodule OmegaHost.Forge do
   def promote_answer(graph_id, decision, note \\ "") do
     with {:ok, job} <- job_for(graph_id),
          {:ok, row} <- registry_row(graph_id, job),
+         :ok <- require_shadow(row),
          :ok <- require_registered_candidate(row, graph_id) do
       node = stage_node(graph_id, "promote")
 
       case Harness.answer_gate(node, decision, note) do
         {:ok, _} ->
           if decision == "approve" do
+            # Re-check at answer time (not gate-open time): the row
+            # must still be in shadow, and the shadow evidence is
+            # reassessed now — a retirement in between wins.
+            with {:ok, fresh_row} <- registry_row(graph_id, job),
+                 :ok <- require_shadow(fresh_row),
+                 :ok <- reassess_promotion(graph_id, job, fresh_row) do
+              do_promote_approve(graph_id, job, fresh_row, decision, note)
+            end
+          else
+            {:held, %{"graph_id" => graph_id, "stage" => "promote", "state" => "held"}}
+          end
+        end
+      end
+    end
+  end
+
+  defp do_promote_approve(graph_id, job, row, _decision, _note) do
             {:ok, outcomes} = Store.outcomes_for_artefact(job["name"])
 
             shadow_refs =
@@ -793,15 +845,18 @@ defmodule OmegaHost.Forge do
                  {:ok, outcome} <-
                    record_stage_outcome(graph_id, "promote", "gate", "hitl-relay/forge-promote", "pass", [ref | shadow_refs]) do
               if job["kind"] == "tool" do
+                # Clean the target first (a pre-planted extra .ex
+                # must not survive promotion), then copy the full
+                # staged set so candidate_ref(promoted) matches the
+                # registry content_sha256 Registry.invoke checks.
                 target_dir = Path.join(promoted_root(), job["name"])
+                File.rm_rf!(target_dir)
                 File.mkdir_p!(target_dir)
 
-                staging_dir(graph_id)
-                |> Path.join("*.ex")
-                |> Path.wildcard()
-                |> Enum.sort()
-                |> Enum.each(fn file ->
-                  File.cp!(file, Path.join(target_dir, Path.basename(file)))
+                Enum.each(Verifier.staged_files(staging_dir(graph_id)), fn file ->
+                  dest = Path.join(target_dir, Path.relative_to(file, staging_dir(graph_id)))
+                  File.mkdir_p!(Path.dirname(dest))
+                  File.cp!(file, dest)
                 end)
               end
 
@@ -826,14 +881,6 @@ defmodule OmegaHost.Forge do
                  "outcome_id" => outcome["outcome_id"]
                }}
             end
-          else
-            {:held, %{"graph_id" => graph_id, "stage" => "promote", "state" => "held"}}
-          end
-
-        other ->
-          other
-      end
-    end
   end
 
   # ------------------------------------------------------------------
@@ -1028,6 +1075,41 @@ defmodule OmegaHost.Forge do
     end
   end
 
+  defp require_shadow(%{"state" => "shadow"}), do: :ok
+  defp require_shadow(row), do: {:error, {:not_in_shadow, row["state"]}}
+
+  defp reassess_promotion(graph_id, job, row) do
+    with {:ok, outcomes} <- Store.outcomes_for_artefact(job["name"]) do
+      efficacy =
+        case LStore.fetch_efficacy(job["kind"], job["name"], job["version"]) do
+          {:ok, rec} -> rec
+          _ -> Efficacy.new(job["kind"], job["name"], job["version"])
+        end
+
+      case assess_promotion(outcomes, efficacy, stored_waiver(graph_id), row["registered_at"]) do
+        {:ok, _evidence} -> :ok
+        {:error, reason, evidence} -> {:error, {reason, evidence}}
+      end
+    end
+  end
+
+  defp stored_waiver(graph_id) do
+    case Ledger.receipts_for_correlation(graph_id, 200) do
+      {:ok, rows} ->
+        Enum.find_value(rows, fn r ->
+          if r["tool"] == "learning.forge.promote_waiver" do
+            case Jason.decode(r["detail"] || "") do
+              {:ok, %{"by" => _} = waiver} -> waiver
+              _ -> nil
+            end
+          end
+        end)
+
+      _ ->
+        nil
+    end
+  end
+
   defp require_registered_candidate(row, graph_id) do
     case row["content_sha256"] do
       nil -> :ok
@@ -1140,7 +1222,9 @@ defmodule OmegaHost.Forge do
   end
 
   defp git(dir, args) do
-    case OmegaHost.Connections.Exec.cmd("git", ["-C", dir | args], 60) do
+    safe = ["-C", dir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.pager=cat"]
+
+    case OmegaHost.Connections.Exec.cmd("git", safe ++ args, 60) do
       {:ok, out} -> {:ok, out}
       {:error, e} -> {:error, "git #{hd(args)} failed (exit #{e.exit}): #{e.output}"}
     end

@@ -34,6 +34,7 @@ defmodule OmegaHost.Forge.Store do
         direction     VARCHAR,
         verdict       VARCHAR,
         commit_ref    VARCHAR,
+        flagged       VARCHAR,
         recorded_at   VARCHAR
     )
     """,
@@ -72,24 +73,24 @@ defmodule OmegaHost.Forge.Store do
   def insert_run(run) do
     Ledger.exec(
       "INSERT INTO continuum_forge_runs (run_id, graph_id, artefact, candidate_ref, metric_name, " <>
-        "metric_value, direction, verdict, commit_ref, recorded_at) VALUES (" <>
+        "metric_value, direction, verdict, commit_ref, flagged, recorded_at) VALUES (" <>
         "#{lit(run["run_id"])}, #{lit(run["graph_id"])}, #{lit(run["artefact"])}, #{lit(run["candidate_ref"])}, " <>
         "#{lit(run["metric_name"])}, #{num(run["metric_value"])}, #{lit(run["direction"])}, #{lit(run["verdict"])}, " <>
-        "#{lit(run["commit_ref"])}, #{lit(run["recorded_at"])})"
+        "#{lit(run["commit_ref"])}, #{lit(if(run["flagged"], do: "true", else: "false"))}, #{lit(run["recorded_at"])})"
     )
   end
 
   def runs_for_graph(graph_id) do
     case Ledger.query(
            "SELECT run_id, graph_id, artefact, candidate_ref, metric_name, metric_value, direction, " <>
-             "verdict, commit_ref, recorded_at FROM continuum_forge_runs WHERE graph_id = #{lit(graph_id)}"
+             "verdict, commit_ref, flagged, recorded_at FROM continuum_forge_runs WHERE graph_id = #{lit(graph_id)}"
          ) do
       {:ok, rows} -> {:ok, Enum.map(rows, &run_row/1)}
       {:error, _} = error -> error
     end
   end
 
-  defp run_row([id, graph, artefact, ref, metric, value, direction, verdict, commit, at]) do
+  defp run_row([id, graph, artefact, ref, metric, value, direction, verdict, commit, flagged, at]) do
     %{
       "run_id" => id,
       "graph_id" => graph,
@@ -100,7 +101,7 @@ defmodule OmegaHost.Forge.Store do
       "direction" => direction,
       "verdict" => verdict,
       "commit_ref" => commit,
-      "flagged" => false,
+      "flagged" => flagged in ["true", true, 1, "1"],
       "recorded_at" => at
     }
   end

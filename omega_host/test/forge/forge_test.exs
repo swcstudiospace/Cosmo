@@ -71,6 +71,18 @@ defmodule OmegaHost.ForgeTest do
     assert waived["waiver"]["by"] == "the gate actor"
   end
 
+  test "a record with nil n is not established and does not satisfy the gate without a waiver (F-18)" do
+    outcomes = for i <- 1..3, do: scored("o#{i}", "2026-12-23T00:0#{i}:00Z")
+
+    assert {:error, :waiver_required, evidence} =
+             Forge.assess_promotion(outcomes, %{"n" => nil, "state" => nil}, nil, nil)
+
+    assert evidence["established"] == false
+
+    assert {:error, :waiver_required, _} =
+             Forge.assess_promotion(outcomes, %{}, nil, nil)
+  end
+
   test "outcomes scored before shadow registration do not count as shadow evidence" do
     outcomes = [
       scored("old", "2026-01-01T00:00:00Z"),
@@ -93,6 +105,16 @@ defmodule OmegaHost.ForgeTest do
 
     assert {:error, :insufficient_shadow_outcomes, _} =
              Forge.assess_promotion(outcomes, %{"n" => 9, "state" => "established"}, nil, nil)
+  end
+
+  test "run_contained returns an error tuple for a raising tool and the caller survives (F-16)" do
+    defmodule RaisingTool do
+      def run(_args), do: raise("boom")
+    end
+
+    assert {:error, reason} = Registry.run_contained(RaisingTool, %{}, 5_000)
+    assert reason =~ "boom"
+    assert Process.alive?(self())
   end
 
   test "a malformed job is refused by write-time validation" do
