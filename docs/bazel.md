@@ -28,7 +28,9 @@ bazel test //...
 Personal flags, such as a remote cache, go in `.bazelrc` in your home directory (`$HOME/.bazelrc`), which
 Bazel reads automatically. Do not put a personal rc file in the workspace: Bazel loads rc files before any
 target is reviewed, so a committed workspace rc file would run on every machine that checks the tree out.
-CI refuses a committed `user.bazelrc`.
+CI refuses a committed `user.bazelrc`. For the same reason the committed `.bazelrc` imports no workspace
+file at all, and `tools/bazel.rc` -- which Bazel auto-loads as a workspace rc file with no import needed --
+must not be committed either; CI refuses both.
 
 ## Add a target
 

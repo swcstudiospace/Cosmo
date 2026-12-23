@@ -2,6 +2,11 @@
 
 # Bzlmod is the only module system; WORKSPACE files are not used.
 # A stale or missing MODULE.bazel.lock fails the command instead of rewriting it.
+# This rc value is a default, not a lock: a command-line option takes
+# precedence over an rc option, so the one documented regeneration
+# command, `bazel mod deps --lockfile_mode=update` (docs/bazel.md),
+# overrides it -- the behaviour this repo's CI exercised when the
+# lockfile step ran that command under this rc.
 common --lockfile_mode=error
 
 # Failures print the full command; tests print their output when they fail.
