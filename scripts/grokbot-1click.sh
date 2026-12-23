@@ -1,1 +1,0 @@
-../omega_prime/scripts/grokbot-1click.sh
