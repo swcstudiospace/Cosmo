@@ -194,8 +194,30 @@ defmodule OmegaHost.Forge do
          :ok <- propose_stage_nodes(graph_id) do
       evidence = ["ledger://receipts/" <> spec_id, "ledger://receipts/" <> val_id]
       node = stage_node(graph_id, "propose")
-      {:ok, _} = Harness.activate(node)
 
+      # Re-proposal of an existing job (the graph is
+      # one-per-artefact): the proposal already stands — answer
+      # with its current state instead of re-driving the
+      # machine, whose ACTIVATE from `landed` is refused by
+      # design. (Wave 6: the session review re-proposes a
+      # candidate on every pass over the history; the first
+      # version of this code crashed that pass with a
+      # MatchError.)
+      case Harness.node(node) do
+        {:ok, %{"state" => "landed"}} ->
+          {:ok, %{"graph_id" => graph_id, "stage" => "propose", "state" => "landed", "already_proposed" => true}}
+
+        {:ok, %{"state" => "gated"}} ->
+          {:gated, %{"graph_id" => graph_id, "stage" => "propose", "node_id" => node, "already_proposed" => true}}
+
+        _ ->
+          do_propose_fresh(job, graph_id, node, evidence)
+      end
+    end
+  end
+
+  defp do_propose_fresh(job, graph_id, node, evidence) do
+    with {:ok, _} <- Harness.activate(node) do
       if (job["risk_class"] || "R0") == "R0" do
         with {:ok, outcome} <-
                record_stage_outcome(graph_id, "propose", "verifier", "forge-spec-validator", "pass", evidence),

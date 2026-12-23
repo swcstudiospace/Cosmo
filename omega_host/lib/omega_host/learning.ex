@@ -212,6 +212,62 @@ defmodule OmegaHost.Learning do
   def consult_lessons(tags), do: Lessons.consult_lessons(tags)
 
   # ------------------------------------------------------------------
+  # Self-suggestion (§6 — Wave 6)
+
+  alias OmegaHost.Learning.{Inventory, SessionReview, Suggest, Words}
+  alias OmegaHost.Learning.Words.Parser
+
+  @doc "The capability inventory snapshot the §6 detector matches against (§6.1)."
+  def inventory_snapshot, do: Inventory.snapshot()
+
+  @doc "Detect over one episode and raise every new gap as a suggestion node (§6.2)."
+  def suggest_for_episode(episode, phase \\ :close), do: Suggest.raise_for_episode(episode, phase)
+
+  @doc "Episode-open suggestion hook (§6.1) — fail-soft, called by `Episodes` at the open seam."
+  def on_episode_open(episode), do: Suggest.on_episode_open(episode)
+
+  @doc "Episode-close suggestion hook (§6.1) — fail-soft, called by `Episodes` at the close seam."
+  def on_episode_close(episode), do: Suggest.on_episode_close(episode)
+
+  @doc "Convert one raised suggestion into a forge proposal (§6 → §5). R2/word/review actions refuse as themselves."
+  def suggestion_to_forge_proposal(suggestion), do: Suggest.to_forge_proposal(suggestion)
+
+  # ------------------------------------------------------------------
+  # Skills-from-sessions (Hermes pattern, §9/W6 — Wave 6)
+
+  @doc "The session review of one closed episode: lesson leg + skill-candidate leg, receipted."
+  def review_session(episode_id), do: SessionReview.review_episode(episode_id)
+
+  @doc "The review pass over the whole closed-episode history."
+  def review_closed_episodes, do: SessionReview.review_closed_episodes()
+
+  # ------------------------------------------------------------------
+  # Magic Words (addendum — Wave 6)
+
+  @doc "Register one Magic Word (validation + spelling uniqueness + efficacy birth). See `Words.register/1`."
+  def register_word(attrs), do: Words.register(attrs)
+
+  @doc "Every registered Magic Word."
+  def list_words, do: Words.list()
+
+  @doc "Resolve one prose spelling (`#Word` or `/word`) to its registered word, or `:unknown` (inert)."
+  def resolve_word(spelling) do
+    case Words.list() do
+      {:ok, words} -> Words.resolve(words, spelling)
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc "Seed the registry from the addendum's settled examples (idempotent)."
+  def seed_words, do: Words.seed()
+
+  @doc "Parse a prompt against the registry: scoped clauses, inert words, the parse receipt (§addendum 1–3)."
+  def parse_prompt(prompt, opts \\ []), do: Parser.parse_prompt(prompt, opts)
+
+  @doc "The registry export the main seat mirrors for the Muse surface."
+  def words_export, do: Words.export()
+
+  # ------------------------------------------------------------------
   # Efficacy (§2)
 
   @doc """
