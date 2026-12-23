@@ -32,6 +32,9 @@ defmodule OmegaHost.Learning.Store do
       host-side under the same boundary; the links carry the
       relations-bank `document_id` shapes so the host rows and
       the future retained episodes agree by construction.
+    * `continuum_words` — the Magic Word registry (Wave 6,
+      addendum): one payload-JSON row per registered word, the
+      vocabulary both surfaces parse against.
 
   Every write is delete + insert by key, the ledger's existing
   snapshot convention (Databend enforces no primary keys).
@@ -132,6 +135,13 @@ defmodule OmegaHost.Learning.Store do
         target_ref  VARCHAR,
         created_at  VARCHAR
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS continuum_words (
+        word_id       VARCHAR NOT NULL,
+        payload       VARCHAR,
+        registered_at VARCHAR
+    )
     """
   ]
 
@@ -197,30 +207,40 @@ defmodule OmegaHost.Learning.Store do
              "task_shape, invocations, duration_ms, outcome_refs, evidence_refs FROM continuum_episodes " <>
              "WHERE episode_id = #{lit(episode_id)}"
          ) do
-      {:ok, [[id, graphs, opened, closed, state, surface, principal, class, shape, inv, dur, outs, ev] | _]} ->
-        {:ok,
-         %{
-           "episode_id" => id,
-           "graph_ids" => decode(graphs, []),
-           "opened_at" => opened,
-           "closed_at" => closed,
-           "state" => state,
-           "surface" => surface,
-           "principal" => principal,
-           "task_class" => class,
-           "task_shape" => decode(shape, %{}),
-           "invocations" => decode(inv, []),
-           "duration_ms" => to_int(dur),
-           "outcome_refs" => decode(outs, []),
-           "evidence_refs" => decode(ev, [])
-         }}
-
-      {:ok, []} ->
-        :none
-
-      {:error, _} = error ->
-        error
+      {:ok, [row | _]} -> {:ok, episode_row(row)}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
     end
+  end
+
+  @doc "Every episode row (the session review's history pass reads these)."
+  def list_episodes(limit \\ 500) do
+    case Ledger.query(
+           "SELECT episode_id, graph_ids, opened_at, closed_at, state, surface, principal, task_class, " <>
+             "task_shape, invocations, duration_ms, outcome_refs, evidence_refs FROM continuum_episodes " <>
+             "LIMIT #{limit}"
+         ) do
+      {:ok, rows} -> {:ok, Enum.map(rows, &episode_row/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp episode_row([id, graphs, opened, closed, state, surface, principal, class, shape, inv, dur, outs, ev]) do
+    %{
+      "episode_id" => id,
+      "graph_ids" => decode(graphs, []),
+      "opened_at" => opened,
+      "closed_at" => closed,
+      "state" => state,
+      "surface" => surface,
+      "principal" => principal,
+      "task_class" => class,
+      "task_shape" => decode(shape, %{}),
+      "invocations" => decode(inv, []),
+      "duration_ms" => to_int(dur),
+      "outcome_refs" => decode(outs, []),
+      "evidence_refs" => decode(ev, [])
+    }
   end
 
   # ------------------------------------------------------------------
@@ -514,6 +534,46 @@ defmodule OmegaHost.Learning.Store do
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Magic Words (§addendum — Wave 6)
+
+  def insert_word(w) do
+    payload =
+      Map.take(w, [
+        "word_id",
+        "spellings",
+        "capability",
+        "capability_tags",
+        "description",
+        "version",
+        "registered_by",
+        "registered_at",
+        "state"
+      ])
+
+    with :ok <- Ledger.exec("DELETE FROM continuum_words WHERE word_id = #{lit(w["word_id"])}") do
+      Ledger.exec(
+        "INSERT INTO continuum_words (word_id, payload, registered_at) VALUES (" <>
+          "#{lit(w["word_id"])}, #{lit(Jason.encode!(payload))}, #{lit(w["registered_at"])})"
+      )
+    end
+  end
+
+  def fetch_word(word_id) do
+    case Ledger.query("SELECT payload FROM continuum_words WHERE word_id = #{lit(word_id)}") do
+      {:ok, [[payload] | _]} -> {:ok, decode(payload, %{})}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
+  end
+
+  def list_words(limit \\ 500) do
+    case Ledger.query("SELECT payload FROM continuum_words LIMIT #{limit}") do
+      {:ok, rows} -> {:ok, Enum.map(rows, fn [payload] -> decode(payload, %{}) end)}
+      {:error, _} = error -> error
     end
   end
 
