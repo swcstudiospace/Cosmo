@@ -25,3 +25,7 @@ erl_crash.dump
 # Ignore package tarball (built via "mix hex.build").
 omega_host-*.tar
 
+
+# Rustler native crate build output (rebuilt by mix compile).
+/native/*/target/
+/priv/native/

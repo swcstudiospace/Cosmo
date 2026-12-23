@@ -1015,8 +1015,16 @@ class SpeculativeRunner:
                             imported[arg] = pending_module
                             pending_module = None
                         last_module = None
+                    elif op == "LOAD_FAST_BORROW_LOAD_FAST_BORROW":
+                        # Python 3.14 fused borrow load: argval is the pair
+                        # of loaded local names, in load order.
+                        _names = arg if isinstance(arg, tuple) else (arg,)
+                        if any(_n in dangerous_locals for _n in _names):
+                            return True
+                        last_module = imported.get(_names[-1]) if _names else None
                     elif op in (
                         "LOAD_FAST",
+                        "LOAD_FAST_BORROW",
                         "LOAD_NAME",
                         "LOAD_GLOBAL",
                         "LOAD_DEREF",
