@@ -77,18 +77,25 @@ defmodule OmegaHost.Skills do
       {:ok, entries} ->
         case find_entry(entries, name) do
           nil ->
-            stripped = name |> String.split("/") |> List.last() |> deprefix()
-
-            candidates =
-              Enum.filter(entries, &(&1["name"] == name or &1["name"] == stripped))
-
-            if length(candidates) > 1 do
-              ids = candidates |> Enum.map(& &1["id"]) |> Enum.sort()
-
-              {:error,
-               "ambiguous skill name #{inspect(name)} matches multiple carried skills (#{Enum.join(ids, ", ")}); use a pack-scoped id"}
-            else
+            if String.contains?(name, "/") do
+              # Pack-scoped ids already failed the exact/canonical
+              # id lookups in find_entry/2; a miss is simply not
+              # found, never ambiguous based on bare-name twins.
               {:error, "no carried skill/prompt file named #{inspect(name)}"}
+            else
+              stripped = deprefix(name)
+
+              candidates =
+                Enum.filter(entries, &(&1["name"] == name or &1["name"] == stripped))
+
+              if length(candidates) > 1 do
+                ids = candidates |> Enum.map(& &1["id"]) |> Enum.sort()
+
+                {:error,
+                 "ambiguous skill name #{inspect(name)} matches multiple carried skills (#{Enum.join(ids, ", ")}); use a pack-scoped id"}
+              else
+                {:error, "no carried skill/prompt file named #{inspect(name)}"}
+              end
             end
 
           entry ->
@@ -128,10 +135,10 @@ defmodule OmegaHost.Skills do
   defp note_invocation(_entry, _correlation), do: :ok
 
   defp record_skill(entry, correlation) do
-    # Keyed by pack-scoped id, not bare name: several names exist in
-    # two packs (the de-prefixed twins), and skill:<name> alone
-    # could not tell which pack was served.
-    OmegaHost.Learning.record_skill_invocation(entry["id"] || entry["name"], correlation)
+    # Keyed by the served entry's current bare name, unchanged:
+    # the skill:<name> telemetry/episode-join consumers are keyed
+    # by bare name, so a pack-scoped id would split/miss those rows.
+    OmegaHost.Learning.record_skill_invocation(entry["name"], correlation)
     :ok
   rescue
     _ -> :ok
@@ -179,7 +186,10 @@ defmodule OmegaHost.Skills do
   defp bare_entry(entries, name) do
     cond do
       String.contains?(name, "/") ->
-        unique_by(entries, &(&1["name"] == name))
+        # Pack-scoped ids miss here only after the exact/canonical
+        # id lookups in find_entry/2 failed; bare names never
+        # contain "/", so there is nothing further to match.
+        nil
 
       String.starts_with?(name, "omega-") or name == "bot-00-omega-prime" ->
         stripped = deprefix(name)
@@ -220,12 +230,13 @@ defmodule OmegaHost.Skills do
       {:ok, %{"content" => content}} ->
         case Jason.decode(content) do
           {:ok, %{"body" => %{"content" => body}}} when is_binary(body) ->
-            xml =
-              body
-              |> String.replace_prefix("<content>\n", "")
-              |> String.replace_suffix("</content>", "")
+            case unwrap_content(body) do
+              {:ok, xml} ->
+                {:ok, xml}
 
-            {:ok, xml}
+              :error ->
+                {:error, "skill #{inspect(id)} has malformed <content> wrapper in body.content"}
+            end
 
           _ ->
             {:error, "skill #{inspect(id)} has no body.content prompt XML"}
@@ -235,6 +246,36 @@ defmodule OmegaHost.Skills do
         error
     end
   end
+
+  # Unwrap the <content> wrapper regardless of surrounding
+  # whitespace or the newline after the opening tag; a lone
+  # opening/closing tag is malformed rather than silently
+  # returned wrapped. Unwrapped bodies pass through unchanged.
+  defp unwrap_content(body) do
+    trimmed = body |> String.trim_leading() |> String.trim_trailing()
+    opens = String.starts_with?(trimmed, "<content>")
+    closes = String.ends_with?(trimmed, "</content>")
+
+    cond do
+      opens and closes ->
+        inner =
+          trimmed
+          |> String.replace_prefix("<content>", "")
+          |> String.replace_suffix("</content>", "")
+
+        {:ok, strip_one_leading_newline(inner)}
+
+      opens or closes ->
+        :error
+
+      true ->
+        {:ok, body}
+    end
+  end
+
+  defp strip_one_leading_newline("\r\n" <> rest), do: rest
+  defp strip_one_leading_newline("\n" <> rest), do: rest
+  defp strip_one_leading_newline(other), do: other
 
   @doc """
   The assembled seat prompt: core directives prepended to the
@@ -267,10 +308,14 @@ defmodule OmegaHost.Skills do
               |> Enum.filter(&String.starts_with?(&1, "- "))
               |> Enum.map(&String.trim_leading(&1, "- "))
 
+            # tool_count is derived from the body-extracted tools,
+            # never carried metadata verbatim, so metadata cannot
+            # drift from roster["tools"].
             metadata =
               (doc["metadata"] || %{})
               |> Map.put("seat", "bot-00-omega-prime")
               |> Map.put("legacy_seat", "bot-00-omega-prime")
+              |> Map.put("tool_count", length(tools))
 
             if tools == [] do
               {:error, "roster skill body contains no tool entries"}

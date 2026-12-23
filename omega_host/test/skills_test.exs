@@ -142,8 +142,18 @@ defmodule OmegaHost.SkillsTest do
     end
     assert {:error, _} = Skills.read("omega-prime")
     assert {:error, _} = Skills.read("prime")
+    # A nonexistent pack-scoped id is simply not found, never
+    # "ambiguous" based on unrelated bare-name twins; the bare
+    # ambiguous names still report ambiguity.
+    assert {:error, msg} = Skills.read("no-such-pack/verification-receipts")
+    assert msg =~ "no carried skill/prompt file named"
+    refute msg =~ "ambiguous"
+    assert {:error, msg} = Skills.read("prime")
+    assert msg =~ "ambiguous"
     assert {:ok, xml} = Skills.assembled_prompt()
     assert xml =~ "<core_directives" and xml =~ "<agent id="
+    refute String.starts_with?(xml, "<content>")
+    refute xml |> String.trim_trailing() |> String.ends_with?("</content>")
     assert {:ok, roster} = Skills.roster()
     assert roster["metadata"]["seat"] == "bot-00-omega-prime"
     assert roster["metadata"]["short"] == "omega_prime"
