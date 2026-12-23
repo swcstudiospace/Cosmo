@@ -416,7 +416,11 @@ defmodule OmegaHost.KeptTools do
 
     if is_map(spec) do
       case OmegaHost.Forge.Spec.validate_job(spec) do
-        {:ok, job} -> forge_trial(job, args["files"])
+        {:ok, job} ->
+          case validate_candidate_files(args["files"]) do
+            :ok -> forge_trial(effective_forge_job(job, args["files"]), args["files"])
+            {:error, why} -> {:error, why}
+          end
         {:error, errors} -> {:error, "forge_run: malformed spec: " <> Enum.join(List.wrap(errors), "; ")}
       end
     else
@@ -425,7 +429,16 @@ defmodule OmegaHost.KeptTools do
   end
 
   defp dispatch("dispatch", args) do
-    case OmegaHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"]) do
+    # Forward the caller's principal and reason: Dispatch requires a
+    # validated caller (and a reason for wonder); originating with
+    # no opts made every kept-tool dispatch fail with "caller
+    # required" once the ledger was enabled.
+    opts =
+      []
+      |> put_opt(:caller, args["caller"] || args["principal"])
+      |> put_opt(:reason, args["reason"])
+
+    case OmegaHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"], opts) do
       {:ok, receipt} -> {:ok, receipt}
       {:error, reason} when is_binary(reason) -> {:error, reason}
       {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
@@ -463,6 +476,78 @@ defmodule OmegaHost.KeptTools do
     end
   end
 
+  defp put_opt(opts, _key, value) when value in [nil, ""], do: opts
+  defp put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
+  @max_candidate_files 20
+  @max_candidate_file_bytes 256_000
+  @max_candidate_total_bytes 1_000_000
+
+  @doc """
+  Kept-layer validation of candidate files before any propose/write:
+  `nil`/`%{}` means no files; anything else must be a map of safe
+  relative paths to binary contents within size/count bounds.
+  Malformed files are refused here, never silently ignored.
+  """
+  def validate_candidate_files(nil), do: :ok
+  def validate_candidate_files(files) when is_map(files) and map_size(files) == 0, do: :ok
+
+  def validate_candidate_files(files) when is_map(files) do
+    total = Enum.reduce(files, 0, fn {_p, c}, acc -> acc + if(is_binary(c), do: byte_size(c), else: 0) end)
+
+    cond do
+      map_size(files) > @max_candidate_files ->
+        {:error, "forge_run: too many candidate files (max #{@max_candidate_files})"}
+
+      Enum.any?(files, fn {path, content} -> not safe_candidate_path?(path) or not is_binary(content) end) ->
+        {:error,
+         "forge_run: candidate files must map safe relative paths (no absolute, '..', empty or '.' segments) to binary contents"}
+
+      Enum.any?(files, fn {_p, c} -> byte_size(c) > @max_candidate_file_bytes end) ->
+        {:error, "forge_run: a candidate file exceeds the #{@max_candidate_file_bytes}-byte ceiling"}
+
+      total > @max_candidate_total_bytes ->
+        {:error, "forge_run: candidate files exceed the #{@max_candidate_total_bytes}-byte total ceiling"}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate_candidate_files(_files),
+    do: {:error, "forge_run: files must be an object mapping relative candidate paths to file contents"}
+
+  defp safe_candidate_path?(path) when is_binary(path) and path != "" do
+    not String.starts_with?(path, "/") and not String.contains?(path, "\\") and
+      Enum.all?(String.split(path, "/"), &(&1 not in ["", ".", ".."]))
+  end
+
+  defp safe_candidate_path?(_path), do: false
+
+  @doc """
+  Host-side risk classification for `forge_run`: the caller's
+  declared `risk_class` can never lower the floor derived here from
+  the category's effect and from supplying candidate files (host-side
+  write of candidate code is at least R1, so it reaches the owner
+  gate at propose instead of steering straight into write/verify).
+  """
+  def effective_forge_job(job, files) do
+    rank = %{"R0" => 0, "R1" => 1, "R2" => 2}
+
+    floor =
+      case job["category"] do
+        "execute" -> 2
+        "deploy" -> 2
+        "write" -> 1
+        "send" -> 1
+        _ -> 0
+      end
+
+    floor = if is_map(files) and map_size(files) > 0, do: max(floor, 1), else: floor
+    effective = max(floor, Map.get(rank, job["risk_class"], 0))
+    Map.put(job, "risk_class", "R#{effective}")
+  end
+
   defp forge_receipt(job, info, files) when is_map(files) and map_size(files) > 0 do
     graph_id = info["graph_id"]
 
@@ -484,7 +569,11 @@ defmodule OmegaHost.KeptTools do
     end
   end
 
-  defp forge_receipt(job, info, _files) do
+  defp forge_receipt(_job, _info, files) when not is_nil(files) and not is_map(files) do
+    {:error, "forge_run: files must be an object mapping relative candidate paths to file contents — malformed files are refused, never silently ignored"}
+  end
+
+  defp forge_receipt(job, info, files) when files in [nil, %{}] do
     {:ok,
      %{
        "tool" => "forge_run",

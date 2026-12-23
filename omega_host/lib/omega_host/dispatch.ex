@@ -65,11 +65,13 @@ defmodule OmegaHost.Dispatch do
   reconciliation and a same-key retry returns the original id,
   and (c) only rolls back rows that were never published.
   Counts are read from the shared ledger table, so external
-  writers are counted; the origination lock serializes this
-  host's check-then-act only — simultaneous writers on other
-  hosts can still race the bounds between count and insert
-  (deterministic ids keep such a race to one dispatch_id per
-  idempotency key, never two distinct work orders).
+  writers are counted; the origination lock is cluster-wide
+  (one :global name on every host), and after inserting, the
+  counts are rechecked before any publish — a write that raced
+  the bound on another host is rolled back unpublished and
+  refused, so cooperating hosts never persist beyond the bounds
+  (deterministic ids additionally keep any race to one
+  dispatch_id per idempotency key).
   """
 
   alias OmegaHost.Continuum.{Flow, Ledger}
@@ -99,18 +101,27 @@ defmodule OmegaHost.Dispatch do
   dedupe key. Returns `{:ok, receipt}` or `{:error, reason}`.
   """
   def originate(seat, task, idempotency_key, opts \\ []) do
-    with :ok <- require_ledger(),
+    # Input validation runs FIRST, so an unknown seat / empty task /
+    # bad idempotency key / missing wonder reason gets its precise
+    # error even when the ledger is disabled or no caller was given;
+    # the kill switch, caller and ledger gates then apply to inputs
+    # that are otherwise valid.
+    with :ok <- validate(seat, task, idempotency_key, opts),
          :ok <- check_kill_switch(),
          {:ok, caller} <- validate_caller(Keyword.get(opts, :caller) || Keyword.get(opts, :principal)),
-         :ok <- validate(seat, task, idempotency_key, caller, opts) do
+         :ok <- require_ledger() do
       idem = String.trim(idempotency_key)
       reason = reason_for(seat, opts)
 
-      # Serialize this host's check-then-act (idempotency + bounds)
-      # only for the ledger phase; JetStream publishes run AFTER
-      # the lock is released so a slow publish cannot stall every
-      # other origination.
-      with_origination_lock(fn -> prepare_origination(seat, task, idem, caller, reason) end)
+      # Serialize the ledger phase (idempotency + bounds checks and
+      # the ledger writes) under the cluster-wide origination lock;
+      # JetStream publishes run AFTER the lock is released so a slow
+      # publish cannot stall every other origination.
+      case with_origination_lock(fn -> prepare_origination(seat, task, idem, caller, reason) end) do
+        {:ok, {:duplicate, receipt}} -> {:ok, receipt}
+        {:ok, {:prepared, prepared}} -> publish_prepared(prepared)
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -150,7 +161,10 @@ defmodule OmegaHost.Dispatch do
 
   @doc false
   def with_origination_lock(fun) do
-    lock = {__MODULE__.OriginationLock, node()}
+    # Cluster-wide lock name: the same term on every host, so
+    # :global serializes cooperating hosts cluster-wide (a
+    # node()-keyed name only ever serialized this host).
+    lock = {__MODULE__.OriginationLock, :cluster}
 
     case acquire_lock(lock, System.monotonic_time(:millisecond) + @lock_timeout_ms, 25) do
       :ok ->
@@ -183,7 +197,7 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  defp validate(seat, task, idempotency_key, caller, opts) do
+  defp validate(seat, task, idempotency_key, opts) do
     idem = if is_binary(idempotency_key), do: String.trim(idempotency_key), else: nil
 
     cond do
@@ -213,9 +227,6 @@ defmodule OmegaHost.Dispatch do
       seat == "wonder" and reason_for(seat, opts) == "" ->
         {:error, "dispatch: the wonder (escalation-only) seat requires a caller-supplied reason — none is auto-generated"}
 
-      caller == nil ->
-        {:error, "dispatch: caller is required"}
-
       true ->
         :ok
     end
@@ -243,7 +254,7 @@ defmodule OmegaHost.Dispatch do
     case find_by_idempotency_key(idem) do
       {:ok, %{"dispatch_id" => existing} = duplicate} ->
         note("duplicate_suppressed", "idempotency_key already originated #{existing}", duplicate["correlation_id"])
-        {:ok, duplicate_receipt(duplicate)}
+        {:ok, {:duplicate, duplicate_receipt(duplicate)}}
 
       {:ok, nil} ->
         prepare_fresh(seat, task, idem, caller, reason)
@@ -288,7 +299,6 @@ defmodule OmegaHost.Dispatch do
     correlation = correlation_for_idempotency_key(idem)
     ts = now_iso()
     title = task |> first_line_text() |> String.slice(0, 200)
-    Process.put({__MODULE__, dispatch_id, :published_seqs}, [])
 
     meta = %{
       "dispatch_id" => dispatch_id,
@@ -322,7 +332,7 @@ defmodule OmegaHost.Dispatch do
          },
          :ok <- persist_dispatch(record),
          {:ok, stage_event} <-
-           emit_event(dispatch_id, "job.stage", "bridge", %{
+           persist_event(dispatch_id, "job.stage", "bridge", %{
              "status" => "QUEUED",
              "stage" => "queued",
              "version" => 1
@@ -342,27 +352,33 @@ defmodule OmegaHost.Dispatch do
              "required_capabilities" => []
            }
            |> maybe_put_quarantine(task),
-         {:ok, intent_event} <- emit_event(dispatch_id, "dispatch.intent", @caller, intent) do
-      note("ok", "originated #{dispatch_id} for seat #{seat}", correlation)
-
+         {:ok, intent_event} <- persist_event(dispatch_id, "dispatch.intent", caller, intent),
+         # Post-insert bound recheck: a cooperating writer on another
+         # host races between the pre-check counts and this insert;
+         # if the shared ledger now exceeds a bound, roll back these
+         # still-unpublished rows below and refuse, so no dispatch
+         # persists beyond MAX_IN_FLIGHT/MAX_PER_HOUR.
+         {:ok, in_flight} <- count_in_flight(),
+         :ok <- check_in_flight_bound(in_flight),
+         {:ok, hourly} <- count_last_hour(),
+         :ok <- check_hourly_bound(hourly) do
       {:ok,
-       %{
-         "tool" => "dispatch",
-         "dispatch_id" => dispatch_id,
-         "status" => "QUEUED",
-         "stage" => "queued",
-         "seat" => seat,
-         "tier" => seat,
-         "priority" => "normal",
-         "correlation_id" => correlation,
-         "idempotency_key" => idem,
-         "duplicate_suppressed" => false,
-         "contract_version" => @contract_version,
-         "events" => [stage_event, intent_event],
-         "note" =>
-           "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
-       }}
+       {:prepared,
+        %{
+          dispatch_id: dispatch_id,
+          correlation_id: correlation,
+          seat: seat,
+          idempotency_key: idem,
+          events: [stage_event, intent_event]
+        }}}
     else
+      {:refused, reason} ->
+        # Nothing was published yet (publishes run after the lock),
+        # so rolling back these rows cannot orphan a stream copy.
+        rollback_origination(dispatch_id, correlation)
+        note("refused", reason, correlation)
+        {:error, reason}
+
       {:error, reason} ->
         # Roll back any partial origination: a QUEUED row left behind
         # by a failed publish would count against the in-flight bound
@@ -476,7 +492,10 @@ defmodule OmegaHost.Dispatch do
   `kb.event.<dispatch_id>` (stream KANBANOS_BRIDGE) and report the
   stream sequence from the JetStream ack.
   """
-  def emit_event(dispatch_id, class, author, payload) do
+  # Ledger half of emit_event: allocate seq, stamp the envelope and
+  # insert the events row, WITHOUT publishing. Origination persists
+  # both events under the lock, then publishes after releasing it.
+  defp persist_event(dispatch_id, class, author, payload) do
     with {:ok, seq} <- next_seq(dispatch_id),
          ts <- now_iso(),
          payload = payload |> Map.put_new("schema_version", "1"),
@@ -487,35 +506,105 @@ defmodule OmegaHost.Dispatch do
              "INSERT INTO events VALUES ('#{sql_escape(dispatch_id)}',#{seq}," <>
                "'#{sql_escape(class)}','#{sql_escape(author)}'," <>
                "'#{sql_escape(Jason.encode!(payload))}','#{ts}')"
-           ),
-         {:ok, stream_seq} <- publish_event_or_rollback(dispatch_id, seq, class, author, payload, ts) do
-      {:ok, %{"class" => class, "seq" => seq, "stream_seq" => stream_seq, "ts" => ts}}
+           ) do
+      {:ok, %{seq: seq, class: class, author: author, payload: payload, ts: ts}}
     end
   end
 
-  # Ack-after-persist ordering means the events row exists before the
-  # publish; if the publish is not acked, delete that row again so a
-  # failed emit leaves no orphan event behind.
-  defp publish_event_or_rollback(dispatch_id, seq, class, author, payload, ts) do
-    case Flow.publish_bridge_event("kb.event." <> dispatch_id, %{
-           "dispatch_id" => dispatch_id,
-           "seq" => seq,
-           "class" => class,
-           "author" => author,
-           "payload" => payload,
-           "ts" => ts
-         }) do
-      {:ok, stream_seq} ->
-        {:ok, stream_seq}
-
-      {:error, _} = error ->
-        Ledger.exec(
-          "DELETE FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}' AND seq = #{seq}"
-        )
-
-        error
+  def emit_event(dispatch_id, class, author, payload) do
+    with {:ok, event} <- persist_event(dispatch_id, class, author, payload),
+         event = Map.put(event, :dispatch_id, dispatch_id),
+         {:ok, stream_seq} <- publish_persisted_event(event) do
+      {:ok, %{"class" => class, "seq" => event.seq, "stream_seq" => stream_seq, "ts" => event.ts}}
     end
   end
+
+  # Publish one persisted event. A failed publish NEVER deletes the
+  # events row: on a timeout the stream copy may exist, so deleting
+  # would orphan it (and lose the ledger copy needed to reconcile).
+  defp publish_persisted_event(%{seq: seq, class: class, author: author, payload: payload, ts: ts} = event) do
+    dispatch_id = event[:dispatch_id]
+
+    Flow.publish_bridge_event("kb.event." <> dispatch_id, %{
+      "dispatch_id" => dispatch_id,
+      "seq" => seq,
+      "class" => class,
+      "author" => author,
+      "payload" => payload,
+      "ts" => ts
+    })
+  end
+
+  # Publish the persisted origination events in order, OUTSIDE the
+  # origination lock. Rollback happens only when nothing was acked
+  # and the failure is definite (no ack, known not stored); once any
+  # publish is acked — or the outcome is ambiguous — the ledger rows
+  # are preserved for reconciliation, never deleted.
+  defp publish_prepared(prepared) do
+    result =
+      Enum.reduce_while(prepared.events, {:ok, []}, fn event, {:ok, acc} ->
+        event = Map.put(event, :dispatch_id, prepared.dispatch_id)
+
+        case publish_persisted_event(event) do
+          {:ok, stream_seq} ->
+            {:cont,
+             {:ok,
+              acc ++
+                [%{"class" => event.class, "seq" => event.seq, "stream_seq" => stream_seq, "ts" => event.ts}]}}
+
+          {:error, reason} ->
+            {:halt, {:error, reason, acc}}
+        end
+      end)
+
+    case result do
+      {:ok, events} ->
+        note("ok", "originated #{prepared.dispatch_id} for seat #{prepared.seat}", prepared.correlation_id)
+
+        {:ok,
+         %{
+           "tool" => "dispatch",
+           "dispatch_id" => prepared.dispatch_id,
+           "status" => "QUEUED",
+           "stage" => "queued",
+           "seat" => prepared.seat,
+           "tier" => prepared.seat,
+           "priority" => "normal",
+           "correlation_id" => prepared.correlation_id,
+           "idempotency_key" => prepared.idempotency_key,
+           "duplicate_suppressed" => false,
+           "contract_version" => @contract_version,
+           "events" => events,
+           "note" =>
+             "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
+         }}
+
+      {:error, reason, published} ->
+        if published == [] and not ambiguous_publish_error?(reason) do
+          rollback_origination(prepared.dispatch_id, prepared.correlation_id)
+
+          {:error,
+           "dispatch: publish failed before any ack (#{inspect(reason)}) — unpublished rows rolled back; retry with the same idempotency_key"}
+        else
+          note(
+            "publish_preserved",
+            "publish outcome ambiguous/partial for #{prepared.dispatch_id} (#{inspect(reason)}); ledger rows preserved for reconciliation",
+            prepared.correlation_id
+          )
+
+          {:error,
+           "dispatch: publish outcome ambiguous or partially acked (#{inspect(reason)}) — ledger rows preserved for reconciliation; retry with the same idempotency_key returns the original dispatch_id"}
+        end
+    end
+  end
+
+  # Definite non-publish failures: no connection, or a JetStream
+  # error ack rejecting the publish. Anything else (timeout, bad
+  # ack, transport error) may mean the stream stored the copy, so
+  # it is treated as ambiguous and the rows are preserved.
+  defp ambiguous_publish_error?(:flow_unavailable), do: false
+  defp ambiguous_publish_error?({:jetstream, _}), do: false
+  defp ambiguous_publish_error?(_reason), do: true
 
   defp next_seq(dispatch_id) do
     case Ledger.query("SELECT max(seq) AS m FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}'") do

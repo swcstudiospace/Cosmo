@@ -114,10 +114,52 @@ defmodule OmegaHost.BoundedSurfaceTest do
              KeptTools.run("dispatch", %{
                "seat" => "ember",
                "task" => "staging validation work order",
-               "idempotency_key" => "w3-test-key"
+               "idempotency_key" => "w3-test-key",
+               "caller" => "ci-test"
              })
 
     assert why =~ "ledger disabled"
+  end
+
+  test "dispatch requires a caller for otherwise-valid args, and a reason for wonder" do
+    assert {:error, why} =
+             KeptTools.run("dispatch", %{"seat" => "ember", "task" => "work", "idempotency_key" => "k2"})
+
+    assert why =~ "caller"
+
+    assert {:error, why} =
+             KeptTools.run("dispatch", %{
+               "seat" => "wonder",
+               "task" => "escalate",
+               "idempotency_key" => "k3",
+               "caller" => "ci-test"
+             })
+
+    assert why =~ "reason"
+  end
+
+  test "forge_run refuses malformed files and floors caller-declared risk host-side" do
+    spec = %{
+      "kind" => "tool",
+      "name" => "ledger_peek2",
+      "capability" => "Reads one receipt back from the continuum ledger by id.",
+      "answers_gap" => "manual: W3 forge_run test fixture",
+      "category" => "read",
+      "risk_class" => "R0",
+      "contract" => %{"inputs" => ["receipt_id"], "outputs" => ["receipt"]},
+      "verification_plan" => ["unit_tests", "trial_invocation"]
+    }
+
+    assert {:error, why} = KeptTools.run("forge_run", %{"spec" => spec, "files" => "oops"})
+    assert why =~ "files must be"
+
+    assert {:error, why} = KeptTools.run("forge_run", %{"spec" => spec, "files" => %{"../evil.ex" => "x"}})
+    assert why =~ "relative paths"
+
+    assert KeptTools.effective_forge_job(spec, %{"ledger_peek2.ex" => "x"})["risk_class"] == "R1"
+    assert KeptTools.effective_forge_job(spec, %{})["risk_class"] == "R0"
+    assert KeptTools.effective_forge_job(%{spec | "category" => "execute"}, %{})["risk_class"] == "R2"
+    assert KeptTools.effective_forge_job(%{spec | "risk_class" => "R2"}, %{})["risk_class"] == "R2"
   end
 
   test "the dispatch bounds are the commissioned ones" do

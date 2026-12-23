@@ -112,6 +112,23 @@ defmodule OmegaHost.DispatchTest do
     assert Agent.get(counter, fn {_c, m} -> m end) == 1
   end
 
+  test "originate validates inputs before caller/ledger gates (disabled-ledger env)" do
+    assert {:error, why} = Dispatch.originate("nobody", "work", "k1")
+    assert why =~ "unknown seat"
+
+    assert {:error, why} = Dispatch.originate("ember", "", "k1", caller: "operator")
+    assert why =~ "task"
+
+    assert {:error, why} = Dispatch.originate("ember", "work", "k1")
+    assert why =~ "caller"
+
+    assert {:error, why} = Dispatch.originate("wonder", "work", "k1", caller: "operator")
+    assert why =~ "reason"
+
+    assert {:error, why} = Dispatch.originate("ember", "work", "k1", caller: "operator")
+    assert why =~ "ledger disabled"
+  end
+
   test "now_iso is AEDT ISO-8601 at second precision (the provider's shape)" do
     assert Dispatch.now_iso() =~ ~r/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+11:00$/
   end
