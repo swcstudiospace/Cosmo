@@ -34,11 +34,9 @@ defmodule OmegaHost.Connections.Exec do
   interpolate a value into the script. Other options are passed to
   `System.cmd/3`.
 
-  The argv carries a `"sh"` placeholder as `$0`, so the first `:args`
-  element is `"$1"`. Callers that already supplied positional
-  parameters through the script string (or relied on `$0`/`$1`
-  numbering without it) see shifted positions — pass parameters via
-  `:args` instead.
+  The first `:args` element is `"$1"`. `$0` is `sh`, as it is for any
+  `sh -c` call, so a call without `:args` runs exactly as it did before
+  the option existed.
 
   Warning: `:args` values are argv entries of both `timeout` and
   `sh -c`, so any local user can read them from `ps` or

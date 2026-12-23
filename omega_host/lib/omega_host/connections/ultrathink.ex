@@ -35,14 +35,20 @@ defmodule OmegaHost.Connections.Ultrathink do
   # Env-file value handling mirrors the service loader for the common
   # forms: only a trailing CR (CRLF endings) is stripped, surrounding
   # whitespace is trimmed, and matching surrounding single or double
-  # quotes are stripped. A value that is then empty, or contains
-  # whitespace or control characters, is rejected (exit 3) rather than
-  # sent verbatim — inline comments after a value therefore fail
-  # closed instead of being sent as part of the key, and no CR/LF can
-  # inject extra headers through the `printf` below.
+  # quotes are stripped. A key is a token of visible ASCII (the form a
+  # header value can carry): anything else, an empty value included, is
+  # rejected (exit 3) rather than sent, so an inline comment fails closed
+  # and no CR/LF can inject extra headers through the `printf` below.
+  # `LC_ALL=C` makes the character classes mean ASCII on every host. The
+  # `grep` runs on its own so its failure is not hidden behind `tail`.
   @request_script """
+  export LC_ALL=C
   cr=$(printf '\\r')
-  line=$(sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' -- "$1" | tail -n 1)
+  lines=$(sudo -n grep '^ULTRATHINK_CONNECTOR_KEY=' -- "$1") || {
+    echo "no Ultrathink connector key readable in $1"
+    exit 3
+  }
+  line=$(printf '%s\\n' "$lines" | tail -n 1)
   line=${line%"$cr"}
   key=${line#*=}
   key=$(printf '%s' "$key" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
@@ -59,7 +65,7 @@ defmodule OmegaHost.Connections.Ultrathink do
   fi
   case "$key" in
     *[![:graph:]]*)
-      echo "Ultrathink connector key in $1 is not a single printable token"
+      echo "Ultrathink connector key in $1 is not a single token of visible ASCII"
       exit 3
       ;;
   esac
@@ -130,15 +136,33 @@ defmodule OmegaHost.Connections.Ultrathink do
           "omega-connections-ultrathink-#{suffix}.json"
         )
 
-      # Exclusive creation under an unguessable name, mode 0600: a local
-      # user can neither pre-plant/symlink this path nor read the body.
-      File.write!(path, payload, [:exclusive, mode: 0o600])
+      case write_private(path, payload) do
+        :ok ->
+          try do
+            Exec.shell(@request_script, 120, args: [env_file, url, path])
+          after
+            File.rm(path)
+          end
 
-      try do
-        File.chmod!(path, 0o600)
-        Exec.shell(@request_script, 120, args: [env_file, url, path])
-      after
-        File.rm(path)
+        {:error, reason} ->
+          {:error,
+           %{exit: -1, output: "cannot write the request body: #{:file.format_error(reason)}"}}
+      end
+    end
+  end
+
+  # Creates the file exclusively under an unguessable name and restricts
+  # it while it is still empty, so no other local user can pre-plant the
+  # path or read the body.
+  defp write_private(path, contents) do
+    with :ok <- File.write(path, "", [:exclusive]) do
+      with :ok <- File.chmod(path, 0o600),
+           :ok <- File.write(path, contents) do
+        :ok
+      else
+        error ->
+          File.rm(path)
+          error
       end
     end
   end

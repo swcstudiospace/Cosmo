@@ -47,6 +47,8 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
         esac
       fi
       if [ "$previous" = '-H' ] && [ "$argument" = '@-' ]; then
+        # A second read of stdin would mean a second header source.
+        [ -n "$seen" ] && exit 65
         cat > '#{stdin_log}'
         seen=1
       fi
@@ -115,13 +117,14 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     for contents <- [
           "ULTRATHINK_CONNECTOR_KEY=#{@key} extra\n",
           "ULTRATHINK_CONNECTOR_KEY=abc\rdef\n",
-          "ULTRATHINK_CONNECTOR_KEY=abc\tdef\n"
+          "ULTRATHINK_CONNECTOR_KEY=abc\tdef\n",
+          "ULTRATHINK_CONNECTOR_KEY=abcédef\n"
         ] do
       File.write!(context.env_file, contents)
 
       assert {:error, reason} = Ultrathink.read()
       assert reason =~ "exec exit 3"
-      assert reason =~ "not a single printable token"
+      assert reason =~ "not a single token of visible ASCII"
       refute File.exists?(context.stdin_log)
       refute File.read!(context.argv_log) =~ "curl"
     end
@@ -183,6 +186,16 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
     assert url in lines
     assert env_file in lines
     assert_key_only_on_stdin(context)
+  end
+
+  test "an unreadable env file is a named failure and no request is made", context do
+    File.rm!(context.env_file)
+
+    assert {:error, reason} = Ultrathink.read()
+    assert reason =~ "exec exit 3"
+    assert reason =~ "no Ultrathink connector key readable"
+    refute File.exists?(context.stdin_log)
+    refute File.read!(context.argv_log) =~ "curl"
   end
 
   defp assert_key_only_on_stdin(%{argv_log: argv_log, stdin_log: stdin_log}) do
