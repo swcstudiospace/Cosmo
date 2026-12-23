@@ -1,1 +1,488 @@
-{}
+{
+  "briefHash": "2e3c23691b4422f08ce23306877afe423367959c55eaf221a58ca0b9b1e4c3fc",
+  "verdict": {
+    "briefHash": "2e3c23691b4422f08ce23306877afe423367959c55eaf221a58ca0b9b1e4c3fc",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 204,
+    "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+    "round": 1,
+    "score": {
+      "score": 0,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 6,
+      "openMinors": 5,
+      "openNits": 0,
+      "minorDeduction": 2,
+      "caps": [],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Shared $CLI_ANYTHING_EXT/seam.lock is defined incompatibly across skills: cli-anything-blender requires a pip --require-hashes requirements file plus entry-point hash, cli-anything-godot requires a 'c",
+        "body": "Shared $CLI_ANYTHING_EXT/seam.lock is defined incompatibly across skills: cli-anything-blender requires a pip --require-hashes requirements file plus entry-point hash, cli-anything-godot requires a 'cli-anything-godot-commit <40-hex>' line plus entry hash, and blender-social-video/game-development require sha256sum -c against it; one pip requirements file cannot also contain the awk commit line / sha256sum lines as described, so the trust gate is unimplementable as written and invites improvised parsing/TOFU.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Install snippets in cli-anything-blender and cli-anything-godot run bare 'pip install' rather than $EXT/venv/bin/pip, so they do not reliably install into the seam venv whose $EXT/venv/bin entry point",
+        "body": "Install snippets in cli-anything-blender and cli-anything-godot run bare 'pip install' rather than $EXT/venv/bin/pip, so they do not reliably install into the seam venv whose $EXT/venv/bin entry points are later trusted/verified, and may install into host/system Python; the godot git+https install also lacks --require-hashes, leaving transitive dependencies unpinned.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "cli-anything-godot code blocks present bare host-privileged 'project reimport', 'script run', 'script inline', and 'export build' commands while its safety gate and game-development require ONLY the s",
+        "body": "cli-anything-godot code blocks present bare host-privileged 'project reimport', 'script run', 'script inline', and 'export build' commands while its safety gate and game-development require ONLY the sudo -u nobody/env -i/unshare -n wrapper and STOP if any facet is unavailable; copying the examples bypasses the sandbox.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "cli-anything-blender still provides copy-paste 'preview capture' and 'preview live start' commands although it states the preview backend generates bpy internally unseen so the exact script cannot be ",
+        "body": "cli-anything-blender still provides copy-paste 'preview capture' and 'preview live start' commands although it states the preview backend generates bpy internally unseen so the exact script cannot be read/hashed/allowlisted first and must not be used in that case; blender-social-video and game-development correctly forbid preview capture/live outright, making this skill's examples a reintroduced unsafe path.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "blender-social-video step 6 makes network isolation conditional ('unshare -n where available') with no STOP fallback, contradicting its own no-network sandbox constraint for untrusted generated bpy; u",
+        "body": "blender-social-video step 6 makes network isolation conditional ('unshare -n where available') with no STOP fallback, contradicting its own no-network sandbox constraint for untrusted generated bpy; unlike the godot wrapper it fails open to a networked Blender run.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "blender-social-video steps 6/examples instruct to append bpy text-object lines to a copy of the generated render script without requiring insertion before the harness render call; appending after the ",
+        "body": "blender-social-video steps 6/examples instruct to append bpy text-object lines to a copy of the generated render script without requiring insertion before the harness render call; appending after the render invocation would add the caption after frames are rendered so it would not appear in the video.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/blender-social-video/SKILL.json"
+        },
+        "title": "All seam-trust gates verify the harness binary against a seam.lock located in the same env-controlled EXT root as the binary itself, with no independently pinned EXT value, signed lockfile, or out-of-",
+        "body": "All seam-trust gates verify the harness binary against a seam.lock located in the same env-controlled EXT root as the binary itself, with no independently pinned EXT value, signed lockfile, or out-of-band anchor. CLI_ANYTHING_EXT is taken as ${CLI_ANYTHING_EXT:?}; a redirected EXT therefore supplies both the lockfile and the binary being checked.\n\nChain: 1. Attacker who can influence the agent task, environment, or a supplied project/preamble sets CLI_ANYTHING_EXT to an attacker-controlled directory. 2. That directory contains venv/bin/cli-anything-blender (or cli-anything-godot) and a seam.lock whose recorded sha256 matches that attacker binary. 3. The agent follows the prescribed gate: $EXT/seam.lock exists and sha256sum compared to $B/$G matches, so the check passes tautologically, exactly the self-attestation/TOFU outcome the text warns against but relocates to the redirected root. 4. Agent invokes $B/$G on the Texas host as itself, giving attacker code execution in the harness context with host network, filesystem and any agent credentials/env accessible.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the PR: cli-anything-godot and game-development repeat the same ${CLI_ANYTHING_EXT:?}/seam.lock plus entry-point sha256 check and state an EXT redirect never bypasses it, but neither pins EXT or the lockfile origin outside EXT.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/cli-anything-blender/SKILL.json"
+        },
+        "title": "cli-anything-blender documents preview capture and preview live start/push as runnable commands with bare example invocations, while sibling skills state preview is forbidden because its backend gener",
+        "body": "cli-anything-blender documents preview capture and preview live start/push as runnable commands with bare example invocations, while sibling skills state preview is forbidden because its backend generates bpy internally unseen and subprocess-invokes Blender. The standalone skill presents a conditional gate that cannot be satisfied for unseen bpy, yet leaves bare execution examples and command listings that an agent routed by broad triggers can follow directly.\n\nChain: 1. Attacker supplies a .blend-cli.json scene/project (object, material, camera or light names/values) or asks for a quick preview still/live check. 2. Broad trigger routes to cli-anything-blender rather than blender-social-video/game-development wrappers. 3. Agent runs the bare example: cli-anything-blender --json --project scene.blend-cli.json preview capture --recipe quick (or preview live start). 4. Preview backend generates bpy from the untrusted scene internally and subprocess-invokes the real Blender binary before any full read, sha256, allowlist inspection or sandbox wrapper can occur, as the agent user on the host. 5. Any code-bearing generated bpy/scene content executes host-side, bypassing the render-script inspection gate used on the sanctioned path.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the PR: blender-social-video states preview capture/live write generated bpy and subprocess-invoke Blender so they must NOT be used at all, and game-development states preview capture/live are FORBIDDEN because bpy is generated unseen.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/cli-anything-godot/SKILL.json"
+        },
+        "title": "The Godot install pins only a git commit SHA and checks only the venv entry-point sha256, with no pip --require-hashes or verification of site-packages/transitive dependencies, in a venv shared with t",
+        "body": "The Godot install pins only a git commit SHA and checks only the venv entry-point sha256, with no pip --require-hashes or verification of site-packages/transitive dependencies, in a venv shared with the Blender harness. Entry-point wrappers generated by pip can remain identical while the actual package code they import differs.\n\nChain: 1. Operator provisioning follows the doc: pip install git+https://github.com/HKUDS/CLI-Anything.git@SHA#subdirectory=godot/agent-harness into the shared $CLI_ANYTHING_EXT venv, fetching unpinned transitive dependencies. 2. A compromised, typosquatted or subsequently altered dependency (or tampered site-packages) lands in the shared venv while venv/bin/cli-anything-godot still matches the seam.lock entry-point sha256. 3. Agent performs the prescribed sha256sum check, passes, and trusts $G; game-development likewise trusts the same venv for cli-anything-blender. 4. Attacker dependency code runs on first harness invocation on Texas, with the agent's filesystem/network access, defeating the seam-trust gate that was intended to anchor the reviewed release.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the PR: cli-anything-blender installs with pip install --require-hashes -r seam.lock, showing hash-pinned dependency verification was required there but omitted from the Godot git-SHA install that shares the same venv.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/cli-anything-godot/SKILL.json"
+        },
+        "title": "cli-anything-godot lists bare project reimport, script run, script inline and export build code blocks, although its own safety gate and game-development require those executions only through a sudo -",
+        "body": "cli-anything-godot lists bare project reimport, script run, script inline and export build code blocks, although its own safety gate and game-development require those executions only through a sudo -u nobody / env -i / unshare -n / timeout wrapper. The wrapper lives in a separate skill; routing to the standalone Godot skill exposes the bare forms, and Godot reimport/export executes autoload and tool scripts from the project.\n\nChain: 1. Attacker supplies a Godot project containing a malicious autoload/tool GDScript (plus .tscn/project.godot) and a request such as reimport assets or export the game. 2. Agent follows the bare cli-anything-godot examples (project reimport or export build) outside the game-development step-4 wrapper. 3. Godot 4 headless loads and executes the project autoload/tool scripts during reimport/export as the agent/host user, with normal network and environment, instead of as nobody with env -i and unshare -n. 4. Project code achieves host code execution and can read Texas-host files, seam venv/work area and credentials available to the agent, or exfiltrate over the network.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the PR: game-development godot-workflow step 4 states bare $G script run/reimport/export build are forbidden and mandates the concrete nobody/unshare wrapper or STOP, confirming the bare forms in cli-anything-godot are the unsafe path.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-11",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "7e390ae5013269fc53e3df36c1f78336e52770f3",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/blender-social-video/SKILL.json"
+        },
+        "title": "For Blender, only caption text-object lines receive a concrete repr/json escaping construction; other attacker-controlled scene/project values (names, properties, render settings/output paths) flow in",
+        "body": "For Blender, only caption text-object lines receive a concrete repr/json escaping construction; other attacker-controlled scene/project values (names, properties, render settings/output paths) flow into harness-generated bpy. The pre-execution gate is an import allowlist (bpy/math/mathutils) plus expected-statements review, and the sandbox is prose (unprivileged, no network where available, confined writes) with no concrete wrapper or stop-on-unavailable-facet rule unlike the Godot wrapper.\n\nChain: 1. Attacker controls a .blend-cli.json or scene text (object/material/camera/light names, properties or render output settings). 2. Harness render execute/script generates bpy embedding those values; a breakout or dangerous bpy operation (library load, driver/text evaluation, arbitrary render/file output path) needs no disallowed import because import bpy/mathutils is allowlisted. 3. Generated script passes the textual import/eval/subprocess checklist, or the agent improvises the vague sandbox and unshare -n is unavailable so Blender runs as the agent user on the host. 4. blender --background --python script executes attacker-influenced bpy with host filesystem/network access; an output path outside the work dir can overwrite files in the agent-writable seam/work area, chaining into a swapped harness or lockfile on a later run.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the PR: cli-anything-godot/game-development impose a concrete sudo -u nobody env -i unshare -n timeout wrapper with STOP on any missing facet for Godot, whereas blender-social-video step 6 gives only a prose sandbox description and a bare blender command, with no equivalent mandatory wrapper.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "1 parts across 4 files"
+      },
+      {
+        "stage": "ember",
+        "status": "ran",
+        "detail": "score 2 confidence 0.72"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "5 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "5 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798054952436,
+    "signature": "a91ed73f8037d0e1f42f82abd59c594ca70a259a239fc4d850b5162916e0dc55"
+  },
+  "panelScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 6,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 3,
+    "openMinors": 5,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "3 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|All seam-trust gates verify the harness binary against a seam.lock located in the same env-controlled EXT root as the bi",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|For Blender, only caption text-object lines receive a concrete repr/json escaping construction; other attacker-controlle",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|cli-anything-blender documents preview capture and preview live start/push as runnable commands with bare example invoca",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|security|The Godot install pins only a git commit SHA and checks only the venv entry-point sha256, with no pip --require-hashes o",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|security|cli-anything-godot lists bare project reimport, script run, script inline and export build code blocks, although its own",
+      "|correctness|Install snippets in cli-anything-blender and cli-anything-godot run bare 'pip install' rather than $EXT/venv/bin/pip, so",
+      "|correctness|Shared $CLI_ANYTHING_EXT/seam.lock is defined incompatibly across skills: cli-anything-blender requires a pip --require-",
+      "|correctness|blender-social-video step 6 makes network isolation conditional ('unshare -n where available') with no STOP fallback, co",
+      "|correctness|blender-social-video steps 6/examples instruct to append bpy text-object lines to a copy of the generated render script ",
+      "|correctness|cli-anything-blender still provides copy-paste 'preview capture' and 'preview live start' commands although it states th",
+      "|correctness|cli-anything-godot code blocks present bare host-privileged 'project reimport', 'script run', 'script inline', and 'expo"
+    ],
+    "incumbentOnly": [
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|The Blender gate allowlists import bpy/math/mathutils and bars obvious imports and eval/exec calls, but bpy itself expos",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|The proof-still step requires generating bpy at a 'smaller same-aspect size' via render script/execute and then applying",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|correctness|Installing the Blender harness runs `pip install --require-hashes -r seam.lock` with no `--target`, venv path, or `--no-",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|The cli-anything-blender skill presents preview capture/live example commands under a gate requiring prior inspection of",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|correctness|The same wrapper is repeated in cli-anything-godot/SKILL.json, where substituting `project reimport` or `export build` i",
+      "omega_host/priv/skills/core/game-development/skill.json|correctness|The sandbox wrapper `sudo -u nobody env -i HOME=<abs work dir> PATH=$EXT/godot-bin:/usr/bin:/bin ... unshare -n timeout ",
+      "omega_host/priv/skills/core/game-development/skill.json|security|Seam trust anchor is self-referential: CLI_ANYTHING_EXT selects both the harness binary and seam.lock, and the repo ship",
+      "omega_host/priv/skills/core/game-development/skill.json|security|The step-4 wrapper is described as confined to 'project/work dirs' with '$EXT/venv read-only to it', but `unshare -n` al"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 6,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 5,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-204-7e390ae50132",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
