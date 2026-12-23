@@ -139,6 +139,29 @@ defmodule OmegaHost.BoundedSurfaceTest do
 
     assert why =~ "authenticated"
 
+    # F-45: a caller-supplied _authenticated_principal in args is
+    # stripped, so it cannot assert identity without a surface principal.
+    assert {:error, why} =
+             KeptTools.run("dispatch", %{
+               "seat" => "ember",
+               "task" => "work",
+               "idempotency_key" => "k45",
+               "_authenticated_principal" => "operator",
+               "caller" => "operator"
+             })
+
+    assert why =~ "authenticated"
+
+    # F-50: a non-string reason is a clean validation error, no raise.
+    assert {:error, why} =
+             KeptTools.run(
+               "dispatch",
+               %{"seat" => "ember", "task" => "work", "idempotency_key" => "k50", "reason" => %{"x" => 1}},
+               authenticated_caller: "ci-test"
+             )
+
+    assert why =~ "reason"
+
     assert {:error, why} =
              KeptTools.run(
                "dispatch",

@@ -135,7 +135,8 @@ defmodule OmegaHost.Dispatch do
     case Keyword.get(opts, :reason) do
       r when is_binary(r) -> if(String.valid?(r), do: String.trim(r), else: "")
       nil -> ""
-      r -> r |> to_string() |> then(&if(String.valid?(&1), do: String.trim(&1), else: ""))
+      r when is_atom(r) or is_number(r) -> r |> to_string() |> then(&if(String.valid?(&1), do: String.trim(&1), else: ""))
+      _ -> ""
     end
   end
 
@@ -161,12 +162,12 @@ defmodule OmegaHost.Dispatch do
          Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/, caller) do
       {:ok, caller}
     else
-      {:error, "dispatch: caller (principal identity) is required, <=#{@max_caller_bytes} bytes, [A-Za-z0-9._-] — origination never defaults to a hardcoded caller"}
+      {:error, "dispatch: caller (principal identity) is required, <=#{@max_caller_bytes} bytes, [A-Za-z0-9._-] — an authenticated principal is required; origination never defaults to a hardcoded caller"}
     end
   end
 
   defp validate_caller(_),
-    do: {:error, "dispatch: caller (principal identity) is required — origination never defaults to a hardcoded caller"}
+    do: {:error, "dispatch: caller (principal identity) is required — an authenticated principal is required; origination identity comes from the authenticated surface principal, never a hardcoded/default caller"}
 
   # When an authenticated principal is supplied (the connector
   # surface passes the token-derived principal), the asserted caller
@@ -211,7 +212,7 @@ defmodule OmegaHost.Dispatch do
           # Only release a lock still registered to this pid; if
           # :global expired us (e.g. partition), the lock may now
           # belong to another holder and must not be deleted.
-          owner = catch :global.whereis_name(elem(lock, 0))
+          owner = catch :global.whereis_name(lock)
           if owner == self(), do: :global.del_lock(lock)
         end
 
@@ -239,6 +240,8 @@ defmodule OmegaHost.Dispatch do
       if is_binary(idempotency_key) and String.valid?(idempotency_key),
         do: String.trim(idempotency_key),
         else: nil
+
+    reason_opt = Keyword.get(opts, :reason)
 
     cond do
       seat not in @roster_seats ->
@@ -269,6 +272,9 @@ defmodule OmegaHost.Dispatch do
 
       not Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._:\-]*$/, idem) ->
         {:error, "dispatch: idempotency_key must match [A-Za-z0-9][A-Za-z0-9._:-]* (bounded charset; it is stored and queried on every origination)"}
+
+      not (is_nil(reason_opt) or is_binary(reason_opt) or is_atom(reason_opt) or is_number(reason_opt)) ->
+        {:error, "dispatch: reason must be a string"}
 
       match?({:error, _}, check_representable(reason_for(seat, opts), "reason")) ->
         {:error, "dispatch: reason contains characters that cannot be stored safely in the ledger (control/NUL/non-XML chars are refused)"}
@@ -302,8 +308,15 @@ defmodule OmegaHost.Dispatch do
   defp prepare_origination(seat, task, idem, caller, reason) do
     case find_by_idempotency_key(idem) do
       {:ok, %{"dispatch_id" => existing} = duplicate} ->
-        note("duplicate_suppressed", "idempotency_key already originated #{existing}", duplicate["correlation_id"])
-        {:ok, {:duplicate, duplicate_receipt(duplicate)}}
+        case checked_duplicate_result(duplicate) do
+          {:ok, {:duplicate, receipt}} ->
+            note("duplicate_suppressed", "idempotency_key already originated #{existing}", duplicate["correlation_id"])
+            {:ok, {:duplicate, receipt}}
+
+          {:error, _} = error ->
+            note("duplicate_incomplete", "idempotency_key bound to incomplete origination #{existing}", duplicate["correlation_id"])
+            error
+        end
 
       {:ok, nil} ->
         prepare_fresh(seat, task, idem, caller, reason)
@@ -444,8 +457,15 @@ defmodule OmegaHost.Dispatch do
         # A row with this deterministic id appeared between the
         # idempotency check and our insert (F-37): preserve it and
         # its state — never DELETE/re-insert over a claimed row.
-        note("duplicate_suppressed", "dispatch_id #{dispatch_id} already exists", duplicate["correlation_id"] || correlation)
-        {:ok, duplicate_receipt(duplicate)}
+        case checked_duplicate_result(duplicate) do
+          {:ok, {:duplicate, receipt}} ->
+            note("duplicate_suppressed", "dispatch_id #{dispatch_id} already exists", duplicate["correlation_id"] || correlation)
+            {:ok, {:duplicate, receipt}}
+
+          {:error, _} = error ->
+            note("duplicate_incomplete", "dispatch_id #{dispatch_id} already exists but is incomplete", duplicate["correlation_id"] || correlation)
+            error
+        end
 
       {:refused, reason} ->
         # Nothing was published yet, so rolling back these rows
@@ -471,6 +491,42 @@ defmodule OmegaHost.Dispatch do
           :ok -> {:error, msg}
           {:error, rb} -> {:error, msg <> " — rollback of partial origination #{dispatch_id} ALSO failed (#{inspect(rb)}); partial rows preserved for reconciliation and the idempotency_key remains bound to #{dispatch_id}"}
         end
+    end
+  end
+
+  # A preserved duplicate is incomplete when fewer than the two
+  # origination events were persisted and it is not already marked
+  # publish_pending (F-48): reporting success for it would claim an
+  # origination whose events were never published.
+  @doc false
+  def duplicate_incomplete?(stage, event_count), do: stage != "publish_pending" and event_count < 2
+
+  @doc false
+  def duplicate_result(duplicate, event_count) do
+    if duplicate_incomplete?(duplicate["stage"], event_count) do
+      {:error,
+       "dispatch: idempotency_key already bound to incomplete origination #{duplicate["dispatch_id"]} (stage=#{duplicate["stage"]}, #{event_count} event(s) persisted) — partial rows preserved for reconciliation and occupying an in-flight slot; the origination was never completed/published, so no success receipt is returned"}
+    else
+      {:ok, {:duplicate, duplicate_receipt(duplicate)}}
+    end
+  end
+
+  defp checked_duplicate_result(duplicate) do
+    case count_events(duplicate["dispatch_id"]) do
+      {:ok, n} ->
+        duplicate_result(duplicate, n)
+
+      {:error, reason} ->
+        {:error,
+         "dispatch: cannot verify completeness of existing origination #{duplicate["dispatch_id"]} (#{inspect(reason)}) — refusing to report success for a possibly incomplete origination"}
+    end
+  end
+
+  defp count_events(dispatch_id) do
+    case Ledger.query("SELECT count() FROM events WHERE dispatch_id = '#{sql_escape(dispatch_id)}'") do
+      {:ok, [[n] | _]} -> {:ok, to_int(n)}
+      {:ok, []} -> {:ok, 0}
+      {:error, _} = error -> error
     end
   end
 
@@ -703,8 +759,7 @@ defmodule OmegaHost.Dispatch do
             prepared.correlation_id
           )
 
-          {:error,
-           "dispatch: publish outcome ambiguous or partially acked (#{inspect(reason)}) — ledger rows preserved as publish_pending (NON-CLAIMABLE, stage=publish_pending) for reconciliation/republish; retry with the same idempotency_key returns the original dispatch_id, it does not re-claim the work order"}
+          {:error, publish_preserved_error(reason, mark_result, prepared.dispatch_id)}
         end
     end
   end
@@ -714,6 +769,19 @@ defmodule OmegaHost.Dispatch do
   # bridge's claimable "queued" stage, so no seat can claim work
   # whose intent event may not have been delivered (F-35). The row
   # and its events stay preserved for reconciler republish.
+  # Only claim publish_pending/NON-CLAIMABLE when the marking UPDATE
+  # actually succeeded (F-49); on failure the row may still be queued.
+  @doc false
+  def publish_preserved_error(reason, mark_result, dispatch_id) do
+    case mark_result do
+      :ok ->
+        "dispatch: publish outcome ambiguous or partially acked (#{inspect(reason)}) — ledger rows preserved as publish_pending (NON-CLAIMABLE, stage=publish_pending) for reconciliation/republish; retry with the same idempotency_key returns the original dispatch_id, it does not re-claim the work order"
+
+      {:error, mark_reason} ->
+        "dispatch: publish outcome ambiguous or partially acked (#{inspect(reason)}) AND marking #{dispatch_id} publish_pending failed (#{inspect(mark_reason)}) — ledger rows preserved but the row may still be stage=queued and CLAIMABLE despite a partial/ambiguous publish; urgent reconciliation required, do not assume non-claimable; retry with the same idempotency_key returns the original dispatch_id"
+    end
+  end
+
   defp mark_publish_pending(dispatch_id) do
     Ledger.exec(
       "UPDATE dispatches SET stage_name = 'publish_pending', updated_at = #{lit(now_iso())} " <>

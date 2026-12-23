@@ -431,7 +431,8 @@ defmodule OmegaHost.KeptTools do
   defp dispatch("dispatch", args) do
     # Caller identity is NEVER taken from tool args (F-33): identity
     # is the authenticated surface principal injected by run/3
-    # (sanitized_dispatch_args strips args["caller"]/["principal"]).
+    # (sanitized_dispatch_args strips args["caller"]/["principal"]/
+    # ["_authenticated_principal"] — only the surface-injected key survives).
     # The wonder reason remains caller-supplied justification, now
     # accountable to that authenticated principal.
     opts =
@@ -486,7 +487,11 @@ defmodule OmegaHost.KeptTools do
   # args and inject only the authenticated principal supplied by the
   # surface (connector token principal via run/3 opts) (F-33).
   defp sanitized_dispatch_args("dispatch", args, opts) when is_map(args) do
-    args = args |> Map.delete("caller") |> Map.delete("principal")
+    args =
+      args
+      |> Map.delete("caller")
+      |> Map.delete("principal")
+      |> Map.delete("_authenticated_principal")
 
     case Keyword.get(opts, :authenticated_caller) || Keyword.get(opts, :principal) do
       auth when is_binary(auth) and auth != "" -> Map.put(args, "_authenticated_principal", auth)

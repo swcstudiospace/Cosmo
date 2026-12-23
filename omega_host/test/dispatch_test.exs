@@ -166,4 +166,54 @@ defmodule OmegaHost.DispatchTest do
 
     assert why =~ "authenticated"
   end
+
+  test "duplicate_result wraps {:duplicate, receipt} and refuses incomplete queued rows (F-46/F-48)" do
+    complete = %{"dispatch_id" => "dsp-1", "correlation_id" => "c1", "status" => "QUEUED", "stage" => "queued"}
+    assert {:ok, {:duplicate, receipt}} = Dispatch.duplicate_result(complete, 2)
+    assert receipt["duplicate_suppressed"] == true
+    assert {:error, why} = Dispatch.duplicate_result(complete, 1)
+    assert why =~ "incomplete"
+    assert {:ok, {:duplicate, pending_receipt}} =
+             Dispatch.duplicate_result(%{complete | "stage" => "publish_pending"}, 1)
+
+    assert pending_receipt["publish_pending"] == true
+  end
+
+  test "publish_preserved_error only claims publish_pending when marking succeeded (F-49)" do
+    ok_msg = Dispatch.publish_preserved_error(:timeout, :ok, "dsp-1")
+    assert ok_msg =~ "preserved as publish_pending (NON-CLAIMABLE"
+    err_msg = Dispatch.publish_preserved_error(:timeout, {:error, :db_down}, "dsp-1")
+    assert err_msg =~ "marking dsp-1 publish_pending failed"
+    assert err_msg =~ "may still be stage=queued and CLAIMABLE"
+    refute err_msg =~ "preserved as publish_pending (NON-CLAIMABLE"
+  end
+
+  test "non-string reason is a clean validation error, never a raise (F-50)" do
+    assert {:error, why} = Dispatch.originate("ember", "work", "k1", caller: "operator", reason: %{"x" => 1})
+    assert why =~ "reason must be a string"
+    assert {:error, why} = Dispatch.originate("wonder", "work", "k1", caller: "operator", reason: ["x"])
+    assert why =~ "reason must be a string"
+  end
+
+  test "with_origination_lock releases while the holder stays alive (F-47)" do
+    parent = self()
+
+    pid =
+      spawn(fn ->
+        Dispatch.with_origination_lock(fn ->
+          send(parent, :inside)
+          receive do :release -> :ok end
+          :done
+        end)
+
+        send(parent, :holder_done)
+        receive do :die -> :ok end
+      end)
+
+    assert_receive :inside, 1_000
+    send(pid, :release)
+    assert_receive :holder_done, 1_000
+    assert :done = Dispatch.with_origination_lock(fn -> :done end)
+    send(pid, :die)
+  end
 end
