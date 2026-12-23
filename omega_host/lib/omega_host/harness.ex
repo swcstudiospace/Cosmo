@@ -176,10 +176,17 @@ defmodule OmegaHost.Harness do
   end
 
   @doc """
-  Land a node: active → landed, two-layer evidence-guarded (K3).
-  Layer 1: an empty ref is refused. Layer 2: the ref must resolve in
-  the receipts ledger AND the receipt must pass the receipt check.
-  Every refusal is ledgered as a GATE_REFUSAL receipt.
+  Land a node: active → landed, evidence-guarded (K3 + amendment
+  A-1). Layer 1: an empty ref is refused. Layer 2: the ref must
+  resolve in the receipts ledger AND the receipt must pass the
+  receipt check. Layer 3 (A-1, Learning Continuum design §1.4):
+  **only** for graphs that declared `evidence_policy:
+  "outcome-typed"` at creation — the learning layer's own graphs —
+  the ref must additionally resolve to a `continuum_outcomes` row
+  with verdict `pass` and scorer `verifier`/`gate`. Graphs with no
+  declared policy never reach layer 3: their behaviour is
+  byte-for-byte what it was. Every refusal is ledgered as a
+  GATE_REFUSAL receipt.
   """
   def land(node_id, evidence_ref, opts \\ []) do
     with :ok <- require_operator("land", node_id, opts) do
@@ -193,22 +200,29 @@ defmodule OmegaHost.Harness do
           true ->
             case Ledger.receipt_check(evidence_ref) do
               {:ok, _receipt} ->
-                case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
-                  {:ok, record} ->
-                    {:ok,
-                     %{
-                       "node_id" => node_id,
-                       "state" => "landed",
-                       "evidence_ref" => evidence_ref,
-                       "record" => record
-                     }}
+                case OmegaHost.Learning.LandGuard.check(node_id, evidence_ref) do
+                  :ok ->
+                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+                      {:ok, record} ->
+                        {:ok,
+                         %{
+                           "node_id" => node_id,
+                           "state" => "landed",
+                           "evidence_ref" => evidence_ref,
+                           "record" => record
+                         }}
+
+                      {:refused, why} ->
+                        record_refusal("land", node_id, why, "GATE_REFUSAL")
+                        {:refused, why}
+
+                      {:error, _} = error ->
+                        error
+                    end
 
                   {:refused, why} ->
                     record_refusal("land", node_id, why, "GATE_REFUSAL")
                     {:refused, why}
-
-                  {:error, _} = error ->
-                    error
                 end
 
               {:error, why} ->

@@ -29,6 +29,10 @@ defmodule OmegaHost.Application do
       # The dispatch-wait surface (Wave 5): supervised waits on
       # bridge dispatches, surfaced as continuum events.
       OmegaHost.DispatchWait,
+      # The Learning Continuum (Learning programme Wave 3): the
+      # supervised episode registry — episode open/close are host
+      # operations with receipts, over the telemetry join.
+      OmegaHost.Learning.Episodes,
       # Start to serve requests, typically the last entry
       OmegaHostWeb.Endpoint
     ]
