@@ -29,11 +29,6 @@
       "path": "../verification-receipts/SKILL.json",
       "role": "reference",
       "required": false
-    },
-    {
-      "path": "github-sot-orchestration.md",
-      "role": "reference",
-      "required": false
     }
   ],
   "links": []

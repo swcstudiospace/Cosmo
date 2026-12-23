@@ -25,12 +25,6 @@
     "source_bytes": 6899,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "ci/gates/check_secrets.py",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

@@ -20,47 +20,6 @@
     "source_sha256": "331d5ea7bed3d8d8132d36f9c053c4a45e23062adc0ce025aef57848cac9c5ca",
     "source_bytes": 5117
   },
-  "referenced_files": [
-    {
-      "path": "environments.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "references/environments.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "sandboxes.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "references/sandboxes.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "inference.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "references/inference.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "compute.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "references/compute.md",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

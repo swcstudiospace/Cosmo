@@ -25,12 +25,6 @@
     "source_bytes": 6260,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "ownership.yaml",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

@@ -17,27 +17,6 @@
     "source_sha256": "98a29ad0261c1f11e14cbe2dc184476c23fd1682b008dd9f63175dbd7ec5082b",
     "source_bytes": 3308
   },
-  "referenced_files": [
-    {
-      "path": "prime-agent-runtime/src/rlm/factory.py",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "settings.json",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "MACHINE.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "/MACHINE.md",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

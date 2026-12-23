@@ -34,11 +34,6 @@
       "path": "../desk-bootstrap/SKILL.json",
       "role": "reference",
       "required": false
-    },
-    {
-      "path": "SYSTEM_PROMPT.xml",
-      "role": "reference",
-      "required": false
     }
   ],
   "links": []

@@ -22,12 +22,6 @@
     "source_bytes": 5673,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "omega_prime/skills/security-supply-chain/SKILL.json",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

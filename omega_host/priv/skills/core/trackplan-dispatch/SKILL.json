@@ -32,37 +32,12 @@
   },
   "referenced_files": [
     {
-      "path": "ownership.yaml",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "omega_prime/ownership.yaml",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "skills/trackplan-dispatch/prompt-template.md",
-      "role": "reference",
-      "required": false
-    },
-    {
       "path": "../gotxcot-uplift/SKILL.json",
       "role": "reference",
       "required": false
     },
     {
-      "path": "../../../omega_prime/ownership.yaml",
-      "role": "reference",
-      "required": false
-    },
-    {
       "path": "../verification-receipts/SKILL.json",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "prompt-template.md",
       "role": "reference",
       "required": false
     },

@@ -22,22 +22,6 @@
     "source_bytes": 6283,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "skills/vercel/SKILL.json",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "deno.json",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "package.json",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

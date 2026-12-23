@@ -26,12 +26,6 @@
     "source_bytes": 8343,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "tests/test_new.py",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

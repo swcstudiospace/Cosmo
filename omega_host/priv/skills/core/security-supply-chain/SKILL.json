@@ -22,12 +22,6 @@
     "source_bytes": 5873,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "package-lock.json",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

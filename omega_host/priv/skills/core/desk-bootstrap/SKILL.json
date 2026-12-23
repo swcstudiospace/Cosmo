@@ -29,22 +29,6 @@
     "source_bytes": 9525,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "grokbot/SETUP.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "SYSTEM_PROMPT.xml",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "ARCHITECTURE.md",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

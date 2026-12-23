@@ -35,10 +35,18 @@ defmodule Mix.Tasks.Skills.Build do
     root = Path.join(File.cwd!(), "priv/skills")
     manifest_path = Path.join(root, "manifest.json")
 
+    unless File.dir?(root) do
+      raise "skills.build: skills root not found at #{root} — run `mix skills.build` from the omega_host directory"
+    end
+
+    files = root |> Path.join("**/SKILL.json") |> Path.wildcard()
+
+    if files == [] do
+      raise "skills.build: no SKILL.json files found under #{root} — refusing to write an empty manifest; run from the omega_host directory over a complete checkout"
+    end
+
     entries =
-      root
-      |> Path.join("**/SKILL.json")
-      |> Path.wildcard()
+      files
       |> Enum.map(&entry(root, &1))
       |> Enum.sort_by(& &1["id"])
 
@@ -66,7 +74,7 @@ defmodule Mix.Tasks.Skills.Build do
 
     case {Path.split(rel), Jason.decode(raw)} do
       {[pack, dir_name, "SKILL.json"],
-       {:ok, %{"name" => name, "id" => declared_id, "pack" => declared_pack}}}
+       {:ok, %{"name" => name, "id" => declared_id, "pack" => declared_pack} = doc}}
       when is_binary(name) and is_binary(declared_id) and is_binary(declared_pack) ->
         id = pack <> "/" <> name
 
@@ -84,7 +92,7 @@ defmodule Mix.Tasks.Skills.Build do
             raise "skill at #{rel} declares id #{id}; directory and id must agree"
 
           true ->
-            :ok
+            validate_doc!(doc, rel, Path.join([root, pack, name]))
         end
 
         %{
@@ -99,5 +107,38 @@ defmodule Mix.Tasks.Skills.Build do
       _ ->
         raise "skill at #{rel} is not valid SKILL.json at <pack>/<name>/SKILL.json with string \"name\", \"id\" and \"pack\""
     end
+  end
+
+  # Body section keys are XML tag names: they must be valid XML Names
+  # (a digit-leading key such as "1-acknowledge" is not) and each
+  # section text must be wrapped in its own tag. referenced_files
+  # entries must resolve, relative to the skill's directory, to a
+  # file that exists — example or mangled paths are refused here
+  # rather than carried untrusted.
+  defp validate_doc!(doc, rel, skill_dir) do
+    body = doc["body"]
+
+    unless is_map(body) and map_size(body) > 0 do
+      raise "skill at #{rel} has no body sections"
+    end
+
+    for {section, text} <- body do
+      unless is_binary(section) and Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9._-]*\z/, section) do
+        raise "skill at #{rel} has invalid XML section tag #{inspect(section)}; XML names must start with a letter or underscore"
+      end
+
+      unless is_binary(text) and String.starts_with?(text, "<" <> section <> ">") and
+               String.ends_with?(text, "</" <> section <> ">") do
+        raise "skill at #{rel} body section #{inspect(section)} is not wrapped in <#{section}>…</#{section}>"
+      end
+    end
+
+    for %{"path" => path} <- List.wrap(doc["referenced_files"]) do
+      unless is_binary(path) and File.exists?(Path.expand(path, skill_dir)) do
+        raise "skill at #{rel} referenced_files entry #{inspect(path)} does not resolve to an existing file relative to #{rel}"
+      end
+    end
+
+    :ok
   end
 end

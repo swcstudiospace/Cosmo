@@ -22,12 +22,6 @@
     "source_bytes": 3138,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "../../../docs/setup.md",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

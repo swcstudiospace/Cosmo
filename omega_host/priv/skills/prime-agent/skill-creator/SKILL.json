@@ -19,22 +19,6 @@
     "source_sha256": "1d40998c697f2ecf46c76029c16a07f775c27d4875bb69a05ac4c4f089f680a3",
     "source_bytes": 4947
   },
-  "referenced_files": [
-    {
-      "path": "SKILL.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "references/python-skills.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "package.json",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

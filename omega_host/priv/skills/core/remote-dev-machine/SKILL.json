@@ -26,17 +26,6 @@
     "source_bytes": 9251,
     "source_wrapper": "skill"
   },
-  "referenced_files": [
-    {
-      "path": "grokbot/SETUP.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "shared/PORTS.md",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

@@ -21,17 +21,6 @@
     "source_sha256": "a9a18dd6edbccf16f124a8899102d9e8c2f7d5f26abe3dd92618fe4cf0fa5b0c",
     "source_bytes": 5729
   },
-  "referenced_files": [
-    {
-      "path": "android/ios/infra/quality/_core.yaml",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "kanbanos.yaml",
-      "role": "reference",
-      "required": false
-    }
-  ],
+  "referenced_files": [],
   "links": []
 }

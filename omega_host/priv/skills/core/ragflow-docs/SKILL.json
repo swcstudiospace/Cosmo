@@ -33,16 +33,6 @@
       "required": false
     },
     {
-      "path": "docs/substrate.md",
-      "role": "reference",
-      "required": false
-    },
-    {
-      "path": "../../../docs/substrate.md",
-      "role": "reference",
-      "required": false
-    },
-    {
       "path": "../verification-receipts/SKILL.json",
       "role": "reference",
       "required": false
