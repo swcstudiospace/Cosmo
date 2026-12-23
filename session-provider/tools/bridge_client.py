@@ -14,7 +14,8 @@ TOKEN_FILES = {"kanbanos": "bridge-token", "seat": "seat-token", "operator": "op
 
 
 def token_for(role):
-    return (BASE / "run" / TOKEN_FILES[role]).read_text().strip()
+    # F-25: honour KBRIDGE_RUN_DIR like _run_dir()/the server do.
+    return (_run_dir() / TOKEN_FILES[role]).read_text().strip()
 
 
 def _run_dir():
@@ -33,7 +34,11 @@ def save_claim_token(dispatch_id, tok):
     p = claim_token_path(dispatch_id)
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = p.with_name(p.name + f".tmp{os.getpid()}")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # F-24: O_EXCL (+O_NOFOLLOW where available) — a pre-planted
+    # symlink/file at the predictable tmp path must fail, never be
+    # followed/truncated, instead of leaking the claim secret.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         os.write(fd, (tok + "\n").encode())
     finally:

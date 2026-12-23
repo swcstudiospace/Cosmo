@@ -26,7 +26,7 @@ import urllib.error
 
 from .config import DB_NAME, RUN
 from .ledger import sql_escape
-from .runtime import log, now_iso
+from .runtime import ID_RE, log, now_iso
 
 PLANE = None  # Ledger adapter — bound by bind_host()
 
@@ -52,10 +52,22 @@ def dispatch_to_row(d):
             f"'{sql_escape(d['completed_at'])}','{sql_escape(d['summary'])}')")
 
 
-def persist_dispatch(d):
-    PLANE.query(f"DELETE FROM dispatches WHERE dispatch_id='{sql_escape(d['dispatch_id'])}'",
-                database=DB_NAME)
-    PLANE.query(dispatch_to_row(d), database=DB_NAME)
+def persist_dispatch(d, plane=None):
+    # F-30: INSERT the new row FIRST, then delete superseded
+    # versions. A crash/failure between them leaves old+new rows
+    # (load_cache keeps the highest version) instead of losing the
+    # dispatch while CACHE still serves the stale record. CACHE is
+    # updated only once the new row is durable.
+    if plane is None:
+        plane = PLANE
+    plane.query(dispatch_to_row(d), database=DB_NAME)
+    try:
+        plane.query(
+            f"DELETE FROM dispatches WHERE dispatch_id="
+            f"'{sql_escape(d['dispatch_id'])}' AND version < {int(d['version'])}",
+            database=DB_NAME)
+    except Exception:  # noqa: BLE001 — duplicates deduped on load
+        pass
     CACHE[d["dispatch_id"]] = dict(d)
 
 
@@ -70,6 +82,19 @@ def load_cache():
             "completed_at", "summary"]
     for r in rows:
         d = dict(zip(cols, r))
+        # F-20: never admit a crafted DB row with a malformed id
+        # into CACHE, where it would reach SQL string literals.
+        if not ID_RE.match(str(d["dispatch_id"])):
+            continue
+        # F-30: insert-first persists can leave old+new rows for
+        # one dispatch after a crash; keep only the highest version.
+        _cur = CACHE.get(d["dispatch_id"])
+        if _cur is not None:
+            try:
+                if int(_cur.get("version", 0)) >= int(d.get("version", 0)):
+                    continue
+            except (TypeError, ValueError):
+                pass
         CACHE[d["dispatch_id"]] = d
     # F-5: stats/summary_xml have no dispatches columns; recover them
     # from the terminal dispatch.stats event (emitted by _complete

@@ -13,7 +13,9 @@ Usage:
   host_exec.py run --dispatch <id> --seat <seat_id> -- <argv...>
 
 Exit code: the wrapped command's exit code; 70 on any fail-closed
-refusal before/without a posted pair; 124 on timeout.
+refusal before/without a posted pair (a finished-event delivery
+failure after the command ran still returns the command's code —
+F-29); 124 on timeout.
 Raw stdout/argv are never posted (digests only, PD-4).
 """
 import hashlib
@@ -200,9 +202,12 @@ def main(argv):
         if not 200 <= status < 300:
             raise RuntimeError(f"HTTP {status}")
     except Exception as exc:
+        # F-29: the command already ran and its stdout/stderr were
+        # delivered; return its real exit code, not 70 (which means
+        # refusal-before-execution and would mislead the seat).
         print(f"host_exec: WARNING finished event failed ({exc}); "
               f"command exit code was {rc}", file=sys.stderr)
-        return 70
+        return rc
     return rc
 
 

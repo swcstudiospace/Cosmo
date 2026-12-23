@@ -11,7 +11,7 @@ Usage:
   generate_seat.py --dispatch <dispatch_id>
   generate_seat.py --next            (oldest QUEUED dispatch; peeks, never claims)
 
-Output: run/seats/<dispatch_id>.seat.md, and a JSON line on stdout with
+Output: <KBRIDGE_RUN_DIR or BASE/run>/seats/<dispatch_id>.seat.md, and a JSON line on stdout with
 the dispatch_id, the seat_id the session must use, the path, and the
 generated file's sha256 (the launcher records the hash; the launched
 session's instructions must be exactly these bytes).
@@ -45,7 +45,9 @@ ASSEMBLED = (OMEGA_ROOT / "omega_prime" / "prompts-assembled"
              / "OMEGA_PRIME.xml") if OMEGA_ROOT else VENDORED
 ASSEMBLE_SH = (OMEGA_ROOT / "omega_prime" / "scripts"
                / "assemble-prompts.sh") if OMEGA_ROOT else None
-SEATS_DIR = BASE / "run" / "seats"
+# F-26: honour KBRIDGE_RUN_DIR like provider._complete and
+# bridge_client claim-token paths do.
+SEATS_DIR = Path(os.environ.get("KBRIDGE_RUN_DIR", str(BASE / "run"))) / "seats"
 
 PROTOCOL = """--- BEGIN SEAT PROTOCOL (v1) ---
 You are a generated seat of the Muse session provider. Your standing

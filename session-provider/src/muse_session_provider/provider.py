@@ -82,18 +82,22 @@ def _effective_caps(body):
     return [c for c in claimed if c in _server_capabilities()]
 
 
-def _claim_token_hash(d):
+def _claim_token_hash(d, plane=None):
     """SHA-256 of the per-claim secret (F-3), from the record or
     recovered from the seat.claimed ledger event after a restart
     (the dispatches row has no column for it). F-14: never recover a
-    hash for an unclaimed dispatch (released claim stays dead)."""
+    hash for an unclaimed dispatch (released claim stays dead).
+    plane=None resolves the bound PLANE; instance routes pass
+    self._plane() so constructor-injected ledgers are honoured (F-21)."""
+    if plane is None:
+        plane = PLANE
     if not d.get("claimed_by"):
         return ""
     h = d.get("claim_token_hash") or ""
     if h:
         return h
     try:
-        rows = PLANE.rows(
+        rows = plane.rows(
             "SELECT payload FROM events WHERE dispatch_id='"
             + sql_escape(d["dispatch_id"]) + "' AND event_class='seat.claimed' "
             "ORDER BY seq DESC LIMIT 1")
@@ -106,10 +110,10 @@ def _claim_token_hash(d):
     return h
 
 
-def _check_claim_token(d, body):
+def _check_claim_token(d, body, plane=None):
     """F-3: writes need the unguessable per-claim secret issued at
     claim time, not merely knowledge of the (predictable) seat_id."""
-    expected = _claim_token_hash(d)
+    expected = _claim_token_hash(d, plane=plane)
     supplied = str(body.get("claim_token", "")).strip()
     if not expected or not supplied or not hmac.compare_digest(
             hashlib.sha256(supplied.encode()).hexdigest(), expected):
@@ -118,23 +122,29 @@ def _check_claim_token(d, body):
                       "required")
 
 
-def _issue_claim(d, seat_id):
+def _issue_claim(d, seat_id, plane=None):
     """Transition to CLAIMED and mint the per-claim secret (F-3).
     Returns the plaintext token exactly once (the claim response);
-    only its hash is stored, on the record and the ledger event."""
+    only its hash is stored, on the record and the ledger event.
+    F-22: emit seat.claimed (the only durable copy of the hash)
+    BEFORE the CLAIMED transition persists — if the emit fails the
+    dispatch stays QUEUED, no token is returned, and the claim is
+    retryable instead of permanently stranded CLAIMED."""
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
-    transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
-               claim_token_hash=token_hash)
     emit_event(d["dispatch_id"], "seat.claimed", seat_id,
                {"seat_id": seat_id, "claim_token_hash": token_hash})
+    transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
+               claim_token_hash=token_hash, plane=plane)
     return token
 
-def session_context(dispatch_id):
+def session_context(dispatch_id, plane=None):
     """Every structured prompt of a session, in order (features
     7/23): the dispatch's prompt_xml, steering text_xmls, HITL
     question_xmls and answer_xmls, read from the event ledger."""
-    rows = PLANE.rows(
+    if plane is None:
+        plane = PLANE
+    rows = plane.rows(
         "SELECT seq, event_class, payload FROM events "
         f"WHERE dispatch_id='{sql_escape(dispatch_id)}' ORDER BY seq ASC LIMIT 500")
     kinds = {"dispatch.intent": ("dispatch", "prompt_xml"),
@@ -155,10 +165,12 @@ def session_context(dispatch_id):
     return out
 
 
-def dispatch_stats(dispatch_id, d):
+def dispatch_stats(dispatch_id, d, plane=None):
     """Terminal statistics (feature 26), computed from the ledger:
     event counts by class and wall-clock duration."""
-    rows = PLANE.rows(
+    if plane is None:
+        plane = PLANE
+    rows = plane.rows(
         "SELECT event_class, count(*) FROM events "
         f"WHERE dispatch_id='{sql_escape(dispatch_id)}' GROUP BY event_class")
     counts = {r[0]: int(r[1]) for r in rows}
@@ -176,7 +188,7 @@ def dispatch_stats(dispatch_id, d):
             "duration_s": duration}
 
 
-def _dispatch_meta(d):
+def _dispatch_meta(d, plane=None):
     """(priority, required_capabilities) for a dispatch record: from
     the record when present, else read back from the intent event
     (the record is rebuilt from the dispatches table on boot, which
@@ -188,8 +200,10 @@ def _dispatch_meta(d):
     # ("normal", []), which would let an incapable seat claim a
     # capability-gated dispatch. Refuse until meta is readable;
     # cache only a successfully read intent payload.
+    if plane is None:
+        plane = PLANE
     try:
-        rows = PLANE.rows(
+        rows = plane.rows(
             "SELECT payload FROM events WHERE dispatch_id='"
             + sql_escape(d["dispatch_id"])
             + "' AND event_class='dispatch.intent' "
@@ -211,7 +225,7 @@ def _dispatch_meta(d):
     return priority, caps
 
 
-def _dispatch_fulfilment(d):
+def _dispatch_fulfilment(d, plane=None):
     """Fulfilment surface for a dispatch (SEAT-CONTRACT §8): from the
     record when present, else from the dispatch.intent payload
     (tool_surface='kanbanos' => fulfilment='kanbanos-session')."""
@@ -219,10 +233,15 @@ def _dispatch_fulfilment(d):
         return d["fulfilment"]
     if d.get("tool_surface") == "kanbanos":
         return "kanbanos-session"
+    if plane is None:
+        plane = PLANE
     try:
-        rows = PLANE.rows(
+        # F-20: escape like _dispatch_meta/_claim_token_hash — a
+        # crafted dispatch_id (e.g. a DB row load_cache admitted)
+        # must not break out of the SQL string literal.
+        rows = plane.rows(
             "SELECT payload FROM events WHERE dispatch_id='"
-            + d["dispatch_id"]
+            + sql_escape(d["dispatch_id"])
             + "' AND event_class='dispatch.intent' "
               "ORDER BY seq ASC LIMIT 1")
         if rows:
@@ -255,18 +274,27 @@ def hourly_count():
     return n
 
 
-def transition(d, status=None, stage=None, **fields):
+def transition(d, status=None, stage=None, plane=None, **fields):
+    # F-30: emit job.stage BEFORE persisting; on any failure restore
+    # the in-memory record so a persisted-but-errored state change
+    # (or an errored-but-persisted one) is never left behind.
+    _old = dict(d)
     if status:
         d["status"] = status
     if stage:
         d["stage"] = stage
     d.update(fields)
-    d["version"] = int(d["version"]) + 1
+    d["version"] = int(_old["version"]) + 1
     d["updated_at"] = now_iso()
-    persist_dispatch(d)
-    emit_event(d["dispatch_id"], "job.stage", "bridge",
-               {"status": d["status"], "stage": d["stage"],
-                "version": d["version"]})
+    try:
+        emit_event(d["dispatch_id"], "job.stage", "bridge",
+                   {"status": d["status"], "stage": d["stage"],
+                    "version": d["version"]})
+        persist_dispatch(d, plane=plane)
+    except Exception:
+        d.clear()
+        d.update(_old)
+        raise
     return d
 
 
@@ -326,7 +354,7 @@ class ProviderService:
         surface, readable by the operator, with the refusal count."""
         refusals = None
         try:
-            rows = PLANE.rows(
+            rows = self._plane().rows(
                 "SELECT count(*) FROM receipts WHERE outcome='refused'")
             refusals = int(rows[0][0])
         except Exception:  # noqa: BLE001
@@ -388,8 +416,8 @@ class ProviderService:
                        "kill_switch_engaged": kill_switch_engaged()},
             "auth": "tailnet + bridge token (no API key)",
             "transport": {"mode": "reverse-dial",
-                          "endpoint": LINK.endpoint() if LINK else None,
-                          "link_state": getattr(LINK, "state", None) if LINK else None,
+                          "endpoint": self._link().endpoint() if self._link() else None,
+                          "link_state": getattr(self._link(), "state", None) if self._link() else None,
                           "note": "The bridge dials OUT to the KanbanOS "
                                   "endpoint on the Mac (Ove 2026-12-21 03:17): "
                                   "this VM's Tailscale client is outbound-"
@@ -627,11 +655,11 @@ class ProviderService:
                 raise Refusal("GATE_REFUSAL",
                               f"dispatch not claimable: status {d['status']} "
                               f"(claimed_by {d['claimed_by'] or 'none'})")
-            if _dispatch_fulfilment(d) == "kanbanos-session":
+            if _dispatch_fulfilment(d, plane=self._plane()) == "kanbanos-session":
                 raise Refusal("GATE_REFUSAL",
                               "dispatch fulfilment=kanbanos-session is "
                               "never offered to a Muse seat (SEAT-CONTRACT §8)")
-            _prio, req_caps = _dispatch_meta(d)
+            _prio, req_caps = _dispatch_meta(d, plane=self._plane())
             caps = _effective_caps(body)
             missing = [c for c in req_caps if c not in caps]
             if missing:
@@ -639,11 +667,12 @@ class ProviderService:
                     "CAPABILITY_MISMATCH",
                     f"seat lacks required capabilities: "
                     f"{', '.join(missing)}", 403)
-            token = _issue_claim(d, seat_id)
+            token = _issue_claim(d, seat_id, plane=self._plane())
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": "CLAIMED", "claimed_by": seat_id,
                      "claim_token": token,
-                     "context_prompts": session_context(dispatch_id)}
+                     "context_prompts": session_context(
+                         dispatch_id, plane=self._plane())}
 
 
     def _claim_next(self, principal, body):
@@ -667,14 +696,15 @@ class ProviderService:
                     "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
             queued = [d for d in CACHE.values()
                       if d["status"] == "QUEUED"
-                      and _dispatch_fulfilment(d) != "kanbanos-session"]
+                      and _dispatch_fulfilment(
+                          d, plane=self._plane()) != "kanbanos-session"]
             # F-15: skip candidates whose meta is unreadable
             # (fail-closed still applies to _claim for that one
             # dispatch) instead of aborting the whole claim-next.
             _scored = []
             for _d in queued:
                 try:
-                    _queued_meta = _dispatch_meta(_d)
+                    _queued_meta = _dispatch_meta(_d, plane=self._plane())
                 except Refusal:
                     continue
                 _scored.append((rank.get(_queued_meta[0], 1),
@@ -685,14 +715,14 @@ class ProviderService:
             for d in queued:
                 _prio, req_caps = _meta_by_id[d["dispatch_id"]]
                 if all(c in caps for c in req_caps):
-                    token = _issue_claim(d, seat_id)
+                    token = _issue_claim(d, seat_id, plane=self._plane())
                     return 200, {"outcome": "ok",
                                  "dispatch_id": d["dispatch_id"],
                                  "status": "CLAIMED", "claimed_by": seat_id,
                                  "claim_token": token,
                                  "priority": _prio,
                                  "context_prompts": session_context(
-                                     d["dispatch_id"])}
+                                     d["dispatch_id"], plane=self._plane())}
             raise Refusal(
                 "GATE_REFUSAL",
                 "no claimable dispatch (queue empty or capabilities "
@@ -712,14 +742,15 @@ class ProviderService:
             if not seat_id or seat_id != d["claimed_by"]:
                 raise Refusal("GATE_REFUSAL",
                               "only the claiming seat may release")
-            _check_claim_token(d, body)
+            _check_claim_token(d, body, plane=self._plane())
             if d["status"] in TERMINAL_STATES:
                 raise Refusal("GATE_REFUSAL",
                               f"dispatch is terminal ({d['status']})")
             if d["status"] == "QUEUED":
                 raise Refusal("GATE_REFUSAL", "dispatch is not claimed")
             transition(d, status="QUEUED", stage="released",
-                       claimed_by="", claim_token_hash="")
+                       claimed_by="", claim_token_hash="",
+                       plane=self._plane())
             emit_event(dispatch_id, "seat.released", seat_id,
                        {"reason": str(body.get("reason", ""))[:200]})
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
@@ -734,7 +765,7 @@ class ProviderService:
         if not seat_id or seat_id != d["claimed_by"]:
             raise Refusal("GATE_REFUSAL",
                           "only the claiming seat may write to this dispatch")
-        _check_claim_token(d, body)
+        _check_claim_token(d, body, plane=self._plane())
         if d["status"] in TERMINAL_STATES:
             raise Refusal("GATE_REFUSAL",
                           f"dispatch is terminal ({d['status']})")
@@ -828,7 +859,8 @@ class ProviderService:
             # envelope/NATS), no transition has been persisted.
             ev = emit_event(dispatch_id, cls, d["claimed_by"], payload)
             if d["status"] == "CLAIMED":
-                transition(d, status="RUNNING", stage="running")
+                transition(d, status="RUNNING", stage="running",
+                           plane=self._plane())
         return 201, {"outcome": "ok", "dispatch_id": dispatch_id, **ev}
 
 
@@ -918,7 +950,7 @@ class ProviderService:
                     400)
             # Dedupe (feature 30): identical question text already
             # OPEN on this dispatch returns the existing hitl_id.
-            dup = PLANE.rows(
+            dup = self._plane().rows(
                 "SELECT hitl_id FROM hitl WHERE dispatch_id="
                 f"'{dispatch_id}' AND status='OPEN' AND question="
                 f"'{sql_escape(question)}' LIMIT 1")
@@ -944,12 +976,13 @@ class ProviderService:
             options = body.get("options") or []
             if questions:
                 options = {"questions": questions, "options": options}
-            PLANE.query(
+            self._plane().query(
                 "INSERT INTO hitl VALUES ("
                 f"'{sql_escape(hitl_id)}','{sql_escape(dispatch_id)}','{sql_escape(question)}',"
                 f"'{sql_escape(json.dumps(options))}','OPEN','',"
                 f"'{now_iso()}','','')", database=DB_NAME)
-            transition(d, status="WAITING_HITL", stage="hitl")
+            transition(d, status="WAITING_HITL", stage="hitl",
+                       plane=self._plane())
             ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
                             {"hitl_id": hitl_id, "question": question,
                              "question_xml": question_xml,
@@ -981,7 +1014,7 @@ class ProviderService:
                 413)
         with STORE_LOCK:
             d = self._dispatch_or_404(dispatch_id)
-            rows = PLANE.rows(
+            rows = self._plane().rows(
                 "SELECT status, question, asked_at, options, answer "
                 "FROM hitl WHERE hitl_id="
                 f"'{sql_escape(hitl_id)}' AND dispatch_id='{sql_escape(dispatch_id)}'")
@@ -996,7 +1029,7 @@ class ProviderService:
                     asked_ts = None
                 if asked_ts is not None and \
                         time.time() > asked_ts + HITL_TIMEOUT_S:
-                    PLANE.query(
+                    self._plane().query(
                         "UPDATE hitl SET status='EXPIRED' WHERE hitl_id="
                         f"'{sql_escape(hitl_id)}'", database=DB_NAME)
                     emit_event(dispatch_id, "hitl.expired", "bridge",
@@ -1043,7 +1076,7 @@ class ProviderService:
                                  answer.encode()).hexdigest(),
                              "channel": str(body.get("_channel", "http"))})
             write_audit(principal, "hitl_answer", dispatch_id, hitl_id)
-            PLANE.query(
+            self._plane().query(
                 "UPDATE hitl SET status='ANSWERED', "
                 f"answer='{sql_escape(answer)}', answered_at='{answered_at}', "
                 f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}'",
@@ -1051,11 +1084,12 @@ class ProviderService:
             if d["status"] == "WAITING_HITL":
                 # F-6: resume only when no other OPEN hitl remains
                 # on this dispatch (this one is now ANSWERED).
-                _open = PLANE.rows(
+                _open = self._plane().rows(
                     "SELECT count(*) FROM hitl WHERE dispatch_id="
                     f"'{sql_escape(dispatch_id)}' AND status='OPEN'")
                 if not _open or int(_open[0][0]) == 0:
-                    transition(d, status="RUNNING", stage="hitl-answered")
+                    transition(d, status="RUNNING", stage="hitl-answered",
+                               plane=self._plane())
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, **ev}
 
@@ -1116,26 +1150,70 @@ class ProviderService:
             merged[qid] = text
         complete = all(str(q["id"]) in merged for q in questions)
         answered_at = now_iso()
-        # F-5: emit BEFORE audit/UPDATE (as the single-answer path):
-        # a failed emit leaves the hitl OPEN/retryable, never
-        # ANSWERED-and-lost.
+        # F-23: pre-validate EVERY envelope before the first emit,
+        # and dedupe against partials/final already on the stream
+        # (a prior attempt may have emitted some before failing) —
+        # a retry then re-emits nothing and leaves no orphan
+        # partials ahead of the merged UPDATE.
+        _payloads = [(qid, {"hitl_id": hitl_id, "question_id": qid,
+                             "answer": text, "answer_xml": answer_xml,
+                             "answered_by": principal,
+                             "answer_sha256": hashlib.sha256(
+                                 text.encode()).hexdigest(),
+                             "channel": channel})
+                     for qid, text, answer_xml in pending]
+        _final = {"hitl_id": hitl_id, "answers": merged,
+                  "answered_by": principal, "answered_at": answered_at,
+                  "channel": channel}
+        try:
+            for _qid, _pl in _payloads:
+                xml_event_envelope(dispatch_id, "hitl.answer.partial",
+                                   principal, 0, answered_at, _pl)
+            if complete:
+                xml_event_envelope(dispatch_id, "hitl.answer", principal,
+                                   0, answered_at, _final)
+        except PromptStructureError as e:
+            raise Refusal(
+                "UPSTREAM_ERROR",
+                f"HITL answer refused by the XML structuring hook: {e}", 400)
+        _seen = set()
+        try:
+            for _r in self._plane().rows(
+                    "SELECT payload FROM events WHERE dispatch_id='"
+                    f"{sql_escape(dispatch_id)}' AND "
+                    "event_class='hitl.answer.partial' ORDER BY seq ASC"):
+                _p = json.loads(_r[0])
+                _seen.add((_p.get("question_id"), _p.get("answer_sha256")))
+        except Exception:  # noqa: BLE001 — dedupe is best-effort
+            pass
+        # F-5: emit BEFORE audit/UPDATE: a failed emit/update leaves
+        # the hitl OPEN/retryable, never ANSWERED-and-lost.
         ev = {}
-        for qid, text, answer_xml in pending:
-            ev = emit_event(
-                dispatch_id, "hitl.answer.partial", principal,
-                {"hitl_id": hitl_id, "question_id": qid, "answer": text,
-                 "answer_xml": answer_xml, "answered_by": principal,
-                 "answer_sha256": hashlib.sha256(
-                     text.encode()).hexdigest(), "channel": channel})
+        for qid, _pl in _payloads:
+            if (qid, _pl["answer_sha256"]) in _seen:
+                continue
+            ev = emit_event(dispatch_id, "hitl.answer.partial",
+                            principal, _pl)
         if complete:
-            ev = emit_event(
-                dispatch_id, "hitl.answer", principal,
-                {"hitl_id": hitl_id, "answers": merged,
-                 "answered_by": principal, "answered_at": answered_at,
-                 "channel": channel})
+            _found = None
+            try:
+                for _r in self._plane().rows(
+                        "SELECT seq, payload, ts FROM events WHERE "
+                        f"dispatch_id='{sql_escape(dispatch_id)}' AND "
+                        "event_class='hitl.answer' ORDER BY seq DESC "
+                        "LIMIT 500"):
+                    _p = json.loads(_r[1])
+                    if _p.get("hitl_id") == hitl_id \
+                            and _p.get("answers") == merged:
+                        _found = {"seq": int(_r[0]), "ts": _r[2]}
+                        break
+            except Exception:  # noqa: BLE001
+                pass
+            ev = _found or emit_event(
+                dispatch_id, "hitl.answer", principal, _final)
         write_audit(principal, "hitl_answer", dispatch_id, hitl_id)  # F-9
         if complete:
-            PLANE.query(
+            self._plane().query(
                 "UPDATE hitl SET status='ANSWERED', "
                 f"answer='{sql_escape(json.dumps(merged))}', "
                 f"answered_at='{answered_at}', "
@@ -1143,7 +1221,7 @@ class ProviderService:
                 f"WHERE hitl_id='{sql_escape(hitl_id)}'",
                 database=DB_NAME)
         else:
-            PLANE.query(
+            self._plane().query(
                 "UPDATE hitl SET "
                 f"answer='{sql_escape(json.dumps(merged))}' "
                 f"WHERE hitl_id='{sql_escape(hitl_id)}'",
@@ -1151,11 +1229,12 @@ class ProviderService:
         if complete:
             if d["status"] == "WAITING_HITL":
                 # F-6: resume only when no other OPEN hitl remains.
-                _open = PLANE.rows(
+                _open = self._plane().rows(
                     "SELECT count(*) FROM hitl WHERE dispatch_id="
                     f"'{sql_escape(dispatch_id)}' AND status='OPEN'")
                 if not _open or int(_open[0][0]) == 0:
-                    transition(d, status="RUNNING", stage="hitl-answered")
+                    transition(d, status="RUNNING", stage="hitl-answered",
+                               plane=self._plane())
             return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                          "hitl_id": hitl_id, "complete": True, **ev}
         return 200, {"outcome": "partial", "dispatch_id": dispatch_id,
@@ -1194,16 +1273,17 @@ class ProviderService:
             # F-5: emit dispatch.stats FIRST so the stored stats (and
             # the load_cache recovery payload) count that event;
             # stats/summary_xml ride the transition into CACHE.
-            stats = dispatch_stats(dispatch_id, d)
+            stats = dispatch_stats(dispatch_id, d, plane=self._plane())
             emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
                        {**stats,
                         "summary_xml": summary_xml_s})
-            stats = dispatch_stats(dispatch_id, d)
+            stats = dispatch_stats(dispatch_id, d, plane=self._plane())
             _done = {"stats": stats}
             if summary_xml_s is not None:
                 _done["summary_xml"] = summary_xml_s
             transition(d, status=outcome.upper(), stage="done",
-                       completed_at=now_iso(), summary=summary, **_done)
+                       completed_at=now_iso(), summary=summary,
+                       plane=self._plane(), **_done)
             try:
                 (RUN / "seat-claims" / (re.sub(
                     r"[^A-Za-z0-9_-]", "_", dispatch_id) + ".token")).unlink()
@@ -1223,6 +1303,7 @@ class ProviderService:
                               f"dispatch is terminal ({d['status']})")
             transition(d, status="CANCELLED", stage="cancelled",
                        completed_at=now_iso(),
+                       plane=self._plane(),
                        summary=str(body.get("reason", "cancelled by caller"))[:1000])
             write_audit(principal, "cancel", dispatch_id,
                         str(body.get("reason", ""))[:200])
@@ -1242,7 +1323,7 @@ class ProviderService:
             raise Refusal("UPSTREAM_ERROR",
                           "dispatch_id and detail are required", 400)
         conflict_id = "cnf-" + uuid.uuid4().hex[:12]
-        PLANE.query(
+        self._plane().query(
             "INSERT INTO conflicts VALUES ("
             f"'{conflict_id}','{sql_escape(dispatch_id)}',"
             f"'{sql_escape(detail)}','{principal}','{now_iso()}')",

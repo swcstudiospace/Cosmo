@@ -43,11 +43,13 @@ class PromptStructureError(ValueError):
 
 
 def _xesc(s):
-    return _xml_escape(str(s))
+    # F-27: a literal CR is normalised to LF by XML parsers; the
+    # character reference &#13; survives parse-back as a real CR.
+    return _xml_escape(str(s)).replace("\r", "&#13;")
 
 
 def _xattr(s):
-    return _xml_escape(str(s), {'"': "&quot;"})
+    return _xml_escape(str(s), {'"': "&quot;"}).replace("\r", "&#13;")
 
 
 def _xml_check_representable(text, what):
@@ -73,8 +75,12 @@ def _xml_check_value(value, what):
 
 def _cdata(text):
     # Split a literal ]]> across CDATA sections so a real XML parser
-    # returns the exact original bytes.
-    return "<![CDATA[" + text.replace("]]>", "]]]]><![CDATA[>") + "]]>"
+    # returns the exact original bytes. F-27: CR/CRLF inside CDATA
+    # is normalised to LF by parsers, so close the section and emit
+    # &#13; outside it (character references are not normalised).
+    text = text.replace("]]>", "]]]]><![CDATA[>")
+    text = text.replace("\r", "]]>&#13;<![CDATA[")
+    return "<![CDATA[" + text + "]]>"
 
 
 def _first_line(text, cap=200):
@@ -254,21 +260,59 @@ def _xml_schema():
     return _XML_SCHEMA
 
 
+def _markup_declares_dtd(text):
+    """Markup-aware scan (F-28): walk the document respecting
+    CDATA sections, comments, PIs and quoted attribute values, so
+    a <!DOCTYPE/<!ENTITY inside CDATA or a comment cannot desync
+    the scan and hide a real declaration (or vice versa)."""
+    i, n = 0, len(text)
+    while i < n:
+        if text.startswith("<![CDATA[", i):
+            j = text.find("]]>", i + 9)
+            i = n if j < 0 else j + 3
+        elif text.startswith("<!--", i):
+            j = text.find("-->", i + 4)
+            i = n if j < 0 else j + 3
+        elif text.startswith("<?", i):
+            j = text.find("?>", i + 2)
+            i = n if j < 0 else j + 2
+        elif text[i] == "<":
+            if re.match(r"<!\s*(DOCTYPE|ENTITY)", text[i:], re.I):
+                return True
+            j, quote = i + 1, ""
+            while j < n:
+                ch = text[j]
+                if quote:
+                    if ch == quote:
+                        quote = ""
+                elif ch in "\"'":
+                    quote = ch
+                elif ch == ">":
+                    break
+                j += 1
+            i = j + 1
+        else:
+            i += 1
+    return False
+
+
 def _safe_parse(xml_text):
     """Parse untrusted XML with entities/DTD expansion disabled
     (F-15): no network, no entity resolution, DTDs rejected."""
-    # F-18: scan only markup outside CDATA/comments — a literal
-    # <!DOCTYPE inside the CDATA <raw> section is verbatim prompt
-    # text, safely encoded, not a real DTD.
-    _scan = re.sub(r"<!\[CDATA\[.*?\]\]>", "", str(xml_text), flags=re.S)
-    _scan = re.sub(r"<!--.*?-->", "", _scan, flags=re.S)
-    if re.search(r"<!\s*(DOCTYPE|ENTITY)", _scan, re.I):
+    # F-18/F-28: regex-stripping CDATA/comments can be desynced by
+    # crafted nesting and hide a real DOCTYPE; use the markup-aware
+    # scan above plus a parser-level check (docinfo.doctype) after
+    # parsing with DTD loading/entities disabled.
+    if _markup_declares_dtd(str(xml_text)):
         raise PromptStructureError("XML DTD/entity declarations are refused")
     from lxml import etree
     parser = etree.XMLParser(resolve_entities=False, no_network=True,
                              load_dtd=False, dtd_validation=False,
                              huge_tree=False)
-    return etree.fromstring(xml_text.encode(), parser=parser)
+    doc = etree.fromstring(str(xml_text).encode(), parser=parser)
+    if doc.getroottree().docinfo.doctype:
+        raise PromptStructureError("XML DTD/entity declarations are refused")
+    return doc
 
 
 def validate_prompt_xml(xml_text):
