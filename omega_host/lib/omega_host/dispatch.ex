@@ -44,14 +44,32 @@ defmodule OmegaHost.Dispatch do
   below are faithful Elixir ports of
   `session-provider/src/muse_session_provider/xml_hooks.py`; the
   test suite pins them against reference vectors produced by the
-  Python code itself. Two provider legs are NOT replicated, by
-  construction, and are named here rather than silently dropped:
-  the XSD validation leg of `structure_prompt` (the port keeps the
-  parse-back check — the produced bytes are identical, which is
-  what consumers parse) and the HTTP-layer legs that have no
-  host-side meaning (principal auth, the bridge-process kill
-  switch file and the reverse-dial link lag check — the host
-  originates in-plane, there is no link to lag).
+  Python code itself. The XSD validation leg of `structure_prompt`
+  is NOT replicated (the port keeps the parse-back check — the
+  produced bytes are identical, which is what consumers parse).
+  The HTTP-layer legs ARE replicated host-side: origination
+  requires an explicit caller identity (never a hardcoded
+  impersonation), wonder requires a caller-supplied reason, and a
+  host kill switch (app env `:kill_switch_path`, env
+  `OMEGA_DISPATCH_KILL_SWITCH`, or that file's presence) refuses
+  origination before any write.
+
+  Atomicity/bounds honesty: the ledger row and the JetStream copy
+  live in two stores and cannot be atomic. Origination therefore
+  (a) derives `dispatch_id` deterministically from the
+  idempotency key, so a retry on any host targets the same id
+  instead of minting a second distinct work order, (b) never
+  deletes an event row (or the dispatch row) once a publish has
+  been acked or its outcome is ambiguous (e.g. a client timeout
+  after a server-side publish) — those rows are preserved for
+  reconciliation and a same-key retry returns the original id,
+  and (c) only rolls back rows that were never published.
+  Counts are read from the shared ledger table, so external
+  writers are counted; the origination lock serializes this
+  host's check-then-act only — simultaneous writers on other
+  hosts can still race the bounds between count and insert
+  (deterministic ids keep such a race to one dispatch_id per
+  idempotency key, never two distinct work orders).
   """
 
   alias OmegaHost.Continuum.{Flow, Ledger}
@@ -62,7 +80,9 @@ defmodule OmegaHost.Dispatch do
   @max_prompt_bytes 65_536
   @in_flight_states ["QUEUED", "CLAIMED", "RUNNING", "WAITING_HITL"]
   @roster_seats ["ember", "wonder", "haiku", "spark"]
-  @caller "operator"
+  @max_idempotency_key_bytes 128
+  @max_caller_bytes 64
+  @aedt_offset_seconds 11 * 3600
   @contract_version "1.0.0"
 
   def max_in_flight, do: @max_in_flight
@@ -78,31 +98,70 @@ defmodule OmegaHost.Dispatch do
   `task` the work-order text, `idempotency_key` the caller's
   dedupe key. Returns `{:ok, receipt}` or `{:error, reason}`.
   """
-  def originate(seat, task, idempotency_key) do
-    with :ok <- validate(seat, task, idempotency_key),
-         :ok <- require_ledger() do
-      # Serialize origination in-process: the idempotency lookup and
-      # both bound counts are check-then-act reads over separate
-      # Ledger queries, so without this lock concurrent request
-      # processes could all pass the checks against the same
-      # snapshot and exceed the bounds (or duplicate one key).
-      with_origination_lock(fn -> do_originate(seat, task, String.trim(idempotency_key)) end)
+  def originate(seat, task, idempotency_key, opts \\ []) do
+    with :ok <- require_ledger(),
+         :ok <- check_kill_switch(),
+         {:ok, caller} <- validate_caller(Keyword.get(opts, :caller) || Keyword.get(opts, :principal)),
+         :ok <- validate(seat, task, idempotency_key, caller, opts) do
+      idem = String.trim(idempotency_key)
+      reason = reason_for(seat, opts)
+
+      # Serialize this host's check-then-act (idempotency + bounds)
+      # only for the ledger phase; JetStream publishes run AFTER
+      # the lock is released so a slow publish cannot stall every
+      # other origination.
+      with_origination_lock(fn -> prepare_origination(seat, task, idem, caller, reason) end)
     end
   end
 
+  defp reason_for("wonder", opts), do: String.trim(to_string(Keyword.get(opts, :reason) || ""))
+  defp reason_for(_seat, opts), do: String.trim(to_string(Keyword.get(opts, :reason) || ""))
+
+  @doc "Host kill switch: env `OMEGA_DISPATCH_KILL_SWITCH=1`/path or app-env `:kill_switch_path` file present refuses origination."
+  def check_kill_switch do
+    path =
+      System.get_env("OMEGA_DISPATCH_KILL_SWITCH_PATH") ||
+        (:omega_host |> Application.get_env(__MODULE__, []) |> Keyword.get(:kill_switch_path))
+
+    env_off = System.get_env("OMEGA_DISPATCH_KILL_SWITCH") in ["1", "true"]
+
+    if env_off or (is_binary(path) and path != "" and File.exists?(Path.expand(path))) do
+      {:error, "dispatch: origination kill switch is engaged on this host — no work order was originated"}
+    else
+      :ok
+    end
+  end
+
+  defp validate_caller(caller) when is_binary(caller) do
+    caller = String.trim(caller)
+
+    if caller != "" and byte_size(caller) <= @max_caller_bytes and
+         Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._-]*$/, caller) do
+      {:ok, caller}
+    else
+      {:error, "dispatch: caller (principal identity) is required, <=#{@max_caller_bytes} bytes, [A-Za-z0-9._-] — origination never defaults to a hardcoded caller"}
+    end
+  end
+
+  defp validate_caller(_),
+    do: {:error, "dispatch: caller (principal identity) is required — origination never defaults to a hardcoded caller"}
+
   @lock_timeout_ms 30_000
-  @lock_retry_ms 25
 
   @doc false
   def with_origination_lock(fun) do
     lock = {__MODULE__.OriginationLock, node()}
 
-    case acquire_lock(lock, System.monotonic_time(:millisecond) + @lock_timeout_ms) do
+    case acquire_lock(lock, System.monotonic_time(:millisecond) + @lock_timeout_ms, 25) do
       :ok ->
         try do
           fun.()
         after
-          :global.del_lock(lock)
+          # Only release a lock still registered to this pid; if
+          # :global expired us (e.g. partition), the lock may now
+          # belong to another holder and must not be deleted.
+          owner = catch :global.whereis_name(elem(lock, 0))
+          if owner == self(), do: :global.del_lock(lock)
         end
 
       {:error, _} = error ->
@@ -110,7 +169,7 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  defp acquire_lock(lock, deadline) do
+  defp acquire_lock(lock, deadline, delay) do
     cond do
       :global.set_lock(lock) ->
         :ok
@@ -119,12 +178,14 @@ defmodule OmegaHost.Dispatch do
         {:error, "dispatch: origination lock timeout — another origination is in progress"}
 
       true ->
-        Process.sleep(@lock_retry_ms)
-        acquire_lock(lock, deadline)
+        Process.sleep(min(delay, 500) + :rand.uniform(25))
+        acquire_lock(lock, deadline, min(delay * 2, 500))
     end
   end
 
-  defp validate(seat, task, idempotency_key) do
+  defp validate(seat, task, idempotency_key, caller, opts) do
+    idem = if is_binary(idempotency_key), do: String.trim(idempotency_key), else: nil
+
     cond do
       seat not in @roster_seats ->
         {:error,
@@ -137,8 +198,23 @@ defmodule OmegaHost.Dispatch do
         {:error,
          "dispatch: task is #{byte_size(task)} bytes over the #{@max_prompt_bytes}-byte ceiling"}
 
-      not is_binary(idempotency_key) or String.trim(idempotency_key) == "" ->
+      match?({:error, _}, check_representable(task, "task")) ->
+        {:error, "dispatch: task contains characters that cannot be stored safely in the ledger (control/NUL/non-XML chars are refused)"}
+
+      not is_binary(idempotency_key) or idem in [nil, ""] ->
         {:error, "dispatch: idempotency_key is required"}
+
+      byte_size(idem) > @max_idempotency_key_bytes ->
+        {:error, "dispatch: idempotency_key exceeds #{@max_idempotency_key_bytes} bytes"}
+
+      not Regex.match?(~r/^[A-Za-z0-9][A-Za-z0-9._:\-]*$/, idem) ->
+        {:error, "dispatch: idempotency_key must match [A-Za-z0-9][A-Za-z0-9._:-]* (bounded charset; it is stored and queried on every origination)"}
+
+      seat == "wonder" and reason_for(seat, opts) == "" ->
+        {:error, "dispatch: the wonder (escalation-only) seat requires a caller-supplied reason — none is auto-generated"}
+
+      caller == nil ->
+        {:error, "dispatch: caller is required"}
 
       true ->
         :ok
@@ -154,26 +230,35 @@ defmodule OmegaHost.Dispatch do
     end
   end
 
-  defp do_originate(seat, task, idem) do
+  @doc "Deterministic dispatch_id from the idempotency key: retries on any host converge on one id, never a second distinct work order."
+  def dispatch_id_for_idempotency_key(idem) do
+    "dsp-" <> (:crypto.hash(:sha256, "dispatch:" <> idem) |> Base.encode16(case: :lower) |> String.slice(0, 24))
+  end
+
+  defp correlation_for_idempotency_key(idem) do
+    "corr-" <> (:crypto.hash(:sha256, "correlation:" <> idem) |> Base.encode16(case: :lower) |> String.slice(0, 12))
+  end
+
+  defp prepare_origination(seat, task, idem, caller, reason) do
     case find_by_idempotency_key(idem) do
       {:ok, %{"dispatch_id" => existing} = duplicate} ->
         note("duplicate_suppressed", "idempotency_key already originated #{existing}", duplicate["correlation_id"])
         {:ok, duplicate_receipt(duplicate)}
 
       {:ok, nil} ->
-        originate_fresh(seat, task, idem)
+        prepare_fresh(seat, task, idem, caller, reason)
 
       {:error, _} = error ->
         error
     end
   end
 
-  defp originate_fresh(seat, task, idem) do
+  defp prepare_fresh(seat, task, idem, caller, reason) do
     with {:ok, in_flight} <- count_in_flight(),
          :ok <- check_in_flight_bound(in_flight),
          {:ok, hourly} <- count_last_hour(),
          :ok <- check_hourly_bound(hourly) do
-      persist_and_publish(seat, task, idem)
+      persist_prepared(seat, task, idem, caller, reason)
     else
       {:refused, reason} ->
         note("refused", reason, "")
@@ -198,18 +283,18 @@ defmodule OmegaHost.Dispatch do
 
   defp check_hourly_bound(_n), do: :ok
 
-  defp persist_and_publish(seat, task, idem) do
-    dispatch_id = "dsp-" <> unique_hex()
-    correlation = "corr-" <> unique_hex()
+  defp persist_prepared(seat, task, idem, caller, reason) do
+    dispatch_id = dispatch_id_for_idempotency_key(idem)
+    correlation = correlation_for_idempotency_key(idem)
     ts = now_iso()
     title = task |> first_line_text() |> String.slice(0, 200)
-    reason = if seat == "wonder", do: "escalation seat requested by the dispatch caller (wonder is escalation-only; its reason is recorded at origination)", else: ""
+    Process.put({__MODULE__, dispatch_id, :published_seqs}, [])
 
     meta = %{
       "dispatch_id" => dispatch_id,
       "correlation_id" => correlation,
       "tier" => seat,
-      "caller" => @caller,
+      "caller" => caller,
       "title" => title,
       "reason" => reason,
       "board_ref" => ""
@@ -221,7 +306,7 @@ defmodule OmegaHost.Dispatch do
            "dispatch_id" => dispatch_id,
            "correlation_id" => correlation,
            "idempotency_key" => idem,
-           "caller" => @caller,
+           "caller" => caller,
            "title" => title,
            "tier" => seat,
            "reason" => reason,
