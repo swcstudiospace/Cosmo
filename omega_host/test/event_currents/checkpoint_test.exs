@@ -192,9 +192,11 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert {:error, :evidence_not_reverified} = Checkpoint.reverify_evidence(forged, "currents-ckpt-r1", nil)
 
     flipped = %{v | "verdict" => "pass", "outcome" => "pass"}
+    # The regression: consumer_seq fell to 50 against the same
+    # window [0, 100] the genuine pass proved — a 50-message gap.
     regressed = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 500, "consumer_seq" => 50},
                                           "observed" => %{"stream_seq" => 500, "consumer_seq" => 50},
-                                          "window_end" => 50, "receipt_id" => "currents-ckpt-r2"}))
+                                          "receipt_id" => "currents-ckpt-r2"}))
     assert regressed["verdict"] == "fail"
     assert {:error, :evidence_not_reverified} =
              Checkpoint.reverify_evidence(%{regressed | "verdict" => "pass", "outcome" => "pass"}, "currents-ckpt-r2", nil)

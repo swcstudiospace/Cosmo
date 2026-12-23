@@ -1229,7 +1229,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         {:refused, "evidence ref does not resolve", machine}
 
       true ->
-        case LandGuard.check(node_id, evidence_ref, guard_opts(opts)) do
+        case guard_check(node_id, evidence_ref, opts) do
           :ok ->
             cond do
               not outcome_bound?(node_id, evidence_ref, opts) ->
@@ -1245,7 +1245,6 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
           {:refused, why} ->
             {:refused, why, machine}
         end
-      end
     end
   end
 
@@ -1257,6 +1256,17 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   end
 
   defp currents_node?(_node_id), do: false
+
+  # F-49: a guard lookup failure (a raising policy/outcome seam) is
+  # a refusal — never an exception out of the LAND path, and never
+  # a silent downgrade to existence policy.
+  defp guard_check(node_id, evidence_ref, opts) do
+    LandGuard.check(node_id, evidence_ref, guard_opts(opts))
+  rescue
+    _ -> {:refused, "evidence guard could not be evaluated for node #{node_id}"}
+  catch
+    _, _ -> {:refused, "evidence guard could not be evaluated for node #{node_id}"}
+  end
 
   defp land_on_machine(machine, evidence_ref, at) do
     case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
@@ -1323,23 +1333,34 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               end)
 
             strict =
-              currents_epoch and outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
+              outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
                 (is_nil(outcome["artefact_ref"]) or outcome["artefact_ref"] == "" or outcome["artefact_ref"] == node_id) and
                 bound_ref?
 
-            (if currents_epoch,
-               do: strict,
-               else:
-                 Enum.all?(~w(node_id episode_id artefact_ref), fn field ->
-                   value = outcome[field]
-                   is_nil(value) or value == "" or value == node_id
-                 end)) and
+            loose =
+              Enum.all?(~w(node_id episode_id artefact_ref), fn field ->
+                value = outcome[field]
+                is_nil(value) or value == "" or value == node_id
+              end)
+
+            (if outcome_typed, do: strict, else: loose) and
               # F-62: an existing outcome row must be a verifier/gate pass
               # on every policy — existence policy only covers bare refs.
               outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"]
 
-          _ ->
+          :none ->
+            # A definitive "no outcome row": bare existence evidence
+            # never lands a currents epoch (F-1) and never satisfies
+            # an outcome-typed graph or an unknown policy.
             not outcome_typed and not policy_unknown and not currents_epoch
+
+          _unreadable ->
+            # The outcome store could not be read at all (plane
+            # disabled / lookup error): no row can be demanded or
+            # checked, so the pure existence behaviour applies —
+            # unless the graph is outcome-typed or the policy is
+            # unknown, which fail closed.
+            not outcome_typed and not policy_unknown
         end
     end
   end
