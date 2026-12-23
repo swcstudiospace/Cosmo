@@ -70,7 +70,7 @@ defmodule OmegaHostWeb.Layouts do
   end
 
   @doc """
-  The console layout (Wave 6): the Omega Prime console face's own
+  The console layout (Wave 6): the Cosmo console face's own
   chrome — brand, the four pages' navigation, and the flash group.
   The pages themselves are LiveViews over the host's live surfaces;
   this layout is deliberately self-styled (the tree has no asset
@@ -86,7 +86,7 @@ defmodule OmegaHostWeb.Layouts do
       <header class="cx-header">
         <div class="cx-brand">
           <span class="cx-brand-mark">Ω</span>
-          <span class="cx-brand-name">Omega Prime</span>
+          <span class="cx-brand-name">Cosmo</span>
           <span class="cx-brand-sub">console · rust + phoenix host</span>
         </div>
         <nav class="cx-nav">

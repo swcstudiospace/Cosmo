@@ -26,7 +26,7 @@ defmodule OmegaHostWeb.ContinuumLive do
     {:ok,
      socket
      |> assign(:active, :continuum)
-     |> assign(:page_title, "Continuum · Omega Prime Console")
+     |> assign(:page_title, "Continuum · Cosmo Console")
      |> load(params["graph"])}
   end
 

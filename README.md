@@ -1,20 +1,20 @@
-![Omega Prime banner](assets/banner.svg)
+![Cosmo banner](assets/banner.svg)
 
-[![ci](https://github.com/swcstudiospace/Omega-Prime/actions/workflows/ci.yml/badge.svg)](https://github.com/swcstudiospace/Omega-Prime/actions/workflows/ci.yml)
-[![host-ci](https://github.com/swcstudiospace/Omega-Prime/actions/workflows/host-ci.yml/badge.svg)](https://github.com/swcstudiospace/Omega-Prime/actions/workflows/host-ci.yml)
+[![ci](https://github.com/swcstudiospace/Cosmo/actions/workflows/ci.yml/badge.svg)](https://github.com/swcstudiospace/Cosmo/actions/workflows/ci.yml)
+[![host-ci](https://github.com/swcstudiospace/Cosmo/actions/workflows/host-ci.yml/badge.svg)](https://github.com/swcstudiospace/Cosmo/actions/workflows/host-ci.yml)
 [![license](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
-# Omega Prime
+# Cosmo
 
-Omega Prime is a **Super Intelligence**: a long-running intelligence that
+Cosmo is a **Super Intelligence**: a long-running intelligence that
 maintains software and communities, moves through a **Graph Phase
 Continuum** (persisted, append-only graph-of-phases state — the state
 moves, the continuum does not), and improves itself under evidence —
 it forges new tools and skills, learns lessons from outcomes, and
 suggests its own next work.
 
-It is no longer a Python program. The Python build that carried Omega
-Prime until 2026-12-23 was **shelved whole** — archived, recallable in
+It is no longer a Python program. The Python build that carried the project
+until 2026-12-23 was **shelved whole** — archived, recallable in
 one checkout, and removed from this branch. See
 [ARCHIVE.md](ARCHIVE.md) for the recall path.
 

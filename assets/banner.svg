@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="Omega Prime banner" aria-labelledby="banner-title banner-desc">
-  <title id="banner-title">Omega Prime banner</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="Cosmo banner" aria-labelledby="banner-title banner-desc">
+  <title id="banner-title">Cosmo banner</title>
   <desc id="banner-desc">Teal-to-violet hexagonal node mark beside the words OMEGA PRIME, the tagline One Grok programming bot., and the line Hermes and Omp behavior ports, one Python process.</desc>
   <defs>
     <linearGradient id="edge" x1="0" y1="0" x2="1" y2="1">
