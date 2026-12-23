@@ -41,8 +41,13 @@ defmodule OmegaHost.Continuum.Ledger do
     # contract — not as a File.Error through callers that expect
     # tuples (e.g. the data-mesh enabled-plane paths).
     case path |> Path.expand() |> File.read() do
-      {:ok, contents} -> String.trim(contents)
-      {:error, _} -> ""
+      {:ok, contents} ->
+        case String.trim(contents) do
+          "" -> {:error, {:missing_databend_password, path}}
+          pw -> {:ok, pw}
+        end
+
+      {:error, reason} -> {:error, {:missing_databend_password, path, reason}}
     end
   end
 
@@ -70,6 +75,7 @@ defmodule OmegaHost.Continuum.Ledger do
   end
 
   defp do_query(sql) do
+    with {:ok, pw} <- password() do
     body =
       Jason.encode!(%{
         sql: sql,
@@ -78,7 +84,7 @@ defmodule OmegaHost.Continuum.Ledger do
       })
 
     headers = [
-      {~c"authorization", "Basic " <> Base.encode64(user() <> ":" <> password())},
+      {~c"authorization", "Basic " <> Base.encode64(user() <> ":" <> pw)},
       {~c"content-type", ~c"application/json"}
     ]
 
@@ -105,6 +111,7 @@ defmodule OmegaHost.Continuum.Ledger do
 
       {:error, reason} ->
         {:error, {:transport, reason}}
+    end
     end
   end
 

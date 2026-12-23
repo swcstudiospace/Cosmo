@@ -107,7 +107,7 @@ defmodule OmegaHost.DataMesh do
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
     if String.contains?(segment, "/") or segment in [".", ".."] or
          String.contains?(segment, "..") or
-         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
+         not Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/, segment) do
       raise ArgumentError,
             "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
@@ -151,7 +151,7 @@ defmodule OmegaHost.DataMesh do
   # constructor alphabet; version parses from the final -v<n> (greedy).
   def valid_dataset_segment?(s) when is_binary(s) and s != "" do
     not String.contains?(s, "/") and s not in [".", ".."] and not String.contains?(s, "..") and
-      Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, s)
+      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/, s)
   end
 
   def valid_dataset_segment?(_), do: false
@@ -267,7 +267,7 @@ defmodule OmegaHost.DataMesh do
   defp secure_compare(a, b) do
     da = :crypto.hash(:sha256, a)
     db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
   rescue
     _ -> false
   end
@@ -356,17 +356,20 @@ defmodule OmegaHost.DataMesh do
   end
 
   defp permissive_registration_refusal(attrs, opts) when is_map(attrs) do
-    checks =
-      cond do
-        is_list(attrs["checks"]) -> attrs["checks"]
-        is_binary(attrs["contract_content"]) ->
-          case Jason.decode(attrs["contract_content"]) do
+    from_content =
+      case attrs["contract_content"] do
+        c when is_binary(c) ->
+          case Jason.decode(c) do
             {:ok, %{"checks" => checks}} when is_list(checks) -> checks
             _ -> []
           end
 
-        true -> []
+        _ ->
+          []
       end
+
+    direct = if is_list(attrs["checks"]), do: attrs["checks"], else: []
+    checks = from_content ++ direct
 
     if Certifier.permissive_contract?(checks) and not approval_authorized?(opts) do
       {:error,
@@ -453,19 +456,29 @@ defmodule OmegaHost.DataMesh do
   """
   def transition(node_id, event, opts \\ []) do
     type = event_type(event)
+    canonical = if is_map(event) and is_binary(type), do: Map.put(event, "type", type), else: event
 
     cond do
       type == "LAND" ->
         {:refused, "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
 
-      not land_authorized?(opts) ->
+      not (land_authorized?(opts) or registrar_authorized?(opts)) ->
         {:refused, "transition authorization required: a land/registrar credential is required for every data-mesh event"}
 
+      not Ledger.enabled?() ->
+        {:refused, "data-mesh ledger plane is disabled: registration/ownership cannot be verified"}
+
+      product_of(node_id) == nil ->
+        {:refused, "invalid data-mesh node #{inspect(node_id)}"}
+
+      match?({:ok, _}, Registry.fetch_product(product_of(node_id))) == false ->
+        {:refused, "data product #{inspect(product_of(node_id))} is not registered"}
+
       type == "BLOCK" ->
-        block(node_id, event["reason"] || event[:reason], opts)
+        block(node_id, canonical["reason"] || canonical[:reason], opts)
 
       true ->
-        Driver.transition(node_id, event)
+        Driver.transition(node_id, canonical)
     end
   end
 
@@ -489,7 +502,7 @@ defmodule OmegaHost.DataMesh do
   def block(node_id, reason, opts \\ [])
 
   def block(node_id, reason, opts) do
-    if land_authorized?(opts) do
+    if land_authorized?(opts) or registrar_authorized?(opts) do
       Driver.transition(node_id, %{"type" => "BLOCK", "reason" => reason})
     else
       {:refused, "block authorization required"}
@@ -577,7 +590,16 @@ defmodule OmegaHost.DataMesh do
                             {:ok, record} ->
                               case consume_evidence_ref(evidence_ref) do
                                 :ok -> {:ok, record}
-                                _ -> {:landed_cleanup_failed, record}
+                                _ ->
+                                  case LandGuard.outcome_id_from_ref(evidence_ref) do
+                                    id when is_binary(id) ->
+                                      case Certifier.revoke_outcome(id) do
+                                        :ok -> {:ok, record}
+                                        _ -> {:landed_cleanup_failed, record}
+                                      end
+
+                                    _ -> {:landed_cleanup_failed, record}
+                                  end
                               end
 
                             other ->
@@ -598,9 +620,13 @@ defmodule OmegaHost.DataMesh do
   end
 
   defp refuse_consuming_live(evidence_ref, why) do
-    case consume_evidence_ref(evidence_ref) do
-      :ok -> {:refused, why}
-      _ -> {:error, :revoke_failed}
+    if LandGuard.outcome_id_from_ref(evidence_ref) == nil do
+      {:refused, why}
+    else
+      case consume_evidence_ref(evidence_ref) do
+        :ok -> {:refused, why}
+        _ -> {:error, :revoke_failed}
+      end
     end
   end
 
@@ -859,8 +885,8 @@ defmodule OmegaHost.DataMesh do
       # keys with no content hash are omitted, not merged as nil.
       hash_opts =
         Keyword.merge(opts,
-          expected_data_hash: expected_hash_for(opts, :expected_data_hash, hash_content(input["data_content"])),
-          expected_schema_hash: expected_hash_for(opts, :expected_schema_hash, hash_content(input["schema_content"]))
+          expected_data_hash: if(Certifier.opt_present?(opts, :expected_data_hash), do: opts[:expected_data_hash]),
+          expected_schema_hash: if(Certifier.opt_present?(opts, :expected_schema_hash), do: opts[:expected_schema_hash])
         )
         |> drop_absent_expected(opts, :expected_data_hash)
         |> drop_absent_expected(opts, :expected_schema_hash)

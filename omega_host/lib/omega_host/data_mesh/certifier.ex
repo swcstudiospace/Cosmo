@@ -296,6 +296,7 @@ defmodule OmegaHost.DataMesh.Certifier do
     # F-3/F-12: a vacuous contract check (>= threshold <= 0 can never
     # fail a non-negative metric) certifies nothing — fail closed.
     failing = if Enum.any?(contract_checks, &vacuous_check?/1), do: failing ++ ["vacuous-contract-check"], else: failing
+    failing = if Enum.any?(contract_checks, &permissive_check?/1), do: failing ++ ["permissive-contract-check"], else: failing
     # F-34: a pass over contract checks requires trusted measurements;
     # unmeasured/untrusted values certify nothing (also covers checks
     # whose measured values happen to pass vacuously).
@@ -346,37 +347,36 @@ defmodule OmegaHost.DataMesh.Certifier do
   # F-1: when the schema declares required fields, every JSON data
   # row must carry them non-blank. No required fields / non-JSON data
   # (measurer domain) imposes no constraint here.
-  defp schema_rows_conform?(schema_content, data_content) when is_binary(schema_content) and is_binary(data_content) do
-    required = schema_required_fields(schema_content)
+  defp schema_rows_conform?(schema_content, data_content) when is_binary(schema_content) and is_binary(data_content) and schema_content != "" and data_content != "" do
+    case schema_required_fields(schema_content) do
+      :unparsable -> false
+      required when required == [] -> true
+      required ->
+        case data_rows(data_content) do
+          {:ok, rows} ->
+            rows != [] and
+              Enum.all?(rows, fn row ->
+                is_map(row) and row != %{} and
+                  Enum.all?(required, fn k ->
+                    Map.has_key?(row, k) and not (is_nil(row[k]) or (is_binary(row[k]) and String.trim(row[k]) == ""))
+                  end)
+              end)
 
-    if required == [] do
-      true
-    else
-      case data_rows(data_content) do
-        {:ok, rows} ->
-          rows != [] and
-            Enum.all?(rows, fn row ->
-              is_map(row) and
-                Enum.all?(required, fn k ->
-                  Map.has_key?(row, k) and not (is_nil(row[k]) or (is_binary(row[k]) and String.trim(row[k]) == ""))
-                end)
-            end)
-
-        _ ->
-          true
-      end
+          _ -> false
+        end
     end
   rescue
-    _ -> true
+    _ -> false
   end
 
-  defp schema_rows_conform?(_, _), do: true
+  defp schema_rows_conform?(_, _), do: false
 
   defp schema_required_fields(content) do
     case Jason.decode(content) do
       {:ok, %{"required" => req}} when is_list(req) -> Enum.filter(req, &is_binary/1)
       {:ok, %{"items" => %{"required" => req}}} when is_list(req) -> Enum.filter(req, &is_binary/1)
-      _ -> []
+      {:ok, _} -> []
+      _ -> :unparsable
     end
   end
 
@@ -405,11 +405,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       s when is_binary(s) and s != "" ->
         s
 
-      _ when Mix.env() == :prod ->
-        # F-5: in prod a durable secret is mandatory — fail closed
-        # (nil secret mints no valid proof) instead of silently
-        # accepting per-boot proofs minted without operator wiring.
-        # config/runtime.exs also refuses to boot prod unconfigured.
+      _ when Mix.env() == :prod or Ledger.enabled?() or not test_seams_allowed?() ->
         nil
 
       _ ->
@@ -569,7 +565,7 @@ defmodule OmegaHost.DataMesh.Certifier do
     da = :crypto.hash(:sha256, a)
     db = :crypto.hash(:sha256, b)
     Enum.zip(:binary.bin_to_list(da), :binary.bin_to_list(db))
-    |> Enum.reduce(0, fn {x, y}, acc -> :erlang.bxor(acc, :erlang.bxor(x, y)) end) == 0
+    |> Enum.reduce(0, fn {x, y}, acc -> :erlang.bor(acc, :erlang.bxor(x, y)) end) == 0
   rescue
     _ -> false
   end
@@ -686,8 +682,24 @@ defmodule OmegaHost.DataMesh.Certifier do
     # F-2/F-1: default_measurer/2 derives solely from publisher-supplied
     # content, so wiring it (even via app env, directly or through a
     # capturing wrapper) can never earn trust.
-    if default_measurer_fun?(fun), do: {nil, source}, else: {fun, source}
+    cond do
+      default_measurer_fun?(fun) -> {nil, source}
+      source == :app_env and anonymous_fun?(fun) -> {nil, source}
+      true -> {fun, source}
+    end
   end
+
+  defp anonymous_fun?(fun) when is_function(fun) do
+    case :erlang.fun_info(fun) do
+      info ->
+        name = to_string(info[:function] || "")
+        String.contains?(name, "-fun-") or String.starts_with?(name, "-")
+    end
+  rescue
+    _ -> true
+  end
+
+  defp anonymous_fun?(_), do: true
 
   defp default_literal_fun?(fun) when is_function(fun) do
     case :erlang.fun_info(fun) do
@@ -737,21 +749,29 @@ defmodule OmegaHost.DataMesh.Certifier do
   independent trusted measurer instead.
   """
   def default_measurer(data, checks) when is_binary(data) and data != "" do
-    # F-7: short-TTL single-entry memo — derive_measurements/3 probes
-    # with default_measurer/2 after a wrapper measurer already ran it
-    # on the same data; reuse that computation instead of re-parsing.
-    key = {:crypto.hash(:sha256, data), :crypto.hash(:sha256, :erlang.term_to_binary(checks))}
+    key =
+      try do
+        {:crypto.hash(:sha256, data), :crypto.hash(:sha256, :erlang.term_to_binary(checks))}
+      rescue
+        _ -> nil
+      end
 
-    case measure_cache_get(key) do
-      {:ok, result} ->
-        result
+    result =
+      case key && measure_cache_get(key) do
+        {:ok, result} -> result
+        _ -> compute_default_measurer(data, checks)
+      end
 
-      :miss ->
-        result = compute_default_measurer(data, checks)
-        measure_cache_put(key, result)
-        result
-    end
+    if key && !freshness_result?(result), do: measure_cache_put(key, result)
+    result
+  rescue
+    _ -> :error
   end
+
+  defp freshness_result?({:ok, m}) when is_map(m),
+    do: Map.has_key?(m, "freshness_minutes") or Map.has_key?(m, "freshness")
+
+  defp freshness_result?(_), do: false
 
   def default_measurer(_, _), do: :error
 
@@ -977,7 +997,7 @@ defmodule OmegaHost.DataMesh.Certifier do
         trusted =
           meas != %{} and
             Enum.all?(requested, fn k -> is_number(meas[k]) and measured_in_domain?(k, meas[k]) end) and
-            row_keys_absent_or_valid?(meas) and not default_derived?(meas, data, checks, requested) and
+            row_keys_absent_or_valid?(meas) and not default_derived?(meas, data, checks, requested, source) and
             data_sensitive?(fun, source, meas, data, checks)
 
         if(trusted, do: {meas, true}, else: {%{}, false})
@@ -1041,7 +1061,7 @@ defmodule OmegaHost.DataMesh.Certifier do
   # Identity metrics (row/record count, byte size) are excluded —
   # every honest measurer of the same bytes agrees on them.
   @identity_metrics ["row_count", "record_count", "data_size_bytes", "size_bytes"]
-  defp default_derived?(meas, data, checks, requested) do
+  defp default_derived?(meas, data, checks, requested, source \\ :test_seam) do
     case default_measurer(data, checks) do
       {:ok, dm} ->
         meas == dm or
@@ -1050,10 +1070,10 @@ defmodule OmegaHost.DataMesh.Certifier do
           end)
 
       _ ->
-        false
+        source == :app_env and is_binary(data) and match?({:ok, _}, data_rows(data))
     end
   rescue
-    _ -> false
+    _ -> source == :app_env
   end
 
   defp stringify_meas(m), do: Map.new(m, fn {k, v} -> {to_string(k), v} end)
@@ -1194,7 +1214,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       "scorer_id" => @scorer_id,
       "verdict" => cert["verdict"],
       "evidence_refs" => evidence,
-      "scored_at" => valid_scored_at(cert["at"]),
+      "scored_at" => valid_scored_at(cert),
       "supersedes" => nil
     }
   end
@@ -1239,6 +1259,11 @@ defmodule OmegaHost.DataMesh.Certifier do
       |> then(fn acc ->
         if Enum.any?(contract_check_entries, &vacuous_check?/1),
           do: acc ++ ["vacuous-contract-check"],
+          else: acc
+      end)
+      |> then(fn acc ->
+        if Enum.any?(contract_check_entries, &permissive_check?/1),
+          do: acc ++ ["permissive-contract-check"],
           else: acc
       end)
       |> then(fn acc ->
@@ -1431,7 +1456,7 @@ defmodule OmegaHost.DataMesh.Certifier do
       end)
 
     synthetic =
-      Enum.filter(if(is_list(cert["failing"]), do: cert["failing"], else: []), &(&1 in ["vacuous-contract-check", "measurements-untrusted"]))
+      Enum.filter(if(is_list(cert["failing"]), do: cert["failing"], else: []), &(&1 in ["vacuous-contract-check", "permissive-contract-check", "measurements-untrusted"]))
     failing = (for c <- checks, is_map(c) and c["result"] == "fail", do: c["name"]) ++ synthetic
     verdict = if failing == [], do: "pass", else: "fail"
     cert = if is_map(cert), do: cert, else: %{}
@@ -1626,9 +1651,13 @@ defmodule OmegaHost.DataMesh.Certifier do
   # F-30: a guard/binding refusal consumes single-use evidence;
   # a consume failure surfaces as an error, never a silent refusal.
   defp refuse_consuming(evidence_ref, opts, why, machine) do
-    case consume_evidence(evidence_ref, opts) do
-      :ok -> {:refused, why, machine}
-      {:error, _} = e -> {:error, e, machine}
+    if LandGuard.outcome_id_from_ref(evidence_ref) == nil do
+      {:refused, why, machine}
+    else
+      case consume_evidence(evidence_ref, opts) do
+        :ok -> {:refused, why, machine}
+        {:error, _} = e -> {:error, e, machine}
+      end
     end
   end
 
@@ -1784,17 +1813,28 @@ defmodule OmegaHost.DataMesh.Certifier do
     end
   end
 
-  defp valid_scored_at(at) do
-    # F-66: live, scored_at is seeding time (now), never cert["at"].
-    if seams_allowed?() do
-      case parse_iso(at) do
-        {:ok, _, _} -> at
-        _ -> Continuum.iso_now()
-      end
-    else
-      Continuum.iso_now()
+  defp valid_scored_at(cert) when is_map(cert) do
+    detail = detail_map(cert)
+
+    cond do
+      seams_allowed?() ->
+        case parse_iso(cert["at"]) do
+          {:ok, _, _} -> cert["at"]
+          _ -> Continuum.iso_now()
+        end
+
+      proof_valid?(cert) ->
+        case parse_iso(detail["certified_at"]) do
+          {:ok, dt, _} -> DateTime.to_iso8601(dt)
+          _ -> Continuum.iso_now()
+        end
+
+      true ->
+        Continuum.iso_now()
     end
   end
+
+  defp valid_scored_at(_), do: Continuum.iso_now()
 
   defp parse_iso(value) when is_binary(value) do
     case DateTime.from_iso8601(value) do

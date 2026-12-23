@@ -113,7 +113,7 @@ defmodule OmegaHost.DataMesh.Registry do
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
     if String.contains?(segment, "/") or segment in [".", ".."] or
          String.contains?(segment, "..") or
-         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
+         not Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/, segment) do
       raise ArgumentError,
             "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
@@ -224,16 +224,20 @@ defmodule OmegaHost.DataMesh.Registry do
   end
 
   defp contract_checks_from(attrs) when is_map(attrs) do
-    cond do
-      is_list(attrs["checks"]) -> attrs["checks"]
-      is_binary(attrs["contract_content"]) ->
-        case Jason.decode(attrs["contract_content"]) do
-          {:ok, %{"checks" => checks}} when is_list(checks) -> checks
-          _ -> []
-        end
+    from_content =
+      case attrs["contract_content"] do
+        c when is_binary(c) ->
+          case Jason.decode(c) do
+            {:ok, %{"checks" => checks}} when is_list(checks) -> checks
+            _ -> []
+          end
 
-      true -> []
-    end
+        _ ->
+          []
+      end
+
+    direct = if is_list(attrs["checks"]), do: attrs["checks"], else: []
+    from_content ++ direct
   end
 
   defp contract_checks_from(_attrs), do: []
@@ -265,7 +269,7 @@ defmodule OmegaHost.DataMesh.Registry do
   defp secure_compare(a, b) do
     da = :crypto.hash(:sha256, a)
     db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
   rescue
     _ -> false
   end
