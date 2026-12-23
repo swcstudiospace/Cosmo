@@ -457,6 +457,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                       {:error, {:compensation_failed, reason, compensation}}
 
                     {:refused, _} = compensation ->
+                      # F-3: evidence retained (e.g. successor-seeded) —
+                      # consume the cap so it cannot be reused later.
+                      _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
                       {:error, {:compensation_failed, reason, compensation}}
                   end
               end
@@ -541,10 +544,12 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
   def trusted_observer?(_fun), do: false
 
-  @doc false
   # The host-configured trusted observer as a callable fun (F-2 fresh
-  # re-read at LAND time); nil when none is configured.
-  def configured_observer_fun do
+  # re-read at LAND time); nil when none is configured. Private: the
+  # trusted fun is never handed to callers, so knowledge of it cannot
+  # be passed back into seed_evidence/4 as caller credentials — live
+  # paths resolve it only here, inside this module.
+  defp configured_observer_fun do
     case @trusted_observer do
       fun when is_function(fun) -> fun
       {mod, fname, arity} when is_atom(mod) and is_atom(fname) and arity in [1, 2] ->
@@ -563,9 +568,19 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # with the verification detail — a caller-built map alone never
   # suffices on the live plane (F-15).
   defp independent_position_ok?(verification, node_id, opts) do
+    # F-2: live, a caller-supplied observer fun is never credentials —
+    # only the internally configured trusted observer is invoked, so
+    # presenting the trusted fun (or any fun) to seed_evidence/4 or a
+    # LAND path authenticates nothing. Plane-disabled, the injected
+    # fun remains the test seam.
     fun =
-      Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
-        Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
+      if Ledger.enabled?() do
+        configured_observer_fun()
+      else
+        Keyword.get(opts, :observe_fun) || Keyword.get(opts, :observed_fun) ||
+          Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun) ||
+          configured_observer_fun()
+      end
 
     if is_function(fun) and trusted_observer?(fun) do
       detail = verification["detail"] || %{}
@@ -906,6 +921,13 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
               e
 
             {:refused, _} = r ->
+              # F-3: a successor-blocked (or otherwise refused) rollback
+              # retains the evidence as the successor's predecessor
+              # proof, so consume the seed cap terminally — the aborted
+              # epoch's capability must not survive for a late rollback
+              # or reuse (its LAND is separately gated by the F-1 fresh
+              # observer re-read).
+              _ = Registry.delete_seed_cap(receipt_id, node_id, capability)
               r
           end
       end
@@ -1422,7 +1444,11 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                  "failing" => for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
                  "gap" => detail["gap"], "detail" => detail, "checkpoint" => Registry.checkpoint_row(Map.put_new(row, "window_start", detail["window_start"])), "at" => detail["verified_at"]},
                id, previous, subject_pattern: pattern
-             ) do
+             ),
+           # F-1: fresh trusted-observer re-read at LAND time — frozen
+           # receipt detail alone never lands a live epoch whose
+           # actual consumer position has moved on.
+           :ok <- verify_independent_position(%{"detail" => detail}, node_id) do
         true
       else
         _ -> false

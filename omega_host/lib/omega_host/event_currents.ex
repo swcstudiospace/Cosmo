@@ -578,10 +578,9 @@ defmodule OmegaHost.EventCurrents do
 
   defp fresh_position_ok(node_id, detail) do
     if Ledger.enabled?() do
-      case Checkpoint.configured_observer_fun() do
-        nil -> {:error, :no_trusted_observer}
-        fun -> Checkpoint.verify_independent_position(%{"detail" => detail}, node_id, observe_fun: fun)
-      end
+      # F-2: the trusted observer is resolved inside Checkpoint; it is
+      # never exposed to (or supplied by) callers of this LAND path.
+      Checkpoint.verify_independent_position(%{"detail" => detail}, node_id)
     else
       :ok
     end
