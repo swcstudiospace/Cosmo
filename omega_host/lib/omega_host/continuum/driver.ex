@@ -81,7 +81,16 @@ defmodule OmegaHost.Continuum.Driver do
 
   defp land_precheck(%{"type" => "LAND", "evidenceRef" => ref}, node_id) do
     cond do
-      currents_non_epoch_land?(node_id) -> {:refused, "only epoch nodes LAND in event currents (#{node_id})"}
+      currents_non_epoch_land?(node_id) ->
+        {:refused, "only epoch nodes LAND in event currents (#{node_id})"}
+
+      # F-4: a currents epoch LAND here must carry the same proven
+      # checkpoint binding the facades enforce — resolvable evidence
+      # alone never lands an epoch, bypassable or not.
+      currents_epoch?(node_id) and Ledger.enabled?() and
+          not OmegaHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, ref) ->
+        {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
+
       true ->
         case Ledger.resolve_evidence(ref) do
           {:ok, _receipt_id} -> :ok

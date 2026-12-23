@@ -375,10 +375,12 @@ defmodule OmegaHost.EventCurrents do
     # silently leaving partial state. Graph/policy rows are only
     # deleted when this call created them (pre_existing snapshot);
     # the shared host policy is never deleted when pre-existing.
+    # F-7: halt at the first failure with the stream row LAST (as
+    # do_undefine_stream/3) — never continue deleting after a
+    # failure, so a retry can re-authorize and re-attempt the
+    # idempotent deletes from the surviving rows.
     deletes =
       [
-        "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
-          "AND graph_id = '#{Ledger.esc(row["graph_id"])}'",
         "DELETE FROM continuum_receipts WHERE receipt_id = " <>
           "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
           "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
@@ -390,10 +392,20 @@ defmodule OmegaHost.EventCurrents do
            ]) ++
         (if pre_existing.stream_policy,
            do: [],
-           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"])
+           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}'"]) ++
+        [
+          "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
+            "AND graph_id = '#{Ledger.esc(row["graph_id"])}'"
+        ]
         # F-3: shared host policy intentionally never deleted here.
 
-    failures = Enum.reject(deletes, &(Ledger.exec(&1) == :ok))
+    failures =
+      Enum.reduce_while(deletes, [], fn sql, acc ->
+        case Ledger.exec(sql) do
+          :ok -> {:cont, acc}
+          _ -> {:halt, acc ++ [sql]}
+        end
+      end)
 
     if failures == [], do: :ok, else: {:error, {:compensation_failed, length(failures)}}
   end
@@ -510,21 +522,27 @@ defmodule OmegaHost.EventCurrents do
                 # the in-SQL backstop).
                 case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
                   {:ok, record} ->
+                    # F-6: landing revokes the seed cap at once, even
+                    # when the caller seeded directly and holds it.
+                    Checkpoint.revoke_seed_capability_after_landing(node_id, evidence_ref)
+
                     case checkpoint_evidence_bound?(node_id, evidence_ref) do
-                      :ok -> {:ok, record}
+                      :ok ->
+                        {:ok, record}
+
                       other ->
-                        # F-1: the epoch HAS landed — returning a 3-tuple
-                        # or {:refused,_} would invite a rollback attempt
-                        # on landed evidence. Log loudly, return the
-                        # documented {:ok, record} shape.
+                        # F-5: the epoch HAS landed, so refuse/rollback
+                        # shapes would invite retrying it as unlanded —
+                        # but the loss must be visible to the caller,
+                        # not hidden behind a plain {:ok, record}.
                         require Logger
 
-                        Logger.warning(
+                        warning =
                           "checkpoint evidence lost/unbound during LAND for #{node_id}: #{inspect(other)}; " <>
                             "node is landed — restore the evidence, do not retry as unlanded"
-                        )
 
-                        {:ok, record}
+                        Logger.warning(warning)
+                        {:ok, record, %{"evidence_warning" => warning}}
                     end
 
                   other ->
@@ -822,6 +840,24 @@ defmodule OmegaHost.EventCurrents do
                       case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
                         :ok -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
                         consume_error -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
+                      end
+
+                    {:ok, record, %{"evidence_warning" => warning}} ->
+                      # F-5: post-LAND evidence loss propagates into
+                      # this result map instead of reading as clean.
+                      case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
+                        :ok ->
+                          {:ok, record,
+                           %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => warning}}
+
+                        consume_error ->
+                          {:ok, record,
+                           %{
+                             "evidence_ref" => ref,
+                             "verification" => verification,
+                             "evidence_warning" => warning,
+                             "seed_capability_error" => inspect(consume_error)
+                           }}
                       end
 
                     other ->

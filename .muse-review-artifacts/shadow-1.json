@@ -1,10 +1,10 @@
 {
-  "briefHash": "ee2d2de7db49aed1ad8b210b2de5b8d3e7a29583b5463db186524ac6f0bf782f",
+  "briefHash": "93e8ca60e851e75385fa149f4dad67a7475704932fd1f1fdd2ce1493fa991ed4",
   "verdict": {
-    "briefHash": "ee2d2de7db49aed1ad8b210b2de5b8d3e7a29583b5463db186524ac6f0bf782f",
+    "briefHash": "93e8ca60e851e75385fa149f4dad67a7475704932fd1f1fdd2ce1493fa991ed4",
     "repo": "swcstudiospace/Cosmo",
     "pr": 203,
-    "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+    "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
     "round": 1,
     "score": {
       "score": 0,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/event_currents.ex define_stream_side_effects/1+compensate_define/2: host-policy compensation snapshots pre_existing.host_policy=false and later unconditionally DELETEs the sh",
-        "body": "omega_host/lib/omega_host/event_currents.ex define_stream_side_effects/1+compensate_define/2: host-policy compensation snapshots pre_existing.host_policy=false and later unconditionally DELETEs the shared continuum_graph_policies row for graph_id='event-currents'; a concurrent successful define_stream for another stream can lose the host policy it just declared, downgrading the default LandGuard lookup for currents nodes.",
+        "title": "omega_host/test/event_currents/checkpoint_test.exs round-3 binary-sequence case: fixture subscription sub-consumerx does not match @node event-currents/orders/epoch-billing-1, so Registry.insert_check",
+        "body": "omega_host/test/event_currents/checkpoint_test.exs round-3 binary-sequence case: fixture subscription sub-consumerx does not match @node event-currents/orders/epoch-billing-1, so Registry.insert_checkpoint/2 returns {:error, :subscription_mismatch} from validate_checkpoint_row/1 before num/2 can return {:error, {:invalid_integer, :stream_seq}} as asserted; the shipped test fails.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/event_currents.ex land/2: when the post-LAND checkpoint_evidence_bound?/2 re-check fails it returns {:ok, record, warning} after Driver.transition LAND has committed, an inco",
-        "body": "omega_host/lib/omega_host/event_currents.ex land/2: when the post-LAND checkpoint_evidence_bound?/2 re-check fails it returns {:ok, record, warning} after Driver.transition LAND has committed, an inconsistent 3-tuple vs {:ok, record}; transition/2 forwards it and land_verified_epoch/3 treats it as success, so an epoch lands proof-less and callers matching only {:ok, record} crash.",
+        "title": "omega_host/lib/omega_host/event_currents/checkpoint.ex Checkpoint.verify_and_land/3 BLOCK path: after the BLOCK Machine.send succeeds it returns {:refused, reason, held} on consume_seed_capability/2 f",
+        "body": "omega_host/lib/omega_host/event_currents/checkpoint.ex Checkpoint.verify_and_land/3 BLOCK path: after the BLOCK Machine.send succeeds it returns {:refused, reason, held} on consume_seed_capability/2 failure, reporting a held machine as a refusal and inconsistent with EventCurrents.land_verified_epoch/3 returning {:blocked, record, %{seed_capability_error: ...}} for the same failure.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,12 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "Successful LAND in EventCurrents.land_verified_epoch/3 and Checkpoint.verify_and_land/3 never consumes the seed capability (only BLOCK paths call consume_seed_capability/2), leaving an orphan continuu",
-        "body": "Successful LAND in EventCurrents.land_verified_epoch/3 and Checkpoint.verify_and_land/3 never consumes the seed capability (only BLOCK paths call consume_seed_capability/2), leaving an orphan continuum_current_seed_caps row for every landed epoch.",
+        "title": "omega_host/lib/omega_host/event_currents.ex land/2: if the post-LAND checkpoint_evidence_bound?/2 re-check fails it only logs a warning and returns {:ok, record}; land_verified_epoch/3 treats that as ",
+        "body": "omega_host/lib/omega_host/event_currents.ex land/2: if the post-LAND checkpoint_evidence_bound?/2 re-check fails it only logs a warning and returns {:ok, record}; land_verified_epoch/3 treats that as a clean landing, leaving a landed epoch whose receipt/outcome/checkpoint proof may be gone so Registry.proven_predecessor?/1 fails for successors.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -76,12 +76,12 @@
         "id": "F-4",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/event_currents/checkpoint.ex verify_and_land/3 breaks its documented {:ok,_}/{:blocked,_}/{:refused,why,machine} contract by returning {:error,reason,machine} on seed failure",
-        "body": "omega_host/lib/omega_host/event_currents/checkpoint.ex verify_and_land/3 breaks its documented {:ok,_}/{:blocked,_}/{:refused,why,machine} contract by returning {:error,reason,machine} on seed failure and on cleanup/consume failure, and {:refused,why,held} after a BLOCK has already succeeded when consume_seed_capability/2 refuses.",
+        "title": "omega_host/lib/omega_host/continuum/driver.ex land_precheck/2: Driver.transition/2 LAND on an epoch node is checked only for epoch shape and Ledger.resolve_evidence/1; the outcome-typed LandGuard chec",
+        "body": "omega_host/lib/omega_host/continuum/driver.ex land_precheck/2: Driver.transition/2 LAND on an epoch node is checked only for epoch shape and Ledger.resolve_evidence/1; the outcome-typed LandGuard check and checkpoint-row binding are enforced only in EventCurrents.land/2 and Checkpoint.land/3, so a direct Driver LAND can land an epoch on any resolvable receipt without a bound verifier checkpoint pass.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -93,12 +93,12 @@
         "id": "F-5",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/test/event_currents/event_currents_test.exs F-75 case asserts verify_and_land_epoch/3 returns {:error,:ledger_disabled} with the plane disabled, but land_verified_epoch/3 now maps seed_evid",
-        "body": "omega_host/test/event_currents/event_currents_test.exs F-75 case asserts verify_and_land_epoch/3 returns {:error,:ledger_disabled} with the plane disabled, but land_verified_epoch/3 now maps seed_evidence {:error,_} to {:refused,'evidence seeding failed: ...'}; the shipped test contradicts the implementation.",
+        "title": "omega_host/lib/omega_host/event_currents/checkpoint.ex seed_evidence/4: the seed-capability plaintext exists only in the seeding caller's local variable (seed_capability/1 always returns nil and rollb",
+        "body": "omega_host/lib/omega_host/event_currents/checkpoint.ex seed_evidence/4: the seed-capability plaintext exists only in the seeding caller's local variable (seed_capability/1 always returns nil and rollback_evidence/2 without it is refused); a crash after seeding but before land/block/rollback leaves a checkpoint row that blocks reseeding, successors via seed_previous/proven_predecessor?, and undefine_stream via stream_in_use, with no recovery path in the public API.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -110,12 +110,12 @@
         "id": "F-6",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "omega_host/lib/omega_host/event_currents.ex do_undefine_stream/3 runs all five DELETEs via Enum.reject with no transaction, continuing after failures and still deleting graph/stream rows; a failed see",
-        "body": "omega_host/lib/omega_host/event_currents.ex do_undefine_stream/3 runs all five DELETEs via Enum.reject with no transaction, continuing after failures and still deleting graph/stream rows; a failed seed-cap/policy delete followed by successful graph/stream deletes leaves partial state that a retry reports as :stream_not_defined, stranding orphan rows.",
+        "title": "Multibyte stream/consumer segments allowed by Registry.valid_segment?/1 break the byte_size-based substr prefix scopes in Registry.scoped_subscription_sql/2 and EventCurrents.do_undefine_stream/3: cha",
+        "body": "Multibyte stream/consumer segments allowed by Registry.valid_segment?/1 break the byte_size-based substr prefix scopes in Registry.scoped_subscription_sql/2 and EventCurrents.do_undefine_stream/3: character-counted SQL substr(text, 1, byte_size(prefix)) = prefix never matches, so scoped checkpoint reads return nothing, successor inserts fail, and the undefine in_use count is 0 even when checkpoints exist, allowing deletion of an in-use stream.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -127,16 +127,18 @@
         "id": "F-7",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_host/lib/omega_host/event_currents.ex"
+          "path": "omega_host/lib/omega_host/continuum/driver.ex",
+          "lineStart": 58,
+          "side": "RIGHT"
         },
-        "title": "Compensation for a failed define_stream deletes the shared \"event-currents\" host evidence policy based on a snapshot taken before the call, so a concurrent successful define can lose the outcome-typed",
-        "body": "Compensation for a failed define_stream deletes the shared \"event-currents\" host evidence policy based on a snapshot taken before the call, so a concurrent successful define can lose the outcome-typed policy that the default LandGuard lookup uses for every currents node (graph_of/1 yields the host graph).\n\nChain: 1) Attacker with a valid owner credential for their own stream starts define_stream while no host policy exists; snapshot records host_policy absent. 2) Victim's concurrent define_stream succeeds and declares outcome-typed on graph \"event-currents\". 3) Attacker's define fails at receipt seeding, compensation deletes continuum_graph_policies WHERE graph_id='event-currents'. 4) LandGuard for all currents nodes now falls back to existence policy instead of outcome-typed. 5) Via the harness/driver LAND path that relies on that default LandGuard lookup (not the EventCurrents.land/2 facade's checkpoint binding), a bare resolvable receipt can LAND an epoch — and non-epoch currents nodes — without a verifier pass bound to a proven checkpoint.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: the moduledoc states the host-graph policy is what makes the default LandGuard lookup (used by the harness's own LAND path) enforce outcome-typed evidence for every currents node, and compensate_define deletes by graph_id when absent in its pre-call snapshot.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Epoch-only LAND was pushed into Driver.land_precheck/2, but the other two LAND layers (LandGuard outcome-typed check and proven-checkpoint binding) were not: land_precheck/2 for an epoch-pattern node ",
+        "body": "Epoch-only LAND was pushed into Driver.land_precheck/2, but the other two LAND layers (LandGuard outcome-typed check and proven-checkpoint binding) were not: land_precheck/2 for an epoch-pattern node only requires Ledger.resolve_evidence/1 to succeed. EventCurrents.land/2 and Checkpoint.land/3 both add LandGuard.check/3 plus checkpoint_evidence_bound?/live_checkpoint_bound? before delegating to Driver.transition/2, so those checks exist only in the facades. Any caller that can invoke the public Driver.transition/2 directly — the same entry point the facades themselves call — lands an active epoch node on any resolvable receipt (bare, self-reported, or a verifier pass minted for a different epoch/checkpoint), with no verifier pass bound to this epoch's proven checkpoint row.\n\nChain: 1) Attacker obtains reachability to Driver.transition/2 (public function; also the entry every facade delegates to) and an active epoch machine. 2) Attacker presents any resolvable evidenceRef (e.g. a bare seeded receipt, or a checkpoint-verifier pass issued for another epoch). 3) Driver.land_precheck/2: currents_epoch? regex matches, so only Ledger.resolve_evidence/1 runs — no LandGuard outcome-typed check, no checkpoint-row/outcome/receipt mutual binding, no fresh trusted-observer re-read. 4) Machine accepts LAND from active/gated and the epoch lands proof-less, bypassing the invariant EventCurrents.land/2 and Checkpoint.land/3 enforce.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: EventCurrents.land/2 and Checkpoint.land/3 duplicate LandGuard plus bound-row/outcome/receipt/reverify/fresh-position checks immediately before calling Driver.transition/2, while Driver.land_precheck/2 itself implements only the epoch-regex and resolve_evidence checks.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -148,16 +150,16 @@
         "id": "F-8",
         "repo": "swcstudiospace/Cosmo",
         "pr": 203,
-        "headSha": "b72f378627e4f4e58257d72d597618a5a865d942",
+        "headSha": "d7beec9fc948c3fb304cb63b9a9f8c7eaf9c6529",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "omega_host/lib/omega_host/event_currents/checkpoint.ex"
         },
-        "title": "A seeded-but-unlanded checkpoint whose plaintext seed capability is lost cannot be rolled back, reseeded, superseded, or undefined, permanently wedging the subscription.",
-        "body": "A seeded-but-unlanded checkpoint whose plaintext seed capability is lost cannot be rolled back, reseeded, superseded, or undefined, permanently wedging the subscription.\n\nChain: 1) verify_and_land_epoch seeds pass evidence plus the checkpoint row; the capability plaintext exists only in the seeding caller's local variable and only its hash is persisted. 2) The caller dies or the driver/transition step fails abruptly before LAND, BLOCK-consume, or rollback completes. 3) Checkpoint.seed_capability/1 deliberately returns nil and rollback_evidence/2 without a capability is refused live, so no recovery path exists. 4) The stranded row blocks reseeding that epoch (checkpoint_already_recorded), blocks successors because seed_previous/proven_predecessor requires a landed predecessor (predecessor_unproven), and blocks undefine_stream as stream_in_use. 5) One crashed seeding attempt thus permanently DoSes that subscription/stream definition.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: successful-path capability handling plus Registry.proven_predecessor? requiring landed? and do_undefine_stream refusing when any checkpoint exists for the stream prefix — three separate guards that together make the stranded row unrecoverable.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "In Checkpoint.seed_evidence/4, when write_evidence/5 fails and the compensating do_rollback_evidence/3 does not return :ok, the code keeps the persisted seed-cap row ('keep the cap so the holder can r",
+        "body": "In Checkpoint.seed_evidence/4, when write_evidence/5 fails and the compensating do_rollback_evidence/3 does not return :ok, the code keeps the persisted seed-cap row ('keep the cap so the holder can retry rollback later') but returns {:error, {:compensation_failed, reason, compensation}} — the plaintext capability, which exists only in a local variable (seed_capability/1 always returns nil and only sha256(capability) is stored), is discarded and never handed to any caller. The partially seeded checkpoint/outcome/receipt rows therefore can never be rolled back or consumed by anyone.\n\nChain: 1) Seeding writes outcome+receipt, then the checkpoint insert fails (e.g. a concurrent seeder for the same epoch wins the atomic insert) or another write fails. 2) Compensation rollback is refused or errors (e.g. LAND-guarded DELETEs blocked, or an exec failure), so seed_evidence/4 returns {:error, {:compensation_failed, _, _}} with the capability plaintext lost and its hash row retained. 3) rollback_evidence/2 without a capability is refused live and seed_capability/1 returns nil, so the stranded rows are unrecoverable. 4) The stranded checkpoint row blocks reseeding that epoch (checkpoint_already_recorded); successors are blocked because seed_previous/proven_predecessor? require a landed predecessor (predecessor_unproven); undefine_stream is blocked as stream_in_use while any checkpoint exists for the stream. One failed/racing seeding attempt thus permanently wedges that subscription and its stream definition.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the diff: three separate guards compound the loss — Registry.insert_checkpoint checkpoint_absent, Registry.proven_predecessor? requiring landed? plus bound receipt/outcome, and EventCurrents.do_undefine_stream/3 refusing with :stream_in_use when any checkpoint row exists for the stream prefix.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -170,12 +172,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 7 files"
+        "detail": "3 parts across 8 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 1 confidence 0.75"
+        "detail": "score 2 confidence 0.68"
       },
       {
         "stage": "claude",
@@ -195,7 +197,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -304,8 +306,8 @@
         }
       ]
     },
-    "synthesisAt": 1798064981415,
-    "signature": "7982d733e0b049ed1eb4be1f85dccad95a318cab4d817ec78f197f799052c067"
+    "synthesisAt": 1798065490947,
+    "signature": "5997910cf18a19964eb3f51e1558eab24ef438cdefa6de63ac877dc87221fe41"
   },
   "panelScore": {
     "score": 0,
@@ -325,8 +327,8 @@
     "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 7,
-    "openMinors": 4,
+    "openMajors": 4,
+    "openMinors": 5,
     "openNits": 0,
     "minorDeduction": 2,
     "caps": [],
@@ -346,7 +348,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (7 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -357,27 +359,25 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_host/lib/omega_host/event_currents.ex|security|Compensation for a failed define_stream deletes the shared \"event-currents\" host evidence policy based on a snapshot tak",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|A seeded-but-unlanded checkpoint whose plaintext seed capability is lost cannot be rolled back, reseeded, superseded, or",
-      "|correctness|Successful LAND in EventCurrents.land_verified_epoch/3 and Checkpoint.verify_and_land/3 never consumes the seed capabili",
-      "|correctness|omega_host/lib/omega_host/event_currents.ex define_stream_side_effects/1+compensate_define/2: host-policy compensation s",
-      "|correctness|omega_host/lib/omega_host/event_currents.ex do_undefine_stream/3 runs all five DELETEs via Enum.reject with no transacti",
-      "|correctness|omega_host/lib/omega_host/event_currents.ex land/2: when the post-LAND checkpoint_evidence_bound?/2 re-check fails it re",
-      "|correctness|omega_host/lib/omega_host/event_currents/checkpoint.ex verify_and_land/3 breaks its documented {:ok,_}/{:blocked,_}/{:re",
-      "|correctness|omega_host/test/event_currents/event_currents_test.exs F-75 case asserts verify_and_land_epoch/3 returns {:error,:ledger"
+      "omega_host/lib/omega_host/continuum/driver.ex|security|Epoch-only LAND was pushed into Driver.land_precheck/2, but the other two LAND layers (LandGuard outcome-typed check and",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|In Checkpoint.seed_evidence/4, when write_evidence/5 fails and the compensating do_rollback_evidence/3 does not return :",
+      "|correctness|Multibyte stream/consumer segments allowed by Registry.valid_segment?/1 break the byte_size-based substr prefix scopes i",
+      "|correctness|omega_host/lib/omega_host/continuum/driver.ex land_precheck/2: Driver.transition/2 LAND on an epoch node is checked only",
+      "|correctness|omega_host/lib/omega_host/event_currents.ex land/2: if the post-LAND checkpoint_evidence_bound?/2 re-check fails it only",
+      "|correctness|omega_host/lib/omega_host/event_currents/checkpoint.ex Checkpoint.verify_and_land/3 BLOCK path: after the BLOCK Machine.",
+      "|correctness|omega_host/lib/omega_host/event_currents/checkpoint.ex seed_evidence/4: the seed-capability plaintext exists only in the",
+      "|correctness|omega_host/test/event_currents/checkpoint_test.exs round-3 binary-sequence case: fixture subscription sub-consumerx does"
     ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/event_currents.ex|correctness|Successful LAND paths never consume the seed capability: land_verified_epoch/3 on {:ok,record} and Checkpoint.verify_and",
-      "omega_host/lib/omega_host/event_currents.ex|correctness|do_undefine_stream/3 executes five DELETEs sequentially via Enum.reject over Ledger.exec/1 with no transaction and strea",
-      "omega_host/lib/omega_host/event_currents.ex|correctness|land/2 returns {:ok, record, warning} after Driver.transition LAND has already committed when the post-LAND checkpoint_e",
-      "omega_host/lib/omega_host/event_currents.ex|security|Epoch-only LAND and proven-checkpoint binding are enforced only in the new facades; the underlying Driver LAND path they",
-      "omega_host/lib/omega_host/event_currents.ex|security|Epoch-only LAND is enforced only in the new facades (EventCurrents.land/2, Checkpoint.land/3 when node is a currents nod",
-      "omega_host/lib/omega_host/event_currents.ex|security|compensate_define snapshots absence of the shared \"event-currents\" host policy before a concurrent define creates it, th",
-      "omega_host/lib/omega_host/event_currents.ex|security|compensate_define/2 snapshots policy_exists?(@host_graph) before declaring the shared host policy and later deletes the ",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|Checkpoint.land/3 documents {:refused,why,machine} and guard_check/3 rescues raising policy/outcome seams, but safe_reso",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|Checkpoint.verify/1 stores claimed sequences verbatim in detail; integer-sequences check correctly fails non-integers, b",
-      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|verify_and_land_epoch/3 contracts {:ok,_}/{:blocked,_}/{:refused,_} via surface_rollback/4, but land_verified_epoch/3 wi",
-      "omega_host/lib/omega_host/event_currents/registry.ex|correctness|Registry.valid_segment?/1 in the shadow-noted version permitted '@' and '=', allowing consumer 'x@consumer_seq=9' to ali"
+      "omega_host/lib/omega_host/continuum/driver.ex|security|Direct Driver.transition/2 LAND for a currents epoch checks only the epoch-id shape and that the evidence ref resolves; ",
+      "omega_host/lib/omega_host/continuum/driver.ex|security|Driver.transition/2 LAND for a currents epoch node still lacks the checkpoint-binding layer enforced by EventCurrents.la",
+      "omega_host/lib/omega_host/event_currents.ex|correctness|EventCurrents.land/2 hides post-LAND evidence loss from its caller: when Driver.transition LAND has committed and the re",
+      "omega_host/lib/omega_host/event_currents.ex|correctness|Successful LAND through the public EventCurrents.land/2 facade (and Checkpoint.land/3) never consumes the seed capabilit",
+      "omega_host/lib/omega_host/event_currents.ex|correctness|compensate_define/2 still runs all deletes via Enum.reject over Ledger.exec/1, continuing after a failure with the strea",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|A seeded-but-unlanded pass whose plaintext seed capability is lost (caller crash between seed_evidence/4 returning the c",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|correctness|Checkpoint.verify_and_land/3 misreports a successful BLOCK as a refusal when consume_seed_capability/2 fails: after safe",
+      "omega_host/lib/omega_host/event_currents/checkpoint.ex|security|A public seed_evidence/4 caller that seeds a genuine pass and then discards the returned plaintext capability (abandonme",
+      "omega_host/test/event_currents/checkpoint_test.exs|test-quality|The shipped round-3 test contradicts Registry.insert_checkpoint/2 ordering: the row uses subscription \"sub-consumerx\" fo"
     ]
   },
   "perLens": [
@@ -418,7 +418,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Cosmo-203-b72f378627e4",
+    "runId": "ci-swcstudiospace/Cosmo-203-d7beec9fc948",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

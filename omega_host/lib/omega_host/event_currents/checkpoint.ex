@@ -749,10 +749,43 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp seed_previous(node_id) do
     case epoch_parts(node_id) do
       {stream, consumer} ->
-        case Registry.latest_checkpoint_for("event-currents/#{stream}/sub-#{consumer}") do
+        sub = "event-currents/#{stream}/sub-#{consumer}"
+
+        case Registry.latest_checkpoint_for(sub) do
           # F-61/F-64: a corrupt predecessor row is refused, never downgraded to genesis.
           # F-2: a row-only (unproven) predecessor is never trusted —
           # its receipt/outcome must exist and bind it.
+          # F-3 recovery: when the latest row is this epoch's own
+          # seeded-but-unlanded row (capability lost in a crashed
+          # caller), the predecessor is the row before it, never the
+          # unlanded row itself — reseeding this epoch (after the
+          # fresh trusted read below) supersedes and rolls back the
+          # orphaned evidence in checkpoint_writable?/1.
+          {:ok, row} when row["epoch_node_id"] == node_id ->
+            if non_neg_int?(row["consumer_seq"]) do
+              case Registry.predecessor_for(sub, row["consumer_seq"], node_id) do
+                {:ok, previous} ->
+                  cond do
+                    not (non_neg_int?(previous["consumer_seq"]) and non_neg_int?(previous["stream_seq"])) ->
+                      {:error, :predecessor_unreadable}
+
+                    Ledger.enabled?() and not Registry.proven_predecessor?(previous) ->
+                      {:error, :predecessor_unproven}
+
+                    true ->
+                      {:ok, previous}
+                  end
+
+                :none ->
+                  {:ok, nil}
+
+                {:error, _} ->
+                  {:error, :predecessor_unreadable}
+              end
+            else
+              {:error, :predecessor_unreadable}
+            end
+
           {:ok, row} ->
             cond do
               not (non_neg_int?(row["consumer_seq"]) and non_neg_int?(row["stream_seq"])) -> {:error, :predecessor_unreadable}
@@ -809,9 +842,47 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
   defp checkpoint_writable?(node_id) do
     case Registry.fetch_checkpoint(node_id) do
-      {:ok, _existing} -> {:error, :checkpoint_already_recorded}
-      :none -> :ok
-      {:error, _} -> {:error, :checkpoint_unreadable}
+      {:ok, existing} ->
+        # F-3 recovery: a seeded-but-unlanded row whose capability
+        # was lost (caller crashed between seed_evidence/4 and
+        # LAND/BLOCK/rollback) must not wedge the epoch forever.
+        # This seeding attempt has already passed the fresh trusted
+        # read and re-verification above, so it may supersede the
+        # orphaned unlanded evidence for this same node: roll it
+        # back (guarded deletes, checkpoint last) and drop its seed
+        # cap before writing the new evidence. A landed row is
+        # never touched.
+        if Ledger.enabled?() and not Registry.landed?(node_id) and not_landed?(node_id) do
+          recover_unlanded_evidence(existing, node_id)
+        else
+          {:error, :checkpoint_already_recorded}
+        end
+
+      :none ->
+        :ok
+
+      {:error, _} ->
+        {:error, :checkpoint_unreadable}
+    end
+  end
+
+  defp recover_unlanded_evidence(existing, node_id) do
+    receipt_id = existing["receipt_id"]
+
+    case do_rollback_evidence(receipt_id, node_id, %{checkpoint: true, outcome: true, receipt: true}) do
+      :ok ->
+        _ =
+          Ledger.exec(
+            "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
+          )
+
+        case Registry.fetch_checkpoint(node_id) do
+          {:ok, _still} -> {:error, :checkpoint_already_recorded}
+          _ -> :ok
+        end
+
+      _other ->
+        {:error, :checkpoint_already_recorded}
     end
   end
 
@@ -949,6 +1020,39 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   end
 
   def consume_seed_capability(receipt_id), do: consume_seed_capability(receipt_id, nil)
+
+  @doc false
+  # F-6/F-4: live checkpoint binding (proven row + receipt-detail
+  # re-verification vs proven predecessor + fresh trusted read) as a
+  # boolean for the Driver's LAND pre-check, so a direct Driver LAND
+  # cannot bypass the binding the facades enforce.
+  def checkpoint_bound?(node_id, evidence_ref) do
+    Ledger.enabled?() and live_checkpoint_bound?(node_id, evidence_ref, [])
+  end
+
+  @doc false
+  # F-6: revoke the seed cap at the moment of a successful LAND,
+  # whoever drove it (facade or pure land/3), so it cannot survive
+  # as a post-landing rollback credential. Internal only: callers
+  # invoke it solely after LAND has committed.
+  def revoke_seed_capability_after_landing(node_id, evidence_ref) do
+    if Ledger.enabled?() do
+      case LandGuard.outcome_id_from_ref(evidence_ref) do
+        id when is_binary(id) ->
+          _ =
+            Ledger.exec(
+              "DELETE FROM continuum_current_seed_caps WHERE receipt_id = #{lit(id)} AND node_id = #{lit(node_id)}"
+            )
+
+          :ok
+
+        _ ->
+          :ok
+      end
+    else
+      :ok
+    end
+  end
 
   # F-1: the only place a seed capability is minted — inside
   # seed_evidence/4, after its trusted-observer checks. Persist only
@@ -1388,7 +1492,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp land_on_machine(machine, evidence_ref, at) do
     # F-5: a raising Machine.send seam is a refusal, never a crash.
     case safe_machine_send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
-      {:ok, landed, record} -> {:ok, landed, record}
+      {:ok, landed, record} ->
+        # F-6: revoke the seed cap at landing, whoever drove it.
+        revoke_seed_capability_after_landing(machine["context"]["nodeId"], evidence_ref)
+        {:ok, landed, record}
       _ -> {:refused, "machine refused LAND in state #{safe_state(machine)}", machine}
     end
   rescue
@@ -1774,11 +1881,14 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                         :ok ->
                           {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
-                        {:error, reason} ->
-                          {:refused, inspect(reason), held}
-
-                        {:refused, why} ->
-                          {:refused, why, held}
+                        consume_error ->
+                          {:blocked, held,
+                           %{
+                             "record" => record,
+                             "evidence_ref" => ref,
+                             "verification" => verification,
+                             "seed_capability_error" => inspect(consume_error)
+                           }}
                       end
 
                     :refused ->

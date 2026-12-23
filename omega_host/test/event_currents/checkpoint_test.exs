@@ -502,7 +502,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     row =
       OmegaHost.EventCurrents.Registry.checkpoint_row(%{
         "epoch_node_id" => @node,
-        "subscription" => "sub-consumerx",
+        "subscription" => "sub-billing",
         "stream_seq" => "100",
         "consumer_seq" => 100,
         "receipt_id" => "r-bin"
