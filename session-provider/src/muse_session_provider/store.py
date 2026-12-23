@@ -62,9 +62,13 @@ def persist_dispatch(d, plane=None):
         plane = PLANE
     plane.query(dispatch_to_row(d), database=DB_NAME)
     try:
+        # F-76: delete every OTHER version, not only older ones —
+        # a transition rollback re-INSERTs the old version and
+        # must also remove the newer row it is rolling back, or
+        # load_cache (highest version wins) resurrects it.
         plane.query(
             f"DELETE FROM dispatches WHERE dispatch_id="
-            f"'{sql_escape(d['dispatch_id'])}' AND version < {int(d['version'])}",
+            f"'{sql_escape(d['dispatch_id'])}' AND version != {int(d['version'])}",
             database=DB_NAME)
     except Exception:  # noqa: BLE001 — duplicates deduped on load
         pass
@@ -144,6 +148,8 @@ def sync_payload():
         return (1, 0, x["created_at"])
     items = [{"dispatch_id": d["dispatch_id"], "status": d["status"],
               "stage": d["stage"], "version": int(d["version"]),
+              "created_at": d.get("created_at", ""),
+              "fulfilment": d.get("fulfilment", ""),
               "updated_at": d["updated_at"], "tier": d["tier"],
               "priority": d.get("priority") or "normal",
               "claimed_by": d["claimed_by"]}

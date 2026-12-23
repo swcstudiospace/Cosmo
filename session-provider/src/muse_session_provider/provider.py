@@ -156,9 +156,13 @@ def session_context(dispatch_id, plane=None):
     question_xmls and answer_xmls, read from the event ledger."""
     if plane is None:
         plane = PLANE
+    # F-82: filter to prompt kinds in SQL BEFORE the LIMIT, or
+    # prompts after the 500th event overall vanish from context.
     rows = plane.rows(
         "SELECT seq, event_class, payload FROM events "
-        f"WHERE dispatch_id='{sql_escape(dispatch_id)}' ORDER BY seq ASC LIMIT 500")
+        f"WHERE dispatch_id='{sql_escape(dispatch_id)}' "
+        "AND event_class IN ('dispatch.intent','steering.intent',"
+        "'hitl.question','hitl.answer') ORDER BY seq ASC LIMIT 500")
     kinds = {"dispatch.intent": ("dispatch", "prompt_xml"),
              "steering.intent": ("steering", "text_xml"),
              "hitl.question": ("hitl-question", "question_xml"),
@@ -528,10 +532,10 @@ class ProviderService:
         prompt = str(args.get("prompt", "")).strip()
         if not prompt:
             raise Refusal("UPSTREAM_ERROR", "arguments.prompt is required", 400)
-        if len(prompt.encode()) > MAX_PROMPT_BYTES:
+        if len(prompt.encode("utf-8", "surrogatepass")) > MAX_PROMPT_BYTES:
             raise Refusal(
                 "PAYLOAD_TOO_LARGE",
-                f"prompt is {len(prompt.encode())} bytes over the "
+                f"prompt is {len(prompt.encode('utf-8', 'surrogatepass'))} bytes over the "
                 f"{MAX_PROMPT_BYTES}-byte ceiling", 413)
         tier = str(args.get("tier", "ember")).lower()
         if tier not in {r["tier"] for r in ROSTER}:
@@ -920,10 +924,10 @@ class ProviderService:
         text = str(body.get("text", "")).strip()
         if not text:
             raise Refusal("UPSTREAM_ERROR", "text is required", 400)
-        if len(text.encode()) > MAX_STEER_BYTES:
+        if len(text.encode("utf-8", "surrogatepass")) > MAX_STEER_BYTES:
             raise Refusal(
                 "PAYLOAD_TOO_LARGE",
-                f"steering text is {len(text.encode())} bytes over "
+                f"steering text is {len(text.encode('utf-8', 'surrogatepass'))} bytes over "
                 f"the {MAX_STEER_BYTES}-byte ceiling", 413)
         with STORE_LOCK:
             d = self._dispatch_or_404(dispatch_id)
@@ -972,7 +976,7 @@ class ProviderService:
                     question = str(questions[0]["text"])
             if not question:
                 raise Refusal("UPSTREAM_ERROR", "question is required", 400)
-            if len(question.encode()) > MAX_STEER_BYTES:  # F-11
+            if len(question.encode("utf-8", "surrogatepass")) > MAX_STEER_BYTES:  # F-11/F-81
                 raise Refusal(
                     "PAYLOAD_TOO_LARGE",
                     f"hitl question over the {MAX_STEER_BYTES}-byte "
@@ -981,7 +985,7 @@ class ProviderService:
             # default before any INSERT/transition — emit_event
             # would otherwise fail after the OPEN row is persisted.
             for _q in (questions or []):
-                if len(str(_q["text"]).encode()) > MAX_STEER_BYTES:
+                if len(str(_q["text"]).encode("utf-8", "surrogatepass")) > MAX_STEER_BYTES:
                     raise Refusal(
                         "PAYLOAD_TOO_LARGE",
                         f"hitl question over the {MAX_STEER_BYTES}-byte "
@@ -1078,7 +1082,7 @@ class ProviderService:
         answers = body.get("answers") or None
         if not answer and not answers:
             raise Refusal("UPSTREAM_ERROR", "answer is required", 400)
-        if len(answer.encode()) > MAX_STEER_BYTES:  # F-11
+        if len(answer.encode("utf-8", "surrogatepass")) > MAX_STEER_BYTES:  # F-11/F-81
             raise Refusal(
                 "PAYLOAD_TOO_LARGE",
                 f"hitl answer over the {MAX_STEER_BYTES}-byte ceiling",
@@ -1136,7 +1140,11 @@ class ProviderService:
                     f"HITL answer refused by the XML structuring "
                     f"hook: {e}", 400)
             answered_at = now_iso()
-            # F-12: emit BEFORE audit/DB UPDATE so a failed emit
+            # F-75: audit BEFORE emit/DB UPDATE — write_audit
+            # re-raises, and doing it after ANSWERED stranded the
+            # dispatch WAITING_HITL with no retry path.
+            write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())
+            # F-12: emit BEFORE DB UPDATE so a failed emit
             # leaves the hitl OPEN and unanswered, retryable.
             ev = emit_event(dispatch_id, "hitl.answer", principal,
                             {"hitl_id": hitl_id, "answer": answer,
@@ -1152,7 +1160,6 @@ class ProviderService:
                 f"answered_by='{principal}' WHERE hitl_id='{sql_escape(hitl_id)}' "
                 "AND status='OPEN'",
                 database=DB_NAME)
-            write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())
             if d["status"] == "WAITING_HITL":
                 # F-6: resume only when no other OPEN hitl remains
                 # on this dispatch (this one is now ANSWERED).
@@ -1201,7 +1208,7 @@ class ProviderService:
             if not text:
                 raise Refusal("UPSTREAM_ERROR",
                               f"answer for {qid} is empty", 400)
-            if len(text.encode()) > MAX_STEER_BYTES:  # F-11
+            if len(text.encode("utf-8", "surrogatepass")) > MAX_STEER_BYTES:  # F-11/F-81
                 raise Refusal(
                     "PAYLOAD_TOO_LARGE",
                     f"answer for {qid} over the {MAX_STEER_BYTES}-byte "
@@ -1264,7 +1271,10 @@ class ProviderService:
         except Exception as _e:  # noqa: BLE001
             raise Refusal("UPSTREAM_ERROR",
                           f"hitl dedupe scan failed (fail-closed): {_e}", 503)
-        # F-5: emit BEFORE audit/UPDATE: a failed emit/update leaves
+        # F-75: audit BEFORE emit/UPDATE (write_audit re-raises) so
+        # an audit failure cannot strand ANSWERED+WAITING_HITL.
+        write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())
+        # F-5: emit BEFORE UPDATE: a failed emit/update leaves
         # the hitl OPEN/retryable, never ANSWERED-and-lost.
         ev = {}
         for qid, _pl in _payloads:
@@ -1304,7 +1314,6 @@ class ProviderService:
                 f"answer='{sql_escape(json.dumps(merged))}' "
                 f"WHERE hitl_id='{sql_escape(hitl_id)}'",
                 database=DB_NAME)
-        write_audit(principal, "hitl_answer", dispatch_id, hitl_id, plane=self._plane())  # F-9, after UPDATE (F-58)
         if complete:
             if d["status"] == "WAITING_HITL":
                 # F-6: resume only when no other OPEN hitl remains.
@@ -1334,7 +1343,7 @@ class ProviderService:
             summary_xml_s = (str(summary_xml)
                              if summary_xml is not None else None)
             if summary_xml_s is not None:
-                if len(summary_xml_s.encode()) > MAX_PROMPT_BYTES:  # F-11
+                if len(summary_xml_s.encode("utf-8", "surrogatepass")) > MAX_PROMPT_BYTES:  # F-11/F-81
                     raise Refusal(
                         "PAYLOAD_TOO_LARGE",
                         f"summary_xml over the {MAX_PROMPT_BYTES}-byte "
@@ -1345,7 +1354,7 @@ class ProviderService:
                         "summary_xml must not declare a DTD/entities", 400)
                 try:
                     ET.fromstring(summary_xml_s)
-                except ET.ParseError as e:
+                except (ET.ParseError, UnicodeEncodeError, ValueError) as e:
                     raise Refusal(
                         "UPSTREAM_ERROR",
                         f"summary_xml is not well-formed XML: {e}", 400)

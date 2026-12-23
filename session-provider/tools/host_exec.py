@@ -130,6 +130,17 @@ def main(argv):
         # F-11: rg --pre runs an arbitrary preprocessor command.
         if a == "--pre" or a.startswith("--pre="):
             return True
+        # F-74: symlink-following flags traverse a planted symlink
+        # in an innocuous cwd into a defended run dir, bypassing
+        # the explicit-path/cwd realpath checks below.
+        _short = a[1:] if a.startswith("-") and not a.startswith("--") \
+            and len(a) > 1 else ""
+        if a == "--follow" or a.startswith("--follow=") \
+                or a == "--dereference" or a.startswith("--dereference") \
+                or (tool == "rg" and "L" in _short) \
+                or (tool == "grep" and "R" in _short) \
+                or (tool == "ls" and "L" in _short):
+            return True
         if a in ("-c", "-e", "--exec", "--config", "-p") \
                 or a.startswith(("--pythonpath=", "--eval=")):
             return True
@@ -178,6 +189,25 @@ def main(argv):
     if _seat_uid == os.geteuid():
         print("host_exec: refused — seat uid equals wrapper uid "
               "(F-55)", file=sys.stderr)
+        return 70
+    # F-73: the invoking (seat-controlled) env names the seat user,
+    # so also refuse the owner of the mode-600 run token files in
+    # any candidate run dir — naming the service/token-owner
+    # account must not collapse the distinct-seat-uid separation.
+    _token_uids = set()
+    for _rd in (_script_run, _home_run,
+                os.environ.get("KBRIDGE_RUN_DIR", "")):
+        if not _rd:
+            continue
+        for _tn in ("host-exec-token", "bridge-token", "seat-token",
+                    "operator-token"):
+            try:
+                _token_uids.add(os.stat(Path(_rd) / _tn).st_uid)
+            except OSError:
+                pass
+    if _seat_uid in _token_uids:
+        print("host_exec: refused — seat uid owns the run token "
+              "files (F-73)", file=sys.stderr)
         return 70
     secret = host_exec_secret()
     if not secret:

@@ -40,8 +40,20 @@ def save_claim_token(dispatch_id, tok):
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     _st = p.parent.lstat()
     if _stat.S_ISLNK(_st.st_mode) or not _stat.S_ISDIR(_st.st_mode) \
-            or _st.st_uid != os.geteuid() or (_st.st_mode & 0o077):
-        raise RuntimeError("seat-claims dir is not a 0o700 dir owned by this uid; refusing")
+            or _st.st_uid != os.geteuid():
+        raise RuntimeError("seat-claims dir is not a dir owned by this uid; refusing")
+    if _st.st_mode & 0o077:
+        # F-79: a pre-existing dir (older version/operator setup)
+        # keeps its mode under mkdir(exist_ok) — tighten an
+        # owned dir to 0o700 instead of stranding a CLAIMED
+        # dispatch whose token cannot be saved.
+        try:
+            os.chmod(p.parent, 0o700)
+        except OSError:
+            pass
+        _st = p.parent.lstat()
+        if _st.st_mode & 0o077:
+            raise RuntimeError("seat-claims dir is not a 0o700 dir owned by this uid; refusing")
     tmp = p.with_name(p.name + f".tmp{os.getpid()}")
     if tmp.is_symlink():
         raise RuntimeError("claim-token tmp path is a symlink; refusing")

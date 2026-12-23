@@ -67,8 +67,49 @@ def seat_contract_check():
                                   ("SEAT-CONTRACT.md", contract))
                    if not p.exists()]
         return False, missing
-    text = gen.read_text(errors="replace")
-    missing = [v for v in SEAT_VERBS if v not in text]
+    # F-80: actually parse both surfaces — the contract's §4
+    # protocol block (its parenthesised verb list must name
+    # exactly SEAT_VERBS) and the generator's PROTOCOL literal
+    # (AST-extracted, so a verb surviving only in a comment or
+    # docstring does not count).
+    import ast as _ast
+    contract_text = contract.read_text(errors="replace")
+    _cm = re.search(r"--- BEGIN SEAT PROTOCOL \(v1\) ---.*?"
+                    r"--- END SEAT PROTOCOL \(v1\) ---",
+                    contract_text, re.S)
+    if not _cm:
+        return False, list(SEAT_VERBS)
+    contract_block = _cm.group(0)
+    contract_verbs = []
+    for _g in re.findall(r"\(([^()]*)\)", contract_block, re.S):
+        _toks = [t.strip() for t in _g.replace("\n", " ").split("/")
+                 if t.strip()]
+        if _toks and all(re.fullmatch(r"[a-z][a-z-]*", t) for t in _toks) \
+                and ("claim-next" in _toks or len(_toks) >= 3):
+            contract_verbs = _toks
+            break
+    try:
+        _tree = _ast.parse(gen.read_text(errors="replace"))
+        protocol_text = None
+        for _node in _tree.body:
+            if isinstance(_node, _ast.Assign) \
+                    and any(isinstance(t, _ast.Name) and t.id == "PROTOCOL"
+                            for t in _node.targets) \
+                    and isinstance(_node.value, _ast.Constant) \
+                    and isinstance(_node.value.value, str):
+                protocol_text = _node.value.value
+                break
+    except Exception:  # noqa: BLE001 — unparseable generator fails closed
+        protocol_text = None
+    if protocol_text is None:
+        return False, list(SEAT_VERBS)
+    missing = [v for v in SEAT_VERBS if v not in contract_verbs]
+    missing += [v for v in contract_verbs if v not in SEAT_VERBS]
+    for v in SEAT_VERBS:
+        if v not in missing and not re.search(
+                r'(?<![A-Za-z0-9_-])' + re.escape(v) + r'(?![A-Za-z0-9_-])',
+                protocol_text):
+            missing.append(v)
     return (not missing), missing
 
 

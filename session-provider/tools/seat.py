@@ -18,6 +18,7 @@ Usage:
   seat.py wait-answer <dispatch_id> <hitl_id> [timeout_s]
   seat.py steer <dispatch_id> [after]          list steering intents
   seat.py complete <dispatch_id> <seat_id> <completed|failed> <summary>
+  seat.py release <dispatch_id> <seat_id>        release a claim back to QUEUED
 """
 import json
 import sys
@@ -35,7 +36,28 @@ def out(status, obj):
 def out_claim(status, obj):
     # F-3: stash the per-claim secret for later verbs; never print it.
     if status == 200 and obj.get("dispatch_id") and obj.get("claim_token"):
-        save_claim_token(obj["dispatch_id"], obj["claim_token"])
+        try:
+            save_claim_token(obj["dispatch_id"], obj["claim_token"])
+        except Exception as exc:
+            # F-79: never strand a server-side CLAIMED dispatch
+            # with no saved token — release it with the token
+            # still in hand, then report the failure.
+            released = False
+            try:
+                rs, _ = call(
+                    "POST", f"/dispatch/{obj['dispatch_id']}/release",
+                    role="seat",
+                    body={"seat_id": obj.get("claimed_by", ""),
+                          "claim_token": obj["claim_token"]})
+                released = 200 <= rs < 300
+            except Exception:  # noqa: BLE001
+                pass
+            print(json.dumps({"http": 500, "ok": False,
+                              "dispatch_id": obj["dispatch_id"],
+                              "reason": f"claim token not saved ({exc}); "
+                                        f"claim {'released' if released else 'NOT released — use seat.py release'}",
+                              "released": released}, indent=1))
+            return 1
         obj = {k: v for k, v in obj.items() if k != "claim_token"}
     return out(status, obj)
 
@@ -137,6 +159,11 @@ def main(argv):
         print(json.dumps([e for e in ev["events"] if e["class"] == "steering.intent"],
                          indent=1))
         return 0
+    if cmd == "release":
+        # F-79: recovery verb — return a claim to QUEUED.
+        return out(*call("POST", f"/dispatch/{argv[2]}/release", role="seat",
+                         body=_with_token(argv[2],
+                                          {"seat_id": argv[3]})))
     if cmd == "complete":
         return out(*call("POST", f"/dispatch/{argv[2]}/complete", role="seat",
                          body=_with_token(argv[2],

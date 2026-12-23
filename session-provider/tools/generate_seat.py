@@ -103,9 +103,25 @@ def dispatch_record(dispatch_id):
 
 
 def oldest_queued():
+    # F-78: /sync order is priority-then-age and items may carry
+    # no fulfilment field — re-sort by age (created_at, else
+    # updated_at) and skip kanbanos-session dispatches (via the
+    # sync fields when present, else their intent event), or a
+    # kanbanos head permanently blocks --next.
     _, sync = call("GET", "/sync", role="seat")
     queued = [d for d in sync["dispatches"] if d["status"] == "QUEUED"]
-    return queued[0] if queued else None
+    queued.sort(key=lambda d: d.get("created_at") or d.get("updated_at") or "")
+    for d in queued:
+        if d.get("fulfilment") == "kanbanos-session" \
+                or d.get("tool_surface") == "kanbanos":
+            continue
+        if not d.get("fulfilment") and not d.get("tool_surface"):
+            intent = intent_for(d["dispatch_id"])
+            if intent and (intent.get("fulfilment") == "kanbanos-session"
+                           or intent.get("tool_surface") == "kanbanos"):
+                continue
+        return d
+    return None
 
 
 def intent_for(dispatch_id):
@@ -210,7 +226,28 @@ def main(argv):
     try:
         _fd = os.open(out_path, _flags, 0o600)
     except FileExistsError:
-        return fail(f"seat file already exists (possible symlink plant): {out_path}")
+        # F-77: deterministic regeneration — an existing regular
+        # file (never a symlink) with byte-identical content is
+        # success, so a launcher retry reproduces the same seat;
+        # differing content still fails closed.
+        if out_path.is_symlink():
+            return fail(f"seat file already exists (possible symlink plant): {out_path}")
+        try:
+            _efd = os.open(out_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                _existing = os.read(_efd, len(text.encode()) + 1)
+            finally:
+                os.close(_efd)
+        except OSError:
+            return fail(f"seat file already exists (possible symlink plant): {out_path}")
+        if _existing != text.encode():
+            return fail(f"seat file already exists with different content: {out_path}")
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        print(json.dumps({"ok": True, "dispatch_id": dispatch_id,
+                          "seat_id": seat_id, "path": str(out_path),
+                          "sha256": digest, "bytes": len(text.encode()),
+                          "assembled_logic_sha256": logic_hash}))
+        return 0
     try:
         os.write(_fd, text.encode())
     finally:
