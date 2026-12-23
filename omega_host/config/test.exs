@@ -24,6 +24,7 @@ config :phoenix,
 # Continuum bindings are proven live, not in the unit suite: the test
 # env runs the OTP layer with the plane clients disabled.
 config :omega_host, OmegaHost.Continuum.Ledger, enabled: false
+config :omega_host, :data_mesh_allow_test_seams, true
 config :omega_host, OmegaHost.Continuum.Flow, enabled: false
 config :omega_host, OmegaHost.Continuum.Reconciler, enabled: false
 

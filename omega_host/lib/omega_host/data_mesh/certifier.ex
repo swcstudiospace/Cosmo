@@ -320,7 +320,7 @@ defmodule OmegaHost.DataMesh.Certifier do
         # proof (fail closed to self-scored) — per-boot ephemeral
         # proofs would silently lose the verifier stamp at restart.
         # The Agent fallback exists only on the plane-disabled path.
-        if Ledger.enabled?() do
+        if not test_seams_allowed?() do
           nil
         else
           name = __MODULE__.SecretAgent
@@ -344,10 +344,24 @@ defmodule OmegaHost.DataMesh.Certifier do
     _ -> nil
   end
 
-  defp vacuous_check?(%{"op" => ">=", "threshold" => t}) when is_number(t), do: t <= 0
-  defp vacuous_check?(%{"op" => ">", "threshold" => t}) when is_number(t), do: t < 0
-  defp vacuous_check?(%{"op" => "<=", "threshold" => t}) when is_number(t), do: t >= 1_000_000_000_000
-  defp vacuous_check?(%{"op" => "<", "threshold" => t}) when is_number(t), do: t >= 1_000_000_000_000
+  # F-62: heuristic denylist bounded by declared metric domains:
+  # ratio metrics live in [0,1]; freshness_minutes thresholds at
+  # >=1e9 minutes (~1900 years) measure nothing. Not a proof of
+  # meaningfulness for other metrics/thresholds.
+  @ratio_metrics ~w(completeness_ratio coverage_ratio accuracy_ratio freshness_ratio quality_ratio pass_ratio)
+  defp vacuous_check?(%{"op" => op, "threshold" => t, "metric" => metric}) when is_number(t) do
+    ratio? = is_binary(metric) and (metric in @ratio_metrics or String.ends_with?(metric, "_ratio"))
+
+    cond do
+      ratio? and op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      ratio? and op in ["<=", "<"] -> if(op == "<=", do: t >= 1, else: t > 1)
+      metric == "freshness_minutes" and op in ["<=", "<"] -> t >= 1_000_000_000
+      op in [">=", ">"] -> if(op == ">=", do: t <= 0, else: t < 0)
+      op in ["<=", "<"] -> t >= 1_000_000_000_000
+      true -> false
+    end
+  end
+
   defp vacuous_check?(_), do: false
 
   defp cert_proof(cert) do
@@ -419,8 +433,13 @@ defmodule OmegaHost.DataMesh.Certifier do
   defp hash_or_nil(content) when is_binary(content) and content != "", do: schema_hash(content)
   defp hash_or_nil(_), do: nil
 
-  defp normalize_hash(h) when is_binary(h), do: if String.starts_with?(h, "sha256:"), do: h, else: "sha256:" <> h
-  defp normalize_hash(_), do: nil
+  # F-61: one shared normalization — lowercase 'sha256:' form on
+  # both sides (prefix case-insensitive, hex case-insensitive).
+  def normalize_hash(h) when is_binary(h) do
+    down = String.downcase(h)
+    if String.starts_with?(down, "sha256:"), do: down, else: "sha256:" <> down
+  end
+  def normalize_hash(_), do: nil
 
   defp contract_ref(path, sha) when is_binary(path) and is_binary(sha), do: path <> " " <> sha
   defp contract_ref(_path, sha) when is_binary(sha), do: sha
@@ -437,9 +456,21 @@ defmodule OmegaHost.DataMesh.Certifier do
 
   alias OmegaHost.DataMesh.Registry
 
+  # F-54: the single anchored contract_ref parser — '<path> sha256:<64-hex>'.
+  def parse_contract_ref(ref) when is_binary(ref) do
+    case Regex.run(~r/\A(.+) sha256:([0-9a-fA-F]{64})\z/, ref) do
+      [_, path, hex] -> {:ok, path, String.downcase(hex)}
+      _ -> :error
+    end
+  end
+
+  def parse_contract_ref(_), do: :error
+
+  # F-60: delegate to DataMesh's single shared release parser
+  # (greedy final -v<n>, segment-alphabet validated).
   defp node_product_dataset(node_id) when is_binary(node_id) do
-    case Regex.run(~r{\Adata-mesh/([^/]+)/release-(.+?)-v[1-9][0-9]*\z}, node_id) do
-      [_, product, dataset] -> {product, dataset}
+    case OmegaHost.DataMesh.release_node_parts(node_id) do
+      {_product, dataset, _version} = parts -> {elem(parts, 0), elem(parts, 1)}
       _ -> {nil, nil}
     end
   end
@@ -452,7 +483,16 @@ defmodule OmegaHost.DataMesh.Certifier do
   # (fail-closed to the registry defaults / no measurer) unless the
   # host operator configured a trusted seam in app env, which a
   # publisher cannot influence via opts.
-  defp seams_allowed?, do: not Ledger.enabled?()
+  # F-53: caller seams are a trusted seam only behind the explicit
+  # test-only opt-in (app env :data_mesh_allow_test_seams, set in
+  # test config) on the disabled plane — a runtime-disabled plane
+  # alone never re-opens measurement/contract/guard seams, the
+  # ephemeral proof secret, or verifier stamping.
+  def test_seams_allowed? do
+    not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true
+  end
+
+  defp seams_allowed?, do: test_seams_allowed?()
 
   defp trusted_measurement_fun(opts) do
     Application.get_env(:omega_host, :data_mesh_measurement_fun) ||
@@ -518,20 +558,14 @@ defmodule OmegaHost.DataMesh.Certifier do
           {:ok, row} when is_map(row) ->
             ref = row["contract_ref"] || ""
 
-            digest_ok =
-              case Regex.run(~r/sha256:([0-9a-fA-F]{64})/, ref) do
-                [_, hex] -> sha == "sha256:" <> String.downcase(hex)
-                _ -> false
-              end
+            {digest_ok, path_ok} =
+              case parse_contract_ref(ref) do
+                {:ok, row_path, hex} ->
+                  {(is_binary(path) and path != "" and row_path != path) |> Kernel.not() and
+                     sha == "sha256:" <> hex, not (is_binary(path) and path != "") or row_path == path}
 
-            path_ok =
-              if is_binary(path) and path != "" do
-                case Regex.run(~r{\A(.+)\s+sha256:[0-9a-fA-F]{64}\z}, ref) do
-                  [_, row_path] -> row_path == path
-                  _ -> false
-                end
-              else
-                true
+                _ ->
+                  {false, false}
               end
 
             row["contract_id"] == contract_id and row["product_id"] == product and
@@ -659,8 +693,11 @@ defmodule OmegaHost.DataMesh.Certifier do
       []
       |> then(&if(Enum.any?(contract_check_entries, &vacuous_check?/1), do: &1 ++ ["vacuous-contract-check"], else: &1))
       |> then(fn acc ->
+        # F-55: mirror certify/1 exactly — checks_source is a
+        # non-empty list iff there is a real (non-placeholder)
+        # contract entry; append whenever not trusted then.
         untrusted? =
-          detail["measurements_trusted"] == false and
+          detail["measurements_trusted"] != true and
             Enum.any?(contract_check_entries, &(is_map(&1) and &1["name"] != "contract-checks"))
 
         if untrusted?, do: acc ++ ["measurements-untrusted"], else: acc
@@ -726,6 +763,11 @@ defmodule OmegaHost.DataMesh.Certifier do
   an error, never a silent pass.
   """
   def seed_evidence(receipt_id, cert, node_id) do
+    # F-53: disabled plane without explicit test opt-in never mints
+    # verifier-stamped evidence.
+    if not Ledger.enabled?() and not test_seams_allowed?() do
+      {:error, "data-mesh ledger plane is disabled: seeding evidence requires the enabled plane or explicit test seams"}
+    else
     if Ledger.enabled?() do
       # F-1: provenance is recomputed from the registry at write
       # time — contract_verified is replaced by a fresh lookup for
@@ -762,6 +804,7 @@ defmodule OmegaHost.DataMesh.Certifier do
     else
       :ok
     end
+    end
   end
 
   # F-1 write-time recompute: replace detail["contract_verified"]
@@ -780,17 +823,23 @@ defmodule OmegaHost.DataMesh.Certifier do
                dataset,
                to_string(detail["contract_version"])
              ),
-           [_, path, hex] <- Regex.run(~r/\A(.+) sha256:([0-9a-fA-F]{64})\z/, row["contract_ref"] || "") do
+           {:ok, path, hex} <- parse_contract_ref(row["contract_ref"] || "") do
         expected_hex =
           detail["contract_sha256"] |> to_string() |> String.replace_prefix("sha256:", "") |> String.downcase()
 
-        ref_path =
-          case Regex.run(~r/\A(.+)\s+sha256:[0-9a-fA-F]{64}\z/, detail["contract_ref"] || "") do
-            [_, p] -> p
-            _ -> nil
+        ref_ok =
+          case detail["contract_ref"] do
+            r when is_binary(r) and r != "" ->
+              case parse_contract_ref(r) do
+                {:ok, p, h} -> p == path and h == expected_hex
+                _ -> String.downcase(r) == "sha256:" <> expected_hex
+              end
+
+            _ ->
+              true
           end
 
-        expected_hex == String.downcase(hex) and (is_nil(ref_path) or ref_path == path) and
+        expected_hex == hex and ref_ok and
           detail["node_id"] == node_id and detail["product_id"] == product and
           detail["dataset"] == dataset and row["contract_id"] == detail["contract_id"] and
           row["product_id"] == product and row["dataset"] == dataset and
@@ -1008,7 +1057,6 @@ defmodule OmegaHost.DataMesh.Certifier do
       opt_present?(opts, content_key) ->
         case opt_value(opts, content_key) do
           c when is_binary(c) and c != "" -> {:ok, hash_or_nil(c)}
-          nil -> :absent
           _ -> :invalid
         end
 
@@ -1212,6 +1260,10 @@ defmodule OmegaHost.DataMesh.Certifier do
           [revoke_fun: default_revoke]
         end
         |> Keyword.merge(expected_data_hash: expected_data, expected_schema_hash: expected_schema)
+        # F-56/F-58: present-but-invalid stays :invalid; absent with
+        # no content hash is omitted rather than merged as nil.
+        |> drop_absent_expected(opts, :expected_data_hash)
+        |> drop_absent_expected(opts, :expected_schema_hash)
 
       case seed_fun.(receipt_id, cert) do
         :ok ->
@@ -1251,6 +1303,12 @@ defmodule OmegaHost.DataMesh.Certifier do
             {:error, _} -> {:error, {:seed_and_revoke_failed, reason}, machine}
           end
     end
+  end
+
+  defp drop_absent_expected(land_opts, opts, key) do
+    if opt_present?(opts, key) or not is_nil(land_opts[key]),
+      do: land_opts,
+      else: Keyword.delete(land_opts, key)
   end
 
   defp revoke_checked(revoke_fun, receipt_id) do

@@ -141,16 +141,61 @@ defmodule OmegaHost.DataMesh do
 
   # Versioned leaves must carry the documented `-v<n>` suffix with a
   # positive, canonical version — the only shape the constructors emit.
+  # F-60: single shared parser — dataset segment must satisfy the
+  # constructor alphabet; version parses from the final -v<n> (greedy).
+  def valid_dataset_segment?(s) when is_binary(s) and s != "" do
+    not String.contains?(s, "/") and s not in [".", ".."] and not String.contains?(s, "..") and
+      Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, s)
+  end
+
+  def valid_dataset_segment?(_), do: false
+
+  def parse_versioned_leaf(leaf, prefix) when is_binary(leaf) and is_binary(prefix) do
+    case Regex.run(~r/\A#{Regex.escape(prefix)}-(.+)-v([1-9][0-9]*)\z/, leaf) do
+      [_, dataset, version] -> if(valid_dataset_segment?(dataset), do: {dataset, version})
+      _ -> nil
+    end
+  end
+
+  def parse_versioned_leaf(_, _), do: nil
+
+  @doc "Shared release parser: `{product, dataset, version}` or nil (F-60)."
+  def release_node_parts(node_id) when is_binary(node_id) do
+    case String.split(node_id, "/") do
+      [@host_graph, product, leaf] when product != "" ->
+        case parse_versioned_leaf(leaf, "release") do
+          {dataset, version} -> if valid_dataset_segment?(product), do: {product, dataset, version}
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  def release_node_parts(_), do: nil
+
   defp leaf_type(leaf) do
     cond do
       leaf == "product" -> "product"
-      Regex.match?(~r/\Adataset-(.+)\z/, leaf) -> "dataset"
-      Regex.match?(~r/\Aschema-(.+?)-v[1-9][0-9]*\z/, leaf) -> "schema"
-      Regex.match?(~r/\Acontract-(.+?)-v[1-9][0-9]*\z/, leaf) -> "contract"
-      Regex.match?(~r/\Arelease-(.+?)-v[1-9][0-9]*\z/, leaf) -> "release"
+      match?({_, _}, parse_versioned_leaf(leaf, "dataset") |> then(fn _ -> nil end)) -> "dataset"
+      true -> leaf_type_rest(leaf)
+    end
+  end
+
+  defp leaf_type_rest(leaf) do
+    cond do
+      is_binary(Regex.run(~r/\Adataset-(.+)\z/, leaf) |> hd_or_nil()) and valid_dataset_segment?(elem(Regex.run(~r/\Adataset-(.+)\z/, leaf) || [nil], 1)) -> "dataset"
+      match?({_, _}, parse_versioned_leaf(leaf, "schema")) -> "schema"
+      match?({_, _}, parse_versioned_leaf(leaf, "contract")) -> "contract"
+      match?({_, _}, parse_versioned_leaf(leaf, "release")) -> "release"
       true -> nil
     end
   end
+
+  defp hd_or_nil([]), do: nil
+  defp hd_or_nil([h | _]), do: h
+  defp hd_or_nil(_), do: nil
 
   @doc "True when the node id names a `release` node — the only kind that LANDs."
   def release_node?(node_id), do: node_type(node_id) == "release"
@@ -206,8 +251,14 @@ defmodule OmegaHost.DataMesh do
     _ -> false
   end
 
+  # F-53/F-59: explicit test-only opt-in (app env), never inferred
+  # from a runtime-disabled plane.
+  def test_seams_allowed? do
+    not Ledger.enabled?() and Application.get_env(:omega_host, :data_mesh_allow_test_seams, false) == true
+  end
+
   defp product_registration_refusal(opts) do
-    if Ledger.enabled?() and not registrar_authorized?(opts) do
+    if not registrar_authorized?(opts) and not test_seams_allowed?() do
       "registrar authorization required to register data-mesh products/contracts"
     end
   end
@@ -258,7 +309,7 @@ defmodule OmegaHost.DataMesh do
   # F-22: owner is not a credential (stored/returned by fetch), so
   # contract registration requires the registrar token only.
   defp contract_registration_refusal(_attrs, opts) do
-    if Ledger.enabled?() and not registrar_authorized?(opts) do
+    if not registrar_authorized?(opts) and not test_seams_allowed?() do
       "registrar authorization required to register a contract"
     end
   end
@@ -409,7 +460,7 @@ defmodule OmegaHost.DataMesh do
                             {:ok, record} ->
                               case consume_evidence_ref(evidence_ref) do
                                 :ok -> {:ok, record}
-                                _ -> {:error, :revoke_failed}
+                                _ -> {:landed_cleanup_failed, record}
                               end
 
                             other ->
@@ -436,31 +487,8 @@ defmodule OmegaHost.DataMesh do
     end
   end
 
-  defp consume_outcome_ref(evidence_ref) do
-    case LandGuard.outcome_id_from_ref(evidence_ref) do
-      id when is_binary(id) ->
-        case Certifier.revoke_outcome(id) do
-          :ok -> :ok
-          {:error, _} = e -> e
-          _ -> {:error, :revoke_failed}
-        end
-
-      _ ->
-        :ok
-    end
-  rescue
-    _ -> {:error, :revoke_failed}
-  end
-
-  defp consume_receipt_ref(evidence_ref) do
-    case LandGuard.outcome_id_from_ref(evidence_ref) do
-      id when is_binary(id) -> Certifier.revoke_receipt(id)
-      _ -> :ok
-    end
-  rescue
-    _ -> {:error, :revoke_failed}
-  end
-
+  # F-63: single checked consumption primitive (consume_evidence_ref/1
+  # + revoke_checked/2); dead outcome-only/receipt-only helpers deleted.
   defp consume_evidence_ref(evidence_ref) do
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       id when is_binary(id) ->
@@ -604,8 +632,8 @@ defmodule OmegaHost.DataMesh do
   defp hash_content(_), do: nil
 
   defp mismatch_hash(cited, expected) when is_binary(expected) do
-    normalize = fn h -> if is_binary(h), do: if(String.starts_with?(h, "sha256:"), do: h, else: "sha256:" <> h) end
-    normalize.(cited) != normalize.(expected)
+    # F-61: shared lowercase normalization (Certifier.normalize_hash/1).
+    Certifier.normalize_hash(cited) != Certifier.normalize_hash(expected)
   end
 
   # F-18: a present-but-invalid expected hash is a mismatch, never a skip.
@@ -615,8 +643,14 @@ defmodule OmegaHost.DataMesh do
     if Certifier.opt_present?(opts, exp_key), do: opts[exp_key], else: hash_content(opts[content_key])
   end
 
-  defp first_valid_hash(values) do
-    Enum.find_value(values, fn v -> if Certifier.valid_hash_string?(v), do: v end)
+  defp expected_hash_for(opts, key, content_hash) do
+    if Certifier.opt_present?(opts, key), do: opts[key], else: content_hash
+  end
+
+  defp drop_absent_expected(hash_opts, opts, key) do
+    if Certifier.opt_present?(opts, key) or not is_nil(hash_opts[key]),
+      do: hash_opts,
+      else: Keyword.delete(hash_opts, key)
   end
 
   @doc """
@@ -701,11 +735,17 @@ defmodule OmegaHost.DataMesh do
       # F-33: never fall back to the cert's own hashes — absent
       # caller/content hashes stay absent and bound_outcome_mismatch
       # refuses via missing_expected_hash.
+      # F-58: a present-but-invalid caller expected hash stays raw
+      # (:invalid through bound_outcome_mismatch/3, as binding_ok?/3
+      # does) — never silently replaced by the content hash. Absent
+      # keys with no content hash are omitted, not merged as nil.
       hash_opts =
         Keyword.merge(opts,
-          expected_data_hash: first_valid_hash([opts[:expected_data_hash], hash_content(input["data_content"])]),
-          expected_schema_hash: first_valid_hash([opts[:expected_schema_hash], hash_content(input["schema_content"])])
+          expected_data_hash: expected_hash_for(opts, :expected_data_hash, hash_content(input["data_content"])),
+          expected_schema_hash: expected_hash_for(opts, :expected_schema_hash, hash_content(input["schema_content"]))
         )
+        |> drop_absent_expected(opts, :expected_data_hash)
+        |> drop_absent_expected(opts, :expected_schema_hash)
 
       case Certifier.seed_evidence(receipt_id, cert, node_id) do
         :ok ->
@@ -720,9 +760,12 @@ defmodule OmegaHost.DataMesh do
                       :ok ->
                         case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
                           {:ok, record} ->
+                            # F-57: node already landed terminally —
+                            # surface cleanup failure distinctly, never
+                            # as if the LAND did not happen.
                             case revoke_checked(receipt_id) do
                               :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
-                              {:error, _} -> {:error, :revoke_failed}
+                              {:error, _} -> {:landed_cleanup_failed, record, %{"evidence_ref" => ref, "certification" => cert, "cleanup_failed" => true}}
                             end
 
                           other ->
@@ -743,21 +786,23 @@ defmodule OmegaHost.DataMesh do
           else
             case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
               {:ok, record} ->
-                # F-23: fail evidence is consumed, never left resolvable.
+                # F-23/F-57: fail evidence is consumed, never left
+                # resolvable; a cleanup failure after a successful
+                # BLOCK is surfaced distinctly from the BLOCK outcome.
                 case revoke_checked(receipt_id) do
                   :ok -> {:blocked, record, %{"certification" => cert}}
-                  {:error, _} -> {:error, :revoke_failed}
+                  {:error, _} -> {:blocked_cleanup_failed, record, %{"certification" => cert, "cleanup_failed" => true}}
                 end
 
               other ->
-                _ = revoke_checked(receipt_id)
-                other
+                # F-57: revoke failure on a Driver refusal surfaces
+                # as {:error, :revoke_failed}, never swallowed.
+                revoke_or(receipt_id, other)
             end
           end
 
         {:error, _} = error ->
-          _ = revoke_checked(receipt_id)
-          error
+          revoke_or(receipt_id, error)
       end
     else
       {:refused, "only release nodes are certified and landed in the data mesh (#{node_id})"}
