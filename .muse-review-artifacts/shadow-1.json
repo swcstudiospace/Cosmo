@@ -1,1 +1,301 @@
-{}
+{
+  "briefHash": "86fb604bf2d846a4c22495120c7c552139c8f5ef42db99c565318846a9e432fb",
+  "verdict": {
+    "briefHash": "86fb604bf2d846a4c22495120c7c552139c8f5ef42db99c565318846a9e432fb",
+    "repo": "swcstudiospace/Cosmo",
+    "pr": 204,
+    "headSha": "32397d40f41984839736502e851d52aa3277d20e",
+    "round": 1,
+    "score": {
+      "score": 4,
+      "rubricVersion": "v2",
+      "openBlockers": 0,
+      "openMajors": 0,
+      "openMinors": 1,
+      "openNits": 0,
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
+      "missingStages": [
+        "incumbent"
+      ],
+      "stagesComplete": false
+    },
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 204,
+        "headSha": "32397d40f41984839736502e851d52aa3277d20e",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/priv/skills/core/cli-anything-blender/SKILL.json",
+          "lineStart": 6,
+          "side": "RIGHT"
+        },
+        "title": "The Blender (and Godot dependency) install path runs `pip install --require-hashes -r seam.lock` as the host user before the entry-point/wheel sha256 compare, with no pre-verified-wheel or `--only-bin",
+        "body": "The Blender (and Godot dependency) install path runs `pip install --require-hashes -r seam.lock` as the host user before the entry-point/wheel sha256 compare, with no pre-verified-wheel or `--only-binary` restriction for the Blender harness. Install-time build execution therefore precedes the STOP-on-mismatch gate that is supposed to establish trust.\n\nChain: 1) Operator-provisioned seam.lock is trusted via the anchor and contains sdist distributions. 2) Agent follows the install block and runs the shared-venv pip as the host user. 3) pip's isolated PEP 517 build fetches build-backend requirements outside lockfile hash coverage and executes the backend/setup hooks during install. 4) Only afterwards does the skill compare the entry-point sha256 against seam.attest and STOP on mismatch — too late to undo host-user code execution during the build. The Godot skill in the same diff mandates a prebuilt-wheel-only install precisely because this sequence cannot be undone, but the Blender install block retains the unguarded host pip install.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: cli-anything-godot/SKILL.json explicitly states pip's isolated PEP 517 build executes the backend as the invoking user before any entry-point sha256 compare and forbids agent source installs, while cli-anything-blender/SKILL.json performs the host pip install with no equivalent wheel/--only-binary guard.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
+    "stageRuns": [
+      {
+        "stage": "kb-context",
+        "status": "ran",
+        "detail": "2 parts across 5 files"
+      },
+      {
+        "stage": "ember",
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      },
+      {
+        "stage": "claude",
+        "status": "failed",
+        "detail": "claude review failed (exit 127): env: ‘claude’: No such file or directory"
+      },
+      {
+        "stage": "security",
+        "status": "ran",
+        "detail": "1 trio findings"
+      },
+      {
+        "stage": "sca",
+        "status": "ran",
+        "detail": "no dependency manifest or lockfile changes"
+      },
+      {
+        "stage": "opengrep",
+        "status": "ran",
+        "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine cache)"
+      },
+      {
+        "stage": "ai-security",
+        "status": "ran",
+        "detail": "1 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+      },
+      {
+        "stage": "adversary",
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+      }
+    ],
+    "panelComplete": false,
+    "gateEligible": false,
+    "enforcement": {
+      "stages": [
+        {
+          "stage": "sca",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "opengrep",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "aiSecurity",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "trex",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        },
+        {
+          "stage": "panel",
+          "mode": "advisory",
+          "reasons": [
+            {
+              "code": "certificate-missing",
+              "detail": "no calibration certificate supplied"
+            },
+            {
+              "code": "ledger-missing",
+              "detail": "no calibration ledger supplied"
+            },
+            {
+              "code": "pilot-missing",
+              "detail": "no pilot evidence supplied"
+            }
+          ]
+        }
+      ]
+    },
+    "synthesisAt": 1798058159804,
+    "signature": "888e70161294a83c7757a50cbc843f773d52210cb696317aeb205232eabeded9"
+  },
+  "panelScore": {
+    "score": 4,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 1,
+    "openNits": 0,
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
+    "missingStages": [
+      "incumbent"
+    ],
+    "stagesComplete": false
+  },
+  "incumbentScore": {
+    "score": 0,
+    "rubricVersion": "v2",
+    "openBlockers": 0,
+    "openMajors": 4,
+    "openMinors": 7,
+    "openNits": 0,
+    "minorDeduction": 2,
+    "caps": [],
+    "missingStages": [],
+    "stagesComplete": true
+  },
+  "incumbentStageRuns": [
+    {
+      "stage": "incumbent",
+      "status": "ran"
+    },
+    {
+      "stage": "sca",
+      "status": "ran",
+      "detail": "no dependency manifest or lockfile changes"
+    },
+    {
+      "stage": "opengrep",
+      "status": "ran",
+      "detail": "0 finding(s) from 0 match(es) on added lines (5 file(s) scanned, engine pinned-download)"
+    },
+    {
+      "stage": "ai-security",
+      "status": "ran",
+      "detail": "4 AI finding(s) after ceiling enforcement via muse-ember muse-ember-1.1"
+    }
+  ],
+  "diff": {
+    "agreed": [],
+    "panelOnly": [
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|security|The Blender (and Godot dependency) install path runs `pip install --require-hashes -r seam.lock` as the host user before"
+    ],
+    "incumbentOnly": [
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|Nobody-cannot-write-$EXT preflight checks writability of seam.lock/seam.attest files, the $EXT/venv directory, and entry",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|The BW wrapper for cli-anything-blender puts $EXT/venv/bin first on PATH inside sudo env -i (PATH=$EXT/venv/bin:/usr/bin",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|The step-6 bpy gate only reliably catches textually obvious violations: the import allowlist bans imports/eval/exec/__im",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|blender-social-video step 6 pins BLENDER_SYSTEM_SCRIPTS=$EXT/blender-bin/blender_system_scripts but never verifies that ",
+      "omega_host/priv/skills/core/blender-social-video/skill.json|security|render.filepath check is bypassable as written: it greps for render.filepath|filepath_raw and requires a plain literal, ",
+      "omega_host/priv/skills/core/cli-anything-blender/skill.json|correctness|The F-5 anchor verify command is not fail-closed for a trailing-newline-less or CRLF anchor and for grep -c '' counting:",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|correctness|cli-anything-godot SAFETY GATE re-verification before engine status/version only re-checks godot-bin sha256, not the $G ",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|correctness|cli-anything-godot install block verifies the wheel sha256 with a placeholder: test \"$(sha256sum <wheel> | cut ...)\" = \"",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|security|Godot whole-tree inspect+sha256 gate is point-in-time, but the gated operations (project reimport, export build, script ",
+      "omega_host/priv/skills/core/cli-anything-godot/skill.json|security|Install-time host code execution before verification: the Godot snippet runs pip install --require-hashes -r seam.lock (",
+      "omega_host/priv/skills/core/game-development/skill.json|correctness|Inconsistent EXT validation across skills breaks the anchor check: game-development godot-workflow defines EXT=${CLI_ANY"
+    ]
+  },
+  "perLens": [
+    {
+      "lens": "kb-context",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "ember",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "claude",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    },
+    {
+      "lens": "security",
+      "raised": 1,
+      "matched": 0,
+      "precision": 0,
+      "recall": 0
+    },
+    {
+      "lens": "adversary",
+      "raised": 0,
+      "matched": 0,
+      "precision": 1,
+      "recall": 0
+    }
+  ],
+  "spend": {
+    "runId": "ci-swcstudiospace/Cosmo-204-32397d40f419",
+    "phase": "panel-shadow",
+    "estimatedTokens": 96500
+  }
+}
