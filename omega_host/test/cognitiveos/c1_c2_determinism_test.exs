@@ -15,6 +15,10 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
 
   defp prov(id), do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => "receipt"}
 
+  defp full_view(extra \\ %{}) do
+    Map.merge(%{resolves: fn _ -> true end, landed_nodes: MapSet.new(), current: true, settled: true}, extra)
+  end
+
   defp open(node, graph) do
     sup_id = Store.superposition_id(node, 1)
 
@@ -25,7 +29,7 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
     ]
 
     {:ok, store, sup} =
-      Store.open_superposition(Store.new(), %{}, node, graph, [[node, 1]], 1, batch_specs)
+      Store.open_superposition(Store.new(), full_view(), node, graph, [[node, 1]], 1, batch_specs)
 
     {store, sup, sup_id}
   end
@@ -52,7 +56,7 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
 
     store =
       Enum.reduce(Enum.with_index(batches, 2), store, fn {batch, seq}, st ->
-        {:ok, st, _} = Store.accrue_evidence(st, %{}, sup_id, [["g/n", seq]], batch)
+        {:ok, st, _} = Store.accrue_evidence(st, full_view(), sup_id, [["g/n", seq]], batch)
         st
       end)
 
@@ -74,7 +78,7 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
 
   test "C2: every snapshot sums to exactly SCALE and provenance is total" do
     {store, _sup, sup_id} = open("g/n", "g")
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup_id, [["g/n", 2]], [item(sup_id, "gate-review", "rx", 9, 2)])
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [item(sup_id, "gate-review", "rx", 9, 2)])
 
     for snap <- Store.snapshots_for(store, sup_id) do
       assert snap["weights"] |> Enum.map(& &1["weight"]) |> Enum.sum() == Kernel.scale()
@@ -92,7 +96,7 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
 
   test "C2: an accrual naming an unresolvable provenance is refused" do
     {store, _sup, sup_id} = open("g/n", "g")
-    view = %{resolves: fn id -> id != "ghost" end}
+    view = full_view(%{resolves: fn id -> id != "ghost" end})
     bad = item(sup_id, "gate-review", "ghost", 2, 1)
     assert {:refusal, "unresolvable_provenance"} = Store.accrue_evidence(store, view, sup_id, [["g/n", 2]], [bad])
     # Nothing was written (I4: no weight change without its record).
@@ -106,23 +110,23 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
     ]
 
     zero = [%{"slug" => "a", "candidate_state" => "gated", "label" => "A", "seed_weight" => 0} | tl(base)]
-    assert {:refusal, "zero_seed_weight"} = Store.open_superposition(Store.new(), %{}, "x/n", "x", [["x/n", 1]], 1, zero)
+    assert {:refusal, "zero_seed_weight"} = Store.open_superposition(Store.new(), full_view(), "x/n", "x", [["x/n", 1]], 1, zero)
 
     dup = [
       %{"slug" => "a", "candidate_state" => "gated", "label" => "A", "seed_weight" => 1},
       %{"slug" => "b", "candidate_state" => "gated", "label" => "A", "seed_weight" => 1}
     ]
 
-    assert {:refusal, "duplicate_branch"} = Store.open_superposition(Store.new(), %{}, "x/n", "x", [["x/n", 1]], 1, dup)
+    assert {:refusal, "duplicate_branch"} = Store.open_superposition(Store.new(), full_view(), "x/n", "x", [["x/n", 1]], 1, dup)
 
-    {:ok, store, _} = Store.open_superposition(Store.new(), %{}, "x/n", "x", [["x/n", 1]], 1, base)
-    assert {:refusal, "superposition_already_open"} = Store.open_superposition(store, %{}, "x/n", "x", [["x/n", 1]], 1, base)
+    {:ok, store, _} = Store.open_superposition(Store.new(), full_view(), "x/n", "x", [["x/n", 1]], 1, base)
+    assert {:refusal, "superposition_already_open"} = Store.open_superposition(store, full_view(), "x/n", "x", [["x/n", 1]], 1, base)
 
     landed_view = %{landed_nodes: MapSet.new(["x/n"])}
     assert {:refusal, "node_landed"} = Store.open_superposition(Store.new(), landed_view, "x/n", "x", [["x/n", 1]], 1, base)
 
     one = [%{"slug" => "a", "candidate_state" => "gated", "label" => "A", "seed_weight" => 1}]
-    assert {:refusal, "branch_count"} = Store.open_superposition(Store.new(), %{}, "x/n", "x", [["x/n", 1]], 1, one)
+    assert {:refusal, "branch_count"} = Store.open_superposition(Store.new(), full_view(), "x/n", "x", [["x/n", 1]], 1, one)
   end
 
   test "same candidate state with distinct labels is a legal branch pair (§4.2)" do
@@ -131,16 +135,16 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
       %{"slug" => "b", "candidate_state" => "gated", "label" => "B path", "seed_weight" => 1}
     ]
 
-    assert {:ok, _store, sup} = Store.open_superposition(Store.new(), %{}, "x/n", "x", [["x/n", 1]], 1, specs)
+    assert {:ok, _store, sup} = Store.open_superposition(Store.new(), full_view(), "x/n", "x", [["x/n", 1]], 1, specs)
     assert length(sup["branches"]) == 2
   end
 
   test "accrual refusals: empty batch, unknown branch, degenerate factor" do
     {store, _sup, sup_id} = open("g/n", "g")
-    assert {:refusal, "empty_batch"} = Store.accrue_evidence(store, %{}, sup_id, [["g/n", 2]], [])
-    assert {:refusal, "unknown_branch"} = Store.accrue_evidence(store, %{}, sup_id, [["g/n", 2]], [item(sup_id, "nope", "r", 2, 1)])
-    assert {:refusal, "degenerate_factor"} = Store.accrue_evidence(store, %{}, sup_id, [["g/n", 2]], [item(sup_id, "gate-review", "r", 1, 1)])
-    assert {:refusal, "superposition_not_found"} = Store.accrue_evidence(store, %{}, "g/n#s9", [["g/n", 2]], [item(sup_id, "gate-review", "r", 2, 1)])
+    assert {:refusal, "empty_batch"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [])
+    assert {:refusal, "unknown_branch"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [item(sup_id, "nope", "r", 2, 1)])
+    assert {:refusal, "degenerate_factor"} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [item(sup_id, "gate-review", "r", 1, 1)])
+    assert {:refusal, "superposition_not_found"} = Store.accrue_evidence(store, full_view(), "g/n#s9", [["g/n", 2]], [item(sup_id, "gate-review", "r", 2, 1)])
   end
 
   test "a branch driven to weight 0 remains a branch (§3.2, M5)" do
@@ -148,7 +152,7 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
     # Oppose hold-rework overwhelmingly, repeatedly.
     store =
       Enum.reduce(2..8, store, fn seq, st ->
-        {:ok, st, _} = Store.accrue_evidence(st, %{}, sup_id, [["g/n", seq]], [item(sup_id, "hold-rework", "opp#{seq}", 1, 1_000_000)])
+        {:ok, st, _} = Store.accrue_evidence(st, full_view(), sup_id, [["g/n", seq]], [item(sup_id, "hold-rework", "opp#{seq}", 1, 1_000_000)])
         st
       end)
 

@@ -29,6 +29,10 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
   @emergence ~S({"decision_trace":[{"branch_id":"g/n#s1/gate-review","entry_kind":"emerged","reason":"argmax","weight_at_emergence":454545455},{"branch_id":"g/n#s1/hold-rework","entry_kind":"not_emerged","reason":"argmax was branch g/n#s1/gate-review","weight_at_emergence":109090909},{"branch_id":"g/n#s1/land-direct","entry_kind":"not_emerged","reason":"argmax was branch g/n#s1/gate-review","weight_at_emergence":436363636}],"emerged_branch_id":"g/n#s1/gate-review","emerged_state":"gated","emergence_id":"g/n@4:emerge:gate","emergence_receipt_id":"cog-emergence-receipt-0001","evidence_ref":null,"graph_id":"g","kind":"gate","node_id":"g/n","question":"Proceed to landing?","spacetime_assembly_id":null,"spacetime_collapse_id":null,"superposition_id":"g/n#s1","transition_seq":4,"weights_at_emergence":[{"branch_id":"g/n#s1/gate-review","weight":454545455},{"branch_id":"g/n#s1/hold-rework","weight":109090909},{"branch_id":"g/n#s1/land-direct","weight":436363636}]})
   @emergence_hash "sha256:69ab90fca76ad5faf028c9989832c4ce789cd015d30b4cfdd104ae3aaf830524"
 
+  defp full_view(extra \\ %{}) do
+    Map.merge(%{resolves: fn _ -> true end, landed_nodes: MapSet.new(), current: true, settled: true}, extra)
+  end
+
   defp specs do
     [
       %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
@@ -62,14 +66,14 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
   end
 
   defp opened_store do
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", @cut1, 1, specs())
+    {:ok, store, sup} = Store.open_superposition(Store.new(), full_view(), "g/n", "g", @cut1, 1, specs())
     {store, sup}
   end
 
   defp accrued_store do
     {store, sup} = opened_store()
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup["superposition_id"], @cut2, batch1())
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup["superposition_id"], @cut3, batch2())
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup["superposition_id"], @cut2, batch1())
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup["superposition_id"], @cut3, batch2())
     {store, sup}
   end
 
@@ -93,7 +97,7 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
     {store, sup} = opened_store()
     assert Canonical.encode(batch1()) == @batch1
     assert Canonical.hash(batch1()) == @batch1_hash
-    {:ok, store, snap} = Store.accrue_evidence(store, %{}, sup["superposition_id"], @cut2, batch1())
+    {:ok, store, snap} = Store.accrue_evidence(store, full_view(), sup["superposition_id"], @cut2, batch1())
     assert Canonical.encode(snap["weights"]) == @snap1
     assert Canonical.hash(snap["weights"]) == @snap1_hash
     weights = Kernel.weights_from_vector(snap["weights"])

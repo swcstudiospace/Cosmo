@@ -17,6 +17,10 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
 
   defp prov(id, kind \\ "receipt"), do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => kind}
 
+  defp full_view(extra \\ %{}) do
+    Map.merge(%{resolves: fn _ -> true end, landed_nodes: MapSet.new(), current: true, settled: true}, extra)
+  end
+
   defp specs do
     [
       %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
@@ -26,7 +30,7 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
   end
 
   defp open(node \\ "g/n", graph \\ "g") do
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, node, graph, [[node, 1]], 1, specs())
+    {:ok, store, sup} = Store.open_superposition(Store.new(), full_view(), node, graph, [[node, 1]], 1, specs())
     {store, sup}
   end
 
@@ -44,8 +48,8 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
   test "C4: land emergence trace covers every branch and records stay readable" do
     {store, sup} = open()
     sup_id = sup["superposition_id"]
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup_id, [["g/n", 2]], [item(sup_id, "land-direct", "boost", 10, 1)])
-    view = %{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "ledger://receipts/r"}}}
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [item(sup_id, "land-direct", "boost", 10, 1)])
+    view = full_view(%{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "ledger://receipts/r"}}})
     {:ok, store, record} = Store.emerge_at_land(store, view, sup_id, %{"seq" => 5}, nil, nil, "rcpt")
 
     assert length(record["decision_trace"]) == 3
@@ -77,7 +81,7 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
       "note" => nil
     }
 
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup_m_id, [["g/m", 2]], [m_item])
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup_m_id, [["g/m", 2]], [m_item])
 
     # (i) No weight on n changed — availability alone is inert.
     assert Store.current_weights(store, sup_n_id) ==
@@ -92,7 +96,7 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
     source = %{"kind" => "coupling", "ref" => "shared-ref", "provenance" => shared}
     {:ok, propagated} = Store.propagate_coupling_evidence(store, view, sup_n_id, source, sup_n_id <> "/land-direct", %{"num" => 2, "den" => 1})
     assert propagated["kind"] == "coupling"
-    {:ok, store, snap} = Store.accrue_evidence(store, %{}, sup_n_id, [["g/n", 2]], [propagated])
+    {:ok, store, snap} = Store.accrue_evidence(store, full_view(), sup_n_id, [["g/n", 2]], [propagated])
     assert hd(snap["batch"])["provenance"]["id"] == "shared-ref"
     assert Store.current_weights(store, sup_n_id) !=
              [{"g/n#s1/gate-review", 500_000_000}, {"g/n#s1/hold-rework", 300_000_000}, {"g/n#s1/land-direct", 200_000_000}]
@@ -105,14 +109,14 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
   end
 
   defp open_from(store, node) do
-    {:ok, store, sup} = Store.open_superposition(store, %{}, node, "g", [[node, 1]], 1, specs())
+    {:ok, store, sup} = Store.open_superposition(store, full_view(), node, "g", [[node, 1]], 1, specs())
     {store, sup}
   end
 
   test "C7: re-superposition restores the exact prior weights and branch set" do
     {store, sup} = open()
     sup_id = sup["superposition_id"]
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup_id, [["g/n", 2]], [item(sup_id, "gate-review", "b", 5, 4)])
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [item(sup_id, "gate-review", "b", 5, 4)])
     gate_view = %{transitions: %{{"g/n", 4} => %{"event" => "GATE", "question" => "Proceed?", "evidence_ref" => nil}}}
     {:ok, store, _} = Store.emerge_at_gate(store, gate_view, sup_id, %{"seq" => 4}, nil, nil, "rcpt-gate")
 
@@ -120,7 +124,7 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
     prior_bytes = Canonical.encode(sup)
     prior_snapshots = Store.snapshots_for(store, sup_id)
 
-    view = %{transitions: %{{"g/n", 6} => %{"event" => "REPROPOSE", "question" => nil, "evidence_ref" => nil, "cut" => [["g/n", 6]]}}}
+    view = full_view(%{transitions: %{{"g/n", 6} => %{"event" => "REPROPOSE", "question" => nil, "evidence_ref" => nil, "cut" => [["g/n", 6]]}}})
     {:ok, store, gen2} = Store.resuperpose(store, view, "g/n", %{"seq" => 6})
 
     assert gen2["generation"] == 2
@@ -142,7 +146,7 @@ defmodule OmegaHost.Cognitiveos.C4C6C7Test do
   test "C7: post-snapshot evidence is applied as the new generation's first batches (§5.4)" do
     {store, sup} = open()
     sup_id = sup["superposition_id"]
-    view = %{transitions: %{{"g/n", 6} => %{"event" => "REPROPOSE", "question" => nil, "evidence_ref" => nil}}}
+    view = full_view(%{transitions: %{{"g/n", 6} => %{"event" => "REPROPOSE", "question" => nil, "evidence_ref" => nil}}})
     batch = [item("g/n#s2", "gate-review", "late", 2, 1)]
     # The batch targets the prior generation's branch ids, which the
     # new generation carries by reference.

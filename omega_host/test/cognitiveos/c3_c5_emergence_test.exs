@@ -15,6 +15,10 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
 
   defp prov(id), do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => "receipt"}
 
+  defp full_view(extra \\ %{}) do
+    Map.merge(%{resolves: fn _ -> true end, landed_nodes: MapSet.new(), current: true, settled: true}, extra)
+  end
+
   defp open do
     specs = [
       %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
@@ -22,7 +26,7 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
       %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 2}
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+    {:ok, store, sup} = Store.open_superposition(Store.new(), full_view(), "g/n", "g", [["g/n", 1]], 1, specs)
     {store, sup}
   end
 
@@ -36,7 +40,7 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
       "note" => nil
     }
 
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup_id, [["g/n", 2]], [item])
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup_id, [["g/n", 2]], [item])
     store
   end
 
@@ -46,8 +50,11 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
 
   defp land_view(extra \\ %{}) do
     Map.merge(
-      %{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "ledger://receipts/r-land"}}},
-      extra
+      full_view(),
+      Map.merge(
+        %{transitions: %{{"g/n", 5} => %{"event" => "LAND", "question" => nil, "evidence_ref" => "ledger://receipts/r-land"}}},
+        extra
+      )
     )
   end
 
@@ -84,7 +91,7 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
       %{"slug" => "gated-b", "candidate_state" => "gated", "label" => "B", "seed_weight" => 9}
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+    {:ok, store, sup} = Store.open_superposition(Store.new(), full_view(), "g/n", "g", [["g/n", 1]], 1, specs)
     designated = sup["superposition_id"] <> "/gated-a"
     {:ok, _store, record} = Store.emerge_at_gate(store, gate_view(), sup["superposition_id"], %{"seq" => 4}, designated, nil, "r")
     assert record["emerged_branch_id"] == designated
@@ -152,6 +159,6 @@ defmodule OmegaHost.Cognitiveos.C3C5EmergenceTest do
       "note" => nil
     }
 
-    assert {:refusal, "superposition_closed"} = Store.accrue_evidence(store, %{}, sup["superposition_id"], [["g/n", 6]], [item])
+    assert {:refusal, "superposition_closed"} = Store.accrue_evidence(store, full_view(), sup["superposition_id"], [["g/n", 6]], [item])
   end
 end

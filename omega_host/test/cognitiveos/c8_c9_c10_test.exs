@@ -16,6 +16,9 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
 
   defp prov(id), do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => "receipt"}
 
+  defp full_view(extra \\ %{}),
+    do: Map.merge(%{resolves: fn _ -> true end, landed_nodes: MapSet.new(), current: true, settled: true}, extra)
+
   defp specs do
     [
       %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
@@ -25,7 +28,7 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
   end
 
   defp run_graph(graph, node) do
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, node, graph, [[node, 1]], 1, specs())
+    {:ok, store, sup} = Store.open_superposition(Store.new(), full_view(), node, graph, [[node, 1]], 1, specs())
     sup_id = sup["superposition_id"]
 
     item = %{
@@ -37,7 +40,7 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
       "note" => nil
     }
 
-    {:ok, store, _} = Store.accrue_evidence(store, %{}, sup_id, [[node, 2]], [item])
+    {:ok, store, _} = Store.accrue_evidence(store, full_view(), sup_id, [[node, 2]], [item])
 
     view = %{transitions: %{{node, 4} => %{"event" => "GATE", "question" => "Proceed?", "evidence_ref" => nil}}}
     {:ok, store, record} = Store.emerge_at_gate(store, view, sup_id, %{"seq" => 4}, nil, nil, "rcpt")

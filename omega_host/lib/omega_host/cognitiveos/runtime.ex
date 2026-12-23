@@ -208,15 +208,15 @@ defmodule OmegaHost.Cognitiveos.Runtime do
            branch_specs
          ) do
       {:ok, store, sup} ->
-        rt = %{rt | store: store}
+        updated_rt = %{rt | store: store}
 
         if rt.live do
-          case persist_superposition(rt, sup) do
-            :ok -> {:ok, rt, sup}
+          case persist_superposition(updated_rt, sup) do
+            :ok -> {:ok, updated_rt, sup}
             {:error, reason} -> {:error, reason, rt}
           end
         else
-          {:ok, rt, sup}
+          {:ok, updated_rt, sup}
         end
 
       {:refusal, why} ->
@@ -236,16 +236,15 @@ defmodule OmegaHost.Cognitiveos.Runtime do
   input without a recorded ref.
   """
   def record_receipt(rt, receipt_id, tool, outcome, detail \\ "") do
-    store = Store.seed_receipt(rt.store, receipt_id, tool, outcome, detail)
-    rt = %{rt | store: store}
-
     if rt.live do
+      # Seed durably first: on failure the in-memory store is
+      # untouched, so an unpersisted receipt never resolves provenance.
       case Driver.seed_receipt(receipt_id, tool, outcome, detail) do
-        {:ok, _} -> {:ok, rt}
+        {:ok, _} -> {:ok, %{rt | store: Store.seed_receipt(rt.store, receipt_id, tool, outcome, detail)}}
         {:error, reason} -> {:error, reason, rt}
       end
     else
-      {:ok, rt}
+      {:ok, %{rt | store: Store.seed_receipt(rt.store, receipt_id, tool, outcome, detail)}}
     end
   end
 
@@ -354,7 +353,12 @@ defmodule OmegaHost.Cognitiveos.Runtime do
         case rt.driver.(node_id, event) do
           {:ok, record, seq} ->
             rt = register_transition(rt, node_id, seq, event)
-            attach(rt, node_id, event, record, seq, opts)
+
+            try do
+              attach(rt, node_id, event, record, seq, opts)
+            rescue
+              e in ArgumentError -> {:error, {:invalid_transition_payload, e.message}, rt}
+            end
 
           {:refused, why} ->
             {:refused, why, rt}
@@ -536,15 +540,15 @@ defmodule OmegaHost.Cognitiveos.Runtime do
              Keyword.get(opts, :extra_batches, [])
            ) do
         {:ok, store, sup} ->
-          rt = %{rt | store: store}
+          updated_rt = %{rt | store: store}
 
           if rt.live do
-            case persist_superposition(rt, sup) do
-              :ok -> {:ok, rt, %{base | "resuperposed" => sup}}
+            case persist_superposition(updated_rt, sup) do
+              :ok -> {:ok, updated_rt, %{base | "resuperposed" => sup}}
               {:error, reason} -> {:error, reason, rt}
             end
           else
-            {:ok, rt, %{base | "resuperposed" => sup}}
+            {:ok, updated_rt, %{base | "resuperposed" => sup}}
           end
 
         {:refusal, why} ->
@@ -690,6 +694,7 @@ defmodule OmegaHost.Cognitiveos.Runtime do
           nil -> nil
         end
       end)
+      |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
       |> length()
 

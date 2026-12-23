@@ -13,6 +13,10 @@ defmodule OmegaHost.Cognitiveos.StoreTablesTest do
 
   alias OmegaHost.Cognitiveos.{Canonical, Store, Tables}
 
+  defp full_view(extra \\ %{}) do
+    Map.merge(%{resolves: fn _ -> true end, landed_nodes: MapSet.new(), current: true, settled: true}, extra)
+  end
+
   test "the four tables are declared, additive and insert-only in shape" do
     assert Tables.tables() == [
              "continuum_cognitiveos_superpositions",
@@ -34,7 +38,7 @@ defmodule OmegaHost.Cognitiveos.StoreTablesTest do
       %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 5}
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+    {:ok, store, sup} = Store.open_superposition(Store.new(), full_view(), "g/n", "g", [["g/n", 1]], 1, specs)
     row = Tables.superposition_row(sup, "2026-12-24T00:00:00Z")
     assert row["superposition_id"] == "g/n#s1"
     assert row["generation"] == 1
@@ -55,7 +59,7 @@ defmodule OmegaHost.Cognitiveos.StoreTablesTest do
       %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 5}
     ]
 
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, "g/n", "g", [["g/n", 1]], 1, specs)
+    {:ok, store, sup} = Store.open_superposition(Store.new(), full_view(), "g/n", "g", [["g/n", 1]], 1, specs)
     view = %{transitions: %{{"g/n", 4} => %{"event" => "GATE", "question" => "Q?", "evidence_ref" => nil}}}
     {:ok, _store, record} = Store.emerge_at_gate(store, view, sup["superposition_id"], %{"seq" => 4}, nil, nil, "rcpt")
     row = Tables.emergence_row(record)

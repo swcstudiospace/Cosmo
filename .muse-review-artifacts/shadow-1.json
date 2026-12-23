@@ -1,16 +1,16 @@
 {
-  "briefHash": "a8e02ead731aae1b12eb89d1b602b641903719b63e003c8960221be2fb5b1a7f",
+  "briefHash": "73bafaeaf240973870a71ce6057e09084c94d4d67678d374b7c80f1721bb9715",
   "verdict": {
-    "briefHash": "a8e02ead731aae1b12eb89d1b602b641903719b63e003c8960221be2fb5b1a7f",
-    "repo": "swcstudiospace/Omega-Prime",
+    "briefHash": "73bafaeaf240973870a71ce6057e09084c94d4d67678d374b7c80f1721bb9715",
+    "repo": "swcstudiospace/Cosmo",
     "pr": 205,
-    "headSha": "a54875f07626f7689461142a0871cf94c9efa7fc",
+    "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 0,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 6,
       "openMinors": 4,
       "openNits": 0,
       "minorDeduction": 2,
@@ -23,20 +23,14 @@
     "findings": [
       {
         "id": "F-1",
-        "repo": "swcstudiospace/Omega-Prime",
+        "repo": "swcstudiospace/Cosmo",
         "pr": 205,
-        "headSha": "a54875f07626f7689461142a0871cf94c9efa7fc",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/cognitiveos/tables.ex",
-          "lineStart": 249,
-          "side": "RIGHT"
-        },
-        "title": "SQL injection via Ledger.esc in Tables.lit/1: all insert values (node/graph/superposition/branch/question/evidence_ref/label/detail-derived fields and canonical JSON containing them) are interpolated ",
-        "body": "SQL injection via Ledger.esc in Tables.lit/1: all insert values (node/graph/superposition/branch/question/evidence_ref/label/detail-derived fields and canonical JSON containing them) are interpolated into Databend SQL after only esc(), with no parameterized query. If esc does not handle backslash/quote/NUL/unicode correctly for Databend, attacker-controlled strings break out of the literal.\n\nChain: 1) Attacker controls a string that reaches a row field (e.g. node_id/graph_id in open_phase, branch slug/label/candidate_state, GATE question via register_transition, LAND evidenceRef, note/detail, or JSON-encoded branch/batch/weights containing labels/questions). 2) Runtime/Cognitiveos live paths call Tables.insert_superposition/insert_snapshot/insert_emergence/insert_report and fetch_superposition. 3) Those build SQL by string concatenation with lit(v)=' + Ledger.esc(to_string(v)) + ' and num() for integers, no binds. 4) A payload containing an unescaped ' (or backslash sequence Databend treats as escaping the closing quote) terminates the literal and appends arbitrary SQL in the same exec/query, e.g. altering later VALUES, inserting a forged emergence/snapshot row, or exfiltrating via error/row manipulation depending on Ledger.exec semantics. 5) Forged rows are then read back as canonical record (fetch_superposition/insert-only checks) and emergence receipts/trace are trusted downstream, so integrity of emergence history is compromised beyond a single statement error.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Tables.ex fetch_superposition also interpolates lit(superposition_id) into SELECT WHERE, and insert_* interpolate every VARCHAR field the same way, so both read and write paths share the single esc() chokepoint with no parameterization anywhere in the new module\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/cognitiveos/store.ex: Store.accrue_guards/4 defaults resolves to fn _ -> true end when the view omits :resolves, emerge_at_land/7 defaults :current and :settled to true, and ",
+        "body": "omega_host/lib/omega_host/cognitiveos/store.ex: Store.accrue_guards/4 defaults resolves to fn _ -> true end when the view omits :resolves, emerge_at_land/7 defaults :current and :settled to true, and landed?/2 defaults landed_nodes to an empty MapSet. The public Cognitiveos delegates expose these Store functions, so a caller passing %{} silently bypasses provenance-totality and stale/unsettled LAND guards and can accrue or emerge on unresolvable or stale evidence.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -46,20 +40,14 @@
       },
       {
         "id": "F-2",
-        "repo": "swcstudiospace/Omega-Prime",
+        "repo": "swcstudiospace/Cosmo",
         "pr": 205,
-        "headSha": "a54875f07626f7689461142a0871cf94c9efa7fc",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/cognitiveos/store.ex",
-          "lineStart": 460,
-          "side": "RIGHT"
-        },
-        "title": "Provenance and factor guards are bypassable through resuperpose extra_batches: Store.resuperpose/5 applies caller-supplied batches with Kernel.apply_batch directly, skipping accrue_guards (unknown_bra",
-        "body": "Provenance and factor guards are bypassable through resuperpose extra_batches: Store.resuperpose/5 applies caller-supplied batches with Kernel.apply_batch directly, skipping accrue_guards (unknown_branch, degenerate_factor, unresolvable_provenance, closed/superseded/landed accrual checks beyond node_landed). Runtime.resuperpose_and_reply passes opts[:extra_batches] straight through on REPROPOSE.\n\nChain: 1) Attacker who can invoke Runtime.transition for REPROPOSE (or Store.resuperpose) supplies extra_batches with arbitrary factor/provenance/target. 2) After a genuine REPROPOSE transition is registered, resuperpose creates generation+1 restoring prior weights, then for each extra batch calls Kernel.apply_batch without degenerate?/resolves checks and writes snapshots. 3) Extreme/zero/negative-adjacent factors (num<1 is only checked in accrue_evidence, not here; den checks also bypassed) or targets/provenance that would be refused as unresolvable_provenance/degenerate_factor in normal accrual now move weights. 4) Attacker boosts a 'landed' branch to argmax, then a subsequent LAND passes land_precheck (current = no pending noted evidence, settled defaults true) and emerge_at_land records that branch as emerged with a full decision_trace, laundering unprovenanced weight manipulation into a trusted land emergence receipt/record.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Runtime.land_precheck derives emerged branch from current argmax weights and only checks pending/settled/candidate_state, while Runtime.view resolves only gates accrue_evidence; the resuperpose path never calls accrue_evidence or accrue_guards\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/cognitiveos/tables.ex: Tables.insert_emergence/1 unconditionally INSERTs with no fetch/existence check, unlike insert_superposition/1 and insert_snapshot/1 which return :alre",
+        "body": "omega_host/lib/omega_host/cognitiveos/tables.ex: Tables.insert_emergence/1 unconditionally INSERTs with no fetch/existence check, unlike insert_superposition/1 and insert_snapshot/1 which return :already_recorded, even though the moduledoc states Databend enforces no keys. Repeated calls therefore write duplicate emergence rows. In Cognitiveos.persist/3, a failure in the snapshot or receipt step after Store.emerge/9 has recorded the emergence in memory leaves no durable emergence row and no public retry path, because re-calling emerge_at_gate_live/6 or emerge_at_land_live/6 hits the duplicate_emergence refusal in Store.emerge/9.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -69,20 +57,14 @@
       },
       {
         "id": "F-3",
-        "repo": "swcstudiospace/Omega-Prime",
+        "repo": "swcstudiospace/Cosmo",
         "pr": 205,
-        "headSha": "a54875f07626f7689461142a0871cf94c9efa7fc",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "omega_host/lib/omega_host/cognitiveos/store.ex",
-          "lineStart": 210,
-          "side": "RIGHT"
-        },
-        "title": "Default-allow provenance in Store.accrue_guards: resolves = Map.get(view, :resolves, fn _ -> true end), and current/settled default to true in emerge_at_land. Any caller that omits those view keys (th",
-        "body": "Default-allow provenance in Store.accrue_guards: resolves = Map.get(view, :resolves, fn _ -> true end), and current/settled default to true in emerge_at_land. Any caller that omits those view keys (the pure Store API is exported via Cognitiveos delegates) silently disables I3 provenance-totality and section 5.3(b) stale/unsettled guards.\n\nChain: 1) Caller (compromised/buggy internal service, or attacker reaching a delegate-exposed Store function) calls accrue_evidence with view=%{} or a partial view. 2) accrue_guards uses default resolves=true, so evidence citing non-existent receipts accrues and moves weights. 3) Caller calls emerge_at_land with view=%{transitions: ...} but no current/settled keys; Map.get defaults both true, so stale/unsettled superposition is not refused. 4) Kernel LAND transition (driven separately) plus emerge_at_land_live/persist writes cognitiveos.emergence receipt and Tables emergence row, presenting unprovenanced/stale weights as the recorded emergence evidence.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: landed? likewise defaults to empty MapSet when :landed_nodes absent, and fetch_transition defaults transitions to %{}, so missing view facts consistently fail open except for transition presence; Runtime is the only path that supplies resolves/current/settled\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/cognitiveos/runtime.ex: Runtime.open_phase/4 and resuperpose_and_reply/5 update rt.store with the new superposition and snapshots before persist_superposition/2, and return t",
+        "body": "omega_host/lib/omega_host/cognitiveos/runtime.ex: Runtime.open_phase/4 and resuperpose_and_reply/5 update rt.store with the new superposition and snapshots before persist_superposition/2, and return that updated runtime on {:error, reason, runtime}. persist_superposition/2 inserts the superposition row and then snapshots sequentially with Enum.reduce_while/3 halting mid-list, so a late failure returns an in-memory record ahead of partially persisted Tables rows.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -92,20 +74,132 @@
       },
       {
         "id": "F-4",
-        "repo": "swcstudiospace/Omega-Prime",
+        "repo": "swcstudiospace/Cosmo",
         "pr": 205,
-        "headSha": "a54875f07626f7689461142a0871cf94c9efa7fc",
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/cognitiveos/tables.ex: Tables.num/1 defines only an is_integer clause, yet generation, opened_seq, snapshot_seq and transition_seq all flow through num/1 in the insert and fe",
+        "body": "omega_host/lib/omega_host/cognitiveos/tables.ex: Tables.num/1 defines only an is_integer clause, yet generation, opened_seq, snapshot_seq and transition_seq all flow through num/1 in the insert and fetch functions. A nil or non-integer value raises FunctionClauseError out of the persistence paths instead of producing an {:error, _} result or the NULL handling that lit/1 provides for nil.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-5",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 205,
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/cognitiveos/kernel.ex and runtime.ex: Kernel.level_readout/2 and Runtime.report/2 count nil as a distinct transition sequence. own_seq/2 returns nil when a snapshot cut lacks",
+        "body": "omega_host/lib/omega_host/cognitiveos/kernel.ex and runtime.ex: Kernel.level_readout/2 and Runtime.report/2 count nil as a distinct transition sequence. own_seq/2 returns nil when a snapshot cut lacks the node, Enum.uniq/1 keeps that nil, and length/1 counts it toward the @sustain_transitions threshold of 3, so two real distinct sequences plus node-less cuts can falsely satisfy sustainment for delta or omega.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-6",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 205,
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "omega_host/lib/omega_host/cognitiveos/store.ex and kernel.ex: Store.degenerate?/1 compares factor num/den with < and == without is_integer checks, so float or string factors pass the guard under Elixi",
+        "body": "omega_host/lib/omega_host/cognitiveos/store.ex and kernel.ex: Store.degenerate?/1 compares factor num/den with < and == without is_integer checks, so float or string factors pass the guard under Elixir term ordering, after which Kernel.apply_batch/2 raises in rat/2 or arithmetic on unchecked values; Kernel.normalise/1 likewise divides by the total tn with no zero check. Via Runtime.transition/4 this raise happens inside attach after the driver has already driven the kernel event and register_transition/4 has recorded it, escaping as an exception rather than a refusal/error tuple with kernel and runtime state diverged.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-7",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 205,
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "omega_host/lib/omega_host/cognitiveos/kernel.ex",
-          "lineStart": 47,
-          "side": "RIGHT"
+          "path": "omega_host/lib/omega_host/cognitiveos/tables.ex"
         },
-        "title": "Zero/negative-energy normalization crash and possible emergence bricking: Kernel.normalise divides by total (ud*tn) and residue assumes total>0 and non-negative shares; apply_batch/resuperpose and dir",
-        "body": "Zero/negative-energy normalization crash and possible emergence bricking: Kernel.normalise divides by total (ud*tn) and residue assumes total>0 and non-negative shares; apply_batch/resuperpose and direct Kernel delegates accept factors/weights without validation (degenerate? is only in accrue_guards). A zero-total or negative-factor batch reachable via resuperpose extra_batches or direct Kernel.apply_batch raises ArithmeticError/div-by-zero in the runtime transition after the kernel transition has already been driven.\n\nChain: 1) Attacker supplies extra_batches (resuperpose) or a batch through an unguarded caller with factor num=0, den=0, negative values, or targets all branches to drive every score to 0. 2) resuperpose calls Kernel.apply_batch -> rat(w*num,den) (den=0 raises or gcd issues; all-zero scores give total {0,1}) -> normalise computes div(numerator, denominator=ud*tn=0). 3) Runtime.transition has already called rt.driver and register_transition before attach/resuperpose_and_reply, so the kernel state advanced (e.g. to proposed on REPROPOSE, or gated/landed on GATE/LAND emergence paths) but no emergence/resuperposition row is written and the caller gets an exception rather than {:error,...}. 4) Repeated attempts leave node transitioned without mirrored CognitiveOS record (violating no mirrored emergence on refusal inverse: transition without emergence), forcing manual recovery and breaking audit continuity.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Store.degenerate?/1 (num<1 or den<1 or num==den) exists but is only invoked from accrue_guards; Kernel.apply_batch/2 and Store.resuperpose/5 call sites in the diff contain no degenerate or total>0 check\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Tables existence checks share the same interpolated lit/esc chokepoint as the inserts, so a single esc failure subverts both read and write paths: fetch_superposition/fetch_snapshot are the sole gates",
+        "body": "Tables existence checks share the same interpolated lit/esc chokepoint as the inserts, so a single esc failure subverts both read and write paths: fetch_superposition/fetch_snapshot are the sole gates for insert_superposition/insert_snapshot idempotence, and persist paths treat :already_recorded as success and proceed to seed receipts and insert emergences.\n\nChain: 1) Attacker-controlled node_id/slug/question/evidence_ref/label flows into superposition_id (node_id<>\"#s\"<>generation), branch_id (sup_id<>\"/\"<>slug), emergence_id and canonical JSON fields, all interpolated via lit(v)=' + Ledger.esc(to_string(v)) + ' with no binds in fetch_superposition, fetch_snapshot and every insert_*. 2) A quote/backslash payload that terminates a literal in the SELECT makes fetch_* return {:ok,_} for a row never inserted (e.g. OR-tautology), so insert_superposition/insert_snapshot short-circuit to :already_recorded. 3) Cognitiveos.persist/3 and Runtime.persist_superposition treat :already_recorded as success and continue: insert_all_snapshots, Driver.seed_receipt(cognitiveos.emergence) and insert_emergence still run, creating a durable emergence receipt/row citing a superposition/snapshot absent from Databend. 4) Conversely a payload terminating an INSERT literal forges a snapshot row that later fetch_snapshot treats as already recorded, blocking the legitimate snapshot and freezing attacker-chosen weights as the recorded vector. 5) Downstream fetch/readback and derived status trust these rows as canonical, so emergence history integrity is compromised beyond a single statement error.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Tables.fetch_superposition and fetch_snapshot interpolate lit() into SELECT WHERE and their {:ok,_} results alone gate the inserts, while persist treats :already_recorded as success and still seeds the emergence receipt\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-8",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 205,
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/cognitiveos/store.ex"
+        },
+        "title": "Non-integer factors pass Store.degenerate?/1 (only num<1/den<1/num==den comparisons, no is_integer check) and crash Kernel.rat/2, and Runtime drives the kernel transition before attaching the Cognitiv",
+        "body": "Non-integer factors pass Store.degenerate?/1 (only num<1/den<1/num==den comparisons, no is_integer check) and crash Kernel.rat/2, and Runtime drives the kernel transition before attaching the CognitiveOS effect, so the crash bricks the node with a transition and no mirrored resuperposition/emergence record.\n\nChain: 1) Attacker who can invoke Runtime.transition REPROPOSE with opts[:extra_batches], or accrue, supplies a factor such as %{\"num\"=>1.5,\"den\"=>1} (or float seed_weight at open). 2) accrue_guards: 1.5<1 is false, 1<1 false, 1.5==1 false, target/provenance pass, so degenerate_factor does not refuse; resuperpose/5 runs the same guards against the prior generation. 3) Kernel.apply_batch calls rat(w*num, den) -> Integer.gcd(float, integer) raises, and Canonical.encode/1 likewise has no float/negative clause for later row building. 4) Runtime.transition has already called rt.driver and register_transition before resuperpose_and_reply/emerge_and_reply attach, so the kernel state has advanced (e.g. to proposed on REPROPOSE) and rt.transitions records it, but no new-generation superposition/snapshot/emergence row is written and the caller gets a raise rather than {:refusal,_}/{:error,_,_}. 5) Retry is bricked: the machine now refuses the same REPROPOSE from its new state, open_superposition_for still returns the prior generation, and audit/replay finds a kernel transition with no mirrored CognitiveOS record.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Kernel.rat/2 requires gcd on integers and Canonical.encode/1 only handles nil/bool/non-negative integers, while Store.degenerate?/1 performs no type check; Runtime.transition registers the transition before attach\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-9",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 205,
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/cognitiveos/runtime.ex"
+        },
+        "title": "Live-mode failure does not roll back the in-memory Store: record_receipt seeds the store before Driver.seed_receipt, receipt_resolves? trusts that same in-memory store, and a persist failure after Sto",
+        "body": "Live-mode failure does not roll back the in-memory Store: record_receipt seeds the store before Driver.seed_receipt, receipt_resolves? trusts that same in-memory store, and a persist failure after Store.emerge retains the emergence in the store, locking the superposition closed with no durable Tables row.\n\nChain: 1) In live mode, Runtime.record_receipt/5 seeds Store.receipts and updates rt before calling Driver.seed_receipt/4; on {:error,reason} it returns {:error,reason,rt} with the receipt already seeded in rt.store. 2) Runtime.view/2 resolves provenance via receipt_resolves? which checks Store.fetch_receipt(rt.store,id) (plus constructor-supplied external_receipts), so evidence citing that receipt accrues and moves weights although no continuum receipt was durably seeded. 3) Live accrue then inserts the snapshot via Tables, and gate/land emergence proceeds. 4) If persist later fails part-way (insert_superposition/insert_all_snapshots succeed, Driver.seed_receipt succeeds, insert_emergence fails, e.g. on an attacker question/evidence_ref value), Cognitiveos.emerge_at_*_live returns {:error,reason,store} where store already contains the emergence record and seeded receipt from Store.emerge. 5) Runtime.emerge_and_reply keeps that store ({:error,reason,%{rt|store: store}}); derived status becomes land_emerged/gate_emerged, so further accrual/emergence is refused superposition_closed/duplicate_emergence, while Databend has a receipt but no emergence row (or vice versa for earlier failures). 6) Result is a self-attested provenance chain plus a bricked, diverged node: in-memory state says emerged/closed, durable tables/ledger cannot replay it.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: Store.emerge seeds the receipt and inserts the emergence into the in-memory store before Cog persist/Tables writes, and Store.status is derived purely from store.emergences, so a retained store locks the superposition\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-10",
+        "repo": "swcstudiospace/Cosmo",
+        "pr": 205,
+        "headSha": "39da0f4b98dcc4a0452a8eb228f793ea5b40c64b",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "omega_host/lib/omega_host/cognitiveos/store.ex"
+        },
+        "title": "Default-allow view defaults combine across accrue, resuperpose extra_batches and emerge_at_land: the pure Store/Cognitiveos delegates accept a caller-supplied view, and %{} silently disables provenanc",
+        "body": "Default-allow view defaults combine across accrue, resuperpose extra_batches and emerge_at_land: the pure Store/Cognitiveos delegates accept a caller-supplied view, and %{} silently disables provenance resolution, landed and current/settled checks, laundering unprovenanced weight moves into a seeded emergence receipt.\n\nChain: 1) Caller reaching the delegate-exposed pure Store API (Cognitiveos.accrue_evidence/5, resuperpose/5, emerge_at_land/7) passes view=%{} or a partial view, as the test suites themselves do. 2) accrue_guards defaults resolves to fn _->true end and landed? to empty MapSet, so evidence/resuperpose extra_batches citing ghost receipts, targeting a landed branch or with extreme factors move weights to make a landed branch argmax. 3) emerge_at_land defaults Map.get(view,:current,true) and :settled true, and fetch_transition defaults transitions to %{} apart from presence, so stale/unsettled/unlanded guards do not refuse. 4) Store.emerge seeds a cognitiveos.emergence receipt in the same store and records the emergence; in live mode Cognitiveos.persist then seeds the Driver receipt and inserts superposition/snapshot/emergence rows. 5) Runtime later trusts receipts found in that store via receipt_resolves?, closing the self-attestation loop: forged provenance becomes a durable, trusted land emergence receipt/record.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: landed? defaults to an empty MapSet and emerge_at_land defaults current/settled to true independently of accrue_guards' resolves default; only Runtime.view supplies all of them\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -118,12 +212,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "2 parts across 13 files"
+        "detail": "3 parts across 14 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+        "status": "ran",
+        "detail": "score 3 confidence 0.8"
       },
       {
         "stage": "claude",
@@ -143,7 +237,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -153,7 +247,7 @@
       {
         "stage": "adversary",
         "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Omega-Prime/Omega-Prime (cwd default)\nmuse: warning: rules file at /home/runner/work/Omega-Prime/Omega-Prime/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent d)"
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/Cosmo/Cosmo (cwd default)\nmuse: warning: rules file at /home/runner/work/Cosmo/Cosmo/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -252,14 +346,14 @@
         }
       ]
     },
-    "synthesisAt": 1798044399505,
-    "signature": "1cf98b475db407874e07db4d7e9777889c853ee2ac37cecc20f36614fabedc22"
+    "synthesisAt": 1798045563105,
+    "signature": "199402105ed483df2013eed8ee87f989c08836fe6bdc127c0c107ef77482c7ff"
   },
   "panelScore": {
-    "score": 3,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 6,
     "openMinors": 4,
     "openNits": 0,
     "minorDeduction": 2,
@@ -294,7 +388,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -305,25 +399,31 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "omega_host/lib/omega_host/cognitiveos/kernel.ex|security|Zero/negative-energy normalization crash and possible emergence bricking: Kernel.normalise divides by total (ud*tn) and ",
-      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Default-allow provenance in Store.accrue_guards: resolves = Map.get(view, :resolves, fn _ -> true end), and current/sett",
-      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Provenance and factor guards are bypassable through resuperpose extra_batches: Store.resuperpose/5 applies caller-suppli",
-      "omega_host/lib/omega_host/cognitiveos/tables.ex|security|SQL injection via Ledger.esc in Tables.lit/1: all insert values (node/graph/superposition/branch/question/evidence_ref/l"
+      "omega_host/lib/omega_host/cognitiveos/runtime.ex|security|Live-mode failure does not roll back the in-memory Store: record_receipt seeds the store before Driver.seed_receipt, rec",
+      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Default-allow view defaults combine across accrue, resuperpose extra_batches and emerge_at_land: the pure Store/Cognitiv",
+      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Non-integer factors pass Store.degenerate?/1 (only num<1/den<1/num==den comparisons, no is_integer check) and crash Kern",
+      "omega_host/lib/omega_host/cognitiveos/tables.ex|security|Tables existence checks share the same interpolated lit/esc chokepoint as the inserts, so a single esc failure subverts ",
+      "|correctness|omega_host/lib/omega_host/cognitiveos/kernel.ex and runtime.ex: Kernel.level_readout/2 and Runtime.report/2 count nil as",
+      "|correctness|omega_host/lib/omega_host/cognitiveos/runtime.ex: Runtime.open_phase/4 and resuperpose_and_reply/5 update rt.store with ",
+      "|correctness|omega_host/lib/omega_host/cognitiveos/store.ex and kernel.ex: Store.degenerate?/1 compares factor num/den with < and == ",
+      "|correctness|omega_host/lib/omega_host/cognitiveos/store.ex: Store.accrue_guards/4 defaults resolves to fn _ -> true end when the vie",
+      "|correctness|omega_host/lib/omega_host/cognitiveos/tables.ex: Tables.insert_emergence/1 unconditionally INSERTs with no fetch/existen",
+      "|correctness|omega_host/lib/omega_host/cognitiveos/tables.ex: Tables.num/1 defines only an is_integer clause, yet generation, opened_"
     ],
     "incumbentOnly": [
-      "omega_host/lib/omega_host/cognitiveos/canonical.ex|security|Canonical.encode crashes / hash collisions via type confusion on attacker data: encode/1 handles nil/bool/non-negative i",
-      "omega_host/lib/omega_host/cognitiveos/cognitiveos.ex|correctness|In persist/3 (and Runtime.persist_superposition/2) 'true <- outcome in [:inserted, :already_recorded]' turns an {:error,",
-      "omega_host/lib/omega_host/cognitiveos/cognitiveos.ex|correctness|emergence_receipt_id/3 lossily replaces '/', '@' and ':' with '-', so distinct transitions collide (node 'g/n' seq 4 and",
-      "omega_host/lib/omega_host/cognitiveos/cognitiveos.ex|correctness|persist/3 inserts only Store.latest_snapshot/2, and Tables.insert_snapshot/1 has no existence check (unlike insert_super",
-      "omega_host/lib/omega_host/cognitiveos/kernel.ex|runtime|Kernel.ln_ratio(0, den) never terminates: scale_to_mantissa doubles n (0*2=0 < d) forever. concentration([]) raises via ",
-      "omega_host/lib/omega_host/cognitiveos/runtime.ex|correctness|Live-mode partial failures diverge the in-memory store from Tables: Runtime.accrue returns {:error, reason, rt} with the",
-      "omega_host/lib/omega_host/cognitiveos/runtime.ex|correctness|Runtime.record_receipt/5 in live mode returns the raw {:error, _} 2-tuple from Driver.seed_receipt, unlike the {:error, ",
-      "omega_host/lib/omega_host/cognitiveos/runtime.ex|security|Provenance resolution in the live Runtime is self-attested: receipt_resolves? checks the runtime's own in-memory receipt",
-      "omega_host/lib/omega_host/cognitiveos/store.ex|correctness|In Store.emerge/9 every non-emerged decision_trace entry recorded as 'argmax was branch <emerged_id>' even when the emer",
-      "omega_host/lib/omega_host/cognitiveos/store.ex|correctness|Store.resuperpose/5 applies extra_batches via Kernel.apply_batch with none of the accrue guards (provenance resolution, ",
-      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Designated-branch override + tamperable view combine to forge emergence: Store.emerge/8 accepts `designated` overriding ",
-      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Resuperpose extra_batches bypass all accrual guards. Store.resuperpose/5 applies each {cut,batch} via Kernel.apply_batch",
-      "omega_host/lib/omega_host/cognitiveos/tables.ex|security|Tables builds Ledger SQL by string interpolation: lit/1 wraps Ledger.esc(to_string(value)) in single quotes and insert_s"
+      "omega_host/lib/omega_host/cognitiveos.ex|correctness|persist/3 writes the superposition and all snapshots, seeds the emergence receipt through Driver.seed_receipt/4, and onl",
+      "omega_host/lib/omega_host/cognitiveos/kernel.ex|correctness|Kernel.level_readout/2 counts own_seq results with Enum.uniq without dropping nil, which own_seq/2 returns when a snapsh",
+      "omega_host/lib/omega_host/cognitiveos/kernel.ex|runtime|Kernel.normalise/1 divides by ud*tn and Kernel.rat/2 requires den > 0, with no zero/negative-total or factor-type valida",
+      "omega_host/lib/omega_host/cognitiveos/kernel.ex|security|Type-confused factors and other non-canonical values pass the narrow guards but crash Kernel.rat/normalise or Canonical.",
+      "omega_host/lib/omega_host/cognitiveos/store.ex|correctness|Store.resuperpose/5 sets the new superposition opened_at_cut from the REPROPOSE transition in the view, but writes snaps",
+      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Deterministic ids are raw concatenations of attacker-influenced node_id/slug with structural separators: superposition_i",
+      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Fail-open record-view defaults defeat the provenance and land guards for direct Store/Cognitiveos delegate callers: accr",
+      "omega_host/lib/omega_host/cognitiveos/store.ex|security|REPROPOSE extra_batches are applied to the new generation with only prior-generation accrue_guards, using Runtime self-a",
+      "omega_host/lib/omega_host/cognitiveos/store.ex|security|Self-attested provenance, a caller-supplied record view, and designated-branch emergence combine to forge a trusted LAND",
+      "omega_host/lib/omega_host/cognitiveos/tables.ex|correctness|emergence_row/1 and the pure emergence record carry spacetime_assembly_id, but the continuum_cognitiveos_emergences DDL ",
+      "omega_host/lib/omega_host/cognitiveos/tables.ex|security|Tables builds every Databend statement by interpolating Ledger.esc(to_string(v)) literals, including canonical JSON cont",
+      "omega_host/lib/omega_host/cognitiveos/tables.ex|security|Tables.lit/1 interpolates every VARCHAR and canonical-JSON value into Databend SQL as a quoted Ledger.esc(to_string(valu",
+      "omega_host/test/cognitiveos/store_tables_test.exs|test-quality|The suite never executes the Ledger-backed paths: StoreTablesTest states inserts are exercised only through row builders"
     ]
   },
   "perLens": [
@@ -336,9 +436,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 6,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -364,7 +464,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/Omega-Prime-205-a54875f07626",
+    "runId": "ci-swcstudiospace/Cosmo-205-39da0f4b98dc",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

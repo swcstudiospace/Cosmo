@@ -26,8 +26,16 @@ defmodule OmegaHost.Cognitiveos.Store do
         * `:coupled_sources` — `MapSet` of source refs coupled to
           the receiving node (Spacetime §7.1 relation, §4.4);
         * `:current` / `:settled` — the §5.3(b) driver-layer facts
-          at a LAND cut (settled is vacuous in a CognitiveOS-only
-          host; both default to `true`).
+          at a LAND cut (both must be supplied `true`; a missing
+          fact fails closed — `stale_superposition` /
+          `unsettled_superposition`).
+
+      Every guard fact fails closed when absent: a missing
+      `:resolves` resolves nothing (`unresolvable_provenance`), a
+      missing `:landed_nodes` is treated as landed (`node_landed`),
+      and missing `:current` / `:settled` are treated as stale /
+      unsettled. A direct caller must supply the facts it asserts;
+      only `Runtime` derives them from its own record.
 
   The durable form of the same four tables is
   `OmegaHost.Cognitiveos.Tables` (Databend DDL in the host's style).
@@ -103,7 +111,7 @@ defmodule OmegaHost.Cognitiveos.Store do
       length(branches) < 2 or length(branches) > 9 ->
         {:refusal, "branch_count"}
 
-      Enum.any?(branches, &(&1["seed_weight"] < 1)) ->
+      Enum.any?(branches, &(not is_integer(&1["seed_weight"]) or &1["seed_weight"] < 1)) ->
         {:refusal, "zero_seed_weight"}
 
       duplicate_branch?(branches) ->
@@ -227,7 +235,7 @@ defmodule OmegaHost.Cognitiveos.Store do
 
   defp accrue_guards(store, view, sup, batch) do
     branch_ids = MapSet.new(Enum.map(sup["branches"], & &1["branch_id"]))
-    resolves = Map.get(view, :resolves, fn _ -> true end)
+    resolves = Map.get(view, :resolves, fn _ -> false end)
 
     cond do
       landed?(view, sup["node_id"]) ->
@@ -256,8 +264,9 @@ defmodule OmegaHost.Cognitiveos.Store do
     end
   end
 
-  defp degenerate?(%{"num" => num, "den" => den}),
-    do: num < 1 or den < 1 or num == den
+  defp degenerate?(%{"num" => num, "den" => den})
+       when is_integer(num) and is_integer(den),
+       do: num < 1 or den < 1 or num == den
 
   defp degenerate?(_other), do: true
 
@@ -343,13 +352,16 @@ defmodule OmegaHost.Cognitiveos.Store do
       evidence_ref = transition["evidence_ref"]
 
       cond do
+        landed?(view, sup["node_id"]) ->
+          {:refusal, "node_landed"}
+
         not receipt_ref?(evidence_ref) ->
           {:refusal, "bad_evidence_ref"}
 
-        not Map.get(view, :current, true) ->
+        not Map.get(view, :current, false) ->
           {:refusal, "stale_superposition"}
 
-        not Map.get(view, :settled, true) ->
+        not Map.get(view, :settled, false) ->
           {:refusal, "unsettled_superposition"}
 
         true ->
@@ -518,13 +530,15 @@ defmodule OmegaHost.Cognitiveos.Store do
           sup_id = superposition_id(node_id, generation)
           restored = current_weights(store, prior["superposition_id"])
 
+          opened_cut = repropose_cut(view, node_id, seq, prior)
+
           sup = %{
             "superposition_id" => sup_id,
             "graph_id" => prior["graph_id"],
             "node_id" => node_id,
             "generation" => generation,
             "supersedes" => prior["superposition_id"],
-            "opened_at_cut" => repropose_cut(view, node_id, seq, prior),
+            "opened_at_cut" => opened_cut,
             "opened_seq" => seq,
             "branches" => prior["branches"]
           }
@@ -532,7 +546,7 @@ defmodule OmegaHost.Cognitiveos.Store do
           store =
             store
             |> put_in([Access.key(:superpositions), sup_id], sup)
-            |> write_snapshot(sup_id, 0, prior["opened_at_cut"], [], restored)
+            |> write_snapshot(sup_id, 0, opened_cut, [], restored)
 
           {store, _seq} =
             Enum.reduce(extra_batches, {store, 0}, fn {cut, batch}, {st, s} ->
@@ -594,7 +608,13 @@ defmodule OmegaHost.Cognitiveos.Store do
     end
   end
 
+  # Fail closed: without an explicit `:landed_nodes` fact the node
+  # is treated as landed, so no guard passes on an omitted key.
   defp landed?(view, node_id) do
-    view |> Map.get(:landed_nodes, MapSet.new()) |> MapSet.member?(node_id)
+    case Map.fetch(view, :landed_nodes) do
+      {:ok, %MapSet{} = landed} -> MapSet.member?(landed, node_id)
+      {:ok, landed} when is_list(landed) -> node_id in landed
+      _ -> true
+    end
   end
 end

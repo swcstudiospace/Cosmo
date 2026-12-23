@@ -23,13 +23,25 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   # ------------------------------------------------------------------
   # Exact rationals as {num, den}, den > 0, reduced by gcd.
 
-  def rat(num, den) when den > 0 do
+  def rat(num, den) when is_integer(num) and is_integer(den) and den > 0 do
     g = Integer.gcd(num, den)
     {div(num, g), div(den, g)}
   end
 
-  def rat_mul({a, b}, {c, d}), do: rat(a * c, b * d)
-  def rat_add({a, b}, {c, d}), do: rat(a * d + c * b, b * d)
+  def rat(num, den),
+    do: raise(ArgumentError, "rat requires integer num and den > 0, got: #{inspect({num, den})}")
+
+  def rat_mul({a, b}, {c, d}) when is_integer(a) and is_integer(b) and is_integer(c) and is_integer(d),
+    do: rat(a * c, b * d)
+
+  def rat_mul(other),
+    do: raise(ArgumentError, "rat_mul requires integer {num, den} pairs, got: #{inspect(other)}")
+
+  def rat_add({a, b}, {c, d}) when is_integer(a) and is_integer(b) and is_integer(c) and is_integer(d),
+    do: rat(a * d + c * b, b * d)
+
+  def rat_add(other),
+    do: raise(ArgumentError, "rat_add requires integer {num, den} pairs, got: #{inspect(other)}")
 
   # ------------------------------------------------------------------
   # §4.1 step 2 — largest-remainder renormalisation to SCALE.
@@ -40,10 +52,23 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   # and the residue goes one unit at a time to the largest fractional
   # remainders, ties broken by branch_id ascending.
 
+  def normalise([]), do: raise(ArgumentError, "normalise requires at least one score")
+
   def normalise(scores) do
+    Enum.each(scores, fn
+      {_id, {num, den}} when is_integer(num) and is_integer(den) and den > 0 and num >= 0 ->
+        :ok
+
+      other ->
+        raise ArgumentError,
+              "normalise scores must be {branch_id, {num >= 0, den > 0}} integer pairs, got: #{inspect(other)}"
+    end)
+
     scores = Enum.sort_by(scores, &elem(&1, 0))
     total = Enum.reduce(scores, {0, 1}, fn {_id, u}, acc -> rat_add(acc, u) end)
     {tn, td} = total
+
+    if tn <= 0, do: raise(ArgumentError, "normalise requires a positive total score")
 
     rows =
       Enum.map(scores, fn {branch_id, {un, ud}} ->
@@ -85,6 +110,23 @@ defmodule OmegaHost.Cognitiveos.Kernel do
   `%{"num" => n, "den" => d}`). Returns the new weight vector.
   """
   def apply_batch(weights, batch) do
+    Enum.each(weights, fn
+      {_id, w} when is_integer(w) and w >= 0 ->
+        :ok
+
+      other ->
+        raise ArgumentError, "apply_batch weights must be {branch_id, weight >= 0} integer pairs, got: #{inspect(other)}"
+    end)
+
+    Enum.each(batch, fn
+      %{"factor" => %{"num" => num, "den" => den}}
+      when is_integer(num) and is_integer(den) and den > 0 and num >= 0 ->
+        :ok
+
+      other ->
+        raise ArgumentError, "apply_batch factors must be integer {num >= 0, den > 0}, got: #{inspect(other)}"
+    end)
+
     factors =
       Enum.reduce(batch, %{}, fn item, acc ->
         branch = item["target_branch_id"]
@@ -271,6 +313,7 @@ defmodule OmegaHost.Cognitiveos.Kernel do
         distinct_seqs =
           window
           |> Enum.map(fn snap -> own_seq(snap["cut"], node_id) end)
+          |> Enum.reject(&is_nil/1)
           |> Enum.uniq()
           |> length()
 

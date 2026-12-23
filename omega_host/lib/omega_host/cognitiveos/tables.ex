@@ -66,6 +66,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
         weights_json          VARCHAR,
         decision_trace_json   VARCHAR,
         spacetime_collapse_id VARCHAR,
+        spacetime_assembly_id VARCHAR,
         emergence_receipt_id  VARCHAR
     )
     """,
@@ -158,6 +159,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
       "weights_json" => Canonical.encode(record["weights_at_emergence"]),
       "decision_trace_json" => Canonical.encode(record["decision_trace"]),
       "spacetime_collapse_id" => record["spacetime_collapse_id"],
+      "spacetime_assembly_id" => record["spacetime_assembly_id"],
       "emergence_receipt_id" => record["emergence_receipt_id"]
     }
   end
@@ -182,15 +184,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
         :already_recorded
 
       :none ->
-        row = superposition_row(sup)
-
-        Ledger.exec(
-          "INSERT INTO continuum_cognitiveos_superpositions (superposition_id, graph_id, node_id, " <>
-            "generation, supersedes, opened_at_cut_json, opened_seq, branches_json, recorded_at) VALUES (" <>
-            "#{lit(row["superposition_id"])}, #{lit(row["graph_id"])}, #{lit(row["node_id"])}, " <>
-            "#{num(row["generation"])}, #{lit(row["supersedes"])}, #{lit(row["opened_at_cut_json"])}, " <>
-            "#{num(row["opened_seq"])}, #{lit(row["branches_json"])}, #{lit(row["recorded_at"])})"
-        )
+        Ledger.exec(insert_superposition_sql(sup))
         |> case do
           :ok -> :inserted
           {:error, _} = error -> error
@@ -202,10 +196,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
   end
 
   def fetch_superposition(superposition_id) do
-    case Ledger.query(
-           "SELECT superposition_id, branches_json FROM continuum_cognitiveos_superpositions " <>
-             "WHERE superposition_id = #{lit(superposition_id)}"
-         ) do
+    case Ledger.query(fetch_superposition_sql(superposition_id)) do
       {:ok, [[_id, _branches] | _]} -> {:ok, superposition_id}
       {:ok, []} -> :none
       {:error, _} = error -> error
@@ -219,13 +210,7 @@ defmodule OmegaHost.Cognitiveos.Tables do
         :already_recorded
 
       :none ->
-        row = snapshot_row(snapshot)
-
-        Ledger.exec(
-          "INSERT INTO continuum_cognitiveos_snapshots (superposition_id, snapshot_seq, cut_json, " <>
-            "batch_json, weights_json) VALUES (#{lit(row["superposition_id"])}, #{num(row["snapshot_seq"])}, " <>
-            "#{lit(row["cut_json"])}, #{lit(row["batch_json"])}, #{lit(row["weights_json"])})"
-        )
+        Ledger.exec(insert_snapshot_sql(snapshot))
 
       {:error, _} = error ->
         error
@@ -233,47 +218,107 @@ defmodule OmegaHost.Cognitiveos.Tables do
   end
 
   def fetch_snapshot(superposition_id, snapshot_seq) do
-    case Ledger.query(
-           "SELECT superposition_id, snapshot_seq FROM continuum_cognitiveos_snapshots " <>
-             "WHERE superposition_id = #{lit(superposition_id)} AND snapshot_seq = #{num(snapshot_seq)}"
-         ) do
+    case Ledger.query(fetch_snapshot_sql(superposition_id, snapshot_seq)) do
       {:ok, [[_id, _seq] | _]} -> {:ok, {superposition_id, snapshot_seq}}
       {:ok, []} -> :none
       {:error, _} = error -> error
     end
   end
 
-  @doc "Insert an emergence row (insert-only; the caller has already refused duplicates in the store)."
+  @doc "Insert an emergence row (insert-only; a retry after a partial live failure is a no-op)."
   def insert_emergence(record) do
-    row = emergence_row(record)
+    case fetch_emergence(record["emergence_id"]) do
+      {:ok, _existing} -> :already_recorded
+      :none -> Ledger.exec(insert_emergence_sql(record))
+      {:error, _} = error -> error
+    end
+  end
 
-    Ledger.exec(
-      "INSERT INTO continuum_cognitiveos_emergences (emergence_id, superposition_id, node_id, graph_id, " <>
-        "kind, transition_seq, emerged_branch_id, emerged_state, question, evidence_ref, weights_json, " <>
-        "decision_trace_json, spacetime_collapse_id, emergence_receipt_id) VALUES (" <>
-        "#{lit(row["emergence_id"])}, #{lit(row["superposition_id"])}, #{lit(row["node_id"])}, " <>
-        "#{lit(row["graph_id"])}, #{lit(row["kind"])}, #{num(row["transition_seq"])}, " <>
-        "#{lit(row["emerged_branch_id"])}, #{lit(row["emerged_state"])}, #{lit(row["question"])}, " <>
-        "#{lit(row["evidence_ref"])}, #{lit(row["weights_json"])}, #{lit(row["decision_trace_json"])}, " <>
-        "#{lit(row["spacetime_collapse_id"])}, #{lit(row["emergence_receipt_id"])})"
-    )
+  def fetch_emergence(emergence_id) do
+    case Ledger.query(fetch_emergence_sql(emergence_id)) do
+      {:ok, [[_id | _] | _]} -> {:ok, emergence_id}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
+    end
   end
 
   @doc "Insert a report row (the optional §8.1 cache)."
-  def insert_report(report) do
+  def insert_report(report), do: Ledger.exec(insert_report_sql(report))
+
+  # ------------------------------------------------------------------
+  # Pure SQL builders — the exact statements the inserts/fetch run,
+  # exposed so tests can verify column lists against the DDL and
+  # literal encoding without a live plane.
+
+  def insert_superposition_sql(sup) do
+    row = superposition_row(sup)
+
+    "INSERT INTO continuum_cognitiveos_superpositions (superposition_id, graph_id, node_id, " <>
+      "generation, supersedes, opened_at_cut_json, opened_seq, branches_json, recorded_at) VALUES (" <>
+      "#{lit(row["superposition_id"])}, #{lit(row["graph_id"])}, #{lit(row["node_id"])}, " <>
+      "#{num(row["generation"])}, #{lit(row["supersedes"])}, #{lit(row["opened_at_cut_json"])}, " <>
+      "#{num(row["opened_seq"])}, #{lit(row["branches_json"])}, #{lit(row["recorded_at"])})"
+  end
+
+  def fetch_superposition_sql(superposition_id) do
+    "SELECT superposition_id, branches_json FROM continuum_cognitiveos_superpositions " <>
+      "WHERE superposition_id = #{lit(superposition_id)}"
+  end
+
+  def insert_snapshot_sql(snapshot) do
+    row = snapshot_row(snapshot)
+
+    "INSERT INTO continuum_cognitiveos_snapshots (superposition_id, snapshot_seq, cut_json, " <>
+      "batch_json, weights_json) VALUES (#{lit(row["superposition_id"])}, #{num(row["snapshot_seq"])}, " <>
+      "#{lit(row["cut_json"])}, #{lit(row["batch_json"])}, #{lit(row["weights_json"])})"
+  end
+
+  def fetch_snapshot_sql(superposition_id, snapshot_seq) do
+    "SELECT superposition_id, snapshot_seq FROM continuum_cognitiveos_snapshots " <>
+      "WHERE superposition_id = #{lit(superposition_id)} AND snapshot_seq = #{num(snapshot_seq)}"
+  end
+
+  def insert_emergence_sql(record) do
+    row = emergence_row(record)
+
+    "INSERT INTO continuum_cognitiveos_emergences (emergence_id, superposition_id, node_id, graph_id, " <>
+      "kind, transition_seq, emerged_branch_id, emerged_state, question, evidence_ref, weights_json, " <>
+      "decision_trace_json, spacetime_collapse_id, spacetime_assembly_id, emergence_receipt_id) VALUES (" <>
+      "#{lit(row["emergence_id"])}, #{lit(row["superposition_id"])}, #{lit(row["node_id"])}, " <>
+      "#{lit(row["graph_id"])}, #{lit(row["kind"])}, #{num(row["transition_seq"])}, " <>
+      "#{lit(row["emerged_branch_id"])}, #{lit(row["emerged_state"])}, #{lit(row["question"])}, " <>
+      "#{lit(row["evidence_ref"])}, #{lit(row["weights_json"])}, #{lit(row["decision_trace_json"])}, " <>
+      "#{lit(row["spacetime_collapse_id"])}, #{lit(row["spacetime_assembly_id"])}, #{lit(row["emergence_receipt_id"])})"
+  end
+
+  def fetch_emergence_sql(emergence_id) do
+    "SELECT emergence_id FROM continuum_cognitiveos_emergences " <>
+      "WHERE emergence_id = #{lit(emergence_id)}"
+  end
+
+  def insert_report_sql(report) do
     row = report_row(report)
 
-    Ledger.exec(
-      "INSERT INTO continuum_cognitiveos_reports (superposition_id, snapshot_seq, report_kind, report_json) " <>
-        "VALUES (#{lit(row["superposition_id"])}, #{num(row["snapshot_seq"])}, #{lit(row["report_kind"])}, " <>
-        "#{lit(row["report_json"])})"
-    )
+    "INSERT INTO continuum_cognitiveos_reports (superposition_id, snapshot_seq, report_kind, report_json) " <>
+      "VALUES (#{lit(row["superposition_id"])}, #{num(row["snapshot_seq"])}, #{lit(row["report_kind"])}, " <>
+      "#{lit(row["report_json"])})"
   end
 
   # ------------------------------------------------------------------
-
+  # String literals are hex-encoded UTF-8 bytes, never interpolated
+  # raw: `CAST(unhex('<hex>') AS VARCHAR)` contains only [0-9a-f] in
+  # the literal itself, so quotes, backslashes and control bytes in
+  # node/graph/branch/question/JSON values cannot break out of the
+  # literal or be corrupted by escape-rule mismatches.
   defp lit(nil), do: "NULL"
-  defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
+
+  defp lit(value) do
+    hex = value |> to_string() |> Base.encode16(case: :lower)
+    "CAST(unhex('#{hex}') AS VARCHAR)"
+  end
 
   defp num(value) when is_integer(value), do: Integer.to_string(value)
+
+  defp num(value),
+    do: raise(ArgumentError, "SQL numeric literal requires an integer, got: #{inspect(value)}")
 end

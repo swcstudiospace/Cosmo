@@ -98,12 +98,15 @@ defmodule OmegaHost.Cognitiveos do
   """
   def emerge_at_gate_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
     receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "gate")
+    original_store = store
 
     case Store.emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id) do
       {:ok, store, record} ->
         case persist(store, sup_id, record) do
           :ok -> {:ok, store, record}
-          {:error, reason} -> {:error, reason, store}
+          # Return the pre-emergence store: a retry must not be
+          # refused as `duplicate_emergence` for a row never written.
+          {:error, reason} -> {:error, reason, original_store}
         end
 
       {:refusal, _} = refusal ->
@@ -125,12 +128,13 @@ defmodule OmegaHost.Cognitiveos do
   """
   def emerge_at_land_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
     receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "land")
+    original_store = store
 
     case Store.emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id) do
       {:ok, store, record} ->
         case persist(store, sup_id, record) do
           :ok -> {:ok, store, record}
-          {:error, reason} -> {:error, reason, store}
+          {:error, reason} -> {:error, reason, original_store}
         end
 
       {:refusal, _} = refusal ->
@@ -152,9 +156,12 @@ defmodule OmegaHost.Cognitiveos do
     with :ok <- Tables.ensure_tables() do
       case Tables.insert_superposition(sup) do
         outcome when outcome in [:inserted, :already_recorded] ->
+          # Emergence row before the receipt: every step is
+          # idempotent (`:already_recorded`), so a retry after any
+          # failure rewrites the missing rows without duplicating.
           with :ok <- insert_all_snapshots(store, sup_id),
-               {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail),
-               :ok <- Tables.insert_emergence(record) do
+               :ok <- insert_emergence_row(record),
+               {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail) do
             :ok
           end
 
@@ -166,6 +173,14 @@ defmodule OmegaHost.Cognitiveos do
       end
     else
       {:error, _} = error -> error
+    end
+  end
+
+  defp insert_emergence_row(record) do
+    case Tables.insert_emergence(record) do
+      outcome when outcome in [:ok, :already_recorded, :inserted] -> :ok
+      {:error, _} = error -> error
+      other -> {:error, other}
     end
   end
 

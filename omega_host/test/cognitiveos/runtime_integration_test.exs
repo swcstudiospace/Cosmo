@@ -247,7 +247,12 @@ defmodule OmegaHost.Cognitiveos.RuntimeIntegrationTest do
              Runtime.accrue(rt, node, [item(sup_id, "land-direct", 2, 1, "w5-work-1")])
 
     assert {:refusal, "superposition_closed"} =
-             Store.accrue_evidence(Runtime.store(rt), %{}, sup_id, [[node, 4]], [
+             Store.accrue_evidence(
+               Runtime.store(rt),
+               %{resolves: fn _ -> true end, landed_nodes: MapSet.new(), current: true, settled: true},
+               sup_id,
+               [[node, 4]],
+               [
                item(sup_id, "land-direct", 2, 1, "w5-work-1")
              ])
 
