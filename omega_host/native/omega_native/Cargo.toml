@@ -1,0 +1,13 @@
+[package]
+name = "omega_native"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "omega_native"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+rustler = "0.37"
+sha2 = "0.10"

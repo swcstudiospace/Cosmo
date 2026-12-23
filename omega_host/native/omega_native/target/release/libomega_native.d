@@ -1,0 +1,1 @@
+/home/administrator/src/repos/Omega-Prime/.wt/rewrite-rust-phoenix/omega_host/native/omega_native/target/release/libomega_native.so: /home/administrator/src/repos/Omega-Prime/.wt/rewrite-rust-phoenix/omega_host/native/omega_native/src/lib.rs
