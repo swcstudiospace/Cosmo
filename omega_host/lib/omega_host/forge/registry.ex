@@ -115,11 +115,21 @@ defmodule OmegaHost.Forge.Registry do
     task = Task.async(fn -> apply(mod, :run, [args]) end)
 
     case Task.yield(task, timeout_ms) do
-      {:ok, {:ok, result}} when is_map(result) -> {:ok, result}
-      {:ok, {:error, reason}} -> {:error, reason}
-      {:ok, other} -> {:error, "forged tool returned a non-contract shape: #{inspect(other)}"}
-      {:exit, reason} -> {:error, "forged tool exited: #{inspect(reason)}"}
-      nil -> Task.shutdown(task, :brutal_kill); {:error, "forged tool timed out after #{timeout_ms} ms"}
+      {:ok, {:ok, result}} when is_map(result) ->
+        {:ok, result}
+
+      {:ok, {:error, reason}} ->
+        {:error, reason}
+
+      {:ok, other} ->
+        {:error, "forged tool returned a non-contract shape: #{inspect(other)}"}
+
+      {:exit, reason} ->
+        {:error, "forged tool exited: #{inspect(reason)}"}
+
+      nil ->
+        Task.shutdown(task, :brutal_kill)
+        {:error, "forged tool timed out after #{timeout_ms} ms"}
     end
   rescue
     e -> {:error, "forged tool raised: #{Exception.message(e)}"}

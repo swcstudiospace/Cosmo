@@ -11,7 +11,13 @@ defmodule OmegaHost.Forge.SpecTest do
     "category" => "read",
     "risk_class" => "R0",
     "contract" => %{"inputs" => ["receipt_id"], "outputs" => ["receipt"]},
-    "verification_plan" => ["unit_tests", "secret_scan", "supply_chain", "trial_invocation", "host_suite_isolation"]
+    "verification_plan" => [
+      "unit_tests",
+      "secret_scan",
+      "supply_chain",
+      "trial_invocation",
+      "host_suite_isolation"
+    ]
   }
 
   @skill_job %{
@@ -47,7 +53,9 @@ defmodule OmegaHost.Forge.SpecTest do
     broken =
       update_in(spec, ["transitions"], fn ts ->
         Enum.map(ts, fn t ->
-          if t["from"] == "verify" and t["to"] == "write", do: Map.delete(t, "max_entries"), else: t
+          if t["from"] == "verify" and t["to"] == "write",
+            do: Map.delete(t, "max_entries"),
+            else: t
         end)
       end)
 

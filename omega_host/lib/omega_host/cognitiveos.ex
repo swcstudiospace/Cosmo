@@ -37,11 +37,19 @@ defmodule OmegaHost.Cognitiveos do
   defdelegate apply_batch(weights, batch), to: Kernel
   defdelegate coherence_report(weights), to: Kernel
   defdelegate level_readout(snapshots, node_id), to: Kernel
-  defdelegate open_superposition(store, view, node_id, graph_id, cut, opened_seq, specs), to: Store
+
+  defdelegate open_superposition(store, view, node_id, graph_id, cut, opened_seq, specs),
+    to: Store
+
   defdelegate accrue_evidence(store, view, sup_id, cut, batch), to: Store
   defdelegate propagate_coupling_evidence(store, view, sup_id, source, target, factor), to: Store
-  defdelegate emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id), to: Store
-  defdelegate emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id), to: Store
+
+  defdelegate emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id),
+    to: Store
+
+  defdelegate emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id),
+    to: Store
+
   defdelegate resuperpose(store, view, node_id, transition, extra_batches), to: Store
   defdelegate superposition_status(store, sup), to: Store, as: :status
   defdelegate ensure_tables(), to: Tables
@@ -65,7 +73,8 @@ defmodule OmegaHost.Cognitiveos do
   def emergence_receipt_id(node_id, transition_seq, kind) do
     "cog-" <>
       escape_component(node_id) <>
-      "-" <> Integer.to_string(transition_seq) <> "-emerge-" <> escape_component(kind) <> "-receipt"
+      "-" <>
+      Integer.to_string(transition_seq) <> "-emerge-" <> escape_component(kind) <> "-receipt"
   end
 
   # Percent-escaping `-` and the structural separators makes the
@@ -96,7 +105,14 @@ defmodule OmegaHost.Cognitiveos do
   facts, exactly as the pure store consumes them. `spacetime` is
   `%{"collapse_id" => _, "assembly_id" => _}` or nil (§2.3).
   """
-  def emerge_at_gate_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
+  def emerge_at_gate_live(
+        store,
+        view,
+        sup_id,
+        %{"seq" => seq} = transition,
+        designated \\ nil,
+        spacetime \\ nil
+      ) do
     receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "gate")
 
     case Store.emerge_at_gate(store, view, sup_id, transition, designated, spacetime, receipt_id) do
@@ -108,9 +124,6 @@ defmodule OmegaHost.Cognitiveos do
 
       {:refusal, _} = refusal ->
         refusal
-
-      other ->
-        other
     end
   end
 
@@ -123,7 +136,14 @@ defmodule OmegaHost.Cognitiveos do
   mirrored emergence. This rule does not amend the kernel's LAND
   evidence guard (§1), which the driver has already applied in full.
   """
-  def emerge_at_land_live(store, view, sup_id, %{"seq" => seq} = transition, designated \\ nil, spacetime \\ nil) do
+  def emerge_at_land_live(
+        store,
+        view,
+        sup_id,
+        %{"seq" => seq} = transition,
+        designated \\ nil,
+        spacetime \\ nil
+      ) do
     receipt_id = emergence_receipt_id(node_id_of(store, sup_id), seq, "land")
 
     case Store.emerge_at_land(store, view, sup_id, transition, designated, spacetime, receipt_id) do
@@ -135,9 +155,6 @@ defmodule OmegaHost.Cognitiveos do
 
       {:refusal, _} = refusal ->
         refusal
-
-      other ->
-        other
     end
   end
 
@@ -153,16 +170,19 @@ defmodule OmegaHost.Cognitiveos do
       case Tables.insert_superposition(sup) do
         outcome when outcome in [:inserted, :already_recorded] ->
           with :ok <- insert_all_snapshots(store, sup_id),
-               {:ok, _} <- Driver.seed_receipt(record["emergence_receipt_id"], "cognitiveos.emergence", record["kind"], detail),
+               {:ok, _} <-
+                 Driver.seed_receipt(
+                   record["emergence_receipt_id"],
+                   "cognitiveos.emergence",
+                   record["kind"],
+                   detail
+                 ),
                :ok <- Tables.insert_emergence(record) do
             :ok
           end
 
         {:error, _} = error ->
           error
-
-        other ->
-          {:error, other}
       end
     else
       {:error, _} = error -> error

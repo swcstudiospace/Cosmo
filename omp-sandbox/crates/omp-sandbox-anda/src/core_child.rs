@@ -23,49 +23,85 @@ pub struct Core {
 
 impl Core {
     pub fn spawn(root: &Path) -> std::io::Result<(Arc<Core>, Child)> {
-        let node = std::env::var("OMP_SANDBOX_NODE").unwrap_or_else(|_| format!("{}/tools/node24/bin/node", std::env::var("HOME").unwrap_or_default()));
+        let node = std::env::var("OMP_SANDBOX_NODE").unwrap_or_else(|_| {
+            format!(
+                "{}/tools/node24/bin/node",
+                std::env::var("HOME").unwrap_or_default()
+            )
+        });
         let mut child = Command::new(node)
-            .args(["--experimental-transform-types", "--no-warnings", "src/core/server.ts"])
+            .args([
+                "--experimental-transform-types",
+                "--no-warnings",
+                "src/core/server.ts",
+            ])
             .current_dir(root)
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
             .kill_on_drop(true)
             .spawn()?;
         let core = Arc::new(Core {
             stdin: Mutex::new(child.stdin.take().expect("stdin")),
-            pending: Mutex::new(HashMap::new()), events: Mutex::new(VecDeque::new()), notify: Notify::new(),
-            seq: AtomicU64::new(0), exited: AtomicBool::new(false), exit_notify: Notify::new(), pid: child.id().unwrap_or(0),
+            pending: Mutex::new(HashMap::new()),
+            events: Mutex::new(VecDeque::new()),
+            notify: Notify::new(),
+            seq: AtomicU64::new(0),
+            exited: AtomicBool::new(false),
+            exit_notify: Notify::new(),
+            pid: child.id().unwrap_or(0),
         });
         let stdout = child.stdout.take().expect("stdout");
         let c = core.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(l)) = lines.next_line().await {
-                let v: Value = serde_json::from_str(&l).unwrap_or_else(|_| json!({"event": "core_noise", "line": l}));
-                let tx = match v.get("id").and_then(|x| x.as_str()) { Some(id) => c.pending.lock().await.remove(id), None => None };
-                match tx { Some(tx) => { let _ = tx.send(v); } None => c.push_event(v).await }
+                let v: Value = serde_json::from_str(&l)
+                    .unwrap_or_else(|_| json!({"event": "core_noise", "line": l}));
+                let tx = match v.get("id").and_then(|x| x.as_str()) {
+                    Some(id) => c.pending.lock().await.remove(id),
+                    None => None,
+                };
+                match tx {
+                    Some(tx) => {
+                        let _ = tx.send(v);
+                    }
+                    None => c.push_event(v).await,
+                }
             }
             c.exited.store(true, Ordering::SeqCst);
-            for (_, tx) in c.pending.lock().await.drain() { let _ = tx.send(json!({"ok": false, "error": "core exited", "code": "core_exit"})); }
+            for (_, tx) in c.pending.lock().await.drain() {
+                let _ = tx.send(json!({"ok": false, "error": "core exited", "code": "core_exit"}));
+            }
             c.push_event(json!({"event": "core_exit"})).await;
             c.exit_notify.notify_waiters();
         });
         Ok((core, child))
     }
 
-    async fn push_event(&self, v: Value) { self.events.lock().await.push_back(v); self.notify.notify_waiters(); }
+    async fn push_event(&self, v: Value) {
+        self.events.lock().await.push_back(v);
+        self.notify.notify_waiters();
+    }
 
     /// Send one op and wait for its response. No timeout: GSD sessions may run for hours.
     pub async fn call(&self, op: &str, args: Value, caller: &str) -> Value {
-        if self.exited.load(Ordering::SeqCst) { return json!({"ok": false, "error": "core exited", "code": "core_exit"}); }
+        if self.exited.load(Ordering::SeqCst) {
+            return json!({"ok": false, "error": "core exited", "code": "core_exit"});
+        }
         let id = format!("a{}", self.seq.fetch_add(1, Ordering::SeqCst));
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id.clone(), tx);
-        let line = json!({"id": id, "op": op, "args": args, "access": {"via": "anda", "caller": caller}}).to_string() + "\n";
+        let line =
+            json!({"id": id, "op": op, "args": args, "access": {"via": "anda", "caller": caller}})
+                .to_string()
+                + "\n";
         if let Err(e) = self.stdin.lock().await.write_all(line.as_bytes()).await {
             self.pending.lock().await.remove(&id);
             return json!({"ok": false, "error": format!("core write: {e}")});
         }
-        rx.await.unwrap_or_else(|_| json!({"ok": false, "error": "core dropped the request"}))
+        rx.await
+            .unwrap_or_else(|_| json!({"ok": false, "error": "core dropped the request"}))
     }
 
     /// Drain queued events, waiting up to `wait_ms` for the first one.
@@ -77,4 +113,3 @@ impl Core {
         self.events.lock().await.drain(..).collect()
     }
 }
-

@@ -98,7 +98,10 @@ defmodule OmegaHost.DispatchWait do
     window_ms = Keyword.get(opts, :window_ms, 600_000)
     title = Keyword.get(opts, :title, "omega-host W5 dispatch-wait hello")
 
-    case SessionProvider.submit(prompt, reason: "Omega Prime rewrite W5 — dispatch-wait hello", title: title) do
+    case SessionProvider.submit(prompt,
+           reason: "Omega Prime rewrite W5 — dispatch-wait hello",
+           title: title
+         ) do
       {:ok, dispatch_id} ->
         node_name = dispatch_id
         node_id = @graph <> "/" <> node_name
@@ -118,7 +121,9 @@ defmodule OmegaHost.DispatchWait do
         }
 
         Process.send_after(self(), {:tick, node_id}, @tick_ms)
-        {:reply, {:ok, %{"node_id" => node_id, "dispatch_id" => dispatch_id}}, put_in(state.waits[node_id], wait)}
+
+        {:reply, {:ok, %{"node_id" => node_id, "dispatch_id" => dispatch_id}},
+         put_in(state.waits[node_id], wait)}
 
       {:error, reason} ->
         {:reply, {:error, "dispatch submission failed: #{inspect(reason)}"}, state}
@@ -183,7 +188,13 @@ defmodule OmegaHost.DispatchWait do
         node_id
       )
 
-      Telemetry.record("dispatch_wait.claimed", "ok", "dispatch=#{wait["dispatch_id"]} claimed_by=#{claimed_by}", node_id)
+      Telemetry.record(
+        "dispatch_wait.claimed",
+        "ok",
+        "dispatch=#{wait["dispatch_id"]} claimed_by=#{claimed_by}",
+        node_id
+      )
+
       Process.send_after(self(), {:tick, node_id}, @tick_ms)
       put_in(state.waits[node_id], %{wait | "phase" => "claimed", "claimed_by" => claimed_by})
     end
@@ -209,7 +220,14 @@ defmodule OmegaHost.DispatchWait do
   defp hold(wait, reason, state) do
     node_id = wait["node_id"]
     {:ok, _} = Harness.hold(node_id, reason)
-    Telemetry.record("dispatch_wait.held", "held", "dispatch=#{wait["dispatch_id"]} reason=#{reason}", node_id)
+
+    Telemetry.record(
+      "dispatch_wait.held",
+      "held",
+      "dispatch=#{wait["dispatch_id"]} reason=#{reason}",
+      node_id
+    )
+
     put_in(state.waits[node_id], %{wait | "phase" => "held", "hold_reason" => reason})
   end
 

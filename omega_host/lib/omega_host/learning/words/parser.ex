@@ -129,7 +129,13 @@ defmodule OmegaHost.Learning.Words.Parser do
               "receipt_required" => result["receipt_required"]
             })
 
-          case Ledger.seed_receipt(receipt_id, "learning.magic_words.parse", "parsed", detail, opts[:correlation] || "") do
+          case Ledger.seed_receipt(
+                 receipt_id,
+                 "learning.magic_words.parse",
+                 "parsed",
+                 detail,
+                 opts[:correlation] || ""
+               ) do
             :ok -> {:ok, Map.put(result, "receipt_id", receipt_id)}
             {:error, reason} -> {:error, reason}
           end
@@ -188,7 +194,9 @@ defmodule OmegaHost.Learning.Words.Parser do
     candidates =
       Enum.flat_map(words, fn word ->
         Enum.map(Words.spellings_of(word), fn spelling ->
-          held = spelling |> String.trim_leading("#") |> String.trim_leading("/") |> String.downcase()
+          held =
+            spelling |> String.trim_leading("#") |> String.trim_leading("/") |> String.downcase()
+
           {spelling, held}
         end)
       end)

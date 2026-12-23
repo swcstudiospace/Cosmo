@@ -190,7 +190,12 @@ defmodule OmegaHost.Continuum.Machine do
       |> put_opt("note", Keyword.get(opts, :note))
 
     context = machine["context"]
-    context = if Keyword.has_key?(opts, :context), do: Keyword.get(opts, :context).(context), else: context
+
+    context =
+      if Keyword.has_key?(opts, :context),
+        do: Keyword.get(opts, :context).(context),
+        else: context
+
     context = Map.put(context, "history", context["history"] ++ [record])
 
     {:ok, %{"state" => to, "context" => context}, record}

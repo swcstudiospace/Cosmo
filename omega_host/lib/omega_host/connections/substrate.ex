@@ -76,12 +76,16 @@ defmodule OmegaHost.Connections.Substrate do
 
     texts = if candidates == [], do: [String.trim(body)], else: candidates
 
-    Enum.find_value(texts, {:error, "planning_status: no decodable JSON-RPC in response"}, fn text ->
-      case Jason.decode(text) do
-        {:ok, decoded} -> {:ok, decoded}
-        {:error, _} -> nil
+    Enum.find_value(
+      texts,
+      {:error, "planning_status: no decodable JSON-RPC in response"},
+      fn text ->
+        case Jason.decode(text) do
+          {:ok, decoded} -> {:ok, decoded}
+          {:error, _} -> nil
+        end
       end
-    end)
+    )
   end
 
   defp check_rpc_error(%{"error" => error}),

@@ -104,13 +104,24 @@ defmodule OmegaHost.Workpool do
 
         Enum.find_value(manifest["units"], :ok, fn unit ->
           cond do
-            not present?(unit["suffix"]) -> {:error, "every unit needs a suffix"}
-            not present?(unit["capability"]) -> {:error, "unit #{unit["suffix"]}: capability required"}
-            not present?(unit["agent_id"]) -> {:error, "unit #{unit["suffix"]}: agent_id required"}
-            not present?(unit["title"]) -> {:error, "unit #{unit["suffix"]}: title required"}
+            not present?(unit["suffix"]) ->
+              {:error, "every unit needs a suffix"}
+
+            not present?(unit["capability"]) ->
+              {:error, "unit #{unit["suffix"]}: capability required"}
+
+            not present?(unit["agent_id"]) ->
+              {:error, "unit #{unit["suffix"]}: agent_id required"}
+
+            not present?(unit["title"]) ->
+              {:error, "unit #{unit["suffix"]}: title required"}
+
             @risk_order[unit["risk_class"] || "low"] > @risk_order[ceiling] ->
-              {:error, "unit #{unit["suffix"]} risk #{unit["risk_class"]} exceeds pool ceiling #{ceiling}"}
-            true -> nil
+              {:error,
+               "unit #{unit["suffix"]} risk #{unit["risk_class"]} exceeds pool ceiling #{ceiling}"}
+
+            true ->
+              nil
           end
         end)
         |> case do
@@ -147,7 +158,8 @@ defmodule OmegaHost.Workpool do
 
           with {:ok, _} <-
                  Harness.propose(manifest["pool_id"], unit["suffix"], unit["title"], "omega-host"),
-               {:ok, dispatched} <- SwarmOps.dispatch(unit, manifest["correlation_id"], manifest["prefix"]),
+               {:ok, dispatched} <-
+                 SwarmOps.dispatch(unit, manifest["correlation_id"], manifest["prefix"]),
                :ok <- record_binding(manifest, unit, dispatched["task_id"]) do
             %{
               "unit" => unit["suffix"],
@@ -164,8 +176,19 @@ defmodule OmegaHost.Workpool do
           end
         end)
 
-      Telemetry.record("workpool.open", "ok", "pool=#{manifest["pool_id"]} units=#{length(bindings)}", manifest["pool_id"])
-      {:ok, %{"pool_id" => manifest["pool_id"], "correlation_id" => manifest["correlation_id"], "bindings" => bindings}}
+      Telemetry.record(
+        "workpool.open",
+        "ok",
+        "pool=#{manifest["pool_id"]} units=#{length(bindings)}",
+        manifest["pool_id"]
+      )
+
+      {:ok,
+       %{
+         "pool_id" => manifest["pool_id"],
+         "correlation_id" => manifest["correlation_id"],
+         "bindings" => bindings
+       }}
     end
   end
 
@@ -178,7 +201,8 @@ defmodule OmegaHost.Workpool do
     node = binding["node_id"]
 
     with {:ok, _} <- SwarmOps.transition(task, "CLAIMED", "workpool claim by omega-host (Wave 5)"),
-         {:ok, _} <- SwarmOps.transition(task, "IN_PROGRESS", "workpool execution started (omega-host)"),
+         {:ok, _} <-
+           SwarmOps.transition(task, "IN_PROGRESS", "workpool execution started (omega-host)"),
          {:ok, _} <- Harness.activate(node) do
       Telemetry.record("workpool.claim", "ok", "task=#{task}", manifest["pool_id"])
       {:ok, %{"task_id" => task, "node_id" => node, "state" => "active"}}
@@ -195,7 +219,13 @@ defmodule OmegaHost.Workpool do
 
     with {:ok, _} <- SwarmOps.transition(task, "BLOCKED", reason),
          {:ok, _} <- Harness.block(node, reason) do
-      Telemetry.record("workpool.block", "ok", "task=#{task} reason=#{reason}", manifest["pool_id"])
+      Telemetry.record(
+        "workpool.block",
+        "ok",
+        "task=#{task} reason=#{reason}",
+        manifest["pool_id"]
+      )
+
       {:ok, %{"task_id" => task, "node_id" => node, "state" => "held"}}
     end
   end
@@ -259,7 +289,12 @@ defmodule OmegaHost.Workpool do
          :ok <- require_verdict(correlation, verdict),
          {:ok, receipt_id} <- harness_receipt(manifest, binding, verdict),
          {:ok, landed} <- Harness.land(node, "ledger://receipts/" <> receipt_id) do
-      Telemetry.record("workpool.land", "ok", "task=#{task} receipt=#{receipt_id}", manifest["pool_id"])
+      Telemetry.record(
+        "workpool.land",
+        "ok",
+        "task=#{task} receipt=#{receipt_id}",
+        manifest["pool_id"]
+      )
 
       {:ok,
        %{
@@ -325,7 +360,8 @@ defmodule OmegaHost.Workpool do
         Integer.to_string(:os.system_time(:millisecond)) <>
         "-" <> (:crypto.strong_rand_bytes(3) |> Base.encode16(case: :lower))
 
-    detail = "node_id=#{node_id(manifest, unit)} task_id=#{task} correlation=#{manifest["correlation_id"]}"
+    detail =
+      "node_id=#{node_id(manifest, unit)} task_id=#{task} correlation=#{manifest["correlation_id"]}"
 
     case Driver.seed_receipt(id, "workpool.dispatch", "dispatched", detail, manifest["pool_id"]) do
       {:ok, _} -> :ok

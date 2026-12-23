@@ -12,10 +12,12 @@ defmodule OmegaHost.Learning.WordsTest do
         "capability" => %{
           "kind" => "core-dispatch",
           "ref" => "custom.core dispatch — the gsd-poteto engine",
-          "description" => "Run the governed clause through Core's GSD phase loop under the programme gates."
+          "description" =>
+            "Run the governed clause through Core's GSD phase loop under the programme gates."
         },
         "capability_tags" => ["gsd-poteto", "core.dispatch"],
-        "description" => "The trigger for a clause of programme work run through the gsd-poteto engine.",
+        "description" =>
+          "The trigger for a clause of programme work run through the gsd-poteto engine.",
         "version" => "1.0.0",
         "registered_by" => "test"
       },
@@ -30,7 +32,8 @@ defmodule OmegaHost.Learning.WordsTest do
       "capability" => %{
         "kind" => "tracking-materialise",
         "ref" => "custom.tracking materialise — tracker issues with sub-issues",
-        "description" => "Materialise the governed clause as tracker issues with sub-issues, mirrored."
+        "description" =>
+          "Materialise the governed clause as tracker issues with sub-issues, mirrored."
       },
       "capability_tags" => ["trackplan", "tracking.materialise"]
     })
@@ -47,10 +50,20 @@ defmodule OmegaHost.Learning.WordsTest do
   end
 
   test "validate refuses a word with no spelling and a capability outside the closed kinds" do
-    assert {:error, reasons} = Words.validate(word(%{"spellings" => %{"hash" => nil, "slash" => nil}}))
+    assert {:error, reasons} =
+             Words.validate(word(%{"spellings" => %{"hash" => nil, "slash" => nil}}))
+
     assert Enum.any?(reasons, &String.contains?(&1, "spelling"))
 
-    bad = word(%{"capability" => %{"kind" => "teleport", "ref" => "x", "description" => "a long enough description of a capability"}})
+    bad =
+      word(%{
+        "capability" => %{
+          "kind" => "teleport",
+          "ref" => "x",
+          "description" => "a long enough description of a capability"
+        }
+      })
+
     assert {:error, reasons} = Words.validate(bad)
     assert Enum.any?(reasons, &String.contains?(&1, "capability.kind"))
   end

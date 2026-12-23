@@ -63,7 +63,10 @@ defmodule OmegaHost.Learning.LessonsTest do
   test "link document_ids carry the relations-bank shapes (§4.1)" do
     assert Lessons.document_id("les-1", "learned-from", "ep-9") == "lessonrel:les-1:from:ep-9"
     assert Lessons.document_id("les-1", "applies-to", "ops") == "lessonrel:les-1:applies:ops"
-    assert Lessons.document_id("les-2", "supersedes", "les-1") == "lessonrel:les-2:supersedes:les-1"
+
+    assert Lessons.document_id("les-2", "supersedes", "les-1") ==
+             "lessonrel:les-2:supersedes:les-1"
+
     assert Lessons.document_id("les-1", "about", "tool:x@1") == "lessonrel:les-1:about:tool:x@1"
   end
 

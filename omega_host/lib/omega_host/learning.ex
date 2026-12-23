@@ -33,7 +33,9 @@ defmodule OmegaHost.Learning do
 
   def open_episode(attrs), do: Episodes.open_episode(attrs)
   def close_episode(episode_id, opts \\ []), do: Episodes.close_episode(episode_id, opts)
-  def note_invocation(episode_id, tool, outcome), do: Episodes.note_invocation(episode_id, tool, outcome)
+
+  def note_invocation(episode_id, tool, outcome),
+    do: Episodes.note_invocation(episode_id, tool, outcome)
 
   @doc """
   Record a skill invocation (census gap 6: host skills were inert
@@ -47,7 +49,9 @@ defmodule OmegaHost.Learning do
       Telemetry.record("skill:" <> skill_name, "invoked", "skill invocation", correlation)
     else
       # No ledger: the live registry note is the only record.
-      if correlation != "", do: Episodes.note_invocation(correlation, "skill:" <> skill_name, "invoked")
+      if correlation != "",
+        do: Episodes.note_invocation(correlation, "skill:" <> skill_name, "invoked")
+
       {:ok, "tele-disabled"}
     end
   end
@@ -103,7 +107,14 @@ defmodule OmegaHost.Learning do
       write =
         if Ledger.enabled?() do
           with :ok <- Store.ensure_tables(),
-               :ok <- Ledger.seed_receipt(outcome_id, "learning.outcome", verdict, detail, outcome["episode_id"]),
+               :ok <-
+                 Ledger.seed_receipt(
+                   outcome_id,
+                   "learning.outcome",
+                   verdict,
+                   detail,
+                   outcome["episode_id"]
+                 ),
                :ok <- Store.insert_outcome(outcome) do
             :ok
           end
@@ -180,10 +191,12 @@ defmodule OmegaHost.Learning do
   def pull_moment(moment_id, puller_surface), do: Moments.pull(moment_id, puller_surface)
 
   @doc "The ACP file-drop leg for a moment (marked transport, never the governed path)."
-  def file_drop_moment(moment_id, workspace_root), do: Moments.file_drop(moment_id, workspace_root)
+  def file_drop_moment(moment_id, workspace_root),
+    do: Moments.file_drop(moment_id, workspace_root)
 
   @doc "Receiver obligations 1–2 for a pulled moment: verify its evidence, file the received receipt."
-  def file_teachable_receipt(moment, receiver_surface), do: Moments.verify_and_file(moment, receiver_surface)
+  def file_teachable_receipt(moment, receiver_surface),
+    do: Moments.verify_and_file(moment, receiver_surface)
 
   @doc "Receiver obligation 3 (act): ledger the application; a scored receiver episode credits the source downstream."
   def record_teachable_application(moment, receiver_episode_id, opts \\ []),
@@ -319,7 +332,9 @@ defmodule OmegaHost.Learning do
     case Store.list_efficacy() do
       {:ok, records} ->
         records
-        |> Enum.filter(&(&1["artefact_kind"] == kind and &1["artefact_id"] == id and &1["version"] != version))
+        |> Enum.filter(
+          &(&1["artefact_kind"] == kind and &1["artefact_id"] == id and &1["version"] != version)
+        )
         |> Enum.sort_by(& &1["n"], :desc)
         |> case do
           [parent | _] -> {:ok, parent}

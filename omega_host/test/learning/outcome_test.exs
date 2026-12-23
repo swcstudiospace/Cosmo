@@ -37,11 +37,17 @@ defmodule OmegaHost.Learning.OutcomeTest do
 
   test "authority order: verifier > gate > downstream > self" do
     self_pass = outcome(%{"outcome_id" => "outc-self", "scorer_kind" => "self"})
-    gate_fail = outcome(%{"outcome_id" => "outc-gate", "scorer_kind" => "gate", "verdict" => "fail"})
+
+    gate_fail =
+      outcome(%{"outcome_id" => "outc-gate", "scorer_kind" => "gate", "verdict" => "fail"})
+
     verifier_partial = outcome(%{"outcome_id" => "outc-ver", "verdict" => "partial"})
 
     assert Outcome.effective_outcome([self_pass, gate_fail])["outcome_id"] == "outc-gate"
-    assert Outcome.effective_outcome([self_pass, gate_fail, verifier_partial])["outcome_id"] == "outc-ver"
+
+    assert Outcome.effective_outcome([self_pass, gate_fail, verifier_partial])["outcome_id"] ==
+             "outc-ver"
+
     assert Outcome.effective_outcome([self_pass])["outcome_id"] == "outc-self"
   end
 

@@ -9,7 +9,9 @@ defmodule OmegaHost.Continuum.MachineTest do
   defp fresh, do: Machine.new(@node, "Test node", "omega-host-w3-tests")
 
   defp send!(machine, event) do
-    {:ok, machine, record} = Machine.send(machine, Map.put_new(event, "at", "2026-12-23T00:00:00.000Z"))
+    {:ok, machine, record} =
+      Machine.send(machine, Map.put_new(event, "at", "2026-12-23T00:00:00.000Z"))
+
     {machine, record}
   end
 
@@ -25,7 +27,13 @@ defmodule OmegaHost.Continuum.MachineTest do
 
   test "gate, approve, land — with the kernel record shapes" do
     {m, r1} = send!(fresh(), %{"type" => "ACTIVATE"})
-    assert r1 == %{"from" => "proposed", "to" => "active", "event" => "ACTIVATE", "at" => "2026-12-23T00:00:00.000Z"}
+
+    assert r1 == %{
+             "from" => "proposed",
+             "to" => "active",
+             "event" => "ACTIVATE",
+             "at" => "2026-12-23T00:00:00.000Z"
+           }
 
     {m, r2} = send!(m, %{"type" => "GATE", "question" => "proceed?"})
     assert r2["note"] == "proceed?"
@@ -184,7 +192,8 @@ defmodule OmegaHost.Continuum.MachineTest do
     ]
 
     m =
-      Enum.reduce(events, Machine.new("kernel-proof/node-a", "Node A", "test"), fn event, machine ->
+      Enum.reduce(events, Machine.new("kernel-proof/node-a", "Node A", "test"), fn event,
+                                                                                   machine ->
         {:ok, machine, _record} = Machine.send(machine, event)
         machine
       end)

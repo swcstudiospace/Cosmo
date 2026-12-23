@@ -31,9 +31,24 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
 
   defp specs do
     [
-      %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
-      %{"slug" => "hold-rework", "candidate_state" => "held", "label" => "Hold for rework", "seed_weight" => 3},
-      %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 2}
+      %{
+        "slug" => "gate-review",
+        "candidate_state" => "gated",
+        "label" => "Gate review path",
+        "seed_weight" => 5
+      },
+      %{
+        "slug" => "hold-rework",
+        "candidate_state" => "held",
+        "label" => "Hold for rework",
+        "seed_weight" => 3
+      },
+      %{
+        "slug" => "land-direct",
+        "candidate_state" => "landed",
+        "label" => "Direct landing path",
+        "seed_weight" => 2
+      }
     ]
   end
 
@@ -41,23 +56,43 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
 
   defp batch1 do
     [
-      %{"evidence_id" => "ev/receipt-beta", "target_branch_id" => "g/n#s1/gate-review",
-        "factor" => %{"num" => 5, "den" => 4}, "provenance" => prov("receipt-beta", "receipt"),
-        "kind" => "receipt", "note" => nil},
-      %{"evidence_id" => "ev/receipt-alpha", "target_branch_id" => "g/n#s1/land-direct",
-        "factor" => %{"num" => 3, "den" => 2}, "provenance" => prov("receipt-alpha", "receipt"),
-        "kind" => "receipt", "note" => nil}
+      %{
+        "evidence_id" => "ev/receipt-beta",
+        "target_branch_id" => "g/n#s1/gate-review",
+        "factor" => %{"num" => 5, "den" => 4},
+        "provenance" => prov("receipt-beta", "receipt"),
+        "kind" => "receipt",
+        "note" => nil
+      },
+      %{
+        "evidence_id" => "ev/receipt-alpha",
+        "target_branch_id" => "g/n#s1/land-direct",
+        "factor" => %{"num" => 3, "den" => 2},
+        "provenance" => prov("receipt-alpha", "receipt"),
+        "kind" => "receipt",
+        "note" => nil
+      }
     ]
   end
 
   defp batch2 do
     [
-      %{"evidence_id" => "ev/artefact-gamma", "target_branch_id" => "g/n#s1/hold-rework",
-        "factor" => %{"num" => 1, "den" => 2}, "provenance" => prov("artefact-gamma", "artefact"),
-        "kind" => "artefact", "note" => nil},
-      %{"evidence_id" => "ev/receipt-delta", "target_branch_id" => "g/n#s1/land-direct",
-        "factor" => %{"num" => 2, "den" => 1}, "provenance" => prov("receipt-delta", "receipt"),
-        "kind" => "receipt", "note" => nil}
+      %{
+        "evidence_id" => "ev/artefact-gamma",
+        "target_branch_id" => "g/n#s1/hold-rework",
+        "factor" => %{"num" => 1, "den" => 2},
+        "provenance" => prov("artefact-gamma", "artefact"),
+        "kind" => "artefact",
+        "note" => nil
+      },
+      %{
+        "evidence_id" => "ev/receipt-delta",
+        "target_branch_id" => "g/n#s1/land-direct",
+        "factor" => %{"num" => 2, "den" => 1},
+        "provenance" => prov("receipt-delta", "receipt"),
+        "kind" => "receipt",
+        "note" => nil
+      }
     ]
   end
 
@@ -75,6 +110,7 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
 
   test "cut hash matches the Spacetime §4.2 cut (§10.1)" do
     assert Canonical.encode(@cut1) == ~S([["g/n",1]])
+
     assert Canonical.hash(@cut1) ==
              "sha256:a1d49a24532c1b191c550ee84f51d122068063a1c60694fef89dd3791b8e7b57"
   end
@@ -93,11 +129,20 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
     {store, sup} = opened_store()
     assert Canonical.encode(batch1()) == @batch1
     assert Canonical.hash(batch1()) == @batch1_hash
-    {:ok, store, snap} = Store.accrue_evidence(store, %{}, sup["superposition_id"], @cut2, batch1())
+
+    {:ok, store, snap} =
+      Store.accrue_evidence(store, %{}, sup["superposition_id"], @cut2, batch1())
+
     assert Canonical.encode(snap["weights"]) == @snap1
     assert Canonical.hash(snap["weights"]) == @snap1_hash
     weights = Kernel.weights_from_vector(snap["weights"])
-    assert weights == [{"g/n#s1/gate-review", 510_204_082}, {"g/n#s1/hold-rework", 244_897_959}, {"g/n#s1/land-direct", 244_897_959}]
+
+    assert weights == [
+             {"g/n#s1/gate-review", 510_204_082},
+             {"g/n#s1/hold-rework", 244_897_959},
+             {"g/n#s1/land-direct", 244_897_959}
+           ]
+
     _ = store
   end
 
@@ -128,12 +173,24 @@ defmodule OmegaHost.Cognitiveos.TestVectorTest do
 
     view = %{
       transitions: %{
-        {"g/n", 4} => %{"event" => "GATE", "question" => "Proceed to landing?", "evidence_ref" => nil}
+        {"g/n", 4} => %{
+          "event" => "GATE",
+          "question" => "Proceed to landing?",
+          "evidence_ref" => nil
+        }
       }
     }
 
     {:ok, store, record} =
-      Store.emerge_at_gate(store, view, sup["superposition_id"], %{"seq" => 4}, nil, nil, "cog-emergence-receipt-0001")
+      Store.emerge_at_gate(
+        store,
+        view,
+        sup["superposition_id"],
+        %{"seq" => 4},
+        nil,
+        nil,
+        "cog-emergence-receipt-0001"
+      )
 
     assert Canonical.encode(record) == @emergence
     assert Canonical.hash(record) == @emergence_hash

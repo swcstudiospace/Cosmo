@@ -18,14 +18,31 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
 
   defp specs do
     [
-      %{"slug" => "gate-review", "candidate_state" => "gated", "label" => "Gate review path", "seed_weight" => 5},
-      %{"slug" => "hold-rework", "candidate_state" => "held", "label" => "Hold for rework", "seed_weight" => 3},
-      %{"slug" => "land-direct", "candidate_state" => "landed", "label" => "Direct landing path", "seed_weight" => 2}
+      %{
+        "slug" => "gate-review",
+        "candidate_state" => "gated",
+        "label" => "Gate review path",
+        "seed_weight" => 5
+      },
+      %{
+        "slug" => "hold-rework",
+        "candidate_state" => "held",
+        "label" => "Hold for rework",
+        "seed_weight" => 3
+      },
+      %{
+        "slug" => "land-direct",
+        "candidate_state" => "landed",
+        "label" => "Direct landing path",
+        "seed_weight" => 2
+      }
     ]
   end
 
   defp run_graph(graph, node) do
-    {:ok, store, sup} = Store.open_superposition(Store.new(), %{}, node, graph, [[node, 1]], 1, specs())
+    {:ok, store, sup} =
+      Store.open_superposition(Store.new(), %{}, node, graph, [[node, 1]], 1, specs())
+
     sup_id = sup["superposition_id"]
 
     item = %{
@@ -39,17 +56,35 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
 
     {:ok, store, _} = Store.accrue_evidence(store, %{}, sup_id, [[node, 2]], [item])
 
-    view = %{transitions: %{{node, 4} => %{"event" => "GATE", "question" => "Proceed?", "evidence_ref" => nil}}}
-    {:ok, store, record} = Store.emerge_at_gate(store, view, sup_id, %{"seq" => 4}, nil, nil, "rcpt")
+    view = %{
+      transitions: %{
+        {node, 4} => %{"event" => "GATE", "question" => "Proceed?", "evidence_ref" => nil}
+      }
+    }
+
+    {:ok, store, record} =
+      Store.emerge_at_gate(store, view, sup_id, %{"seq" => 4}, nil, nil, "rcpt")
+
     {store, sup, record}
   end
 
   test "C8: measures recompute identically, and match §10.5 on the vector weights" do
-    vector = [{"g/n#s1/gate-review", 454_545_455}, {"g/n#s1/hold-rework", 109_090_909}, {"g/n#s1/land-direct", 436_363_636}]
+    vector = [
+      {"g/n#s1/gate-review", 454_545_455},
+      {"g/n#s1/hold-rework", 109_090_909},
+      {"g/n#s1/land-direct", 436_363_636}
+    ]
+
     first = Kernel.coherence_report(vector)
     second = Kernel.coherence_report(vector)
     assert first == second
-    assert first == %{"concentration" => 454_545_455, "h_micro" => 875_610, "neff_micro" => 2_445_432, "branch_count" => 3}
+
+    assert first == %{
+             "concentration" => 454_545_455,
+             "h_micro" => 875_610,
+             "neff_micro" => 2_445_432,
+             "branch_count" => 3
+           }
 
     # Uniform and concentrated extremes.
     uniform = [{"a", 500_000_000}, {"b", 500_000_000}]
@@ -78,14 +113,25 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
 
     snapshots =
       Enum.map(Store.snapshots_for(store, sup_id), fn snap ->
-        %{"snapshot_seq" => snap["snapshot_seq"], "weights" => Kernel.weights_from_vector(snap["weights"]), "cut" => snap["cut"]}
+        %{
+          "snapshot_seq" => snap["snapshot_seq"],
+          "weights" => Kernel.weights_from_vector(snap["weights"]),
+          "cut" => snap["cut"]
+        }
       end)
 
-    before = Canonical.encode(Store.snapshots_for(store, sup_id)) <> Canonical.encode(Store.emergences(store))
+    before =
+      Canonical.encode(Store.snapshots_for(store, sup_id)) <>
+        Canonical.encode(Store.emergences(store))
+
     first = Kernel.level_readout(snapshots, "g/n")
     second = Kernel.level_readout(snapshots, "g/n")
     assert first == second
-    after_bytes = Canonical.encode(Store.snapshots_for(store, sup_id)) <> Canonical.encode(Store.emergences(store))
+
+    after_bytes =
+      Canonical.encode(Store.snapshots_for(store, sup_id)) <>
+        Canonical.encode(Store.emergences(store))
+
     assert after_bytes == before
     # No emergence record cites a readout: the record shape has no such field.
     for record <- Store.emergences(store) do
@@ -96,21 +142,50 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
 
   test "C9/C6.2: sustained multiplicity reads delta; sustained convergence reads omega" do
     node = "g/n"
-    multi = for seq <- 0..4, do: %{"snapshot_seq" => seq, "weights" => [{"a", 400_000_000}, {"b", 300_000_000}, {"c", 300_000_000}], "cut" => [[node, seq + 1]]}
+
+    multi =
+      for seq <- 0..4,
+          do: %{
+            "snapshot_seq" => seq,
+            "weights" => [{"a", 400_000_000}, {"b", 300_000_000}, {"c", 300_000_000}],
+            "cut" => [[node, seq + 1]]
+          }
+
     readout = Kernel.level_readout(multi, node)
     assert readout["sustain_mult"] == true
     assert readout["level"] == "delta"
 
-    conv = for seq <- 0..4, do: %{"snapshot_seq" => seq, "weights" => [{"a", 950_000_000}, {"b", 50_000_000}], "cut" => [[node, seq + 1]]}
+    conv =
+      for seq <- 0..4,
+          do: %{
+            "snapshot_seq" => seq,
+            "weights" => [{"a", 950_000_000}, {"b", 50_000_000}],
+            "cut" => [[node, seq + 1]]
+          }
+
     readout = Kernel.level_readout(conv, node)
     assert readout["sustain_conv"] == true
     assert readout["level"] == "omega"
 
     # A single snapshot at 0.95 concentration is delta, never omega (§6.2 rule 4).
-    single = [%{"snapshot_seq" => 0, "weights" => [{"a", 950_000_000}, {"b", 50_000_000}], "cut" => [[node, 1]]}]
+    single = [
+      %{
+        "snapshot_seq" => 0,
+        "weights" => [{"a", 950_000_000}, {"b", 50_000_000}],
+        "cut" => [[node, 1]]
+      }
+    ]
+
     assert Kernel.level_readout(single, node)["level"] == "delta"
     # Too few distinct transitions: sustainment fails even with 5 snapshots.
-    flat = for seq <- 0..4, do: %{"snapshot_seq" => seq, "weights" => [{"a", 400_000_000}, {"b", 300_000_000}, {"c", 300_000_000}], "cut" => [[node, 1]]}
+    flat =
+      for seq <- 0..4,
+          do: %{
+            "snapshot_seq" => seq,
+            "weights" => [{"a", 400_000_000}, {"b", 300_000_000}, {"c", 300_000_000}],
+            "cut" => [[node, 1]]
+          }
+
     assert Kernel.level_readout(flat, node)["sustain_mult"] == false
   end
 
@@ -125,6 +200,7 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
 
     assert record_a["emerged_state"] == "gated"
     assert record_b["emerged_state"] == "gated"
+
     assert length(Store.snapshots_for(store_a, record_a["superposition_id"])) ==
              length(Store.snapshots_for(store_b, record_b["superposition_id"]))
   end

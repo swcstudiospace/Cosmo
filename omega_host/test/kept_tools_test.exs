@@ -54,7 +54,11 @@ defmodule OmegaHost.KeptToolsTest do
   test "deadline machinery: a slow leg is marked unreachable, the read returns (P15)" do
     legs = [
       {"fast", fn -> %{"ok" => true} end},
-      {"slow", fn -> Process.sleep(5_000); %{"ok" => true} end},
+      {"slow",
+       fn ->
+         Process.sleep(5_000)
+         %{"ok" => true}
+       end},
       {"never-reached", fn -> %{"ok" => true} end}
     ]
 

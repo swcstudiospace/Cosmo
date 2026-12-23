@@ -70,8 +70,15 @@ defmodule OmegaHost.Forge.Spec do
           "name" => "verify",
           "inputs" => ["ArtefactRef"],
           "outputs" => ["OutcomeRef"],
-          "gate" => "hard: verifier-scored outcome, amendment A-1 (forge graphs are outcome-typed from birth)",
-          "joins" => ["unit_tests", "secret_scan", "supply_chain", "trial_invocation", "host_suite_isolation"]
+          "gate" =>
+            "hard: verifier-scored outcome, amendment A-1 (forge graphs are outcome-typed from birth)",
+          "joins" => [
+            "unit_tests",
+            "secret_scan",
+            "supply_chain",
+            "trial_invocation",
+            "host_suite_isolation"
+          ]
         },
         %{
           "name" => "register",
@@ -127,7 +134,10 @@ defmodule OmegaHost.Forge.Spec do
   def validate_pipeline(spec) do
     errors =
       []
-      |> check(is_list(spec["stages"]) and spec["stages"] != [], "stages must be a non-empty list")
+      |> check(
+        is_list(spec["stages"]) and spec["stages"] != [],
+        "stages must be a non-empty list"
+      )
       |> check(is_list(spec["transitions"]), "transitions must be a list")
 
     errors =
@@ -208,7 +218,11 @@ defmodule OmegaHost.Forge.Spec do
           |> Enum.map(fn [_, product] -> product end)
 
         Enum.reduce(referenced, errs, fn product, e ->
-          check(e, MapSet.member?(outputs, product), "guard references undeclared product #{product}")
+          check(
+            e,
+            MapSet.member?(outputs, product),
+            "guard references undeclared product #{product}"
+          )
         end)
       else
         errs
@@ -244,19 +258,35 @@ defmodule OmegaHost.Forge.Spec do
       []
       |> check(kind in @kinds, "kind must be one of #{inspect(@kinds)}")
       |> check_name(kind, name)
-      |> check(not (is_binary(name) and name in reserved), "name #{inspect(name)} is on the kept surface — a forged artefact never shadows a kept tool")
       |> check(
-        is_binary(job["capability"]) and String.trim(job["capability"] || "") |> String.length() >= 10,
+        not (is_binary(name) and name in reserved),
+        "name #{inspect(name)} is on the kept surface — a forged artefact never shadows a kept tool"
+      )
+      |> check(
+        is_binary(job["capability"]) and
+          String.trim(job["capability"] || "") |> String.length() >= 10,
         "capability must be a real capability statement (the need the artefact answers)"
       )
       |> check(
         is_binary(job["answers_gap"]) and String.trim(job["answers_gap"] || "") != "",
         "answers_gap is required (a suggestion ref, a refine-trajectory ref, or a manual: note)"
       )
-      |> check(kind != "tool" or job["risk_class"] in @risk_classes, "risk_class must be one of #{inspect(@risk_classes)}")
-      |> check(kind != "skill" or (job["risk_class"] in @risk_classes or is_nil(job["risk_class"])), "risk_class, when given, must be one of #{inspect(@risk_classes)}")
-      |> check(kind != "tool" or job["category"] in @categories, "category must be one of #{inspect(@categories)} (the §7.4 category of the artefact's effect, §5.4)")
-      |> check(kind != "skill" or (job["category"] in @categories or is_nil(job["category"])), "category, when given, must be one of #{inspect(@categories)}")
+      |> check(
+        kind != "tool" or job["risk_class"] in @risk_classes,
+        "risk_class must be one of #{inspect(@risk_classes)}"
+      )
+      |> check(
+        kind != "skill" or (job["risk_class"] in @risk_classes or is_nil(job["risk_class"])),
+        "risk_class, when given, must be one of #{inspect(@risk_classes)}"
+      )
+      |> check(
+        kind != "tool" or job["category"] in @categories,
+        "category must be one of #{inspect(@categories)} (the §7.4 category of the artefact's effect, §5.4)"
+      )
+      |> check(
+        kind != "skill" or (job["category"] in @categories or is_nil(job["category"])),
+        "category, when given, must be one of #{inspect(@categories)}"
+      )
       |> check_contract(kind, job["contract"], name)
       |> check_plan(kind, job["verification_plan"])
       |> check_version(job["version"])
@@ -268,14 +298,23 @@ defmodule OmegaHost.Forge.Spec do
   end
 
   defp check_name(errors, "tool", name) do
-    check(errors, is_binary(name) and Regex.match?(@tool_name, name), "tool name must match #{inspect(@tool_name)} (snake_case, 3-64 chars)")
+    check(
+      errors,
+      is_binary(name) and Regex.match?(@tool_name, name),
+      "tool name must match #{inspect(@tool_name)} (snake_case, 3-64 chars)"
+    )
   end
 
   defp check_name(errors, "skill", name) do
-    check(errors, is_binary(name) and Regex.match?(@skill_name, name), "skill name must match #{inspect(@skill_name)} (kebab-case, 3-64 chars)")
+    check(
+      errors,
+      is_binary(name) and Regex.match?(@skill_name, name),
+      "skill name must match #{inspect(@skill_name)} (kebab-case, 3-64 chars)"
+    )
   end
 
-  defp check_name(errors, _kind, _name), do: errors ++ ["name is required and kind must be valid before it can be checked"]
+  defp check_name(errors, _kind, _name),
+    do: errors ++ ["name is required and kind must be valid before it can be checked"]
 
   defp check_contract(errors, "tool", contract, _name) do
     errors
@@ -290,9 +329,13 @@ defmodule OmegaHost.Forge.Spec do
     fm = if is_map(contract), do: contract["frontmatter"], else: nil
 
     errors
-    |> check(is_map(contract), "a skill job's contract must be a map with frontmatter/body_outline")
     |> check(
-      is_map(fm) and fm["name"] == name and is_binary(fm["description"]) and String.trim(fm["description"] || "") != "",
+      is_map(contract),
+      "a skill job's contract must be a map with frontmatter/body_outline"
+    )
+    |> check(
+      is_map(fm) and fm["name"] == name and is_binary(fm["description"]) and
+        String.trim(fm["description"] || "") != "",
       "a skill contract's frontmatter must name the skill and carry a description"
     )
     |> check(
@@ -324,7 +367,8 @@ defmodule OmegaHost.Forge.Spec do
       "skill verification_plan checks must come from #{inspect(@skill_checks)}"
     )
     |> check(
-      is_list(plan) and Enum.all?(~w(frontmatter_parse content_policy trial_invocation), &(&1 in plan)),
+      is_list(plan) and
+        Enum.all?(~w(frontmatter_parse content_policy trial_invocation), &(&1 in plan)),
       "a skill's verification plan must include frontmatter_parse, content_policy and trial_invocation"
     )
   end
@@ -334,7 +378,11 @@ defmodule OmegaHost.Forge.Spec do
   defp check_version(errors, nil), do: errors
 
   defp check_version(errors, version) do
-    check(errors, is_binary(version) and Regex.match?(@version, version), "version must be semver (x.y.z)")
+    check(
+      errors,
+      is_binary(version) and Regex.match?(@version, version),
+      "version must be semver (x.y.z)"
+    )
   end
 
   defp check(errors, true, _msg), do: errors

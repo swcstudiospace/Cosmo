@@ -202,7 +202,10 @@ defmodule OmegaHost.Connections.SwarmOps do
   end
 
   defp normalise_status(%{"tasks" => tasks}) when is_list(tasks), do: %{"tasks" => tasks}
-  defp normalise_status(%{"status" => %{"tasks" => tasks}}) when is_list(tasks), do: %{"tasks" => tasks}
+
+  defp normalise_status(%{"status" => %{"tasks" => tasks}}) when is_list(tasks),
+    do: %{"tasks" => tasks}
+
   defp normalise_status(list) when is_list(list), do: %{"tasks" => list}
   defp normalise_status(other), do: %{"tasks" => [], "raw" => other}
 
@@ -229,7 +232,8 @@ defmodule OmegaHost.Connections.SwarmOps do
          :ok <- File.write(abs, Jason.encode!(payload)) do
       {:ok, rel}
     else
-      {:error, reason} -> {:error, %{exit: -1, output: "bridge file write failed: #{inspect(reason)}"}}
+      {:error, reason} ->
+        {:error, %{exit: -1, output: "bridge file write failed: #{inspect(reason)}"}}
     end
   end
 

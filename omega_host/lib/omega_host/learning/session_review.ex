@@ -95,7 +95,9 @@ defmodule OmegaHost.Learning.SessionReview do
   defp lesson_reason(verdict) when verdict in ["fail", "partial"],
     do: "effective outcome #{verdict} — §4.3 mints on fail/partial closes"
 
-  defp lesson_reason("pass"), do: "unsurprising pass — success without surprise is efficacy data, not a lesson (§4.3)"
+  defp lesson_reason("pass"),
+    do: "unsurprising pass — success without surprise is efficacy data, not a lesson (§4.3)"
+
   defp lesson_reason(_other), do: "no scored outcome — nothing to mint against (§4.3)"
 
   defp skill_reason(verdict, skills, tools) do
@@ -152,7 +154,10 @@ defmodule OmegaHost.Learning.SessionReview do
     now = Continuum.iso_now()
 
     Enum.min_by(skills, fn skill ->
-      case Enum.find(efficacy_records, &(&1["artefact_kind"] == "skill" and &1["artefact_id"] == skill)) do
+      case Enum.find(
+             efficacy_records,
+             &(&1["artefact_kind"] == "skill" and &1["artefact_id"] == skill)
+           ) do
         nil -> -1.0
         record -> Efficacy.decayed(record, now)["decayed_mean"]
       end
@@ -201,7 +206,10 @@ defmodule OmegaHost.Learning.SessionReview do
       |> String.trim("-")
 
     name = class <> "-" <> stem <> "-procedure"
-    if Regex.match?(~r/^[a-z][a-z0-9-]{2,63}$/, name), do: name, else: class <> "-episode-procedure"
+
+    if Regex.match?(~r/^[a-z][a-z0-9-]{2,63}$/, name),
+      do: name,
+      else: class <> "-episode-procedure"
   end
 
   defp create_job(episode, name, tools_invoked) do
@@ -252,7 +260,8 @@ defmodule OmegaHost.Learning.SessionReview do
     # episode classes outside it (e.g. the forge's trial class)
     # map to "other" rather than refusing the mint.
     classes = [
-      if(episode["task_class"] in ~w(code-change research review ops forge recall trading-read other),
+      if(
+        episode["task_class"] in ~w(code-change research review ops forge recall trading-read other),
         do: episode["task_class"],
         else: "other"
       )
@@ -304,13 +313,15 @@ defmodule OmegaHost.Learning.SessionReview do
         decision = decide(episode, effective, efficacy_records)
         lesson_result = run_lesson_leg(episode, effective, decision)
         skill_result = run_skill_leg(decision)
+
         record = %{
           "episode_id" => episode_id,
           "verdict" => effective && effective["verdict"],
           "decision" => %{
             "lesson" => to_string(decision["lesson"]),
             "lesson_reason" => decision["lesson_reason"],
-            "skill_action" => decision["skill_candidate"] && decision["skill_candidate"]["action"],
+            "skill_action" =>
+              decision["skill_candidate"] && decision["skill_candidate"]["action"],
             "skill_reason" => decision["skill_reason"]
           },
           "lesson_result" => lesson_result,
@@ -367,17 +378,30 @@ defmodule OmegaHost.Learning.SessionReview do
             %{"action" => candidate["action"], "skill" => candidate["skill"], "forge" => result}
 
           {:gated, result} ->
-            %{"action" => candidate["action"], "skill" => candidate["skill"], "forge" => Map.put(result, "gated", true)}
+            %{
+              "action" => candidate["action"],
+              "skill" => candidate["skill"],
+              "forge" => Map.put(result, "gated", true)
+            }
 
           # A re-review of an episode whose candidate was
           # already proposed in an earlier pass: the proposal
           # stands in the forge — that is the review's outcome,
           # not an error (and a close hook must never crash on it).
           {:refused, why} ->
-            %{"action" => candidate["action"], "skill" => candidate["skill"], "forge" => "already-proposed", "detail" => why}
+            %{
+              "action" => candidate["action"],
+              "skill" => candidate["skill"],
+              "forge" => "already-proposed",
+              "detail" => why
+            }
 
           {:error, reason} ->
-            %{"action" => candidate["action"], "skill" => candidate["skill"], "error" => inspect(reason)}
+            %{
+              "action" => candidate["action"],
+              "skill" => candidate["skill"],
+              "error" => inspect(reason)
+            }
         end
     end
   end
@@ -397,8 +421,11 @@ defmodule OmegaHost.Learning.SessionReview do
             |> Enum.sort_by(& &1["opened_at"])
             |> Enum.map(fn ep ->
               case review_episode(ep["episode_id"]) do
-                {:ok, record} -> record
-                {:error, reason} -> %{"episode_id" => ep["episode_id"], "error" => inspect(reason)}
+                {:ok, record} ->
+                  record
+
+                {:error, reason} ->
+                  %{"episode_id" => ep["episode_id"], "error" => inspect(reason)}
               end
             end)
 

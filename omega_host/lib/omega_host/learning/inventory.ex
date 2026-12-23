@@ -74,8 +74,7 @@ defmodule OmegaHost.Learning.Inventory do
   def hash(entries, tags) do
     canonical =
       Jason.encode!(%{
-        "entries" =>
-          Enum.map(entries, &Map.take(&1, ["ref", "kind", "id", "state", "tags"])),
+        "entries" => Enum.map(entries, &Map.take(&1, ["ref", "kind", "id", "state", "tags"])),
         "tags" => tags
       })
 
@@ -87,7 +86,13 @@ defmodule OmegaHost.Learning.Inventory do
   defp kept_tools do
     entries =
       Enum.map(KeptTools.tools(), fn name ->
-        %{"ref" => "tool:" <> name, "kind" => "tool", "id" => name, "state" => "kept", "tags" => [name]}
+        %{
+          "ref" => "tool:" <> name,
+          "kind" => "tool",
+          "id" => name,
+          "state" => "kept",
+          "tags" => [name]
+        }
       end)
 
     {entries, "ok (#{length(entries)})"}

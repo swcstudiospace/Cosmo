@@ -162,7 +162,8 @@ defmodule OmegaHost.Learning.Store do
 
   @doc "Declare a graph's evidence policy at creation (learning-layer graphs are born outcome-typed)."
   def declare_policy(graph_id, policy, declared_by \\ "omega-host-learning") do
-    with :ok <- Ledger.exec("DELETE FROM continuum_graph_policies WHERE graph_id = #{lit(graph_id)}") do
+    with :ok <-
+           Ledger.exec("DELETE FROM continuum_graph_policies WHERE graph_id = #{lit(graph_id)}") do
       Ledger.exec(
         "INSERT INTO continuum_graph_policies (graph_id, evidence_policy, declared_at, declared_by) " <>
           "VALUES (#{lit(graph_id)}, #{lit(policy)}, #{lit(Continuum.iso_now())}, #{lit(declared_by)})"
@@ -188,7 +189,10 @@ defmodule OmegaHost.Learning.Store do
   # Episodes (§1.2)
 
   def insert_episode(ep) do
-    with :ok <- Ledger.exec("DELETE FROM continuum_episodes WHERE episode_id = #{lit(ep["episode_id"])}") do
+    with :ok <-
+           Ledger.exec(
+             "DELETE FROM continuum_episodes WHERE episode_id = #{lit(ep["episode_id"])}"
+           ) do
       Ledger.exec(
         "INSERT INTO continuum_episodes (episode_id, graph_ids, opened_at, closed_at, state, surface, " <>
           "principal, task_class, task_shape, invocations, duration_ms, outcome_refs, evidence_refs) VALUES (" <>
@@ -225,7 +229,21 @@ defmodule OmegaHost.Learning.Store do
     end
   end
 
-  defp episode_row([id, graphs, opened, closed, state, surface, principal, class, shape, inv, dur, outs, ev]) do
+  defp episode_row([
+         id,
+         graphs,
+         opened,
+         closed,
+         state,
+         surface,
+         principal,
+         class,
+         shape,
+         inv,
+         dur,
+         outs,
+         ev
+       ]) do
     %{
       "episode_id" => id,
       "graph_ids" => decode(graphs, []),
@@ -376,7 +394,10 @@ defmodule OmegaHost.Learning.Store do
 
     target = m["target"] || %{}
 
-    with :ok <- Ledger.exec("DELETE FROM continuum_teachables WHERE moment_id = #{lit(m["moment_id"])}") do
+    with :ok <-
+           Ledger.exec(
+             "DELETE FROM continuum_teachables WHERE moment_id = #{lit(m["moment_id"])}"
+           ) do
       Ledger.exec(
         "INSERT INTO continuum_teachables (moment_id, slug, minted_at, source_surface, source_episode_id, " <>
           "target_kind, target_surface, payload, substrate_ref, forwarding) VALUES (" <>
@@ -435,7 +456,8 @@ defmodule OmegaHost.Learning.Store do
         "supersedes"
       ])
 
-    with :ok <- Ledger.exec("DELETE FROM continuum_lessons WHERE lesson_id = #{lit(l["lesson_id"])}") do
+    with :ok <-
+           Ledger.exec("DELETE FROM continuum_lessons WHERE lesson_id = #{lit(l["lesson_id"])}") do
       Ledger.exec(
         "INSERT INTO continuum_lessons (lesson_id, slug, minted_at, trigger_kind, source_episode_id, " <>
           "body, trust, supersedes, substrate_ref, forwarding) VALUES (" <>
@@ -489,7 +511,9 @@ defmodule OmegaHost.Learning.Store do
   end
 
   def list_lessons(limit \\ 500) do
-    case Ledger.query("SELECT body, substrate_ref, forwarding FROM continuum_lessons LIMIT #{limit}") do
+    case Ledger.query(
+           "SELECT body, substrate_ref, forwarding FROM continuum_lessons LIMIT #{limit}"
+         ) do
       {:ok, rows} ->
         {:ok,
          Enum.map(rows, fn [body, substrate_ref, forwarding] ->
@@ -506,7 +530,9 @@ defmodule OmegaHost.Learning.Store do
 
   def insert_lesson_link(link) do
     with :ok <-
-           Ledger.exec("DELETE FROM continuum_lesson_links WHERE document_id = #{lit(link["document_id"])}") do
+           Ledger.exec(
+             "DELETE FROM continuum_lesson_links WHERE document_id = #{lit(link["document_id"])}"
+           ) do
       Ledger.exec(
         "INSERT INTO continuum_lesson_links (document_id, lesson_id, kind, target_ref, created_at) VALUES (" <>
           "#{lit(link["document_id"])}, #{lit(link["lesson_id"])}, #{lit(link["kind"])}, " <>
@@ -603,6 +629,15 @@ defmodule OmegaHost.Learning.Store do
 
   defp to_float(n) when is_float(n), do: n
   defp to_float(n) when is_integer(n), do: n * 1.0
-  defp to_float(n) when is_binary(n), do: case(Float.parse(n), do: ({f, _} -> f; :error -> nil))
+
+  defp to_float(n) when is_binary(n),
+    do:
+      case(Float.parse(n),
+        do: (
+          {f, _} -> f
+          :error -> nil
+        )
+      )
+
   defp to_float(nil), do: nil
 end

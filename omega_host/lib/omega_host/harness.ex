@@ -142,7 +142,10 @@ defmodule OmegaHost.Harness do
                 if decision == "approve" do
                   %{"type" => "GATE_APPROVE", "note" => note}
                 else
-                  %{"type" => "GATE_REJECT", "reason" => if(note == "", do: "gate rejected", else: note)}
+                  %{
+                    "type" => "GATE_REJECT",
+                    "reason" => if(note == "", do: "gate rejected", else: note)
+                  }
                 end
 
               case Driver.transition(node_id, event) do
@@ -202,7 +205,10 @@ defmodule OmegaHost.Harness do
               {:ok, _receipt} ->
                 case OmegaHost.Learning.LandGuard.check(node_id, evidence_ref) do
                   :ok ->
-                    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+                    case Driver.transition(node_id, %{
+                           "type" => "LAND",
+                           "evidenceRef" => evidence_ref
+                         }) do
                       {:ok, record} ->
                         {:ok,
                          %{
@@ -356,7 +362,11 @@ defmodule OmegaHost.Harness do
 
         {:error, reason} ->
           require Logger
-          Logger.error("harness refusal recording failed for #{node_id} #{op}: #{inspect(reason)}")
+
+          Logger.error(
+            "harness refusal recording failed for #{node_id} #{op}: #{inspect(reason)}"
+          )
+
           {:error, reason}
       end
     else
@@ -382,7 +392,10 @@ defmodule OmegaHost.Harness do
 
         {:error, reason} ->
           require Logger
-          Logger.error("telemetry write failed for continuum.#{op} on #{node_id}: #{inspect(reason)}")
+
+          Logger.error(
+            "telemetry write failed for continuum.#{op} on #{node_id}: #{inspect(reason)}"
+          )
       end
     end
 

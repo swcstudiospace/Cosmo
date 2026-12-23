@@ -25,7 +25,11 @@ defmodule OmegaHost.Learning.SessionReviewTest do
   # The skill leg (Hermes preference order, outcome-triggered)
 
   test "decide: a failed episode that loaded a skill patches the loaded skill first" do
-    ep = episode(%{"invocations" => [inv("skill:omega-python"), inv("qua_gates_run", %{"fail" => 1})]})
+    ep =
+      episode(%{
+        "invocations" => [inv("skill:omega-python"), inv("qua_gates_run", %{"fail" => 1})]
+      })
+
     decision = SessionReview.decide(ep, outcome("fail"), [])
 
     assert decision["lesson"] == :mint
@@ -87,7 +91,11 @@ defmodule OmegaHost.Learning.SessionReviewTest do
   test "decide: patch picks the weakest measured skill, and an unmeasured one ranks weakest" do
     ep =
       episode(%{
-        "invocations" => [inv("skill:strong-skill"), inv("skill:weak-skill"), inv("skill:unmeasured-skill")]
+        "invocations" => [
+          inv("skill:strong-skill"),
+          inv("skill:weak-skill"),
+          inv("skill:unmeasured-skill")
+        ]
       })
 
     records = [
@@ -137,7 +145,12 @@ defmodule OmegaHost.Learning.SessionReviewTest do
   end
 
   test "draft_lesson maps an out-of-contract episode class to other instead of refusing" do
-    ep = episode(%{"task_class" => "forge-trial", "invocations" => [inv("some_tool", %{"fail" => 1})]})
+    ep =
+      episode(%{
+        "task_class" => "forge-trial",
+        "invocations" => [inv("some_tool", %{"fail" => 1})]
+      })
+
     draft = SessionReview.draft_lesson(ep, outcome("fail"))
     assert draft["task_classes"] == ["other"]
   end
