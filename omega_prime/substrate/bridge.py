@@ -99,13 +99,19 @@ class SubstrateBridgeClient:
 
     @classmethod
     def from_env(
-        cls, environ: Mapping[str, str] | None = None
+        cls,
+        environ: Mapping[str, str] | None = None,
+        *,
+        timeout: float | None = None,
     ) -> SubstrateBridgeClient | None:
         """The bridge client when the connector layer injected the helper.
 
         ``SUBSTRATE_BRIDGE_HELPER`` names the helper path; the values
         ``"1"``/``"default"`` select the installed default location.
         No injection (or a path that does not exist) means no bridge.
+        ``timeout`` overrides the per-call subprocess timeout (the class
+        default of 150 s otherwise); desk-read callers pass a shorter
+        bound so a slow server leg cannot hold the desk hostage.
         """
         env = os.environ if environ is None else environ
         injected = (env.get(HELPER_ENV) or "").strip()
@@ -114,7 +120,13 @@ class SubstrateBridgeClient:
         helper = DEFAULT_HELPER if injected in ("1", "default") else Path(injected)
         if not helper.is_file():
             return None
-        return cls(helper)
+        if timeout is None:
+            return cls(helper)
+        return cls(helper, timeout=timeout)
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
 
     @property
     def surface(self) -> str:

@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any
 
 from omega_prime.credentials.redact import redact_text, redact_value
@@ -45,6 +49,43 @@ _SOURCE_FETCH_FACTOR = 10
 _SOURCE_FETCH_GROWTH = 4
 _SOURCE_FETCH_MAX = 1000
 
+RECALL_DEADLINE_ENV = "OMEGA_RECALL_DEADLINE"
+# Overall recall budget for desk reads. Tied to the desk-read bound in
+# ``omega_prime.mcp_server`` (``OMEGA_DESK_READ_TIMEOUT``, default 25 s):
+# one slow leg may burn its transport timeout, with a small slack left
+# for the fast legs, but recall as a whole never blocks past this.
+DEFAULT_RECALL_DEADLINE = 30.0
+
+
+class _RecallDeadlineExceeded(Exception):
+    """A recall leg did not answer inside the overall recall budget."""
+
+
+def _resolve_recall_deadline(deadline: float | None) -> float:
+    """Effective overall recall budget in seconds.
+
+    An explicit ``deadline`` argument wins; otherwise
+    ``OMEGA_RECALL_DEADLINE`` (float seconds) when it parses to a
+    positive value; otherwise :data:`DEFAULT_RECALL_DEADLINE`.
+    """
+    if deadline is not None:
+        if (
+            isinstance(deadline, bool)
+            or not isinstance(deadline, (int, float))
+            or deadline <= 0
+        ):
+            raise ValueError("deadline must be a positive number of seconds")
+        return float(deadline)
+    raw = (os.environ.get(RECALL_DEADLINE_ENV) or "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = 0.0
+        if value > 0:
+            return value
+    return DEFAULT_RECALL_DEADLINE
+
 
 def recall_memory(
     backends: MemoryBackends,
@@ -55,9 +96,45 @@ def recall_memory(
     limit: int,
     banks: list[str] | None = None,
     include_shared: bool = True,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
-    """Recall and merge records from the local, substrate, and Hindsight sources."""
+    """Recall and merge records from the local, substrate, and Hindsight sources.
+
+    The fan-out is sequential (local, substrate, hindsight) but bounded
+    by an overall ``deadline`` in seconds (see
+    :func:`_resolve_recall_deadline`). A remote leg that does not answer
+    inside the remaining budget is marked ``unreachable`` — exactly as a
+    failed leg is — and recall returns with the legs that answered, so a
+    slow leg degrades the result instead of blocking the caller.
+    """
     validate_query(query, limit)
+    deadline_seconds = _resolve_recall_deadline(deadline)
+    started = time.monotonic()
+
+    def run_within_budget(fetch: Any) -> Any:
+        """Run one remote leg, abandoning it at the overall deadline.
+
+        The leg runs on a worker thread because a blocking transport
+        call cannot be interrupted in-thread; on timeout the leg is
+        abandoned (its thread finishes or is killed by its own
+        transport timeout in the background) and the caller moves on.
+        """
+        remaining = deadline_seconds - (time.monotonic() - started)
+        if remaining <= 0:
+            raise _RecallDeadlineExceeded(
+                "recall deadline exceeded before this leg answered"
+            )
+        executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            future = executor.submit(fetch)
+            return future.result(timeout=remaining)
+        except FuturesTimeoutError:
+            raise _RecallDeadlineExceeded(
+                "recall deadline exceeded before this leg answered"
+            ) from None
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
     scope, repo = validate_scope_repo(scope, repo)
     if not isinstance(include_shared, bool):
         raise ValueError("include_shared must be a boolean")
@@ -389,11 +466,15 @@ def recall_memory(
         statuses["substrate"] = {"state": "empty", "attempted": True}
         try:
             substrate = backends.substrate
-            payload = fetch_enough(
-                "substrate",
-                lambda size: substrate.memory_search(query, scope, size, repo=repo),
+            payload = run_within_budget(
+                lambda: fetch_enough(
+                    "substrate",
+                    lambda size: substrate.memory_search(query, scope, size, repo=repo),
+                )
             )
             source_response_state("substrate", payload)
+        except _RecallDeadlineExceeded as exc:
+            fail("substrate", "unreachable", exc)
         except Exception as exc:
             state = getattr(exc, "status", None)
             fail("substrate", state, exc)
@@ -410,14 +491,18 @@ def recall_memory(
         statuses["hindsight"] = {"state": "empty", "attempted": True}
         try:
             hindsight = backends.hindsight
-            payload = fetch_enough(
-                "hindsight", lambda size: hindsight.recall(query, limit=size)
+            payload = run_within_budget(
+                lambda: fetch_enough(
+                    "hindsight", lambda size: hindsight.recall(query, limit=size)
+                )
             )
             source_response_state(
                 "hindsight",
                 payload,
                 fallback_bank=getattr(backends.hindsight, "bank", None),
             )
+        except _RecallDeadlineExceeded as exc:
+            fail("hindsight", "unreachable", exc)
         except Exception as exc:
             state = getattr(exc, "status", None)
             fail("hindsight", state, exc)
@@ -440,4 +525,8 @@ def recall_memory(
     }
 
 
-__all__ = ["recall_memory"]
+__all__ = [
+    "DEFAULT_RECALL_DEADLINE",
+    "RECALL_DEADLINE_ENV",
+    "recall_memory",
+]

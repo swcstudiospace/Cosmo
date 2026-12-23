@@ -316,6 +316,31 @@ def _delegate_max_depth(env: Mapping[str, str]) -> int:
         return 0
 
 
+DESK_READ_TIMEOUT_ENV = "OMEGA_DESK_READ_TIMEOUT"
+DEFAULT_DESK_READ_TIMEOUT = 25.0
+
+
+def _desk_read_timeout(env: Mapping[str, str]) -> float:
+    """Per-call bridge timeout for desk reads (lead/memory path).
+
+    The substrate server's ``memory_search`` can take far longer than a
+    desk read may block (measured ~183 s against the bridge's 150 s
+    default), so the bridge client built for the lead/memory path gets
+    this shorter bound instead. Configurable via
+    ``OMEGA_DESK_READ_TIMEOUT`` (float seconds); an unreadable or
+    non-positive value falls back to the default. The 150 s bridge
+    default stays in place for other callers.
+    """
+    raw = str(env.get(DESK_READ_TIMEOUT_ENV, "") or "").strip()
+    if not raw:
+        return DEFAULT_DESK_READ_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        return DEFAULT_DESK_READ_TIMEOUT
+    return value if value > 0 else DEFAULT_DESK_READ_TIMEOUT
+
+
 def _desk_dispatch(registry: ToolRegistry, name: str) -> Any:
     def dispatch(**arguments: Any) -> str:
         return registry.dispatch(name, arguments)
@@ -978,7 +1003,7 @@ def default_registry(
         SubstrateHindsightRecall,
     )
 
-    bridge_client = SubstrateBridgeClient.from_env(env)
+    bridge_client = SubstrateBridgeClient.from_env(env, timeout=_desk_read_timeout(env))
     direct_substrate_ready = bool(substrate_url and not substrate_error)
     effective_substrate: Any = (
         substrate_client if direct_substrate_ready else bridge_client
