@@ -45,8 +45,18 @@ jobs:
       - name: install
         run: python3 -m pip install -e . pip-audit
       - name: pip-audit
-        # Audit the committed lock, not the runner's own pip. PYSEC-2026-4114
-        # is a PKCE timing oracle in oauthlib's authorization-server grant
-        # (code_challenge_method_*), which this process does not host. See
-        # SECURITY.md for the bounded exception rationale.
-        run: python3 -m pip_audit --progress-spinner off -r requirements-lock.txt --ignore-vuln PYSEC-2026-4114
+        # Audit the committed lock, not the runner's own pip. Every ignored
+        # advisory has a bounded rationale in SECURITY.md:
+        # - PYSEC-2026-4114: PKCE timing oracle in oauthlib's authorization-
+        #   server grant, which this process does not host.
+        # - CVE-2026-137940: Pillow ImageMath divide/modulo crash with no fixed
+        #   release. Temporary: the ignore lapses on the date below (UTC) and
+        #   the audit fails again until the exception is reviewed.
+        env:
+          PILLOW_EXCEPTION_EXPIRES: "2027-01-22"
+        run: |
+          ignore=(--ignore-vuln PYSEC-2026-4114)
+          if [[ "$(date -u +%F)" < "$PILLOW_EXCEPTION_EXPIRES" ]]; then
+            ignore+=(--ignore-vuln CVE-2026-137940)
+          fi
+          python3 -m pip_audit --progress-spinner off -r requirements-lock.txt "${ignore[@]}"
