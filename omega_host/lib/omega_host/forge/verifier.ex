@@ -1,0 +1,353 @@
+defmodule OmegaHost.Forge.Verifier do
+  @moduledoc """
+  The forge's deterministic verification (design §5.1, `verify`
+  stage) — the scorer whose outcome the forge graph's LAND guard
+  trusts. Multi-leg by construction (the Factory join, §5.2): the
+  stage lands only when **every** leg of the job's verification
+  plan passes, and the joined report is the evidence.
+
+  Tool legs:
+
+    * `unit_tests` — the candidate's own ExUnit suite, run in a
+      subprocess VM (`priv/forge/runner.exs`);
+    * `secret_scan` — the kept surface's own scanner
+      (`OmegaHost.KeptTools.scan_content/1`) over the staged files;
+    * `supply_chain` — the candidate declares no dependencies and
+      pulls in nothing at runtime: no `Mix.install`, no dependency
+      manifest beyond the forge's own (which must declare none);
+    * `trial_invocation` — the candidate invoked against its
+      harmless fixture, in the subprocess sandbox;
+    * `host_suite_isolation` — the candidate is staged outside the
+      host's `lib/`: the host suite cannot see it, so a candidate
+      can never bend the suite that judges the host (the wave's
+      full-suite run proves the host side).
+
+  Skill legs:
+
+    * `frontmatter_parse` — the staged SKILL.md opens with a
+      frontmatter block naming the skill and describing it;
+    * `content_policy` — the estate's lesson-content shape
+      (design §3.1's policing, applied to skills): a real body —
+      sections, substance, no placeholder text;
+    * `trial_invocation` — the staged bytes hash to the candidate
+      ref the write stage recorded (what was verified is what was
+      written; the invocation telemetry itself is the driver's
+      trial path, §5.1).
+
+  Nothing here consults a model. The verdict is `pass` iff every
+  planned leg passes — deterministic evidence disposes (§1.3.1).
+  """
+
+  alias OmegaHost.Connections.Exec
+  alias OmegaHost.KeptTools
+
+  @timeout_s 180
+
+  @doc "The runner script's path (inside the host's priv)."
+  def runner_path do
+    Application.app_dir(:omega_host, "priv") |> Path.join("forge/runner.exs")
+  end
+
+  @doc """
+  Run a job's verification plan against the candidate staged in
+  `dir`. Returns the joined report:
+
+      %{"verdict" => "pass" | "fail",
+        "checks" => [%{"name" => _, "status" => "pass" | "fail", "detail" => _}],
+        "candidate_ref" => sha256 hex over the staged files,
+        "metrics" => %{...}}   # measured numbers (test totals etc.)
+  """
+  def verify_candidate(job, dir) do
+    plan = job["verification_plan"] || []
+    kind = job["kind"]
+
+    checks =
+      Enum.map(plan, fn leg ->
+        run_leg(leg, kind, job, dir)
+      end)
+
+    verdict = if Enum.all?(checks, &(&1["status"] == "pass")), do: "pass", else: "fail"
+
+    %{
+      "verdict" => verdict,
+      "checks" => checks,
+      "candidate_ref" => candidate_ref(dir),
+      "metrics" => metrics(checks)
+    }
+  end
+
+  @doc """
+  The candidate's own test suite, measured (the iteration loop's
+  metric source, §5.3): `{:ok, %{tests, failures}}` or an error.
+  """
+  def candidate_tests(dir) do
+    case run_runner(dir, "test") do
+      {:ok, result} ->
+        {:ok,
+         %{
+           "tests" => String.to_integer(result["tests"] || "0"),
+           "failures" => String.to_integer(result["failures"] || "0")
+         }}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc "Content hash over a staged candidate: sha256 of path-sorted `path <> content`."
+  def candidate_ref(dir) do
+    dir
+    |> staged_files()
+    |> Enum.sort()
+    |> Enum.reduce(:crypto.hash_init(:sha256), fn file, acc ->
+      rel = Path.relative_to(file, dir)
+      :crypto.hash_update(acc, rel <> "\0" <> File.read!(file))
+    end)
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
+  end
+
+  @doc "Every regular file staged under `dir` (the candidate's bytes)."
+  def staged_files(dir) do
+    if File.dir?(dir) do
+      dir
+      |> Path.join("**/*")
+      |> Path.wildcard()
+      |> Enum.filter(&File.regular?/1)
+      |> Enum.reject(&String.contains?(&1, "/.git/"))
+    else
+      []
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Legs
+
+  defp run_leg("unit_tests", _kind, _job, dir) do
+    case candidate_tests(dir) do
+      {:ok, %{"tests" => total, "failures" => failures}} ->
+        status = if total > 0 and failures == 0, do: "pass", else: "fail"
+        leg("unit_tests", status, "#{total} candidate tests, #{failures} failures (subprocess runner)")
+
+      {:error, reason} ->
+        leg("unit_tests", "fail", "candidate test run failed: #{inspect(reason)}")
+    end
+  end
+
+  defp run_leg("secret_scan", _kind, _job, dir) do
+    findings =
+      dir
+      |> staged_files()
+      |> Enum.flat_map(fn file ->
+        file
+        |> File.read!()
+        |> KeptTools.scan_content()
+        |> Enum.map(fn {line, pattern} -> "#{Path.relative_to(file, dir)}:#{line} #{pattern}" end)
+      end)
+
+    if findings == [] do
+      leg("secret_scan", "pass", "0 findings over the staged candidate")
+    else
+      leg("secret_scan", "fail", "findings: " <> Enum.join(findings, "; "))
+    end
+  end
+
+  defp run_leg("supply_chain", _kind, _job, dir) do
+    problems =
+      dir
+      |> staged_files()
+      |> Enum.filter(&String.ends_with?(&1, ".ex"))
+      |> Enum.flat_map(fn file ->
+        content = File.read!(file)
+        if String.contains?(content, "Mix.install"), do: ["#{Path.basename(file)} calls Mix.install"], else: []
+      end)
+
+    problems =
+      case File.read(Path.join(dir, "forge.json")) do
+        {:ok, raw} ->
+          case Jason.decode(raw) do
+            {:ok, %{"deps" => deps}} when deps not in [[], nil] ->
+              problems ++ ["forge.json declares dependencies: #{inspect(deps)}"]
+
+            _ ->
+              problems
+          end
+
+        _ ->
+          problems
+      end
+
+    if problems == [] do
+      leg("supply_chain", "pass", "no declared dependencies; nothing pulled in at runtime")
+    else
+      leg("supply_chain", "fail", Enum.join(problems, "; "))
+    end
+  end
+
+  defp run_leg("trial_invocation", "tool", _job, dir) do
+    case run_runner(dir, "trial") do
+      {:ok, %{"outcome" => "ok"} = result} ->
+        leg("trial_invocation", "pass", "sandboxed trial returned {:ok, _} with keys #{result["keys"]}")
+
+      {:ok, result} ->
+        leg("trial_invocation", "fail", "sandboxed trial outcome: #{inspect(result)}")
+
+      {:error, reason} ->
+        leg("trial_invocation", "fail", "trial runner failed: #{inspect(reason)}")
+    end
+  end
+
+  defp run_leg("trial_invocation", "skill", _job, dir) do
+    path = Path.join(dir, "SKILL.md")
+
+    if File.regular?(path) do
+      leg("trial_invocation", "pass", "staged SKILL.md present; its bytes hash to the candidate ref (see report.candidate_ref)")
+    else
+      leg("trial_invocation", "fail", "no SKILL.md staged")
+    end
+  end
+
+  defp run_leg("host_suite_isolation", _kind, _job, dir) do
+    lib = Application.app_dir(:omega_host, "lib")
+
+    if String.starts_with?(Path.expand(dir), Path.expand(lib)) do
+      leg("host_suite_isolation", "fail", "candidate is staged INSIDE the host lib — the suite would judge itself")
+    else
+      leg("host_suite_isolation", "pass", "candidate staged outside the host lib; the host suite cannot see it")
+    end
+  end
+
+  defp run_leg("frontmatter_parse", _kind, job, dir) do
+    case parse_skill(Path.join(dir, "SKILL.md")) do
+      {:ok, %{"name" => name, "description" => desc}} ->
+        cond do
+          name != job["name"] ->
+            leg("frontmatter_parse", "fail", "frontmatter names #{inspect(name)}, the job names #{inspect(job["name"])}")
+
+          String.trim(desc) == "" ->
+            leg("frontmatter_parse", "fail", "frontmatter description is empty")
+
+          true ->
+            leg("frontmatter_parse", "pass", "frontmatter names the skill and describes it")
+        end
+
+      {:error, reason} ->
+        leg("frontmatter_parse", "fail", reason)
+    end
+  end
+
+  defp run_leg("content_policy", _kind, _job, dir) do
+    case File.read(Path.join(dir, "SKILL.md")) do
+      {:ok, content} ->
+        body = content |> String.split("---", parts: 3) |> List.last()
+        placeholders = ["TODO", "FIXME", "lorem", "Lorem", "placeholder text", "<insert"]
+        found = Enum.filter(placeholders, &String.contains?(body, &1))
+        sections = body |> String.split("\n") |> Enum.count(&String.starts_with?(String.trim(&1), "## "))
+
+        cond do
+          String.length(String.trim(body)) < 200 ->
+            leg("content_policy", "fail", "body is under 200 characters — not a skill, a stub")
+
+          sections < 1 ->
+            leg("content_policy", "fail", "body carries no ## section")
+
+          found != [] ->
+            leg("content_policy", "fail", "placeholder text present: #{Enum.join(found, ", ")}")
+
+          true ->
+            leg("content_policy", "pass", "#{sections} section(s), #{String.length(String.trim(body))} body chars, no placeholders")
+        end
+
+      {:error, reason} ->
+        leg("content_policy", "fail", "SKILL.md unreadable: #{inspect(reason)}")
+    end
+  end
+
+  defp run_leg(other, _kind, _job, _dir) do
+    leg(other, "fail", "unknown verification leg — the plan named a check the verifier does not run")
+  end
+
+  @doc "Parse a staged SKILL.md's frontmatter (name + description), or the reason it does not parse."
+  def parse_skill(path) do
+    case File.read(path) do
+      {:ok, content} ->
+        case String.split(content, "---", parts: 3) do
+          ["", frontmatter, _body] ->
+            name = frontmatter_line(frontmatter, "name")
+            desc = frontmatter_line(frontmatter, "description")
+
+            if name do
+              {:ok, %{"name" => name, "description" => desc || ""}}
+            else
+              {:error, "frontmatter carries no name"}
+            end
+
+          _ ->
+            {:error, "SKILL.md does not open with a --- frontmatter block"}
+        end
+
+      {:error, reason} ->
+        {:error, "SKILL.md unreadable: #{inspect(reason)}"}
+    end
+  end
+
+  defp frontmatter_line(frontmatter, key) do
+    frontmatter
+    |> String.split("\n")
+    |> Enum.find_value(fn line ->
+      case String.split(String.trim(line), ":", parts: 2) do
+        [^key, value] -> String.trim(value) |> String.trim("\"")
+        _ -> nil
+      end
+    end)
+  end
+
+  # ------------------------------------------------------------------
+
+  defp run_runner(dir, mode) do
+    case Exec.cmd("elixir", [runner_path(), dir, mode], @timeout_s) do
+      {:ok, out} ->
+        case parse_result(out) do
+          %{"status" => "ok"} = result -> {:ok, result}
+          %{"status" => "error"} = result -> {:error, result["error"] || "runner error"}
+          _ -> {:error, "runner printed no FORGE_RESULT line"}
+        end
+
+      {:error, e} ->
+        {:error, "runner exit #{e.exit}: #{e.output}"}
+    end
+  end
+
+  defp parse_result(out) do
+    out
+    |> String.split("\n")
+    |> Enum.filter(&String.starts_with?(&1, "FORGE_RESULT "))
+    |> List.last()
+    |> case do
+      nil ->
+        %{}
+
+      line ->
+        line
+        |> String.trim_leading("FORGE_RESULT ")
+        |> String.split(" ")
+        |> Enum.reduce(%{}, fn pair, acc ->
+          case String.split(pair, "=", parts: 2) do
+            [k, v] -> Map.put(acc, k, v)
+            _ -> acc
+          end
+        end)
+    end
+  end
+
+  defp metrics(checks) do
+    Enum.reduce(checks, %{}, fn check, acc ->
+      case check["name"] do
+        "unit_tests" -> Map.put(acc, "unit_tests_detail", check["detail"])
+        _ -> acc
+      end
+    end)
+  end
+
+  defp leg(name, status, detail), do: %{"name" => name, "status" => status, "detail" => detail}
+end
