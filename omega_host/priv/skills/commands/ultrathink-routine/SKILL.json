@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "name": "ultrathink-routine",
-  "description": "Load `skills/ultrathink/SKILL.json`. Run `omega_prime.routines.ultrathink_turn.resolve_turn_plan` via `/ultrathink-routine` or `python -m omega_prime.routines.ultrathink_turn`.",
+  "description": "Load `skills/ultrathink/SKILL.json`. Run `omega_prime.routines.ultrathink_turn.resolve_turn_plan` via `/omega-ultrathink-routine` or `python -m omega_prime.routines.ultrathink_turn`.",
   "id": "commands/ultrathink-routine",
   "pack": "commands",
   "body": {

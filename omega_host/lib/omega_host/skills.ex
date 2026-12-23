@@ -127,16 +127,111 @@ defmodule OmegaHost.Skills do
   # commands, prime, desk-bootstrap and other desk twins — exist in
   # two packs each, so those are id-only, as they were in the old
   # estate).
+  # Legacy (pre-de-prefix) ids resolve to their current entry:
+  # commands/omega-audit -> commands/audit, core/omega-prime ->
+  # core/prime, prompts/bot-00-omega-prime -> prompts/bot-00-prime,
+  # roster/omega-prime -> roster/prime. Generic rule plus the
+  # mid-name bot-00 case; applied only when it resolves uniquely.
+  @doc "Canonical (current) id for a legacy omega-prefixed id or bare name."
+  def canonical_id(id) when is_binary(id) do
+    case String.split(id, "/", parts: 2) do
+      [pack, name] -> pack <> "/" <> deprefix(name)
+      [name] -> deprefix(name)
+    end
+  end
+
+  defp deprefix("bot-00-omega-prime"), do: "bot-00-prime"
+  defp deprefix("omega-prime"), do: "prime"
+  defp deprefix(name), do: String.replace_prefix(name, "omega-", "")
+
   defp find_entry(entries, name) do
-    case Enum.find(entries, &(&1["id"] == name)) do
-      nil ->
-        case Enum.filter(entries, &(&1["name"] == name)) do
-          [entry] -> entry
-          _ -> nil
+    canonical = canonical_id(name)
+
+    Enum.find(entries, &(&1["id"] == name)) ||
+      Enum.find(entries, &(&1["id"] == canonical)) ||
+      unique_by(entries, &(&1["name"] == name)) ||
+      unique_by(entries, &(&1["name"] == canonical))
+  end
+
+  defp unique_by(entries, fun) do
+    case Enum.filter(entries, fun) do
+      [entry] -> entry
+      _ -> nil
+    end
+  end
+
+  @doc """
+  XML text of a prompts-pack skill: decodes its SKILL.json and
+  unwraps body.content's `<content>` wrapper. This is the loader
+  for the prompt-assembly contract (F-1): prompt sources are
+  prompts/core-directives/SKILL.json and prompts/bot-00-prime/SKILL.json.
+  """
+  def prompt_xml(id) do
+    case read(id) do
+      {:ok, %{"content" => content}} ->
+        case Jason.decode(content) do
+          {:ok, %{"body" => %{"content" => body}}} when is_binary(body) ->
+            xml =
+              body
+              |> String.replace_prefix("<content>\n", "")
+              |> String.replace_suffix("</content>", "")
+
+            {:ok, xml}
+
+          _ ->
+            {:error, "skill #{inspect(id)} has no body.content prompt XML"}
         end
 
-      entry ->
-        entry
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  @doc """
+  The assembled seat prompt: core directives prepended to the
+  bot-00-prime seat prompt, extracted from their SKILL.json
+  wrappers. Supersedes the retired prompts-assembled/OMEGA_PRIME.xml
+  file assembly; no .xml prompt source is read.
+  """
+  def assembled_prompt do
+    with {:ok, directives} <- prompt_xml("prompts/core-directives"),
+         {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
+      {:ok, directives <> "\n" <> seat}
+    end
+  end
+
+  @doc """
+  Decoded roster/prime with structured tools extracted from its
+  carried YAML text and metadata seat restored to the canonical
+  bot-00-omega-prime (legacy_seat/ seat match old YAML consumers).
+  """
+  def roster do
+    case read("roster/prime") do
+      {:ok, %{"content" => content}} ->
+        case Jason.decode(content) do
+          {:ok, doc} ->
+            body = get_in(doc, ["body", "content"]) || ""
+
+            tools =
+              body
+              |> String.split("\n")
+              |> Enum.map(&String.trim/1)
+              |> Enum.filter(&String.starts_with?(&1, "- "))
+              |> Enum.map(&String.trim_leading(&1, "- "))
+
+            metadata =
+              (doc["metadata"] || %{})
+              |> Map.put("seat", "bot-00-omega-prime")
+              |> Map.put("legacy_seat", "bot-00-omega-prime")
+
+            {:ok, doc |> Map.put("metadata", metadata) |> Map.put("tools", tools)}
+
+          _ ->
+            {:error, "roster skill is not valid SKILL.json"}
+        end
+
+      {:error, _} = error ->
+        error
     end
   end
 

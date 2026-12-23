@@ -78,9 +78,19 @@ defmodule OmegaHost.SkillsTest do
                "#{entry["id"]} section #{section} does not end with </#{section}>"
       end
 
-      for %{"path" => path} <- List.wrap(doc["referenced_files"]) do
-        assert File.exists?(Path.expand(path, skill_dir)),
-               "#{entry["id"]} referenced_files entry #{inspect(path)} does not resolve relative to its skill directory"
+      assert is_list(doc["referenced_files"]),
+             "#{entry["id"]} referenced_files must be a list"
+
+      for ref <- doc["referenced_files"] do
+        assert %{"path" => path} = ref
+        assert is_binary(path)
+
+        expanded = Path.expand(path, skill_dir)
+
+        assert Path.type(path) == :relative and
+                 String.starts_with?(expanded, Path.expand(skill_dir) <> "/") and
+                 File.regular?(expanded),
+               "#{entry["id"]} referenced_files entry #{inspect(path)} must resolve to a regular file inside its skill directory"
       end
 
       if entry["pack"] == "commands" do
@@ -89,12 +99,55 @@ defmodule OmegaHost.SkillsTest do
         assert body_text =~ "`omega-prime` MCP server",
                "#{entry["id"]} must call the `omega-prime` MCP server"
 
-        refute body_text =~ "`prime` MCP server",
-               "#{entry["id"]} must not call the nonexistent `prime` MCP server"
-
-        assert body_text =~ "`/omega-",
-               "#{entry["id"]} must place the /omega-<name> command"
+        assert body_text =~ "/omega-#{entry["name"]}",
+               "#{entry["id"]} body must call exactly /omega-#{entry["name"]} (server commands were not renamed)"
       end
+    end
+
+    ids = Enum.map(entries, & &1["id"])
+    assert length(ids) == length(Enum.uniq(ids)), "skill ids must be unique after de-prefixing"
+    assert length(entries) == 111, "carry must still hold 111 entries"
+  end
+
+  test "legacy omega-prefixed ids, prompt assembly, and roster seat resolve" do
+    assert {:ok, %{"entry" => %{"id" => "commands/audit"}}} = Skills.read("commands/omega-audit")
+    assert {:ok, %{"entry" => %{"id" => "core/prime"}}} = Skills.read("core/omega-prime")
+    assert {:ok, %{"entry" => %{"id" => "prompts/bot-00-prime"}}} = Skills.read("prompts/bot-00-omega-prime")
+    assert {:ok, xml} = Skills.assembled_prompt()
+    assert xml =~ "<core_directives" and xml =~ "<agent id="
+    assert {:ok, roster} = Skills.roster()
+    assert roster["metadata"]["seat"] == "bot-00-omega-prime"
+    assert roster["metadata"]["short"] == "omega_prime"
+    assert "omega_command" in roster["tools"]
+    assert length(roster["tools"]) == roster["metadata"]["tool_count"]
+  end
+
+  test "skills.build refuses partial, malformed, absolute and escaping referenced_files" do
+    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-build-#{:erlang.unique_integer([:positive])}")
+    skill_dir = Path.join(tmp, "priv/skills/core/widget")
+    File.mkdir_p!(skill_dir)
+
+    write_skill = fn refs ->
+      doc = %{"name" => "widget", "id" => "core/widget", "pack" => "core",
+              "body" => %{"content" => "<content>x</content>"}, "referenced_files" => refs}
+      File.write!(Path.join(skill_dir, "SKILL.json"), Jason.encode!(doc))
+    end
+
+    File.write!(Path.join(tmp, "priv/skills/manifest.json"),
+      Jason.encode!(%{"count" => 111, "entries" => []}) |> then(fn _ -> Jason.encode!(%{"count" => 111, "entries" => List.duplicate(%{}, 111)}) end))
+
+    try do
+      File.cd!(tmp, fn ->
+        write_skill.([])
+        assert_raise RuntimeError, ~r/refusing to rewrite/, fn -> Mix.Tasks.Skills.Build.run([]) end
+        manifest_before = File.read!(Path.join(tmp, "priv/skills/manifest.json"))
+        assert_raise RuntimeError, ~r/malformed/, fn -> write_skill.(["plain"]); Mix.Tasks.Skills.Build.run(["--force"]) end
+        assert_raise RuntimeError, ~r/relative path/, fn -> write_skill.(["/etc/passwd"]); Mix.Tasks.Skills.Build.run(["--force"]) end
+        assert_raise RuntimeError, ~r/relative path/, fn -> write_skill.(["../../outside"]); Mix.Tasks.Skills.Build.run(["--force"]) end
+        assert File.read!(Path.join(tmp, "priv/skills/manifest.json")) == manifest_before
+      end)
+    after
+      File.rm_rf!(tmp)
     end
   end
 

@@ -55,13 +55,20 @@ All 111 carried skills converted to the SKILL.json shape and the
   (schema_version, name, description, id, pack, frontmatter fields
   such as bots/gates, body of XML-tagged sections, provenance with
   the source path/format/sha256, referenced_files, links).
-  Conversion was line-lossless: frontmatter became JSON fields,
+  Conversion was converter-asserted line-lossless at conversion
+  time (not re-verifiable from the carried tree alone, since the
+  sources were deleted in the same change; each file's
+  `provenance.source_sha256`/`source_bytes` record the source it
+  was converted from): frontmatter became JSON fields,
   existing `<skill>`/`<command>` wrappers were unwrapped into
   sections, Markdown bodies were sectioned on their level-2 headings
   with every non-blank source line preserved in order (asserted per
   skill by the converter); the two native-XML prompts and the roster
   YAML are carried verbatim as a single content section (the roster's
-  parsed fields are also in `metadata`). 13 files had
+  parsed fields are also in `metadata`). The carried-tree test
+  asserts section wrapping, unique ids, the 111 count, exact
+  `/omega-<name>` command bodies, and resolvable referenced_files —
+  it does not re-prove losslessness against deleted sources. 13 files had
   YAML-invalid frontmatter (plain descriptions containing `: `);
   a tolerant fallback parser handled them — no skill was left
   unconverted and none was mangled.
@@ -70,9 +77,19 @@ All 111 carried skills converted to the SKILL.json shape and the
   Content self-references were updated with the names (frontmatter
   `name:`, `<skill name=>`/`<command name=>` attributes, `/omega-…`
   command references to carried skills, `skill:omega-…` telemetry
-  keys, `bot-00-omega-prime` seat references). Learning telemetry is
-  keyed by entry name, so invocation history continues under the new
-  names. Remaining `omega-` strings in content are (a) provenance
+  keys, `bot-00-omega-prime` seat references). Server-side command
+  names were NOT renamed: commands-pack bodies still call
+  `/omega-<name>` on the `omega-prime` MCP server, and descriptions
+  now match that executable form. Legacy ids (`core/omega-prime`,
+  `commands/omega-audit`, `prompts/bot-00-omega-prime`,
+  `roster/omega-prime`) resolve via `OmegaHost.Skills.canonical_id/1`
+  in `find_entry/2`, and `Learning.record_skill_invocation/2`
+  canonicalises legacy names so telemetry joins under the new names.
+  Prompt assembly is `OmegaHost.Skills.assembled_prompt/0`
+  (core-directives prepended to bot-00-prime, unwrapped from
+  `body.content`), superseding `prompts-assembled/OMEGA_PRIME.xml`;
+  roster consumers use `OmegaHost.Skills.roster/0` (seat restored to
+  `bot-00-omega-prime`, structured tools extracted). Remaining `omega-` strings in content are (a) provenance
   `converted_from` source paths, kept deliberately, and (b) archival
   prose about the retired Python bot's own command set
   (`/omega-onboard`, `/omega-python`, the `omega-ci` runner label) —
