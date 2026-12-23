@@ -202,10 +202,12 @@ defmodule OmegaHost.EventCurrents do
         |> Map.put("schema_sha256", digest)
         |> Map.delete("schema_ref")
       else
-        # No content to hash: a caller schema_ref/digest is never
-        # taken on trust (Registry only composes a well-formed sha).
+        # No content to hash: a caller schema_ref/digest/path is never
+        # taken on trust.
         attrs
         |> Map.delete("schema_ref")
+        |> Map.delete("schema_sha256")
+        |> Map.delete("schema_path")
       end
 
     row = Registry.stream_row(attrs)
@@ -225,8 +227,11 @@ defmodule OmegaHost.EventCurrents do
   end
 
   defp default_define_stream(row) do
+    # Insert the registry row first: a failure (incl. already-defined)
+    # leaves no graph/policy/receipt side effects behind.
     with :ok <- Registry.ensure_tables(),
          :ok <- stream_absent(row["stream_id"]),
+         :ok <- Registry.insert_stream(row),
          :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], row["owner"] || ""),
          :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-event-currents"),
          :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-event-currents"),
@@ -242,18 +247,23 @@ defmodule OmegaHost.EventCurrents do
              }),
              row["graph_id"]
            ) do
-      case Registry.insert_stream(row) do
-        :ok ->
-          :ok
+      :ok
+    else
+      {:error, _} = error ->
+        # Compensate the already-inserted row + any seeded receipt
+        # (scoped deletes, checked by re-fetch), so retry is clean.
+        Ledger.exec(
+          "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
+            "AND graph_id = '#{Ledger.esc(row["graph_id"])}'"
+        )
 
-        {:error, _} = error ->
-          Ledger.exec(
-            "DELETE FROM continuum_receipts WHERE receipt_id = " <>
-              "'#{Ledger.esc("currents-define-" <> row["stream_id"])}'"
-          )
+        Ledger.exec(
+          "DELETE FROM continuum_receipts WHERE receipt_id = " <>
+            "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
+            "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
+        )
 
-          error
-      end
+        error
     end
   end
 
@@ -444,10 +454,17 @@ defmodule OmegaHost.EventCurrents do
          "a caller-supplied \"observed\" position is never trusted"}
     else
       result =
-        case Function.info(fun, :arity) do
-          {:arity, 2} -> fun.(node_id, input)
-          {:arity, 0} -> fun.()
-          _ -> fun.(input)
+        try do
+          case Function.info(fun, :arity) do
+            {:arity, 2} -> fun.(node_id, input)
+            {:arity, 0} -> fun.()
+            {:arity, 1} -> fun.(input)
+            {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+          end
+        rescue
+          e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
+        catch
+          kind, term -> {:error, {:observer_caught, kind, term}}
         end
 
       case result do
@@ -519,7 +536,22 @@ defmodule OmegaHost.EventCurrents do
     subscription = "sub-" <> consumer
     subject = input["stream_subject"]
 
+    stream_row =
+      if Ledger.enabled?() do
+        case Registry.fetch_stream(stream) do
+          {:ok, row} -> row
+          _ -> nil
+        end
+      end
+
+    pattern_ok =
+      is_nil(stream_row) or is_nil(stream_row["subject_pattern"]) or stream_row["subject_pattern"] == "" or
+        Checkpoint.subject_matches_pattern?(subject || stream, stream_row["subject_pattern"])
+
     cond do
+      Ledger.enabled?() and is_nil(stream_row) ->
+        {:refused, "stream #{stream} is not defined for node #{node_id}"}
+
       input["epoch_node_id"] not in [nil, node_id] ->
         {:refused, "checkpoint epoch_node_id #{inspect(input["epoch_node_id"])} is not bound to node #{node_id}"}
 
@@ -529,12 +561,16 @@ defmodule OmegaHost.EventCurrents do
       not (is_nil(subject) or subject == stream or String.starts_with?(to_string(subject), stream <> ".")) ->
         {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
 
+      not pattern_ok ->
+        {:refused, "checkpoint stream_subject #{inspect(subject)} does not match subject_pattern #{inspect(stream_row["subject_pattern"])} of stream #{stream}"}
+
       true ->
         {:ok,
          input
          |> Map.put("epoch_node_id", node_id)
          |> Map.put("subscription", subscription)
-         |> Map.put("stream_subject", subject || stream)}
+         |> Map.put("stream_subject", subject || stream)
+         |> Map.put("subject_pattern", stream_row && stream_row["subject_pattern"])}
     end
   end
 
@@ -543,12 +579,9 @@ defmodule OmegaHost.EventCurrents do
   # "previous" that disagrees (or invents one) is refused, and
   # previous=nil in input cannot skip monotonicity live.
   defp real_previous(input) do
-    case Registry.checkpoints_for(input["subscription"]) do
-      {:ok, rows} ->
-        previous =
-          rows
-          |> Enum.filter(&is_integer(&1["consumer_seq"]))
-          |> List.last()
+    case Registry.latest_checkpoint_for(input["subscription"]) do
+      {:ok, row} ->
+        previous = if is_integer(row["consumer_seq"]), do: row, else: nil
 
         caller = input["previous"]
 
@@ -556,6 +589,13 @@ defmodule OmegaHost.EventCurrents do
              (not is_nil(previous) and caller["consumer_seq"] == previous["consumer_seq"] and
                 caller["epoch_node_id"] in [nil, previous["epoch_node_id"]]) do
           {:ok, Map.put(input, "previous", previous)}
+        else
+          {:refused, "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
+        end
+
+      :none ->
+        if is_nil(input["previous"]) do
+          {:ok, Map.put(input, "previous", nil)}
         else
           {:refused, "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
         end

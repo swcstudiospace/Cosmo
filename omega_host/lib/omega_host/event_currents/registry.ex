@@ -30,6 +30,7 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   alias OmegaHost.Continuum
   alias OmegaHost.Continuum.Ledger
+  alias OmegaHost.Learning.Store
 
   @ddl [
     """
@@ -130,10 +131,6 @@ defmodule OmegaHost.EventCurrents.Registry do
 
         "#{attrs["schema_path"]} sha256:#{digest}"
 
-      is_binary(attrs["schema_sha256"]) and is_binary(attrs["schema_path"]) and
-          attrs["schema_path"] != "" and valid_sha256?(attrs["schema_sha256"]) ->
-        "#{attrs["schema_path"]} sha256:#{attrs["schema_sha256"]}"
-
       true ->
         ""
     end
@@ -187,12 +184,15 @@ defmodule OmegaHost.EventCurrents.Registry do
     end
   end
 
-  @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be non-nil integers."
+  @doc "Insert one proven-checkpoint row (append-only; one per epoch node). Sequences must be non-negative integers, and a bound verifier receipt/outcome must already exist (F-1)."
   def insert_checkpoint(row) do
     with :ok <- validate_checkpoint_row(row),
          {:ok, stream_seq} <- num(row["stream_seq"], :stream_seq),
          {:ok, consumer_seq} <- num(row["consumer_seq"], :consumer_seq),
-         :ok <- checkpoint_absent(row["epoch_node_id"]) do
+         :ok <- non_negative(stream_seq, :stream_seq),
+         :ok <- non_negative(consumer_seq, :consumer_seq),
+         :ok <- checkpoint_absent(row["epoch_node_id"]),
+         :ok <- verifier_bound?(row) do
       Ledger.exec(
         "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
           "VALUES (#{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, " <>
@@ -211,6 +211,39 @@ defmodule OmegaHost.EventCurrents.Registry do
       not valid_segment?(row["subscription"]) -> {:error, :invalid_subscription}
       not (is_binary(row["receipt_id"]) and row["receipt_id"] != "") -> {:error, :invalid_receipt_id}
       true -> :ok
+    end
+  end
+
+  defp non_negative(literal, field) do
+    case Integer.parse(literal) do
+      {n, ""} when n >= 0 -> :ok
+      _ -> {:error, {:invalid_integer, field}}
+    end
+  end
+
+  # A proven row may only be written against an existing verifier
+  # receipt+outcome bound to this epoch with matching observed
+  # sequences (fail closed when the plane is disabled/unreadable).
+  defp verifier_bound?(row) do
+    epoch = row["epoch_node_id"]
+    receipt_id = row["receipt_id"]
+    expected_ref = "checkpoint:#{epoch}@consumer_seq=#{row["consumer_seq"]}"
+
+    with {:ok, outcome} <- Store.fetch_outcome(receipt_id),
+         true <- outcome["node_id"] == epoch and outcome["episode_id"] == epoch,
+         true <- outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"],
+         true <- expected_ref in (outcome["evidence_refs"] || []),
+         {:ok, receipt} <- Ledger.fetch_receipt(receipt_id),
+         true <- receipt["tool"] == "event-currents.checkpoint" and receipt["outcome"] == "pass",
+         true <- receipt["correlation_id"] == epoch,
+         {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
+         true <- detail["epoch_node_id"] == epoch,
+         true <- to_int(detail["observed_stream_seq"]) == to_int(row["stream_seq"]) and
+                   to_int(detail["observed_consumer_seq"]) == to_int(row["consumer_seq"]),
+         true <- is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
+      :ok
+    else
+      _ -> {:error, :unproven_checkpoint}
     end
   end
 
@@ -271,7 +304,7 @@ defmodule OmegaHost.EventCurrents.Registry do
       {:ok, limit} ->
         case Ledger.query(
                "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
-                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} ORDER BY checkpoint_at ASC, consumer_seq ASC, epoch_node_id ASC LIMIT #{limit}"
+                 "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} ORDER BY consumer_seq ASC, epoch_node_id ASC LIMIT #{limit}"
              ) do
           {:ok, rows} -> {:ok, Enum.map(rows, &checkpoint_from_row/1)}
           {:error, _} = error -> error
@@ -279,6 +312,18 @@ defmodule OmegaHost.EventCurrents.Registry do
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  @doc "The proven predecessor for a subscription: highest consumer_seq (not caller checkpoint_at, not first-500 tail)."
+  def latest_checkpoint_for(subscription) do
+    case Ledger.query(
+           "SELECT epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id " <>
+             "FROM continuum_current_checkpoints WHERE subscription = #{lit(subscription)} ORDER BY consumer_seq DESC, epoch_node_id DESC LIMIT 1"
+         ) do
+      {:ok, [row | _]} -> {:ok, checkpoint_from_row(row)}
+      {:ok, []} -> :none
+      {:error, _} = error -> error
     end
   end
 

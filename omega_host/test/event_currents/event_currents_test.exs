@@ -175,6 +175,26 @@ defmodule OmegaHost.EventCurrentsTest do
       })
 
     assert {:error, {:invalid_integer, :stream_seq}} = Registry.insert_checkpoint(row)
+
+    negative = %{row | "stream_seq" => -1, "consumer_seq" => 100}
+    assert {:error, {:invalid_integer, :stream_seq}} = Registry.insert_checkpoint(negative)
+    unproven = %{row | "stream_seq" => 500}
+    assert {:error, :unproven_checkpoint} = Registry.insert_checkpoint(unproven)
+  end
+
+  test "F-2/F-3: absent schema_content drops caller digest; bad observer arity/exception refuses" do
+    assert {:ok, row} =
+             EventCurrents.define_stream(
+               %{"stream_id" => "y", "schema_path" => "schemas/y.json", "schema_sha256" => String.duplicate("a", 64)},
+               persist_fun: fn _ -> :ok end
+             )
+
+    assert row["schema_ref"] == ""
+    input = %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}}
+    assert {:refused, why} = EventCurrents.verify_and_land_epoch(@epoch, input, observe_fun: fn _, _, _ -> %{} end)
+    assert why =~ "position read failed"
+    assert {:refused, why2} = EventCurrents.verify_and_land_epoch(@epoch, input, observe_fun: fn _ -> raise "boom" end)
+    assert why2 =~ "position read failed"
   end
 
   # ----------------------------------------------------------------
@@ -217,7 +237,7 @@ defmodule OmegaHost.EventCurrentsTest do
     assert stream == %{
              "stream_id" => "orders",
              "subject_pattern" => "orders.>",
-             "schema_ref" => "schemas/orders/events.json sha256:" <> String.duplicate("a", 64),
+             "schema_ref" => "",
              "retention" => "limits",
              "graph_id" => "event-currents/orders",
              "defined_at" => "2026-12-24T00:00:00.000Z"

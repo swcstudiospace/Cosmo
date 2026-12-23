@@ -252,7 +252,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         subject_ok =
           is_binary(input["stream_subject"]) and
             (input["stream_subject"] == stream or
-               String.starts_with?(input["stream_subject"], stream <> "."))
+               String.starts_with?(input["stream_subject"], stream <> ".")) and
+            subject_pattern_ok?(input)
 
         input["subscription"] == "sub-" <> consumer and subject_ok
 
@@ -260,6 +261,29 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         false
     end
   end
+
+  # When the defined stream's pattern is supplied (live path fetches
+  # the registry row), the subject must match that pattern, not merely
+  # share the stream prefix. Pure verify has no pattern to check.
+  defp subject_pattern_ok?(input) do
+    pattern = input["subject_pattern"] || get_in(input, ["stream_row", "subject_pattern"])
+
+    is_nil(pattern) or pattern == "" or subject_matches_pattern?(input["stream_subject"], pattern)
+  end
+
+  @doc "NATS-style subject match: `>` trailing wildcard, `*` single token, else literal."
+  def subject_matches_pattern?(subject, pattern) when is_binary(subject) and is_binary(pattern) do
+    s = String.split(subject, ".")
+    p = String.split(pattern, ".")
+    match_tokens(s, p)
+  end
+
+  def subject_matches_pattern?(_, _), do: false
+
+  defp match_tokens([], []), do: true
+  defp match_tokens(_, [">"]), do: true
+  defp match_tokens([x | xs], [t | ts]) when t == "*" or t == x, do: match_tokens(xs, ts)
+  defp match_tokens(_, _), do: false
 
   @doc "The BLOCK reason a failed verification carries: the failing checks, named."
   def block_reason(verification) do
@@ -325,10 +349,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
            {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
            :ok <- Store.ensure_tables(),
            :ok <- Registry.ensure_tables(),
-           :ok <- insert_checkpoint_row(verification["checkpoint"]),
            :ok <- Store.insert_outcome(validated),
            {:ok, _seeded} <-
-             Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id) do
+             Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id),
+           :ok <- insert_checkpoint_row(verification["checkpoint"]) do
         :ok
       else
         {:error, reasons} when is_list(reasons) ->
@@ -373,16 +397,39 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def rollback_evidence(receipt_id, node_id) do
     if Ledger.enabled?() do
-      for sql <- [
-            "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}",
-            "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)}",
-            "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}"
-          ] do
-        Ledger.exec(sql)
-      end
-    end
+      landed? =
+        case Ledger.fetch_snapshot(node_id) do
+          {:ok, snap} -> snap["status"] == "done" or snap["value"] == "landed"
+          _ -> false
+        end
 
-    :ok
+      checkpoint =
+        case Registry.fetch_checkpoint(node_id) do
+          {:ok, row} -> row
+          _ -> nil
+        end
+
+      cond do
+        landed? ->
+          {:refused, "epoch #{node_id} already landed; evidence is append-only"}
+
+        checkpoint && checkpoint["receipt_id"] != receipt_id ->
+          {:refused, "receipt #{receipt_id} is not bound to #{node_id}"}
+
+        true ->
+          for sql <- [
+                "DELETE FROM continuum_current_checkpoints WHERE epoch_node_id = #{lit(node_id)} AND receipt_id = #{lit(receipt_id)}",
+                "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}",
+                "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}"
+              ] do
+            Ledger.exec(sql)
+          end
+
+          :ok
+      end
+    else
+      :ok
+    end
   end
 
   defp lit(nil), do: "NULL"
