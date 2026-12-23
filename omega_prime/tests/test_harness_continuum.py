@@ -286,7 +286,20 @@ class FakeKernelClient:
         self.flow.append((subject, payload))
 
 
-def test_kernel_binding_not_bound_without_client():
+def test_kernel_binding_not_bound_without_client(monkeypatch):
+    # W5 wiring supersedes the W3 premise of this test's first half:
+    # select_binding now constructs the in-repo KernelClient when the
+    # kernel binding is selected, so "no client configured" no longer
+    # exists as a state. The fail-closed invariant stands: an
+    # unreachable plane refuses with NotBoundError, never a silent
+    # local fallback — exercised here with an unavailable client.
+    import omega_prime.harness.kernel_client as kernel_client_mod
+
+    class UnavailableClient:
+        def tables_available(self):
+            return False
+
+    monkeypatch.setattr(kernel_client_mod, "KernelClient", UnavailableClient)
     with pytest.raises(NotBoundError):
         select_binding({"binding": "kernel-ledger"})
     with pytest.raises(NotBoundError):

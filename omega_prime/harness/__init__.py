@@ -8,6 +8,8 @@ seam module (``seam.py``) that knows which continuum binding is live.
 """
 
 from . import receipts, seam, turnloop, workpool
+from .kernel_client import PROTOCOL_METHODS as KERNEL_CLIENT_PROTOCOL
+from .kernel_client import KernelClient, KernelClientError
 from .ops import ContinuumOps
 from .receipts import (
                        evidence_ref,
@@ -42,6 +44,7 @@ from .workpool import (
 
 __all__ = [
                        "EVENTS",
+                       "KERNEL_CLIENT_PROTOCOL",
                        "SEAM_VERSION",
                        "STATES",
                        "ContinuumBinding",
@@ -49,6 +52,8 @@ __all__ = [
                        "ContinuumOps",
                        "HarnessService",
                        "HelperSwarmClient",
+                       "KernelClient",
+                       "KernelClientError",
                        "KernelLedgerBinding",
                        "LocalBinding",
                        "NotBoundError",

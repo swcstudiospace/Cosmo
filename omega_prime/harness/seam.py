@@ -652,9 +652,11 @@ def select_binding(config: dict[str, Any] | None = None, *, ledger=None,
     """Configuration act, not a code change at call sites.
 
     ``config = {"binding": "local"}`` (default) or
-    ``{"binding": "kernel-ledger", ...}``. Selecting the kernel
-    binding without a reachable kernel client raises
-    :class:`NotBoundError`.
+    ``{"binding": "kernel-ledger", ...}``. The local binding is the
+    default until configured. Selecting the kernel binding constructs
+    the in-repo :class:`~omega_prime.harness.kernel_client.KernelClient`
+    when no explicit ``kernel_client`` is passed; an unreachable plane
+    raises :class:`NotBoundError`.
     """
     config = dict(config or {})
     name = config.get("binding", "local")
@@ -662,6 +664,15 @@ def select_binding(config: dict[str, Any] | None = None, *, ledger=None,
         return LocalBinding(ledger=ledger, bus=bus, clock=clock,
                             evidence_resolver=evidence_resolver)
     if name in ("kernel-ledger", "kernel"):
+        if kernel_client is None:
+            # Configuration-selected wiring (harness W5): construct the
+            # in-repo kernel-ledger client (kernel_client.py, built by
+            # the Graph Phase Continuum programme's W5 against this
+            # seam's contract). An explicit client still wins; an
+            # unreachable plane raises NotBoundError from the binding
+            # constructor — never a silent local fallback.
+            from .kernel_client import KernelClient
+            kernel_client = KernelClient()
         return KernelLedgerBinding(client=kernel_client, clock=clock,
                                    evidence_resolver=evidence_resolver)
     raise NotBoundError(f"unknown continuum binding {name!r}")

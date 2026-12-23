@@ -13,6 +13,11 @@ roster-tool invocations; any harness-driven execution that invokes
 roster tools still goes through ``InterfaceService.invoke_tool`` and
 ``categories.classify()`` exactly as today. ``categories.py`` is not
 modified by this package.
+
+Binding selection is configuration (design §1.4): the local binding
+is the default; ``config={"binding": "kernel-ledger"}`` selects the
+kernel-ledger binding, and ``select_binding`` constructs the in-repo
+``KernelClient`` when no explicit ``kernel_client`` is passed.
 """
 
 from __future__ import annotations

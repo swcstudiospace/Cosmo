@@ -48,7 +48,13 @@ class ContinuumOps:
         self.service = service  # InterfaceService (single writer)
         self.checker = checker
         self.clock = clock
-        if binding._evidence_resolver is None and service is not None:
+        if binding._evidence_resolver is None and service is not None \
+                and binding.name != "kernel-ledger":
+            # Local binding: LAND refs resolve against the interface
+            # receipts ledger (design §1.5). The kernel-ledger binding
+            # resolves ledger://receipts/<id> against continuum_receipts
+            # through its client (design §1.5) — never swap that out,
+            # or a kernel-bound LAND would consult the wrong ledger.
             binding._evidence_resolver = self._resolve_evidence
 
     # -- plumbing ---------------------------------------------------------
@@ -253,7 +259,18 @@ class ContinuumOps:
         # SPEC §6 step 3: resolve the evidence BEFORE the machine is
         # touched; a fabricated/invalid ref is refused here and the
         # refusal recorded (§10.3) — no transition is mirrored.
-        if self.ledger is not None:
+        # Resolution is binding-specific (design §1.5): under the
+        # kernel-ledger binding the ref resolves against
+        # continuum_receipts through the binding's client; under the
+        # local binding it resolves against the interface receipts
+        # ledger (with the desk receipt checker).
+        if self.binding.name == "kernel-ledger":
+            if not evidence_ref or \
+                    self.binding.resolve_evidence(evidence_ref) is None:
+                self._refuse(
+                    principal, route,
+                    f"LAND evidence ref does not resolve: {evidence_ref}")
+        elif self.ledger is not None:
             resolved = receipt_mod.resolve_evidence_ref(
                 self.ledger, evidence_ref, checker=self.checker,
                 record_refusal=True, principal=principal, route=route,
