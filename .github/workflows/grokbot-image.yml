@@ -84,7 +84,7 @@ concurrency:
 jobs:
   image:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 45
     env:
       IMAGE_TAG: omega-prime-mcp:ci
@@ -644,7 +644,7 @@ jobs:
     name: Publish the validated image
     needs: [image]
     if: github.event_name == 'workflow_dispatch' && inputs.publish == true
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     # The environment name alone authorizes nothing: GitHub auto-creates an
     # unprotected environment on first use, so the observation step below fails

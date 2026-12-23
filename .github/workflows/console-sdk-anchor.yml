@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   anchor:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Check out the base branch (workflow + script + pins come from here)
         uses: actions/checkout@v7
