@@ -54,7 +54,7 @@ defmodule OmegaHost.Continuum.Driver do
   def transition(node_id, event) do
     event = normalize_event(event)
 
-    with :ok <- land_precheck(event),
+    with :ok <- land_precheck(event, node_id),
          {:ok, _pid} <- Node.ensure_node(node_id) do
       case Node.send_event(node_id, event) do
         {:ok, record} -> mirror(node_id, record, event)
@@ -66,14 +66,39 @@ defmodule OmegaHost.Continuum.Driver do
     end
   end
 
-  defp land_precheck(%{"type" => "LAND", "evidenceRef" => ref}) do
-    case Ledger.resolve_evidence(ref) do
-      {:ok, _receipt_id} -> :ok
-      :unresolvable -> {:refused, "evidence ref does not resolve"}
+  # F-7: epoch-only LAND enforced at the driver layer too — a direct
+  # Driver.transition/2 LAND for a currents stream/subscription/relay
+  # node is refused before touching the node, not only in facades.
+  # F-26: single epoch classification source (facade/target parsing),
+  # anchored so a trailing newline cannot desync Driver from facade.
+  defp currents_epoch?(node_id), do: OmegaHost.EventCurrents.epoch_node?(to_string(node_id))
+
+  defp currents_non_epoch_land?(node_id), do: String.starts_with?(to_string(node_id), "event-currents/") and not currents_epoch?(node_id)
+
+  defp land_precheck(%{"type" => "LAND", "evidenceRef" => ref}, node_id) do
+    cond do
+      currents_non_epoch_land?(node_id) ->
+        {:refused, "only epoch nodes LAND in event currents (#{node_id})"}
+
+      # F-4: a currents epoch LAND here must carry the same proven
+      # checkpoint binding the facades enforce — resolvable evidence
+      # alone never lands an epoch, bypassable or not.
+      currents_epoch?(node_id) ->
+        case OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, ref) do
+          :bound -> :ok
+          :unreadable -> {:error, {:evidence_unreadable, node_id}}
+          :unbound -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
+        end
+
+      true ->
+        case Ledger.resolve_evidence(ref) do
+          {:ok, _receipt_id} -> :ok
+          :unresolvable -> {:refused, "evidence ref does not resolve"}
+        end
     end
   end
 
-  defp land_precheck(_event), do: :ok
+  defp land_precheck(_event, _node_id), do: :ok
 
   defp mirror(node_id, record, event) do
     machine = Node.machine(node_id)
@@ -187,7 +212,15 @@ defmodule OmegaHost.Continuum.Driver do
   # (refusals are never mirrored). Mirrors the reference driver,
   # including checking the evidence leg before the machine for LAND.
   defp attempt_refusal!(node_id, event) do
-    if event["type"] == "LAND" and Ledger.resolve_evidence(event["evidenceRef"]) == :unresolvable do
+    if event["type"] == "LAND" and currents_non_epoch_land?(node_id) do
+      %{"event" => event["type"], "refused" => true, "why" => "only epoch nodes LAND in event currents (#{node_id})"}
+    else if event["type"] == "LAND" and currents_epoch?(node_id) and
+             OmegaHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, event["evidenceRef"]) == :unreadable do
+      raise RuntimeError, "evidence unreadable for #{node_id} (cannot prove refusal)"
+    else if event["type"] == "LAND" and currents_epoch?(node_id) and
+             not OmegaHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, event["evidenceRef"]) do
+      %{"event" => event["type"], "refused" => true, "why" => "no proven checkpoint bound to #{node_id} under this evidence ref"}
+    else if event["type"] == "LAND" and Ledger.resolve_evidence(event["evidenceRef"]) == :unresolvable do
       %{"event" => event["type"], "refused" => true, "why" => "evidence ref does not resolve"}
     else
       case Node.send_event(node_id, event) do
@@ -202,6 +235,9 @@ defmodule OmegaHost.Continuum.Driver do
           raise RuntimeError,
                 "conformance violation: #{node_id} event #{event["type"]} was expected to be refused but LANDED"
       end
+    end
+    end
+    end
     end
   end
 
