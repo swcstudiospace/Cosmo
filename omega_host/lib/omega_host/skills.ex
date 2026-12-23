@@ -128,7 +128,10 @@ defmodule OmegaHost.Skills do
   defp note_invocation(_entry, _correlation), do: :ok
 
   defp record_skill(entry, correlation) do
-    OmegaHost.Learning.record_skill_invocation(entry["name"], correlation)
+    # Keyed by pack-scoped id, not bare name: several names exist in
+    # two packs (the de-prefixed twins), and skill:<name> alone
+    # could not tell which pack was served.
+    OmegaHost.Learning.record_skill_invocation(entry["id"] || entry["name"], correlation)
     :ok
   rescue
     _ -> :ok
@@ -136,13 +139,15 @@ defmodule OmegaHost.Skills do
 
   # Resolve by unique id ("core/python") first; a bare name
   # resolves only when exactly one pack carries it, except the
-  # desk/security/verification twins de-prefixing collided: their
-  # pre-de-prefix bare forms were unique (core carried the bare
-  # name, commands carried the omega- name), so bare resolution
-  # restores those targets — bare -> core, legacy omega- ->
-  # commands. `commands` and `prime` were bare-name collisions
-  # (omega-commands x2, omega-prime x2) before de-prefixing too,
-  # so they stay id-only.
+  # desk/security/verification twins de-prefixing collided: both
+  # the bare form and the legacy omega- form are the same
+  # canonical name (canonical_id/1), so both must resolve alike —
+  # to the core doctrine entry, never to the commands-pack stub
+  # an attacker-influenced legacy reference could otherwise
+  # select. The commands stub stays reachable only by its
+  # explicit pack-scoped id ("commands/<name>"). `commands` and
+  # `prime` were bare-name collisions (omega-commands x2,
+  # omega-prime x2) before de-prefixing too, so they stay id-only.
   # Legacy (pre-de-prefix) ids resolve to their current entry:
   # commands/omega-audit -> commands/audit, core/omega-prime ->
   # core/prime, prompts/bot-00-omega-prime -> prompts/bot-00-prime,
@@ -182,7 +187,9 @@ defmodule OmegaHost.Skills do
         if stripped in ["commands", "prime"] do
           unique_by(entries, &(&1["name"] == stripped))
         else
-          Enum.find(entries, &(&1["name"] == stripped and &1["pack"] == "commands")) ||
+          # Same canonical name as the bare form: resolve alike
+          # (core first), never to the commands-pack stub.
+          Enum.find(entries, &(&1["name"] == stripped and &1["pack"] == "core")) ||
             unique_by(entries, &(&1["name"] == stripped))
         end
 

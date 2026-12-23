@@ -133,13 +133,14 @@ defmodule OmegaHost.SkillsTest do
     assert {:ok, %{"entry" => %{"id" => "commands/audit"}}} = Skills.read("commands/omega-audit")
     assert {:ok, %{"entry" => %{"id" => "core/prime"}}} = Skills.read("core/omega-prime")
     assert {:ok, %{"entry" => %{"id" => "prompts/bot-00-prime"}}} = Skills.read("prompts/bot-00-omega-prime")
-    # Bare twins de-prefixing collided restore pre-de-prefix targets.
-    assert {:ok, %{"entry" => %{"id" => "commands/desk-bootstrap"}}} = Skills.read("omega-desk-bootstrap")
-    assert {:ok, %{"entry" => %{"id" => "core/desk-bootstrap"}}} = Skills.read("desk-bootstrap")
-    assert {:ok, %{"entry" => %{"id" => "commands/lead-pack"}}} = Skills.read("omega-lead-pack")
-    assert {:ok, %{"entry" => %{"id" => "core/lead-pack"}}} = Skills.read("lead-pack")
-    assert {:ok, %{"entry" => %{"id" => "commands/verification-receipts"}}} = Skills.read("omega-verification-receipts")
-    assert {:ok, %{"entry" => %{"id" => "core/verification-receipts"}}} = Skills.read("verification-receipts")
+    # Twins de-prefixing collided: bare and legacy omega- forms are
+    # the same canonical name, so both resolve to the core entry —
+    # never the commands stub. Stubs need an explicit pack-scoped id.
+    for twin <- ~w(desk-bootstrap desk-doctor desk-gateway lead-pack security-secrets-handling security-supply-chain verification-receipts) do
+      assert {:ok, %{"entry" => %{"id" => "core/" <> ^twin}}} = Skills.read(twin)
+      assert {:ok, %{"entry" => %{"id" => "core/" <> ^twin}}} = Skills.read("omega-" <> twin)
+      assert {:ok, %{"entry" => %{"id" => "commands/" <> ^twin}}} = Skills.read("commands/" <> twin)
+    end
     assert {:error, _} = Skills.read("omega-prime")
     assert {:error, _} = Skills.read("prime")
     assert {:ok, xml} = Skills.assembled_prompt()
