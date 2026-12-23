@@ -176,7 +176,14 @@ defmodule OmegaHost.DataMesh do
   def register_contract(attrs, opts \\ []) do
     attrs =
       if attrs["contract_content"] do
-        Map.put(attrs, "contract_sha256", Certifier.schema_hash(attrs["contract_content"]))
+        # The registry builder composes "<path> sha256:<hex>", so it
+        # takes the bare hex digest of the certifier's hash ref.
+        digest =
+          attrs["contract_content"]
+          |> Certifier.schema_hash()
+          |> String.replace_prefix("sha256:", "")
+
+        Map.put(attrs, "contract_sha256", digest)
       else
         attrs
       end
