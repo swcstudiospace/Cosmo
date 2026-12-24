@@ -27,3 +27,6 @@ cosmo_host-*.tar
 
 # Rust NIF build artifacts
 /native/*/target/
+
+# The NIF is built by Rustler on compile; never tracked.
+/priv/native/*.so

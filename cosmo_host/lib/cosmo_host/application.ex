@@ -1,3 +1,77 @@
+defmodule CosmoHost.ContinuumSupervisor do
+  @moduledoc """
+  Keeps the continuum tree (`Registry`, `NodeSupervisor`, `Flow`,
+  `Reconciler`; `rest_for_one`) isolated from the rest of the host.
+
+  A crash loop exhausts the tree's restart intensity and ends the
+  tree. This process then starts it again after a backoff, so the
+  failure never counts against the application supervisor and cannot
+  take down the Endpoint or the connections.
+  """
+
+  use GenServer, shutdown: :infinity
+
+  require Logger
+
+  @min_backoff_ms 1_000
+  @max_backoff_ms 30_000
+  @stable_ms 60_000
+
+  @doc "Start the keeper and, under it, the continuum tree."
+  @spec start_link(term()) :: GenServer.on_start()
+  def start_link(arg), do: GenServer.start_link(__MODULE__, arg, name: __MODULE__)
+
+  @impl true
+  def init(_arg) do
+    Process.flag(:trap_exit, true)
+    {:ok, start_tree(%{tree: nil, backoff_ms: @min_backoff_ms, started_at: 0})}
+  end
+
+  @impl true
+  # A deliberate stop stays stopped. A tree that gave up exits `:shutdown`.
+  def handle_info({:EXIT, pid, :normal}, %{tree: pid} = state),
+    do: {:noreply, %{state | tree: nil}}
+
+  def handle_info({:EXIT, pid, reason}, %{tree: pid} = state) do
+    stable? = System.monotonic_time(:millisecond) - state.started_at > @stable_ms
+    backoff_ms = if stable?, do: @min_backoff_ms, else: state.backoff_ms
+
+    Logger.error("continuum tree stopped (#{inspect(reason)}); restarting in #{backoff_ms}ms")
+    Process.send_after(self(), :start, backoff_ms)
+
+    {:noreply, %{state | tree: nil, backoff_ms: min(backoff_ms * 2, @max_backoff_ms)}}
+  end
+
+  def handle_info(:start, %{tree: nil} = state), do: {:noreply, start_tree(state)}
+  def handle_info(_other, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, %{tree: tree}) do
+    if tree, do: Supervisor.stop(tree, :shutdown)
+  end
+
+  defp start_tree(state) do
+    children = [
+      {Registry, keys: :unique, name: CosmoHost.Continuum.Registry},
+      {DynamicSupervisor, name: CosmoHost.Continuum.NodeSupervisor, strategy: :one_for_one},
+      CosmoHost.Continuum.Flow,
+      CosmoHost.Continuum.Reconciler
+    ]
+
+    opts = [strategy: :rest_for_one, name: CosmoHost.Continuum.Supervisor]
+
+    case Supervisor.start_link(children, opts) do
+      {:ok, tree} ->
+        %{state | tree: tree, started_at: System.monotonic_time(:millisecond)}
+
+      {:error, reason} ->
+        Logger.error("continuum tree failed to start: #{inspect(reason)}")
+        Process.send_after(self(), :start, state.backoff_ms)
+        %{state | backoff_ms: min(state.backoff_ms * 2, @max_backoff_ms)}
+    end
+  end
+end
+
 defmodule CosmoHost.Application do
   # See https://elixir.hexdocs.pm/Application.html
   # for more information on OTP Applications
@@ -7,20 +81,17 @@ defmodule CosmoHost.Application do
 
   @impl true
   def start(_type, _args) do
+    if Application.get_env(:cosmo_host, :boot_check, true), do: CosmoHost.BootCheck.run()
+
     children = [
       CosmoHostWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:cosmo_host, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: CosmoHost.PubSub},
-      # Supervised worker under continuous load — the W2 supervision proof
-      # kills this process and watches the supervisor raise it.
-      CosmoHost.LoadWorker,
       # The continuum (Wave 3): one process per node under a dynamic
       # supervisor, the JetStream flow connection, and the reconciler
-      # that proves ledger == flow == machine history.
-      {Registry, keys: :unique, name: CosmoHost.Continuum.Registry},
-      {DynamicSupervisor, name: CosmoHost.Continuum.NodeSupervisor, strategy: :one_for_one},
-      CosmoHost.Continuum.Flow,
-      CosmoHost.Continuum.Reconciler,
+      # that proves ledger == flow == machine history. Its own tree, so
+      # its failures stay its own.
+      CosmoHost.ContinuumSupervisor,
       # The five connections (Wave 4): one supervised client process
       # per estate system, reaching its existing surface at its
       # admitted scope.
@@ -33,6 +104,8 @@ defmodule CosmoHost.Application do
       # supervised episode registry — episode open/close are host
       # operations with receipts, over the telemetry join.
       CosmoHost.Learning.Episodes,
+      # The agent engine: one supervised process per agent session.
+      CosmoHost.Agent.Supervisor,
       # Start to serve requests, typically the last entry
       CosmoHostWeb.Endpoint
     ]

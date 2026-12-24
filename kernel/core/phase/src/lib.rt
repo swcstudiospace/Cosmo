@@ -1,0 +1,87 @@
+//! The phase of one unit of work as a pure state machine. A refused event changes nothing.
+//! `landed` is terminal and is reached only from `active`, with evidence.
+
+#![targets("x86_64-linux")]
+#![total]
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy)]
+pub enum State { Proposed, Active, Gated, Held, Landed }
+
+#[derive(Clone, Copy)]
+pub enum Event { Activate, Gate, GateApprove, GateReject, Hold, Block, Resume, Repropose, Land }
+
+/// Where a held unit was, so that `Resume` can put it back.
+#[derive(Clone, Copy)]
+pub enum Origin { NoOrigin, FromActive, FromGated }
+
+#[derive(Clone, Copy)]
+pub struct Step {
+    pub accepted: bool,
+    pub state: State,
+    pub origin: Origin,
+}
+
+fn accept(state: State, origin: Origin) -> Step
+    ensures taken { result.accepted ≡ true }
+    ensures to { result.state ≡ state }
+    ensures from { result.origin ≡ origin }
+{
+    Step { accepted: true, state, origin }
+}
+
+fn refuse(state: State, origin: Origin) -> Step
+    ensures taken { result.accepted ≡ false }
+    ensures to { result.state ≡ state }
+    ensures from { result.origin ≡ origin }
+{
+    Step { accepted: false, state, origin }
+}
+
+/// The phase that follows `state` on `event`.
+pub fn step(state: State, event: Event, origin: Origin, evidence: bool) -> Step
+    ensures unchanged { result.accepted ≡ false → (result.state ≡ state) × (result.origin ≡ origin) }
+    ensures terminal { state ≡ types.Landed → result.accepted ≡ false }
+    ensures landing {
+        result.accepted ≡ true → result.state ≡ types.Landed
+            → (state ≡ types.Active) × (evidence ≡ true)
+    }
+{
+    match state {
+        State::Proposed => match event {
+            Event::Activate => return accept(State::Active, Origin::NoOrigin),
+            _ => return refuse(state, origin),
+        },
+        State::Active => match event {
+            Event::Gate => return accept(State::Gated, Origin::NoOrigin),
+            Event::Land => {
+                if evidence {
+                    return accept(State::Landed, Origin::NoOrigin);
+                }
+                return refuse(state, origin);
+            }
+            Event::Hold | Event::Block => return accept(State::Held, Origin::FromActive),
+            _ => return refuse(state, origin),
+        },
+        State::Gated => match event {
+            Event::GateApprove => return accept(State::Active, Origin::NoOrigin),
+            Event::GateReject | Event::Hold | Event::Block => {
+                return accept(State::Held, Origin::FromGated);
+            }
+            _ => return refuse(state, origin),
+        },
+        State::Held => match event {
+            Event::Resume => match origin {
+                Origin::FromGated => return accept(State::Gated, Origin::NoOrigin),
+                Origin::FromActive | Origin::NoOrigin => {
+                    return accept(State::Active, Origin::NoOrigin);
+                }
+            },
+            Event::Repropose => return accept(State::Proposed, Origin::NoOrigin),
+            _ => return refuse(state, origin),
+        },
+        State::Landed => return refuse(state, origin),
+    }
+}

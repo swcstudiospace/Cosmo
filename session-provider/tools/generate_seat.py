@@ -3,7 +3,7 @@
 
 Generates a seat session's complete instruction set as a deterministic
 function of exactly three inputs: the dispatch (verbatim), the Bot's
-assembled logic (OMEGA_PRIME.xml, verbatim, assembly-checked), and the
+assembled logic (COSMO.xml, verbatim, assembly-checked), and the
 fixed seat protocol block. There is no hand-written brief channel: this
 generator is the only sanctioned way to seat a session.
 
@@ -37,7 +37,7 @@ BASE = Path(os.environ.get(
 # sha256 is verified before generation (fail-closed). KSEAT_OMEGA_ROOT
 # restores the pre-Wave-2 external-root behaviour, unchanged.
 VENDORED = (Path(__file__).resolve().parent.parent / "contracts"
-            / "assembled-logic" / "OMEGA_PRIME.xml")
+            / "assembled-logic" / "COSMO.xml")
 VENDORED_SHA256 = \
     "fda648d172d08276fe4d28093063e946c6f4bb72341639581ad38382689baf7f"
 _omega_root_env = os.environ.get("KSEAT_OMEGA_ROOT")
@@ -183,7 +183,7 @@ def main(argv):
         "# and the fixed seat protocol. No hand-written brief exists.\n"
         f"# dispatch_id: {dispatch_id}\n"
         f"# seat_id: {seat_id}\n"
-        f"# assembled_logic: OMEGA_PRIME.xml sha256 {logic_hash}\n"
+        f"# assembled_logic: {ASSEMBLED.name} sha256 {logic_hash}\n"
         "\n<bot_assembled_logic>\n"
         + logic +
         "\n</bot_assembled_logic>\n\n"

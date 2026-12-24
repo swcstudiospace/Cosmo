@@ -1,6 +1,6 @@
 # Contributing to Cosmo
 
-Cosmo is the Phoenix/Elixir + Rust host in `omega_host/`. The
+Cosmo is the Phoenix/Elixir + Rust host in `cosmo_host/`. The
 Python build was shelved on 2026-12-23 (archive tag
 `python-build-final-2026-12-23`; see [ARCHIVE.md](ARCHIVE.md)) — do not
 recreate Python packaging, layout or CI here.
@@ -14,21 +14,21 @@ authorization.
 
 ```bash
 git clone https://github.com/swcstudiospace/Cosmo.git
-cd Cosmo/omega_host
+cd Cosmo/cosmo_host
 mix deps.get
 ```
 
 You need Elixir/OTP and a Rust toolchain (for the NIF crate in
 `native/cosmo_native/`) matching the estate server's. Host-specific
-guidance lives in [omega_host/AGENTS.md](omega_host/AGENTS.md).
+guidance lives in [cosmo_host/AGENTS.md](cosmo_host/AGENTS.md).
 
 ## Local verification
 
 The host gates — the same commands the host-ci workflow runs:
 
 ```bash
-cd omega_host && mix test
-cd omega_host/native/cosmo_native && cargo test
+cd cosmo_host && mix test
+cd cosmo_host/native/cosmo_native && cargo test
 ```
 
 A local pass is not proof that hosted jobs ran; CI state is read from
@@ -53,7 +53,7 @@ the PR, not assumed. Other trees keep their own gates
   token files; never commit, print or paste a value into an example,
   diagnostic, log or saved output. See [SECURITY.md](SECURITY.md).
 - **Carried data stays honest.** Skills, prompts and commands under
-  `omega_host/priv/skills/` carry a sha256 manifest; edit them as
+  `cosmo_host/priv/skills/` carry a sha256 manifest; edit them as
   data and keep the manifest truthful.
 - **Canonical docs stay linked.** Each surviving `docs/` page is
   listed in [docs/README.md](docs/README.md); add new pages there.

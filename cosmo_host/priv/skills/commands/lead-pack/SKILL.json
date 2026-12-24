@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0.0",
   "name": "lead-pack",
-  "description": "Run the desk Lead flow inside Omega Prime: claim intake, write tickets, dispatch to specialists, consolidate receipts into a report.",
+  "description": "Run the desk Lead flow inside Cosmo: claim intake, write tickets, dispatch to specialists, consolidate receipts into a report.",
   "id": "commands/lead-pack",
   "pack": "commands",
   "body": {

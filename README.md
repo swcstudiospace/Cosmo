@@ -20,7 +20,7 @@ one checkout, and removed from this branch. See
 
 ## What it is now
 
-- **The host** — [`omega_host/`](omega_host/) is the whole system:
+- **The host** — [`cosmo_host/`](cosmo_host/) is the whole system:
   a Phoenix/Elixir application on Erlang/OTP, with a Rust native core
   called through NIFs under dirty-scheduler discipline (every NIF has
   an Elixir reference implementation and panic containment at the
@@ -37,17 +37,18 @@ one checkout, and removed from this branch. See
 - **Five connections** — Core, Ultrathink, Substrate, Swarm and Realm,
   each an OTP-supervised client at its admitted scope. No
   cross-surface fallback, ever.
-- **The kept tools** — a closed surface of fourteen tools, proven by
-  use: the quality gates (`qua_gates_run`, `qua_secret_scan`,
-  `qua_supply_chain_check`), the desk reads, the Ultrathink reads, and
-  the scheduler/fleet reads. Everything else the Python build carried
-  was archived with it.
+- **The kept tools** — the host presents 77 tools and serves 17 of
+  them (the kept surface, proven by use): the quality gates
+  (`qua_gates_run`, `qua_secret_scan`, `qua_supply_chain_check`), the
+  desk reads, the Ultrathink reads, and the scheduler/fleet reads.
+  Every other presented tool is refused cleanly by the host surface.
+  Everything else the Python build carried was archived with it.
 - **The Learning Continuum** — episodes and an outcome contract feed
   an efficacy ledger; a tool-forge writes, verifies and promotes new
   tools and skills through the same gates; teachable moments and
   learnt lessons move between surfaces as governed, receipted
   artefacts. Skills, prompts and commands ride as **data** in
-  [`omega_host/priv/skills/`](omega_host/priv/skills/) with a sha256
+  [`cosmo_host/priv/skills/`](cosmo_host/priv/skills/) with a sha256
   manifest.
 - **The face** — a Phoenix LiveView console inside the host
   (continuum, connections, harness, telemetry), served by the host
@@ -57,7 +58,7 @@ one checkout, and removed from this branch. See
 
 | Path | What it is |
 | --- | --- |
-| `omega_host/` | The Super Intelligence host (Phoenix/Elixir + Rust NIFs) and the data it carries |
+| `cosmo_host/` | The Super Intelligence host (Phoenix/Elixir + Rust NIFs) and the data it carries |
 | `console/` | The Cosmo Space app (Bun/Drizzle) — a separate surface, not the host's console |
 | `omp-sandbox/` | The sandbox engine (Rust/TS), with its own workflow |
 | `kb/` | Knowledge-base documents, kept as static docs |
@@ -70,7 +71,7 @@ The host is verified exactly the way CI verifies it
 ([host-ci](.github/workflows/host-ci.yml)):
 
 ```bash
-cd omega_host
+cd cosmo_host
 mix test        # Elixir host suite
 cargo test      # in native/cosmo_native — the Rust NIF suite
 ```

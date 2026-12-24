@@ -52,7 +52,9 @@ defmodule CosmoHost.MixProject do
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
       {:rustler, "~> 0.37"},
-      {:gnat, "~> 1.9"}
+      {:gnat, "~> 1.9"},
+      # Security static analysis of the web surface (CI).
+      {:sobelow, "~> 0.13", only: [:dev, :test], runtime: false}
     ]
   end
 

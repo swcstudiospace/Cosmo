@@ -189,6 +189,24 @@ Phase 103 (Ultrathink integration and cleanup) is integrated in wiring order (PR
 
 Additive registration under the owner's ruling of 2026-12-18: the literal ~80 wave-phases of the Agent Tasks Harness programme (Agent Tasks Space task 14) now have phase directories under `.planning/phases/`: Waves 1–75 → Phases 123–197, Wave 222 → Phase 198, and the four owner-named gaps from the original SOTA commission → Phases 199–202. Each directory carries its wave's recorded prompt (PLAN) and its status at recording (SUMMARY). Status at recording: 74 of 76 legacy waves landed; Waves 74–75 at gate (console train PRs #135/#138/#141). This section is appended only — the v21 frontmatter and history above are unchanged.
 
-## Cosmo True Form (2026-12-24)
+## Cosmo True Form (2026-12-24) — COMPLETE
 
-Full-depth Cosmo-native rename programme commissioned by the owner. W1 (census + priced rename map R1–R11, Muse-side at `~/workspace/programmes/cosmo-true-form/w1/`: census.md, rename-map.md, docs-gap.md, supercompute-explainer.md) complete @ `4fd7e876`. W2 in progress: PR1 modules-only rename (`OmegaHost`→`CosmoHost`, `OmegaHostWeb`→`CosmoHostWeb`; directory and OTP app unchanged), PR2 NIF rename (`omega_native`→`cosmo_native`), PR3 app+directory rename prepared as a held draft — production relaunch from `cosmo_host/` is coordinator-gated and has NOT been executed. Record: `.planning/phases/cosmo-true-form/SUMMARY.md`.
+Full-depth Cosmo-native rename programme commissioned by the owner.
+**Status: COMPLETE (2026-12-24, WZ close-out).** W1 (census + priced
+rename map R1–R11, Muse-side at
+`~/workspace/programmes/cosmo-true-form/w1/`) complete @ `4fd7e876`.
+W2 landed: PR1 modules (#221), PR2 NIF (#223), PR3 OTP app + directory
+(#224, production relaunched from `cosmo_host/`, health 200 app
+`cosmo_host`), PR4 satellites (#225), PR5 docs & labels (#226).
+W3 documentation landed (#227, eleven system docs). W4 branded
+visuals landed (#228, nine rendered assets). W5 motion documentation
+landed (#229, two Blender/EEVEE videos). W6 verification landed
+(#230; production relaunched from final tree `6ccf56e9`, /health 200
+app=cosmo_host; genuine 5/5). WZ close-out: remainders register
+R-TF-1..R-TF-7 at `.planning/phases/cosmo-true-form/REMAINDERS.md`,
+Plane COSMO materialisation (programme Task + wave Sub-Issues, all
+Done), true-form worktree housekeeping, close-out report Muse-side
+at `~/workspace/programmes/cosmo-true-form/close-out.md`. Honest
+scores: PR1/PR2 score-skip on green CI (no 5/5 claimed); PR3, PR4,
+PR5, #227, #228, #229, #230 genuine 5/5. Record:
+`.planning/phases/cosmo-true-form/SUMMARY.md`.

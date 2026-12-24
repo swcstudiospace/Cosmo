@@ -62,10 +62,11 @@ defmodule CosmoHost.Harness do
               {:ok, %{"node_id" => node_id, "state" => state, "created" => false}}
 
             _ ->
-              machine = Node.machine(node_id)
-
-              with :ok <- Ledger.upsert_snapshot(node_id, graph_id, machine) do
-                {:ok, %{"node_id" => node_id, "state" => "proposed", "created" => true}}
+              # Never write over a record that could not be read.
+              with {:ok, machine} <- Node.read(node_id),
+                   :ok <- Ledger.upsert_snapshot(node_id, graph_id, machine) do
+                state = Machine.state(machine)
+                {:ok, %{"node_id" => node_id, "state" => state, "created" => true}}
               end
           end
         end
@@ -133,7 +134,8 @@ defmodule CosmoHost.Harness do
   """
   def answer_gate(node_id, decision, note \\ "", opts \\ [])
       when decision in ["approve", "reject"] do
-    with :ok <- require_operator("answer_gate", node_id, opts) do
+    with :ok <- require_operator("answer_gate", node_id, opts),
+         :ok <- require_gate_owner(node_id, opts) do
       result =
         case Relay.pending(node_id) do
           {:ok, _question} ->
@@ -278,8 +280,10 @@ defmodule CosmoHost.Harness do
   def node(node_id) do
     case Node.whereis(node_id) do
       pid when is_pid(pid) ->
-        machine = Node.machine(node_id)
-        {:ok, node_view(node_id, machine, "process")}
+        case Node.read(node_id) do
+          {:ok, machine} -> {:ok, node_view(node_id, machine, "process")}
+          {:error, reason} -> {:error, "node unavailable: #{node_id}: #{inspect(reason)}"}
+        end
 
       nil ->
         case Ledger.fetch_snapshot(node_id) do
@@ -333,6 +337,16 @@ defmodule CosmoHost.Harness do
   # Steer operations are operator-only (design §1.3). A refusal here
   # is a gate refusal: ledgered as GATE_REFUSAL, like the §7.4
   # category refusals it keeps company with.
+  # An agent turn's gate is answered through its session, which must hear the
+  # answer; only the engine (`engine: true`) writes it onto the node.
+  defp require_gate_owner("agent-" <> _ = _node_id, opts) do
+    if opts[:engine],
+      do: :ok,
+      else: {:refused, "agent approvals are answered on /console/agents"}
+  end
+
+  defp require_gate_owner(_node_id, _opts), do: :ok
+
   defp require_operator(op, node_id, opts) do
     principal = Keyword.get(opts, :principal, "operator")
 
@@ -421,8 +435,14 @@ defmodule CosmoHost.Harness do
 
   defp current_state(node_id) do
     case Node.whereis(node_id) do
-      pid when is_pid(pid) -> Machine.state(Node.machine(node_id))
-      nil -> nil
+      pid when is_pid(pid) ->
+        case Node.read(node_id) do
+          {:ok, machine} -> Machine.state(machine)
+          {:error, _} -> nil
+        end
+
+      nil ->
+        nil
     end
   end
 

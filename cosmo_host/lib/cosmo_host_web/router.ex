@@ -1,17 +1,39 @@
 defmodule CosmoHostWeb.Router do
   use CosmoHostWeb, :router
 
+  # Same-origin only: the console loads no third-party scripts, styles or frames.
+  @content_security_policy Enum.join(
+                             [
+                               "default-src 'self'",
+                               "style-src 'self' 'unsafe-inline'",
+                               "img-src 'self' data:",
+                               "base-uri 'self'",
+                               "form-action 'self'",
+                               "frame-ancestors 'none'"
+                             ],
+                             "; "
+                           )
+
   pipeline :browser do
     plug :accepts, ["html"]
     plug :fetch_session
     plug :fetch_live_flash
     plug :put_root_layout, html: {CosmoHostWeb.Layouts, :root}
     plug :protect_from_forgery
-    plug :put_secure_browser_headers
+    plug :put_secure_browser_headers, %{"content-security-policy" => @content_security_policy}
   end
 
   pipeline :api do
     plug :accepts, ["json"]
+  end
+
+  pipeline :operator_api do
+    plug :accepts, ["json"]
+    plug CosmoHostWeb.Plugs.OperatorAuth
+  end
+
+  pipeline :operator_browser do
+    plug CosmoHostWeb.Plugs.OperatorAuth, mode: :browser
   end
 
   pipeline :connector_api do
@@ -23,6 +45,11 @@ defmodule CosmoHostWeb.Router do
     pipe_through :api
 
     get "/health", HealthController, :index
+  end
+
+  # Everything else on the JSON surface is operator-only (bearer token).
+  scope "/", CosmoHostWeb do
+    pipe_through :operator_api
 
     # The continuum surface (Wave 3): receipts, scenario driving,
     # on-demand reconciliation, node reads and the held/gated board.
@@ -58,6 +85,26 @@ defmodule CosmoHostWeb.Router do
     get "/connections", ConnectionController, :index
     post "/connections/probe", ConnectionController, :probe
     post "/connections/kill", ConnectionController, :kill
+
+    # The agent engine (`CosmoHost.Agent`): sessions, their
+    # transcripts, input, approval answers and cancel.
+    post "/agent/sessions", AgentController, :create
+    get "/agent/sessions", AgentController, :index
+    get "/agent/sessions/:id", AgentController, :show
+    get "/agent/sessions/:id/transcript", AgentController, :transcript
+    post "/agent/sessions/:id/input", AgentController, :input
+    post "/agent/sessions/:id/approvals/:call_id", AgentController, :approval
+    post "/agent/sessions/:id/cancel", AgentController, :cancel
+
+    # Its schedules and standing goals.
+    get "/agent/schedules", AgentScheduleController, :index
+    post "/agent/schedules", AgentScheduleController, :create
+    delete "/agent/schedules/:id", AgentScheduleController, :delete
+    post "/agent/schedules/:id/pause", AgentScheduleController, :pause
+    post "/agent/schedules/:id/resume", AgentScheduleController, :resume
+    put "/agent/sessions/:id/goal", AgentScheduleController, :set_goal
+    get "/agent/sessions/:id/goal", AgentScheduleController, :show_goal
+    delete "/agent/sessions/:id/goal", AgentScheduleController, :clear_goal
   end
 
   scope "/connector", CosmoHostWeb do
@@ -70,19 +117,28 @@ defmodule CosmoHostWeb.Router do
   end
 
   scope "/", CosmoHostWeb do
-    pipe_through :browser
+    pipe_through [:browser, :operator_browser]
 
     # The console face (Wave 6): LiveViews over the host's own
-    # surfaces — continuum, connections, harness, telemetry. The
-    # Agent Tasks Space remains the programme's record; this face
+    # surfaces — continuum, connections, harness, agents, telemetry.
+    # The Agent Tasks Space remains the programme's record; this face
     # is the product surface and is wired to nothing outside the
     # host.
-    live_session :console, layout: {CosmoHostWeb.Layouts, :console} do
+    live_session :console,
+      layout: {CosmoHostWeb.Layouts, :console},
+      on_mount: {CosmoHostWeb.Plugs.OperatorAuth, :require_operator} do
       live "/console", ContinuumLive
       live "/console/connections", ConnectionsLive
       live "/console/harness", HarnessLive
+      live "/console/agents", AgentLive
       live "/console/telemetry", TelemetryLive
+      live "/console/board", BoardLive
+      live "/console/board/:id", BoardLive
     end
+  end
+
+  scope "/", CosmoHostWeb do
+    pipe_through :browser
 
     get "/", PageController, :home
   end

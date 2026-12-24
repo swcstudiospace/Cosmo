@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1040" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1040" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="1038" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Anatomy of a SKILL.json — Nested, XML-Tagged</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">Skills are data, not code · one file per skill · served by CosmoHost.Skills through the skill_read kept tool</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="430" y="190" width="620" height="640" rx="18" fill="#11161f" stroke="url(#edge)" stroke-width="3"/>
+<text x="740" y="240" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="30" font-weight="800" fill="#f0f3f6" text-anchor="middle">SKILL.json</text>
+<text x="740" y="268" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">cosmo_host/priv/skills/&lt;pack&gt;/&lt;name&gt;/SKILL.json</text>
+<rect x="465" y="292" width="550" height="42" rx="9" fill="#161d27" stroke="#2dd4bf" stroke-width="1.8"/>
+<text x="482" y="319" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#2dd4bf" text-anchor="start">schema_version</text>
+<text x="660" y="319" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">e.g. 1.0.0</text>
+<rect x="465" y="346" width="550" height="42" rx="9" fill="#161d27" stroke="#8b5cf6" stroke-width="1.8"/>
+<text x="482" y="373" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#8b5cf6" text-anchor="start">id</text>
+<text x="660" y="373" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">&lt;pack&gt;/&lt;name&gt; — globally unique;</text>
+<text x="660" y="410" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="start">the directory must match its id</text>
+<rect x="465" y="426" width="550" height="42" rx="9" fill="#161d27" stroke="#2dd4bf" stroke-width="1.8"/>
+<text x="482" y="453" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#2dd4bf" text-anchor="start">name</text>
+<text x="660" y="453" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">the bare name — no omega- prefix</text>
+<rect x="465" y="480" width="550" height="42" rx="9" fill="#161d27" stroke="#8b5cf6" stroke-width="1.8"/>
+<text x="482" y="507" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#8b5cf6" text-anchor="start">pack</text>
+<text x="660" y="507" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">the pack the skill belongs to</text>
+<rect x="465" y="534" width="550" height="42" rx="9" fill="#161d27" stroke="#2dd4bf" stroke-width="1.8"/>
+<text x="482" y="561" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#2dd4bf" text-anchor="start">description</text>
+<text x="660" y="561" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">what the skill is for</text>
+<rect x="465" y="588" width="550" height="42" rx="9" fill="#161d27" stroke="#8b5cf6" stroke-width="1.8"/>
+<text x="482" y="615" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#8b5cf6" text-anchor="start">body</text>
+<text x="660" y="615" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">XML-tagged sections:</text>
+<text x="660" y="652" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="start">&lt;content&gt; … &lt;/content&gt;</text>
+<text x="660" y="678" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="start">&lt;instruction&gt; … &lt;/instruction&gt;</text>
+<rect x="465" y="694" width="550" height="42" rx="9" fill="#161d27" stroke="#2dd4bf" stroke-width="1.8"/>
+<text x="482" y="721" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="700" fill="#2dd4bf" text-anchor="start">provenance</text>
+<text x="660" y="721" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">where it was carried from,</text>
+<text x="660" y="758" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="start">with source hash</text>
+<rect x="465" y="804" width="550" height="118" rx="9" fill="#161d27" stroke="#2dd4bf" stroke-width="1.8"/>
+<text x="482" y="836" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="700" fill="#2dd4bf" text-anchor="start">body, exploded:</text>
+<text x="482" y="866" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#9aa4b2" text-anchor="start">{ &quot;body&quot;: &quot;&lt;content&gt;…&lt;/content&gt;</text>
+<text x="482" y="892" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#9aa4b2" text-anchor="start">            &lt;instruction&gt;…&lt;/instruction&gt;&quot; }</text>
+<rect x="60" y="190" width="330" height="300" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="220" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">THE MANIFEST</text>
+<text x="82" y="244" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">manifest.json records every</text>
+<text x="82" y="271" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">file&#x27;s pack, path, sha256</text>
+<text x="82" y="298" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">and byte size</text>
+<text x="82" y="325" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="82" y="352" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Only writer: mix skills.build</text>
+<text x="82" y="379" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">(--check validates, --force is</text>
+<text x="82" y="406" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">the intentional-recount hatch)</text>
+<text x="82" y="433" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="82" y="460" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">carry_version 2.0.0</text>
+<rect x="60" y="520" width="330" height="310" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="550" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">AT CENSUS — 2026-12-24</text>
+<text x="82" y="574" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">115 SKILL.json · 0 SKILL.md</text>
+<text x="82" y="601" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="82" y="628" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Six packs: core · redteam ·</text>
+<text x="82" y="655" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">prime-agent · prompts ·</text>
+<text x="82" y="682" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">commands · roster</text>
+<text x="82" y="709" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="82" y="736" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">A seventh pack,</text>
+<text x="82" y="763" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">quantum-rainforest, is</text>
+<text x="82" y="790" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">specified — not yet landed</text>
+<rect x="1090" y="190" width="450" height="300" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1108" y="220" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">SERVING</text>
+<text x="1112" y="244" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">skill_read serves only what the manifest lists</text>
+<text x="1112" y="271" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">— one carried skill by manifest id</text>
+<text x="1112" y="298" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="1112" y="325" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">A read is a read of the carried bytes; its</text>
+<text x="1112" y="352" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">hash checks against the manifest</text>
+<text x="1112" y="379" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="1112" y="406" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Invocations are recorded as telemetry</text>
+<text x="1112" y="433" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">(a tele- row, tool skill:&lt;key&gt;) and feed the</text>
+<text x="1112" y="460" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Learning Continuum&#x27;s episode join</text>
+<rect x="1090" y="520" width="450" height="310" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1108" y="550" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">DISCIPLINE</text>
+<text x="1112" y="574" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Entries sorted by id; ids globally unique</text>
+<text x="1112" y="601" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">and matching their directories — the build</text>
+<text x="1112" y="628" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">task raises rather than writing a manifest</text>
+<text x="1112" y="655" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">that disagrees with the tree</text>
+<text x="1112" y="682" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="1112" y="709" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Without --force, a count disagreement with</text>
+<text x="1112" y="736" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">the tree on disk is refused</text>
+<text x="1112" y="763" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="1112" y="790" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Output is deterministic: two runs over an</text>
+<text x="1112" y="817" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15.5" font-weight="400" fill="#f0f3f6" text-anchor="start">unchanged tree are byte-identical</text>
+<line x1="390" y1="340" x2="458" y2="340" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<line x1="1050" y1="340" x2="1083" y2="340" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<line x1="390" y1="660" x2="458" y2="660" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<line x1="1050" y1="660" x2="1083" y2="660" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<text x="800.0" y="1012" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/skills-system.md · the anatomy render assigned to Quantum Rainforest by the visual wave list</text>
+</svg>

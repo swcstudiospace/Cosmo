@@ -1,0 +1,38 @@
+{
+  "body": {
+    "concepts": "<concepts><concept file=\"concepts/executive-summary.json\">Executive summary</concept><concept file=\"concepts/service-defi-liquidity.json\">Service: DeFi resource allocation</concept><concept file=\"concepts/service-anoma-privacy-coordination.json\">Service: Anoma privacy coordination</concept><concept file=\"concepts/service-plume-rwa-tokenization.json\">Service: Plume RWA tokenization</concept><concept file=\"concepts/etd-split.json\">ETD split</concept></concepts>",
+    "etd-claims": "<etd-claims><claim provenance-label=\"aspirational-unbased\" record=\"R-12\">$50M — 333,333 hours/year x $150 (root attribute etd-generation=\"$50000000\"), split $16.7M / $16.7M / $16.6M across DeFi / Anoma / Plume; split sums to the total; hours unmeasured and underived</claim>ETD definition and reconciliation records live in 000_foundations/meta/etd.json (W4 model); figures below are corpus records, not valid ETD claims under W4 s1.4.</etd-claims>",
+    "legal-disclaimer": "<legal-disclaimer>Source labels carried in substance: consciousness language metaphorical; ETD hours unmeasured and underived (W4 R-12); production/enterprise claims are source claims, not validation.</legal-disclaimer>",
+    "level": "<level>\n<level ordinal=\"5\" forest-stage=\"ecosystem-services\" consciousness-band=\"gamma-delta\">Source metadata: gamma-delta-service-synthesis; elevation gamma to delta. CLAUDE.md mapping (W2 s4): 05-06 to gamma-delta.</level>\n</level>",
+    "module-completion": "<module-completion><completion-status>Source has NO module-completion block: it closes with an anthropic:conclusion (delta) and a deployment call-to-action. Absence recorded, not back-filled.</completion-status></module-completion>",
+    "module-metadata": "<module-metadata><title>Ecosystem Services — Service Consciousness</title><version>3.0-ecosystem-services (anthropic:version)</version><classification>Speculative framework material (source carries a DOCUMENTATION STATUS section; see legal-disclaimer)</classification><research-status>Unvalidated</research-status><module-dependencies>Levels 01-04; service topology: 3-ecosystem DeFi / Anoma / Plume; symbiosis level: enterprise-production (source metadata claim)</module-dependencies></module-metadata>",
+    "next-module": "<next-module>06_enterprise_forests (sequence position; source conclusion points to cross-ecosystem / planetary-scale coordination)</next-module>"
+  },
+  "description": "Quantum Rainforest level 05 — Ecosystem services: Web3 service orchestration across DeFi, Anoma and Plume. Converted from 000_foundations/05_ecosystem_services.md, kept untouched.",
+  "id": "quantum-rainforest/qr-level-05-ecosystem-services",
+  "name": "qr-level-05-ecosystem-services",
+  "pack": "quantum-rainforest",
+  "provenance": {
+    "commit": "695aa4eb351c936e7790226b69647e25098debe5",
+    "sha256": "e0be3476397efc4e339203942d94bbbe8385f8e2315f3f4d49bca3eb8adb4da3",
+    "source": "levels/05-ecosystem-services/LEVEL.json"
+  },
+  "referenced_files": [
+    {
+      "path": "concepts/etd-split.json"
+    },
+    {
+      "path": "concepts/executive-summary.json"
+    },
+    {
+      "path": "concepts/service-anoma-privacy-coordination.json"
+    },
+    {
+      "path": "concepts/service-defi-liquidity.json"
+    },
+    {
+      "path": "concepts/service-plume-rwa-tokenization.json"
+    }
+  ],
+  "schema_version": "1.0.0"
+}

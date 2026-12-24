@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1000" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1000" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="998" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Graph Phase Continuum — Phase Graph</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">Kernel SPEC 1.0.0 · phase machine 1.1.0 · CosmoHost.Continuum.Machine — five states, nine events · landed is the only terminal state</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="90" y="420" width="250" height="110" rx="14" fill="#161d27" stroke="#9aa4b2" stroke-width="2.5"/>
+<text x="215.0" y="458" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#f0f3f6" text-anchor="middle">proposed</text>
+<text x="215.0" y="484" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">node exists, not yet active</text>
+<rect x="520" y="420" width="250" height="110" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="645.0" y="458" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#f0f3f6" text-anchor="middle">active</text>
+<text x="645.0" y="484" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">work is underway</text>
+<rect x="950" y="210" width="250" height="110" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1075.0" y="248" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#f0f3f6" text-anchor="middle">gated</text>
+<text x="1075.0" y="274" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">waits on gateQuestion</text>
+<rect x="950" y="640" width="250" height="110" rx="14" fill="#161d27" stroke="#e0a458" stroke-width="2.5"/>
+<text x="1075.0" y="678" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#f0f3f6" text-anchor="middle">held</text>
+<text x="1075.0" y="704" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">never terminal · origin recorded</text>
+<rect x="1283" y="413" width="264" height="124" rx="18" fill="none" stroke="#2dd4bf" stroke-width="2"/>
+<rect x="1290" y="420" width="250" height="110" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1415.0" y="458" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#f0f3f6" text-anchor="middle">landed</text>
+<text x="1415.0" y="484" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">terminal — no event exits it</text>
+<line x1="340" y1="475" x2="512" y2="475" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="426" y="455" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#2dd4bf" text-anchor="middle">ACTIVATE</text>
+<path d="M645 420 L645 300 L942 300" fill="none" stroke="#8b5cf6" stroke-width="2.5" marker-end="url(#arrV)"/>
+<text x="700" y="285" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#8b5cf6" text-anchor="middle">GATE — records the gate question</text>
+<path d="M950 340 L800 340 L800 412" fill="none" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="875" y="326" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#2dd4bf" text-anchor="middle">GATE_APPROVE — clears the question</text>
+<path d="M1075 320 L1075 632" fill="none" stroke="#e0a458" stroke-width="2.5" marker-end="url(#arr)"/>
+<text x="1092" y="580" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#e0a458" text-anchor="start">GATE_REJECT — question cleared</text>
+<path d="M700 530 L700 760 L942 760" fill="none" stroke="#e0a458" stroke-width="2.5" marker-end="url(#arr)"/>
+<text x="700" y="800" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#e0a458" text-anchor="middle">HOLD / BLOCK — from active or gated; BLOCK = hold, kind blocked</text>
+<path d="M950 690 L560 690 L560 545" fill="none" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="812" y="672" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#2dd4bf" text-anchor="middle">RESUME — recorded origin only</text>
+<path d="M950 730 L215 730 L215 545" fill="none" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<text x="480" y="762" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#9aa4b2" text-anchor="middle">REPROPOSE — the only backward edge</text>
+<line x1="770" y1="475" x2="1282" y2="475" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="1026" y="455" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#2dd4bf" text-anchor="middle">LAND — evidence-guarded</text>
+<rect x="90" y="830" width="1450" height="110" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="108" y="860" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">LOAD-BEARING RULES</text>
+<text x="115" y="878" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#f0f3f6" text-anchor="start">·  LAND layer 1 (machine): an empty evidenceRef never lands · layer 2 (driver): the ref must resolve in the ledger before the event is sent</text>
+<text x="115" y="912" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#f0f3f6" text-anchor="start">·  A refusal changes nothing and is never mirrored — history does not grow · Driver order per transition: ledger insert → flow publish → snapshot persist</text>
+<text x="800.0" y="972" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/graph-phase-continuum.md · vocabulary asserted by cosmo_host/test/continuum/machine_test.exs</text>
+</svg>

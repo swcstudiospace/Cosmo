@@ -1,0 +1,105 @@
+name: kernel
+
+# Proves and tests the Rattle kernel (kernel/), then checks that its port binaries and their Rust
+# twins (cosmo_host/native/cosmo_kernel) pass the same conformance files.
+
+on:
+  pull_request:
+    paths:
+      - kernel/**
+      - cosmo_host/native/cosmo_kernel/**
+      - .github/workflows/kernel.yml
+  push:
+    branches: [main]
+    paths:
+      - kernel/**
+      - cosmo_host/native/cosmo_kernel/**
+      - .github/workflows/kernel.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    name: kernel conformance
+    # Fork pull requests never reach the pool.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Only the runner pool has the Rattle compiler.
+    runs-on: [self-hosted, ci-pool]
+    # A fresh runner also proves Rattle's own libraries.
+    timeout-minutes: 60
+    env:
+      LANG: C.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The job installs its own pinned Bazelisk and uses no other.
+      - name: Install Bazelisk
+        env:
+          BAZELISK_VERSION: "1.31.0"
+          BAZELISK_SHA256: "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1"
+        run: |
+          set -euo pipefail
+          asset="https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"
+          curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --max-time 300 --max-filesize 50000000 -o "$RUNNER_TEMP/bazelisk" "$asset"
+          echo "${BAZELISK_SHA256}  $RUNNER_TEMP/bazelisk" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          install -m0755 "$RUNNER_TEMP/bazelisk" "$RUNNER_TEMP/bin/bazel"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Fetch Rattle
+        working-directory: kernel
+        run: toolchain/fetch-rattle.sh
+      # Rattle publishes no compiler, so the pool's image holds one for each pinned commit.
+      - name: Use the Rattle compiler
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          compiler="/opt/rattle/$(git -C .rattle rev-parse --verify HEAD)/rattle"
+          if [[ ! -x "$compiler" ]]; then
+            echo "::error::No Rattle compiler at $compiler in this runner's image"
+            exit 1
+          fi
+          toolchain/use-rattle.sh "$compiler"
+      # `bazel test //...`, under QEMU on a processor without AVX2.
+      - name: Bazel tests
+        working-directory: kernel
+        run: toolchain/test.sh
+      - name: Build the Rattle ports
+        working-directory: kernel
+        run: bazel build //core/main:forge_core //core/kernel_port:cosmo_kernel_port
+      - name: Build the Rust ports
+        working-directory: cosmo_host/native/cosmo_kernel
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo build --release --locked --bins --target-dir target
+      # The checksummed Erlang/OTP and Elixir that the Bazel build pins (toolchain/beam.bzl).
+      - name: Use the pinned Elixir
+        working-directory: kernel
+        run: |
+          set -euo pipefail
+          bazel build @beam//:files
+          base="$(bazel info output_base)"
+          for tool in otp/bin/erl elixir/bin/elixir; do
+            file="$(bazel cquery --output=files "@beam//:$tool")"
+            dirname "$base/$file" >> "$GITHUB_PATH"
+          done
+      - name: Conformance, Rattle and Rust on the same files
+        working-directory: kernel/conformance
+        run: |
+          set -euo pipefail
+          qemu=()
+          grep -qw avx2 /proc/cpuinfo || qemu=(--qemu)
+          rattle="$GITHUB_WORKSPACE/kernel/bazel-bin/core"
+          rust="$GITHUB_WORKSPACE/cosmo_host/native/cosmo_kernel/target/release"
+          status=0
+          elixir run.exs --port "$rattle/main/forge_core" "${qemu[@]}" turn/*.jsonl || status=1
+          elixir run.exs --port "$rust/cosmo_turn_port" turn/*.jsonl || status=1
+          elixir run.exs --port "$rattle/kernel_port/cosmo_kernel_port" "${qemu[@]}" phase.jsonl cycle.jsonl || status=1
+          elixir run.exs --port "$rust/cosmo_kernel_port" phase.jsonl cycle.jsonl || status=1
+          exit "$status"

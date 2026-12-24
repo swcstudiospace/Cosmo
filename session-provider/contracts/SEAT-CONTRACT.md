@@ -22,7 +22,7 @@ of exactly three inputs:
 2. **The Bot's assembled logic** — embedded **verbatim**. Since
    Wave 2 of the Session Provider into the Omega-Prime repo programme
    (Q-1), the component carries a **pinned vendored copy** at
-   `contracts/assembled-logic/OMEGA_PRIME.xml` (provenance + sha256 in
+   `contracts/assembled-logic/COSMO.xml` (provenance + sha256 in
    `contracts/assembled-logic/PROVENANCE.md`, from the repo tag
    `python-build-final-2026-12-23`); the generator verifies the
    vendored file's sha256 against the pinned value and refuses on

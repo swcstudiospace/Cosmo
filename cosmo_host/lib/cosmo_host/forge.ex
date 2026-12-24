@@ -43,7 +43,7 @@ defmodule CosmoHost.Forge do
   alias CosmoHost.Learning
   alias CosmoHost.Learning.{Efficacy, Outcome}
   alias CosmoHost.Learning.Store, as: LStore
-  alias CosmoHost.Forge.{Registry, Runs, Spec, Store, Verifier}
+  alias CosmoHost.Forge.{Runs, Spec, Store, Trial, Verifier}
   alias CosmoHost.Telemetry
 
   @max_verify_entries 3
@@ -341,46 +341,62 @@ defmodule CosmoHost.Forge do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
          :ok <- require_stage(states, "write") do
-      case validate_file_set(job, files) do
-        :ok ->
-          dir = staging_dir(graph_id)
-          File.mkdir_p!(dir)
+      dir = staging_dir(graph_id)
 
-          Enum.each(files, fn {rel, content} ->
-            path = Path.join(dir, rel)
-            File.mkdir_p!(Path.dirname(path))
-            File.write!(path, content)
-          end)
+      with :ok <- validate_file_set(job, files),
+           :ok <- Verifier.check_tree(dir),
+           :ok <- stage_files(dir, files),
+           {:ok, ref} <- tree_ref(dir) do
+        if states["write"] == "proposed" do
+          {:ok, _} = Harness.activate(stage_node(graph_id, "write"))
+        end
 
-          unless File.dir?(Path.join(dir, ".git")) do
-            {:ok, _} = git(dir, ["init", "-q"])
-          end
+        {:ok, receipt_id} =
+          seed(
+            "fart",
+            "learning.forge.artefact",
+            "staged",
+            Jason.encode!(%{
+              "candidate_ref" => ref,
+              "files" => files |> Map.keys() |> Enum.sort()
+            }),
+            graph_id
+          )
 
-          if states["write"] == "proposed" do
-            {:ok, _} = Harness.activate(stage_node(graph_id, "write"))
-          end
-
-          ref = Verifier.candidate_ref(dir)
-
-          {:ok, receipt_id} =
-            seed(
-              "fart",
-              "learning.forge.artefact",
-              "staged",
-              Jason.encode!(%{
-                "candidate_ref" => ref,
-                "files" => files |> Map.keys() |> Enum.sort()
-              }),
-              graph_id
-            )
-
-          {:ok, %{"candidate_ref" => ref, "dir" => dir, "artefact_receipt" => receipt_id}}
-
-        {:error, _} = error ->
-          error
+        {:ok, %{"candidate_ref" => ref, "dir" => dir, "artefact_receipt" => receipt_id}}
       end
     end
   end
+
+  defp stage_files(dir, files) do
+    File.mkdir_p!(dir)
+
+    Enum.each(files, fn {rel, content} ->
+      path = Path.join(dir, rel)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, content)
+    end)
+
+    unless File.dir?(Path.join(dir, ".git")) do
+      {:ok, _} = git(dir, ["init", "-q"])
+    end
+
+    :ok
+  end
+
+  # The candidate's content hash, or a refusal: an unsafe tree
+  # (`Verifier.check_tree/1`) has no hash, and none is ever recorded.
+  defp tree_ref(dir) do
+    case Verifier.candidate_ref(dir) do
+      nil -> {:error, "the staged candidate tree is unsafe: no candidate_ref"}
+      ref -> {:ok, ref}
+    end
+  end
+
+  # Only an approval touches the candidate; checked before the gate
+  # is consumed, so a refusal leaves it open.
+  defp approval_ref("approve", dir), do: tree_ref(dir)
+  defp approval_ref(_decision, _dir), do: {:ok, nil}
 
   defp validate_file_set(job, files) do
     cond do
@@ -424,9 +440,10 @@ defmodule CosmoHost.Forge do
   end
 
   defp settle_candidate(graph_id, metric, verdict) do
-    with {:ok, job} <- job_for(graph_id) do
-      dir = staging_dir(graph_id)
+    dir = staging_dir(graph_id)
 
+    with {:ok, job} <- job_for(graph_id),
+         :ok <- Verifier.check_tree(dir) do
       if verdict == "keep" do
         {:ok, status} = git(dir, ["status", "--porcelain"])
 
@@ -449,19 +466,19 @@ defmodule CosmoHost.Forge do
 
       {:ok, commit_ref} = git(dir, ["rev-parse", "HEAD"])
 
-      run =
-        Runs.new_run(%{
-          "graph_id" => graph_id,
-          "artefact" => job["name"],
-          "candidate_ref" => Verifier.candidate_ref(dir),
-          "metric_name" => metric["metric_name"],
-          "metric_value" => metric["metric_value"],
-          "direction" => metric["direction"] || "higher",
-          "verdict" => verdict,
-          "commit_ref" => String.trim(commit_ref)
-        })
-
-      with {:ok, run} <- Runs.validate(run),
+      with {:ok, candidate_ref} <- tree_ref(dir),
+           run =
+             Runs.new_run(%{
+               "graph_id" => graph_id,
+               "artefact" => job["name"],
+               "candidate_ref" => candidate_ref,
+               "metric_name" => metric["metric_name"],
+               "metric_value" => metric["metric_value"],
+               "direction" => metric["direction"] || "higher",
+               "verdict" => verdict,
+               "commit_ref" => String.trim(commit_ref)
+             }),
+           {:ok, run} <- Runs.validate(run),
            :ok <- Store.insert_run(run),
            {:ok, _} <-
              seed("frun", "learning.forge.run", verdict, Jason.encode!(run), graph_id) do
@@ -502,6 +519,11 @@ defmodule CosmoHost.Forge do
 
         report = Verifier.verify_candidate(job, staging_dir(graph_id))
 
+        # No hash, no pass: a tree that turned unsafe under the plan
+        # never lands.
+        report =
+          if report["candidate_ref"], do: report, else: %{report | "verdict" => "fail"}
+
         {:ok, report_id} =
           seed(
             "fver",
@@ -523,20 +545,7 @@ defmodule CosmoHost.Forge do
             ]
           )
 
-        run =
-          Runs.new_run(%{
-            "graph_id" => graph_id,
-            "artefact" => job["name"],
-            "candidate_ref" => report["candidate_ref"],
-            "metric_name" => "verify_checks_passed",
-            "metric_value" => Enum.count(report["checks"], &(&1["status"] == "pass")),
-            "direction" => "higher",
-            "verdict" => if(report["verdict"] == "pass", do: "keep", else: "proposed-discard"),
-            "commit_ref" => nil
-          })
-
-        {:ok, _} = Runs.validate(run)
-        :ok = Store.insert_run(run)
+        if report["candidate_ref"], do: :ok = record_verify_run(graph_id, job, report)
 
         if report["verdict"] == "pass" do
           ref = "ledger://receipts/" <> outcome["outcome_id"]
@@ -548,6 +557,23 @@ defmodule CosmoHost.Forge do
         end
       end
     end
+  end
+
+  defp record_verify_run(graph_id, job, report) do
+    run =
+      Runs.new_run(%{
+        "graph_id" => graph_id,
+        "artefact" => job["name"],
+        "candidate_ref" => report["candidate_ref"],
+        "metric_name" => "verify_checks_passed",
+        "metric_value" => Enum.count(report["checks"], &(&1["status"] == "pass")),
+        "direction" => "higher",
+        "verdict" => if(report["verdict"] == "pass", do: "keep", else: "proposed-discard"),
+        "commit_ref" => nil
+      })
+
+    {:ok, _} = Runs.validate(run)
+    Store.insert_run(run)
   end
 
   # ------------------------------------------------------------------
@@ -569,12 +595,13 @@ defmodule CosmoHost.Forge do
   def register(graph_id, _opts \\ []) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, states} <- stage_states(graph_id),
-         :ok <- require_stage(states, "register") do
+         :ok <- require_stage(states, "register"),
+         dir = staging_dir(graph_id),
+         {:ok, ref} <- tree_ref(dir) do
       node = stage_node(graph_id, "register")
       {:ok, _} = Harness.activate(node)
 
       if job["kind"] == "skill" do
-        dir = staging_dir(graph_id)
         target = Path.join([skills_root(), job["name"], "SKILL.md"])
         File.mkdir_p!(Path.dirname(target))
         File.cp!(Path.join(dir, "SKILL.md"), target)
@@ -590,7 +617,7 @@ defmodule CosmoHost.Forge do
             "graph_id" => graph_id,
             "category" => job["category"],
             "risk_class" => job["risk_class"] || "R0",
-            "content_sha256" => Verifier.candidate_ref(dir),
+            "content_sha256" => ref,
             "note" =>
               "host leg registered in shadow; registration completes in Substrate's propose→PR pipeline (human merge) — design §5.1",
             "registered_at" => now,
@@ -645,7 +672,8 @@ defmodule CosmoHost.Forge do
 
   @doc "Consume the register gate's answer (tools): approve registers in shadow and lands the stage; reject leaves it held, unregistered."
   def register_answer(graph_id, decision, note \\ "") do
-    with {:ok, job} <- job_for(graph_id) do
+    with {:ok, job} <- job_for(graph_id),
+         {:ok, content_ref} <- approval_ref(decision, staging_dir(graph_id)) do
       node = stage_node(graph_id, "register")
 
       case Harness.answer_gate(node, decision, note) do
@@ -672,7 +700,7 @@ defmodule CosmoHost.Forge do
                   "graph_id" => graph_id,
                   "category" => job["category"],
                   "risk_class" => job["risk_class"] || "R0",
-                  "content_sha256" => Verifier.candidate_ref(staging_dir(graph_id)),
+                  "content_sha256" => content_ref,
                   "note" => "registered in shadow behind its §7.4 category gate",
                   "registered_at" => now,
                   "updated_at" => now
@@ -735,11 +763,12 @@ defmodule CosmoHost.Forge do
   end
 
   defp trial_tool(row, args, correlation) do
-    file = Path.join(staging_dir(row["graph_id"]), row["artefact_id"] <> ".ex")
+    dir = staging_dir(row["graph_id"])
+    file = Path.join(dir, row["artefact_id"] <> ".ex")
 
     result =
-      with {:ok, mod} <- Registry.load_module(file, row["artefact_id"]) do
-        Registry.run_contained(mod, args)
+      with :ok <- Verifier.check_tree(dir) do
+        Trial.run(file, row["artefact_id"], args)
       end
 
     outcome =
@@ -864,10 +893,15 @@ defmodule CosmoHost.Forge do
     end
   end
 
+  # Only an approved tool promotion copies candidate bytes.
+  defp check_promotable("approve", _job, dir), do: Verifier.check_tree(dir)
+  defp check_promotable(_decision, _job, _dir), do: :ok
+
   @doc "Consume the promote gate's answer: approve copies the artefact to the promoted area, flips the registry, and lands the stage on the gate outcome."
   def promote_answer(graph_id, decision, note \\ "") do
     with {:ok, job} <- job_for(graph_id),
-         {:ok, row} <- registry_row(graph_id, job) do
+         {:ok, row} <- registry_row(graph_id, job),
+         :ok <- check_promotable(decision, job, staging_dir(graph_id)) do
       node = stage_node(graph_id, "promote")
 
       case Harness.answer_gate(node, decision, note) do
@@ -963,24 +997,21 @@ defmodule CosmoHost.Forge do
             end
 
           node = stage_node(graph_id, "retire")
-          {:ok, _} = Harness.activate(node)
 
           question =
             "Retire forged #{job["kind"]} #{job["name"]} v#{job["version"]} (registry state #{row["state"]})? " <>
               "Efficacy: n=#{efficacy["n"]}, mean=#{Float.round(Efficacy.mean(efficacy), 3)}, state=#{efficacy["state"]}. " <>
               "Reason: #{reason}. Archiving is restorable; nothing is deleted."
 
-          case Harness.gate(node, question) do
-            {:ok, gated} ->
-              {:gated,
-               %{
-                 "graph_id" => graph_id,
-                 "node_id" => node,
-                 "relay_receipt" => gated["relay_receipt"]
-               }}
-
-            other ->
-              other
+          # Refused when a retirement already waits at its gate.
+          with {:ok, _} <- Harness.activate(node),
+               {:ok, gated} <- Harness.gate(node, question) do
+            {:gated,
+             %{
+               "graph_id" => graph_id,
+               "node_id" => node,
+               "relay_receipt" => gated["relay_receipt"]
+             }}
           end
       end
     end

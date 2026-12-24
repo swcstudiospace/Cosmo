@@ -1,4 +1,4 @@
-# OmegaHost
+# CosmoHost
 
 To start your Phoenix server:
 

@@ -1,0 +1,244 @@
+//! One deliberation cycle as a pure state machine: observe, reflect on 3 to 9 branches, collapse
+//! to a live one, emit, archive. A refused event changes nothing.
+
+#![targets("x86_64-linux")]
+#![total]
+
+ghost { from native.List use get_elem? };
+
+#[cfg(test)]
+mod tests;
+
+pub const MIN_BRANCHES: usize = 3;
+pub const MAX_BRANCHES: usize = 9;
+pub const MAX_RETRIES: u8 = 3;
+const MAX_MARK: u32 = 1000;
+const TRUTH_FLOOR: u32 = 920;
+const SURGE_ABOVE: u32 = 920;
+
+#[derive(Clone, Copy)]
+pub enum Stage { Observe, Reflect, Collapsed, Emitted, Archived }
+
+#[derive(Clone, Copy)]
+pub enum Mark { Unscored, Vetoed, Alive }
+
+#[derive(Clone, Copy)]
+pub enum Event {
+    Open { branches: usize },
+    Score { branch: usize, truth: u32, beauty: u32, power: u32, power_veto: bool },
+    CollapseChoice { branch: usize },
+    CollapseSurge,
+    Emit,
+    Archive,
+}
+
+#[derive(Drop)]
+pub struct Cycle {
+    stage: Stage,
+    marks: Vec<Mark>,
+    /// The score of each live branch, and 0 for the others.
+    scores: Vec<u32>,
+    retries: u8,
+    chosen: Option<usize>,
+}
+
+/// `index`, if that branch is alive.
+fn alive(marks: &[Mark], index: usize) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → get_elem? marks.now i ≡ Some types.Alive }
+{
+    if index < marks.len() {
+        match marks[index] {
+            Mark::Alive => return Some(index),
+            Mark::Unscored | Mark::Vetoed => return None,
+        }
+    }
+    None
+}
+
+/// The one live branch that scores above the surge line, if there is exactly one.
+fn surge(marks: &[Mark], scores: &[u32]) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → get_elem? marks.now i ≡ Some types.Alive }
+{
+    let mut found: usize = 0;
+    let mut count: usize = 0;
+    let mut at: usize = 0;
+    for &score in scores {
+        if score > SURGE_ABOVE && alive(marks, at).is_some() {
+            found = at;
+            count = count.saturating_add(1);
+        }
+        at = at.saturating_add(1);
+    }
+    if count == 1 {
+        return alive(marks, found);
+    }
+    None
+}
+
+impl Cycle {
+    pub fn new() -> Cycle {
+        Cycle { stage: Stage::Observe, marks: Vec::new(), scores: Vec::new(), retries: 0, chosen: None }
+    }
+
+    pub fn stage(&self) -> Stage {
+        self.stage
+    }
+
+    pub fn chosen(&self) -> Option<usize> {
+        self.chosen
+    }
+
+    pub fn retries(&self) -> u8 {
+        self.retries
+    }
+
+    /// Every branch is scored and vetoed.
+    pub fn deadlocked(&self) -> bool {
+        if !matches!(self.stage, Stage::Reflect) {
+            return false;
+        }
+        for &mark in &self.marks {
+            if !matches!(mark, Mark::Vetoed) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Takes one event. False means that it was refused.
+    pub fn step(&mut self, event: Event) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures bounded { self.old.retries ≤ 3 → self.new.retries ≤ 3 }
+        ensures terminal { self.old.stage ≡ types.Archived → result ≡ false }
+    {
+        match event {
+            Event::Open { branches } => return self.open(branches),
+            Event::Score { branch, truth, beauty, power, power_veto } => {
+                return self.score(branch, truth, beauty, power, power_veto);
+            }
+            Event::CollapseChoice { branch } => return self.choose(branch),
+            Event::CollapseSurge => return self.surge(),
+            Event::Emit => return self.emit(),
+            Event::Archive => return self.archive(),
+        }
+    }
+
+    fn open(&mut self, branches: usize) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures bounded { self.old.retries ≤ 3 → self.new.retries ≤ 3 }
+        ensures terminal { self.old.stage ≡ types.Archived → result ≡ false }
+    {
+        if branches < MIN_BRANCHES || branches > MAX_BRANCHES {
+            return false;
+        }
+        match self.stage {
+            Stage::Observe => {}
+            Stage::Reflect => {
+                if self.retries >= MAX_RETRIES || !self.deadlocked() {
+                    return false;
+                }
+                self.retries += 1;
+            }
+            Stage::Collapsed | Stage::Emitted | Stage::Archived => return false,
+        }
+        let mut marks = Vec::new();
+        let mut scores = Vec::new();
+        for _ in 0..branches {
+            marks.push(Mark::Unscored);
+            scores.push(0u32);
+        }
+        self.marks = marks;
+        self.scores = scores;
+        self.stage = Stage::Reflect;
+        true
+    }
+
+    fn score(&mut self, branch: usize, truth: u32, beauty: u32, power: u32, power_veto: bool) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures bounded { self.old.retries ≤ 3 → self.new.retries ≤ 3 }
+        ensures terminal { self.old.stage ≡ types.Archived → result ≡ false }
+    {
+        if !matches!(self.stage, Stage::Reflect) {
+            return false;
+        }
+        if truth > MAX_MARK || beauty > MAX_MARK || power > MAX_MARK {
+            return false;
+        }
+        if branch >= self.marks.len() || branch >= self.scores.len() {
+            return false;
+        }
+        if !matches!(self.marks[branch], Mark::Unscored) {
+            return false;
+        }
+        if truth < TRUTH_FLOOR || power_veto {
+            self.marks[branch] = Mark::Vetoed;
+        } else {
+            self.marks[branch] = Mark::Alive;
+            self.scores[branch] = (truth * 50 + beauty * 25 + power * 25) / 100;
+        }
+        true
+    }
+
+    fn choose(&mut self, branch: usize) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures bounded { self.old.retries ≤ 3 → self.new.retries ≤ 3 }
+        ensures terminal { self.old.stage ≡ types.Archived → result ≡ false }
+    {
+        if !matches!(self.stage, Stage::Reflect) {
+            return false;
+        }
+        let picked = alive(&self.marks, branch);
+        self.collapse(picked)
+    }
+
+    fn surge(&mut self) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures bounded { self.old.retries ≤ 3 → self.new.retries ≤ 3 }
+        ensures terminal { self.old.stage ≡ types.Archived → result ≡ false }
+    {
+        if !matches!(self.stage, Stage::Reflect) {
+            return false;
+        }
+        let picked = surge(&self.marks, &self.scores);
+        self.collapse(picked)
+    }
+
+    fn collapse(&mut self, picked: Option<usize>) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures kept { self.new.retries ≡ self.old.retries }
+        ensures taken { picked ≡ None → result ≡ false }
+    {
+        match picked {
+            Some(index) => {
+                self.chosen = Some(index);
+                self.stage = Stage::Collapsed;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn emit(&mut self) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures bounded { self.old.retries ≤ 3 → self.new.retries ≤ 3 }
+        ensures terminal { self.old.stage ≡ types.Archived → result ≡ false }
+    {
+        if !matches!(self.stage, Stage::Collapsed) {
+            return false;
+        }
+        self.stage = Stage::Emitted;
+        true
+    }
+
+    fn archive(&mut self) -> bool
+        ensures unchanged { result ≡ false → self.new ≡ self.old }
+        ensures bounded { self.old.retries ≤ 3 → self.new.retries ≤ 3 }
+        ensures terminal { self.old.stage ≡ types.Archived → result ≡ false }
+    {
+        if !matches!(self.stage, Stage::Emitted) {
+            return false;
+        }
+        self.stage = Stage::Archived;
+        true
+    }
+}

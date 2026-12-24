@@ -15,7 +15,7 @@ release is cut, and credit reporters who want credit.
 
 ## Supported versions
 
-Only `main` — the Phoenix/Elixir + Rust host in `omega_host/` — is
+Only `main` — the Phoenix/Elixir + Rust host in `cosmo_host/` — is
 supported. The Python build was shelved on 2026-12-23 and is
 archive-only (tag `python-build-final-2026-12-23`; see
 [ARCHIVE.md](ARCHIVE.md)); it receives no fixes.

@@ -50,11 +50,10 @@ defmodule CosmoHost.Connections.Ultrathink do
     echo "no Ultrathink connector key readable in $1"
     exit 3
   }
-  # A literal newline: $(printf '\n') would be stripped empty
-  # by command substitution, which also strips $lines' own
-  # trailing newlines -- harmless, grep output needs none.
-  nl='
-'
+  # A literal newline: command substitution would strip it empty
+  # (it also strips the trailing newlines of $lines, which grep
+  # output does not need).
+  nl='#{"\n"}'
   case "$lines" in
     *"$nl"*) line=${lines##*"$nl"} ;;
     *) line=$lines ;;

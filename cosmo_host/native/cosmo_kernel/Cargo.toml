@@ -1,0 +1,13 @@
+[package]
+name = "cosmo_kernel"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "cosmo_kernel"
+path = "src/lib.rs"
+
+[dependencies]
+serde = "1"
+serde_json = { version = "1", features = ["raw_value"] }

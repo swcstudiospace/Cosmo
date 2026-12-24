@@ -6,10 +6,12 @@ defmodule CosmoHost.Continuum.Driver do
     1. for `LAND`, resolve the evidence ref in the ledger *before*
        touching the node process — refuse without sending if it does
        not resolve;
-    2. send the event to the node's process;
-    3. if the machine's history did not grow, stop: a refusal, named
-       in the run record, never mirrored;
-    4. insert the transition row into the ledger;
+    2. inside the node's process (one transition at a time per node),
+       compute the next machine;
+    3. if the machine refused, stop: a refusal, named in the run
+       record, never mirrored;
+    4. insert the transition row into the ledger, with `seq` taken
+       from the next machine — if this fails the node does not move;
     5. publish the transition to the flow;
     6. persist the node's snapshot.
 
@@ -24,6 +26,12 @@ defmodule CosmoHost.Continuum.Driver do
 
   alias CosmoHost.Continuum
   alias CosmoHost.Continuum.{Flow, Ledger, Machine, Node}
+
+  @default_mirror %{
+    insert: &Ledger.insert_transition/5,
+    publish: &Flow.publish_transition/3,
+    snapshot: &Ledger.upsert_snapshot/3
+  }
 
   # ------------------------------------------------------------------
   # Receipts + graph registry
@@ -47,22 +55,48 @@ defmodule CosmoHost.Continuum.Driver do
 
   Returns `{:ok, record}`, `{:refused, why}` (evidence unresolved, or
   the machine refused — nothing was mirrored either way), or
-  `{:error, reason}` when a mirror step failed after the machine took
-  the transition (loud, never silent: the ledger row, if written,
-  stands, and the resume discipline republishes from it).
+  `{:error, reason}`. `{:error, {:snapshot_stale, node_id}}` means the
+  ledger is ahead of the node's snapshot and its rows do not replay,
+  so no seq can safely be assigned. `{:error, {:mirror_failed, event, reason}}` is
+  loud, never silent: if the ledger insert failed the node did not
+  move; if the publish or snapshot failed the ledger row stands, the
+  node has moved, and the resume discipline republishes from the row.
+
+  `opts[:mirror]` replaces any of the `:insert`, `:publish` and
+  `:snapshot` functions (test seam).
   """
-  def transition(node_id, event) do
+  @spec transition(String.t(), map(), keyword()) ::
+          {:ok, map()} | {:refused, String.t()} | {:error, term()}
+  def transition(node_id, event, opts \\ []) do
+    case transition_with_seq(node_id, event, opts) do
+      {:ok, record, _seq} -> {:ok, record}
+      other -> other
+    end
+  end
+
+  @doc """
+  `transition/3`, also returning the ledger `seq` assigned to this
+  very transition (reading the node afterwards could observe a later
+  one). Refusals and errors are those of `transition/3`.
+  """
+  @spec transition_with_seq(String.t(), map(), keyword()) ::
+          {:ok, map(), pos_integer()} | {:refused, String.t()} | {:error, term()}
+  def transition_with_seq(node_id, event, opts \\ []) do
     event = normalize_event(event)
+    mirror = Map.merge(@default_mirror, Keyword.get(opts, :mirror, %{}))
 
     with :ok <- land_precheck(event, node_id),
          {:ok, _pid} <- Node.ensure_node(node_id) do
-      case Node.send_event(node_id, event) do
-        {:ok, record} -> mirror(node_id, record, event)
-        {:refused, state} -> {:refused, "machine refused #{event["type"]} in state #{state}"}
+      case Node.transition(node_id, event, &mirror(mirror, node_id, event, &1, &2)) do
+        {:refused, state} ->
+          {:refused, "machine refused #{event["type"]} in state #{state}"}
+
+        {:error, {:snapshot_unavailable, _} = reason} ->
+          {:error, {:mirror_failed, event["type"], reason}}
+
+        result ->
+          result
       end
-    else
-      {:refused, _why} = refused -> refused
-      {:error, _} = error -> error
     end
   end
 
@@ -73,7 +107,9 @@ defmodule CosmoHost.Continuum.Driver do
   # anchored so a trailing newline cannot desync Driver from facade.
   defp currents_epoch?(node_id), do: CosmoHost.EventCurrents.epoch_node?(to_string(node_id))
 
-  defp currents_non_epoch_land?(node_id), do: String.starts_with?(to_string(node_id), "event-currents/") and not currents_epoch?(node_id)
+  defp currents_non_epoch_land?(node_id),
+    do:
+      String.starts_with?(to_string(node_id), "event-currents/") and not currents_epoch?(node_id)
 
   defp land_precheck(%{"type" => "LAND", "evidenceRef" => ref}, node_id) do
     cond do
@@ -85,9 +121,14 @@ defmodule CosmoHost.Continuum.Driver do
       # alone never lands an epoch, bypassable or not.
       currents_epoch?(node_id) ->
         case CosmoHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, ref) do
-          :bound -> :ok
-          :unreadable -> {:error, {:evidence_unreadable, node_id}}
-          :unbound -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
+          :bound ->
+            :ok
+
+          :unreadable ->
+            {:error, {:evidence_unreadable, node_id}}
+
+          :unbound ->
+            {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
         end
 
       true ->
@@ -100,20 +141,45 @@ defmodule CosmoHost.Continuum.Driver do
 
   defp land_precheck(_event, _node_id), do: :ok
 
-  defp mirror(node_id, record, event) do
-    machine = Node.machine(node_id)
+  # The commit function of one transition, run inside the node process.
+  # The ledger insert decides whether the node moves; after it, both
+  # the publish and the snapshot are attempted and the first failure
+  # is reported.
+  defp mirror(mirror, node_id, event, machine, record) do
     seq = length(Machine.history(machine))
     graph_id = Continuum.graph_of(node_id)
     evidence_ref = if record["event"] == "LAND", do: event["evidenceRef"] || "", else: ""
+    failed = &{:error, {:mirror_failed, record["event"], &1}}
 
-    with :ok <- Ledger.insert_transition(node_id, graph_id, seq, record, evidence_ref),
-         {:ok, _flow_seq} <- Flow.publish_transition(node_id, seq, record),
-         :ok <- Ledger.upsert_snapshot(node_id, graph_id, machine) do
-      {:ok, record}
-    else
-      {:error, reason} -> {:error, {:mirror_failed, record["event"], reason}}
-      other -> {:error, {:mirror_failed, record["event"], other}}
+    case attempt(fn -> mirror.insert.(node_id, graph_id, seq, record, evidence_ref) end) do
+      :ok ->
+        published = attempt(fn -> mirror.publish.(node_id, seq, record) end)
+        saved = attempt(fn -> mirror.snapshot.(node_id, graph_id, machine) end)
+
+        case {published, saved} do
+          {:ok, :ok} -> {:commit, {:ok, record, seq}}
+          {{:error, reason}, _} -> {:commit, failed.(reason)}
+          {:ok, {:error, reason}} -> {:commit, failed.(reason)}
+        end
+
+      {:error, reason} ->
+        {:abort, failed.(reason)}
     end
+  end
+
+  # A raise or call timeout in a mirror step must not take the node
+  # process (and its committed state) down with it.
+  defp attempt(step) do
+    case step.() do
+      :ok -> :ok
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, other}
+    end
+  rescue
+    error -> {:error, {:raised, Exception.message(error)}}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
   end
 
   # ------------------------------------------------------------------
@@ -168,7 +234,12 @@ defmodule CosmoHost.Continuum.Driver do
             drive_event!(node_id, raw_event)
           end)
 
-        machine = Node.machine(node_id)
+        machine =
+          case Node.read(node_id) do
+            {:ok, machine} -> machine
+            {:error, reason} -> raise "node #{node_id} unavailable: #{inspect(reason)}"
+          end
+
         :ok = Ledger.upsert_snapshot(node_id, Continuum.graph_of(node_id), machine)
 
         %{
@@ -213,31 +284,53 @@ defmodule CosmoHost.Continuum.Driver do
   # including checking the evidence leg before the machine for LAND.
   defp attempt_refusal!(node_id, event) do
     if event["type"] == "LAND" and currents_non_epoch_land?(node_id) do
-      %{"event" => event["type"], "refused" => true, "why" => "only epoch nodes LAND in event currents (#{node_id})"}
-    else if event["type"] == "LAND" and currents_epoch?(node_id) and
-             CosmoHost.EventCurrents.Checkpoint.checkpoint_bound_status(node_id, event["evidenceRef"]) == :unreadable do
-      raise RuntimeError, "evidence unreadable for #{node_id} (cannot prove refusal)"
-    else if event["type"] == "LAND" and currents_epoch?(node_id) and
-             not CosmoHost.EventCurrents.Checkpoint.checkpoint_bound?(node_id, event["evidenceRef"]) do
-      %{"event" => event["type"], "refused" => true, "why" => "no proven checkpoint bound to #{node_id} under this evidence ref"}
-    else if event["type"] == "LAND" and Ledger.resolve_evidence(event["evidenceRef"]) == :unresolvable do
-      %{"event" => event["type"], "refused" => true, "why" => "evidence ref does not resolve"}
+      %{
+        "event" => event["type"],
+        "refused" => true,
+        "why" => "only epoch nodes LAND in event currents (#{node_id})"
+      }
     else
-      case Node.send_event(node_id, event) do
-        {:refused, _state} ->
+      if event["type"] == "LAND" and currents_epoch?(node_id) and
+           CosmoHost.EventCurrents.Checkpoint.checkpoint_bound_status(
+             node_id,
+             event["evidenceRef"]
+           ) == :unreadable do
+        raise RuntimeError, "evidence unreadable for #{node_id} (cannot prove refusal)"
+      else
+        if event["type"] == "LAND" and currents_epoch?(node_id) and
+             not CosmoHost.EventCurrents.Checkpoint.checkpoint_bound?(
+               node_id,
+               event["evidenceRef"]
+             ) do
           %{
             "event" => event["type"],
             "refused" => true,
-            "why" => "machine refused (illegal transition or empty-evidence guard)"
+            "why" => "no proven checkpoint bound to #{node_id} under this evidence ref"
           }
+        else
+          if event["type"] == "LAND" and
+               Ledger.resolve_evidence(event["evidenceRef"]) == :unresolvable do
+            %{
+              "event" => event["type"],
+              "refused" => true,
+              "why" => "evidence ref does not resolve"
+            }
+          else
+            case Node.send_event(node_id, event) do
+              {:refused, _state} ->
+                %{
+                  "event" => event["type"],
+                  "refused" => true,
+                  "why" => "machine refused (illegal transition or empty-evidence guard)"
+                }
 
-        {:ok, _record} ->
-          raise RuntimeError,
-                "conformance violation: #{node_id} event #{event["type"]} was expected to be refused but LANDED"
+              {:ok, _record} ->
+                raise RuntimeError,
+                      "conformance violation: #{node_id} event #{event["type"]} was expected to be refused but LANDED"
+            end
+          end
+        end
       end
-    end
-    end
-    end
     end
   end
 

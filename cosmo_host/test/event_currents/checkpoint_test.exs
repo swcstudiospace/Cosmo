@@ -230,6 +230,15 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
     assert :ok = Checkpoint.monotonicity_check(nil, 0, 0)
   end
 
+  test "[PROPOSED] monotonicity: non-integer sequences are refused, never ordered by term" do
+    previous = %{"consumer_seq" => 100, "stream_seq" => 500}
+
+    for consumer_seq <- ["9999", nil, 140.0, :max] do
+      assert {:refused, why} = Checkpoint.monotonicity_check(previous, 100, consumer_seq)
+      assert why =~ "non-negative integers"
+    end
+  end
+
   test "[PROPOSED] monotonicity: a window that does not start at the predecessor's proven end is a silent gap, refused" do
     previous = %{"consumer_seq" => 100, "stream_seq" => 500}
     assert {:refused, why} = Checkpoint.monotonicity_check(previous, 105, 140)

@@ -1,6 +1,6 @@
 # Assembled-logic provenance (Q-1 vendoring)
 
-`OMEGA_PRIME.xml` in this directory is a **pinned copy** of the Bot's
+`COSMO.xml` in this directory is a **pinned copy** of the Bot's
 assembled logic, vendored into the component so the component is
 self-contained and the D-8 rollback clone (`~/workspace/Omega-Prime`)
 is never touched by seat generation.

@@ -2,9 +2,9 @@ name: host-ci
 
 # The merge gate for the Super Intelligence host (cosmo_host/).
 #
-# This is exactly how the host is verified on the estate server:
-# `mix test` and `cargo test` run in the host tree, nothing else
-# (see CosmoHost.KeptTools qua_gates_run). It exists because, until the
+# The host is verified as on the estate server (`mix test`, `cargo test`;
+# see CosmoHost.KeptTools qua_gates_run), and compiles without warnings and
+# passes clippy. It exists because, until the
 # Python shelving (2026-12-23), every CI gate on this repo served the
 # Python build and no job ran the host suite at all.
 #
@@ -19,6 +19,7 @@ name: host-ci
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -39,9 +40,9 @@ jobs:
       run:
         working-directory: cosmo_host
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: setup Elixir/OTP
-        uses: erlef/setup-beam@v1
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           elixir-version: "1.20.5"
           otp-version: "29"
@@ -57,6 +58,22 @@ jobs:
           mix local.hex --force
           mix local.rebar --force
           mix deps.get
+      - name: install sandbox (forge verification runs under bubblewrap)
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: compile without warnings
+        env:
+          MIX_ENV: test
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mix compile --warnings-as-errors
+      - name: security scan (sobelow)
+        env:
+          MIX_ENV: test
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mix sobelow --threshold medium --skip --exit medium
       - name: mix test
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
@@ -64,3 +81,13 @@ jobs:
       - name: cargo test
         working-directory: cosmo_host/native/cosmo_native
         run: cargo test
+      - name: cargo test (kernel twin)
+        working-directory: cosmo_host/native/cosmo_kernel
+        run: cargo test
+      - name: clippy
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup component add clippy
+          for crate in cosmo_native cosmo_kernel; do
+            (cd "native/$crate" && cargo clippy --all-targets -- -D warnings)
+          done

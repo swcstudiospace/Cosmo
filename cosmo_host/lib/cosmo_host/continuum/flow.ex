@@ -131,7 +131,7 @@ defmodule CosmoHost.Continuum.Flow do
   end
 
   def handle_call({:publish_transition, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, js_publish(conn, subject, Jason.encode!(payload)), state}
+    {:reply, encoded(payload, &js_publish(conn, subject, &1)), state}
   end
 
   def handle_call({:publish_event, _subject, _payload}, _from, %{conn: nil} = state) do
@@ -139,7 +139,7 @@ defmodule CosmoHost.Continuum.Flow do
   end
 
   def handle_call({:publish_event, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, js_publish(conn, subject, Jason.encode!(payload)), state}
+    {:reply, encoded(payload, &js_publish(conn, subject, &1)), state}
   end
 
   def handle_call({:publish_bridge_event, _subject, _payload}, _from, %{conn: nil} = state) do
@@ -147,7 +147,7 @@ defmodule CosmoHost.Continuum.Flow do
   end
 
   def handle_call({:publish_bridge_event, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, js_publish(conn, subject, Jason.encode!(payload), "KANBANOS_BRIDGE"), state}
+    {:reply, encoded(payload, &js_publish(conn, subject, &1, "KANBANOS_BRIDGE")), state}
   end
 
   def handle_call({:announce, _subject, _payload}, _from, %{conn: nil} = state) do
@@ -155,7 +155,7 @@ defmodule CosmoHost.Continuum.Flow do
   end
 
   def handle_call({:announce, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, Gnat.pub(conn, subject, Jason.encode!(payload)), state}
+    {:reply, encoded(payload, &Gnat.pub(conn, subject, &1)), state}
   end
 
   def handle_call({:subject_count, _subject}, _from, %{conn: nil} = state) do
@@ -203,6 +203,15 @@ defmodule CosmoHost.Continuum.Flow do
   # JetStream publish with ack: publish to the subject with an inbox
   # reply; the server's reply is the ack (`{"stream":…, "seq":…}`) or
   # an API error. A timeout or an error ack is a failed publish.
+  # An unencodable payload is the caller's error; it must not take down the
+  # connection every other publisher shares.
+  defp encoded(payload, publish) do
+    case Jason.encode(payload) do
+      {:ok, json} -> publish.(json)
+      {:error, reason} -> {:error, {:unencodable_payload, Exception.message(reason)}}
+    end
+  end
+
   defp js_publish(conn, subject, body, stream \\ @stream) do
     case Gnat.request(conn, subject, body, receive_timeout: 10_000) do
       {:ok, %{body: ack}} ->

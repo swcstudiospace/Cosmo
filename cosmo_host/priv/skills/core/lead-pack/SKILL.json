@@ -1,14 +1,14 @@
 {
   "schema_version": "1.0.0",
   "name": "lead-pack",
-  "description": "Run the desk Lead flow inside Omega Prime: claim intake, write tickets, dispatch to specialists, consolidate receipts into a report.",
+  "description": "Run the desk Lead flow inside Cosmo: claim intake, write tickets, dispatch to specialists, consolidate receipts into a report.",
   "id": "core/lead-pack",
   "pack": "core",
   "bots": [
     "bot-00-prime"
   ],
   "body": {
-    "content": "<content>\n# Lead pack\n\nRun the desk Lead flow inside Omega Prime: claim intake, write tickets, dispatch to\nspecialists, consolidate receipts into a report.\n</content>",
+    "content": "<content>\n# Lead pack\n\nRun the desk Lead flow inside Cosmo: claim intake, write tickets, dispatch to\nspecialists, consolidate receipts into a report.\n</content>",
     "when-to-use": "<when-to-use>\n## When to use\n\nAn operator ask arrives as intake (or backlog orders exist) and needs\nassignable tickets with verified outcomes. One pass handles a bounded batch;\nrepeat passes drain the queue.\n</when-to-use>",
     "ticket-shape": "<ticket-shape>\n## Ticket shape\n\n`{ticket_id, intake_id, ask, status}` where status is `dispatched`, `done`,\nor `blocked`. `ticket_id` is `t-<intake_id>`. Blocked tickets keep a `reason`.\n</ticket-shape>",
     "dispatch-rules": "<dispatch-rules>\n## Dispatch rules\n\n- Dispatch through the injected dispatcher only; without one, tickets go\n  `blocked` with reason `no dispatcher`. Never invent specialist work.\n- A dispatch without a receipt dict blocks the ticket; the order returns to\n  `open` so a later pass retries it.\n- Ack `done` only when the receipt validates; anything else returns the\n  order to `open`.\n</dispatch-rules>",
