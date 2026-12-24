@@ -102,7 +102,7 @@ defmodule CosmoHost.DataMesh.Registry do
       "domain" => valid_text!(attrs["domain"] || "", "domain"),
       "description" => valid_text!(attrs["description"] || "", "description"),
       "graph_id" => graph_id,
-      "registered_at" => valid_text!(attrs["registered_at"] || Continuum.iso_now(), "registered_at")
+      "registered_at" => valid_iso!(attrs["registered_at"] || Continuum.iso_now(), "registered_at")
     }
   end
 
@@ -112,8 +112,8 @@ defmodule CosmoHost.DataMesh.Registry do
   # than relying on lit() escaping alone (F-9/F-10).
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
     if String.contains?(segment, "/") or segment in [".", ".."] or
-         String.contains?(segment, "..") or
-         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
+         String.contains?(segment, "..") or String.ends_with?(segment, [".", "-"]) or
+         not Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, segment) do
       raise ArgumentError,
             "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
@@ -136,6 +136,15 @@ defmodule CosmoHost.DataMesh.Registry do
   end
 
   defp valid_text!(value, label), do: raise(ArgumentError, "invalid #{label} #{inspect(value)}: must be a string")
+
+  defp valid_iso!(value, label) do
+    text = valid_text!(value, label)
+
+    case DateTime.from_iso8601(text) do
+      {:ok, _, _} -> text
+      _ -> raise ArgumentError, "invalid #{label} #{inspect(value)}: must be ISO-8601"
+    end
+  end
 
   defp valid_version!(version) when is_integer(version) and version >= 1, do: Integer.to_string(version)
 
@@ -283,7 +292,11 @@ defmodule CosmoHost.DataMesh.Registry do
   end
 
   defp rebuild_product(row) when is_map(row) do
-    {:ok, product_row(row)}
+    if not is_binary(row["registered_at"]) or row["registered_at"] == "" do
+      {:error, "registered_at is required on a hand-built product row"}
+    else
+      {:ok, product_row(row)}
+    end
   rescue
     e in ArgumentError -> {:error, e.message}
   end
@@ -360,7 +373,7 @@ defmodule CosmoHost.DataMesh.Registry do
             "declared_at" => row["declared_at"]
           })
 
-        if rebuilt["contract_ref"] == ref and
+        if String.downcase(rebuilt["contract_ref"]) == String.downcase(ref) and
              rebuilt["contract_id"] == row["contract_id"] and
              rebuilt["product_id"] == row["product_id"] and
              rebuilt["dataset"] == row["dataset"] and
@@ -550,5 +563,5 @@ defmodule CosmoHost.DataMesh.Registry do
   # ------------------------------------------------------------------
 
   defp lit(nil), do: "NULL"
-  defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
+  defp lit(value), do: "'#{Ledger.esc(value)}'"
 end

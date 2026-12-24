@@ -243,11 +243,10 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     assert why =~ "expected"
   end
 
-  test "F-24/F-2: revoke failure surfaces after LAND, landed machine returned" do
+  test "F-24/F-2: revoke failure surfaces before LAND, machine unchanged" do
     m = active_machine()
     opts = fixed_guard(outcome(%{})) ++ [revoke_fun: fn _id -> {:error, :revoke_failed} end]
-    assert {:error, {:error, :revoke_failed}, landed} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
-    assert Machine.state(landed) == "landed"
+    assert {:error, {:error, :revoke_failed}, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
     assert Machine.state(m) == "active"
   end
 
@@ -670,11 +669,11 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     assert m["row_count"] == 4
   end
 
-  test "F-1/F-2: certify_and_land pass path returns revoke error tuple (landed) instead of raising" do
+  test "F-1/F-2: certify_and_land pass path returns revoke error tuple (not landed) instead of raising" do
     m = active_machine()
     opts = memory_seams() |> Keyword.put(:revoke_fun, fn _id -> {:error, :revoke_failed} end) |> Keyword.put(:at, "2026-12-24T00:00:00.000Z")
-    assert {:error, {:error, :revoke_failed}, landed} = Certifier.certify_and_land(m, input(), opts)
-    assert Machine.state(landed) == "landed"
+    assert {:error, {:error, :revoke_failed}, ^m} = Certifier.certify_and_land(m, input(), opts)
+    assert Machine.state(m) == "active"
   end
 
   test "F-3: invalid measurer row_count is dropped, never proof-bound; valid falls back to record_count" do

@@ -106,8 +106,8 @@ defmodule CosmoHost.DataMesh do
   # quotes, SQL metachars and ".." are refused at construction too.
   defp valid_segment!(segment, label) when is_binary(segment) and segment != "" do
     if String.contains?(segment, "/") or segment in [".", ".."] or
-         String.contains?(segment, "..") or
-         not Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, segment) do
+         String.contains?(segment, "..") or String.ends_with?(segment, [".", "-"]) or
+         not Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, segment) do
       raise ArgumentError,
             "invalid #{label} segment #{inspect(segment)}: must be a single segment without \"/\", whitespace, quotes, SQL metachars or \"..\""
     end
@@ -151,7 +151,8 @@ defmodule CosmoHost.DataMesh do
   # constructor alphabet; version parses from the final -v<n> (greedy).
   def valid_dataset_segment?(s) when is_binary(s) and s != "" do
     not String.contains?(s, "/") and s not in [".", ".."] and not String.contains?(s, "..") and
-      Regex.match?(~r/\A[^\s'";\\\x00-\x1F\x7F]+\z/, s)
+      not String.ends_with?(s, [".", "-"]) and
+      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, s)
   end
 
   def valid_dataset_segment?(_), do: false
@@ -391,6 +392,20 @@ defmodule CosmoHost.DataMesh do
   """
   def drive_machine(node_id, title, owner, events) do
     machine = Machine.new(node_id, title, owner)
+
+    land_event =
+      Enum.find(events, fn e ->
+        is_map(e) and (e["type"] || e[:type]) in ["LAND", :LAND]
+      end)
+
+    if land_event && not test_seams_allowed?() do
+      {:refused, land_event, machine}
+    else
+      drive_machine_events(machine, events)
+    end
+  end
+
+  defp drive_machine_events(machine, events) do
 
     Enum.reduce_while(events, {:ok, machine, []}, fn event, {:ok, m, records} ->
       event = Map.put_new(event, "at", Continuum.iso_now())
@@ -892,7 +907,7 @@ defmodule CosmoHost.DataMesh do
                       {:ok, record} ->
                         case revoke_checked(receipt_id) do
                           :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
-                          {:error, _} -> {:landed_cleanup_failed, record, %{"evidence_ref" => ref, "certification" => cert, "cleanup_failed" => true}}
+                          {:error, _} -> {:landed_cleanup_failed, record, %{"certification" => cert, "cleanup_failed" => true}}
                         end
 
                       other ->

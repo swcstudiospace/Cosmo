@@ -345,6 +345,9 @@ defmodule CosmoHost.DataMesh.Certifier do
   # could read that Agent and forge pass proofs.
   defp proof_secret do
     case Application.get_env(:cosmo_host, :data_mesh_certifier_secret) do
+      "data-mesh-test-certifier-secret" ->
+        if Mix.env() == :test, do: "data-mesh-test-certifier-secret", else: nil
+
       s when is_binary(s) and s != "" -> s
       _ -> nil
     end
@@ -724,7 +727,14 @@ defmodule CosmoHost.DataMesh.Certifier do
   end
 
   defp stamp_to_datetime(n) when is_integer(n) and n > 0 do
-    sec = if n > 100_000_000_000, do: div(n, 1000), else: n
+    sec =
+      cond do
+        n > 100_000_000_000_000_000 -> div(n, 1_000_000_000)
+        n > 100_000_000_000_000 -> div(n, 1_000_000)
+        n > 100_000_000_000 -> div(n, 1000)
+        true -> n
+      end
+
     {:ok, DateTime.from_unix!(sec)}
   rescue
     _ -> :error
@@ -909,6 +919,8 @@ defmodule CosmoHost.DataMesh.Certifier do
       "scorer_id" => @scorer_id,
       "verdict" => cert["verdict"],
       "evidence_refs" => evidence,
+      "data_hash" => detail["data_hash"],
+      "schema_hash" => detail["schema_sha256"],
       "scored_at" => valid_scored_at(cert["at"]),
       "supersedes" => nil
     }
@@ -1262,15 +1274,17 @@ defmodule CosmoHost.DataMesh.Certifier do
                   # send (as the live DataMesh.land/3 does after the
                   # Driver LAND), so a refused send leaves the
                   # single-use evidence retryable instead of destroyed.
-                  case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
-                    {:ok, landed, record} ->
-                      case consume_evidence(evidence_ref, opts) do
-                        :ok -> {:ok, landed, record}
-                        {:error, _} = e -> {:error, e, landed}
-                      end
+                  case consume_evidence(evidence_ref, opts) do
+                    {:error, _} = e ->
+                      {:error, e, machine}
 
-                    :refused ->
-                      {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                    :ok ->
+                      case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+                        {:ok, landed, record} -> {:ok, landed, record}
+
+                        :refused ->
+                          {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                      end
                   end
                 end
 
@@ -1337,7 +1351,7 @@ defmodule CosmoHost.DataMesh.Certifier do
         {:ok, exp} ->
           # F-11: a present cited hash that disagrees refuses even if the
           # expected hash appears somewhere in evidence_refs.
-          if (is_binary(cited) and normalize_hash(cited) != exp) or exp not in refs do
+          if (not is_binary(cited)) or normalize_hash(cited) != exp or exp not in refs do
             "evidence outcome is not bound to the expected #{label} #{exp}"
           end
       end

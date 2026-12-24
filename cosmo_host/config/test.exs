@@ -28,7 +28,9 @@ config :cosmo_host, :data_mesh_allow_test_seams, true
 # Durable test-only certifier proof secret: production must supply
 # DATA_MESH_CERTIFIER_SECRET; without a durable secret the certifier
 # fails closed (self-scored, never verifier-stamped).
-config :cosmo_host, :data_mesh_certifier_secret, "data-mesh-test-certifier-secret"
+config :cosmo_host, :data_mesh_certifier_secret,
+  System.get_env("DATA_MESH_CERTIFIER_SECRET") ||
+    Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
 config :cosmo_host, CosmoHost.Continuum.Flow, enabled: false
 config :cosmo_host, CosmoHost.Continuum.Reconciler, enabled: false
 

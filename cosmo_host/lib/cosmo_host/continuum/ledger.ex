@@ -128,7 +128,9 @@ defmodule CosmoHost.Continuum.Ledger do
     end)
   end
 
-  def esc(value), do: esc(to_string(value))
+  def esc(value) when is_atom(value) or is_number(value), do: esc(to_string(value))
+  def esc(value) when is_list(value), do: value |> inspect() |> esc()
+  def esc(_value), do: ""
 
   @doc """
   Whether `receipt_id` is a single safe path/SQL segment: non-empty,
@@ -140,13 +142,14 @@ defmodule CosmoHost.Continuum.Ledger do
   def valid_receipt_id?(receipt_id) when is_binary(receipt_id) do
     byte_size(receipt_id) >= 1 and byte_size(receipt_id) <= 128 and
       not String.contains?(receipt_id, "..") and
-      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, receipt_id)
+      not String.ends_with?(receipt_id, [".", "-"]) and
+      Regex.match?(~r/\A[A-Za-z0-9_][A-Za-z0-9._-]*\z/, receipt_id)
   end
 
   def valid_receipt_id?(_), do: false
 
   defp lit(nil), do: "NULL"
-  defp lit(value), do: "'#{esc(to_string(value))}'"
+  defp lit(value), do: "'#{esc(value)}'"
 
   # ------------------------------------------------------------------
   # Graph registry + receipts (SPEC §5)
@@ -171,12 +174,20 @@ defmodule CosmoHost.Continuum.Ledger do
 
   @doc "Seed (or re-seed) an evidence receipt — the reference driver's delete + insert."
   def seed_receipt(receipt_id, tool, outcome, detail, correlation \\ "") do
-    if not valid_receipt_id?(receipt_id) do
-      {:error, :invalid_receipt_id}
-    else
-      seed_receipt_checked(receipt_id, tool, outcome, detail, correlation)
+    cond do
+      not valid_receipt_id?(receipt_id) ->
+        {:error, :invalid_receipt_id}
+
+      not Enum.all?([tool, outcome, detail, correlation], &seedable?/1) ->
+        {:error, :invalid_receipt_fields}
+
+      true ->
+        seed_receipt_checked(receipt_id, tool, outcome, detail, correlation)
     end
   end
+
+  defp seedable?(v) when is_binary(v) or is_number(v) or is_atom(v), do: true
+  defp seedable?(_), do: false
 
   defp seed_receipt_checked(receipt_id, tool, outcome, detail, correlation) do
     with :ok <- exec("DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}") do

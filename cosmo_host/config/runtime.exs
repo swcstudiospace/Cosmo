@@ -31,6 +31,14 @@ if config_env() in [:dev, :prod] do
   if secret = System.get_env("DATA_MESH_CERTIFIER_SECRET") do
     config :cosmo_host, :data_mesh_certifier_secret, secret
   end
+
+  if token = System.get_env("DATA_MESH_LAND_TOKEN") do
+    config :cosmo_host, :data_mesh_land_token, token
+  end
+
+  if token = System.get_env("DATA_MESH_REGISTRAR_TOKEN") do
+    config :cosmo_host, :data_mesh_registrar_token, token
+  end
 end
 
 config :cosmo_host, CosmoHostWeb.Endpoint,
