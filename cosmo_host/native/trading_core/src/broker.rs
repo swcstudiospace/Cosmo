@@ -252,6 +252,17 @@ impl PaperBroker {
         let fill_id = format!("fill-{fill_seq}");
         let transaction_id = format!("tx-{fill_seq}");
 
+        // Precompute every post-ledger value before posting, so an
+        // overflow cannot leave a half-applied fill behind.
+        let new_total_fees = self
+            .total_fees
+            .checked_add(fee)
+            .map_err(|e| reject("arithmetic", e))?;
+        let new_next_fill = self
+            .next_fill
+            .checked_add(1)
+            .ok_or_else(|| reject("arithmetic", "fill sequence overflow".to_string()))?;
+
         let realized_pnl = match intent.side {
             Side::Buy => {
                 let total_cost = notional
@@ -266,8 +277,26 @@ impl PaperBroker {
                         ),
                     ));
                 }
-                // Post first, mutate after — a ledger rejection must
-                // never leave a half-applied fill behind.
+                // Precompute all post-ledger values, then post, then
+                // mutate — no failure after the ledger commits.
+                let cash_posting = Decimal::ZERO
+                    .checked_sub(total_cost)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let new_cash = self
+                    .cash
+                    .checked_sub(total_cost)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let (existing_qty, existing_cost) = self
+                    .positions
+                    .get(&intent.instrument)
+                    .map(|p| (p.quantity, p.cost_basis))
+                    .unwrap_or((Decimal::ZERO, Decimal::ZERO));
+                let new_quantity = existing_qty
+                    .checked_add(intent.quantity)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let new_cost_basis = existing_cost
+                    .checked_add(notional)
+                    .map_err(|e| reject("arithmetic", e))?;
                 self.ledger
                     .append_transaction(
                         &transaction_id,
@@ -275,9 +304,7 @@ impl PaperBroker {
                         vec![
                             Posting {
                                 account: Account::Cash,
-                                amount: Decimal::ZERO
-                                    .checked_sub(total_cost)
-                                    .map_err(|e| reject("arithmetic", e))?,
+                                amount: cash_posting,
                                 instrument: None,
                             },
                             Posting {
@@ -293,10 +320,7 @@ impl PaperBroker {
                         ],
                     )
                     .map_err(|e| reject("ledger", e))?;
-                self.cash = self
-                    .cash
-                    .checked_sub(total_cost)
-                    .map_err(|e| reject("arithmetic", e))?;
+                self.cash = new_cash;
                 let position =
                     self.positions
                         .entry(intent.instrument.clone())
@@ -304,14 +328,8 @@ impl PaperBroker {
                             quantity: Decimal::ZERO,
                             cost_basis: Decimal::ZERO,
                         });
-                position.quantity = position
-                    .quantity
-                    .checked_add(intent.quantity)
-                    .map_err(|e| reject("arithmetic", e))?;
-                position.cost_basis = position
-                    .cost_basis
-                    .checked_add(notional)
-                    .map_err(|e| reject("arithmetic", e))?;
+                position.quantity = new_quantity;
+                position.cost_basis = new_cost_basis;
                 Decimal::ZERO
             }
             Side::Sell => {
@@ -362,8 +380,22 @@ impl PaperBroker {
                 let realized = notional
                     .checked_sub(cost_removed)
                     .map_err(|e| reject("arithmetic", e))?;
-                // Post to the ledger *before* mutating broker state, so
-                // a ledger rejection can never leave a half-applied fill.
+                // Precompute all post-ledger values, then post, then
+                // mutate — no failure after the ledger commits.
+                let inventory_posting = Decimal::ZERO
+                    .checked_sub(cost_removed)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let realized_posting = Decimal::ZERO
+                    .checked_sub(realized)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let new_cash = self
+                    .cash
+                    .checked_add(proceeds)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let new_realized_pnl = self
+                    .realized_pnl
+                    .checked_add(realized)
+                    .map_err(|e| reject("arithmetic", e))?;
                 self.ledger
                     .append_transaction(
                         &transaction_id,
@@ -376,9 +408,7 @@ impl PaperBroker {
                             },
                             Posting {
                                 account: Account::Inventory,
-                                amount: Decimal::ZERO
-                                    .checked_sub(cost_removed)
-                                    .map_err(|e| reject("arithmetic", e))?,
+                                amount: inventory_posting,
                                 instrument: Some(intent.instrument.clone()),
                             },
                             Posting {
@@ -388,37 +418,26 @@ impl PaperBroker {
                             },
                             Posting {
                                 account: Account::RealizedPnl,
-                                amount: Decimal::ZERO
-                                    .checked_sub(realized)
-                                    .map_err(|e| reject("arithmetic", e))?,
+                                amount: realized_posting,
                                 instrument: None,
                             },
                         ],
                     )
                     .map_err(|e| reject("ledger", e))?;
-                self.cash = self
-                    .cash
-                    .checked_add(proceeds)
-                    .map_err(|e| reject("arithmetic", e))?;
+                self.cash = new_cash;
                 if remaining_qty.is_zero() {
                     self.positions.remove(&intent.instrument);
                 } else if let Some(position) = self.positions.get_mut(&intent.instrument) {
                     position.quantity = remaining_qty;
                     position.cost_basis = remaining_cost;
                 }
-                self.realized_pnl = self
-                    .realized_pnl
-                    .checked_add(realized)
-                    .map_err(|e| reject("arithmetic", e))?;
+                self.realized_pnl = new_realized_pnl;
                 realized
             }
         };
 
-        self.total_fees = self
-            .total_fees
-            .checked_add(fee)
-            .map_err(|e| reject("arithmetic", e))?;
-        self.next_fill += 1;
+        self.total_fees = new_total_fees;
+        self.next_fill = new_next_fill;
 
         Ok(Fill {
             fill_id,
@@ -579,6 +598,60 @@ mod tests {
             .execute(&intent(Side::Sell, "1", 1), &tick("PLUME", "10", 10))
             .unwrap_err();
         assert_eq!(err.code, "insufficient_position");
+    }
+
+    #[test]
+    fn overflowing_second_buy_is_rejected_without_state_change() {
+        let mut broker = broker();
+        // Largest quantity whose scaled value fits i128, at the smallest
+        // positive price so the first buy easily fits the cash.
+        let huge = "170141183460469231731";
+        broker
+            .execute(
+                &intent(Side::Buy, huge, 1),
+                &tick("PLUME", "0.000000000000000001", 10),
+            )
+            .unwrap();
+        let cash_before = broker.cash();
+        let entries_before = broker.ledger.entries.len();
+        // Quantity addition would overflow — after the ledger post in
+        // the old code. It must now fail before any state moves.
+        let err = broker
+            .execute(
+                &intent(Side::Buy, huge, 2),
+                &tick("PLUME", "0.000000000000000001", 20),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "arithmetic");
+        assert_eq!(broker.cash(), cash_before);
+        assert_eq!(broker.ledger.entries.len(), entries_before);
+        assert_eq!(broker.position_quantity("PLUME").to_string(), huge);
+    }
+
+    #[test]
+    fn overflowing_second_sell_is_rejected_without_state_change() {
+        let mut broker = broker();
+        let huge_price = "170141183460469231731";
+        broker
+            .execute(&intent(Side::Buy, "1", 1), &tick("PLUME", "1", 10))
+            .unwrap();
+        broker
+            .execute(&intent(Side::Sell, "1", 2), &tick("PLUME", huge_price, 20))
+            .unwrap();
+        broker
+            .execute(&intent(Side::Buy, "1", 3), &tick("PLUME", "1", 30))
+            .unwrap();
+        let cash_before = broker.cash();
+        let entries_before = broker.ledger.entries.len();
+        // Cash/realised-PnL addition would overflow — after the ledger
+        // post in the old code. It must now fail before any state moves.
+        let err = broker
+            .execute(&intent(Side::Sell, "1", 4), &tick("PLUME", huge_price, 40))
+            .unwrap_err();
+        assert_eq!(err.code, "arithmetic");
+        assert_eq!(broker.cash(), cash_before);
+        assert_eq!(broker.ledger.entries.len(), entries_before);
+        assert_eq!(broker.position_quantity("PLUME").to_string(), "1");
     }
 
     #[test]

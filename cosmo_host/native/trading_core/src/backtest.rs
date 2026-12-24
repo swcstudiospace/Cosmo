@@ -283,11 +283,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         .collect::<Option<Vec<_>>>()
         .ok_or("internal error: an order outcome was never resolved")?;
 
-    let final_report = broker.report(&latest_prices).or_else(|_| {
-        // No ticks at all (or no position): report against an empty
-        // price map; a held position without a price is an error above.
-        broker.report(&BTreeMap::new())
-    })?;
+    let final_report = broker.report(&latest_prices)?;
 
     let canonical = serde_json::json!({
         "spec": spec,

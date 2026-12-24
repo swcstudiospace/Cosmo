@@ -153,7 +153,7 @@ fn mul_div(a: i128, b: i128, d: i128) -> Option<i128> {
     }
     let negative = ((a < 0) != (b < 0)) != (d < 0);
     let divisor = d.unsigned_abs();
-    if divisor >= (1u128 << 127) {
+    if divisor > (1u128 << 127) {
         return None;
     }
     // 256-bit product of the magnitudes, as (high, low) u128 halves.
@@ -186,8 +186,16 @@ fn mul_div(a: i128, b: i128, d: i128) -> Option<i128> {
             }
         }
     }
-    if quotient_overflow || quotient > i128::MAX as u128 {
+    let limit = if negative {
+        1u128 << 127
+    } else {
+        i128::MAX as u128
+    };
+    if quotient_overflow || quotient > limit {
         return None;
+    }
+    if negative && quotient == (1u128 << 127) {
+        return Some(i128::MIN);
     }
     let magnitude = quotient as i128;
     Some(if negative { -magnitude } else { magnitude })
@@ -281,6 +289,26 @@ mod tests {
             .mul_ratio(10_010, 10_000)
             .unwrap();
         assert_eq!(slipped.to_string(), "100.1");
+    }
+
+    #[test]
+    fn mul_div_yields_exact_i128_min_results() {
+        // Quotient magnitude 2^127 with a negative sign is i128::MIN.
+        assert_eq!(
+            Decimal(i128::MIN)
+                .checked_mul(Decimal::from_i64(1))
+                .unwrap(),
+            Decimal(i128::MIN)
+        );
+        // A divisor of i128::MIN (magnitude 2^127) is representable.
+        assert_eq!(
+            Decimal::proportional(Decimal(i128::MIN), Decimal(1), Decimal(i128::MIN)).unwrap(),
+            Decimal(1)
+        );
+        // The same magnitude with a positive sign still overflows.
+        assert!(Decimal(i128::MIN)
+            .checked_mul(Decimal::from_i64(-1))
+            .is_err());
     }
 
     #[test]
