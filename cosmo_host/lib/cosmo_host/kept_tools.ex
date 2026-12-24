@@ -371,7 +371,9 @@ defmodule CosmoHost.KeptTools do
   def jsonable(value), do: inspect(value)
 
   defp jsonable_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
-  defp jsonable_key(key) when is_atom(key), do: key |> to_string() |> SafeText.sanitize_binary()
+  # Atom.to_string/1 (not to_string/1): to_string(nil) == "" would
+  # collapse a nil key onto an empty-string key.
+  defp jsonable_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
 
   defp jsonable_key(key) do
     to_string(key)

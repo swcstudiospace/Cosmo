@@ -303,6 +303,22 @@ defmodule CosmoHost.StructuredOutputTest do
     assert Enum.sort(Map.values(value)) == [1, 2]
   end
 
+  test "jsonable keeps a nil key distinct from an empty-string key in either order" do
+    for value <- [KeptTools.jsonable(%{nil => "nil-val", "" => "empty-val"}), KeptTools.jsonable(%{"" => "empty-val", nil => "nil-val"})] do
+      assert map_size(value) == 2
+      assert Enum.sort(Map.values(value)) == ["empty-val", "nil-val"]
+      assert value["nil"] == "nil-val"
+      assert value[""] == "empty-val"
+    end
+  end
+
+  test "SafeText collapses a nested composite over the cumulative budget" do
+    leaf = String.duplicate("s", 500)
+    inner = List.duplicate(leaf, 100)
+    huge = List.duplicate(inner, 100)
+    assert CosmoHost.SafeText.reason(huge) == "tool error"
+  end
+
   test "a raising served tool is enveloped as an error, not escaped" do
     # lead_doctor deadlines add the arg to an integer: a string raises.
     assert {:error, envelope} = KeptTools.run("lead_doctor", %{"deadline_ms" => "soon"})

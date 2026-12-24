@@ -131,6 +131,10 @@ defmodule CosmoHost.DispatchTest do
     declared = ~s(<?xml version="1.0" encoding="UTF-16"?><prompt/>)
     assert {:error, why2} = Dispatch.canonicalize_result(declared)
     assert why2 =~ "utf-16"
+
+    # encoding="..." in the body is not a declaration.
+    body = ~s(<?xml version="1.0"?><prompt encoding="UTF-16"><raw>x</raw></prompt>)
+    assert is_binary(Dispatch.canonicalize(body))
   end
 
   test "canonicalize uses the local component of {uri, local} names even for a short URI" do
@@ -234,6 +238,10 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{bad => "y"})
     assert why =~ "key"
     assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => <<0xFF>>})
+    assert {:error, why} = Dispatch.xml_tool_envelope({:not, :a, :tool}, %{"x" => "y"})
+    assert why =~ "tool name"
+    assert {:error, why} = Dispatch.xml_tool_envelope(self(), %{"x" => "y"})
+    assert why =~ "tool name"
   end
 
   test "the event envelope renders non-ASCII payloads" do

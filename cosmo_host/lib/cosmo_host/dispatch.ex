@@ -655,7 +655,8 @@ defmodule CosmoHost.Dispatch do
     # id/seq, so an unrepresentable tool/payload is a named
     # refusal ({:error, _} naming the field/character), not an
     # opaque parse_ok failure discovered downstream.
-    with :ok <- check_representable(to_string(tool), "tool name"),
+    with {:ok, tool_name} <- tool_name(tool),
+         :ok <- check_representable(tool_name, "tool name"),
          :ok <- check_value(payload, "tool payload") do
       # dispatch_id is strong-random (64-bit) per invocation — the
       # cross-node dedup key. seq is monotonic within this node
@@ -667,6 +668,15 @@ defmodule CosmoHost.Dispatch do
       seq = System.unique_integer([:positive, :monotonic])
       xml_event_envelope(dispatch_id, tool, "omega-host", seq, now_iso(), payload)
     end
+  end
+
+  # to_string/1 raises Protocol.UndefinedError for terms without a
+  # String.Chars implementation (tuples, pids, ...); direct callers
+  # get the documented {:error, reason} instead of a raise.
+  defp tool_name(tool) do
+    {:ok, to_string(tool)}
+  rescue
+    _ -> {:error, "tool name is not representable as text: #{SafeText.bounded_inspect(tool)}"}
   end
 
   # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
@@ -780,7 +790,15 @@ defmodule CosmoHost.Dispatch do
       |> String.trim_leading()
       |> then(fn trimmed ->
         if xml_declaration?(trimmed) do
-          case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, trimmed) do
+          # Only the declaration itself (up to "?>"): an
+          # encoding="..." later in the body is not a declaration.
+          decl =
+            case String.split(trimmed, "?>", parts: 2) do
+              [decl, _rest] -> decl
+              _ -> trimmed
+            end
+
+          case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, decl) do
             [_, enc] -> enc |> String.trim() |> String.downcase()
             _ -> nil
           end

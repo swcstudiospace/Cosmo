@@ -56,8 +56,8 @@ defmodule CosmoHost.SafeText do
   end
 
   def reason(reason) when is_tuple(reason) or is_list(reason) do
-    case render_safe(reason, 0) do
-      {:ok, text} -> text |> sanitize_binary() |> String.slice(0, @max_len)
+    case render_safe(reason, 0, @max_bytes) do
+      {:ok, text, _remaining} -> text |> sanitize_binary() |> String.slice(0, @max_len)
       :unsafe -> unsafe(reason)
     end
   end
@@ -67,39 +67,46 @@ defmodule CosmoHost.SafeText do
   # A composite is renderable only if every leaf is a safe reason
   # (bounded, shallow, small); one unsafe leaf fails the whole
   # composite closed — individual leaves are never cherry-picked.
-  defp render_safe(_term, depth) when depth > 3, do: :unsafe
-  defp render_safe(term, _depth) when is_binary(term), do: {:ok, bounded_text(term)}
+  # `budget` is the cumulative remaining byte budget for rendered
+  # text (mirroring bounded_inspect/2's truncate_value/3): every
+  # leaf, separator and keyword key deducts from it, and exceeding
+  # it fails the whole composite closed (:unsafe) instead of
+  # materialising up to per-level/per-leaf maxima multiplied
+  # together (e.g. 100 x 100 x 100 leaves of 500 chars).
+  defp render_safe(_term, depth, _budget) when depth > 3, do: :unsafe
+  defp render_safe(term, _depth, budget) when is_binary(term), do: bounded_leaf(bounded_text(term), budget)
 
-  defp render_safe(term, _depth) when is_atom(term),
-    do: {:ok, term |> Atom.to_string() |> bounded_text()}
+  defp render_safe(term, _depth, budget) when is_atom(term),
+    do: bounded_leaf(term |> Atom.to_string() |> bounded_text(), budget)
 
-  defp render_safe(term, _depth) when is_integer(term), do: {:ok, Integer.to_string(term)}
+  defp render_safe(term, _depth, budget) when is_integer(term),
+    do: bounded_leaf(Integer.to_string(term), budget)
 
-  defp render_safe(term, _depth) when is_float(term) do
+  defp render_safe(term, _depth, budget) when is_float(term) do
     <<_sign::1, exp::11, _frac::52>> = <<term::float>>
-    if exp == 2047, do: :unsafe, else: {:ok, inspect(term)}
+    if exp == 2047, do: :unsafe, else: bounded_leaf(inspect(term), budget)
   end
 
-  defp render_safe(%_{} = term, _depth) do
+  defp render_safe(%_{} = term, _depth, budget) do
     if match?(%{__exception__: true}, term) do
-      {:ok, term |> Exception.message() |> bounded_text()}
+      bounded_leaf(term |> Exception.message() |> bounded_text(), budget)
     else
       :unsafe
     end
   end
 
-  defp render_safe({:error, inner}, depth), do: render_safe(inner, depth + 1)
-  defp render_safe({:refused, inner}, depth), do: render_safe(inner, depth + 1)
+  defp render_safe({:error, inner}, depth, budget), do: render_safe(inner, depth + 1, budget)
+  defp render_safe({:refused, inner}, depth, budget), do: render_safe(inner, depth + 1, budget)
 
-  defp render_safe(term, depth) when is_tuple(term) do
+  defp render_safe(term, depth, budget) when is_tuple(term) do
     case Tuple.to_list(term) do
       [] -> :unsafe
       elems when tuple_size(term) > @max_parts -> :unsafe
-      elems -> render_all(elems, depth, ": ")
+      elems -> render_all(elems, depth, ": ", budget)
     end
   end
 
-  defp render_safe(term, depth) when is_list(term) do
+  defp render_safe(term, depth, budget) when is_list(term) do
     case proper_length(term, 0) do
       :unsafe ->
         :unsafe
@@ -109,37 +116,57 @@ defmodule CosmoHost.SafeText do
 
       {:ok, _n} ->
         if Keyword.keyword?(term),
-          do: render_keyword(term, depth),
-          else: render_all(term, depth, "; ")
+          do: render_keyword(term, depth, budget),
+          else: render_all(term, depth, "; ", budget)
     end
   end
 
-  defp render_safe(_term, _depth), do: :unsafe
+  defp render_safe(_term, _depth, _budget), do: :unsafe
 
-  defp render_all(elems, depth, sep) do
+  defp bounded_leaf(text, budget) do
+    size = byte_size(text)
+    if size > budget, do: :unsafe, else: {:ok, text, budget - size}
+  end
+
+  defp render_all(elems, depth, sep, budget) do
     elems
-    |> Enum.reduce_while({:ok, []}, fn elem, {:ok, acc} ->
-      case render_safe(elem, depth + 1) do
-        {:ok, text} -> {:cont, {:ok, [text | acc]}}
-        :unsafe -> {:halt, :unsafe}
+    |> Enum.reduce_while({:ok, [], budget, true}, fn elem, {:ok, acc, remaining, first?} ->
+      sep_cost = if first?, do: 0, else: byte_size(sep)
+
+      if sep_cost > remaining do
+        {:halt, :unsafe}
+      else
+        case render_safe(elem, depth + 1, remaining - sep_cost) do
+          {:ok, text, rem} -> {:cont, {:ok, [text | acc], rem, false}}
+          :unsafe -> {:halt, :unsafe}
+        end
       end
     end)
     |> case do
-      {:ok, texts} -> {:ok, texts |> Enum.reverse() |> Enum.join(sep)}
+      {:ok, texts, remaining, _first?} -> {:ok, texts |> Enum.reverse() |> Enum.join(sep), remaining}
       :unsafe -> :unsafe
     end
   end
 
-  defp render_keyword(pairs, depth) do
+  defp render_keyword(pairs, depth, budget) do
+    sep = "; "
+
     pairs
-    |> Enum.reduce_while({:ok, []}, fn {k, v}, {:ok, acc} ->
-      case render_safe(v, depth + 1) do
-        {:ok, text} -> {:cont, {:ok, ["#{k}: #{text}" | acc]}}
-        :unsafe -> {:halt, :unsafe}
+    |> Enum.reduce_while({:ok, [], budget, true}, fn {k, v}, {:ok, acc, remaining, first?} ->
+      key_text = "#{k}: "
+      cost = byte_size(key_text) + if(first?, do: 0, else: byte_size(sep))
+
+      if cost > remaining do
+        {:halt, :unsafe}
+      else
+        case render_safe(v, depth + 1, remaining - cost) do
+          {:ok, text, rem} -> {:cont, {:ok, [key_text <> text | acc], rem, false}}
+          :unsafe -> {:halt, :unsafe}
+        end
       end
     end)
     |> case do
-      {:ok, texts} -> {:ok, texts |> Enum.reverse() |> Enum.join("; ")}
+      {:ok, texts, remaining, _first?} -> {:ok, texts |> Enum.reverse() |> Enum.join(sep), remaining}
       :unsafe -> :unsafe
     end
   end
