@@ -1,0 +1,189 @@
+defmodule CosmoHost.Trading.Reports do
+  @moduledoc """
+  Read-first status/report surfaces for the Cosmo Trading
+  Component (build plan §4.10, W5 integration).
+
+  Four surfaces — component status, risk report, backtest
+  results, lessons list — each a pure function from a
+  host-assembled snapshot map to a structured result map, rendered
+  through the host's structured-output envelope
+  (`CosmoHost.Dispatch.xml_tool_envelope/2`), the same hook the
+  served tools pass through, so component outputs carry the same
+  JSON + XML-twin shape as every other served output.
+
+  Read-first by construction: this module has no action surface.
+  Nothing here starts or stops the component, changes a limit,
+  chooses the live gate policy, or promotes a strategy. The live
+  gate policy (`trust_all` vs `paper_only`) is reported as its
+  current state — `undecided` until the owner rules (W5 carry
+  (b)); this module never decides it.
+
+  Paper only: every surface states `"mode" => "paper"`.
+  """
+
+  alias CosmoHost.Dispatch
+
+  @surfaces %{
+    component_status: "trading_component_status",
+    risk_report: "trading_risk_report",
+    backtest_results: "trading_backtest_results",
+    lessons_list: "trading_lessons_list"
+  }
+
+  @doc """
+  Component status: mode, key posture, live gate policy state,
+  lesson count and halt state, from the snapshot's `:status` map.
+  """
+  def component_status(snapshot) when is_map(snapshot) do
+    status = Map.get(snapshot, :status, %{})
+
+    envelop(:component_status, %{
+      "surface" => "component_status",
+      "mode" => "paper",
+      "key_posture" => %{
+        "source" => string_field(status, :key_source, "dev_default"),
+        "fingerprint" => string_field(status, :key_fingerprint, ""),
+        "is_dev_default" => Map.get(status, :key_is_dev_default, true)
+      },
+      "live_gate_policy" => string_field(status, :live_gate_policy, "undecided"),
+      "lessons" => integer_field(status, :lessons, 0),
+      "halts_active" => integer_field(status, :halts_active, 0)
+    })
+  end
+
+  @doc """
+  Risk report: the standing paper limits as enforced by the
+  governor, current halt state, and halt receipt counts by kind,
+  from the snapshot's `:risk` map.
+  """
+  def risk_report(snapshot) when is_map(snapshot) do
+    risk = Map.get(snapshot, :risk, %{})
+
+    envelop(:risk_report, %{
+      "surface" => "risk_report",
+      "mode" => "paper",
+      "limits" => %{
+        "max_position_pct" => number_field(risk, :max_position_pct, 2),
+        "daily_loss_halt_pct" => number_field(risk, :daily_loss_halt_pct, 2),
+        "max_drawdown_halt_pct" => number_field(risk, :max_drawdown_halt_pct, 10)
+      },
+      "halts_active" => integer_field(risk, :halts_active, 0),
+      "receipts_by_kind" => string_map_field(risk, :receipts_by_kind)
+    })
+  end
+
+  @doc """
+  Backtest results: one entry per run in the snapshot's
+  `:backtests` list. A run is only reported with both its
+  reproducibility hash and its input archive hash — a result
+  without lineage is not a result.
+  """
+  def backtest_results(snapshot) when is_map(snapshot) do
+    runs =
+      snapshot
+      |> Map.get(:backtests, [])
+      |> Enum.filter(&is_map/1)
+      |> Enum.map(fn run ->
+        %{
+          "run_hash" => string_field(run, :run_hash, ""),
+          "input_archive_sha256" => string_field(run, :input_archive_sha256, ""),
+          "fills" => integer_field(run, :fills, 0),
+          "lessons_captured" => integer_field(run, :lessons_captured, 0)
+        }
+      end)
+      |> Enum.reject(fn run -> run["run_hash"] == "" or run["input_archive_sha256"] == "" end)
+
+    envelop(:backtest_results, %{
+      "surface" => "backtest_results",
+      "mode" => "paper",
+      "runs" => runs
+    })
+  end
+
+  @doc """
+  Lessons list: one entry per lesson in the snapshot's `:lessons`
+  list, each carrying its evidence run id and provenance origin.
+  Entries without a run id are dropped — an evidence-less entry
+  is logging, not a lesson.
+  """
+  def lessons_list(snapshot) when is_map(snapshot) do
+    lessons =
+      snapshot
+      |> Map.get(:lessons, [])
+      |> Enum.filter(&is_map/1)
+      |> Enum.map(fn lesson ->
+        %{
+          "lesson_id" => string_field(lesson, :lesson_id, ""),
+          "instrument" => string_field(lesson, :instrument, ""),
+          "regime" => string_field(lesson, :regime, ""),
+          "origin" => string_field(lesson, :origin, ""),
+          "confidence_bps" => integer_field(lesson, :confidence_bps, 0),
+          "run_id" => string_field(lesson, :run_id, "")
+        }
+      end)
+      |> Enum.reject(fn lesson -> lesson["lesson_id"] == "" or lesson["run_id"] == "" end)
+
+    envelop(:lessons_list, %{
+      "surface" => "lessons_list",
+      "mode" => "paper",
+      "lessons" => lessons
+    })
+  end
+
+  # Wrap a surface result in the structured-output envelope shape
+  # the served tools use: the result map plus its XML twin. If the
+  # payload cannot be rendered, the envelope still ships with a
+  # minimal renderable result naming the failure — output never
+  # escapes unshaped.
+  defp envelop(surface, result) do
+    tool = Map.fetch!(@surfaces, surface)
+
+    case Dispatch.xml_tool_envelope(tool, result) do
+      {:ok, xml} ->
+        %{"tool" => tool, "ok" => true, "result" => result, "xml" => xml}
+
+      {:error, reason} ->
+        fallback = %{
+          "surface" => Atom.to_string(surface),
+          "mode" => "paper",
+          "envelope_error" => reason
+        }
+
+        case Dispatch.xml_tool_envelope(tool, fallback) do
+          {:ok, xml} -> %{"tool" => tool, "ok" => false, "result" => fallback, "xml" => xml}
+          {:error, _} -> %{"tool" => tool, "ok" => false, "result" => fallback, "xml" => ""}
+        end
+    end
+  end
+
+  defp string_field(map, key, default) do
+    case Map.get(map, key) do
+      value when is_binary(value) -> value
+      _ -> default
+    end
+  end
+
+  defp integer_field(map, key, default) do
+    case Map.get(map, key) do
+      value when is_integer(value) -> value
+      _ -> default
+    end
+  end
+
+  defp number_field(map, key, default) do
+    case Map.get(map, key) do
+      value when is_number(value) -> value
+      _ -> default
+    end
+  end
+
+  defp string_map_field(map, key) do
+    case Map.get(map, key) do
+      value when is_map(value) ->
+        Map.new(value, fn {k, v} -> {to_string(k), if(is_integer(v), do: v, else: 0)} end)
+
+      _ ->
+        %{}
+    end
+  end
+end

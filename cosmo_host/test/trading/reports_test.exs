@@ -1,0 +1,102 @@
+defmodule CosmoHost.Trading.ReportsTest do
+  use ExUnit.Case, async: true
+
+  alias CosmoHost.Trading.Reports
+
+  # W5 acceptance: every component surface sampled and
+  # schema-checked — the envelope shape (tool/ok/result/xml), the
+  # XML twin actually rendering the payload, and each surface's
+  # own required keys.
+
+  defp assert_envelope(envelope, tool) do
+    assert envelope["tool"] == tool
+    assert envelope["ok"] == true
+    assert is_map(envelope["result"])
+    assert envelope["result"]["mode"] == "paper"
+    assert is_binary(envelope["xml"])
+    assert envelope["xml"] =~ ~s(<event class="#{tool}")
+    assert CosmoHost.Dispatch.tool_envelope_xml?(envelope["xml"], tool, envelope["result"])
+    assert {:ok, _} = Jason.encode(envelope)
+  end
+
+  test "component_status samples and schema-checks" do
+    snapshot = %{
+      status: %{
+        key_source: "secret_file",
+        key_fingerprint: "0123456789abcdef",
+        key_is_dev_default: false,
+        live_gate_policy: "undecided",
+        lessons: 3,
+        halts_active: 1
+      }
+    }
+
+    envelope = Reports.component_status(snapshot)
+    assert_envelope(envelope, "trading_component_status")
+    result = envelope["result"]
+    assert result["surface"] == "component_status"
+    assert result["key_posture"]["is_dev_default"] == false
+    assert result["key_posture"]["fingerprint"] == "0123456789abcdef"
+    assert result["live_gate_policy"] == "undecided"
+    assert result["lessons"] == 3
+  end
+
+  test "component_status defaults name the dev posture and undecided policy" do
+    envelope = Reports.component_status(%{})
+    assert_envelope(envelope, "trading_component_status")
+    assert envelope["result"]["key_posture"]["is_dev_default"] == true
+    assert envelope["result"]["live_gate_policy"] == "undecided"
+  end
+
+  test "risk_report samples and schema-checks" do
+    snapshot = %{risk: %{halts_active: 2, receipts_by_kind: %{"source_disagreement" => 4}}}
+
+    envelope = Reports.risk_report(snapshot)
+    assert_envelope(envelope, "trading_risk_report")
+    result = envelope["result"]
+    assert result["surface"] == "risk_report"
+    assert result["limits"]["max_position_pct"] == 2
+    assert result["limits"]["max_drawdown_halt_pct"] == 10
+    assert result["receipts_by_kind"] == %{"source_disagreement" => 4}
+  end
+
+  test "backtest_results drops runs without lineage" do
+    snapshot = %{
+      backtests: [
+        %{run_hash: "abc", input_archive_sha256: "def", fills: 7, lessons_captured: 1},
+        %{run_hash: "", input_archive_sha256: "def", fills: 1, lessons_captured: 0}
+      ]
+    }
+
+    envelope = Reports.backtest_results(snapshot)
+    assert_envelope(envelope, "trading_backtest_results")
+    assert [%{"run_hash" => "abc", "fills" => 7}] = envelope["result"]["runs"]
+  end
+
+  test "lessons_list drops evidence-less entries" do
+    snapshot = %{
+      lessons: [
+        %{
+          lesson_id: "l1",
+          instrument: "PLUME",
+          regime: "source_disagreement",
+          origin: "paper_run",
+          confidence_bps: 7500,
+          run_id: "run-1"
+        },
+        %{
+          lesson_id: "l2",
+          instrument: "PLUME",
+          regime: "x",
+          origin: "paper_run",
+          confidence_bps: 1,
+          run_id: ""
+        }
+      ]
+    }
+
+    envelope = Reports.lessons_list(snapshot)
+    assert_envelope(envelope, "trading_lessons_list")
+    assert [%{"lesson_id" => "l1", "origin" => "paper_run"}] = envelope["result"]["lessons"]
+  end
+end
