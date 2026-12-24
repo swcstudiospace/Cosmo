@@ -117,17 +117,22 @@ defmodule CosmoHost.SafeText do
   `reason` field (string or atom key, binary/atom value);
   other maps, non-exception structs, and composites with any
   unsafe leaf collapse to `"tool error"` without rendering
-  content.
+  content. Every rendered shape — binary, atom, exception
+  message, composite, map diagnostic — passes the F-2
+  sensitive-diagnostic filter (F-1): text that looks secret/
+  path/stack bearing collapses to `"tool error"` whatever
+  shape carried it, so wrapping alone cannot bypass the filter.
   """
-  def reason(reason) when is_binary(reason), do: bounded_text(reason)
+  def reason(reason) when is_binary(reason),
+    do: reason |> bounded_text() |> filtered_text(reason)
 
   def reason(reason) when is_atom(reason),
-    do: reason |> Atom.to_string() |> bounded_text()
+    do: reason |> Atom.to_string() |> bounded_text() |> filtered_text(reason)
 
   def reason(%_{} = reason) do
     if match?(%{__exception__: true}, reason) do
       case exception_message(reason) do
-        {:ok, message} -> bounded_text(message)
+        {:ok, message} -> message |> bounded_text() |> filtered_text(reason)
         :error -> unsafe(reason)
       end
     else
@@ -156,8 +161,11 @@ defmodule CosmoHost.SafeText do
 
   def reason(reason) when is_tuple(reason) or is_list(reason) do
     case render_safe(reason, 0, @max_bytes) do
-      {:ok, text, _remaining} -> text |> sanitize_binary() |> String.slice(0, @max_len)
-      :unsafe -> unsafe(reason)
+      {:ok, text, _remaining} ->
+        text |> sanitize_binary() |> String.slice(0, @max_len) |> filtered_text(reason)
+
+      :unsafe ->
+        unsafe(reason)
     end
   end
 
@@ -192,6 +200,15 @@ defmodule CosmoHost.SafeText do
           nil
       end
     end)
+  end
+
+  # F-1: the F-2 sensitive filter applies to every text reason/1
+  # renders, not only map diagnostic fields — a credential/path/
+  # stack-bearing string collapses to "tool error" whether it
+  # arrived as a bare binary, an exception message, or a leaf of
+  # a tuple/list composite.
+  defp filtered_text(text, original) do
+    if sensitive_diagnostic?(text), do: unsafe(original), else: text
   end
 
   defp bounded_diagnostic(value) when is_atom(value) and not is_nil(value) and not is_boolean(value) do

@@ -352,6 +352,22 @@ defmodule CosmoHost.StructuredOutputTest do
     assert is_binary(Jason.encode!(KeptTools.jsonable(%{__struct__: 123, x: 1})))
   end
 
+  test "SafeText filter applies to binary, exception and composite reasons too (F-1)" do
+    alias CosmoHost.SafeText
+    # Bare binary carrying the same text the map filter collapses.
+    assert SafeText.reason("connect failed password=<redacted>") == "tool error"
+    assert SafeText.reason("open /home/runner/secret.txt failed") == "tool error"
+    # Exception message shape.
+    assert SafeText.reason(%RuntimeError{message: "Bearer abcdefgh12345678"}) == "tool error"
+    # Composite shapes: {:error, binary} unwraps, list leaves join.
+    assert SafeText.reason({:error, "open /home/runner/secret.txt failed"}) == "tool error"
+    assert SafeText.reason(["crash at lib/foo.ex:12"]) == "tool error"
+    # Benign text in every shape still renders.
+    assert SafeText.reason("plain failure") == "plain failure"
+    assert SafeText.reason({:error, "plain failure"}) == "plain failure"
+    assert SafeText.reason(%RuntimeError{message: "plain failure"}) == "plain failure"
+  end
+
   test "SafeText collapses a secret/path-bearing map diagnostic field (F-2)" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
     assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"
