@@ -32,12 +32,7 @@ defmodule CosmoHost.DispatchOriginationTest do
       do: slowly([[length(Agent.get(rows, & &1))]])
 
     defp answer("SELECT dispatch_id" <> _ = sql, rows) do
-      found =
-        Enum.find(Agent.get(rows, & &1), fn row ->
-          String.contains?(sql, "'#{row.key}'") and
-            not (row.stage == "origination_failed" and
-                   String.contains?(sql, "stage_name <> 'origination_failed'"))
-        end)
+      found = Enum.find(Agent.get(rows, & &1), &String.contains?(sql, "'#{&1.key}'"))
 
       case found do
         nil -> slowly([])
@@ -80,7 +75,10 @@ defmodule CosmoHost.DispatchOriginationTest do
 
     @impl true
     def handle_call({:answer, answer}, _from, _old), do: {:reply, :ok, answer}
-    def handle_call({:publish_bridge_event, _, _}, _from, answer), do: {:reply, answer, answer}
+    # A function answers for itself, to break something else at publish time.
+    def handle_call({:publish_bridge_event, _, _}, _from, answer),
+      do: {:reply, if(is_function(answer), do: answer.(), else: answer), answer}
+
     def handle_call(_other, _from, answer), do: {:reply, {:error, :flow_unavailable}, answer}
   end
 
@@ -138,14 +136,28 @@ defmodule CosmoHost.DispatchOriginationTest do
     assert [%{key: "dup"}] = Agent.get(rows, & &1)
   end
 
-  test "a failed publish leaves no QUEUED row and a retry originates again", %{rows: rows} do
+  test "a failed publish leaves no QUEUED row and a retry keeps the dispatch id",
+       %{rows: rows} do
     Flow.answer({:error, :flow_unavailable})
     assert {:error, "dispatch: " <> _} = Dispatch.originate("haiku", "the work", "retry")
-    assert [%{status: "FAILED"}] = Agent.get(rows, & &1)
+    assert [%{id: id, status: "FAILED"}] = Agent.get(rows, & &1)
 
     Flow.answer({:ok, 1})
 
-    assert {:ok, %{"duplicate_suppressed" => false, "status" => "QUEUED"}} =
+    assert {:ok, %{"dispatch_id" => ^id, "duplicate_suppressed" => false, "status" => "QUEUED"}} =
              Dispatch.originate("haiku", "the work", "retry")
+
+    assert [%{id: ^id, status: "QUEUED"}] = Agent.get(rows, & &1)
+  end
+
+  test "a ledger that raises while the row is marked FAILED still returns the error" do
+    config = Application.fetch_env!(:cosmo_host, Ledger)
+
+    Flow.answer(fn ->
+      Application.put_env(:cosmo_host, Ledger, Keyword.put(config, :url, :broken))
+      {:error, :flow_unavailable}
+    end)
+
+    assert {:error, "dispatch: " <> _} = Dispatch.originate("haiku", "the work", "broken")
   end
 end

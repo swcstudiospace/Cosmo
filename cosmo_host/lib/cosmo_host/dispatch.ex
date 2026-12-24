@@ -36,7 +36,9 @@ defmodule CosmoHost.Dispatch do
 
   An origination that fails part-way (ledger or flow) marks its row
   FAILED with stage `origination_failed`: it holds no in-flight slot,
-  and a retry with the same key originates again.
+  and a retry with the same key publishes again under the same
+  `dispatch_id` and `correlation_id`, so an intent that reached the
+  stream despite the error is not turned into a second work order.
 
   Every origination outcome — success, duplicate, bounded refusal —
   writes a telemetry record through `CosmoHost.Telemetry` (the
@@ -137,6 +139,10 @@ defmodule CosmoHost.Dispatch do
 
   defp originate_exclusively(seat, task, idem) do
     case find_by_idempotency_key(idem) do
+      # The failed publish may still have been delivered: keep its ids.
+      {:ok, %{"stage" => @origination_failed} = failed} ->
+        originate_fresh(seat, task, idem, failed)
+
       {:ok, %{"dispatch_id" => existing} = duplicate} ->
         note(
           "duplicate_suppressed",
@@ -147,19 +153,24 @@ defmodule CosmoHost.Dispatch do
         {:ok, duplicate_receipt(duplicate)}
 
       {:ok, nil} ->
-        originate_fresh(seat, task, idem)
+        ids = %{
+          "dispatch_id" => "dsp-" <> unique_hex(),
+          "correlation_id" => "corr-" <> unique_hex()
+        }
+
+        originate_fresh(seat, task, idem, ids)
 
       {:error, _} = error ->
         error
     end
   end
 
-  defp originate_fresh(seat, task, idem) do
+  defp originate_fresh(seat, task, idem, ids) do
     with {:ok, in_flight} <- count_in_flight(),
          :ok <- check_in_flight_bound(in_flight),
          {:ok, hourly} <- count_last_hour(),
          :ok <- check_hourly_bound(hourly) do
-      persist_and_publish(seat, task, idem)
+      persist_and_publish(seat, task, idem, ids)
     else
       {:refused, reason} ->
         note("refused", reason, "")
@@ -184,9 +195,8 @@ defmodule CosmoHost.Dispatch do
 
   defp check_hourly_bound(_n), do: :ok
 
-  defp persist_and_publish(seat, task, idem) do
-    dispatch_id = "dsp-" <> unique_hex()
-    correlation = "corr-" <> unique_hex()
+  defp persist_and_publish(seat, task, idem, ids) do
+    %{"dispatch_id" => dispatch_id, "correlation_id" => correlation} = ids
     ts = now_iso()
     title = task |> first_line_text() |> String.slice(0, 200)
 
@@ -308,11 +318,18 @@ defmodule CosmoHost.Dispatch do
         note("failed", "origination failed: #{record["dispatch_id"]}", record["correlation_id"])
 
       {:error, reason} ->
-        Logger.warning(
-          "dispatch #{record["dispatch_id"]}: origination failed and its row could not be " <>
-            "marked FAILED: #{SafeText.reason(reason)}"
-        )
+        unmarked(record, reason)
     end
+  catch
+    # The ledger may be what failed; the caller still gets its error.
+    kind, reason -> unmarked(record, {kind, reason})
+  end
+
+  defp unmarked(record, reason) do
+    Logger.warning(
+      "dispatch #{record["dispatch_id"]}: origination failed and its row could not be " <>
+        "marked FAILED: #{SafeText.reason(reason)}"
+    )
   end
 
   defp duplicate_receipt(d) do
@@ -415,8 +432,7 @@ defmodule CosmoHost.Dispatch do
   defp find_by_idempotency_key(idem) do
     sql =
       "SELECT dispatch_id, correlation_id, status, stage_name FROM dispatches " <>
-        "WHERE idempotency_key = '#{sql_escape(idem)}' " <>
-        "AND stage_name <> '#{@origination_failed}'"
+        "WHERE idempotency_key = '#{sql_escape(idem)}'"
 
     case Ledger.query(sql) do
       {:ok, [[id, correlation, status, stage] | _]} ->
@@ -436,6 +452,8 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  # Counted by status: an abandoned origination is FAILED and holds no slot, and
+  # its retry reuses the dispatch_id, so one key never has two rows.
   defp count_in_flight do
     states = Enum.map_join(@in_flight_states, ",", &"'#{&1}'")
 

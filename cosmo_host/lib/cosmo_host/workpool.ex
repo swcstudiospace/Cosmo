@@ -41,6 +41,8 @@ defmodule CosmoHost.Workpool do
   alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
+  require Logger
+
   @manifest_version "1.0.0"
   @risk_order %{"low" => 0, "medium" => 1, "high" => 2}
   # Ids become flow subjects and node ids: no whitespace, dots or slashes.
@@ -114,11 +116,10 @@ defmodule CosmoHost.Workpool do
       not Map.has_key?(@risk_order, ceiling) ->
         {:error, "risk_ceiling must be low, medium or high"}
 
-      length(Enum.uniq_by(manifest["units"], & &1["suffix"])) != length(manifest["units"]) ->
-        {:error, "unit suffixes must be unique"}
-
       true ->
-        case Enum.find_value(manifest["units"], &unit_error(&1, ceiling)) do
+        units = manifest["units"]
+
+        case Enum.find_value(units, &unit_error(&1, ceiling)) || repeated_suffix(units) do
           nil -> {:ok, manifest}
           why -> {:error, why}
         end
@@ -126,6 +127,11 @@ defmodule CosmoHost.Workpool do
   end
 
   def validate_manifest(_), do: {:error, "manifest must be an object"}
+
+  defp repeated_suffix(units) do
+    if length(Enum.uniq_by(units, & &1["suffix"])) != length(units),
+      do: "unit suffixes must be unique"
+  end
 
   defp unit_error(unit, ceiling) do
     cond do
@@ -229,24 +235,46 @@ defmodule CosmoHost.Workpool do
     end
   end
 
-  # `%{node_id => task_id}` from the pool's binding receipts.
+  # `%{node_id => task_id}` from the pool's binding receipts. An unreadable one
+  # fails the open: skipping it would dispatch its unit again.
   defp existing_bindings(manifest, deps) do
     ledger = Keyword.get(deps, :ledger, Ledger)
 
-    case ledger.receipts_for_correlation(manifest["pool_id"], @bindings_limit) do
-      {:ok, receipts} ->
-        {:ok,
-         for %{"tool" => @dispatch_tool, "detail" => detail} <- receipts,
-             [_, node, task] <- [Regex.run(~r/\Anode_id=(\S+) task_id=(\S+)/, detail)],
-             into: %{} do
-           {node, task}
-         end}
+    bound =
+      with {:ok, receipts} <-
+             ledger.receipts_for_correlation(manifest["pool_id"], @bindings_limit),
+           do: parse_bindings(receipts)
 
-      {:error, reason} ->
-        {:error, "workpool open: cannot read existing bindings: " <> SafeText.reason(reason)}
+    with {:error, reason} <- bound do
+      {:error, "workpool open: cannot read existing bindings: " <> SafeText.reason(reason)}
     end
   end
 
+  defp parse_bindings(receipts) do
+    Enum.reduce_while(receipts, {:ok, %{}}, fn
+      %{"tool" => @dispatch_tool, "detail" => detail}, {:ok, bound} ->
+        # The task id carries the manifest's prefix, which may hold spaces.
+        case Regex.run(~r/\Anode_id=(\S+) task_id=(.+?) correlation=/s, detail) do
+          [_, node, task] ->
+            {:cont, {:ok, Map.put(bound, node, task)}}
+
+          nil ->
+            Logger.warning(
+              "workpool open: malformed binding receipt: " <>
+                inspect(detail, limit: 20, printable_limit: 200)
+            )
+
+            {:halt, {:error, "malformed binding receipt"}}
+        end
+
+      _other, acc ->
+        {:cont, acc}
+    end)
+  end
+
+  # A unit dispatched but left unbound is safe to dispatch again: the store keys
+  # its task `<prefix>-<suffix>` and reuses an identical plan, refusing a changed
+  # one, so the retry only records the missing binding.
   defp open_unit(manifest, unit, deps) do
     harness = Keyword.get(deps, :harness, Harness)
     swarm = Keyword.get(deps, :swarm, SwarmOps)

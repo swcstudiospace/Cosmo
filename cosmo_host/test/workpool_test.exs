@@ -85,6 +85,10 @@ defmodule CosmoHost.WorkpoolTest do
     assert {:error, why} = Workpool.validate_manifest(manifest([unit("high")], "lowest"))
     assert why =~ "risk_ceiling"
     assert {:error, _} = Workpool.validate_manifest(manifest([unit(), unit()]))
+
+    nameless = Map.delete(unit(), "suffix")
+    assert {:error, why} = Workpool.validate_manifest(manifest([nameless, nameless]))
+    assert why =~ "needs a suffix"
   end
 
   defmodule Deps do
@@ -128,6 +132,15 @@ defmodule CosmoHost.WorkpoolTest do
     assert_received {:dispatched, "docs"}
     refute_received {:dispatched, "impl"}
     assert [%{"task_id" => "TEST-impl", "already_dispatched" => true}, _] = bindings
+  end
+
+  test "an unreadable binding receipt fails the open before any dispatch" do
+    pool = manifest([unit()])["pool_id"]
+    Deps.seed_receipt("id", "workpool.dispatch", "dispatched", "node_id=#{pool}/impl", pool)
+
+    assert {:error, why} = Workpool.open_pool(manifest([unit()]), @deps)
+    assert why =~ "malformed binding receipt"
+    refute_received {:dispatched, _}
   end
 
   test "an open in which every unit failed is an error" do

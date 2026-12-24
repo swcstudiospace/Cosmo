@@ -59,6 +59,8 @@ defmodule CosmoHostWeb.AgentLive do
   end
 
   # A session that ran a turn has a new journal: read it again once it stops.
+  # Refreshes run in this same process, so a turn that ends during one is
+  # handled after it and drops the entry it cached.
   def handle_info({:agent_turn, id, _summary}, socket),
     do: {:noreply, update(socket, :stopped, &Map.delete(&1, id))}
 
