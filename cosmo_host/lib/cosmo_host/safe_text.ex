@@ -30,16 +30,17 @@ defmodule CosmoHost.SafeText do
   with `"?"` (one per surrogate codepoint).
   """
   def sanitize_binary(value) when is_binary(value) do
-    cleaned = if String.valid?(value), do: value, else: String.replace_invalid(value, "?")
-    replace_surrogates(cleaned)
+    replace_surrogates(value)
   end
 
-  # Byte-wise scan of a structurally-valid UTF-8 binary (the
-  # replace_invalid pass above guarantees this), decoding each
-  # codepoint by arithmetic — never `<<o::utf8>>`, which refuses
-  # surrogates. Valid sequences are copied verbatim; only a
-  # surrogate sequence is rewritten. Returns the original binary
-  # untouched when no surrogate is present.
+  # Byte-wise scan of an arbitrary binary, decoding each codepoint
+  # by arithmetic — never `<<o::utf8>>`, which refuses surrogates.
+  # Valid sequences are copied verbatim; a CESU-8 surrogate
+  # sequence is rewritten as a single "?" (String.replace_invalid/2
+  # cannot be the first pass: it replaces per byte, shredding a
+  # 3-byte surrogate sequence into "???"), and any other invalid
+  # byte becomes "?". Returns the original binary untouched when
+  # nothing needed replacing.
   defp replace_surrogates(binary), do: replace_surrogates(binary, binary, [], false)
 
   defp replace_surrogates(<<>>, original, acc, found?) do
