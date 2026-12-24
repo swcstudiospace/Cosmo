@@ -55,7 +55,7 @@ fn slow_fib(n: u64) -> u64 {
 #[rustler::nif]
 fn panic_probe() -> (Atom, String) {
     let contained = std::panic::catch_unwind(|| {
-        panic!("omega_native deliberate test panic (W2 containment proof)");
+        panic!("cosmo_native deliberate test panic (W2 containment proof)");
     });
     match contained {
         Ok(_) => (atoms::ok(), "no panic occurred".to_string()),

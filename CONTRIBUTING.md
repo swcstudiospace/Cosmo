@@ -19,7 +19,7 @@ mix deps.get
 ```
 
 You need Elixir/OTP and a Rust toolchain (for the NIF crate in
-`native/omega_native/`) matching the estate server's. Host-specific
+`native/cosmo_native/`) matching the estate server's. Host-specific
 guidance lives in [omega_host/AGENTS.md](omega_host/AGENTS.md).
 
 ## Local verification
@@ -28,7 +28,7 @@ The host gates — the same commands the host-ci workflow runs:
 
 ```bash
 cd omega_host && mix test
-cd omega_host/native/omega_native && cargo test
+cd omega_host/native/cosmo_native && cargo test
 ```
 
 A local pass is not proof that hosted jobs ran; CI state is read from

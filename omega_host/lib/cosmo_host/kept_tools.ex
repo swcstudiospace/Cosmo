@@ -157,7 +157,7 @@ defmodule CosmoHost.KeptTools do
 
     cargo =
       case Exec.cmd("cargo", ["test", "--release"], 240,
-             cd: Path.join(root, "native/omega_native"),
+             cd: Path.join(root, "native/cosmo_native"),
              env: [
                {"PATH",
                 System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
@@ -176,7 +176,7 @@ defmodule CosmoHost.KeptTools do
 
     scan_roots = [
       Path.join(root, "lib"),
-      Path.join(root, "native/omega_native/src"),
+      Path.join(root, "native/cosmo_native/src"),
       Path.join(root, "scripts")
     ]
 
@@ -206,8 +206,8 @@ defmodule CosmoHost.KeptTools do
   defp dispatch("qua_supply_chain_check", _args) do
     root = app_root()
     mix_lock = Path.join(root, "mix.lock")
-    cargo_lock = Path.join(root, "native/omega_native/Cargo.lock")
-    cargo_toml = Path.join(root, "native/omega_native/Cargo.toml")
+    cargo_lock = Path.join(root, "native/cosmo_native/Cargo.lock")
+    cargo_toml = Path.join(root, "native/cosmo_native/Cargo.toml")
 
     unpinned =
       []

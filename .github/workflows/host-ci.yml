@@ -62,5 +62,5 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           mix test
       - name: cargo test
-        working-directory: omega_host/native/omega_native
+        working-directory: omega_host/native/cosmo_native
         run: cargo test
