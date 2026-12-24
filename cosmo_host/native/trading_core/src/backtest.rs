@@ -132,7 +132,7 @@ fn average(prices: &[Decimal]) -> Result<Decimal, String> {
     for price in prices {
         sum = sum.checked_add(*price)?;
     }
-    sum.div_u64(prices.len() as u64)
+    sum.div_u64_ceil(prices.len() as u64)
 }
 
 /// Run one backtest. Pure: no clock, no IO, no randomness.

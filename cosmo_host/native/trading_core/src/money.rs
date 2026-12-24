@@ -100,13 +100,25 @@ impl Decimal {
     ///
     /// Rounding policy for the whole crate: plain multiplication and
     /// ratios truncate toward zero (exactness first — a product is a
-    /// measurement, not a charge). Money the broker *charges or removes*
-    /// rounds the other way: fees use `Decimal::mul_bps_ceil` and
-    /// cost-basis removal uses `Decimal::proportional_ceil`, so costs
-    /// always round against the strategy and a backtest can never
-    /// overstate its economics by truncation.
+    /// measurement, not a charge). Everything that moves money against
+    /// the strategy rounds adverse: fees use `Decimal::mul_bps_ceil`,
+    /// cost-basis removal uses `Decimal::proportional_ceil`, buy-side
+    /// slippage and notional use the `_ceil` variants, sell-side
+    /// slippage/notional truncate toward zero (a floor for the positive
+    /// prices this crate trades), and average cost / SMA use ceiling
+    /// variants — so costs always round against the strategy and a
+    /// backtest can never overstate its economics by truncation.
     pub fn checked_mul(self, other: Decimal) -> Result<Decimal, String> {
         mul_div(self.0, other.0, SCALE)
+            .map(Decimal)
+            .ok_or_else(|| "decimal multiplication overflow".to_string())
+    }
+
+    /// `checked_mul` rounded up (ceiling). The broker prices buy
+    /// notionals with this variant, so a buy cost never truncates down
+    /// in the strategy's favour.
+    pub fn checked_mul_ceil(self, other: Decimal) -> Result<Decimal, String> {
+        mul_div_ceil(self.0, other.0, SCALE)
             .map(Decimal)
             .ok_or_else(|| "decimal multiplication overflow".to_string())
     }
@@ -137,12 +149,36 @@ impl Decimal {
             .ok_or_else(|| "decimal ratio multiplication overflow".to_string())
     }
 
+    /// `mul_ratio` rounded up (ceiling). The broker adjusts buy
+    /// prices for slippage with this variant, so the adjustment never
+    /// rounds a buy cost down.
+    pub fn mul_ratio_ceil(self, numerator: u32, denominator: u32) -> Result<Decimal, String> {
+        if denominator == 0 {
+            return Err("decimal ratio with zero denominator".to_string());
+        }
+        mul_div_ceil(self.0, numerator as i128, denominator as i128)
+            .map(Decimal)
+            .ok_or_else(|| "decimal ratio multiplication overflow".to_string())
+    }
+
     /// Divide by a whole number (moving averages, proportional costs).
     pub fn div_u64(self, divisor: u64) -> Result<Decimal, String> {
         if divisor == 0 {
             return Err("decimal division by zero".to_string());
         }
         Ok(Decimal(self.0 / divisor as i128))
+    }
+
+    /// `div_u64` rounded up (ceiling). Moving averages and average
+    /// cost use this variant so their divisions never truncate a cost
+    /// in the strategy's favour.
+    pub fn div_u64_ceil(self, divisor: u64) -> Result<Decimal, String> {
+        if divisor == 0 {
+            return Err("decimal division by zero".to_string());
+        }
+        mul_div_ceil(self.0, 1, divisor as i128)
+            .map(Decimal)
+            .ok_or_else(|| "decimal division overflow".to_string())
     }
 
     /// `total * part / whole` with the division applied to the scaled
@@ -316,6 +352,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rounded_up.to_string(), "3.333333333333333334");
+        // Adverse-direction price adjustment: buy slippage ceilings,
+        // buy notional ceilings, averages ceiling.
+        let tiny = Decimal::parse("0.000000000000000001").unwrap();
+        assert_eq!(tiny.mul_ratio(10_005, 10_000).unwrap(), tiny);
+        assert_eq!(
+            tiny.mul_ratio_ceil(10_005, 10_000).unwrap().to_string(),
+            "0.000000000000000002"
+        );
+        assert_eq!(
+            tiny.checked_mul(Decimal::parse("1.5").unwrap()).unwrap(),
+            tiny
+        );
+        assert_eq!(
+            tiny.checked_mul_ceil(Decimal::parse("1.5").unwrap())
+                .unwrap()
+                .to_string(),
+            "0.000000000000000002"
+        );
+        assert_eq!(
+            Decimal::parse("10").unwrap().div_u64_ceil(3).unwrap().to_string(),
+            "3.333333333333333334"
+        );
     }
 
     #[test]

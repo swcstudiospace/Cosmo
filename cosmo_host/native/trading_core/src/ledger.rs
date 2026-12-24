@@ -65,6 +65,17 @@ impl Ledger {
         reference: &str,
         postings: Vec<Posting>,
     ) -> Result<(), String> {
+        if postings.is_empty() {
+            return Err(format!(
+                "empty ledger transaction {transaction_id}: no postings to record"
+            ));
+        }
+        // Reserve the whole sequence range up front so exhaustion is
+        // an atomic error, never a wrap to a duplicate sequence 0
+        // part-way through a transaction.
+        self.next_sequence
+            .checked_add(postings.len() as u64)
+            .ok_or_else(|| "ledger sequence overflow".to_string())?;
         let mut sum = Decimal::ZERO;
         for posting in &postings {
             sum = sum.checked_add(posting.amount)?;
@@ -76,7 +87,10 @@ impl Ledger {
         }
         for posting in postings {
             let sequence = self.next_sequence;
-            self.next_sequence += 1;
+            self.next_sequence = self
+                .next_sequence
+                .checked_add(1)
+                .ok_or_else(|| "ledger sequence overflow".to_string())?;
             self.entries.push(LedgerEntry {
                 sequence,
                 transaction_id: transaction_id.to_string(),
@@ -140,6 +154,28 @@ mod tests {
             ledger.account_balance(Account::Cash).unwrap().to_string(),
             "-100.25"
         );
+    }
+
+    #[test]
+    fn empty_transaction_is_rejected() {
+        let mut ledger = Ledger::new();
+        let err = ledger
+            .append_transaction("tx-1", "fill-1", vec![])
+            .unwrap_err();
+        assert!(err.contains("empty"), "got: {err}");
+        assert!(ledger.entries.is_empty());
+    }
+
+    #[test]
+    fn sequence_overflow_is_rejected_atomically() {
+        let mut ledger = Ledger::new();
+        ledger.next_sequence = u64::MAX;
+        let err = ledger
+            .append_transaction("tx-1", "fill-1", vec![posting(Account::Cash, "0")])
+            .unwrap_err();
+        assert!(err.contains("overflow"), "got: {err}");
+        assert!(ledger.entries.is_empty());
+        assert_eq!(ledger.next_sequence, u64::MAX);
     }
 
     #[test]

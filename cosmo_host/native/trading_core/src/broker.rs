@@ -110,8 +110,9 @@ impl Position {
         if self.quantity.is_zero() {
             return Ok(Decimal::ZERO);
         }
-        // average = cost_basis * 1 / quantity, on scaled integers.
-        Decimal::proportional(self.cost_basis, Decimal::from_i64(1), self.quantity)
+        // Average cost ceilings: truncating it down would understate
+        // cost and overstate the position's economics.
+        Decimal::proportional_ceil(self.cost_basis, Decimal::from_i64(1), self.quantity)
     }
 }
 
@@ -233,12 +234,30 @@ impl PaperBroker {
                 "order quantity must be positive".to_string(),
             ));
         }
+        if execution.event_ts <= intent.signal_ts {
+            return Err(reject(
+                "execution_before_signal",
+                format!(
+                    "execution tick {} at {} is not after signal tick {} at {} (no lookahead)",
+                    execution.event_id, execution.event_ts, intent.signal_event_id, intent.signal_ts
+                ),
+            ));
+        }
         let price_data = execution.price.as_ref().ok_or_else(|| {
             reject(
                 "execution_tick_mismatch",
                 "execution tick carries no price payload".to_string(),
             )
         })?;
+        if price_data.quote != "USD" {
+            return Err(reject(
+                "unsupported_quote",
+                format!(
+                    "execution tick {} is quoted in {}, but the paper book is USD",
+                    execution.event_id, price_data.quote
+                ),
+            ));
+        }
         let raw_price =
             Decimal::parse(&price_data.price).map_err(|e| reject("invalid_price", e))?;
         if !raw_price.is_positive() {
@@ -250,11 +269,13 @@ impl PaperBroker {
 
         let (execution_price, notional, fee) = match intent.side {
             Side::Buy => {
+                // Adverse rounding: buy price and notional ceiling, so
+                // slippage never truncates a buy cost down.
                 let adjusted = raw_price
-                    .mul_ratio(10_000 + self.config.slippage_bps, 10_000)
+                    .mul_ratio_ceil(10_000 + self.config.slippage_bps, 10_000)
                     .map_err(|e| reject("arithmetic", e))?;
                 let notional = adjusted
-                    .checked_mul(intent.quantity)
+                    .checked_mul_ceil(intent.quantity)
                     .map_err(|e| reject("arithmetic", e))?;
                 let fee = notional
                     .mul_bps_ceil(self.config.fee_bps)
@@ -617,6 +638,49 @@ mod tests {
         let report = broker.report(&BTreeMap::new()).unwrap();
         assert_eq!(report.realized_pnl.to_string(), "1989");
         assert_eq!(report.total_fees.to_string(), "21.999");
+    }
+
+    #[test]
+    fn non_usd_execution_tick_is_rejected() {
+        let mut broker = broker();
+        let mut t = tick("PLUME", "10", 10);
+        t.price.as_mut().unwrap().quote = "EUR".to_string();
+        let err = broker
+            .execute(&ExecutionPermit::for_backtest(), &intent(Side::Buy, "1", 1), &t)
+            .unwrap_err();
+        assert_eq!(err.code, "unsupported_quote");
+        assert!(broker.ledger.entries.is_empty());
+    }
+
+    #[test]
+    fn execution_at_or_before_signal_is_rejected() {
+        let mut broker = broker();
+        // intent() stamps signal_ts 0; ticks at 0 and before it look ahead.
+        for ts in [0, -1] {
+            let err = broker
+                .execute(
+                    &ExecutionPermit::for_backtest(),
+                    &intent(Side::Buy, "1", 1),
+                    &tick("PLUME", "10", ts),
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "execution_before_signal");
+        }
+        assert!(broker.ledger.entries.is_empty());
+    }
+
+    #[test]
+    fn buy_slippage_ceilings_tiny_price() {
+        let mut broker = broker();
+        let fill = broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1", 1),
+                &tick("PLUME", "0.000000000000000001", 10),
+            )
+            .unwrap();
+        assert_eq!(fill.execution_price.to_string(), "0.000000000000000002");
+        assert_eq!(fill.notional.to_string(), "0.000000000000000002");
     }
 
     #[test]

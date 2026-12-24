@@ -327,6 +327,20 @@ pub fn build_archive_with_completeness(
 
 /// Read an archive back into events (the replay read path).
 pub fn read_archive(bytes: &str) -> Result<Vec<MarketEvent>, String> {
+    read_archive_bounded_inner(bytes, None)
+}
+
+/// Read an archive back into events, refusing as soon as the event
+/// count exceeds `max_events` — during parsing, so a file of many
+/// tiny lines never allocates the full event set before refusal.
+pub fn read_archive_bounded(bytes: &str, max_events: usize) -> Result<Vec<MarketEvent>, String> {
+    read_archive_bounded_inner(bytes, Some(max_events))
+}
+
+fn read_archive_bounded_inner(
+    bytes: &str,
+    max_events: Option<usize>,
+) -> Result<Vec<MarketEvent>, String> {
     let mut events = Vec::new();
     for (lineno, line) in bytes.lines().enumerate() {
         if line.trim().is_empty() {
@@ -335,6 +349,14 @@ pub fn read_archive(bytes: &str) -> Result<Vec<MarketEvent>, String> {
         let ev: MarketEvent = serde_json::from_str(line)
             .map_err(|e| format!("archive line {}: {e}", lineno + 1))?;
         events.push(ev);
+        if let Some(max) = max_events {
+            if events.len() > max {
+                return Err(format!(
+                    "archive holds over {max} events (ingestion bound exceeded at line {})",
+                    lineno + 1
+                ));
+            }
+        }
     }
     Ok(events)
 }
@@ -821,6 +843,14 @@ mod tests {
         // The attestation (received = deduplicated count) is
         // consistent with the archive, so plain verification passes.
         assert!(verify_archive(&bytes, &manifest).is_ok());
+    }
+
+    #[test]
+    fn bounded_read_refuses_over_limit_during_parsing() {
+        let (bytes, _) = build_archive(events());
+        assert_eq!(read_archive_bounded(&bytes, 2).unwrap().len(), 2);
+        let err = read_archive_bounded(&bytes, 1).unwrap_err();
+        assert!(err.contains("ingestion bound"), "got: {err}");
     }
 
     /// Pre-F-6 manifests (no `verified`/`completeness` fields on the

@@ -17,8 +17,9 @@
 //! is deliberate — identical hashes are the reproducibility proof.
 
 use std::env;
+use std::io::Read;
 use std::process::ExitCode;
-use trading_core::archive::read_archive;
+use trading_core::archive::read_archive_bounded;
 use trading_core::backtest::{run_backtest, BacktestSpec};
 use trading_core::money::Decimal;
 
@@ -33,34 +34,47 @@ fn main() -> ExitCode {
 
     const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
     const MAX_EVENTS: usize = 1_000_000;
-    let bytes = match std::fs::read_to_string(path) {
-        Ok(bytes) => bytes,
+    // Bound enforced while reading: metadata pre-check plus a reader
+    // capped at MAX+1 bytes, so an oversized file is refused without
+    // ever being loaded whole into memory.
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
         Err(e) => {
             eprintln!("cannot read archive {path}: {e}");
             return ExitCode::from(2);
         }
     };
+    if let Ok(meta) = file.metadata() {
+        if meta.len() > MAX_ARCHIVE_BYTES as u64 {
+            eprintln!(
+                "archive {path} is {} bytes, over the {MAX_ARCHIVE_BYTES}-byte ingestion bound",
+                meta.len()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let mut bytes = String::new();
+    if let Err(e) = file
+        .take(MAX_ARCHIVE_BYTES as u64 + 1)
+        .read_to_string(&mut bytes)
+    {
+        eprintln!("cannot read archive {path}: {e}");
+        return ExitCode::from(2);
+    }
     if bytes.len() > MAX_ARCHIVE_BYTES {
         eprintln!(
-            "archive {path} is {} bytes, over the {MAX_ARCHIVE_BYTES}-byte ingestion bound",
-            bytes.len()
+            "archive {path} is over the {MAX_ARCHIVE_BYTES}-byte ingestion bound"
         );
         return ExitCode::from(2);
     }
-    let events = match read_archive(&bytes) {
+    // Event bound enforced during parsing, not after it.
+    let events = match read_archive_bounded(&bytes, MAX_EVENTS) {
         Ok(events) => events,
         Err(e) => {
             eprintln!("cannot parse archive {path}: {e}");
             return ExitCode::from(2);
         }
     };
-    if events.len() > MAX_EVENTS {
-        eprintln!(
-            "archive {path} holds {} events, over the {MAX_EVENTS}-event ingestion bound",
-            events.len()
-        );
-        return ExitCode::from(2);
-    }
     let spec = BacktestSpec {
         strategy_id: "sma-crossover-demo".to_string(),
         instrument: instrument.to_string(),
@@ -94,6 +108,7 @@ fn main() -> ExitCode {
         }
     };
 
+    let reproducible = first.run_hash == second.run_hash && first == second;
     let summary = serde_json::json!({
         "archive": path,
         "events": events.len(),
@@ -107,13 +122,13 @@ fn main() -> ExitCode {
         "total_fees": first.final_report.total_fees.to_string(),
         "run_hash_first": first.run_hash,
         "run_hash_second": second.run_hash,
-        "reproducible": first.run_hash == second.run_hash && first == second,
+        "reproducible": reproducible,
     });
     println!(
         "{}",
         serde_json::to_string_pretty(&summary).expect("summary serialisation is infallible")
     );
-    if first.run_hash == second.run_hash {
+    if reproducible {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
