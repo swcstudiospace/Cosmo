@@ -1,7 +1,7 @@
 # Cosmo Trading Component — Phase Plan
 
 **Programme:** Cosmo Trading Component
-**Status:** W0 in progress (2026-12-24)
+**Status:** W0 + W1 landed; W2 in progress (2026-12-24)
 **Spec:** `COSMO-TRADING-COMPONENT-BUILD-PLAN.md` (programme build plan, 2026-12-24) — §§1, 2, 6, 9, 12 are normative for this record.
 **Normative safety spec:** `docs/trading/CHARTER-AND-SAFETY-SPEC.md`
 **Machine-readable limits:** `cosmo_host/priv/trading/risk_limits.json`, `cosmo_host/priv/trading/egress_allowlist.json`
@@ -52,8 +52,15 @@ It is deliberately two things at once:
 
 - Realm binding pre-flight passed (fresh muse-ssh PASS) before coding in the Texas Cosmo checkout.
 - Receipt: `evidence/Cosmo-binding-receipt-2026-12-24-provision.json`
+- Continuation coordinator (2026-12-24): fresh muse-ssh PASS re-proven before W2 coding (the earlier PASS does not carry across seats). Probe verdict `pass`, checked 2026-12-24T12:52:04Z, same receipt file. The first hold attempt timed out at the hold stage; the designated session was then found live and the re-run passed hold + probe cleanly.
 
 ## Status
 
-- **W0 — Charter & safety spec: IN PROGRESS** (2026-12-24). Charter & safety spec, fixed §6 risk limits, egress allowlist, no-keys attestation, and machine-readable config (`risk_limits.json`, `egress_allowlist.json`) authored in this wave.
-- W1–W7, WZ: not started.
+- **W0 — Charter & safety spec: DONE** (2026-12-24). PR #245 merged at `ba29f223` with a genuine 5/5. Charter & safety spec, fixed §6 risk limits, egress allowlist, no-keys attestation, machine-readable config (`risk_limits.json`, `egress_allowlist.json`).
+- **W1 — Data foundation: DONE** (2026-12-24). PR #246 merged at `763974b5` under the owner's score-skip ruling on fully green CI (ruling comment 8033445173, 2026-12-24 23:49 AEDT). **No 5/5 is claimed for W1.** Receipt: `W1-RECEIPT.md`; gate record: the programme's `w1-gate-escalation.md`.
+- **W2 — Backtest & paper broker: IN PROGRESS** (2026-12-24, continuation coordinator). Rust `backtest` / `broker` / `ledger` / `money` modules in `trading_core`; receipt lands as `W2-RECEIPT.md` with the wave's PR.
+- W3–W7, WZ: not started.
+
+## Registered remainders
+
+- **W7-HARDENING-F26-F36** — PR #246 review findings **F-26..F-36** are registered as a hardening remainder owned by **W7 — Hardening & evaluation**, as a mirror-parity hardening pass on the Elixir `CosmoHost.Trading.Manifest` mirror and the sample builder surface they concern. Registered under the owner's 2026-12-24 23:49 AEDT score-skip ruling for PR #246. Evidence: the programme's `w1-gate-escalation.md` (round-by-round ledger, rebuttal comment 8032973003 for the stale carries F-1/F-2/F-3/F-7/F-8).

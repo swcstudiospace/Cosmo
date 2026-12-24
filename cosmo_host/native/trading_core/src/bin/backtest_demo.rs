@@ -1,0 +1,152 @@
+//! Worked-example runner for the W2 backtest engine.
+//!
+//! Usage:
+//!   backtest_demo <archive.jsonl> [instrument] [quantity]
+//!
+//! Reads a W1 canonical archive, runs the moving-average crossover
+//! backtest **twice** over it, and prints both run hashes plus a compact
+//! summary as JSON. Identical hashes are the W2 reproducibility proof,
+//! demonstrated on whatever archive is supplied — including the W1 live
+//! sample built from SQD/DIA/CMC/Pyth sources.
+//!
+//! Paper only: no network IO, no keys, nothing leaves the machine.
+//!
+//! Ingestion is bounded: an archive larger than 64 MiB or holding
+//! more than 1,000,000 events is refused before any replay, so a
+//! hostile or corrupt file cannot exhaust the host. The double run
+//! is deliberate — identical hashes are the reproducibility proof.
+
+use std::env;
+use std::io::Read;
+use std::process::ExitCode;
+use trading_core::archive::{canonical_archive_len_capped, read_archive_bounded};
+use trading_core::backtest::{run_backtest, BacktestSpec};
+use trading_core::money::Decimal;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().collect();
+    let Some(path) = args.get(1) else {
+        eprintln!("usage: backtest_demo <archive.jsonl> [instrument] [quantity]");
+        return ExitCode::from(2);
+    };
+    let instrument = args.get(2).map(String::as_str).unwrap_or("PLUME");
+    let quantity = args.get(3).map(String::as_str).unwrap_or("100");
+
+    const MAX_ARCHIVE_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_EVENTS: usize = 1_000_000;
+    // Bound enforced while reading: metadata pre-check plus a reader
+    // capped at MAX+1 bytes, so an oversized file is refused without
+    // ever being loaded whole into memory.
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("cannot read archive {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Ok(meta) = file.metadata() {
+        if meta.len() > MAX_ARCHIVE_BYTES as u64 {
+            eprintln!(
+                "archive {path} is {} bytes, over the {MAX_ARCHIVE_BYTES}-byte ingestion bound",
+                meta.len()
+            );
+            return ExitCode::from(2);
+        }
+    }
+    let mut bytes = String::new();
+    if let Err(e) = file
+        .take(MAX_ARCHIVE_BYTES as u64 + 1)
+        .read_to_string(&mut bytes)
+    {
+        eprintln!("cannot read archive {path}: {e}");
+        return ExitCode::from(2);
+    }
+    if bytes.len() > MAX_ARCHIVE_BYTES {
+        eprintln!(
+            "archive {path} is over the {MAX_ARCHIVE_BYTES}-byte ingestion bound"
+        );
+        return ExitCode::from(2);
+    }
+    // Event bound enforced during parsing, not after it.
+    let events = match read_archive_bounded(&bytes, MAX_EVENTS) {
+        Ok(events) => events,
+        Err(e) => {
+            eprintln!("cannot parse archive {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    // Working-set bound: the byte/event caps bound the input, but a
+    // crafted archive can still inflate the *decoded* set (long
+    // event_id/price strings on many events). Bound the decoded form
+    // itself — its canonical serialisation plus a fixed per-event
+    // allowance for the in-memory structs — before any replay.
+    const MAX_WORKING_SET_BYTES: usize = 256 * 1024 * 1024;
+    // Bounded check (F-6): sum per-event lengths with early exit,
+    // never materialising the full canonical serialisation.
+    let allowance = events.len().saturating_mul(128);
+    let cap = MAX_WORKING_SET_BYTES.saturating_sub(allowance);
+    if canonical_archive_len_capped(&events, cap).is_none() {
+        eprintln!(
+            "archive {path} decodes to over the {MAX_WORKING_SET_BYTES}-byte working-set bound"
+        );
+        return ExitCode::from(2);
+    }
+    let spec = BacktestSpec {
+        strategy_id: "sma-crossover-demo".to_string(),
+        instrument: instrument.to_string(),
+        short_window: 2,
+        long_window: 3,
+        order_quantity: match Decimal::parse(quantity) {
+            Ok(q) => q,
+            Err(e) => {
+                eprintln!("invalid quantity {quantity:?}: {e}");
+                return ExitCode::from(2);
+            }
+        },
+        initial_cash: Decimal::parse("100000").expect("constant parses"),
+        fee_bps: 10,
+        slippage_bps: 5,
+        latency_events: 1,
+    };
+
+    let first = match run_backtest(&events, &spec) {
+        Ok(result) => result,
+        Err(e) => {
+            eprintln!("backtest failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let second = match run_backtest(&events, &spec) {
+        Ok(result) => result,
+        Err(e) => {
+            eprintln!("backtest re-run failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+
+    let reproducible = first.run_hash == second.run_hash && first == second;
+    let summary = serde_json::json!({
+        "archive": path,
+        "events": events.len(),
+        "instrument": instrument,
+        "input_archive_sha256": first.input_archive_sha256,
+        "ticks_considered": first.ticks_considered,
+        "outcomes": first.outcomes.len(),
+        "fills": first.fills.len(),
+        "final_equity": first.final_report.equity.to_string(),
+        "realized_pnl": first.final_report.realized_pnl.to_string(),
+        "total_fees": first.final_report.total_fees.to_string(),
+        "run_hash_first": first.run_hash,
+        "run_hash_second": second.run_hash,
+        "reproducible": reproducible,
+    });
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&summary).expect("summary serialisation is infallible")
+    );
+    if reproducible {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}

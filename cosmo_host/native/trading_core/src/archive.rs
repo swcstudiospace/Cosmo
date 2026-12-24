@@ -248,15 +248,67 @@ pub struct Manifest {
 /// only in volume), and without a final total tie-breaker their
 /// relative order (and thus the archive bytes and hash) would depend
 /// on the input permutation.
-pub fn canonical_order(events: &mut [MarketEvent]) {
-    events.sort_by(|a, b| {
-        a.event_ts
-            .cmp(&b.event_ts)
-            .then_with(|| a.source.cmp(&b.source))
-            .then_with(|| a.instrument.cmp(&b.instrument))
-            .then_with(|| a.event_id.cmp(&b.event_id))
-            .then_with(|| a.to_canonical_json().cmp(&b.to_canonical_json()))
+/// Canonical indices plus each event's canonical JSON, serialised
+/// once per event (F-8). Comparing precomputed JSON strings avoids
+/// re-serialising both operands on every sort comparison — with
+/// near-duplicate events sharing every named key, that cost is
+/// O(n log n) serialisations in the naive comparator.
+pub(crate) fn canonical_indices_and_json(
+    events: &[MarketEvent],
+) -> (Vec<usize>, Vec<String>) {
+    let canonical_json: Vec<String> = events.iter().map(|e| e.to_canonical_json()).collect();
+    let mut indices: Vec<usize> = (0..events.len()).collect();
+    indices.sort_by(|&a, &b| {
+        let (ea, eb) = (&events[a], &events[b]);
+        ea.event_ts
+            .cmp(&eb.event_ts)
+            .then_with(|| ea.source.cmp(&eb.source))
+            .then_with(|| ea.instrument.cmp(&eb.instrument))
+            .then_with(|| ea.event_id.cmp(&eb.event_id))
+            .then_with(|| canonical_json[a].cmp(&canonical_json[b]))
     });
+    (indices, canonical_json)
+}
+
+pub fn canonical_order(events: &mut [MarketEvent]) {
+    // Cached key: the canonical JSON tie-breaker is built once per
+    // event, not per comparison (F-8).
+    events.sort_by_cached_key(|e| {
+        (
+            e.event_ts,
+            e.source.clone(),
+            e.instrument.clone(),
+            e.event_id.clone(),
+            e.to_canonical_json(),
+        )
+    });
+}
+
+/// SHA-256 of the canonical archive bytes, hashed incrementally per
+/// event — never materialises the whole serialisation (F-6).
+pub fn archive_sha256(ordered_events: &[MarketEvent]) -> String {
+    let mut hasher = Sha256::new();
+    for ev in ordered_events {
+        hasher.update(ev.to_canonical_json().as_bytes());
+        hasher.update(b"\n");
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Total canonical-archive length if it is at most `cap`; `None` as
+/// soon as it exceeds `cap`. Sums per-event lengths without building
+/// the full serialisation, so the check itself stays bounded (F-6).
+pub fn canonical_archive_len_capped(events: &[MarketEvent], cap: usize) -> Option<usize> {
+    let mut total: usize = 0;
+    for ev in events {
+        total = total
+            .checked_add(ev.to_canonical_json().len())?
+            .checked_add(1)?;
+        if total > cap {
+            return None;
+        }
+    }
+    Some(total)
 }
 
 /// The canonical archive bytes for an already-ordered event slice:
@@ -327,6 +379,20 @@ pub fn build_archive_with_completeness(
 
 /// Read an archive back into events (the replay read path).
 pub fn read_archive(bytes: &str) -> Result<Vec<MarketEvent>, String> {
+    read_archive_bounded_inner(bytes, None)
+}
+
+/// Read an archive back into events, refusing as soon as the event
+/// count exceeds `max_events` — during parsing, so a file of many
+/// tiny lines never allocates the full event set before refusal.
+pub fn read_archive_bounded(bytes: &str, max_events: usize) -> Result<Vec<MarketEvent>, String> {
+    read_archive_bounded_inner(bytes, Some(max_events))
+}
+
+fn read_archive_bounded_inner(
+    bytes: &str,
+    max_events: Option<usize>,
+) -> Result<Vec<MarketEvent>, String> {
     let mut events = Vec::new();
     for (lineno, line) in bytes.lines().enumerate() {
         if line.trim().is_empty() {
@@ -335,6 +401,14 @@ pub fn read_archive(bytes: &str) -> Result<Vec<MarketEvent>, String> {
         let ev: MarketEvent = serde_json::from_str(line)
             .map_err(|e| format!("archive line {}: {e}", lineno + 1))?;
         events.push(ev);
+        if let Some(max) = max_events {
+            if events.len() > max {
+                return Err(format!(
+                    "archive holds over {max} events (ingestion bound exceeded at line {})",
+                    lineno + 1
+                ));
+            }
+        }
     }
     Ok(events)
 }
@@ -821,6 +895,24 @@ mod tests {
         // The attestation (received = deduplicated count) is
         // consistent with the archive, so plain verification passes.
         assert!(verify_archive(&bytes, &manifest).is_ok());
+    }
+
+    #[test]
+    fn f6_streaming_hash_and_capped_len_match_full_archive() {
+        let mut evs = events();
+        canonical_order(&mut evs);
+        assert_eq!(archive_sha256(&evs), sha256_hex(&archive_bytes(&evs)));
+        let full = archive_bytes(&evs).len();
+        assert_eq!(canonical_archive_len_capped(&evs, full), Some(full));
+        assert_eq!(canonical_archive_len_capped(&evs, full - 1), None);
+    }
+
+    #[test]
+    fn bounded_read_refuses_over_limit_during_parsing() {
+        let (bytes, _) = build_archive(events());
+        assert_eq!(read_archive_bounded(&bytes, 2).unwrap().len(), 2);
+        let err = read_archive_bounded(&bytes, 1).unwrap_err();
+        assert!(err.contains("ingestion bound"), "got: {err}");
     }
 
     /// Pre-F-6 manifests (no `verified`/`completeness` fields on the
