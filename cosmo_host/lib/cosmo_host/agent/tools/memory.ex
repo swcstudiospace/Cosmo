@@ -2,7 +2,9 @@ defmodule CosmoHost.Agent.Tools.Memory do
   @moduledoc """
   The tools that keep what was learnt: `memory` (the bounded notes of
   `CosmoHost.Agent.Memory`) and `lesson_mint` (a Learnt Lesson in the
-  learning continuum, through its own gates).
+  learning continuum, through its own gates). Both outlive the session, so
+  each call waits for the operator's approval, and child sessions are not
+  given them (`CosmoHost.Agent.Tools.Delegate`).
   """
 
   alias CosmoHost.Agent.Memory
@@ -50,7 +52,7 @@ defmodule CosmoHost.Agent.Tools.Memory do
     %{
       name: name,
       class: "write",
-      decision: "allow",
+      decision: "ask",
       interruptible: false,
       ends_turn: false,
       required: required,
@@ -61,20 +63,23 @@ defmodule CosmoHost.Agent.Tools.Memory do
     }
   end
 
-  defp memory(%{"action" => "add", "store" => store, "content" => content}, _context),
-    do: saved(Memory.add(store, content))
+  defp memory(%{"action" => "add", "store" => store, "content" => content}, context),
+    do: saved(Memory.add(store, content, source(context)))
 
   defp memory(
          %{"action" => "replace", "store" => store, "old_text" => old, "content" => content},
-         _context
+         context
        ),
-       do: saved(Memory.replace(store, old, content))
+       do: saved(Memory.replace(store, old, content, source(context)))
 
   defp memory(%{"action" => "remove", "store" => store, "old_text" => old}, _context),
     do: saved(Memory.remove(store, old))
 
   defp memory(_args, _context),
     do: {:error, "need action add (content), replace (old_text, content) or remove (old_text)"}
+
+  defp source(%{kind: kind, session_id: id}), do: "#{kind} session #{id}"
+  defp source(_context), do: "unknown"
 
   defp saved({:ok, usage}), do: {:ok, "saved; " <> usage}
   defp saved({:error, _} = error), do: error

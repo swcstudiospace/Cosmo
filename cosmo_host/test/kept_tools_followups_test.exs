@@ -6,6 +6,39 @@ defmodule CosmoHost.KeptToolsFollowupsTest do
   alias CosmoHost.Agent.{Graph, Journal, Scheduler}
   alias CosmoHost.KeptTools
 
+  # An unreadable password file makes every ledger query fail with a tuple.
+  defp break_ledger do
+    previous = Application.get_env(:cosmo_host, CosmoHost.Continuum.Ledger)
+
+    Application.put_env(:cosmo_host, CosmoHost.Continuum.Ledger,
+      enabled: true,
+      password_path: "/nonexistent/cosmo-ledger-password"
+    )
+
+    on_exit(fn -> Application.put_env(:cosmo_host, CosmoHost.Continuum.Ledger, previous) end)
+  end
+
+  test "the health reads report a failing ledger instead of crashing" do
+    break_ledger()
+
+    assert {:ok, %{"result" => %{"continuum" => %{"error" => error}}}} =
+             KeptTools.run("lead_roster_status")
+
+    assert is_binary(error)
+
+    assert {:ok, %{"result" => %{"legs" => legs}}} = KeptTools.run("lead_doctor")
+
+    assert %{"status" => "ok", "result" => %{"reachable" => false}} =
+             Enum.find(legs, &(&1["leg"] == "ledger"))
+  end
+
+  test "a crashing leg is reported and the other legs still answer" do
+    legs = [{"boom", fn -> raise "leg down" end}, {"fine", fn -> 1 end}]
+
+    assert [%{"status" => "error"}, %{"status" => "ok", "result" => 1}] =
+             KeptTools.run_legs(legs, 5_000)
+  end
+
   test "git dependencies without a rev and * versions are unpinned; path crates are not" do
     registry = "registry+https://github.com/rust-lang/crates.io-index"
 

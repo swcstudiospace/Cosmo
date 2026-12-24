@@ -140,6 +140,30 @@ defmodule CosmoHostWeb.Plugs.OperatorAuthTest do
     assert conn |> basic(@token) |> get("/console") |> response(404)
   end
 
+  test "rotating the token ends a connected console on its next event", %{
+    conn: conn,
+    token_path: path
+  } do
+    {:ok, view, _html} = conn |> basic(@token) |> live("/console")
+    File.write!(path, "rotated-token\n")
+
+    assert {:error, {:redirect, %{to: "/"}}} = render_hook(view, "any-event", %{})
+  end
+
+  test "rotating the token ends an idle console at its next recheck", %{
+    conn: conn,
+    token_path: path
+  } do
+    {:ok, view, _html} = conn |> basic(@token) |> live("/console")
+
+    send(view.pid, :operator_recheck)
+    assert render(view) =~ "Continuum"
+
+    File.write!(path, "rotated-token\n")
+    send(view.pid, :operator_recheck)
+    assert_redirect(view, "/")
+  end
+
   test "the LiveView hook rejects a session without the operator mark" do
     socket = %Phoenix.LiveView.Socket{}
 

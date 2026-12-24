@@ -5,15 +5,18 @@ defmodule CosmoHostWeb.Plugs.ConnectorAuth do
   The token lives in a file on the host — `~/.omega-host/connector-token`
   by default (mode 600, generated on the host, never printed, never in
   config or code) — and is read at call time, the same discipline as the
-  continuum bindings' credential files. If the file is absent or empty
-  the surface does not exist (404): an unconfigured host gains no
-  authenticated surface by accident. A wrong or missing token is a 401.
+  continuum bindings' credential files. If the file is absent, empty,
+  not a regular file or open to other users the surface does not exist
+  (404): an unconfigured host gains no authenticated surface by
+  accident. A wrong or missing token is a 401.
   The endpoint binds loopback only (config/dev.exs, config/test.exs),
   and the connector helper reaches it over the estate SSH switch with
   the token read on the host itself — the token never leaves the host.
   """
 
   import Plug.Conn
+
+  alias CosmoHostWeb.Plugs.OperatorAuth
 
   @behaviour Plug
 
@@ -52,19 +55,10 @@ defmodule CosmoHostWeb.Plugs.ConnectorAuth do
   end
 
   defp expected_token do
-    path =
-      Application.get_env(:cosmo_host, CosmoHost.ConnectorSurface, [])
-      |> Keyword.get(:token_path, "~/.omega-host/connector-token")
-
-    case File.read(Path.expand(path)) do
-      {:ok, contents} ->
-        case String.trim(contents) do
-          "" -> nil
-          token -> token
-        end
-
-      {:error, _} ->
-        nil
-    end
+    :cosmo_host
+    |> Application.get_env(CosmoHost.ConnectorSurface, [])
+    |> Keyword.get(:token_path, "~/.omega-host/connector-token")
+    |> Path.expand()
+    |> OperatorAuth.read_token("connector token")
   end
 end
