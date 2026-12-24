@@ -348,7 +348,7 @@ defmodule CosmoHost.StructuredOutputTest do
 
   test "jsonable handles a forged non-atom __struct__ without raising (F-1)" do
     assert KeptTools.jsonable(%{__struct__: 123, x: 1}) == %{"x" => 1}
-    assert KeptTools.jsonable(%{"r" => %{__struct__: "nope", "y" => 2}}) == %{"r" => %{"y" => 2}}
+    assert KeptTools.jsonable(%{"r" => %{"y" => 2, __struct__: "nope"}}) == %{"r" => %{"y" => 2}}
     assert is_binary(Jason.encode!(KeptTools.jsonable(%{__struct__: 123, x: 1})))
   end
 

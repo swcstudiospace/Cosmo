@@ -530,6 +530,14 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp jsonable_bounded(value, depth, nodes, bytes) when is_map(value) do
+    # F-1 (plain-map side): %_{} only matches an atom-valued
+    # __struct__, so a forged non-atom __struct__ lands here —
+    # drop the key rather than stringifying it into the output.
+    value =
+      if Map.has_key?(value, :__struct__) and not is_atom(value[:__struct__]),
+        do: Map.delete(value, :__struct__),
+        else: value
+
     {entries, nodes, bytes} =
       Enum.reduce(value, {[], nodes - 1, bytes}, fn {k, v}, {acc, nodes, bytes} ->
         if nodes <= 0 do
