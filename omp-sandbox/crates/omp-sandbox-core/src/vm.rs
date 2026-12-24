@@ -102,7 +102,7 @@ impl SeedFs for Vm {
 pub fn boot_vm(tier: &dyn SandboxTier) -> Result<(Vm, u64), String> {
     let (base_url, token) = tier.sandbox_agent();
     let shim = root().join("crates").join("omp-sandbox-core").join("src").join("vm-shim.mjs");
-    let mut proc = StdioProc::spawn(&node_bin(), &[shim.to_string_lossy().into_owned()], SpawnCfg { cwd: Some(root().to_string_lossy().into_owned()), ..Default::default() })
+    let proc = StdioProc::spawn(&node_bin(), &[shim.to_string_lossy().into_owned()], SpawnCfg { cwd: Some(root().to_string_lossy().into_owned()), ..Default::default() })
         .map_err(|e| format!("vm-shim spawn: {e}"))?;
     let pending: Arc<Mutex<HashMap<u64, Slot>>> = Arc::new(Mutex::new(HashMap::new()));
     if let Some(rx) = proc.take_stdout_rx() {

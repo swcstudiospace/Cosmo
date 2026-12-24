@@ -198,17 +198,18 @@ defmodule CosmoHost.Trading.Manifest do
   @u32_max 4_294_967_295
 
   defp validate_event(ev) do
-    with :ok <- require_fields(ev, %{
-           "schema_version" => &u32?/1,
-           "event_id" => &is_binary/1,
-           "kind" => &(&1 in @kinds),
-           "source" => &is_binary/1,
-           "instrument" => &is_binary/1,
-           "chain" => &is_binary/1,
-           "event_ts" => &is_integer/1,
-           "ingest_ts" => &is_integer/1,
-           "confidence_bps" => &u32?/1
-         }),
+    with :ok <-
+           require_fields(ev, %{
+             "schema_version" => &u32?/1,
+             "event_id" => &is_binary/1,
+             "kind" => &(&1 in @kinds),
+             "source" => &is_binary/1,
+             "instrument" => &is_binary/1,
+             "chain" => &is_binary/1,
+             "event_ts" => &is_integer/1,
+             "ingest_ts" => &is_integer/1,
+             "confidence_bps" => &u32?/1
+           }),
          :ok <- validate_payload(ev) do
       :ok
     end
@@ -239,13 +240,21 @@ defmodule CosmoHost.Trading.Manifest do
   # `Option` decoding of JSON null), they must carry the typed value.
   defp optional_field(map, key, type?) do
     case Map.get(map, key) do
-      nil -> :ok
-      value -> if type?.(value), do: :ok, else: {:error, "field #{inspect(key)} has the wrong type"}
+      nil ->
+        :ok
+
+      value ->
+        if type?.(value), do: :ok, else: {:error, "field #{inspect(key)} has the wrong type"}
     end
   end
 
   defp validate_payload(%{"kind" => "chain_block", "block" => block}) do
-    with :ok <- require_fields(block, %{"number" => &u64?/1, "hash" => &is_binary/1, "tx_count" => &u64?/1}),
+    with :ok <-
+           require_fields(block, %{
+             "number" => &u64?/1,
+             "hash" => &is_binary/1,
+             "tx_count" => &u64?/1
+           }),
          :ok <- optional_field(block, "parent_hash", &is_binary/1) do
       :ok
     end
@@ -515,12 +524,12 @@ defmodule CosmoHost.Trading.Manifest do
          "completeness entry for #{entry["source"]} has a malformed complete flag: #{inspect(entry["complete"])}"}
 
       not (is_nil(entry["events"]) or
-             (is_integer(entry["events"]) and entry["events"] >= 0)) ->
+               (is_integer(entry["events"]) and entry["events"] >= 0)) ->
         {:error,
          "completeness entry for #{entry["source"]} has a malformed events count: #{inspect(entry["events"])}"}
 
       not (is_nil(entry["expected"]) or
-             (is_integer(entry["expected"]) and entry["expected"] >= 0)) ->
+               (is_integer(entry["expected"]) and entry["expected"] >= 0)) ->
         {:error,
          "completeness entry for #{entry["source"]} has a malformed expected count: #{inspect(entry["expected"])}"}
 

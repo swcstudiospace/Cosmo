@@ -15,17 +15,13 @@ pub fn free_port() -> std::io::Result<u16> {
     Ok(p)
 }
 
+#[derive(Default)]
 pub struct AuthBroker {
     pub proc: Option<StdioProc>,
     pub url: String,
     token: String,
 }
 
-impl Default for AuthBroker {
-    fn default() -> Self {
-        AuthBroker { proc: None, url: String::new(), token: String::new() }
-    }
-}
 
 impl AuthBroker {
     pub fn new() -> AuthBroker {
@@ -46,7 +42,7 @@ impl AuthBroker {
         self.token = token;
         let port = free_port().map_err(|e| format!("{e}"))?;
         self.url = format!("http://127.0.0.1:{port}");
-        let mut proc = StdioProc::spawn(&bin, &["auth-broker".into(), "serve".into(), format!("--bind=127.0.0.1:{port}")], SpawnCfg::default())
+        let proc = StdioProc::spawn(&bin, &["auth-broker".into(), "serve".into(), format!("--bind=127.0.0.1:{port}")], SpawnCfg::default())
             .map_err(|e| format!("auth-broker could not start: {e}"))?;
         let out_rx = proc.take_stdout_rx();
         let err_rx = proc.take_stderr_rx();

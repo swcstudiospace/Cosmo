@@ -114,7 +114,7 @@ impl SandboxTier for MappedTier {
         env.push(("OMP_SANDBOX_TIER_ID".into(), self.id.clone()));
         Ok(exec_capture(
             &mapped[0],
-            &mapped[1..].to_vec(),
+            &mapped[1..],
             ExecOpts { cwd: Some(cwd), env: Some(env), env_full: false, timeout_ms: opts.timeout_ms, input: opts.input.as_ref().map(|s| s.as_bytes().to_vec()), ..Default::default() },
         ))
     }
@@ -233,7 +233,7 @@ fn seed_repo_refuses_paths_outside_the_workspace_roots_before_any_git_runs() {
     let core = shared();
     let opts = up_opts(json!({"seed_repo": {"path": outside_repo.to_string_lossy(), "ref": "main"}}));
     let r = core.lock().unwrap().attach_tier_for_tests(Box::new(tier), Some(&opts), Vec::new());
-    let e = r.err().expect("outside seed must be refused");
+    let e = r.expect_err("outside seed must be refused");
     assert!(e.downcast_ref::<PathRefused>().is_some(), "PathRefused, got {e}");
     assert!(e.to_string().contains("allowlisted root"), "{e}");
     assert!(!state.join("seeds").join(format!("{tier_id}.bundle")).exists(), "refusal fired before any bundle was created");
@@ -262,7 +262,7 @@ fn export_commits_returns_a_size_verified_bundle_and_refuses_unseeded_cores() {
     assert_eq!(ex["head"], json!(head));
     assert_eq!(ex["base"], json!(base));
     assert_eq!(ex["ref"], json!("main"));
-    assert!(ex["commits"].as_array().unwrap().len() >= 1);
+    assert!(!ex["commits"].as_array().unwrap().is_empty());
     assert!(ex["commits"][0].as_str().unwrap().ends_with(" ops: export me"));
     assert_eq!(ex["dirty"], json!([]));
     let bundle = ex["bundle"].as_str().unwrap();
@@ -281,7 +281,7 @@ fn export_commits_returns_a_size_verified_bundle_and_refuses_unseeded_cores() {
     let bare_id = bare_tier.id.clone();
     attach(&bare, bare_tier, None);
     assert_eq!(bare.lock().unwrap().repo, None);
-    let e = bare.lock().unwrap().export_commits(&json!({})).err().expect("unseeded export refused");
+    let e = bare.lock().unwrap().export_commits(&json!({})).expect_err("unseeded export refused");
     assert!(e.to_string().contains("no seeded repo"), "{e}");
     let after: Vec<String> = fs::read_dir(&exports_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert!(after.iter().all(|n| !n.starts_with(&format!("{bare_id}-"))), "the refusal created no export directory: {after:?}");
@@ -525,7 +525,7 @@ fn export_commits_follows_a_moved_branch_and_refuses_diverged_work_with_a_recove
     fs::write(host_work2.join("lone.txt"), "unrelated\n").unwrap();
     git(&["add", "-A"], &host_work2);
     git(&["-c", "user.name=t", "-c", "user.email=t@local", "commit", "-qm", "unrelated"], &host_work2);
-    let e = other.lock().unwrap().export_commits(&json!({})).err().expect("diverged work refused");
+    let e = other.lock().unwrap().export_commits(&json!({})).expect_err("diverged work refused");
     let msg = e.to_string();
     assert!(msg.contains("left main for elsewhere with work that does not extend it; nothing was exported (recovery bundle: /"), "{msg}");
     assert!(msg.contains("recovery.bundle)"), "{msg}");

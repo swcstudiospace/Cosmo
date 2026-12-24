@@ -130,15 +130,22 @@ defmodule CosmoHost.SkillsTest do
   test "legacy omega-prefixed ids, prompt assembly, and roster seat resolve" do
     assert {:ok, %{"entry" => %{"id" => "commands/audit"}}} = Skills.read("commands/omega-audit")
     assert {:ok, %{"entry" => %{"id" => "core/prime"}}} = Skills.read("core/omega-prime")
-    assert {:ok, %{"entry" => %{"id" => "prompts/bot-00-prime"}}} = Skills.read("prompts/bot-00-omega-prime")
+
+    assert {:ok, %{"entry" => %{"id" => "prompts/bot-00-prime"}}} =
+             Skills.read("prompts/bot-00-omega-prime")
+
     # Twins de-prefixing collided: bare and legacy omega- forms are
     # the same canonical name, so both resolve to the core entry —
     # never the commands stub. Stubs need an explicit pack-scoped id.
-    for twin <- ~w(desk-bootstrap desk-doctor desk-gateway lead-pack security-secrets-handling security-supply-chain verification-receipts) do
+    for twin <-
+          ~w(desk-bootstrap desk-doctor desk-gateway lead-pack security-secrets-handling security-supply-chain verification-receipts) do
       assert {:ok, %{"entry" => %{"id" => "core/" <> ^twin}}} = Skills.read(twin)
       assert {:ok, %{"entry" => %{"id" => "core/" <> ^twin}}} = Skills.read("omega-" <> twin)
-      assert {:ok, %{"entry" => %{"id" => "commands/" <> ^twin}}} = Skills.read("commands/" <> twin)
+
+      assert {:ok, %{"entry" => %{"id" => "commands/" <> ^twin}}} =
+               Skills.read("commands/" <> twin)
     end
+
     assert {:error, _} = Skills.read("omega-prime")
     assert {:error, _} = Skills.read("prime")
     # Commands-only legacy bare names never reach the commands stub;
@@ -179,33 +186,71 @@ defmodule CosmoHost.SkillsTest do
   end
 
   test "skills.build refuses partial, malformed, absolute and escaping referenced_files" do
-    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-build-#{:erlang.unique_integer([:positive])}")
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-host-skills-build-#{:erlang.unique_integer([:positive])}"
+      )
+
     skill_dir = Path.join(tmp, "priv/skills/core/widget")
     File.mkdir_p!(skill_dir)
 
     write_skill = fn refs ->
-      doc = %{"name" => "widget", "id" => "core/widget", "pack" => "core",
-              "body" => %{"content" => "<content>x</content>"}, "referenced_files" => refs}
+      doc = %{
+        "name" => "widget",
+        "id" => "core/widget",
+        "pack" => "core",
+        "body" => %{"content" => "<content>x</content>"},
+        "referenced_files" => refs
+      }
+
       File.write!(Path.join(skill_dir, "SKILL.json"), Jason.encode!(doc))
     end
 
-    File.write!(Path.join(tmp, "priv/skills/manifest.json"),
-      Jason.encode!(%{"count" => 111, "entries" => []}) |> then(fn _ -> Jason.encode!(%{"count" => 111, "entries" => List.duplicate(%{}, 111)}) end))
+    File.write!(
+      Path.join(tmp, "priv/skills/manifest.json"),
+      Jason.encode!(%{"count" => 111, "entries" => []})
+      |> then(fn _ -> Jason.encode!(%{"count" => 111, "entries" => List.duplicate(%{}, 111)}) end)
+    )
 
     try do
       File.cd!(tmp, fn ->
         write_skill.([])
-        assert_raise RuntimeError, ~r/refusing to rewrite/, fn -> Mix.Tasks.Skills.Build.run([]) end
+
+        assert_raise RuntimeError, ~r/refusing to rewrite/, fn ->
+          Mix.Tasks.Skills.Build.run([])
+        end
+
         manifest_before = File.read!(Path.join(tmp, "priv/skills/manifest.json"))
-        assert_raise RuntimeError, ~r/malformed/, fn -> write_skill.(["plain"]); Mix.Tasks.Skills.Build.run(["--force"]) end
-        assert_raise RuntimeError, ~r/relative path/, fn -> write_skill.(["/etc/passwd"]); Mix.Tasks.Skills.Build.run(["--force"]) end
-        assert_raise RuntimeError, ~r/relative path/, fn -> write_skill.(["../../outside"]); Mix.Tasks.Skills.Build.run(["--force"]) end
+
+        assert_raise RuntimeError, ~r/malformed/, fn ->
+          write_skill.(["plain"])
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
+        assert_raise RuntimeError, ~r/relative path/, fn ->
+          write_skill.(["/etc/passwd"])
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
+        assert_raise RuntimeError, ~r/relative path/, fn ->
+          write_skill.(["../../outside"])
+          Mix.Tasks.Skills.Build.run(["--force"])
+        end
+
         assert File.read!(Path.join(tmp, "priv/skills/manifest.json")) == manifest_before
         File.rm!(Path.join(tmp, "priv/skills/manifest.json"))
-        assert_raise RuntimeError, ~r/refusing to rewrite/, fn -> Mix.Tasks.Skills.Build.run([]) end
+
+        assert_raise RuntimeError, ~r/refusing to rewrite/, fn ->
+          Mix.Tasks.Skills.Build.run([])
+        end
+
         refute File.exists?(Path.join(tmp, "priv/skills/manifest.json"))
         File.write!(Path.join(tmp, "priv/skills/manifest.json"), "not json")
-        assert_raise RuntimeError, ~r/refusing to rewrite/, fn -> Mix.Tasks.Skills.Build.run([]) end
+
+        assert_raise RuntimeError, ~r/refusing to rewrite/, fn ->
+          Mix.Tasks.Skills.Build.run([])
+        end
       end)
     after
       File.rm_rf!(tmp)
@@ -213,7 +258,11 @@ defmodule CosmoHost.SkillsTest do
   end
 
   test "skills.build refuses commands bodies without the exact call and symlink-escaping referenced_files" do
-    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-build-#{:erlang.unique_integer([:positive])}")
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-host-skills-build-#{:erlang.unique_integer([:positive])}"
+      )
 
     try do
       core_dir = Path.join(tmp, "priv/skills/core/widget")
@@ -313,6 +362,7 @@ defmodule CosmoHost.SkillsTest do
         )
 
         Mix.Tasks.Skills.Build.run(["--force"])
+
         write_cmd.(
           "<content>Never Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`; Call the `omega_command` tool of the `omega-prime` MCP server with `command` set to `/omega-audit`.</content>"
         )
@@ -407,7 +457,12 @@ defmodule CosmoHost.SkillsTest do
   end
 
   test "skills.build refuses a symlinked SKILL.json escaping the skills root" do
-    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-build-#{:erlang.unique_integer([:positive])}")
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-host-skills-build-#{:erlang.unique_integer([:positive])}"
+      )
+
     skill_dir = Path.join(tmp, "priv/skills/core/widget")
     outside_dir = Path.join(tmp, "outside")
 
@@ -504,7 +559,12 @@ defmodule CosmoHost.SkillsTest do
   defp canonical_lexical([part | rest], acc), do: canonical_lexical(rest, Path.join(acc, part))
 
   test "carried-tree containment refuses a symlink escape masked by .. and a decoy" do
-    tmp = Path.join(System.tmp_dir!(), "omega-host-skills-tree-#{:erlang.unique_integer([:positive])}")
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-host-skills-tree-#{:erlang.unique_integer([:positive])}"
+      )
+
     skill_dir = Path.join(tmp, "priv/skills/core/widget")
     outside_dir = Path.join(tmp, "outside-dir")
 

@@ -57,10 +57,10 @@ impl BrokerRelay {
 
     /// Resolve once the in-sandbox listener reports READY.
     pub fn start(&mut self, timeout_ms: u64) -> Result<(), String> {
-        let mut stdout_rx = self.proc.take_stdout_rx().ok_or("relay proc has no stdout")?;
+        let stdout_rx = self.proc.take_stdout_rx().ok_or("relay proc has no stdout")?;
         let mut stderr_rx = self.proc.take_stderr_rx();
         let stderr_buf = Arc::new(Mutex::new(String::new()));
-        if let Some(mut rx) = stderr_rx.take() {
+        if let Some(rx) = stderr_rx.take() {
             let buf = stderr_buf.clone();
             std::thread::spawn(move || {
                 while let Ok(l) = rx.recv() {
@@ -93,43 +93,40 @@ impl BrokerRelay {
                     "O" => {
                         let id = parts.get(1).copied().unwrap_or("").to_string();
                         stats.lock().unwrap().connections += 1;
-                        match TcpStream::connect((target.0.as_str(), target.1)) {
-                            Ok(stream) => {
-                                // The reader thread owns a CLONED handle and never takes the
-                                // stream mutex: holding it across the blocking read() starved
-                                // the 'D' writer and stop() shutdown on idle connections
-                                // (review F-13). shutdown() on the stored handle still
-                                // interrupts the reader's read on the clone.
-                                let read_half = match stream.try_clone() {
-                                    Ok(s) => s,
-                                    Err(_) => continue,
-                                };
-                                let stream = Arc::new(Mutex::new(stream));
-                                socks.lock().unwrap().insert(id.clone(), stream.clone());
-                                let proc2 = proc.clone();
-                                let socks2 = socks.clone();
-                                let stats2 = stats.clone();
-                                std::thread::spawn(move || {
-                                    let mut read_half = read_half;
-                                    let mut buf = [0u8; 16384];
-                                    loop {
-                                        let n = match read_half.read(&mut buf) {
-                                            Ok(0) => break,
-                                            Ok(n) => n,
-                                            Err(_) => break,
-                                        };
-                                        stats2.lock().unwrap().bytes_out += n as u64;
-                                        let line = format!("D {} {}", id, base64_encode(&buf[..n]));
-                                        if proc2.write_line(&line).is_err() {
-                                            break;
-                                        }
+                        if let Ok(stream) = TcpStream::connect((target.0.as_str(), target.1)) {
+                            // The reader thread owns a CLONED handle and never takes the
+                            // stream mutex: holding it across the blocking read() starved
+                            // the 'D' writer and stop() shutdown on idle connections
+                            // (review F-13). shutdown() on the stored handle still
+                            // interrupts the reader's read on the clone.
+                            let read_half = match stream.try_clone() {
+                                Ok(s) => s,
+                                Err(_) => continue,
+                            };
+                            let stream = Arc::new(Mutex::new(stream));
+                            socks.lock().unwrap().insert(id.clone(), stream.clone());
+                            let proc2 = proc.clone();
+                            let socks2 = socks.clone();
+                            let stats2 = stats.clone();
+                            std::thread::spawn(move || {
+                                let mut read_half = read_half;
+                                let mut buf = [0u8; 16384];
+                                loop {
+                                    let n = match read_half.read(&mut buf) {
+                                        Ok(0) => break,
+                                        Ok(n) => n,
+                                        Err(_) => break,
+                                    };
+                                    stats2.lock().unwrap().bytes_out += n as u64;
+                                    let line = format!("D {} {}", id, base64_encode(&buf[..n]));
+                                    if proc2.write_line(&line).is_err() {
+                                        break;
                                     }
-                                    if socks2.lock().unwrap().remove(&id).is_some() {
-                                        let _ = proc2.write_line(&format!("C {id}"));
-                                    }
-                                });
-                            }
-                            Err(_) => {}
+                                }
+                                if socks2.lock().unwrap().remove(&id).is_some() {
+                                    let _ = proc2.write_line(&format!("C {id}"));
+                                }
+                            });
                         }
                     }
                     "D" => {
@@ -144,7 +141,7 @@ impl BrokerRelay {
                     "C" => {
                         let id = parts.get(1).copied().unwrap_or("");
                         if let Some(s) = socks.lock().unwrap().remove(id) {
-                            let mut g = s.lock().unwrap();
+                            let g = s.lock().unwrap();
                             let _ = g.shutdown(std::net::Shutdown::Both);
                         }
                     }
@@ -180,7 +177,7 @@ impl BrokerRelay {
 
     pub fn stop(&self) {
         for s in self.socks.lock().unwrap().values() {
-            let mut g = s.lock().unwrap();
+            let g = s.lock().unwrap();
             let _ = g.shutdown(std::net::Shutdown::Both);
         }
         self.socks.lock().unwrap().clear();

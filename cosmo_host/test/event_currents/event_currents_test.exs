@@ -67,7 +67,10 @@ defmodule CosmoHost.EventCurrentsTest do
   test "graph and node ids follow the design's shapes exactly" do
     assert EventCurrents.graph_id(@stream) == "event-currents/orders"
     assert EventCurrents.stream_node(@stream) == "event-currents/orders/stream"
-    assert EventCurrents.subscription_node(@stream, "billing") == "event-currents/orders/sub-billing"
+
+    assert EventCurrents.subscription_node(@stream, "billing") ==
+             "event-currents/orders/sub-billing"
+
     assert EventCurrents.epoch_node(@stream, "billing", 1) == @epoch
     assert EventCurrents.relay_node(@stream, "webhook") == "event-currents/orders/relay-webhook"
     assert EventCurrents.host_graph() == "event-currents"
@@ -76,7 +79,10 @@ defmodule CosmoHost.EventCurrentsTest do
 
   test "node_type, stream_of and epoch_node? parse currents node ids" do
     assert EventCurrents.node_type(EventCurrents.stream_node(@stream)) == "stream"
-    assert EventCurrents.node_type(EventCurrents.subscription_node(@stream, "billing")) == "subscription"
+
+    assert EventCurrents.node_type(EventCurrents.subscription_node(@stream, "billing")) ==
+             "subscription"
+
     assert EventCurrents.node_type(@epoch) == "epoch"
     assert EventCurrents.node_type(EventCurrents.relay_node(@stream, "webhook")) == "relay"
     assert EventCurrents.node_type("other-graph/node") == nil
@@ -104,8 +110,11 @@ defmodule CosmoHost.EventCurrentsTest do
   end
 
   test "open_epoch is the epoch node id — creation is the opening" do
-    assert EventCurrents.open_epoch(@stream, "billing", 2) == "event-currents/orders/epoch-billing-2"
-    assert EventCurrents.next_epoch(@stream, "billing", 1) == "event-currents/orders/epoch-billing-2"
+    assert EventCurrents.open_epoch(@stream, "billing", 2) ==
+             "event-currents/orders/epoch-billing-2"
+
+    assert EventCurrents.next_epoch(@stream, "billing", 1) ==
+             "event-currents/orders/epoch-billing-2"
   end
 
   # ----------------------------------------------------------------
@@ -128,7 +137,9 @@ defmodule CosmoHost.EventCurrentsTest do
   end
 
   test "land refuses a foreign graph's epoch-* id — only currents epochs land" do
-    assert {:refused, why} = EventCurrents.land("other-graph/epoch-x-1", "ledger://receipts/whatever")
+    assert {:refused, why} =
+             EventCurrents.land("other-graph/epoch-x-1", "ledger://receipts/whatever")
+
     assert why =~ "only epoch nodes LAND"
   end
 
@@ -143,7 +154,12 @@ defmodule CosmoHost.EventCurrentsTest do
   end
 
   test "verify_and_land_epoch refuses a non-epoch node before writing anything" do
-    assert {:refused, why} = EventCurrents.verify_and_land_epoch(EventCurrents.subscription_node(@stream, "billing"), %{})
+    assert {:refused, why} =
+             EventCurrents.verify_and_land_epoch(
+               EventCurrents.subscription_node(@stream, "billing"),
+               %{}
+             )
+
     assert why =~ "only epoch nodes"
   end
 
@@ -158,7 +174,11 @@ defmodule CosmoHost.EventCurrentsTest do
   test "define_stream builds the registry row with the derived graph id and computed schema_ref" do
     content = ~s({"type":"object","properties":{"id":{"type":"string"}}})
     test_pid = self()
-    persist = fn row -> send(test_pid, {:persisted, row}); :ok end
+
+    persist = fn row ->
+      send(test_pid, {:persisted, row})
+      :ok
+    end
 
     assert {:ok, row} =
              EventCurrents.define_stream(
@@ -176,14 +196,20 @@ defmodule CosmoHost.EventCurrentsTest do
     assert_received {:persisted, ^row}
     assert row["graph_id"] == "event-currents/orders"
     assert row["subject_pattern"] == "orders.>"
-    expected = "schemas/orders/events.json sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
+    expected =
+      "schemas/orders/events.json sha256:" <>
+        Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
     assert row["schema_ref"] == expected
     assert row["defined_at"] =~ "T"
   end
 
   test "define_stream/stream_row ignore a fabricated schema_ref and digest when schema_content is present" do
     content = ~s({"type":"object"})
-    expected = "schemas/x.json sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
+
+    expected =
+      "schemas/x.json sha256:" <> Base.encode16(:crypto.hash(:sha256, content), case: :lower)
 
     assert {:ok, row} =
              EventCurrents.define_stream(
@@ -213,7 +239,9 @@ defmodule CosmoHost.EventCurrentsTest do
   end
 
   test "registry rejects non-integer limits and non-integer checkpoint sequences before any SQL" do
-    assert {:error, :invalid_limit} = Registry.list_streams("1; DROP TABLE continuum_current_streams")
+    assert {:error, :invalid_limit} =
+             Registry.list_streams("1; DROP TABLE continuum_current_streams")
+
     assert {:error, :invalid_limit} = Registry.list_streams(-1)
     assert {:error, :invalid_limit} = Registry.checkpoints_for("sub-billing", 1.5)
     assert_endpoints = Registry.checkpoints_for("sub-billing", "500); DELETE")
@@ -255,16 +283,31 @@ defmodule CosmoHost.EventCurrentsTest do
   test "F-2/F-3: absent schema_content drops caller digest; bad observer arity/exception refuses" do
     assert {:ok, row} =
              EventCurrents.define_stream(
-               %{"stream_id" => "y", "owner" => "y-team", "schema_path" => "schemas/y.json", "schema_sha256" => String.duplicate("a", 64)},
+               %{
+                 "stream_id" => "y",
+                 "owner" => "y-team",
+                 "schema_path" => "schemas/y.json",
+                 "schema_sha256" => String.duplicate("a", 64)
+               },
                persist_fun: fn _ -> :ok end
              )
 
     # F-3: an unverified caller digest (no content) composes no ref.
     assert row["schema_ref"] == ""
     input = %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}}
-    assert {:refused, why} = EventCurrents.verify_and_land_epoch(@epoch, input, observe_fun: fn _, _, _ -> %{} end)
+
+    assert {:refused, why} =
+             EventCurrents.verify_and_land_epoch(@epoch, input,
+               observe_fun: fn _, _, _ -> %{} end
+             )
+
     assert why =~ "position read failed"
-    assert {:refused, why2} = EventCurrents.verify_and_land_epoch(@epoch, input, observe_fun: fn _ -> raise "boom" end)
+
+    assert {:refused, why2} =
+             EventCurrents.verify_and_land_epoch(@epoch, input,
+               observe_fun: fn _ -> raise "boom" end
+             )
+
     assert why2 =~ "position read failed"
     # F-75: a bare-map observer satisfies the first read (same contract
     # as {:ok, map}); plane-disabled it then reaches seeding.
@@ -272,7 +315,11 @@ defmodule CosmoHost.EventCurrentsTest do
     assert {:refused, seed_why} =
              EventCurrents.verify_and_land_epoch(
                @epoch,
-               %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}, "window_start" => 0, "window_end" => 1},
+               %{
+                 "claimed" => %{"stream_seq" => 1, "consumer_seq" => 1},
+                 "window_start" => 0,
+                 "window_end" => 1
+               },
                observe_fun: fn _ -> %{"stream_seq" => 1, "consumer_seq" => 1} end
              )
 
@@ -285,7 +332,12 @@ defmodule CosmoHost.EventCurrentsTest do
   test "registry DDL is exactly the three additive tables, IF NOT EXISTS, no alterations" do
     ddl = Registry.ddl()
     assert length(ddl) == 3
-    assert Registry.tables() == ["continuum_current_streams", "continuum_current_checkpoints", "continuum_current_seed_caps"]
+
+    assert Registry.tables() == [
+             "continuum_current_streams",
+             "continuum_current_checkpoints",
+             "continuum_current_seed_caps"
+           ]
 
     for stmt <- ddl do
       assert stmt =~ "CREATE TABLE IF NOT EXISTS"
@@ -300,7 +352,9 @@ defmodule CosmoHost.EventCurrentsTest do
   end
 
   test "registry evidence surface is insert-only: no updates; sole delete is delete_seed_cap/1" do
-    names = Registry.__info__(:functions) |> Enum.map(fn {name, _arity} -> Atom.to_string(name) end)
+    names =
+      Registry.__info__(:functions) |> Enum.map(fn {name, _arity} -> Atom.to_string(name) end)
+
     assert "insert_stream" in names
     assert "insert_checkpoint" in names
     assert "delete_seed_cap" in names
@@ -360,7 +414,13 @@ defmodule CosmoHost.EventCurrentsTest do
     ]
 
     assert {:ok, machine, records} =
-             EventCurrents.drive_machine(@epoch, "epoch: epoch-billing-1", "currents-tests", events, land_opts("currents-ckpt-x", @epoch))
+             EventCurrents.drive_machine(
+               @epoch,
+               "epoch: epoch-billing-1",
+               "currents-tests",
+               events,
+               land_opts("currents-ckpt-x", @epoch)
+             )
 
     assert Machine.state(machine) == "landed"
     assert Enum.map(records, & &1["event"]) == ["ACTIVATE", "GATE", "GATE_APPROVE", "LAND"]
@@ -371,7 +431,12 @@ defmodule CosmoHost.EventCurrentsTest do
     events = [%{"type" => "ACTIVATE"}, %{"type" => "LAND", "evidenceRef" => ""}]
 
     assert {:refused, %{"type" => "LAND"}, machine} =
-             EventCurrents.drive_machine(@epoch, "epoch: epoch-billing-1", "currents-tests", events)
+             EventCurrents.drive_machine(
+               @epoch,
+               "epoch: epoch-billing-1",
+               "currents-tests",
+               events
+             )
 
     assert Machine.state(machine) == "active"
     assert length(Machine.history(machine)) == 1
@@ -387,7 +452,8 @@ defmodule CosmoHost.EventCurrentsTest do
         "receipt_id" => "currents-ckpt-40"
       })
 
-    reason = "consumer lag beyond threshold; last proven checkpoint consumer_seq=#{checkpoint["consumer_seq"]}"
+    reason =
+      "consumer lag beyond threshold; last proven checkpoint consumer_seq=#{checkpoint["consumer_seq"]}"
 
     {:ok, machine, _} =
       EventCurrents.drive_machine(@epoch, "epoch: epoch-billing-1", "currents-tests", [
@@ -455,7 +521,9 @@ defmodule CosmoHost.EventCurrentsTest do
     assert Machine.history(landed_e1) == e1_history
 
     for event <- Machine.events() do
-      payload = Map.merge(%{"type" => event}, %{"evidenceRef" => "ledger://receipts/x", "reason" => "x"})
+      payload =
+        Map.merge(%{"type" => event}, %{"evidenceRef" => "ledger://receipts/x", "reason" => "x"})
+
       assert :refused = Machine.send(landed_e1, payload)
     end
 
@@ -514,12 +582,21 @@ defmodule CosmoHost.EventCurrentsTest do
              )
 
     assert {:error, :invalid_schema_path} =
-             EventCurrents.define_stream(%{"stream_id" => "orders", "owner" => "orders-team", "schema_content" => "{}"}, persist_fun: fn _ -> :ok end)
+             EventCurrents.define_stream(
+               %{"stream_id" => "orders", "owner" => "orders-team", "schema_content" => "{}"},
+               persist_fun: fn _ -> :ok end
+             )
 
     assert {:error, :invalid_schema_path} =
-             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_path" => 123}, persist_fun: fn _ -> :ok end)
+             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_path" => 123},
+               persist_fun: fn _ -> :ok end
+             )
 
-    assert Registry.stream_row(%{"stream_id" => "orders", "schema_path" => %{}, "schema_content" => "{}"})["schema_ref"] == ""
+    assert Registry.stream_row(%{
+             "stream_id" => "orders",
+             "schema_path" => %{},
+             "schema_content" => "{}"
+           })["schema_ref"] == ""
   end
 
   test "F-32: checkpoint_row scopes a bare subscription to the epoch stream's full node id" do
@@ -538,10 +615,14 @@ defmodule CosmoHost.EventCurrentsTest do
 
   test "F-5/F-7: non-binary schema_content errors (no crash); dotted/wildcard segments rejected" do
     assert {:error, :invalid_schema_content} =
-             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_content" => 123}, persist_fun: fn _ -> :ok end)
+             EventCurrents.define_stream(%{"stream_id" => "orders", "schema_content" => 123},
+               persist_fun: fn _ -> :ok end
+             )
 
     assert {:error, :invalid_stream_id} =
-             EventCurrents.define_stream(%{"stream_id" => "orders.>"}, persist_fun: fn _ -> :ok end)
+             EventCurrents.define_stream(%{"stream_id" => "orders.>"},
+               persist_fun: fn _ -> :ok end
+             )
 
     refute Registry.valid_segment?("a.b")
     refute Registry.valid_segment?("a*")
@@ -550,30 +631,57 @@ defmodule CosmoHost.EventCurrentsTest do
   end
 
   test "F-44/F-48/F-50: reference-only schema keeps binding; bad retention/owner/defined_at rejected early; negative predecessor seq fails closed" do
-    assert {:error, :invalid_retention} = EventCurrents.define_stream(%{"stream_id" => "z", "retention" => 123}, persist_fun: fn _ -> :ok end)
-    assert {:error, :invalid_owner} = EventCurrents.define_stream(%{"stream_id" => "z", "owner" => 123}, persist_fun: fn _ -> :ok end)
-    assert {:error, :invalid_defined_at} = EventCurrents.define_stream(%{"stream_id" => "z", "owner" => "z-team", "defined_at" => 123}, persist_fun: fn _ -> :ok end)
-    assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", -5, @epoch)
-    assert {:error, {:invalid_integer, :consumer_seq}} = Registry.predecessor_for("sub-billing", "-5", @epoch)
+    assert {:error, :invalid_retention} =
+             EventCurrents.define_stream(%{"stream_id" => "z", "retention" => 123},
+               persist_fun: fn _ -> :ok end
+             )
+
+    assert {:error, :invalid_owner} =
+             EventCurrents.define_stream(%{"stream_id" => "z", "owner" => 123},
+               persist_fun: fn _ -> :ok end
+             )
+
+    assert {:error, :invalid_defined_at} =
+             EventCurrents.define_stream(
+               %{"stream_id" => "z", "owner" => "z-team", "defined_at" => 123},
+               persist_fun: fn _ -> :ok end
+             )
+
+    assert {:error, {:invalid_integer, :consumer_seq}} =
+             Registry.predecessor_for("sub-billing", -5, @epoch)
+
+    assert {:error, {:invalid_integer, :consumer_seq}} =
+             Registry.predecessor_for("sub-billing", "-5", @epoch)
   end
 
   test "F-57/F-59: ownerless define refused; % segment refused" do
     assert {:error, :stream_owner_required} =
-             EventCurrents.define_stream(%{"stream_id" => "noowner"}, persist_fun: fn _ -> :ok end)
+             EventCurrents.define_stream(%{"stream_id" => "noowner"},
+               persist_fun: fn _ -> :ok end
+             )
 
     assert {:error, :invalid_stream_id} =
-             EventCurrents.define_stream(%{"stream_id" => "a%", "owner" => "o"}, persist_fun: fn _ -> :ok end)
+             EventCurrents.define_stream(%{"stream_id" => "a%", "owner" => "o"},
+               persist_fun: fn _ -> :ok end
+             )
 
     refute Registry.valid_segment?("a%")
     refute Registry.valid_segment?("x@consumer_seq=9")
     refute Registry.valid_segment?("a@b")
-    assert {:error, :stream_owner_required} = EventCurrents.define_stream(%{"stream_id" => "x2", "owner" => ""}, persist_fun: fn _ -> :ok end)
+
+    assert {:error, :stream_owner_required} =
+             EventCurrents.define_stream(%{"stream_id" => "x2", "owner" => ""},
+               persist_fun: fn _ -> :ok end
+             )
   end
 
   test "F-11: misplaced/invalid subject patterns are rejected at define" do
     for pattern <- ["orders.>.extra", ">.foo", "orders..events", "ord*ers.events"] do
       assert {:error, :invalid_subject_pattern} =
-               EventCurrents.define_stream(%{"stream_id" => "p1", "owner" => "o", "subject_pattern" => pattern}, persist_fun: fn _ -> :ok end),
+               EventCurrents.define_stream(
+                 %{"stream_id" => "p1", "owner" => "o", "subject_pattern" => pattern},
+                 persist_fun: fn _ -> :ok end
+               ),
              pattern
     end
 
