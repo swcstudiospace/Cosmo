@@ -356,12 +356,12 @@ defmodule CosmoHost.StructuredOutputTest do
     alias CosmoHost.SafeText
     # Bare binary carrying the same text the map filter collapses.
     assert SafeText.reason("connect failed password=<redacted>") == "tool error"
-    assert SafeText.reason("open /home/runner/secret.txt failed") == "open /home/runner/secret.txt failed"
+    assert SafeText.reason("open /home/runner/secret.txt failed") == "tool error"
     # Exception message shape.
     assert SafeText.reason(%RuntimeError{message: "Bearer abcdefgh12345678"}) == "tool error"
     # Composite shapes: {:error, binary} unwraps, list leaves join.
-    assert SafeText.reason({:error, "open /home/runner/secret.txt failed"}) == "open /home/runner/secret.txt failed"
-    assert SafeText.reason(["crash at lib/foo.ex:12"]) == "crash at lib/foo.ex:12"
+    assert SafeText.reason({:error, "open /home/runner/secret.txt failed"}) == "tool error"
+    assert SafeText.reason(["crash at lib/foo.ex:12"]) == "tool error"
     # Benign text in every shape still renders.
     assert SafeText.reason("plain failure") == "plain failure"
     assert SafeText.reason({:error, "plain failure"}) == "plain failure"
@@ -371,9 +371,9 @@ defmodule CosmoHost.StructuredOutputTest do
   test "SafeText collapses a secret/path-bearing map diagnostic field (F-2)" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
     assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "open /home/runner/secret.txt failed"
+    assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"error" => "Bearer abcdefgh12345678"}) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "crash at lib/foo.ex:12"
+    assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => String.duplicate("a", 40)}) == String.duplicate("a", 40)
   end
 
@@ -573,5 +573,35 @@ defmodule CosmoHost.StructuredOutputTest do
     refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => "scalar", "xml" => "<e/>"})
     refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => nil, "xml" => "<e/>"})
     assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}, "xml" => "<e/>"})
+  end
+
+  test "jsonable/1 leaves an exact envelope unchanged so xml is never sliced (F-11/F-12)" do
+    envelope = %{
+      "tool" => "x",
+      "ok" => true,
+      "result" => %{"v" => String.duplicate("a", 9_000_000)},
+      "xml" => "<event>" <> String.duplicate("b", 9_000_000) <> "</event>"
+    }
+
+    assert KeptTools.jsonable(envelope) == envelope
+  end
+
+  test "canonicalize retains qualified names so namespaced docs do not collapse (F-13)" do
+    assert {:ok, ns} =
+             CosmoHost.Dispatch.canonicalize_result(
+               ~s(<prompt xmlns:ns="urn:x"><ns:raw>x</ns:raw></prompt>)
+             )
+
+    assert {:ok, plain} =
+             CosmoHost.Dispatch.canonicalize_result(~s(<prompt ns="urn:x"><raw>x</raw></prompt>))
+
+    assert ns =~ "ns:raw"
+    refute ns == plain
+  end
+
+  test "SafeText collapses Unix paths and source locations in every shape (F-17)" do
+    assert CosmoHost.SafeText.reason("/etc/passwd") == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "/etc/passwd"}) == "tool error"
+    assert CosmoHost.SafeText.reason("crash at lib/foo.ex:12:3") == "tool error"
   end
 end

@@ -1306,13 +1306,13 @@ defmodule CosmoHost.Dispatch do
     attr_s =
       attrs
       |> Enum.map(fn {:xmlAttribute, aname, _e, _nsi, _ns, _p, _pos, _vs, value, _norm} ->
-        {local_name(aname), value |> to_string()}
+        {qualified_name(aname), value |> to_string()}
       end)
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map_join("", fn {k, v} -> ~s( #{k}="#{c14n_attr(v)}") end)
 
     inner = Enum.map_join(content, "", &c14n_node/1)
-    lname = local_name(name)
+    lname = qualified_name(name)
     "<#{lname}#{attr_s}>#{inner}</#{lname}>"
   end
 
@@ -1367,7 +1367,7 @@ defmodule CosmoHost.Dispatch do
   defp find_raw({:xmlElement, name, _, _, _, _, _, _, content, _, _, _}) do
     # Same canonical form as c14n_element/1 (F-3): only a bare,
     # un-namespaced <raw> counts — <ns:raw> is a distinct element.
-    if local_name(name) == "raw" do
+    if local_name(name) == "raw" and qualified_name(name) == "raw" do
       content
     else
       Enum.find_value(content, fn

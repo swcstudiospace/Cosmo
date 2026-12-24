@@ -477,10 +477,16 @@ defmodule CosmoHost.KeptTools do
   def jsonable(value) do
     Process.delete(:cosmo_jsonable_truncated)
 
-    {result, _nodes, _bytes} =
-      jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
+    # F-11/F-12: an exact envelope is already JSON-shaped; re-walking
+    # result+xml against one shared budget slices the xml sibling.
+    if ok_envelope?(value) or error_envelope?(value) do
+      value
+    else
+      {result, _nodes, _bytes} =
+        jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
 
-    result
+      result
+    end
   rescue
     _ -> SafeText.bounded_inspect(value)
   catch
@@ -563,6 +569,7 @@ defmodule CosmoHost.KeptTools do
     {entries, nodes, bytes} =
       Enum.reduce(value, {[], nodes - 1, bytes}, fn {k, v}, {acc, nodes, bytes} ->
         if nodes <= 0 do
+          mark_truncated()
           {acc, nodes, bytes}
         else
           {key, bytes} = bounded_jsonable_key(k, bytes)
@@ -576,6 +583,7 @@ defmodule CosmoHost.KeptTools do
     Enum.reduce(entries, {%{}, nodes, bytes}, fn {k, v}, {acc, nodes, bytes} ->
       {bv, nodes, bytes} =
         if nodes <= 0 do
+          mark_truncated()
           {"...", nodes, bytes}
         else
           jsonable_bounded(v, depth + 1, nodes, bytes)
@@ -640,7 +648,7 @@ defmodule CosmoHost.KeptTools do
   defp bounded_jsonable_key(key, bytes) when is_binary(key) do
     take = min(byte_size(key), max(bytes, 0))
     text = key |> binary_part(0, take) |> SafeText.sanitize_binary()
-    text = if byte_size(key) > take, do: text <> "...", else: text
+    text = if byte_size(key) > take, do: (mark_truncated(); text <> "..."), else: text
     {text, max(bytes - byte_size(text), 0)}
   end
 
@@ -653,14 +661,16 @@ defmodule CosmoHost.KeptTools do
       |> binary_part(0, take)
       |> SafeText.sanitize_binary()
 
-    text = if byte_size(text) > take, do: kept <> "...", else: kept
+    text = if byte_size(text) > take, do: (mark_truncated(); kept <> "..."), else: kept
     {text, max(bytes - byte_size(text), 0)}
   end
 
   defp jsonable_list_bounded([], _depth, nodes, bytes), do: {[], nodes, bytes}
 
-  defp jsonable_list_bounded(_rest, _depth, nodes, bytes) when nodes <= 0,
-    do: {["..."], nodes, bytes}
+  defp jsonable_list_bounded(_rest, _depth, nodes, bytes) when nodes <= 0 do
+    mark_truncated()
+    {["..."], nodes, bytes}
+  end
 
   defp jsonable_list_bounded([head | tail], depth, nodes, bytes) when is_list(tail) do
     {bv, nodes, bytes} = jsonable_bounded(head, depth + 1, nodes, bytes)
@@ -669,6 +679,7 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp jsonable_list_bounded([head | _tail], depth, nodes, bytes) do
+    mark_truncated()
     {bv, nodes, bytes} = jsonable_bounded(head, depth + 1, nodes, bytes)
     {[bv, "..."], nodes, bytes}
   end
@@ -705,7 +716,7 @@ defmodule CosmoHost.KeptTools do
   defp jsonable_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
 
   defp jsonable_key(key) when is_integer(key) do
-    if integer_over_budget?(key, 2000), do: "...", else: Integer.to_string(key)
+    if integer_over_budget?(key, 2000), do: (mark_truncated(); "..."), else: Integer.to_string(key)
   end
 
   # Non-finite floats (exp == 2047) have no to_string/1 short form;

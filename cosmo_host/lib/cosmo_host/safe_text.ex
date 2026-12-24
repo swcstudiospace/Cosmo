@@ -252,6 +252,8 @@ defmodule CosmoHost.SafeText do
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
       Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
+      Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:[a-z0-9._\-]+\/)+[a-z0-9._\-]+/, down) or
+      Regex.match?(~r/\b[a-z0-9_\-][a-z0-9_\-\.\/]*\.[a-z]{1,5}:\d+(?::\d+)?\b/, down) or
       Regex.match?(~r/\b(stacktrace|traceback)\b/, down) or
       Regex.match?(~r/\b[a-z0-9_\-]{8,}(?:\.[a-z0-9_\-]{4,}){2,}\b/, down)
   end

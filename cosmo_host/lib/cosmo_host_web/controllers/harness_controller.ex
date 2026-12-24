@@ -113,7 +113,7 @@ defmodule CosmoHostWeb.HarnessController do
       # falls through to the unexpected-shape 500 below.
       {:ok, envelope} ->
         if KeptTools.ok_envelope?(envelope) do
-          json(conn, KeptTools.jsonable(envelope))
+          json(conn, envelope)
         else
           Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
           conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
@@ -121,7 +121,7 @@ defmodule CosmoHostWeb.HarnessController do
 
       {:error, %{} = envelope} ->
         if KeptTools.error_envelope?(envelope) do
-          conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
+          conn |> put_status(422) |> json(envelope)
         else
           conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
         end
@@ -259,42 +259,118 @@ defmodule CosmoHostWeb.HarnessController do
   # KeptTools.jsonable/1 — its struct/temporal conversion is the
   # tool-envelope shape only; non-tool harness wire shape is unchanged.
   @present_max_depth 100
+  @present_max_nodes 100_000
+  @present_max_bytes 16_000_000
 
-  defp present(value), do: present(value, 0)
-  defp present(_value, depth) when depth > @present_max_depth, do: "..."
+  # F-16: depth alone does not bound total work (wide/shared-DAG
+  # terms at depth <=100 expand fully). Thread node+byte budgets
+  # like KeptTools.jsonable/1; exhausted subtrees collapse to "...".
+  defp present(value) do
+    {result, _nodes, _bytes} =
+      present_bounded(value, 0, @present_max_nodes, @present_max_bytes)
 
-  # Collision-suffix sanitized keys (F-9, mirroring KeptTools
-  # jsonable/1) so distinct keys collapsing to one string never
-  # silently drop an entry in Map.new/2.
-  defp present(value, depth) when is_map(value) do
-    entries =
-      Enum.map(value, fn {k, v} -> {present_key(k), present(v, depth + 1)} end)
+    result
+  end
 
+  defp present_bounded(value, depth, nodes, bytes) when is_list(value) do
+    if depth > @present_max_depth,
+      do: {"...", nodes, bytes},
+      else: present_list_bounded(value, depth, nodes - 1, bytes)
+  end
+
+  defp present_bounded(_value, depth, nodes, bytes) when depth > @present_max_depth,
+    do: {"...", nodes, bytes}
+
+  defp present_bounded(_value, _depth, nodes, bytes) when nodes <= 0,
+    do: {"...", nodes, bytes}
+
+  defp present_bounded(value, depth, nodes, bytes) when is_map(value) do
+    {entries, nodes, bytes} =
+      Enum.reduce(value, {[], nodes - 1, bytes}, fn {k, v}, {acc, nodes, bytes} ->
+        if nodes <= 0 do
+          {acc, nodes, bytes}
+        else
+          key = present_key(k)
+          take = min(byte_size(key), max(bytes, 0))
+          key = binary_part(key, 0, take)
+          {[{key, v} | acc], nodes - 1, max(bytes - byte_size(key), 0)}
+        end
+      end)
+
+    entries = Enum.reverse(entries)
     reserved = MapSet.new(entries, fn {k, _v} -> k end)
 
-    Enum.reduce(entries, %{}, fn {k, v}, acc ->
-      Map.put(acc, unique_present_key(acc, reserved, k), v)
+    Enum.reduce(entries, {%{}, nodes, bytes}, fn {k, v}, {acc, nodes, bytes} ->
+      {bv, nodes, bytes} = present_bounded(v, depth + 1, nodes, bytes)
+      {Map.put(acc, unique_present_key(acc, reserved, k), bv), nodes, bytes}
     end)
   end
 
-  defp present(value, depth) when is_list(value), do: Enum.map(value, &present(&1, depth + 1))
+  defp present_bounded(value, depth, nodes, bytes) when is_tuple(value),
+    do: present_bounded(Tuple.to_list(value), depth + 1, nodes - 1, bytes)
 
-  defp present(value, depth) when is_tuple(value),
-    do: value |> Tuple.to_list() |> present(depth + 1)
-
-  defp present(value, _depth) when is_atom(value) and not is_nil(value) and not is_boolean(value),
-    do: SafeText.sanitize_binary(Atom.to_string(value))
-
-  defp present(value, _depth) when is_binary(value), do: SafeText.sanitize_binary(value)
-  defp present(value, _depth) when is_integer(value), do: value
-
-  defp present(value, _depth) when is_float(value) do
-    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
-    if exp == 2047, do: inspect(value), else: value
+  defp present_bounded(value, _depth, nodes, bytes)
+       when is_atom(value) and not is_nil(value) and not is_boolean(value) do
+    raw = Atom.to_string(value)
+    take = min(byte_size(raw), max(bytes, 0))
+    text = raw |> binary_part(0, take) |> SafeText.sanitize_binary()
+    {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
-  defp present(value, _depth) when is_boolean(value) or is_nil(value), do: value
-  defp present(value, _depth), do: SafeText.bounded_inspect(value)
+  defp present_bounded(value, _depth, nodes, bytes) when is_binary(value) do
+    take = min(byte_size(value), max(bytes, 0))
+    text = value |> binary_part(0, take) |> SafeText.sanitize_binary()
+    {text, nodes - 1, max(bytes - byte_size(text), 0)}
+  end
+
+  defp present_bounded(value, _depth, nodes, bytes) when is_integer(value) do
+    if present_integer_over_budget?(value, bytes),
+      do: {"...", nodes - 1, max(bytes - 3, 0)},
+      else: {value, nodes - 1, max(bytes - byte_size(Integer.to_string(value)), 0)}
+  end
+
+  defp present_bounded(value, _depth, nodes, bytes) when is_float(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+    text = if exp == 2047, do: inspect(value), else: value
+    cost = if is_binary(text), do: byte_size(text), else: 21
+    {text, nodes - 1, max(bytes - cost, 0)}
+  end
+
+  defp present_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value),
+    do: {value, nodes - 1, bytes}
+
+  defp present_bounded(value, _depth, nodes, bytes) do
+    text = SafeText.bounded_inspect(value)
+    {text, nodes - 1, max(bytes - byte_size(text), 0)}
+  end
+
+  defp present_list_bounded([], _depth, nodes, bytes), do: {[], nodes, bytes}
+
+  defp present_list_bounded(_rest, _depth, nodes, bytes) when nodes <= 0,
+    do: {["..."], nodes, bytes}
+
+  defp present_list_bounded([head | tail], depth, nodes, bytes) when is_list(tail) do
+    {bv, nodes, bytes} = present_bounded(head, depth + 1, nodes, bytes)
+    {rest, nodes, bytes} = present_list_bounded(tail, depth, nodes, bytes)
+    {[bv | rest], nodes, bytes}
+  end
+
+  defp present_list_bounded([head | _tail], depth, nodes, bytes) do
+    {bv, nodes, bytes} = present_bounded(head, depth + 1, nodes, bytes)
+    {[bv, "..."], nodes, bytes}
+  end
+
+  defp present_integer_over_budget?(term, budget) do
+    budget <= 0 or div(present_integer_bit_length(abs(term)) * 30103, 100_000) > budget
+  end
+
+  defp present_integer_bit_length(n), do: present_integer_bit_length(n, 0)
+  defp present_integer_bit_length(n, acc) when n < 1_048_576, do: acc + present_small_bit_length(n)
+  defp present_integer_bit_length(n, acc), do: present_integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+  defp present_small_bit_length(0), do: 1
+  defp present_small_bit_length(n), do: present_small_bit_length(n, 0)
+  defp present_small_bit_length(0, acc), do: acc
+  defp present_small_bit_length(n, acc), do: present_small_bit_length(Bitwise.bsr(n, 1), acc + 1)
 
   defp present_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
   # Pre-W4 present/1 rendered keys via to_string/1 (nil -> ""), while
