@@ -92,12 +92,16 @@ defmodule CosmoHost.Agent do
     (journalled ++ running)
     |> Enum.uniq()
     |> Enum.sort()
-    |> Enum.flat_map(fn id ->
-      case whereis(id) do
-        nil -> stopped_status(journal, id)
-        pid -> live_status(journal, id, pid)
-      end
-    end)
+    |> Enum.flat_map(&current(&1, journal))
+  end
+
+  # A running session answers for itself; a stopped one is reported from its
+  # journal, so that listing never starts a process.
+  defp current(id, journal) do
+    case whereis(id) do
+      nil -> stopped_status(journal, id)
+      pid -> live_status(journal, id, pid)
+    end
   end
 
   @spec transcript(String.t()) :: {:ok, [map()]} | {:error, term()}
@@ -164,8 +168,6 @@ defmodule CosmoHost.Agent do
     end
   end
 
-  # The same shape Session.status/1 reports, derived from the journal
-  # alone so that listing never starts a process.
   defp stopped_status(journal, id) do
     loaded =
       try do
@@ -177,41 +179,9 @@ defmodule CosmoHost.Agent do
       end
 
     case loaded do
-      {:ok, [_ | _] = records} -> [stopped(id, records)]
+      {:ok, [_ | _] = records} -> [Session.summary(id, records)]
       _other -> []
     end
-  end
-
-  defp stopped(id, records) do
-    stored = Enum.find(records, %{}, &(&1["kind"] == "session"))
-    last_start = records |> Enum.filter(&(&1["kind"] == "turn_start")) |> List.last()
-    last_end = records |> Enum.filter(&(&1["kind"] == "turn_end")) |> List.last()
-
-    %{
-      "id" => id,
-      "title" => stored["title"] || "session " <> id,
-      "owner" => stored["owner"] || "operator",
-      "kind" => stored["kind_of"] || "primary",
-      "depth" => stored["depth"] || 0,
-      "parent" => stored["parent"],
-      "state" => if(unfinished_records?(records), do: "held", else: "idle"),
-      "turn" => if(last_start, do: last_start["turn"] || 0, else: 0),
-      "pending_approvals" => [],
-      "last_reason" => if(last_end, do: last_end["reason"]),
-      "node_id" => if(last_start, do: last_start["node_id"])
-    }
-  end
-
-  defp unfinished_records?(records) do
-    started = for %{"kind" => "turn_start", "turn" => n} <- records, into: MapSet.new(), do: n
-    ended = for %{"kind" => "turn_end", "turn" => n} <- records, into: MapSet.new(), do: n
-    admitted = for %{"kind" => "input", "id" => id} <- records, into: MapSet.new(), do: id
-
-    not MapSet.subset?(started, ended) or
-      Enum.any?(records, fn
-        %{"kind" => "queued", "id" => id} -> not MapSet.member?(admitted, id)
-        _ -> false
-      end)
   end
 
   @doc false

@@ -997,24 +997,21 @@ defmodule CosmoHost.Forge do
             end
 
           node = stage_node(graph_id, "retire")
-          {:ok, _} = Harness.activate(node)
 
           question =
             "Retire forged #{job["kind"]} #{job["name"]} v#{job["version"]} (registry state #{row["state"]})? " <>
               "Efficacy: n=#{efficacy["n"]}, mean=#{Float.round(Efficacy.mean(efficacy), 3)}, state=#{efficacy["state"]}. " <>
               "Reason: #{reason}. Archiving is restorable; nothing is deleted."
 
-          case Harness.gate(node, question) do
-            {:ok, gated} ->
-              {:gated,
-               %{
-                 "graph_id" => graph_id,
-                 "node_id" => node,
-                 "relay_receipt" => gated["relay_receipt"]
-               }}
-
-            other ->
-              other
+          # Refused when a retirement already waits at its gate.
+          with {:ok, _} <- Harness.activate(node),
+               {:ok, gated} <- Harness.gate(node, question) do
+            {:gated,
+             %{
+               "graph_id" => graph_id,
+               "node_id" => node,
+               "relay_receipt" => gated["relay_receipt"]
+             }}
           end
       end
     end
