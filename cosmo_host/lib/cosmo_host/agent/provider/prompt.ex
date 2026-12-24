@@ -154,7 +154,7 @@ defmodule CosmoHost.Agent.Provider.Prompt do
 
     pinned =
       for {message, i} <- newest_first,
-          message[:summary] || match?({_, ^i}, latest),
+          message[:summary] || message[:pinned] || match?({_, ^i}, latest),
           into: %{},
           do: {i, clip(entry(message), each)}
 

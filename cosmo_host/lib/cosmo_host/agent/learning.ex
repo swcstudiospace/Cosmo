@@ -66,14 +66,14 @@ defmodule CosmoHost.Agent.Learning do
        every: every,
        session_opts: Keyword.get(opts, :session_opts, []),
        counts: %{},
-       reviewing: %{}
+       reviewing: %{},
+       monitors: %{}
      }}
   end
 
   @impl true
   def handle_info({:agent_turn, id, %{"kind" => "review"}}, state) do
-    reviewing = Map.reject(state.reviewing, fn {_parent, review} -> review == id end)
-    {:noreply, %{state | reviewing: reviewing}}
+    {:noreply, forget_review(state, id)}
   end
 
   # An interrupted turn was cancelled: it neither completed nor failed.
@@ -103,13 +103,91 @@ defmodule CosmoHost.Agent.Learning do
       {:agent_learned, self(), id, info}
     )
 
-    state =
-      if review, do: %{state | reviewing: Map.put(state.reviewing, id, review)}, else: state
+    state = state |> watch_parent(id)
+    state = if review, do: watch_review(state, id, review), else: state
 
     {:noreply, state}
   end
 
+  # A review session that dies without ending a turn never broadcasts, so
+  # watch both it and its parent: death clears the entry, and a dead
+  # parent's count is evicted instead of accumulating forever.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
+    monitors = Map.get(state, :monitors, %{})
+
+    case Map.pop(monitors, ref) do
+      {{:review, parent}, rest} ->
+        {:noreply, %{state | monitors: rest, reviewing: Map.delete(state.reviewing, parent)}}
+
+      {{:parent, id}, rest} ->
+        {:noreply,
+         %{
+           state
+           | monitors: rest,
+             counts: Map.delete(state.counts, id),
+             reviewing: Map.delete(state.reviewing, id)
+         }}
+
+      {nil, _rest} ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp monitors(state), do: Map.get(state, :monitors, %{})
+
+  defp forget_review(state, review_id) do
+    monitors = monitors(state)
+
+    {parents, _} =
+      Enum.reduce(state.reviewing, {[], monitors}, fn {parent, review}, {parents, refs} ->
+        if review == review_id, do: {[parent | parents], refs}, else: {parents, refs}
+      end)
+
+    state = Enum.reduce(parents, state, &unwatch_review(&2, &1))
+    %{state | reviewing: Map.reject(state.reviewing, fn {p, _} -> p in parents end)}
+  end
+
+  defp unwatch_review(state, parent) do
+    case Enum.find(monitors(state), fn {_ref, who} -> who == {:review, parent} end) do
+      {ref, _} ->
+        Process.demonitor(ref, [:flush])
+        %{state | monitors: Map.delete(monitors(state), ref)}
+
+      nil ->
+        state
+    end
+  end
+
+  defp watch_review(state, parent, review) do
+    state = unwatch_review(state, parent)
+
+    case Agent.whereis(review) do
+      pid when is_pid(pid) ->
+        ref = Process.monitor(pid)
+        monitors = Map.put(monitors(state), ref, {:review, parent})
+        %{state | monitors: monitors, reviewing: Map.put(state.reviewing, parent, review)}
+
+      _ ->
+        %{state | reviewing: Map.delete(state.reviewing, parent)}
+    end
+  end
+
+  defp watch_parent(state, id) do
+    if Enum.any?(monitors(state), fn {_ref, who} -> who == {:parent, id} end) do
+      state
+    else
+      case Agent.whereis(id) do
+        pid when is_pid(pid) ->
+          ref = Process.monitor(pid)
+          %{state | monitors: Map.put(monitors(state), ref, {:parent, id})}
+
+        _ ->
+          state
+      end
+    end
+  end
 
   # Learning is never worth a crash: log it and carry on.
   defp guard(what, work) do

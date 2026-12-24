@@ -45,7 +45,9 @@ defmodule CosmoHost.Agent.Compaction do
           }
         ]
 
-        kept = if input, do: [%{role: "user", content: input}], else: []
+        # Pinned like the summary: on a later turn this is no longer the
+        # latest user input, so Prompt.render would otherwise drop it first.
+        kept = if input, do: [%{role: "user", content: input, summary: true, pinned: true}], else: []
         head ++ kept ++ (records |> after_seq(through) |> Enum.flat_map(&message/1))
     end
   end

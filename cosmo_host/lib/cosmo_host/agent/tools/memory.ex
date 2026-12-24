@@ -88,6 +88,12 @@ defmodule CosmoHost.Agent.Tools.Memory do
       not Enum.all?(fields, &is_binary/1) ->
         {:error, "slug, trigger, action and outcome must be text"}
 
+      not (is_list(tags) and Enum.all?(tags, &is_binary/1)) ->
+        {:error, "capability_tags must be text"}
+
+      not (is_list(classes) and Enum.all?(classes, &is_binary/1)) ->
+        {:error, "task_classes must be text"}
+
       why = Memory.refusal(Enum.join(fields ++ List.wrap(tags), "\n")) ->
         {:error, why}
 
