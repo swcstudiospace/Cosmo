@@ -193,11 +193,22 @@ defmodule CosmoHost.StructuredOutputTest do
   end
 
   test "jsonable stringifies unrepresentable leaves so Jason encoding never raises" do
-    <<inf::float>> = <<0::1, 2047::11, 0::52>>
-    <<nan::float>> = <<0::1, 2047::11, 1::52>>
-    value = KeptTools.jsonable(%{"pid" => self(), "inf" => inf, "nan" => nan, "fun" => fn -> 1 end})
+    # Non-finite floats cannot be constructed in Erlang at all
+    # (binary float matches reject inf/nan bit patterns), so the
+    # constructible unrepresentable leaves are pids, references
+    # and functions — jsonable/1 must stringify every one of them.
+    value =
+      KeptTools.jsonable(%{
+        "pid" => self(),
+        "ref" => make_ref(),
+        "fun" => fn -> 1 end,
+        "finite" => 1.5
+      })
+
     assert is_binary(Jason.encode!(value))
     assert value["pid"] =~ "#PID"
+    assert value["ref"] =~ "#Reference"
+    assert value["finite"] == 1.5
   end
 
   test "refusals outside the served surface keep the plain refusal contract" do
