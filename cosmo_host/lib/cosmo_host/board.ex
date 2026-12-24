@@ -284,12 +284,23 @@ defmodule CosmoHost.Board do
     with {:ok, existing} <- Ledger.all(kind) do
       old = Map.new(existing, &{&1.id, &1})
       new_ids = MapSet.new(incoming, & &1.id)
-      stale = for %{id: id} <- existing, not MapSet.member?(new_ids, id), do: id
-      changed = Enum.reject(incoming, &(Map.get(old, &1.id) == &1))
+
+      stale =
+        for %{id: id} <- existing, not MapSet.member?(new_ids, id), uniq: true, do: id
+
+      # Ids two overlapping imports left twice are rewritten, which drops the copies.
+      twice =
+        for {id, n} <- Enum.frequencies_by(existing, & &1.id), n > 1, into: MapSet.new(), do: id
+
+      changed =
+        Enum.reject(incoming, fn row ->
+          Map.get(old, row.id) == row and not MapSet.member?(twice, row.id)
+        end)
+
       inserted = Enum.count(changed, &(not Map.has_key?(old, &1.id)))
 
-      with :ok <- Ledger.delete(kind, stale),
-           :ok <- Ledger.put(kind, changed) do
+      with :ok <- Ledger.put(kind, changed),
+           :ok <- Ledger.delete(kind, stale) do
         {:ok,
          %{
            inserted: inserted,

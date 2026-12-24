@@ -110,9 +110,9 @@ defmodule CosmoHost.Board.Ledger do
 
   def put(kind, rows) do
     if enabled?() do
-      with :ok <- delete(kind, Enum.map(rows, & &1.id)) do
-        rows |> Enum.chunk_every(@insert_batch) |> each_ok(&insert(kind, &1))
-      end
+      # One statement per batch replaces the same-id rows, so a failed import
+      # never leaves rows missing.
+      rows |> Enum.chunk_every(@insert_batch) |> each_ok(&upsert(kind, &1))
     else
       Agent.update(memory(), fn state ->
         Map.update(state, kind, Map.new(rows, &{&1.id, &1}), fn table ->
@@ -201,12 +201,12 @@ defmodule CosmoHost.Board.Ledger do
     end
   end
 
-  defp insert(kind, rows) do
+  defp upsert(kind, rows) do
     {table, columns} = Map.fetch!(@tables, kind)
 
     case values(columns, rows) do
       {:ok, values} ->
-        Plane.exec("INSERT INTO #{table} (#{column_list(columns)}) VALUES #{values}")
+        Plane.exec("REPLACE INTO #{table} (#{column_list(columns)}) ON (id) VALUES #{values}")
 
       {:error, _} = error ->
         error
