@@ -364,7 +364,8 @@ defmodule CosmoHost.SafeText do
   # bare/composite/exception leaves via bounded_leaf/2 and the
   # final rendered text, map fields via bounded_diagnostic/1.
 
-  defp bounded_diagnostic(value) when is_atom(value) and not is_nil(value) and not is_boolean(value) do
+  defp bounded_diagnostic(value)
+       when is_atom(value) and not is_nil(value) and not is_boolean(value) do
     source = Atom.to_string(value)
 
     case bounded_text(source) do
@@ -406,30 +407,51 @@ defmodule CosmoHost.SafeText do
 
     # Leading anchor is (?:^|[^a-z0-9]), not \b: "_" is a word char, so
     # \b let snake_case labels (db_password=, my_api_key=) evade (F-39).
-    Regex.match?(~r/(?:^|[^a-z0-9])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)["']?\s*(?:[:=]\s*\S+|[\s;,\|]+\S+)/, down) or
-      # CamelCase-prefixed keys (F-5): downcasing loses the boundary
-      # (dbPassword, myApiKey, accessToken), so also match a keyword
-      # immediately preceded by a letter/digit in the original case.
-      Regex.match?(~r/[a-zA-Z0-9](password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)["']?\s*(?:[:=]\s*\S+|[\s;,\|]+\S+)/i, text) or
+    # CamelCase-prefixed keys (F-5): downcasing loses the boundary
+    # (dbPassword, myApiKey, accessToken), so also match a keyword
+    # immediately preceded by a letter/digit in the original case.
+    # Narrowed (F-26/F-5): only absolute paths under a sensitive
+    # filesystem root, terminated at a path boundary — not any
+    # /a/b/c string, so benign routes (/connector/tools/run),
+    # host:port-adjacent and version paths render verbatim.
+    # Sensitive segments/files elsewhere are caught below.
+    # Relative sensitive paths/filenames (F-6): secret/credentials
+    # segments, credential files, dot-env anywhere in a path.
+    # Source locations only (F-16): a path-like prefix or a
+    # bare source filename with a source extension — host:port
+    # and version:port diagnostics (example.com:8080) render.
+    Regex.match?(
+      ~r/(?:^|[^a-z0-9])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)["']?\s*(?:[:=]\s*\S+|[\s;,\|]+\S+)/,
+      down
+    ) or
+      Regex.match?(
+        ~r/[a-zA-Z0-9](password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)["']?\s*(?:[:=]\s*\S+|[\s;,\|]+\S+)/i,
+        text
+      ) or
       Regex.match?(~r/\b(bearer|basic)\s+\S+/, down) or
-      Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
+      Regex.match?(
+        ~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/,
+        down
+      ) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
       Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
-      # Narrowed (F-26/F-5): only absolute paths under a sensitive
-      # filesystem root, terminated at a path boundary — not any
-      # /a/b/c string, so benign routes (/connector/tools/run),
-      # host:port-adjacent and version paths render verbatim.
-      # Sensitive segments/files elsewhere are caught below.
-      Regex.match?(~r/(?:^|[\s"'\(\[=:])\/(?:etc|home|root|var|opt|srv|data|private|usr|mnt|media|tmp|proc|sys|dev)(?:\/[^\/\s"'\(\],;]+)+(?=[\s"'\)\]\},;:]|$)/, down) or
-      Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
-      # Relative sensitive paths/filenames (F-6): secret/credentials
-      # segments, credential files, dot-env anywhere in a path.
-      Regex.match?(~r/(?:\/|\.{1,2}\/)(?:[a-z0-9_.\-]+\/)*(?:secret|credentials?|passwd|shadow|id_rsa|\.env)(?:[^a-z0-9_\/\-]|$)/, down) or
+      Regex.match?(
+        ~r/(?:^|[\s"'\(\[=:])\/(?:etc|home|root|var|opt|srv|data|private|usr|mnt|media|tmp|proc|sys|dev)(?:\/[^\/\s"'\(\],;]+)+(?=[\s"'\)\]\},;:]|$)/,
+        down
+      ) or
+      Regex.match?(
+        ~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/,
+        down
+      ) or
+      Regex.match?(
+        ~r/(?:\/|\.{1,2}\/)(?:[a-z0-9_.\-]+\/)*(?:secret|credentials?|passwd|shadow|id_rsa|\.env)(?:[^a-z0-9_\/\-]|$)/,
+        down
+      ) or
       Regex.match?(~r/(?:^|[\s"'\(\[=:\/])[^\/\s"'\(\]]*\.(?:pem|key|env)(?:[\s"'\)\]]|$)/, down) or
-      # Source locations only (F-16): a path-like prefix or a
-      # bare source filename with a source extension — host:port
-      # and version:port diagnostics (example.com:8080) render.
-      Regex.match?(~r/(?:\b[a-z0-9_\-][a-z0-9_\-\.\/]*\/[a-z0-9_\-\.]+\.(?:ex|exs|erl|hrl|py|jsx?|tsx?|java|go|rb|c|h|cc|cpp|rs|swift|kt|scala|php|pl|sh):\d+(?::\d+)?\b|\b[a-z0-9_\-][a-z0-9_\-]*\.(?:ex|exs|erl|hrl|py|jsx?|tsx?|java|go|rb|c|h|cc|cpp|rs|swift|kt|scala|php|pl|sh):\d+(?::\d+)?\b)/, down) or
+      Regex.match?(
+        ~r/(?:\b[a-z0-9_\-][a-z0-9_\-\.\/]*\/[a-z0-9_\-\.]+\.(?:ex|exs|erl|hrl|py|jsx?|tsx?|java|go|rb|c|h|cc|cpp|rs|swift|kt|scala|php|pl|sh):\d+(?::\d+)?\b|\b[a-z0-9_\-][a-z0-9_\-]*\.(?:ex|exs|erl|hrl|py|jsx?|tsx?|java|go|rb|c|h|cc|cpp|rs|swift|kt|scala|php|pl|sh):\d+(?::\d+)?\b)/,
+        down
+      ) or
       Regex.match?(~r/\b(stacktrace|traceback)\b/, down) or
       long_opaque_token?(down)
   end
@@ -453,6 +475,7 @@ defmodule CosmoHost.SafeText do
         token
         |> String.trim_leading("\"'([{=:")
         |> String.trim_trailing("\")]}.,;:\"'")
+
       byte_size(t) >= 32 and not benign_identifier_token?(t) and
         (distinct_count(t) >= 8 or (Regex.match?(~r/\d/, t) and Regex.match?(~r/[a-z]/, t)))
     end)
@@ -496,6 +519,7 @@ defmodule CosmoHost.SafeText do
   # materialising up to per-level/per-leaf maxima multiplied
   # together (e.g. 100 x 100 x 100 leaves of 500 chars).
   defp render_safe(_term, depth, _budget) when depth > 3, do: :unsafe
+
   defp render_safe(term, _depth, budget) when is_binary(term),
     do: bounded_leaf_from_source(term, budget)
 
@@ -616,8 +640,11 @@ defmodule CosmoHost.SafeText do
       end
     end)
     |> case do
-      {:ok, texts, remaining, _first?} -> {:ok, texts |> Enum.reverse() |> Enum.join(sep), remaining}
-      :unsafe -> :unsafe
+      {:ok, texts, remaining, _first?} ->
+        {:ok, texts |> Enum.reverse() |> Enum.join(sep), remaining}
+
+      :unsafe ->
+        :unsafe
     end
   end
 
@@ -639,13 +666,19 @@ defmodule CosmoHost.SafeText do
       end
     end)
     |> case do
-      {:ok, texts, remaining, _first?} -> {:ok, texts |> Enum.reverse() |> Enum.join(sep), remaining}
-      :unsafe -> :unsafe
+      {:ok, texts, remaining, _first?} ->
+        {:ok, texts |> Enum.reverse() |> Enum.join(sep), remaining}
+
+      :unsafe ->
+        :unsafe
     end
   end
 
   defp proper_length([], n), do: {:ok, n}
-  defp proper_length([_ | tail], n) when is_list(tail) and n < @max_parts, do: proper_length(tail, n + 1)
+
+  defp proper_length([_ | tail], n) when is_list(tail) and n < @max_parts,
+    do: proper_length(tail, n + 1)
+
   defp proper_length(_other, _n), do: :unsafe
 
   @doc "`inspect/1` bounded in materialised size, then sanitized and sliced."

@@ -88,12 +88,17 @@ defmodule CosmoHostWeb.HarnessController do
   # binary or a non-nil/non-boolean atom principal is forwarded.
   defp principal_opts(conn) do
     case Map.fetch(conn.assigns, :principal) do
-      {:ok, principal} when is_binary(principal) and principal != "" -> {:ok, [principal: principal]}
-      {:ok, principal} when is_atom(principal) and not is_nil(principal) and not is_boolean(principal) -> {:ok, [principal: principal]}
-      _ -> :error
+      {:ok, principal} when is_binary(principal) and principal != "" ->
+        {:ok, [principal: principal]}
+
+      {:ok, principal}
+      when is_atom(principal) and not is_nil(principal) and not is_boolean(principal) ->
+        {:ok, [principal: principal]}
+
+      _ ->
+        :error
     end
   end
-
 
   def graphs(conn, _params) do
     respond(conn, Harness.graphs())
@@ -163,7 +168,13 @@ defmodule CosmoHostWeb.HarnessController do
                 walked["xml"] == envelope["xml"] ->
               case render_stamped(walked, truncated_flag) do
                 nil ->
-                  conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
+                  conn
+                  |> put_status(422)
+                  |> json(%{
+                    "tool" => walked["tool"],
+                    ok: false,
+                    error: "tool output exceeded the response size budget and was truncated"
+                  })
 
                 stamped ->
                   json(conn, stamped)
@@ -175,15 +186,26 @@ defmodule CosmoHostWeb.HarnessController do
               # Stamp first (F-9) so xml carries truncated too.
               case render_stamped(walked, true) do
                 nil ->
-                  conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
+                  conn
+                  |> put_status(422)
+                  |> json(%{
+                    "tool" => walked["tool"],
+                    ok: false,
+                    error: "tool output exceeded the response size budget and was truncated"
+                  })
 
                 refreshed ->
                   json(conn, refreshed)
               end
 
             true ->
-              Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
-              conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+              Logger.warning(
+                "harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}"
+              )
+
+              conn
+              |> put_status(500)
+              |> json(%{ok: false, error: "tool error: unexpected result shape"})
           end
         end
 
@@ -201,8 +223,13 @@ defmodule CosmoHostWeb.HarnessController do
         conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(why)})
 
       other ->
-        Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}")
-        conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+        Logger.warning(
+          "harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}"
+        )
+
+        conn
+        |> put_status(500)
+        |> json(%{ok: false, error: "tool error: unexpected result shape"})
     end
   end
 
@@ -461,16 +488,25 @@ defmodule CosmoHostWeb.HarnessController do
     if exp == 2047 do
       text = inspect(value)
       cost = byte_size(text)
-      if cost > bytes, do: {"...", nodes - 1, max(bytes - 3, 0)}, else: {text, nodes - 1, bytes - cost}
+
+      if cost > bytes,
+        do: {"...", nodes - 1, max(bytes - 3, 0)},
+        else: {text, nodes - 1, bytes - cost}
     else
       cost = byte_size(:erlang.float_to_binary(value, [:short]))
-      if cost > bytes, do: {"...", nodes - 1, max(bytes - 3, 0)}, else: {value, nodes - 1, bytes - cost}
+
+      if cost > bytes,
+        do: {"...", nodes - 1, max(bytes - 3, 0)},
+        else: {value, nodes - 1, bytes - cost}
     end
   end
 
   defp present_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value) do
     cost = if value == false, do: 5, else: 4
-    if cost > bytes, do: {"...", nodes - 1, max(bytes - 3, 0)}, else: {value, nodes - 1, bytes - cost}
+
+    if cost > bytes,
+      do: {"...", nodes - 1, max(bytes - 3, 0)},
+      else: {value, nodes - 1, bytes - cost}
   end
 
   defp present_bounded(value, _depth, nodes, bytes) do
@@ -512,6 +548,7 @@ defmodule CosmoHostWeb.HarnessController do
     <<first::8, _rest::binary>> = bin
     (byte_size(bin) - 1) * 8 + present_small_bit_length(first)
   end
+
   defp present_small_bit_length(0), do: 1
   defp present_small_bit_length(n), do: present_small_bit_length(n, 0)
   defp present_small_bit_length(0, acc), do: acc
@@ -527,7 +564,9 @@ defmodule CosmoHostWeb.HarnessController do
 
   defp present_key_bounded(key, bytes) when is_binary(key), do: bounded_key_text(key, bytes)
   defp present_key_bounded(nil, bytes), do: {"", max(bytes, 0)}
-  defp present_key_bounded(key, bytes) when is_atom(key), do: bounded_key_text(Atom.to_string(key), bytes)
+
+  defp present_key_bounded(key, bytes) when is_atom(key),
+    do: bounded_key_text(Atom.to_string(key), bytes)
 
   defp present_key_bounded(key, bytes) when is_list(key) do
     limit = min(@present_charlist_max, max(bytes, 0))
@@ -551,10 +590,12 @@ defmodule CosmoHostWeb.HarnessController do
   # :not_charlist on any invalid/improper element seen first.
   defp bounded_charlist_prefix([], _limit, acc), do: {:ok, Enum.reverse(acc)}
 
-  defp bounded_charlist_prefix([cp | _tail], 0, acc) when is_integer(cp), do: {:ok, Enum.reverse(acc)}
+  defp bounded_charlist_prefix([cp | _tail], 0, acc) when is_integer(cp),
+    do: {:ok, Enum.reverse(acc)}
 
   defp bounded_charlist_prefix([cp | tail], limit, acc)
-       when is_integer(cp) and cp >= 0 and cp <= 0x10FFFF and not (cp in 0xD800..0xDFFF) and is_list(tail),
+       when is_integer(cp) and cp >= 0 and cp <= 0x10FFFF and cp not in 0xD800..0xDFFF and
+              is_list(tail),
        do: bounded_charlist_prefix(tail, limit - 1, [cp | acc])
 
   defp bounded_charlist_prefix(_other, _limit, _acc), do: :not_charlist

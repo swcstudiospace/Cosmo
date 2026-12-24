@@ -148,10 +148,12 @@ defmodule CosmoHost.Agent.Tools.Builtin do
       name: name,
       class: class,
       decision:
-        if(read? and
-             name not in ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status),
-           do: "allow",
-           else: "ask"),
+        if(
+          read? and
+            name not in ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status),
+          do: "allow",
+          else: "ask"
+        ),
       interruptible: read?,
       ends_turn: false,
       required: required,
@@ -215,8 +217,9 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
   defp type?("object", _value), do: false
 
-  defp json_value?(value) when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-    do: true
+  defp json_value?(value)
+       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
+       do: true
 
   defp json_value?(value) when is_list(value), do: Enum.all?(value, &json_value?/1)
 

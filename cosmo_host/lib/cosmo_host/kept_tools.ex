@@ -93,7 +93,7 @@ defmodule CosmoHost.KeptTools do
     map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
       SafeText.json_safe_binary?(xml) and
       envelope_xml?(xml, tool, %{"tool" => tool, "ok" => true, "result" => result}) and
-        ok_result_within_bytes?(tool, xml, result)
+      ok_result_within_bytes?(tool, xml, result)
   end
 
   def ok_envelope?(_other), do: false
@@ -134,12 +134,12 @@ defmodule CosmoHost.KeptTools do
   @doc "True only for the exact error envelope `%{\"tool\", \"ok\" => false, \"error\", \"xml\"}`."
   def error_envelope?(%{"tool" => tool, "ok" => false, "error" => error, "xml" => xml} = envelope)
       when is_binary(tool) and is_binary(error) and is_binary(xml),
+      # F-8: keys ("tool"+"ok"+"error"+"xml" = 14) + false (5).
       do:
         map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
           SafeText.json_safe_binary?(error) and
           SafeText.json_safe_binary?(xml) and
           envelope_xml?(xml, tool, %{"tool" => tool, "ok" => false, "error" => error}) and
-          # F-8: keys ("tool"+"ok"+"error"+"xml" = 14) + false (5).
           byte_size(tool) + byte_size(error) + byte_size(xml) + 19 <= @jsonable_max_bytes
 
   def error_envelope?(_other), do: false
@@ -187,7 +187,12 @@ defmodule CosmoHost.KeptTools do
     correlation = safe_correlation(args)
 
     if Ledger.enabled?() do
-      Telemetry.record(safe_tool_text(tool), "refused", "unknown or archived tool — the kept surface is closed", correlation)
+      Telemetry.record(
+        safe_tool_text(tool),
+        "refused",
+        "unknown or archived tool — the kept surface is closed",
+        correlation
+      )
     end
 
     {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
@@ -208,6 +213,7 @@ defmodule CosmoHost.KeptTools do
           if is_map(args),
             do: safe_invoke(fn -> CosmoHost.Forge.Registry.invoke(tool, args) end),
             else: {:error, "tool arguments must be a map"}
+
         elapsed = System.monotonic_time(:millisecond) - started
 
         correlation = safe_correlation(args)
@@ -340,11 +346,17 @@ defmodule CosmoHost.KeptTools do
     jsonable_with_flag(result)
   rescue
     e ->
-      Logger.warning("kept tool result not JSON-shaped: #{SafeText.bounded_inspect(Exception.message(e))}")
+      Logger.warning(
+        "kept tool result not JSON-shaped: #{SafeText.bounded_inspect(Exception.message(e))}"
+      )
+
       {SafeText.bounded_inspect(result), true}
   catch
     kind, reason ->
-      Logger.warning("kept tool result not JSON-shaped: #{kind} #{SafeText.bounded_inspect(reason)}")
+      Logger.warning(
+        "kept tool result not JSON-shaped: #{kind} #{SafeText.bounded_inspect(reason)}"
+      )
+
       {SafeText.bounded_inspect(result), true}
   end
 
@@ -362,18 +374,25 @@ defmodule CosmoHost.KeptTools do
         xml
 
       {:error, why} ->
-        Logger.warning("kept tool #{inspect(tool)} output not XML-renderable in full: #{SafeText.bounded_inspect(why)}")
+        Logger.warning(
+          "kept tool #{inspect(tool)} output not XML-renderable in full: #{SafeText.bounded_inspect(why)}"
+        )
+
         # Name the refusal in the fallback note (XML-sanitized so
         # the fallback itself renders) instead of silently
         # truncating to a generic note.
-        note = "tool output could not be XML-rendered in full: " <> xml_safe_text(SafeText.reason(why))
+        note =
+          "tool output could not be XML-rendered in full: " <> xml_safe_text(SafeText.reason(why))
 
         case try_tool_xml(tool, %{"tool" => tool, "ok" => payload["ok"], "note" => note}) do
           {:ok, xml} ->
             xml
 
           {:error, fallback_why} ->
-            Logger.warning("kept tool #{inspect(tool)} fallback XML also failed: #{SafeText.bounded_inspect(fallback_why)}")
+            Logger.warning(
+              "kept tool #{inspect(tool)} fallback XML also failed: #{SafeText.bounded_inspect(fallback_why)}"
+            )
+
             literal_tool_envelope(tool, payload["ok"], note)
         end
     end
@@ -531,6 +550,7 @@ defmodule CosmoHost.KeptTools do
 
   defp strict_json_node(value, _d, {nodes, bytes}) when is_binary(value) do
     cost = byte_size(value)
+
     if SafeText.json_safe_binary?(value) and cost <= bytes,
       do: {:ok, {nodes - 1, bytes - cost}},
       else: :error
@@ -548,7 +568,10 @@ defmodule CosmoHost.KeptTools do
   # a generated envelope accounts identically under both walks.
   defp strict_json_node(value, _d, {nodes, bytes}) when is_float(value) do
     cost = float_cost(value)
-    if non_finite_float?(value) or cost > bytes, do: :error, else: {:ok, {nodes - 1, bytes - cost}}
+
+    if non_finite_float?(value) or cost > bytes,
+      do: :error,
+      else: {:ok, {nodes - 1, bytes - cost}}
   end
 
   defp strict_json_node(value, _d, {nodes, bytes}) when is_boolean(value) or is_nil(value) do
@@ -637,13 +660,19 @@ defmodule CosmoHost.KeptTools do
       _ ->
         fallback = SafeText.bounded_inspect(value)
         this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
-        if this_truncated or (nested? and previous_truncated == true), do: Process.put(:cosmo_jsonable_truncated, true)
+
+        if this_truncated or (nested? and previous_truncated == true),
+          do: Process.put(:cosmo_jsonable_truncated, true)
+
         fallback
     catch
       _, _ ->
         fallback = SafeText.bounded_inspect(value)
         this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
-        if this_truncated or (nested? and previous_truncated == true), do: Process.put(:cosmo_jsonable_truncated, true)
+
+        if this_truncated or (nested? and previous_truncated == true),
+          do: Process.put(:cosmo_jsonable_truncated, true)
+
         fallback
     after
       if depth == 0,
@@ -733,16 +762,28 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp jsonable_bounded(%DateTime{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(safe_temporal_iso8601(value, fn -> DateTime.to_iso8601(value) end), nodes, bytes)
+    do:
+      temporal_leaf(
+        safe_temporal_iso8601(value, fn -> DateTime.to_iso8601(value) end),
+        nodes,
+        bytes
+      )
 
   defp jsonable_bounded(%NaiveDateTime{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(safe_temporal_iso8601(value, fn -> NaiveDateTime.to_iso8601(value) end), nodes, bytes)
+    do:
+      temporal_leaf(
+        safe_temporal_iso8601(value, fn -> NaiveDateTime.to_iso8601(value) end),
+        nodes,
+        bytes
+      )
 
   defp jsonable_bounded(%Date{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(safe_temporal_iso8601(value, fn -> Date.to_iso8601(value) end), nodes, bytes)
+    do:
+      temporal_leaf(safe_temporal_iso8601(value, fn -> Date.to_iso8601(value) end), nodes, bytes)
 
   defp jsonable_bounded(%Time{} = value, _depth, nodes, bytes),
-    do: temporal_leaf(safe_temporal_iso8601(value, fn -> Time.to_iso8601(value) end), nodes, bytes)
+    do:
+      temporal_leaf(safe_temporal_iso8601(value, fn -> Time.to_iso8601(value) end), nodes, bytes)
 
   # Forged temporals (e.g. %Date{year: "x"}) raise in to_iso8601/1
   # F-1: %_{} only matches an atom-valued __struct__, so
@@ -910,10 +951,17 @@ defmodule CosmoHost.KeptTools do
   defp jsonable_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
   # Atom.to_string/1 (not to_string/1): to_string(nil) == "" would
   # collapse a nil key onto an empty-string key.
-  defp jsonable_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
+  defp jsonable_key(key) when is_atom(key),
+    do: key |> Atom.to_string() |> SafeText.sanitize_binary()
 
   defp jsonable_key(key) when is_integer(key) do
-    if integer_over_budget?(key, 2000), do: (mark_truncated(); "..."), else: Integer.to_string(key)
+    if integer_over_budget?(key, 2000),
+      do:
+        (
+          mark_truncated()
+          "..."
+        ),
+      else: Integer.to_string(key)
   end
 
   # Non-finite floats (exp == 2047) have no to_string/1 short form;

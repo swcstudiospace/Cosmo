@@ -289,7 +289,7 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason({:some, "tuple detail"}) == "some: tuple detail"
     assert CosmoHost.SafeText.reason({:error, "dispatch: boom"}) == "dispatch: boom"
     assert CosmoHost.SafeText.reason({:refused, "nope"}) == "nope"
-    assert CosmoHost.SafeText.reason([reason: "boom", code: 42]) == "reason: boom; code: 42"
+    assert CosmoHost.SafeText.reason(reason: "boom", code: 42) == "reason: boom; code: 42"
   end
 
   test "SafeText bounds a map of 100 large binaries without materialising it" do
@@ -312,7 +312,10 @@ defmodule CosmoHost.StructuredOutputTest do
     # the XML twin shares the same decode.
     assert CosmoHost.SafeText.sanitize_binary("a" <> <<0xF4, 0x90, 0x80, 0x80>> <> "b") == "a?b"
     assert CosmoHost.SafeText.sanitize_binary("a" <> <<0xE0, 0x80, 0x80>> <> "b") == "a?b"
-    assert CosmoHost.SafeText.xml_safe_text("a" <> <<0xF4, 0x90, 0x80, 0x80, 0x01>> <> "b") == "a??b"
+
+    assert CosmoHost.SafeText.xml_safe_text("a" <> <<0xF4, 0x90, 0x80, 0x80, 0x01>> <> "b") ==
+             "a??b"
+
     assert CosmoHost.SafeText.xml_safe_text("a" <> surrogate <> "b") == "a?b"
     assert CosmoHost.SafeText.reason("x" <> surrogate) == "x?"
     assert is_binary(Jason.encode!(%{"e" => CosmoHost.SafeText.reason(surrogate)}))
@@ -329,7 +332,10 @@ defmodule CosmoHost.StructuredOutputTest do
   end
 
   test "jsonable keeps a nil key distinct from an empty-string key in either order" do
-    for value <- [KeptTools.jsonable(%{nil => "nil-val", "" => "empty-val"}), KeptTools.jsonable(%{"" => "empty-val", nil => "nil-val"})] do
+    for value <- [
+          KeptTools.jsonable(%{nil => "nil-val", "" => "empty-val"}),
+          KeptTools.jsonable(%{"" => "empty-val", nil => "nil-val"})
+        ] do
       assert map_size(value) == 2
       assert Enum.sort(Map.values(value)) == ["empty-val", "nil-val"]
       assert value["nil"] == "nil-val"
@@ -392,7 +398,10 @@ defmodule CosmoHost.StructuredOutputTest do
 
   test "SafeText collapses a secret/path-bearing map diagnostic field (F-2)" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
-    assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"
+
+    assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) ==
+             "tool error"
+
     assert CosmoHost.SafeText.reason(%{"detail" => "db_password=hunter2"}) == "tool error"
     assert CosmoHost.SafeText.reason(~s({"password": "hunter2"})) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => ~s({"token": "x"})}) == "tool error"
@@ -401,10 +410,15 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason("dbPassword=hunter2") == "tool error"
     assert CosmoHost.SafeText.reason("myApiKey=abc123") == "tool error"
     assert CosmoHost.SafeText.reason("accessToken=abc123") == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "tool error"
+
+    assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) ==
+             "tool error"
+
     assert CosmoHost.SafeText.reason(%{"error" => "Bearer abcdefgh12345678"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => String.duplicate("a", 40)}) == String.duplicate("a", 40)
+
+    assert CosmoHost.SafeText.reason(%{"detail" => String.duplicate("a", 40)}) ==
+             String.duplicate("a", 40)
   end
 
   test "SafeText keeps benign secret/credentials wording, collapses dotted/JWT tokens, renders forged-struct detail (F-2/F-7)" do
@@ -417,7 +431,11 @@ defmodule CosmoHost.StructuredOutputTest do
 
     assert CosmoHost.SafeText.reason("connect to example.com:8080 failed") =~ "example.com:8080"
     assert CosmoHost.SafeText.reason("crash at lib/foo.ex:12") == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart"}) == "tool error"
+
+    assert CosmoHost.SafeText.reason(%{
+             "detail" => "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart"
+           }) == "tool error"
+
     assert CosmoHost.SafeText.reason(%{"detail" => "boom", __struct__: 123}) == "boom"
     assert CosmoHost.SafeText.reason([%{"detail" => "boom", __struct__: "nope"}]) == "boom"
   end
@@ -474,7 +492,7 @@ defmodule CosmoHost.StructuredOutputTest do
     assert String.length(CosmoHost.SafeText.bounded_inspect([big, big])) <= 500
     assert String.length(CosmoHost.SafeText.bounded_inspect(big)) <= 500
     # Ordinary integers still render.
-    assert CosmoHost.SafeText.reason([code: 42]) == "code: 42"
+    assert CosmoHost.SafeText.reason(code: 42) == "code: 42"
     assert CosmoHost.SafeText.bounded_inspect(%{"n" => 42}) =~ "42"
   end
 
@@ -496,20 +514,68 @@ defmodule CosmoHost.StructuredOutputTest do
   end
 
   test "envelope predicates require the full envelope key set (F-6)" do
-    {:ok, ok_xml} = CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{}})
-    {:ok, err_xml} = CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => false, "error" => "e"})
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => ok_xml})
-    assert KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => err_xml})
+    {:ok, ok_xml} =
+      CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{}})
+
+    {:ok, err_xml} =
+      CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => false, "error" => "e"})
+
+    assert KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{},
+             "xml" => ok_xml
+           })
+
+    assert KeptTools.error_envelope?(%{
+             "tool" => "x",
+             "ok" => false,
+             "error" => "e",
+             "xml" => err_xml
+           })
+
     # Non-event markup is not host-produced (F-35), whatever its root.
-    for xml <- ["<e/>", "<svg><rect/></svg>", "<html><body>x</body></html>", ~s(<event class="y"/>), ~s(<eventx class="x"/>)] do
+    for xml <- [
+          "<e/>",
+          "<svg><rect/></svg>",
+          "<html><body>x</body></html>",
+          ~s(<event class="y"/>),
+          ~s(<eventx class="x"/>)
+        ] do
       refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => xml})
-      refute KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => xml})
+
+      refute KeptTools.error_envelope?(%{
+               "tool" => "x",
+               "ok" => false,
+               "error" => "e",
+               "xml" => xml
+             })
     end
 
     refute KeptTools.ok_envelope?(%{"tool" => "x", "xml" => "<script>"})
-    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>", "extra" => 1})
-    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => "<e/>"})
-    refute KeptTools.error_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>"})
+
+    refute KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{},
+             "xml" => "<e/>",
+             "extra" => 1
+           })
+
+    refute KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => false,
+             "error" => "e",
+             "xml" => "<e/>"
+           })
+
+    refute KeptTools.error_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{},
+             "xml" => "<e/>"
+           })
+
     refute KeptTools.error_envelope?(%{"tool" => "x", "xml" => "<script>"})
     refute KeptTools.ok_envelope?("nope")
   end
@@ -518,32 +584,32 @@ defmodule CosmoHost.StructuredOutputTest do
     huge = String.duplicate("a", 16_000_001)
 
     refute KeptTools.ok_envelope?(%{
-      "tool" => "x",
-      "ok" => true,
-      "result" => %{"v" => huge},
-      "xml" => "<event/>"
-    })
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{"v" => huge},
+             "xml" => "<event/>"
+           })
 
     refute KeptTools.ok_envelope?(%{
-      "tool" => "x",
-      "ok" => true,
-      "result" => %{},
-      "xml" => "<event " <> huge
-    })
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{},
+             "xml" => "<event " <> huge
+           })
 
     refute KeptTools.error_envelope?(%{
-      "tool" => "x",
-      "ok" => false,
-      "error" => huge,
-      "xml" => "<event/>"
-    })
+             "tool" => "x",
+             "ok" => false,
+             "error" => huge,
+             "xml" => "<event/>"
+           })
 
     refute KeptTools.error_envelope?(%{
-      "tool" => "x",
-      "ok" => false,
-      "error" => "e",
-      "xml" => "<event " <> huge
-    })
+             "tool" => "x",
+             "ok" => false,
+             "error" => "e",
+             "xml" => "<event " <> huge
+           })
 
     # An oversized envelope-shaped value falls through the bounded
     # walker instead of shipping verbatim.
@@ -561,9 +627,28 @@ defmodule CosmoHost.StructuredOutputTest do
 
   test "surrogate binaries fail envelope predicates and are sanitized by the walker (F-25)" do
     surrogate = <<0xED, 0xA0, 0x80>>
-    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"v" => surrogate}, "xml" => "<e/>"})
-    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{surrogate => 1}, "xml" => "<e/>"})
-    refute KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => surrogate, "xml" => "<e/>"})
+
+    refute KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{"v" => surrogate},
+             "xml" => "<e/>"
+           })
+
+    refute KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{surrogate => 1},
+             "xml" => "<e/>"
+           })
+
+    refute KeptTools.error_envelope?(%{
+             "tool" => "x",
+             "ok" => false,
+             "error" => surrogate,
+             "xml" => "<e/>"
+           })
+
     walked = KeptTools.jsonable(%{"v" => surrogate})
     assert walked == %{"v" => "?"}
     assert is_binary(Jason.encode!(walked))
@@ -572,14 +657,50 @@ defmodule CosmoHost.StructuredOutputTest do
   test "generated deep and near-budget envelopes pass ok_envelope? (F-26)" do
     deep = Enum.reduce(1..100, "x", fn _, acc -> %{"k" => acc} end)
     walked_deep = KeptTools.jsonable(deep)
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => walked_deep, "xml" => elem(CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => walked_deep}), 1)})
+
+    assert KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => walked_deep,
+             "xml" =>
+               elem(
+                 CosmoHost.Dispatch.xml_tool_envelope("x", %{
+                   "tool" => "x",
+                   "ok" => true,
+                   "result" => walked_deep
+                 }),
+                 1
+               )
+           })
 
     # Near-budget under the cumulative accounting (F-5): result and
     # its XML twin are charged together against the one 16M budget
     # (see ok_result_within_bytes?/1), so a 15M value plus its ~15M
     # twin cannot pass — that shape is the F-33 refute case below.
-    near = KeptTools.jsonable(%{"v" => String.duplicate("a", 7_000_000), "w" => "b", "f" => 1.5, "t" => true, "n" => nil})
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => near, "xml" => elem(CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => near}), 1)})
+    near =
+      KeptTools.jsonable(%{
+        "v" => String.duplicate("a", 7_000_000),
+        "w" => "b",
+        "f" => 1.5,
+        "t" => true,
+        "n" => nil
+      })
+
+    assert KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => near,
+             "xml" =>
+               elem(
+                 CosmoHost.Dispatch.xml_tool_envelope("x", %{
+                   "tool" => "x",
+                   "ok" => true,
+                   "result" => near
+                 }),
+                 1
+               )
+           })
+
     Process.delete(:cosmo_jsonable_truncated)
   end
 
@@ -676,9 +797,19 @@ defmodule CosmoHost.StructuredOutputTest do
 
   # F-2: whitespace-split prolog declarations are refused; CDATA text is not.
   test "prolog declarations split by whitespace are refused, CDATA lookalikes pass" do
-    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<!\nDOCTYPE x SYSTEM \"file:///etc/passwd\"><root/>")
-    assert {:error, _} = CosmoHost.Dispatch.canonicalize_result("<root/><!DOCTYPE x SYSTEM \"file:///etc/passwd\">")
-    assert {:ok, _} = CosmoHost.Dispatch.canonicalize_result("<root><![CDATA[<!ENTITY x>]]></root>")
+    assert {:error, _} =
+             CosmoHost.Dispatch.canonicalize_result(
+               "<!\nDOCTYPE x SYSTEM \"file:///etc/passwd\"><root/>"
+             )
+
+    assert {:error, _} =
+             CosmoHost.Dispatch.canonicalize_result(
+               "<root/><!DOCTYPE x SYSTEM \"file:///etc/passwd\">"
+             )
+
+    assert {:ok, _} =
+             CosmoHost.Dispatch.canonicalize_result("<root><![CDATA[<!ENTITY x>]]></root>")
+
     # Plain DOCTYPE (no subset/external DTD) is the pre-W4 contract.
     assert {:ok, _} = CosmoHost.Dispatch.canonicalize_result("<!DOCTYPE prompt><prompt/>")
     assert is_binary(CosmoHost.Dispatch.canonicalize("<!DOCTYPE prompt><prompt/>"))
@@ -719,7 +850,14 @@ defmodule CosmoHost.StructuredOutputTest do
 
   test "xml_event_envelope strips atom :xml key (F-5)" do
     assert {:ok, xml} =
-             CosmoHost.Dispatch.xml_event_envelope("d1", "c", "a", 1, "2026-01-01T00:00:00+11:00", %{:xml => "spurious", "note" => "n"})
+             CosmoHost.Dispatch.xml_event_envelope(
+               "d1",
+               "c",
+               "a",
+               1,
+               "2026-01-01T00:00:00+11:00",
+               %{:xml => "spurious", "note" => "n"}
+             )
 
     refute xml =~ "spurious"
     assert xml =~ ~s(name="note")
@@ -790,15 +928,46 @@ defmodule CosmoHost.StructuredOutputTest do
   end
 
   test "ok_envelope? requires a map result (scalar results are wrapped by envelope/2)" do
-    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => "scalar", "xml" => "<e/>"})
-    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => nil, "xml" => "<e/>"})
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}, "xml" => elem(CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}}), 1)})
+    refute KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => "scalar",
+             "xml" => "<e/>"
+           })
+
+    refute KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => nil,
+             "xml" => "<e/>"
+           })
+
+    assert KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{"value" => "scalar"},
+             "xml" =>
+               elem(
+                 CosmoHost.Dispatch.xml_tool_envelope("x", %{
+                   "tool" => "x",
+                   "ok" => true,
+                   "result" => %{"value" => "scalar"}
+                 }),
+                 1
+               )
+           })
   end
 
   # Heavyweight like F-33 (multi-MB renders/walks/encodes).
   @tag timeout: 180_000
   test "jsonable/1 leaves a within-cumulative-budget envelope unchanged; over-budget walks bounded (F-11/F-12/F-23)" do
-    {:ok, xml1} = CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{"v" => String.duplicate("a", 7_000_000)}})
+    {:ok, xml1} =
+      CosmoHost.Dispatch.xml_tool_envelope("x", %{
+        "tool" => "x",
+        "ok" => true,
+        "result" => %{"v" => String.duplicate("a", 7_000_000)}
+      })
+
     envelope = %{
       "tool" => "x",
       "ok" => true,
@@ -808,7 +977,13 @@ defmodule CosmoHost.StructuredOutputTest do
 
     assert KeptTools.jsonable(envelope) == envelope
 
-    {:ok, xml2} = CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{"v" => String.duplicate("a", 9_000_000)}})
+    {:ok, xml2} =
+      CosmoHost.Dispatch.xml_tool_envelope("x", %{
+        "tool" => "x",
+        "ok" => true,
+        "result" => %{"v" => String.duplicate("a", 9_000_000)}
+      })
+
     over = %{
       "tool" => "x",
       "ok" => true,
@@ -840,7 +1015,9 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason(%{"detail" => "/etc/passwd"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12:3"}) == "tool error"
     # Bare internal diagnostics keep legitimate paths/dotted ids.
-    assert CosmoHost.SafeText.reason("unknown seat: /connector/tools/run") =~ "/connector/tools/run"
+    assert CosmoHost.SafeText.reason("unknown seat: /connector/tools/run") =~
+             "/connector/tools/run"
+
     assert CosmoHost.SafeText.reason("version 1.2.3.4 cosmo_host.dispatch.foo") =~ "1.2.3.4"
   end
 
@@ -867,7 +1044,15 @@ defmodule CosmoHost.StructuredOutputTest do
              "tool" => "x",
              "ok" => true,
              "result" => %{},
-             "xml" => elem(CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{}}), 1)
+             "xml" =>
+               elem(
+                 CosmoHost.Dispatch.xml_tool_envelope("x", %{
+                   "tool" => "x",
+                   "ok" => true,
+                   "result" => %{}
+                 }),
+                 1
+               )
            })
 
     # F-9: a forged full-opening-tag twin with arbitrary markup
@@ -876,8 +1061,10 @@ defmodule CosmoHost.StructuredOutputTest do
              "tool" => "x",
              "ok" => true,
              "result" => %{},
-             "xml" => ~s(<event class="x" dispatch_id="tool-0123456789abcdef" seq="1" author="omega-host" ts="2026-01-01T00:00:00+11:00"><script>evil</script></event>)
+             "xml" =>
+               ~s(<event class="x" dispatch_id="tool-0123456789abcdef" seq="1" author="omega-host" ts="2026-01-01T00:00:00+11:00"><script>evil</script></event>)
            })
+
     assert is_binary(Jason.encode!(CosmoHost.KeptTools.jsonable(forged)))
   end
 
@@ -923,7 +1110,9 @@ defmodule CosmoHost.StructuredOutputTest do
 
   test "improper list tails are refused by the envelope budget pre-pass (F-7)" do
     assert {:error, _} =
-             CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => [String.duplicate("a", 100) | :tail]})
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{
+               "v" => [String.duplicate("a", 100) | :tail]
+             })
   end
 
   test "SafeText ignores secrets wholly after the 500-char render bound (F-11)" do
@@ -944,16 +1133,22 @@ defmodule CosmoHost.StructuredOutputTest do
     # is added: refused, so any accepted xml fits the cap that
     # ok_envelope?/1 checks.
     assert {:error, _} =
-             CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 16_000_000)})
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{
+               "v" => String.duplicate("a", 16_000_000)
+             })
 
     # The <event> wrapper overhead is reserved pre-render (F-14),
     # so the formerly accepted 15,999,900 is now refused up front
     # and a size that fits markup + wrapper renders within cap.
     assert {:error, _} =
-             CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 15_999_900)})
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{
+               "v" => String.duplicate("a", 15_999_900)
+             })
 
     assert {:ok, xml} =
-             CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 15_999_600)})
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{
+               "v" => String.duplicate("a", 15_999_600)
+             })
 
     assert byte_size(xml) <= 16_000_000
   end
@@ -1020,8 +1215,12 @@ defmodule CosmoHost.StructuredOutputTest do
 
     assert CosmoHost.SafeText.reason(String.duplicate("a", 40)) ==
              String.duplicate("a", 40)
-    assert CosmoHost.SafeText.reason("failed dsp-" <> String.duplicate("g9x_", 16)) == "tool error"
-    assert CosmoHost.SafeText.reason("failed tool-" <> String.duplicate("z9_", 20)) == "tool error"
+
+    assert CosmoHost.SafeText.reason("failed dsp-" <> String.duplicate("g9x_", 16)) ==
+             "tool error"
+
+    assert CosmoHost.SafeText.reason("failed tool-" <> String.duplicate("z9_", 20)) ==
+             "tool error"
   end
 
   test "Dispatch.tool_envelope_xml?/3 matches the literal fallback class for a control-char tool (F-6)" do

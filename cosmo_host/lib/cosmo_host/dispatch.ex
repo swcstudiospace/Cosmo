@@ -711,7 +711,8 @@ defmodule CosmoHost.Dispatch do
   end
 
   @doc "True only when `xml` is exactly the document `xml_tool_envelope/2` renders for `payload` (or its documented note-fallback), opening tag included (F-9)."
-  def tool_envelope_xml?(xml, tool, payload) when is_binary(xml) and is_binary(tool) and is_map(payload) do
+  def tool_envelope_xml?(xml, tool, payload)
+      when is_binary(xml) and is_binary(tool) and is_map(payload) do
     try do
       case event_inner(xml, tool) do
         {:ok, inner} -> full_render?(inner, payload) or fallback_note_inner?(inner, payload)
@@ -757,8 +758,14 @@ defmodule CosmoHost.Dispatch do
 
     case Regex.run(re, xml) do
       [prefix] ->
-        if String.ends_with?(xml, suffix) and byte_size(xml) >= byte_size(prefix) + byte_size(suffix) do
-          {:ok, binary_part(xml, byte_size(prefix), byte_size(xml) - byte_size(prefix) - byte_size(suffix))}
+        if String.ends_with?(xml, suffix) and
+             byte_size(xml) >= byte_size(prefix) + byte_size(suffix) do
+          {:ok,
+           binary_part(
+             xml,
+             byte_size(prefix),
+             byte_size(xml) - byte_size(prefix) - byte_size(suffix)
+           )}
         else
           :error
         end
@@ -784,7 +791,8 @@ defmodule CosmoHost.Dispatch do
           # control-char tool name envelope_text/2 refuses) — which
           # omits the tool field and renders ok then note (the
           # sorted note/ok order is also accepted as rendered).
-          inner == rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note}) or
+          inner ==
+            rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note}) or
             inner == rendered_inner(%{"note" => note, "ok" => payload["ok"]}) or
             inner == xml_field("ok", payload["ok"]) <> xml_field("note", note)
         else
@@ -804,7 +812,8 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp tool_payload_body(payload),
-    do: {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
+    do:
+      {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
 
   # Strong-random ids must never crash the envelope door (F-3):
   # fall back to a monotonic hex id if :crypto is unavailable.
@@ -862,30 +871,29 @@ defmodule CosmoHost.Dispatch do
     try do
       with {:ok, transcoded, was_transcoded} <- transcode_to_utf8(xml_text),
            stripped = String.replace_prefix(transcoded, <<0xEF, 0xBB, 0xBF>>, ""),
-           doc0 = (if was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped),
+           doc0 = if(was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped),
            # Normalize FIRST (F-8): the exact bytes fed to
            # :xmerl_scan are the bytes that pass both checks.
            doc = normalize_xml_declaration(doc0),
            :ok <- check_utf8_only(doc),
            :ok <- check_no_external_entities(doc, allow_internal) do
+        # fetch_fun backstop: :xmerl_scan calls it for any external
+        # entity/DTD fetch. It must fail the scan, not degrade to
+        # an empty expansion (whose hash would silently differ
+        # from the provider's), so it exits — caught by the
+        # catch below as {:error, _}. The prolog check above
+        # refuses external entities before this point; this is
+        # the backstop for anything it misses. (The option is
+        # fetch_fun/2-arity — a fetch_file option does not exist
+        # in xmerl and makes initial_state/2 fail on every scan.)
+        {element, _rest} =
+          :xmerl_scan.string(
+            :binary.bin_to_list(doc),
+            quiet: true,
+            fetch_fun: fn uri, _state -> exit({:external_entity_forbidden, uri}) end
+          )
 
-          # fetch_fun backstop: :xmerl_scan calls it for any external
-          # entity/DTD fetch. It must fail the scan, not degrade to
-          # an empty expansion (whose hash would silently differ
-          # from the provider's), so it exits — caught by the
-          # catch below as {:error, _}. The prolog check above
-          # refuses external entities before this point; this is
-          # the backstop for anything it misses. (The option is
-          # fetch_fun/2-arity — a fetch_file option does not exist
-          # in xmerl and makes initial_state/2 fail on every scan.)
-          {element, _rest} =
-            :xmerl_scan.string(
-              :binary.bin_to_list(doc),
-              quiet: true,
-              fetch_fun: fn uri, _state -> exit({:external_entity_forbidden, uri}) end
-            )
-
-          {:ok, element}
+        {:ok, element}
       end
     rescue
       e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
@@ -911,21 +919,38 @@ defmodule CosmoHost.Dispatch do
   # the LE BOM), which String.trim_leading/1 does not strip, so
   # normalize_xml_declaration/1 would treat the doc as
   # declaration-less and prepend a declaration before the BOM char.
-  defp transcode_to_utf8(<<0x00, 0x00, 0xFE, 0xFF, rest::binary>>), do: decode_unicode(rest, {:utf32, :big})
-  defp transcode_to_utf8(<<0xFF, 0xFE, 0x00, 0x00, rest::binary>>), do: decode_unicode(rest, {:utf32, :little})
+  defp transcode_to_utf8(<<0x00, 0x00, 0xFE, 0xFF, rest::binary>>),
+    do: decode_unicode(rest, {:utf32, :big})
+
+  defp transcode_to_utf8(<<0xFF, 0xFE, 0x00, 0x00, rest::binary>>),
+    do: decode_unicode(rest, {:utf32, :little})
+
   defp transcode_to_utf8(<<0xFE, 0xFF, rest::binary>>), do: decode_unicode(rest, {:utf16, :big})
-  defp transcode_to_utf8(<<0xFF, 0xFE, rest::binary>>), do: decode_unicode(rest, {:utf16, :little})
-  defp transcode_to_utf8(<<0x00, 0x00, 0x00, 0x3C, _::binary>> = bin), do: decode_unicode(bin, {:utf32, :big})
-  defp transcode_to_utf8(<<0x3C, 0x00, 0x00, 0x00, _::binary>> = bin), do: decode_unicode(bin, {:utf32, :little})
+
+  defp transcode_to_utf8(<<0xFF, 0xFE, rest::binary>>),
+    do: decode_unicode(rest, {:utf16, :little})
+
+  defp transcode_to_utf8(<<0x00, 0x00, 0x00, 0x3C, _::binary>> = bin),
+    do: decode_unicode(bin, {:utf32, :big})
+
+  defp transcode_to_utf8(<<0x3C, 0x00, 0x00, 0x00, _::binary>> = bin),
+    do: decode_unicode(bin, {:utf32, :little})
+
   defp transcode_to_utf8(<<0x00, 0x3C, _::binary>> = bin), do: decode_unicode(bin, {:utf16, :big})
-  defp transcode_to_utf8(<<0x3C, 0x00, _::binary>> = bin), do: decode_unicode(bin, {:utf16, :little})
+
+  defp transcode_to_utf8(<<0x3C, 0x00, _::binary>> = bin),
+    do: decode_unicode(bin, {:utf16, :little})
+
   defp transcode_to_utf8(bin), do: {:ok, bin, false}
 
   defp decode_unicode(bin, encoding) do
     case :unicode.characters_to_binary(bin, encoding, :utf8) do
       # Belt-and-braces: never hand downstream a leading U+FEFF.
-      utf8 when is_binary(utf8) -> {:ok, String.replace_prefix(utf8, <<0xEF, 0xBB, 0xBF>>, ""), true}
-      _ -> {:error, "xmerl scan failed: document is not valid #{encoding_name(encoding)}, forbidden"}
+      utf8 when is_binary(utf8) ->
+        {:ok, String.replace_prefix(utf8, <<0xEF, 0xBB, 0xBF>>, ""), true}
+
+      _ ->
+        {:error, "xmerl scan failed: document is not valid #{encoding_name(encoding)}, forbidden"}
     end
   end
 
@@ -949,8 +974,12 @@ defmodule CosmoHost.Dispatch do
               # Insert before standalone (version, encoding, standalone
               # order), mirroring normalize_xml_declaration/1 (F-37).
               case standalone_insert_index(decl) do
-                nil -> decl <> ~s( encoding="UTF-8")
-                idx -> binary_part(decl, 0, idx) <> ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
+                nil ->
+                  decl <> ~s( encoding="UTF-8")
+
+                idx ->
+                  binary_part(decl, 0, idx) <>
+                    ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
               end
             end
 
@@ -1005,15 +1034,25 @@ defmodule CosmoHost.Dispatch do
   # outside quoted literals, or nil (F-7).
   defp standalone_insert_index(decl), do: standalone_scan(decl, decl, 0, nil)
   defp standalone_scan(<<>>, _o, _i, _q), do: nil
+
   defp standalone_scan(rest, orig, idx, nil) do
     cond do
-      Regex.match?(~r/\A\s+standalone\b/i, rest) -> idx
-      binary_prefix?(rest, "\"") -> standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?")
-      binary_prefix?(rest, "'") -> standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?')
-      true -> standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, nil)
+      Regex.match?(~r/\A\s+standalone\b/i, rest) ->
+        idx
+
+      binary_prefix?(rest, "\"") ->
+        standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?")
+
+      binary_prefix?(rest, "'") ->
+        standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?')
+
+      true ->
+        standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, nil)
     end
   end
-  defp standalone_scan(<<c, tail::binary>>, orig, idx, q), do: standalone_scan(tail, orig, idx + 1, if(c == q, do: nil, else: q))
+
+  defp standalone_scan(<<c, tail::binary>>, orig, idx, q),
+    do: standalone_scan(tail, orig, idx + 1, if(c == q, do: nil, else: q))
 
   # A bare <?xml?> declaration has no version pseudo-attribute:
   # appending encoding alone (<?xml encoding="UTF-8"?>) is invalid
@@ -1041,7 +1080,13 @@ defmodule CosmoHost.Dispatch do
             # accepted by check_utf8_only/1 but would otherwise be
             # mis-decoded (latin1/default) downstream, changing the
             # canonical form/hash. Normalise it before scanning.
-            decl = Regex.replace(~r/(encoding\s*=\s*)(["'])\s*(?:utf-8|utf8)\s*\2/i, decl, "\\1\\2UTF-8\\2")
+            decl =
+              Regex.replace(
+                ~r/(encoding\s*=\s*)(["'])\s*(?:utf-8|utf8)\s*\2/i,
+                decl,
+                "\\1\\2UTF-8\\2"
+              )
+
             decl <> "?>" <> rest
           else
             # XML declaration order is version, encoding, standalone:
@@ -1050,8 +1095,12 @@ defmodule CosmoHost.Dispatch do
             # (F-7): one inside a quoted value must not corrupt the decl.
             decl =
               case standalone_insert_index(decl) do
-                nil -> decl <> ~s( encoding="UTF-8")
-                idx -> binary_part(decl, 0, idx) <> ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
+                nil ->
+                  decl <> ~s( encoding="UTF-8")
+
+                idx ->
+                  binary_part(decl, 0, idx) <>
+                    ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
               end
 
             decl <> "?>" <> rest
@@ -1081,7 +1130,8 @@ defmodule CosmoHost.Dispatch do
   defp check_utf8_only(doc) do
     cond do
       String.contains?(doc, <<0>>) ->
-        {:error, "xmerl scan failed: document contains NUL byte (possible non-UTF-8 encoding), forbidden"}
+        {:error,
+         "xmerl scan failed: document contains NUL byte (possible non-UTF-8 encoding), forbidden"}
 
       # String.valid?/1 accepts CESU-8 lone surrogates; they are not
       # Unicode scalars, not XML 1.0 chars, and not JSON-encodable,
@@ -1165,30 +1215,34 @@ defmodule CosmoHost.Dispatch do
     # with xmerl tokenisation (unterminated/apostrophe quotes) must
     # not hide ENTITY/SYSTEM/"[" from the stripped scan. Any such
     # keyword in the raw declaration refuses, fail-closed.
+    # Any internal subset is refused (F-17): even entity-free
+    # ATTLIST defaults let xmerl inject attributes absent from
+    # the document, changing the canonical form/hash without
+    # visible content change. A "[" inside a quoted literal was
+    # removed by strip_quoted_literals/1, so it cannot
+    # false-positive here.
     Regex.match?(~r/<!\s*ENTITY\b/is, decl) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, decl) or
       Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, decl) or
       Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
-      # Any internal subset is refused (F-17): even entity-free
-      # ATTLIST defaults let xmerl inject attributes absent from
-      # the document, changing the canonical form/hash without
-      # visible content change. A "[" inside a quoted literal was
-      # removed by strip_quoted_literals/1, so it cannot
-      # false-positive here.
       Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, stripped) or
       Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, stripped) or
       Regex.match?(~r/<\!\[[\s]*(?:INCLUDE|IGNORE)\b/is, stripped)
   end
 
   defp strip_quoted_literals(binary), do: strip_quoted_literals(binary, nil, [])
-  defp strip_quoted_literals(<<>>, _quote, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp strip_quoted_literals(<<>>, _quote, acc),
+    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
 
   defp strip_quoted_literals(<<c, tail::binary>>, nil, acc) when c in [?', ?"],
     do: strip_quoted_literals(tail, c, [c | acc])
 
   defp strip_quoted_literals(<<c, tail::binary>>, quote, acc) when not is_nil(quote) do
-    if c == quote, do: strip_quoted_literals(tail, nil, [c | acc]), else: strip_quoted_literals(tail, quote, acc)
+    if c == quote,
+      do: strip_quoted_literals(tail, nil, [c | acc]),
+      else: strip_quoted_literals(tail, quote, acc)
   end
 
   defp strip_quoted_literals(<<c, tail::binary>>, nil, acc),
@@ -1234,7 +1288,9 @@ defmodule CosmoHost.Dispatch do
 
               len ->
                 decl = binary_part(tail, 0, len)
-                dangerous_declaration?(decl) or epilog_scan(binary_part(tail, len, byte_size(tail) - len))
+
+                dangerous_declaration?(decl) or
+                  epilog_scan(binary_part(tail, len, byte_size(tail) - len))
             end
 
           true ->
@@ -1301,8 +1357,13 @@ defmodule CosmoHost.Dispatch do
 
       binary_prefix_ci?(trimmed, "<!DOCTYPE") or binary_prefix?(trimmed, "<!") ->
         case declaration_end(trimmed) do
-          nil -> Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
-          len -> prolog_declarations(binary_part(trimmed, len, byte_size(trimmed) - len), [binary_part(trimmed, 0, len) | acc])
+          nil ->
+            Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
+
+          len ->
+            prolog_declarations(binary_part(trimmed, len, byte_size(trimmed) - len), [
+              binary_part(trimmed, 0, len) | acc
+            ])
         end
 
       binary_prefix?(trimmed, "<") ->
@@ -1310,8 +1371,11 @@ defmodule CosmoHost.Dispatch do
 
       true ->
         case :binary.match(trimmed, "<") do
-          :nomatch -> Enum.reverse(acc)
-          {idx, _len} -> prolog_declarations(binary_part(trimmed, idx, byte_size(trimmed) - idx), acc)
+          :nomatch ->
+            Enum.reverse(acc)
+
+          {idx, _len} ->
+            prolog_declarations(binary_part(trimmed, idx, byte_size(trimmed) - idx), acc)
         end
     end
   end
@@ -1342,7 +1406,12 @@ defmodule CosmoHost.Dispatch do
         :unterminated
 
       {idx, _len} ->
-        {:ok, binary_part(binary, idx + byte_size(delimiter), byte_size(binary) - idx - byte_size(delimiter))}
+        {:ok,
+         binary_part(
+           binary,
+           idx + byte_size(delimiter),
+           byte_size(binary) - idx - byte_size(delimiter)
+         )}
     end
   end
 
@@ -1357,14 +1426,20 @@ defmodule CosmoHost.Dispatch do
     cond do
       is_nil(quote) and binary_prefix?(rest, "<!--") ->
         case skip_to(rest, "-->") do
-          {:ok, tail} -> declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
-          :unterminated -> nil
+          {:ok, tail} ->
+            declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
+
+          :unterminated ->
+            nil
         end
 
       is_nil(quote) and binary_prefix?(rest, "<?") ->
         case skip_to(rest, "?>") do
-          {:ok, tail} -> declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
-          :unterminated -> nil
+          {:ok, tail} ->
+            declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
+
+          :unterminated ->
+            nil
         end
 
       true ->
@@ -1386,7 +1461,9 @@ defmodule CosmoHost.Dispatch do
   # ns:a vs a / ns1:a vs ns2:a never collapse to same canonical form.
   defp qualified_name(name) when is_atom(name), do: Atom.to_string(name)
   defp qualified_name(name) when is_binary(name), do: SafeText.sanitize_binary(name)
-  defp qualified_name(name) when is_list(name), do: name |> to_string() |> SafeText.sanitize_binary()
+
+  defp qualified_name(name) when is_list(name),
+    do: name |> to_string() |> SafeText.sanitize_binary()
 
   defp qualified_name({uri, local}) do
     uri_s = qname_component(uri)
@@ -1540,11 +1617,11 @@ defmodule CosmoHost.Dispatch do
       body = strip_top_xml_keys(body)
 
       with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
-         {:ok, class} <- envelope_text(class, "event class"),
-         {:ok, author} <- envelope_text(author, "event author"),
-         {:ok, ts} <- envelope_text(ts, "event ts"),
-         {:ok, seq} <- envelope_seq(seq),
-         :ok <- check_envelope_budget(body, "event payload"),
+           {:ok, class} <- envelope_text(class, "event class"),
+           {:ok, author} <- envelope_text(author, "event author"),
+           {:ok, ts} <- envelope_text(ts, "event ts"),
+           {:ok, seq} <- envelope_seq(seq),
+           :ok <- check_envelope_budget(body, "event payload"),
            :ok <- check_value(body, "event payload") do
         render_xml_envelope(dispatch_id, class, author, seq, ts, body)
       end
@@ -1775,18 +1852,25 @@ defmodule CosmoHost.Dispatch do
 
   defp field_name(k) when is_binary(k), do: k
   defp field_name(k) when is_atom(k), do: Atom.to_string(k)
-  defp field_name(k) when is_integer(k), do: if(integer_over_budget?(k, 2000), do: "...", else: Integer.to_string(k))
+
+  defp field_name(k) when is_integer(k),
+    do: if(integer_over_budget?(k, 2000), do: "...", else: Integer.to_string(k))
+
   # Mirror KeptTools.jsonable_key/1: -0.0 canonicalises to "0.0"
   # so the XML and JSON twins render the same key identically.
   defp field_name(k) when is_float(k) do
     <<_s::1, exp::11, _f::52>> = <<k::float>>
+
     cond do
       exp == 2047 -> inspect(k)
       k == 0.0 -> "0.0"
       true -> to_string(k)
     end
   end
-  defp field_name(k) when is_list(k), do: if(charlist_string?(k), do: List.to_string(k), else: SafeText.bounded_inspect(k))
+
+  defp field_name(k) when is_list(k),
+    do: if(charlist_string?(k), do: List.to_string(k), else: SafeText.bounded_inspect(k))
+
   defp field_name(k), do: SafeText.bounded_inspect(k)
 
   # Python repr() of a float: shortest round-trip decimal.
@@ -1987,7 +2071,9 @@ defmodule CosmoHost.Dispatch do
     do: {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}
 
   defp count_envelope_nodes(_value, what, depth, _remaining) when depth > @xml_max_depth,
-    do: {:error, "#{what} is too deeply nested for the XML envelope (over #{@xml_max_depth} levels)"}
+    do:
+      {:error,
+       "#{what} is too deeply nested for the XML envelope (over #{@xml_max_depth} levels)"}
 
   defp count_envelope_nodes(_value, what, _depth, {nodes, _bytes}) when nodes <= 0,
     do: node_budget_error(what)
@@ -2021,7 +2107,8 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp count_envelope_nodes(value, what, depth, {nodes, bytes}) when is_map(value) do
-    Enum.reduce_while(value, {:ok, {nodes - 1, bytes}}, fn {k, v}, {:ok, {rem_nodes, rem_bytes}} ->
+    Enum.reduce_while(value, {:ok, {nodes - 1, bytes}}, fn {k, v},
+                                                           {:ok, {rem_nodes, rem_bytes}} ->
       key_cost = envelope_key_byte_cost(k)
 
       cond do
@@ -2037,7 +2124,12 @@ defmodule CosmoHost.Dispatch do
           {:halt, byte_budget_error(what)}
 
         true ->
-          case count_envelope_nodes(v, what, depth + 1, {rem_nodes - 1, rem_bytes - key_cost - 48}) do
+          case count_envelope_nodes(
+                 v,
+                 what,
+                 depth + 1,
+                 {rem_nodes - 1, rem_bytes - key_cost - 48}
+               ) do
             {:ok, rem} -> {:cont, {:ok, rem}}
             {:error, _} = error -> {:halt, error}
           end
@@ -2155,8 +2247,9 @@ defmodule CosmoHost.Dispatch do
     end)
   end
 
-  defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
-    do: check_representable(Atom.to_string(value), what)
+  defp check_value(value, what)
+       when is_atom(value) and not is_nil(value) and not is_boolean(value),
+       do: check_representable(Atom.to_string(value), what)
 
   # Integers render faithfully as numbers within the shared byte
   # budget (preserving the JSON twin's numeric type, F-8); beyond
@@ -2164,7 +2257,8 @@ defmodule CosmoHost.Dispatch do
   # corrupting the value to a "..." string.
   defp check_value(value, what) when is_integer(value) do
     if integer_over_budget?(value, @xml_max_bytes) do
-      {:error, "#{what} is not representable as text: integer exceeds the XML envelope byte budget"}
+      {:error,
+       "#{what} is not representable as text: integer exceeds the XML envelope byte budget"}
     else
       :ok
     end
@@ -2204,7 +2298,8 @@ defmodule CosmoHost.Dispatch do
     if temporal_struct?(value) do
       case safe_chars_text(value) do
         nil ->
-          {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(value)}"}
+          {:error,
+           "event payload is not representable as text: #{SafeText.bounded_inspect(value)}"}
 
         text ->
           {:ok, %{"value" => text}}
@@ -2280,12 +2375,22 @@ defmodule CosmoHost.Dispatch do
 
   defp path_key(k) when is_binary(k), do: truncate_path_key(k)
   defp path_key(k) when is_atom(k), do: k |> to_string() |> truncate_path_key()
-  defp path_key(k) when is_integer(k), do: if(integer_over_budget?(k, @path_key_max), do: "...", else: Integer.to_string(k))
+
+  defp path_key(k) when is_integer(k),
+    do: if(integer_over_budget?(k, @path_key_max), do: "...", else: Integer.to_string(k))
+
   defp path_key(k) when is_float(k) do
     <<_s::1, exp::11, _f::52>> = <<k::float>>
     if exp == 2047, do: inspect(k), else: to_string(k)
   end
-  defp path_key(k) when is_list(k), do: if(charlist_string?(k), do: k |> List.to_string() |> truncate_path_key(), else: SafeText.bounded_inspect(k))
+
+  defp path_key(k) when is_list(k),
+    do:
+      if(charlist_string?(k),
+        do: k |> List.to_string() |> truncate_path_key(),
+        else: SafeText.bounded_inspect(k)
+      )
+
   defp path_key(k), do: SafeText.bounded_inspect(k)
 
   defp truncate_path_key(text) when byte_size(text) <= @path_key_max, do: text
@@ -2305,7 +2410,10 @@ defmodule CosmoHost.Dispatch do
 
   defp check_key(k, what) when is_float(k) do
     <<_s::1, exp::11, _f::52>> = <<k::float>>
-    if exp == 2047, do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}, else: check_representable(to_string(k), "#{what} key")
+
+    if exp == 2047,
+      do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"},
+      else: check_representable(to_string(k), "#{what} key")
   end
 
   # Huge int keys are refused (F-29): rendering them as "..." would
@@ -2320,7 +2428,9 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp check_key(k, what) when is_list(k) do
-    if charlist_string?(k), do: check_representable(List.to_string(k), "#{what} key"), else: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
+    if charlist_string?(k),
+      do: check_representable(List.to_string(k), "#{what} key"),
+      else: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
   end
 
   defp check_key(k, what),

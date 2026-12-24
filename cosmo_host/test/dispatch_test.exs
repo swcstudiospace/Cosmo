@@ -77,16 +77,26 @@ defmodule CosmoHost.DispatchTest do
   end
 
   test "bare-hash/bare-string shims return the old binary contract" do
-    assert Dispatch.canonical_prompt_hash!(@expected_xml) == "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
+    assert Dispatch.canonical_prompt_hash!(@expected_xml) ==
+             "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
+
     assert is_binary(Dispatch.canonicalize!("<prompt/>"))
-    assert_raise ArgumentError, ~r/canonical_prompt_hash failed/, fn -> Dispatch.canonical_prompt_hash!("<unclosed") end
+
+    assert_raise ArgumentError, ~r/canonical_prompt_hash failed/, fn ->
+      Dispatch.canonical_prompt_hash!("<unclosed")
+    end
+
     # Pre-W4 contract restored on the un-suffixed names (F-3);
     # tuple forms live under _result/1.
     assert Dispatch.canonical_prompt_hash(@expected_xml) ==
              "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
 
     assert is_binary(Dispatch.canonicalize("<prompt/>"))
-    assert_raise ArgumentError, ~r/canonicalize failed/, fn -> Dispatch.canonicalize("<unclosed") end
+
+    assert_raise ArgumentError, ~r/canonicalize failed/, fn ->
+      Dispatch.canonicalize("<unclosed")
+    end
+
     assert {:error, _} = Dispatch.canonicalize_result("<unclosed")
   end
 
@@ -99,9 +109,14 @@ defmodule CosmoHost.DispatchTest do
   end
 
   test "canonicalize_result error strings are bounded (F-2)" do
-    assert {:error, why} = Dispatch.canonicalize_result("<prompt>" <> String.duplicate("x", 5_000))
+    assert {:error, why} =
+             Dispatch.canonicalize_result("<prompt>" <> String.duplicate("x", 5_000))
+
     assert String.length(why) <= 520
-    assert {:error, why2} = Dispatch.canonical_prompt_hash_result("<prompt>" <> String.duplicate("x", 5_000))
+
+    assert {:error, why2} =
+             Dispatch.canonical_prompt_hash_result("<prompt>" <> String.duplicate("x", 5_000))
+
     assert String.length(why2) <= 520
   end
 
@@ -112,7 +127,9 @@ defmodule CosmoHost.DispatchTest do
   end
 
   test "canonicalize refuses any internal subset (ATTLIST defaults alter the canonical form) (F-17)" do
-    subset = ~s(<!DOCTYPE prompt [<!ELEMENT prompt ANY><!ATTLIST prompt a CDATA "x">]><prompt a="1"/>)
+    subset =
+      ~s(<!DOCTYPE prompt [<!ELEMENT prompt ANY><!ATTLIST prompt a CDATA "x">]><prompt a="1"/>)
+
     assert {:error, why} = Dispatch.canonicalize_result(subset)
     assert why =~ "entity forbidden"
     # A plain DOCTYPE with no subset stays the pre-W4 contract.
@@ -120,7 +137,9 @@ defmodule CosmoHost.DispatchTest do
   end
 
   test "canonicalize refuses internal entities (billion laughs)" do
-    xxe = ~s(<!DOCTYPE prompt [<!ENTITY a "xxxxxxxxxx"><!ENTITY b "&a;&a;&a;">]><prompt>&b;</prompt>)
+    xxe =
+      ~s(<!DOCTYPE prompt [<!ENTITY a "xxxxxxxxxx"><!ENTITY b "&a;&a;&a;">]><prompt>&b;</prompt>)
+
     assert {:error, why} = Dispatch.canonicalize_result(xxe)
     assert why =~ "entity forbidden"
   end
@@ -164,14 +183,20 @@ defmodule CosmoHost.DispatchTest do
     # Transcoded declaration with standalone but no encoding: the
     # rewritten encoding must precede standalone (F-37).
     utf16_standalone =
-      :unicode.characters_to_binary(~s(<?xml version="1.0" standalone="yes"?><prompt/>), :utf8, :utf16)
+      :unicode.characters_to_binary(
+        ~s(<?xml version="1.0" standalone="yes"?><prompt/>),
+        :utf8,
+        :utf16
+      )
 
     assert {:ok, _} = Dispatch.canonicalize_result(utf16_standalone)
   end
 
   test "canonicalize retains qualified {uri, local} names even for a short URI (F-3)" do
     canonical =
-      Dispatch.canonicalize(~s(<prompt xmlns:ns="x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
+      Dispatch.canonicalize(
+        ~s(<prompt xmlns:ns="x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>)
+      )
 
     assert canonical =~ "verylonglocalname"
     assert canonical =~ ~s(<ns:verylonglocalname>x</ns:verylonglocalname>)
@@ -206,14 +231,18 @@ defmodule CosmoHost.DispatchTest do
 
   test "canonicalize handles BOM and a declaration without encoding" do
     canonical =
-      Dispatch.canonicalize(<<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0"?><prompt><raw>café —</raw></prompt>))
+      Dispatch.canonicalize(
+        <<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0"?><prompt><raw>café —</raw></prompt>)
+      )
 
     assert canonical =~ "café —"
   end
 
   test "canonicalize inserts encoding before standalone in the declaration" do
     canonical =
-      Dispatch.canonicalize(~s(<?xml version="1.0" standalone="yes"?><prompt><raw>café</raw></prompt>))
+      Dispatch.canonicalize(
+        ~s(<?xml version="1.0" standalone="yes"?><prompt><raw>café</raw></prompt>)
+      )
 
     assert canonical =~ "café"
   end
@@ -232,7 +261,9 @@ defmodule CosmoHost.DispatchTest do
     assert canonical =~ ~s(ns:a="1")
 
     canonical2 =
-      Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
+      Dispatch.canonicalize(
+        ~s(<prompt xmlns:ns="urn:x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>)
+      )
 
     assert canonical2 =~ "verylonglocalname"
     assert canonical2 =~ ~s(<ns:verylonglocalname>x</ns:verylonglocalname>)
@@ -240,7 +271,9 @@ defmodule CosmoHost.DispatchTest do
 
   test "canonicalize does not corrupt an xml-stylesheet PI as a declaration" do
     canonical =
-      Dispatch.canonicalize(~s(<?xml-stylesheet type="text/xsl" href="x"?><prompt><raw>x</raw></prompt>))
+      Dispatch.canonicalize(
+        ~s(<?xml-stylesheet type="text/xsl" href="x"?><prompt><raw>x</raw></prompt>)
+      )
 
     assert canonical =~ "x"
     refute canonical =~ "encoding="
@@ -301,7 +334,9 @@ defmodule CosmoHost.DispatchTest do
 
   test "xml_event_envelope nil class renders empty, not \"nil\"" do
     assert {:ok, xml} =
-             Dispatch.xml_event_envelope("d1", nil, "a", 1, "2026-01-01T00:00:00+11:00", %{"note" => "n"})
+             Dispatch.xml_event_envelope("d1", nil, "a", 1, "2026-01-01T00:00:00+11:00", %{
+               "note" => "n"
+             })
 
     assert xml =~ ~s(class="")
   end
@@ -399,22 +434,45 @@ defmodule CosmoHost.DispatchTest do
     end
 
     assert {:error, why} =
-             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", %{"x" => "bad" <> bad})
+             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", %{
+               "x" => "bad" <> bad
+             })
 
     assert why =~ "XML 1.0 cannot represent"
-    assert {:error, _} = Dispatch.xml_event_envelope(self(), "job.stage", "bridge", 1, "t", %{"x" => "y"})
-    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", {:a, :b}, "bridge", 1, "t", %{"x" => "y"})
-    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", self(), "t", %{"x" => "y"})
-    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", "not-a-map")
+
+    assert {:error, _} =
+             Dispatch.xml_event_envelope(self(), "job.stage", "bridge", 1, "t", %{"x" => "y"})
+
+    assert {:error, _} =
+             Dispatch.xml_event_envelope("dsp-1", {:a, :b}, "bridge", 1, "t", %{"x" => "y"})
+
+    assert {:error, _} =
+             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", self(), "t", %{
+               "x" => "y"
+             })
+
+    assert {:error, _} =
+             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", "not-a-map")
+
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", nil)
     # Struct payloads convert like nested structs (F-28): temporals
     # render as string values; a %Regex{} carries a reference leaf
     # and still fails closed with {:error, _}, never a crash.
     assert {:ok, xml} =
-             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~U[2026-12-24 00:00:00Z])
+             Dispatch.xml_event_envelope(
+               "dsp-1",
+               "job.stage",
+               "bridge",
+               1,
+               "t",
+               ~U[2026-12-24 00:00:00Z]
+             )
 
     assert xml =~ "2026-12-24T00:00:00Z"
-    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~r/foo/)
+
+    assert {:error, _} =
+             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~r/foo/)
+
     assert {:ok, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~U[2026-12-24 00:00:00Z])
     assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~r/foo/)
     # Forged temporals refuse with {:error, _}, never raise (F-36);
@@ -426,7 +484,10 @@ defmodule CosmoHost.DispatchTest do
     # fabricate an empty "value".
     assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", forged)
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "c", "a", 1, "t", forged)
-    assert {:error, why} = Dispatch.xml_tool_envelope(String.duplicate("&", 3_000_000), %{"x" => "y"})
+
+    assert {:error, why} =
+             Dispatch.xml_tool_envelope(String.duplicate("&", 3_000_000), %{"x" => "y"})
+
     assert why =~ "tool name"
     assert why =~ "byte budget"
   end
@@ -458,7 +519,9 @@ defmodule CosmoHost.DispatchTest do
              Dispatch.structure_prompt("dispatch", "bad" <> <<0xED, 0xA0, 0x80>> <> "char", @meta)
 
     assert why =~ "XML 1.0 cannot represent"
-    assert {:error, _} = Dispatch.canonicalize_result("<prompt>" <> <<0xED, 0xA0, 0x80>> <> "</prompt>")
+
+    assert {:error, _} =
+             Dispatch.canonicalize_result("<prompt>" <> <<0xED, 0xA0, 0x80>> <> "</prompt>")
   end
 
   test "structure_prompt flags directive-shaped content with a quarantine element" do

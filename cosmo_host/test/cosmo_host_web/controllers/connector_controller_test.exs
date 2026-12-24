@@ -74,7 +74,9 @@ defmodule CosmoHostWeb.ConnectorControllerTest do
     assert body["result"]["tool"] == "qua_secret_scan"
   end
 
-  test "dispatch with em-dash task text answers enveloped JSON, never the crash page", %{conn: conn} do
+  test "dispatch with em-dash task text answers enveloped JSON, never the crash page", %{
+    conn: conn
+  } do
     # Live-surface regression (plane-tracking-system W4 finisher,
     # 2026-12-24 ~15:23 AEDT, receipts/w4/run-004-finisher.md):
     # before the W4 xmerl root fix, this exact shape — a dispatch

@@ -60,7 +60,13 @@ defmodule CosmoHostWeb.ConnectorController do
           # represent the same value.
           case render_stamped(walked, truncated_flag) do
             nil ->
-              conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
+              conn
+              |> put_status(422)
+              |> json(%{
+                "tool" => walked["tool"],
+                ok: false,
+                error: "tool output exceeded the response size budget and was truncated"
+              })
 
             stamped ->
               json(conn, stamped)
@@ -73,7 +79,13 @@ defmodule CosmoHostWeb.ConnectorController do
           # Stamp first (F-8) so xml carries truncated too.
           case render_stamped(walked, true) do
             nil ->
-              conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
+              conn
+              |> put_status(422)
+              |> json(%{
+                "tool" => walked["tool"],
+                ok: false,
+                error: "tool output exceeded the response size budget and was truncated"
+              })
 
             refreshed ->
               json(conn, refreshed)
@@ -151,7 +163,10 @@ defmodule CosmoHostWeb.ConnectorController do
   defp stamp_truncated(walked, _flag), do: walked
 
   defp unexpected_shape(conn, other) do
-    Logger.warning("connector: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}")
+    Logger.warning(
+      "connector: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}"
+    )
+
     conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
   end
 end
