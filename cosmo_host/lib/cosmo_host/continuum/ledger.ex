@@ -48,7 +48,17 @@ defmodule CosmoHost.Continuum.Ledger do
     Path.expand(path)
   end
 
-  defp password, do: password_path() |> File.read!() |> String.trim()
+  # Fail fast without raising: a missing/unreadable password file
+  # surfaces as {:error, {:password_read_failed, _, _}} per query/1's
+  # contract — never as an empty-password query against Databend.
+  defp password do
+    path = password_path()
+
+    case File.read(path) do
+      {:ok, contents} -> {:ok, String.trim(contents)}
+      {:error, reason} -> {:error, {:password_read_failed, reason, path}}
+    end
+  end
 
   # ------------------------------------------------------------------
   # Raw query surface
@@ -76,6 +86,12 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   defp do_query(sql) do
+    with {:ok, password} <- password() do
+      do_query_with_password(sql, password)
+    end
+  end
+
+  defp do_query_with_password(sql, password) do
     body =
       Jason.encode!(%{
         sql: sql,
@@ -84,7 +100,7 @@ defmodule CosmoHost.Continuum.Ledger do
       })
 
     headers = [
-      {~c"authorization", "Basic " <> Base.encode64(user() <> ":" <> password())},
+      {~c"authorization", "Basic " <> Base.encode64(user() <> ":" <> password)},
       {~c"content-type", ~c"application/json"}
     ]
 
@@ -121,6 +137,21 @@ defmodule CosmoHost.Continuum.Ledger do
     |> String.replace("\\", "\\\\")
     |> String.replace("'", "\\'")
   end
+
+  @doc """
+  Whether `receipt_id` is a single safe path/SQL segment: non-empty,
+  bounded, and free of quotes, backslashes, semicolons, whitespace,
+  controls and `..`. Public revoke/delete paths must validate
+  before interpolating an id into SQL — escaping alone is not the
+  only guard.
+  """
+  def valid_receipt_id?(receipt_id) when is_binary(receipt_id) do
+    byte_size(receipt_id) >= 1 and byte_size(receipt_id) <= 128 and
+      not String.contains?(receipt_id, "..") and
+      Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/, receipt_id)
+  end
+
+  def valid_receipt_id?(_), do: false
 
   # A LIKE pattern matching `prefix` literally, then anything.
   defp like_prefix(prefix),
