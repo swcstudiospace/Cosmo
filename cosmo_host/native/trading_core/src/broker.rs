@@ -253,7 +253,13 @@ impl PaperBroker {
         quantity: Decimal,
         slippage_bps: u32,
     ) -> Result<(Decimal, Decimal), String> {
-        let adjusted = raw_price.mul_ratio(10_000 - slippage_bps, 10_000)?;
+        // F-26: fail closed above 100% slippage instead of panicking
+        // (debug) or wrapping to a huge numerator (release); callers
+        // map this to their `arithmetic` rejection.
+        let factor = 10_000u32
+            .checked_sub(slippage_bps)
+            .ok_or_else(|| "sell slippage bps cannot exceed 10000".to_string())?;
+        let adjusted = raw_price.mul_ratio(factor, 10_000)?;
         let notional = adjusted.checked_mul(quantity)?;
         Ok((adjusted, notional))
     }
@@ -737,6 +743,15 @@ mod tests {
             Decimal::parse("100000").unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn f26_sell_pricing_rejects_slippage_above_10000_bps() {
+        let price = Decimal::parse("10").unwrap();
+        assert!(PaperBroker::sell_pricing(price, price, 10_001).is_err());
+        assert!(PaperBroker::sell_pricing(price, price, u32::MAX).is_err());
+        let (adjusted, _) = PaperBroker::sell_pricing(price, price, 10_000).unwrap();
+        assert!(adjusted.is_zero(), "10000bps boundary preserved: {adjusted}");
     }
 
     #[test]

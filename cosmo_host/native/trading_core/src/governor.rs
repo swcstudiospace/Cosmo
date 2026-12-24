@@ -334,7 +334,21 @@ fn raw_number_text_at_path(json: &str, path: &[&str]) -> Option<String> {
                 self.skip_value_colon()?;
                 self.skip_ws();
                 if key == path[0] {
+                    let value_start = self.pos;
                     found = self.value_at_path(&path[1..]);
+                    if found.is_none() {
+                        // F-25: a matching key whose value cannot
+                        // yield the path (non-object intermediate,
+                        // non-number leaf) may return `None` without
+                        // consuming the value, aborting the scan
+                        // before later duplicates. Rewind and skip
+                        // the whole value, then keep scanning so
+                        // the last duplicate still wins.
+                        self.pos = value_start;
+                        if !self.skip_value() {
+                            return None;
+                        }
+                    }
                 } else if !self.skip_value() {
                     return None;
                 }
@@ -2022,6 +2036,25 @@ mod tests {
         assert_eq!(RiskLimits::from_json(&text).unwrap().paper_book.to_string(), "100000");
         let text = RISK_LIMITS_JSON.replace("\"amount\":100000", "\"amount\":999,\"amount\":100000");
         assert_eq!(RiskLimits::from_json(&text).unwrap().paper_book.to_string(), "100000");
+        // F-25: an earlier duplicate with an unusable value (non-number
+        // leaf, non-object intermediate) must not shadow the later
+        // duplicate's exact raw token.
+        let text = RISK_LIMITS_JSON.replace(
+            "\"amount\":100000",
+            "\"amount\":\"x\",\"amount\":123456789012345678e-3",
+        );
+        assert_eq!(
+            RiskLimits::from_json(&text).unwrap().paper_book.to_string(),
+            "123456789012345.678"
+        );
+        let text = RISK_LIMITS_JSON.replacen("{", "{\"paper_book\":123,", 1).replace(
+            "\"amount\":100000",
+            "\"amount\":123456789012345678e-3",
+        );
+        assert_eq!(
+            RiskLimits::from_json(&text).unwrap().paper_book.to_string(),
+            "123456789012345.678"
+        );
         let bad = RISK_LIMITS_JSON.replace(
             "\"max_position_pct_of_book\":2",
             "\"max_position_pct_of_book\":2.5",
