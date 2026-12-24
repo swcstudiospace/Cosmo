@@ -53,17 +53,26 @@ def dispatch_to_row(d):
 
 
 def persist_dispatch(d):
-    PLANE.query(f"DELETE FROM dispatches WHERE dispatch_id='{sql_escape(d['dispatch_id'])}'",
-                database=DB_NAME)
+    # Insert the new version before dropping older ones: a failure in
+    # between leaves a stale extra row (load_cache takes the highest
+    # version), never a missing dispatch.
     PLANE.query(dispatch_to_row(d), database=DB_NAME)
     CACHE[d["dispatch_id"]] = dict(d)
+    try:
+        PLANE.query(
+            "DELETE FROM dispatches WHERE "
+            f"dispatch_id='{sql_escape(d['dispatch_id'])}' "
+            f"AND version<{int(d['version'])}", database=DB_NAME)
+    except Exception as e:  # noqa: BLE001 — the new row is committed
+        log(f"stale dispatch row cleanup failed: {e}")
 
 
 def load_cache():
     rows = PLANE.rows(
         "SELECT dispatch_id, correlation_id, idempotency_key, caller, title, "
         "tier, reason, board_ref, status, stage_name, claimed_by, version, "
-        "created_at, updated_at, completed_at, summary FROM dispatches")
+        "created_at, updated_at, completed_at, summary FROM dispatches "
+        "ORDER BY version ASC")
     cols = ["dispatch_id", "correlation_id", "idempotency_key", "caller",
             "title", "tier", "reason", "board_ref", "status", "stage",
             "claimed_by", "version", "created_at", "updated_at",

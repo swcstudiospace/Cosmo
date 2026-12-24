@@ -59,13 +59,14 @@ def load_claim_token(dispatch_id):
         return ""
 
 
+def host_exec_secret_path():
+    return _run_dir() / "host-exec-token"
+
+
 def host_exec_secret():
-    """F-2: the wrapper-held HMAC secret (host_exec.py only). Env
-    overrides are seat-controlled and never trusted for the secret."""
-    override = os.environ.get("KBRIDGE_HOST_EXEC_SECRET_FILE", "").strip()
-    path = Path(override) if override else _run_dir() / "host-exec-token"
+    """F-2: the wrapper-held HMAC secret (host_exec.py only)."""
     try:
-        return path.read_text().strip()
+        return host_exec_secret_path().read_text().strip()
     except OSError:
         return ""
 

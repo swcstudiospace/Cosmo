@@ -22,6 +22,7 @@ import urllib.request
 import urllib.error
 
 
+from .events import flush_outbox
 from .runtime import now_iso
 
 PLANE = None  # Ledger adapter — bound by bind_host()
@@ -62,6 +63,8 @@ def plane_check():
             except Exception as e2:  # noqa: BLE001
                 _set_last_error(f"nats: {e2}")
     PLANE_STATE["nats"] = ok_nats
+    if ok_nats:
+        flush_outbox()
     if PLANE is None:
         _set_last_error("databend: ledger adapter not bound")
         ok_db = False
