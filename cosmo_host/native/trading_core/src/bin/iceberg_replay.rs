@@ -1,0 +1,92 @@
+//! Replay the trading-events archive from the Iceberg archive tier.
+//!
+//! Loads `archive.trading_events` at a pinned Iceberg snapshot through
+//! the REST catalog of record, reconstructs the events, and emits the
+//! canonical archive bytes through the existing replay API — the
+//! byte-identical replay proof for the Iceberg Archive Tier W2
+//! adoption: for the seeded snapshot the printed SHA-256 must equal
+//! the W1 sample manifest's hash.
+//!
+//! Usage:
+//!   iceberg_replay --snapshot-id <ID> [--expect-sha256 <HEX>]
+//!
+//! Connection settings come from the environment
+//! (`ICEBERG_REST_URI`, `ICEBERG_S3_ENDPOINT`, `ICEBERG_S3_ACCESS_KEY_ID`,
+//! `ICEBERG_S3_SECRET_ACCESS_KEY`, … — see
+//! `trading_core::iceberg_archive::IcebergReplayConfig`). Credentials
+//! are never printed. Exit code is 0 only when the replay succeeds and,
+//! when `--expect-sha256` is given, the hash matches.
+//!
+//! Requires the `iceberg-replay` Cargo feature. Paper only: read path
+//! over recorded market data; no keys, no writes.
+
+use trading_core::archive::sha256_hex;
+use trading_core::iceberg_archive::{replay_bytes_at_snapshot, IcebergReplayConfig};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut snapshot_id: Option<i64> = None;
+    let mut expect_sha256: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--snapshot-id" => {
+                i += 1;
+                snapshot_id = args.get(i).and_then(|v| v.parse().ok());
+                if snapshot_id.is_none() {
+                    eprintln!("--snapshot-id needs an integer value");
+                    std::process::exit(2);
+                }
+            }
+            "--expect-sha256" => {
+                i += 1;
+                expect_sha256 = args.get(i).cloned();
+                if expect_sha256.is_none() {
+                    eprintln!("--expect-sha256 needs a hex value");
+                    std::process::exit(2);
+                }
+            }
+            other => {
+                eprintln!("unknown argument {other:?}");
+                std::process::exit(2);
+            }
+        }
+        i += 1;
+    }
+    let snapshot_id = match snapshot_id {
+        Some(id) => id,
+        None => {
+            eprintln!("usage: iceberg_replay --snapshot-id <ID> [--expect-sha256 <HEX>]");
+            std::process::exit(2);
+        }
+    };
+
+    let config = match IcebergReplayConfig::from_env() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("config: {e}");
+            std::process::exit(2);
+        }
+    };
+    match replay_bytes_at_snapshot(&config, snapshot_id) {
+        Ok(bytes) => {
+            let sha = sha256_hex(&bytes);
+            let count = bytes.lines().filter(|l| !l.trim().is_empty()).count();
+            println!("snapshot_id: {snapshot_id}");
+            println!("events: {count}");
+            println!("sha256: {sha}");
+            if let Some(expected) = &expect_sha256 {
+                if &sha == expected {
+                    println!("manifest match: true");
+                } else {
+                    println!("manifest match: false (expected {expected})");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("replay failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}

@@ -8,7 +8,26 @@ publish = false
 name = "trading_core"
 path = "src/lib.rs"
 
+[features]
+default = []
+# Iceberg archive-tier replay read path (Iceberg Archive Tier W2).
+# Non-default so the crate's default build - and the host build that
+# consumes it - carries none of the Iceberg/Arrow/Tokio weight.
+iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storage-opendal", "dep:arrow-array", "dep:arrow-schema", "dep:futures", "dep:tokio"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+iceberg = { version = "0.11", optional = true }
+iceberg-catalog-rest = { version = "0.11", optional = true }
+iceberg-storage-opendal = { version = "0.11", optional = true }
+arrow-array = { version = "58", optional = true }
+arrow-schema = { version = "58", optional = true }
+futures = { version = "0.3", optional = true }
+tokio = { version = "1", features = ["rt", "macros"], optional = true }
+
+[[bin]]
+name = "iceberg_replay"
+path = "src/bin/iceberg_replay.rs"
+required-features = ["iceberg-replay"]
