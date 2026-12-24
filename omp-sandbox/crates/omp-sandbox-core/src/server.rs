@@ -74,7 +74,7 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
             )
         }
         "sandbox_status" => core.lock().unwrap().status(a.get("stage_id").and_then(|x| x.as_str())),
-        "abort" => core.lock().unwrap().abort(a.get("stage_id").and_then(|x| x.as_str()).unwrap_or("")),
+        "abort" => Core::abort_stage(core, a.get("stage_id").and_then(|x| x.as_str()).unwrap_or("")),
         "run_check" => {
             let args = json!({"argv": a.get("argv"), "cwd": a.get("cwd"), "timeout_ms": a.get("timeout_ms"), "label": a.get("label")});
             core.lock().unwrap().run_check(&args)
@@ -83,7 +83,7 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
             let args = json!({"out": a.get("out"), "includeDirty": a.get("include_dirty").and_then(|x| x.as_bool()).unwrap_or(false)});
             core.lock().unwrap().export_commits(&args)
         }
-        "down" => Ok(core.lock().unwrap().down().to_json()),
+        "down" => Ok(Core::down_core(core).to_json()),
         other => Err(format!("unknown op {other}").into()),
     }
 }
@@ -149,6 +149,6 @@ pub fn run_server() {
         }
     }
     if !shutting_down {
-        let _ = core.lock().unwrap().down();
+        let _ = Core::down_core(&core);
     }
 }

@@ -61,3 +61,30 @@ live by up/e2e instead of a unit fake.
 - tests/fake-omp.mjs — the omp test double, driven by the Rust suites.
 - tests/e2e.py — local-only live driver (named external harness glue,
   excluded from hermetic CI by design).
+
+## Review round 1 (Muse Code Review, 2/5 — findings F-1..F-9, all fixed in-branch)
+
+- F-1/F-2 (major): abort/down waited on the stage done-condvar while the caller held the
+  Core mutex that drive_stage needs to publish done — every abort of a live stage stalled
+  the full 30s. abort/down now operate on the stage record lock-free
+  (Core::abort_stage / Core::down_core; server, CLI and tests use them). Evidence: the
+  guards suite dropped from 60.4s to 30.9s locally with all assertions unchanged.
+- F-3 (major): receipts are created with mode 0600 from the first byte (OpenOptionsExt),
+  pre-existing receipts are tightened, and receipt() returns Result — up/run_check/export
+  propagate the failure, down/stage receipts surface it on stderr. No more silent writes.
+- F-4 (major): config::random_hex fails closed (panics) when /dev/urandom cannot be opened
+  or read, instead of silently returning all-zero tokens/nonces/ids.
+- F-5 (major): config::root() falls back to the compile-time manifest-dir tree (the Rust
+  equivalent of the TS core deriving ROOT from its source path) before the cwd fallback, so
+  a PATH-run binary from another directory resolves the right tree.
+- F-6 (minor): UpOpts::from_json records malformed tiers/stage entries as a refusal that
+  up() returns, instead of silently narrowing them with filter_map. Regression test added.
+- F-7 (minor): exec_capture / wait_exit use checked_add for timeout arithmetic — a
+  caller-supplied timeout_ms near u64::MAX no longer panics the core. Regression test added.
+- F-8 (minor): Vm::call has a 300s deadline per shim call and an exit-drain grace (500ms
+  after shim exit, an unanswered call fails instead of hanging forever).
+- F-9 (minor): the Anda signed-access test restores the previous OMP_SANDBOX_CORE_BIN value
+  before returning.
+- Regression tests: core_test grows 3 -> 6 (UpOpts refusal, random_hex shape, huge-timeout);
+  workspace total 75 -> 78, all passing locally under CI conditions
+  (OMP_SANDBOX_REQUIRE_NODE=1, OMP_SANDBOX_NODE outside the default path).

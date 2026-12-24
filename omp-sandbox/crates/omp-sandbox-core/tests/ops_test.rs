@@ -691,10 +691,7 @@ fn down_waits_for_a_running_check_and_reports_no_leftovers() {
     let check = std::thread::spawn(move || core2.lock().unwrap().run_check(&json!({"argv": ["node", "-e", "setInterval(() => {}, 1000)"]})).map_err(|e| e.to_string()));
     std::thread::sleep(Duration::from_millis(100));
     let core3 = core.clone();
-    let downing = std::thread::spawn(move || {
-        let mut g = core3.lock().unwrap();
-        g.down()
-    });
+    let downing = std::thread::spawn(move || Core::down_core(&core3));
     std::thread::sleep(Duration::from_millis(200));
     assert!(!downing.is_finished(), "down() waits while a check is running");
     // Release the latch: the check settles, then down() can proceed.

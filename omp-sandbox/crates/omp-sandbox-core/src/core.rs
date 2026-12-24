@@ -83,21 +83,60 @@ pub struct UpOpts {
     pub seed_repo: Option<SeedRepo>,
     pub py_deps: Option<String>,
     pub stage: Vec<(String, String)>,
+    /// Set when the request carried a malformed tiers/stage entry. The TS core refused such
+    /// requests (stage_dir / validateTiers threw); silently narrowing them via filter_map
+    /// changed the shape of the work without an error, so from_json records the refusal here
+    /// and up() returns it before doing anything.
+    pub invalid: Option<String>,
 }
 
 impl UpOpts {
     pub fn from_json(a: &Value) -> UpOpts {
+        let mut invalid: Option<String> = None;
+        let tiers = match a.get("tiers") {
+            None => None,
+            Some(Value::Array(arr)) => {
+                let mut out = Vec::new();
+                for x in arr {
+                    match x.as_str() {
+                        Some(s) => out.push(s.to_string()),
+                        None => {
+                            invalid = Some(format!("tiers entries must be strings, got {x}"));
+                            break;
+                        }
+                    }
+                }
+                Some(out)
+            }
+            Some(other) => {
+                invalid = Some(format!("tiers must be an array of strings, got {other}"));
+                None
+            }
+        };
+        let mut stage: Vec<(String, String)> = Vec::new();
+        match a.get("stage") {
+            None => {}
+            Some(Value::Array(arr)) => {
+                for x in arr {
+                    match (x.get("from").and_then(|v| v.as_str()), x.get("to").and_then(|v| v.as_str())) {
+                        (Some(f), Some(t)) => stage.push((f.to_string(), t.to_string())),
+                        _ => {
+                            invalid = Some(format!("stage entries must carry string from/to, got {x}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(other) => invalid = Some(format!("stage must be an array, got {other}")),
+        }
         UpOpts {
-            tiers: a.get("tiers").and_then(|x| x.as_array()).map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect()),
+            tiers,
             seed: a.get("seed").and_then(|x| x.as_str()).map(|s| s.to_string()),
             workspace_host_path: a.get("workspace_host_path").and_then(|x| x.as_str()).map(|s| s.to_string()),
             seed_repo: a.get("seed_repo").map(|x| SeedRepo::from_json(x)),
             py_deps: a.get("py_deps").and_then(|x| x.as_str()).map(|s| s.to_string()),
-            stage: a
-                .get("stage")
-                .and_then(|x| x.as_array())
-                .map(|arr| arr.iter().filter_map(|x| Some((x.get("from")?.as_str()?.to_string(), x.get("to")?.as_str()?.to_string()))).collect())
-                .unwrap_or_default(),
+            stage,
+            invalid,
         }
     }
 }
@@ -239,8 +278,14 @@ impl Core {
         self.events.emit(body);
     }
 
-    fn receipt(&self, name: &str, body: &Value) -> PathBuf {
-        let _ = std::fs::create_dir_all(&self.receipts_dir);
+    fn receipt(&self, name: &str, body: &Value) -> Result<PathBuf, String> {
+        // Receipts carry scrubbed-but-sensitive run detail: create them 0600 from the first
+        // byte (the TS core created with mode 0o600; creating with default permissions and
+        // chmodding after the write leaves a world-readable window), and surface write
+        // failures to the caller — the TS write threw, so a failed receipt was never
+        // indistinguishable from success.
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::create_dir_all(&self.receipts_dir).map_err(|e| format!("receipt dir: {e}"))?;
         let _ = std::fs::set_permissions(&self.receipts_dir, std::fs::Permissions::from_mode(0o700));
         let p = self.receipts_dir.join(format!("{name}.json"));
         let mut obj = body.as_object().cloned().unwrap_or_default();
@@ -249,11 +294,11 @@ impl Core {
         obj.insert("tee".into(), json!("none: mock attestation, no TEE hardware on this host"));
         obj.insert("writtenAt".into(), json!(aedt()));
         let text = serde_json::to_string_pretty(&Value::Object(obj)).unwrap();
-        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&p) {
-            let _ = f.write_all(text.as_bytes());
-        }
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-        p
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p).map_err(|e| format!("receipt {}: {e}", p.display()))?;
+        f.write_all(text.as_bytes()).map_err(|e| format!("receipt {}: {e}", p.display()))?;
+        // Tighten a pre-existing receipt created before this fix (mode applies at create only).
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("receipt {}: {e}", p.display()))?;
+        Ok(p)
     }
 
     fn tier_arc(&self) -> Option<TierArc> {
@@ -263,6 +308,9 @@ impl Core {
     /// Bring the sandbox up once. A failed startup tears down everything it acquired (broker, tier,
     /// VM) so the next `up` retries from scratch. Ready only after every check passed.
     pub fn up(&mut self, opts: &UpOpts) -> Result<Value, Box<dyn std::error::Error>> {
+        if let Some(e) = &opts.invalid {
+            return Err(e.clone().into());
+        }
         if self.stopping {
             return Err("shutting down; call up again after down finishes".into());
         }
@@ -366,7 +414,7 @@ impl Core {
             });
             self.ready = true;
             let up = self.up_.clone();
-            self.receipt(&format!("up-{tier_id}"), &up);
+            self.receipt(&format!("up-{tier_id}"), &up)?;
             Ok(up)
         })();
         match result {
@@ -639,7 +687,7 @@ impl Core {
             "ms": t0.elapsed().as_millis() as u64, "startedAt": started_at, "endedAt": aedt(), "tier": tier_name,
             "stdoutTail": self.scrub(&tail(&r.stdout, 20_000)), "stderrTail": self.scrub(&tail(&r.stderr, 8_000)),
         });
-        self.receipt(&rid("check"), &out);
+        self.receipt(&rid("check"), &out)?;
         Ok(out)
     }
 
@@ -736,7 +784,7 @@ impl Core {
             g.name().to_string()
         };
         let res = json!({"head": head, "base": base, "ref": ref_, "commits": commits, "dirty": dirty, "dirtyCommitted": dirty_committed, "movedFrom": moved_from, "bundle": out, "bytes": size, "via": format!("git bundle + {tier_name} download")});
-        self.receipt(&rid("export"), &res);
+        self.receipt(&rid("export"), &res)?;
         Ok(res)
     }
 
@@ -914,41 +962,40 @@ impl Core {
             Some(r) => r.clone(),
             None => return Err(format!("unknown stage {stage_id}").into()),
         };
-        let (status, client, done) = {
-            let r = rec.lock().unwrap();
-            (r.status.clone(), r.client.clone(), r.done.clone())
+        abort_rec(&rec)
+    }
+
+    /// Abort a stage WITHOUT holding the Core lock during the settle wait. drive_stage can
+    /// only publish settled/done after acquiring the Core mutex, so a caller that holds the
+    /// mutex across the wait (the server dispatch did, via `core.lock().unwrap().abort(..)`)
+    /// stalls the full 30s on every abort of a live stage. This entry point takes the record
+    /// out under a brief lock, then waits lock-free. (Review F-1.)
+    pub fn abort_stage(core: &Arc<Mutex<Core>>, stage_id: &str) -> Result<Value, Box<dyn std::error::Error>> {
+        let rec = {
+            let g = core.lock().unwrap();
+            match g.stages.get(stage_id) {
+                Some(r) => r.clone(),
+                None => return Err(format!("unknown stage {stage_id}").into()),
+            }
         };
-        if TERMINAL.contains(&status.as_str()) {
-            if let Some(c) = &client {
-                if !c.closed() {
-                    c.close(2000);
-                }
-            }
-            return Ok(json!({"stageId": stage_id, "status": status, "note": "already terminal"}));
+        abort_rec(&rec)
+    }
+
+    /// down() without holding the Core lock across the per-stage abort waits (F-2, the
+    /// down() twin of F-1): collect the unsettled records under a brief lock, abort them
+    /// lock-free, then take the lock for teardown.
+    pub fn down_core(core: &Arc<Mutex<Core>>) -> DownReport {
+        let recs: Vec<Arc<Mutex<StageRec>>> = {
+            let mut g = core.lock().unwrap();
+            // Refuse new work before the first wait: the core is no longer ready.
+            g.stopping = true;
+            g.ready = false;
+            g.stages.values().filter(|r| !r.lock().unwrap().settled).cloned().collect()
+        };
+        for rec in &recs {
+            let _ = abort_rec(rec);
         }
-        {
-            rec.lock().unwrap().status = "aborted".into();
-        }
-        if let Some(c) = &client {
-            c.abort();
-        }
-        // Wait for the stage's drive thread to settle, bounded at 30s.
-        {
-            let (m, cv) = &*done;
-            let mut g = m.lock().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while !*g && Instant::now() < deadline {
-                let (g2, _) = cv.wait_timeout(g, Duration::from_millis(100)).unwrap();
-                g = g2;
-            }
-        }
-        if let Some(c) = &client {
-            if !c.closed() {
-                c.close(2000);
-            }
-        }
-        let status = rec.lock().unwrap().status.clone();
-        Ok(json!({"stageId": stage_id, "status": status}))
+        core.lock().unwrap().down_finish()
     }
 
     pub fn status(&self, stage_id: Option<&str>) -> Result<Value, Box<dyn std::error::Error>> {
@@ -980,7 +1027,7 @@ impl Core {
         Ok(json!({"tier": tier_name, "isolation": isolation, "owned": owned, "attestation": "mock", "stages": stages}))
     }
 
-    fn stage_receipt(&self, r: &StageRec) {
+    fn stage_receipt(&self, r: &StageRec) -> Result<(), String> {
         // Answers are never persisted (only whether and when a question was answered); free text is redacted.
         let questions: Vec<Value> = r
             .questions
@@ -1005,7 +1052,8 @@ impl Core {
                 "isolation": isolation, "skippedTiers": self.skipped, "attestation": "mock",
                 "attestationDoc": self.attestation, "ompBin": config::omp_bin(), "lastText": tail(&self.scrub(&r.last_text), 1500),
             }),
-        );
+        )
+        .map(|_| ())
     }
 
     /// Release everything `up` acquired, in reverse order. Safe on a half-started core.
@@ -1034,6 +1082,12 @@ impl Core {
         for id in stage_ids {
             let _ = self.abort(&id);
         }
+        self.down_finish()
+    }
+
+    /// The teardown half of down(), run once unsettled stages have been aborted. Split out
+    /// so down_core can abort without holding the Core lock first (F-2).
+    fn down_finish(&mut self) -> DownReport {
         let (leftovers, owned_before) = self.teardown();
         // The tier is gone, so its check processes are dead. Checks are synchronous in this port (a
         // run_check call cannot outlive its caller thread), so the set is empty here unless a check
@@ -1046,9 +1100,53 @@ impl Core {
         self.pydeps = None;
         self.stopping = false;
         let out = DownReport { leftovers, owned_before, broker_stopped: !self.broker.is_running(), attestation: "mock".into() };
-        self.receipt(&format!("down-{}", config::base36(config::now_ms())), &out.to_json());
+        if let Err(e) = self.receipt(&format!("down-{}", config::base36(config::now_ms())), &out.to_json()) {
+            // The down receipt cannot record its own failure in itself; surface it loudly.
+            eprintln!("omp-sandbox: down receipt failed: {e}");
+        }
         out
     }
+}
+
+/// Abort one stage record: mark it aborted, tell the client, and wait (bounded at 30s) for
+/// the drive thread to publish done. Touches only the record and its client — never the Core
+/// mutex — so callers must NOT hold the Core lock while it waits (see Core::abort_stage).
+fn abort_rec(rec: &Arc<Mutex<StageRec>>) -> Result<Value, Box<dyn std::error::Error>> {
+    let (stage_id, status, client, done) = {
+        let r = rec.lock().unwrap();
+        (r.id.clone(), r.status.clone(), r.client.clone(), r.done.clone())
+    };
+    if TERMINAL.contains(&status.as_str()) {
+        if let Some(c) = &client {
+            if !c.closed() {
+                c.close(2000);
+            }
+        }
+        return Ok(json!({"stageId": stage_id, "status": status, "note": "already terminal"}));
+    }
+    {
+        rec.lock().unwrap().status = "aborted".into();
+    }
+    if let Some(c) = &client {
+        c.abort();
+    }
+    // Wait for the stage's drive thread to settle, bounded at 30s.
+    {
+        let (m, cv) = &*done;
+        let mut g = m.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !*g && Instant::now() < deadline {
+            let (g2, _) = cv.wait_timeout(g, Duration::from_millis(100)).unwrap();
+            g = g2;
+        }
+    }
+    if let Some(c) = &client {
+        if !c.closed() {
+            c.close(2000);
+        }
+    }
+    let status = rec.lock().unwrap().status.clone();
+    Ok(json!({"stageId": stage_id, "status": status}))
 }
 
 fn spawn_omp(tier: &TierArc, model: &str, thinking: &str) -> Result<Arc<OmpRpcClient>, Box<dyn std::error::Error>> {
@@ -1117,7 +1215,9 @@ fn drive_stage(core: &Arc<Mutex<Core>>, rec: &Arc<Mutex<StageRec>>, message: &st
     }
     {
         let r = rec.lock().unwrap();
-        core_g.stage_receipt(&r);
+        if let Err(e) = core_g.stage_receipt(&r) {
+            eprintln!("omp-sandbox: stage receipt failed: {e}");
+        }
     }
     let (id, status, error) = {
         let r = rec.lock().unwrap();

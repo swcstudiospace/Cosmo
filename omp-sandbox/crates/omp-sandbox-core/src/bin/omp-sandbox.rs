@@ -14,8 +14,7 @@ fn main() {
     let core = Core::shared();
     let result = run(&core, cmd, &args[1.min(args.len())..]);
     {
-        let mut g = core.lock().unwrap();
-        let down = g.down();
+        let down = Core::down_core(&core);
         eprintln!("{}", serde_json::to_string(&down.to_json()).unwrap());
     }
     if let Err(e) = result {

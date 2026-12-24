@@ -198,7 +198,7 @@ fn an_abort_during_set_ask_dialog_wins_the_prompt_is_never_sent() {
     let a = run_stage(&core, json!({"stage": "plan", "gsdCommand": "gsd-plan-phase", "task": "t"})).unwrap();
     let stage_id = a["stageId"].as_str().unwrap().to_string();
     std::thread::sleep(Duration::from_millis(50));
-    core.lock().unwrap().abort(&stage_id).unwrap();
+    Core::abort_stage(&core, &stage_id).unwrap();
     wait_status(&core, &stage_id, "aborted");
     std::thread::sleep(Duration::from_millis(600));
     assert!(!log.exists(), "prompt was not sent after abort");
@@ -222,7 +222,7 @@ fn an_aborted_stage_still_blocks_a_new_one_until_its_omp_session_has_settled() {
     std::thread::sleep(Duration::from_millis(50));
     let core2 = core.clone();
     let id2 = stage_id.clone();
-    let aborting = std::thread::spawn(move || core2.lock().unwrap().abort(&id2).map(|_| ()).map_err(|e| e.to_string()));
+    let aborting = std::thread::spawn(move || Core::abort_stage(&core2, &id2).map(|_| ()).map_err(|e| e.to_string()));
     // Status flips to aborted before omp has exited; a new stage is refused as winding down.
     let t0 = Instant::now();
     loop {
@@ -253,7 +253,7 @@ fn an_aborted_stage_still_blocks_a_new_one_until_its_omp_session_has_settled() {
         }
     };
     let bid = b["stageId"].as_str().unwrap().to_string();
-    core.lock().unwrap().abort(&bid).unwrap();
+    Core::abort_stage(&core, &bid).unwrap();
     wait_status(&core, &bid, "aborted");
 }
 
@@ -655,12 +655,12 @@ fn a_fill_only_releases_the_lock_it_still_holds_and_never_throws() {
 #[test]
 fn down_refuses_new_stages_and_startups_after_it_runs() {
     let core = fake_core(HashMap::new());
-    let out = core.lock().unwrap().down();
+    let out = Core::down_core(&core);
     assert_eq!(out.leftovers, Vec::<String>::new());
     let e = run_stage(&core, json!({"stage": "plan", "gsdCommand": "gsd-plan-phase", "task": "t"})).err().unwrap();
     assert!(e.to_string().contains("not up"), "{e}");
     // A second down() is a no-op report, not a hang or a panic.
-    let out2 = core.lock().unwrap().down();
+    let out2 = Core::down_core(&core);
     assert_eq!(out2.leftovers, Vec::<String>::new());
 }
 

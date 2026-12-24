@@ -184,7 +184,10 @@ pub fn exec_capture(cmd: &str, args: &[String], opts: ExecOpts) -> ExecResult {
             }
         }));
     }
-    let deadline = opts.timeout_ms.filter(|t| *t > 0).map(|t| Instant::now() + Duration::from_millis(t));
+    // checked_add: a caller-supplied timeout_ms near u64::MAX must not panic on Instant
+    // overflow (run_check input is authenticated-caller-controlled). An unrepresentable
+    // deadline is treated as no deadline rather than crashing the core process.
+    let deadline = opts.timeout_ms.filter(|t| *t > 0).and_then(|t| Instant::now().checked_add(Duration::from_millis(t)));
     let code;
     loop {
         match child.try_wait() {
@@ -511,7 +514,7 @@ impl StdioProc {
     pub fn wait_exit(&self, timeout: Option<Duration>) -> bool {
         let (m, cv) = &*self.exit_notify;
         let mut g = m.lock().unwrap();
-        let deadline = timeout.map(|t| Instant::now() + t);
+        let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         loop {
             if self.exited() {
                 return true;

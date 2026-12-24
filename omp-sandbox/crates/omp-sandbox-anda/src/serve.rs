@@ -179,7 +179,10 @@ out({ event: "ready" });
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        // SAFETY: this test is the only writer of this variable in the test process.
+        // SAFETY: this test is the only writer of this variable in the test process, and it
+        // restores the previous value before returning (below) so parallel tests in this
+        // binary can never observe the stub path. (Review F-9.)
+        let prev_core_bin = std::env::var_os("OMP_SANDBOX_CORE_BIN");
         unsafe { std::env::set_var("OMP_SANDBOX_CORE_BIN", &stub) };
         let me = keys::ephemeral().await.unwrap();
         let eng = keys::ephemeral().await.unwrap();
@@ -217,6 +220,13 @@ out({ event: "ready" });
             assert_eq!(c["pass"], true, "case failed: {c}");
         }
         assert_eq!(p["result"]["all_pass"], true);
+        // Restore the process-global core-bin override before any other test can spawn a core.
+        unsafe {
+            match prev_core_bin {
+                Some(v) => std::env::set_var("OMP_SANDBOX_CORE_BIN", v),
+                None => std::env::remove_var("OMP_SANDBOX_CORE_BIN"),
+            }
+        }
         std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -51,14 +51,28 @@ impl Vm {
         }
         let (m, cv) = &*slot;
         let mut g = m.lock().unwrap();
+        // Every shim call is bounded: a hung op must not wedge `up` forever. The deadline is
+        // generous (VM boot is the slowest op); expiry fails the call, never the process.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        let mut exited_since: Option<std::time::Instant> = None;
         loop {
             if let Some(r) = g.take() {
                 return r;
             }
+            if std::time::Instant::now() >= deadline {
+                self.pending.lock().unwrap().remove(&id);
+                return Err(format!("vm-shim call {op} timed out"));
+            }
             let (g2, _) = cv.wait_timeout(g, std::time::Duration::from_millis(200)).unwrap();
             g = g2;
-            if self.proc.exited() && self.pending.lock().unwrap().is_empty() {
-                return Err("vm-shim exited".into());
+            if self.proc.exited() {
+                // The reader thread may still be draining a final reply; give it a short
+                // grace, then this call can never be answered — fail it instead of hanging.
+                let since = *exited_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() > std::time::Duration::from_millis(500) {
+                    self.pending.lock().unwrap().remove(&id);
+                    return Err("vm-shim exited".into());
+                }
             }
         }
     }

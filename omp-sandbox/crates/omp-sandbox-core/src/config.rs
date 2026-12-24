@@ -19,6 +19,16 @@ pub fn root() -> PathBuf {
             None => break,
         }
     }
+    // The TS core derived ROOT from its own source path, so it worked from any cwd. The Rust
+    // equivalent is the compile-time manifest dir: a binary built from a tree (the normal case —
+    // core_child locates it under that tree's target/) resolves that tree from any cwd and from
+    // PATH, instead of silently falling back to whatever directory the caller happens to be in.
+    let build_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    if build_root.join("sandbox").join("policy-podman.yaml").exists() {
+        if let Ok(c) = build_root.canonicalize() {
+            return c;
+        }
+    }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
@@ -315,9 +325,11 @@ pub fn base36(n: u64) -> String {
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     // /dev/urandom: no extra dependency for the few random ids/tokens this crate mints.
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        let _ = f.read_exact(&mut buf);
-    }
+    // Fail closed: this helper mints sandbox-agent tokens, lock nonces and ids, so a urandom
+    // failure must never silently degrade to predictable all-zero values (the TS original used
+    // crypto.randomBytes, which throws). A panic here is a loud, closed failure.
+    use std::io::Read;
+    let mut f = std::fs::File::open("/dev/urandom").expect("random_hex: /dev/urandom unavailable - refusing to mint predictable tokens");
+    f.read_exact(&mut buf).expect("random_hex: /dev/urandom read failed - refusing to mint predictable tokens");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
