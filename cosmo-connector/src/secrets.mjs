@@ -1,6 +1,8 @@
 // Password hashing (scrypt), authenticator codes (RFC 6238) and random tokens.
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 
+const scrypt = promisify(crypto.scrypt);
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -13,11 +15,12 @@ export function hashPassword(password, salt = crypto.randomBytes(16)) {
   return `scrypt:${salt.toString('base64url')}:${key.toString('base64url')}`;
 }
 
-export function verifyPassword(password, stored) {
+// Off the main thread, so a burst of guesses cannot stall the server.
+export async function verifyPassword(password, stored) {
   const [scheme, salt, key] = String(stored).split(':');
   if (scheme !== 'scrypt' || !salt || !key) return false;
   const expected = Buffer.from(key, 'base64url');
-  const actual = crypto.scryptSync(password, Buffer.from(salt, 'base64url'), 32, SCRYPT);
+  const actual = await scrypt(password, Buffer.from(salt, 'base64url'), 32, SCRYPT);
   return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 

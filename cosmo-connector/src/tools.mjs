@@ -33,6 +33,10 @@ const NEEDS = { gate: 'question', hold: 'reason', block: 'reason', repropose: 'n
 
 const shortText = z.string().trim().min(1).max(200);
 const longText = z.string().trim().min(1).max(4000);
+// Ledger rows the host writes about its own bookkeeping prove nothing was done.
+const BOOKKEEPING = /^(continuum|harness|hitl|steering)[.-]/;
+const SUCCESS = new Set(['ok', 'pass', 'passed', 'success']);
+
 const slug = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, 'letters, digits, dot, dash and underscore only');
 
 const render = (value) => {
@@ -188,7 +192,8 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
   tool(
     'continuum_transition',
     'Move a node: activate, gate (needs question), hold or block (needs reason), resume, ' +
-      'repropose (needs note: what changes this time), land (needs evidence_ref, a receipt id). ' +
+      'repropose (needs note: what changes this time), land (needs evidence_ref, a receipt id recorded ' +
+      'for this node, for example from cosmo_gates_run with node_id). ' +
       'Gates are answered by the owner, never from here.',
     {
       node_id: shortText,
@@ -209,6 +214,14 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
           throw new Error('this node has an unanswered gate question; the owner answers it, then it can move on');
         }
       }
+      if (event === 'land') {
+        // The host accepts any receipt; from here it must be one recorded for this node.
+        const { result } = await host.get('/harness/receipts', { query: { correlation: node_id } });
+        const row = Array.isArray(result) && result.find((r) => r.receipt_id === extra.evidence_ref);
+        if (!row || BOOKKEEPING.test(row.tool) || !SUCCESS.has(row.outcome)) {
+          throw new Error('evidence_ref must be a successful tool receipt recorded for this node (see continuum_receipts)');
+        }
+      }
       return host.post('/harness/op', { op: event, node_id, ...(needed && { [needed]: extra[needed] }) });
     },
     { readOnlyHint: false, destructiveHint: true },
@@ -216,14 +229,18 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
 
   tool(
     'cosmo_gates_run',
-    "Run the host's test gate (mix test and cargo test) on the server. Can take up to 11 minutes.",
-    {},
-    async () => {
+    "Run the host's test gate (mix test and cargo test) on the server. Can take up to 11 minutes. " +
+      'Give node_id to record the run against that node. Check "ok" in the answer: the ledger receipt ' +
+      'says the tool ran, not that the tests passed.',
+    { node_id: shortText.optional() },
+    async ({ node_id }) => {
+      if (node_id) refuseAgentNode(node_id);
       // One at a time: each run is a full build and test on the server.
       if (gates.running) throw new Error('the test gate is already running; try again when it finishes');
       gates.running = true;
       try {
-        return await host.post('/tools/run', { tool: 'qua_gates_run', args: {} }, { timeout: GATES_TIMEOUT_MS });
+        const args = node_id ? { correlation: node_id } : {};
+        return await host.post('/tools/run', { tool: 'qua_gates_run', args }, { timeout: GATES_TIMEOUT_MS });
       } finally {
         gates.running = false;
       }

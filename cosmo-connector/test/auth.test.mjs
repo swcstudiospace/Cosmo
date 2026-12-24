@@ -246,3 +246,11 @@ test('many wrong addresses do not free a locked one', async (t) => {
   for (let i = 0; i < 1005; i += 1) await from(`10.${i >> 8}.${i & 255}.1`, 'guess');
   assert.equal((await from('203.0.113.7', PASSWORD)).status, 429);
 });
+
+test('parallel guesses cannot slip past the lock', async (t) => {
+  const c = await startConnector(t);
+  const { requestId } = await c.startSignIn(c.client.client_id);
+  const answers = await Promise.all(Array.from({ length: 12 }, () => c.consent(requestId, { password: 'guess' })));
+  assert.equal(answers.filter((a) => a.status === 200).length, 5);
+  assert.equal(answers.filter((a) => a.status === 429).length, 7);
+});

@@ -83,10 +83,10 @@ test('settings refuse a remote host, plain http and unknown access', () => {
   }
 });
 
-test('password hashes and authenticator codes', () => {
+test('password hashes and authenticator codes', async () => {
   const stored = hashPassword('pw');
-  assert.ok(verifyPassword('pw', stored));
-  assert.ok(!verifyPassword('pW', stored));
+  assert.ok(await verifyPassword('pw', stored));
+  assert.ok(!(await verifyPassword('pW', stored)));
   // RFC 6238 test vector: the SHA-1 secret at T = 59 s.
   const secret = base32Encode(Buffer.from('12345678901234567890'));
   assert.equal(totpAt(secret, 1), '287082');

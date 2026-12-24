@@ -187,7 +187,7 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
   }
 
   const consentRouter = express.Router();
-  consentRouter.post('/consent', express.urlencoded({ extended: false, limit: '16kb' }), (req, res) => {
+  consentRouter.post('/consent', express.urlencoded({ extended: false, limit: '16kb' }), async (req, res) => {
     const body = req.body ?? {};
     const id = String(body.request_id ?? '');
     const request = unseal(id);
@@ -201,14 +201,17 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
       audit('locked out', req.ip);
       return page(res, 429, '<h1>Too many attempts</h1><p>Wait, then start again from Claude.</p>');
     }
-    const passwordOk = verifyPassword(String(body.password ?? ''), config.passwordHash);
+    // Counted before the slow password check, so parallel tries cannot all slip
+    // past the lock. A right answer takes its own count back.
+    recordFailure(req.ip);
+    const passwordOk = await verifyPassword(String(body.password ?? ''), config.passwordHash);
     const step = verifyTotp(config.totpSecret, String(body.totp ?? ''), state.lastTotpStep, now());
     if (!passwordOk || step === null) {
-      recordFailure(req.ip);
       if (passwordOk) codeFailures.push(now());
       audit('failed sign-in', req.ip);
       return showForm(res, id, request, 'That password or code was wrong.');
     }
+    failures.get(req.ip)?.pop();
     state.lastTotpStep = step;
     save();
     const code = randomToken();

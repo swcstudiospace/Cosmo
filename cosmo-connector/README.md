@@ -33,6 +33,9 @@ gate question is unanswered; the host alone would allow hold then repropose.
 
 ## Security
 
+- In `work` mode, landing a node needs a successful receipt recorded for that
+  node. The host records a test-gate run as `ok` even when tests fail, so check
+  the run's own answer before trusting a landed node.
 - There is one OAuth client, made by the setup script; nothing can register
   itself. Without its secret, a sign-in someone else starts goes nowhere.
 - Sign-in is OAuth 2.1 with PKCE. Approving needs the owner password **and** an

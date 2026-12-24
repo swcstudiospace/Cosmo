@@ -60,11 +60,9 @@ test('a transition sends exactly the kernel operation', async (t) => {
   const s = await session(t, { access: 'work' });
   await s.call('continuum_transition', { node_id: 'g/n', event: 'gate', question: 'Which?', reason: 'ignored' });
   assert.deepEqual(s.host.calls[0].body, { op: 'gate', node_id: 'g/n', question: 'Which?' });
-  await s.call('continuum_transition', { node_id: 'g/n', event: 'land', evidence_ref: 'rcpt-1' });
-  assert.deepEqual(s.host.calls[1].body, { op: 'land', node_id: 'g/n', evidence_ref: 'rcpt-1' });
   const missing = await s.call('continuum_transition', { node_id: 'g/n', event: 'hold' });
   assert.match(missing.text, /hold needs reason/);
-  assert.equal(s.host.calls.length, 2);
+  assert.equal(s.host.calls.length, 1);
 });
 
 test('an unanswered gate cannot be walked around with repropose', async (t) => {
@@ -155,4 +153,25 @@ test('tools that change things say so', async (t) => {
   assert.equal(hints.continuum_transition.destructiveHint, true);
   assert.equal(hints.cosmo_gates_run.destructiveHint, true);
   assert.equal(hints.continuum_node.readOnlyHint, true);
+});
+
+test('landing needs a successful receipt recorded for that node', async (t) => {
+  const rows = [
+    { receipt_id: 'good', tool: 'qua_gates_run', outcome: 'ok' },
+    { receipt_id: 'book', tool: 'continuum.activate', outcome: 'ok' },
+    { receipt_id: 'bad', tool: 'qua_gates_run', outcome: 'error' },
+  ];
+  const s = await session(t, { access: 'work', answers: { 'GET /harness/receipts': { ok: true, result: rows } } });
+  const land = (evidence_ref) => s.call('continuum_transition', { node_id: 'g/n', event: 'land', evidence_ref });
+  for (const ref of ['book', 'bad', 'someone-elses']) assert.ok((await land(ref)).isError, ref);
+  assert.ok(s.host.calls.every((call) => call.method === 'GET'));
+  assert.ok(!(await land('good')).isError);
+  assert.deepEqual(s.host.calls.at(-1).body, { op: 'land', node_id: 'g/n', evidence_ref: 'good' });
+  assert.deepEqual(s.host.calls[0].query, { correlation: 'g/n' });
+});
+
+test('a gate run can be recorded against a node', async (t) => {
+  const s = await session(t, { access: 'work' });
+  await s.call('cosmo_gates_run', { node_id: 'g/n' });
+  assert.deepEqual(s.host.calls[0].body, { tool: 'qua_gates_run', args: { correlation: 'g/n' } });
 });
