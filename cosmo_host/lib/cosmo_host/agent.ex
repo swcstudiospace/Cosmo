@@ -78,6 +78,7 @@ defmodule CosmoHost.Agent do
     cond do
       opts[:principal] != "operator" -> {:error, :operator_only}
       not is_binary(answer) or String.trim(answer) == "" -> {:error, :invalid_content}
+      String.length(answer) > 100_000 -> {:error, :invalid_content}
       true -> call(session_id, {:answer_question, question_id, answer})
     end
   end

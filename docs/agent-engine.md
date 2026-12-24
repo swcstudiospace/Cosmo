@@ -55,6 +55,8 @@ call it was asked about. A denied call's result reads
   since is sent back once (`:agent_verify`, default on).
 - Open plan: a session about to stop with open plan steps is sent back once.
 
+Neither sends a turn back that has no model call or budget left.
+
 Without an explicit `max_model_calls`, a turn's model calls follow the size of
 the request: 8 (low), 32 (medium) or 64 (high). Status shows the effort.
 

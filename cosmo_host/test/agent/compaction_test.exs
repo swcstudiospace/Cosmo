@@ -42,7 +42,9 @@ defmodule CosmoHost.Agent.CompactionTest do
     turn_end(id)
     # The second call is handled after the summary reply already in the mailbox.
     {:ok, _} = Agent.status(id)
-    {:ok, _} = Agent.status(id)
+    {:ok, %{"usage" => usage}} = Agent.status(id)
+    # The summary is the session's spend, not the turn's.
+    assert usage["session"]["output"] > usage["turn"]["output"]
 
     {:ok, records} = Journal.Memory.load(id)
     assert [%{"text" => "SUMMARY"}] = Enum.filter(records, &(&1["kind"] == "summary"))

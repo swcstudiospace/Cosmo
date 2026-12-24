@@ -147,7 +147,7 @@ defmodule CosmoHost.Agent.Session do
         # The question is the model's text: encoded, it cannot pass for the operator's.
         content =
           "Answer to a question the model asked (quoted model text): " <>
-            Jason.encode!(question) <> "\nThe operator's answer: " <> answer
+            Words.fence(Jason.encode!(question)) <> "\nThe operator's answer: " <> answer
 
         # Only the operator's words are classified and planned.
         input =
@@ -242,7 +242,7 @@ defmodule CosmoHost.Agent.Session do
 
   # Marked, so that it counts for the session and not for a running turn.
   def handle_info({:planning_usage, used}, state),
-    do: {:noreply, state |> push({:persist, [Map.put(used, "planning", true)]}) |> drain()}
+    do: {:noreply, state |> push({:persist, [Map.put(used, "off_turn", true)]}) |> drain()}
 
   def handle_info({:agent_model, ref, result}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
@@ -945,7 +945,8 @@ defmodule CosmoHost.Agent.Session do
     ])
   end
 
-  defp effect("model.request", %{"nudge" => nudge}, state) do
+  defp effect("model.request", %{"call" => call, "nudge" => nudge}, state) do
+    state = %{state | turn: %{state.turn | calls: call}}
     if state.turn.cancelled, do: state, else: ask_model(state, nudge)
   end
 
@@ -999,11 +1000,15 @@ defmodule CosmoHost.Agent.Session do
   end
 
   # The kernel asks after every step; only a reply without calls would end the
-  # turn, so only then may a guard send the model back.
+  # turn, so only then may a guard send the model back. That needs a model call
+  # and budget left, else the nudge would turn a finished turn into a stopped one.
   defp effect("hook.invoke", %{"point" => "stop"}, state) do
-    with true <- stopping?(state),
+    context = context(state)
+
+    with true <- stopping?(state) and state.turn.calls < max_model_calls(state),
+         :cont <- Hooks.before_model(state.hooks, context),
          {:continue, note, guard} when length(state.queue) < @max_queued <-
-           Hooks.stop(state.hooks, context(state)) do
+           Hooks.stop(state.hooks, context) do
       id = new_id("in-nudge-")
       entry = Map.put(queued(id, "continuation", "runtime", note), "guard", guard)
 
@@ -1252,7 +1257,9 @@ defmodule CosmoHost.Agent.Session do
     entry = %{"kind" => "prepared", "id" => id, "content" => Frame.cap_input(content)}
     entry = if note, do: Map.put(entry, "note", note), else: entry
 
-    %{state | prep: nil}
+    # `prep` is cleared when the entry is applied: until then, a stalled journal
+    # must not let the same input be planned again.
+    %{state | prep: %{state.prep | ref: nil}}
     |> push({:persist, [entry]})
     |> push(:release)
     |> push(:prepare)
@@ -1368,7 +1375,7 @@ defmodule CosmoHost.Agent.Session do
        when is_binary(text) and text != "" do
     usage = Provider.usage_record(response, byte_size(plan.prompt), byte_size(text))
 
-    case record(state, [Compaction.record(plan, text), usage]) do
+    case record(state, [Compaction.record(plan, text), Map.put(usage, "off_turn", true)]) do
       {:ok, state} ->
         %{state | compact_floor: 0}
 
@@ -1439,7 +1446,7 @@ defmodule CosmoHost.Agent.Session do
 
   defp turn_usage(records, turn) do
     for %{"kind" => "usage", "turn" => ^turn} = used <- records,
-        not Map.get(used, "planning", false),
+        not Map.get(used, "off_turn", false),
         reduce: @no_tokens do
       total -> add_tokens(total, used)
     end
@@ -1463,7 +1470,8 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp model_failed(state, {:capacity, message}) do
-    state
+    # The provider answered: an outage seen before this is over.
+    put_in(state.turn.outage_since, nil)
     |> end_model_span("capacity")
     |> park("provider capacity: " <> Frame.cap_input(to_string(message)))
   end
@@ -1724,6 +1732,7 @@ defmodule CosmoHost.Agent.Session do
       kernel: nil,
       seq: 0,
       sent: MapSet.new(),
+      calls: 0,
       model_ref: nil,
       model_pid: nil,
       capacity_held: false,
@@ -1790,7 +1799,7 @@ defmodule CosmoHost.Agent.Session do
         item -> item
       end)
 
-    %{state | queue: queue}
+    %{state | queue: queue, prep: nil}
   end
 
   defp apply_entry(state, %{"kind" => "input", "id" => id}),

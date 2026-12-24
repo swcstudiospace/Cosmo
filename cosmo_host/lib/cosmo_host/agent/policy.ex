@@ -99,26 +99,40 @@ defmodule CosmoHost.Agent.Policy do
 
   defp deletes_root?(segment) do
     words = segment |> String.split() |> Enum.map(&String.replace(&1, ["\"", "'", "\\"], ""))
+    rm_root?(words) or find_root?(words)
+  end
 
+  defp rm_root?(words) do
     case Enum.drop_while(words, &(Path.basename(&1) != "rm")) do
       [_rm | rest] ->
         "--no-preserve-root" in rest or
           (Enum.any?(rest, &recursive?/1) and Enum.any?(rest, &root?/1))
 
       [] ->
-        case Enum.drop_while(words, &(Path.basename(&1) != "find")) do
-          [_find | rest] ->
-            {starts, expression} =
-              rest
-              |> Enum.drop_while(&(&1 in ["-H", "-L", "-P"]))
-              |> Enum.split_while(&(not String.starts_with?(&1, "-")))
-
-            "-delete" in expression and Enum.any?(starts, &root?/1)
-
-          [] ->
-            false
-        end
+        false
     end
+  end
+
+  # A `find` from the root that deletes what it matches, itself or through `rm`.
+  defp find_root?(words) do
+    case Enum.drop_while(words, &(Path.basename(&1) != "find")) do
+      [_find | rest] ->
+        {starts, expression} =
+          rest
+          |> Enum.drop_while(&(&1 in ["-H", "-L", "-P"]))
+          |> Enum.split_while(&(not String.starts_with?(&1, "-")))
+
+        Enum.any?(starts, &root?/1) and deleting?(expression)
+
+      [] ->
+        false
+    end
+  end
+
+  defp deleting?(expression) do
+    "-delete" in expression or
+      (Enum.any?(expression, &(&1 in ["-exec", "-execdir", "-ok", "-okdir"])) and
+         Enum.any?(expression, &(Path.basename(&1) == "rm")))
   end
 
   defp recursive?(flag),
