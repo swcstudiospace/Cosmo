@@ -164,6 +164,28 @@ impl<'de> Deserialize<'de> for RiskLimits {
     }
 }
 
+/// Recover the raw JSON number token for `"key"` from config text
+/// (F-12 r2): exact decimal/exponent spellings survive without the
+/// crate-wide `arbitrary_precision` feature. The embedded config is
+/// trusted and flat, so a token scan suffices; `None` falls back to
+/// the parsed `Number` spelling at the call site.
+fn raw_number_text(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let start = json.find(&needle)? + needle.len();
+    let rest = &json[start..];
+    let colon = rest.find(':')? + 1;
+    let token: String = rest[colon..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
+        .collect();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
 /// Expand JSON exponent notation (`123.45e-2`) into the plain decimal
 /// string `Decimal::parse` accepts, by shifting digits — exact for
 /// every input, with no float ever involved (F-4). Out-of-range
@@ -267,27 +289,34 @@ impl RiskLimits {
                     .get(key)
                     .ok_or_else(|| format!("risk_limits.json missing {}", path.join(".")))?;
             }
-            // Exact JSON-number text only (F-4): `arbitrary_precision`
-            // preserves the spelling, so parse it as `i64` directly
-            // and reject every non-integer spelling (`2.0`, `2e0`,
-            // `50000000.5`). No float ever enters — an f64 round-trip
-            // would silently coerce large integers past 2^53.
+            // Exact integer path (F-4/F-12 r2): no crate-wide
+            // `arbitrary_precision` feature — serde_json parses
+            // integer spellings exactly as i64/u64, so `as_i64` is
+            // lossless (no f64 round-trip past 2^53). Integer-valued
+            // float spellings (`2.0`, `2e0`) are accepted exactly
+            // within the f64-safe range (F-11 r2: same strictness
+            // as the book amount, which accepts `100000.0`);
+            // non-integral spellings (`50000000.5`) are rejected.
             let serde_json::Value::Number(number) = cur else {
                 return Err(format!(
                     "risk_limits.json {} is not an integer",
                     path.join(".")
                 ));
             };
-            let text = number.to_string();
-            if text.contains(['.', 'e', 'E']) {
-                return Err(format!(
-                    "risk_limits.json {} is not an integer: {text}",
-                    path.join(".")
-                ));
+            if let Some(n) = number.as_i64() {
+                return Ok(n);
             }
-            text.parse::<i64>().map_err(|_| {
-                format!("risk_limits.json {} is not an integer: {text}", path.join("."))
-            })
+            match number.as_f64() {
+                Some(f)
+                    if f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_992.0 =>
+                {
+                    Ok(f as i64)
+                }
+                _ => Err(format!(
+                    "risk_limits.json {} is not an integer: {number}",
+                    path.join(".")
+                )),
+            }
         };
         let get_positive_pct = |path: &[&str]| -> Result<u32, String> {
             let n = get_signed(path)?;
@@ -317,17 +346,18 @@ impl RiskLimits {
             .get("paper_book")
             .and_then(|b| b.get("amount"))
             .ok_or_else(|| "risk_limits.json missing paper_book.amount".to_string())?;
-        let book_text = match book_value {
-            serde_json::Value::Number(n) => n.to_string(),
-            _ => {
-                return Err(
-                    "risk_limits.json paper_book.amount is not a number".to_string()
-                )
-            }
+        let serde_json::Value::Number(book_number) = book_value else {
+            return Err("risk_limits.json paper_book.amount is not a number".to_string());
         };
-        // Exponent form expands exactly (digit shifting, never f64):
-        // `arbitrary_precision` keeps the JSON number text intact, so
-        // no precision is lost before this point either (F-4).
+        // Exact source text for this one field (F-12 r2): without
+        // the crate-wide `arbitrary_precision` feature, serde_json
+        // would route fractional/exponent spellings through f64 and
+        // lose precision, so recover the raw token from the input
+        // text; fall back to the parsed Number's spelling otherwise.
+        let book_text =
+            raw_number_text(text, "amount").unwrap_or_else(|| book_number.to_string());
+        // Exponent form expands exactly (digit shifting, never f64,
+        // F-4).
         let book_text = if book_text.contains(['e', 'E']) {
             expand_exponent_notation(&book_text).map_err(|e| {
                 format!("risk_limits.json paper_book.amount is not a finite number: {e}")
@@ -559,9 +589,14 @@ impl Governor {
         }
     }
 
-    /// A governor over the embedded §6 config.
-    pub fn from_embedded_config(modelled_slippage_bps: u32) -> Result<Self, String> {
-        Ok(Self::new(RiskLimits::embedded()?, modelled_slippage_bps))
+    /// A governor over the embedded §6 config. No slippage argument
+    /// (F-10 r2): production execution prices its checks at the
+    /// broker's configured slippage (`execute`, F-2), so a
+    /// caller-supplied modelled slippage here was dead and
+    /// misleading; the retained field serves only crate-internal
+    /// `pre_trade` tests via `Governor::new`.
+    pub fn from_embedded_config() -> Result<Self, String> {
+        Ok(Self::new(RiskLimits::embedded()?, 0))
     }
 
     pub fn limits(&self) -> &RiskLimits {
@@ -812,8 +847,15 @@ impl Governor {
             return None;
         }
         let reset_day = day_of(ts);
-        // Stale reset: `ts` before the last tick's day must not move
-        // the day backwards or clear the latch.
+        // Stale reset (F-14 r2): `ts` earlier than the last tick —
+        // same-day earlier included — must not clear the latch or
+        // backdate the audit receipt before the tick it resets
+        // after; `ts` before the last tick's day likewise.
+        if let Some(last_ts) = self.last_ts {
+            if ts < last_ts {
+                return None;
+            }
+        }
         if let Some(day) = self.current_day {
             if reset_day < day {
                 return None;
@@ -864,12 +906,11 @@ impl Governor {
                 // identical fault is silent, a different fault kind
                 // on an already-halted instrument still receipts.
                 self.halted_instruments.insert(instrument.clone());
-                let fault_key = format!(
-                    "{:?}|{}|{}",
-                    HaltKind::StaleData,
-                    instrument,
-                    flag.event_ids.join(",")
-                );
+                // One receipt per halt episode (F-15 r2): keyed by
+                // (kind, instrument) only — successive stale ticks
+                // (new event ids, same sustained feed) must not
+                // mint unbounded receipts for direct callers either.
+                let fault_key = format!("{:?}|{}", HaltKind::StaleData, instrument);
                 if self.halted_faults.insert(fault_key) {
                     let mut values = BTreeMap::new();
                     values.insert("now_ts".to_string(), now_ts.to_string());
@@ -974,7 +1015,12 @@ impl Governor {
         detail: String,
     ) -> Option<HaltReceipt> {
         self.halted_instruments.insert(instrument.to_string());
-        let fault_key = format!("{:?}|{}|{detail}", HaltKind::MarkingOverflow, instrument);
+        // One receipt per halt episode (F-9 r2): keyed by
+        // (kind, instrument) only — the error text differs between
+        // the backtest's step-0 and step-3 computations on the same
+        // tick (and across spike ticks), and every distinct text
+        // previously minted a fresh receipt.
+        let fault_key = format!("{:?}|{}", HaltKind::MarkingOverflow, instrument);
         if !self.halted_faults.insert(fault_key) {
             return None;
         }
@@ -1063,6 +1109,16 @@ impl Governor {
     /// kill tripped by a non-monotonic stream. A no-op reset (nothing
     /// tripped) records nothing and returns `None`.
     pub fn reset_kill_switches(&mut self, ts: i64) -> Option<HaltReceipt> {
+        // Backdated reset refused (F-14 r2): `ts` earlier than the
+        // last accepted tick clears nothing and receipts nothing —
+        // the next regressed tick would otherwise re-trip and
+        // churn trip/reset/re-trip receipts, and the audit
+        // timestamp must not precede the last tick it resets after.
+        if let Some(last_ts) = self.last_ts {
+            if ts < last_ts {
+                return None;
+            }
+        }
         let mut cleared: Vec<String> = Vec::new();
         if self.global_kill {
             cleared.push("global".to_string());
@@ -1234,6 +1290,31 @@ impl Governor {
                 "execution tick carries no price payload".to_string(),
             )
         })?;
+        // Broker-mirroring checks before minting (F-8 r2): quote
+        // currency and signal lookahead are enforced here too, so a
+        // minted permit never fails those broker checks afterwards
+        // and minting is not a spurious success signal.
+        if price_data.quote != "USD" {
+            return Err(reject(
+                "unsupported_quote",
+                format!(
+                    "execution tick {} is quoted in {}, but the paper book is USD",
+                    execution.event_id, price_data.quote
+                ),
+            ));
+        }
+        if execution.event_ts < intent.signal_ts
+            || (execution.event_ts == intent.signal_ts
+                && execution.event_id == intent.signal_event_id)
+        {
+            return Err(reject(
+                "execution_before_signal",
+                format!(
+                    "execution tick {} at {} is not after signal tick {} at {} (no lookahead)",
+                    execution.event_id, execution.event_ts, intent.signal_event_id, intent.signal_ts
+                ),
+            ));
+        }
         let raw_price =
             Decimal::parse(&price_data.price).map_err(|e| reject("invalid_price", e))?;
         if !raw_price.is_positive() {
@@ -1271,6 +1352,20 @@ impl Governor {
                         "projected position value {projected_value} at the slippage-adjusted price {effective_price} (modelled slippage {}bps) exceeds the {} cap ({}% of the {} paper book)",
                         modelled_slippage_bps, cap, self.limits.max_position_pct_of_book, self.limits.paper_book
                     ),
+                ));
+            }
+        } else if intent.side == Side::Sell {
+            // Sell-side mirror (F-8 r2): price through the broker's
+            // truncating `sell_pricing` (not buy-ceiling logic) and
+            // fail closed when slippage truncates the adjusted
+            // price to zero, exactly as the broker will reject.
+            let (adjusted, _) =
+                PaperBroker::sell_pricing(raw_price, intent.quantity, modelled_slippage_bps)
+                    .map_err(|e| reject("arithmetic", e))?;
+            if adjusted.is_zero() {
+                return Err(reject(
+                    "invalid_price",
+                    "sell slippage truncates the adjusted price to zero".to_string(),
                 ));
             }
         }
@@ -1347,7 +1442,7 @@ mod tests {
     }
 
     fn governor(slippage_bps: u32) -> Governor {
-        Governor::from_embedded_config(slippage_bps).unwrap()
+        Governor::new(RiskLimits::embedded().unwrap(), slippage_bps)
     }
 
     fn expect_reject(result: Result<ExecutionPermit, OrderRejection>) -> OrderRejection {
@@ -1733,9 +1828,18 @@ mod tests {
 
     #[test]
     fn f4_integer_fields_reject_float_spellings_and_parse_large_exactly() {
+        // F-11 r2: integer-valued float spellings accepted (same
+        // strictness as the book amount); non-integral rejected.
+        for spelling in ["2.0", "2e0"] {
+            let ok = RISK_LIMITS_JSON.replace(
+                "\"max_position_pct_of_book\":2",
+                &format!("\"max_position_pct_of_book\":{spelling}"),
+            );
+            assert_eq!(RiskLimits::from_json(&ok).unwrap().max_position_pct_of_book(), 2);
+        }
         let bad = RISK_LIMITS_JSON.replace(
             "\"max_position_pct_of_book\":2",
-            "\"max_position_pct_of_book\":2.0",
+            "\"max_position_pct_of_book\":2.5",
         );
         assert!(RiskLimits::from_json(&bad).is_err());
         let limits = RiskLimits::from_json(
@@ -1863,5 +1967,61 @@ mod tests {
             100,
         ));
         assert_eq!(err.code, "governor_drawdown_halt");
+    }
+
+    #[test]
+    fn r2_stale_and_marking_overflow_receipt_once_per_episode() {
+        // F-15: successive stale ticks (new event ids) receipt once.
+        let mut gov = governor(5);
+        let s1 = tick("dia", "PLUME", "10", NOW - 5_000);
+        let mut s2 = tick("dia", "PLUME", "10", NOW - 4_900);
+        s2.event_id = "stale-2".to_string();
+        assert_eq!(gov.check_stale(std::slice::from_ref(&s1), NOW).len(), 1);
+        assert!(gov.check_stale(std::slice::from_ref(&s2), NOW + 60).is_empty());
+        assert_eq!(gov.receipts().len(), 1);
+        // F-9: distinct overflow detail texts receipt once.
+        assert!(gov.record_marking_overflow("PLUME", NOW, "overflow A".into()).is_some());
+        assert!(gov.record_marking_overflow("PLUME", NOW + 1, "overflow B".into()).is_none());
+    }
+
+    #[test]
+    fn r2_backdated_resets_are_refused() {
+        // F-14: reset ts earlier than last tick clears nothing.
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        assert_eq!(gov.on_tick(NOW + 60, dec("97000")).len(), 1); // daily halt
+        gov.trip_global_kill(NOW + 60);
+        assert!(gov.reset_kill_switches(NOW + 30).is_none());
+        assert!(gov.reset_kill_switches(NOW + 70).is_some());
+        // Drawdown latch: same-day earlier owner reset refused.
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        assert_eq!(gov.on_tick(NOW + 60, dec("89000")).len(), 2);
+        assert!(gov.owner_reset_drawdown("owner-1", NOW + 30).is_none());
+        assert!(gov.is_drawdown_latched());
+        assert!(gov.owner_reset_drawdown("owner-1", NOW + 70).is_some());
+    }
+
+    #[test]
+    fn r2_governor_mirrors_broker_checks_before_minting() {
+        // F-8: quote + lookahead + sell truncation fail closed.
+        let gov = governor(5);
+        let mut eur = tick("dia", "PLUME", "10", NOW + 10);
+        eur.price.as_mut().unwrap().quote = "EUR".to_string();
+        assert_eq!(
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &eur, Decimal::ZERO, 100)).code,
+            "unsupported_quote"
+        );
+        let early = tick("dia", "PLUME", "10", NOW - 10);
+        assert_eq!(
+            expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &early, Decimal::ZERO, 100)).code,
+            "execution_before_signal"
+        );
+        let gov = governor(9999);
+        let tiny = tick("dia", "PLUME", "0.000000000000000001", NOW + 10);
+        assert_eq!(
+            expect_reject(gov.pre_trade(&intent("s1", Side::Sell, "10"), &tiny, dec("10"), 10_000)).code,
+            "invalid_price"
+        );
     }
 }

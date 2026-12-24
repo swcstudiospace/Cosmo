@@ -17,7 +17,7 @@ iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storag
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = "1"
 sha2 = "0.10"
 # These use their crates' default feature sets: iceberg-catalog-rest
 # and iceberg-storage-opendal require their reqwest/hyper/opendal

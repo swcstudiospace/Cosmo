@@ -74,10 +74,10 @@ pub struct BacktestSpec {
     pub slippage_tolerance_bps: u32,
     /// True only when this spec was deserialized from a legacy
     /// (pre-tolerance) persisted spec and the tolerance was migrated
-    /// to `slippage_bps` at the boundary (F-5). Not serialized: a
-    /// migrated spec re-serializes with its explicit tolerance and
-    /// hashes identically to the equivalent explicit spec.
-    #[serde(skip)]
+    /// to `slippage_bps` at the boundary (F-5). Serialized (F-6):
+    /// the flag round-trips, so a migrated legacy spec hashes
+    /// distinctly from the equivalent explicit spec instead of
+    /// silently changing canonical hash on re-serialization.
     pub legacy_slippage_tolerance_defaulted: bool,
     /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
     pub latency_events: usize,
@@ -113,8 +113,10 @@ impl<'de> Deserialize<'de> for BacktestSpec {
     where
         D: Deserializer<'de>,
     {
+        // No `deny_unknown_fields` (F-13): stored specs carrying
+        // extra metadata fields keep deserializing, as they did
+        // under the derived impl; unknown fields are ignored.
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
         struct Helper {
             strategy_id: String,
             instrument: String,
@@ -128,6 +130,8 @@ impl<'de> Deserialize<'de> for BacktestSpec {
             // an explicitly stated tolerance, including `0`.
             #[serde(default)]
             slippage_tolerance_bps: Option<u32>,
+            #[serde(default)]
+            legacy_slippage_tolerance_defaulted: bool,
             latency_events: usize,
         }
         let helper = Helper::deserialize(deserializer)?;
@@ -151,7 +155,8 @@ impl<'de> Deserialize<'de> for BacktestSpec {
             slippage_tolerance_bps: helper
                 .slippage_tolerance_bps
                 .unwrap_or(helper.slippage_bps),
-            legacy_slippage_tolerance_defaulted: helper.slippage_tolerance_bps.is_none(),
+            legacy_slippage_tolerance_defaulted: helper.slippage_tolerance_bps.is_none()
+                || helper.legacy_slippage_tolerance_defaulted,
             latency_events: helper.latency_events,
         })
     }
@@ -333,7 +338,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     // only path to the broker. The strategy's stated slippage
     // tolerance for the liquidity floor is the spec's own slippage
     // model.
-    let mut governor = crate::governor::Governor::from_embedded_config(spec.slippage_bps)?;
+    let mut governor = crate::governor::Governor::from_embedded_config()?;
     let mut broker = PaperBroker::new(
         BrokerConfig {
             fee_bps: spec.fee_bps,
@@ -405,33 +410,54 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         // earlier than the next clean tick, and data recovery never
         // clears a marking-overflow halt.
         {
+            // Pure evaluations first (F-7): both over the `after`
+            // set, so the clear decision and the halt decision on
+            // this tick use one consistent snapshot. Receipting
+            // checks run only on a tick that is not already halted
+            // and does not clear the halt — a clearing tick mints
+            // no halt receipt, and a sustained fault while halted
+            // mints none either, so a clear and a halt can never
+            // land on adjacent ticks for the same episode.
             let was_data_halted = data_halt_active;
-            let mut stale_fired = false;
-            if !stale_active && !latest_by_source.is_empty() {
-                let before: Vec<MarketEvent> =
-                    latest_by_source.values().map(|e| (*e).clone()).collect();
-                stale_fired = !governor.check_stale(&before, tick.event_ts).is_empty();
-            }
+            let before: Vec<MarketEvent> =
+                latest_by_source.values().map(|e| (*e).clone()).collect();
             latest_by_source.insert(tick.source.clone(), *tick);
             let after: Vec<MarketEvent> =
                 latest_by_source.values().map(|e| (*e).clone()).collect();
-            let disagreement_fired = !governor.check_disagreement(&after).is_empty();
-            let limits = governor.limits();
+            let (tolerance_bps, window_secs) = {
+                let limits = governor.limits();
+                (
+                    limits.disagreement_tolerance_bps(),
+                    limits.disagreement_window_secs(),
+                )
+            };
             let stale_now =
                 !crate::quality::check_staleness(&after, tick.event_ts).is_empty();
             let disagree_now = !crate::quality::check_price_disagreement(
                 &after,
-                limits.disagreement_tolerance_bps(),
-                limits.disagreement_window_secs(),
+                tolerance_bps,
+                window_secs,
             )
             .is_empty();
-            stale_active = stale_fired || stale_now;
-            let clean = !stale_fired && !stale_now && !disagree_now;
+            let clean = !stale_now && !disagree_now;
             if was_data_halted && clean && !marking_overflow_active {
                 governor.clear_instrument_halt(&spec.instrument, tick.event_ts);
                 data_halt_active = false;
-            } else if stale_fired || disagreement_fired || stale_now || disagree_now {
-                data_halt_active = true;
+                stale_active = false;
+            } else if was_data_halted {
+                stale_active = stale_now;
+            } else {
+                // Staleness receipts over the `before` set (a feed
+                // silent past its bound at this tick's timestamp);
+                // disagreement over the `after` set including this tick.
+                let stale_fired =
+                    !before.is_empty() && !governor.check_stale(&before, tick.event_ts).is_empty();
+                let disagreement_fired =
+                    !governor.check_disagreement(&after).is_empty();
+                stale_active = stale_fired || stale_now;
+                if stale_fired || disagreement_fired || stale_now || disagree_now {
+                    data_halt_active = true;
+                }
             }
         }
 
@@ -925,5 +951,20 @@ mod tests {
         assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
         assert_eq!(result.fills[1].side, Side::Sell);
         assert_eq!(result.fills[1].execution_ts, 3030);
+    }
+
+    #[test]
+    fn r2_legacy_flag_round_trips_and_extra_fields_tolerated() {
+        // F-6: migrated flag survives re-serialization (hash-visible).
+        let legacy = r#"{"strategy_id":"sma-demo","instrument":"PLUME","short_window":2,"long_window":3,"order_quantity":"100","initial_cash":"100000","fee_bps":0,"slippage_bps":50,"latency_events":1,"metadata":{"note":"stored"}}"#;
+        let spec: BacktestSpec = serde_json::from_str(legacy).unwrap();
+        assert!(spec.legacy_slippage_tolerance_defaulted);
+        let again: BacktestSpec =
+            serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(again, spec);
+        assert_ne!(
+            serde_json::to_string(&spec).unwrap(),
+            serde_json::to_string(&BacktestSpec { legacy_slippage_tolerance_defaulted: false, ..spec.clone() }).unwrap()
+        );
     }
 }

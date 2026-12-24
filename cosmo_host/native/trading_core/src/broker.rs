@@ -242,6 +242,22 @@ impl PaperBroker {
         Ok((adjusted, notional))
     }
 
+    /// Shared sell pricing (F-8): slippage reduces the price with
+    /// truncating arithmetic — the mirror image of `buy_pricing`'s
+    /// ceiling — and the notional is the truncating product. The
+    /// governor calls this same helper so its pre-mint sell checks
+    /// (notably the truncation-to-zero rejection) price exactly as
+    /// `execute` will, instead of applying buy-side ceiling logic.
+    pub(crate) fn sell_pricing(
+        raw_price: Decimal,
+        quantity: Decimal,
+        slippage_bps: u32,
+    ) -> Result<(Decimal, Decimal), String> {
+        let adjusted = raw_price.mul_ratio(10_000 - slippage_bps, 10_000)?;
+        let notional = adjusted.checked_mul(quantity)?;
+        Ok((adjusted, notional))
+    }
+
     pub fn new(config: BrokerConfig, initial_cash: Decimal) -> Result<Self, String> {
         config.validate()?;
         if initial_cash.is_zero() || !initial_cash.is_positive() {
@@ -291,9 +307,14 @@ impl PaperBroker {
     /// charter states, enforced by the type system rather than by
     /// prose.
     ///
-    /// Crate-visible (F-5): external callers execute only through
-    /// the governor's `execute`, which derives its slippage from
-    /// this broker's `config` and mints the permit internally. A
+    /// Crate-visible (F-5, breaking change in W3 — F-10 r2): this
+    /// method was `pub` before the governor existed; there is no
+    /// compatibility shim, because a public permit-redemption path
+    /// would reopen the hole F-1 closed, and no in-tree external
+    /// caller existed (host integration is W5). External callers
+    /// execute only through the governor's `execute`, which derives
+    /// its slippage from this broker's `config` and mints the
+    /// permit internally. A
     /// caller-supplied lax `RiskLimits` + `pre_trade` composition
     /// against this method is not a public path, so no in-process
     /// caller can redeem a permit minted under limits other than
@@ -392,9 +413,9 @@ impl PaperBroker {
                 (adjusted, notional, fee)
             }
             Side::Sell => {
-                let adjusted = raw_price
-                    .mul_ratio(10_000 - self.config.slippage_bps, 10_000)
-                    .map_err(|e| reject("arithmetic", e))?;
+                let (adjusted, notional) =
+                    Self::sell_pricing(raw_price, intent.quantity, self.config.slippage_bps)
+                        .map_err(|e| reject("arithmetic", e))?;
                 // F-7: slippage truncating a tiny sell price to zero
                 // would remove the position for nothing; reject it.
                 if adjusted.is_zero() {
@@ -403,9 +424,6 @@ impl PaperBroker {
                         "sell slippage truncates the adjusted price to zero".to_string(),
                     ));
                 }
-                let notional = adjusted
-                    .checked_mul(intent.quantity)
-                    .map_err(|e| reject("arithmetic", e))?;
                 let fee = notional
                     .mul_bps_ceil(self.config.fee_bps)
                     .map_err(|e| reject("arithmetic", e))?;
