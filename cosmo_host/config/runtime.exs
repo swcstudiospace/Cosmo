@@ -29,7 +29,11 @@ config :cosmo_host, CosmoHostWeb.Endpoint,
 seat_bot_id =
   case System.get_env("COSMO_SEAT_BOT_ID") do
     nil -> nil
-    value -> value |> String.trim() |> case do "" -> nil; trimmed -> trimmed end
+    value ->
+      value
+      |> String.trim()
+      |> String.downcase()
+      |> case do "" -> nil; trimmed -> trimmed end
   end
 
 config :cosmo_host, :seat_bot_id, seat_bot_id

@@ -418,8 +418,18 @@ defmodule CosmoHost.KeptTools do
              "sha256_verified" => CosmoHost.Skills.sha256(content) == entry["sha256"]
            }}
 
-        {:error, _} = error ->
-          error
+        {:error, reason} ->
+          bot_supplied = is_binary(args["bot"]) and String.trim(args["bot"]) != ""
+
+          reason =
+            if bot_supplied and is_binary(reason) and reason =~ "gated" and
+                 reason not =~ "caller-supplied bot",
+                 do:
+                   reason <>
+                     " (caller-supplied \"bot\" argument is ignored; gated identity is the host-configured seat)",
+                   else: reason
+
+          {:error, reason}
       end
     else
       {:error,

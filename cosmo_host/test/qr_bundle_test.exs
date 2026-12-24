@@ -152,6 +152,27 @@ defmodule Mix.Tasks.Qr.BundleTest do
     assert_raise Mix.Error, ~r/cannot lock/, fn -> run(source, out) end
     assert File.exists?(Path.join(out, "BUNDLE-MANIFEST.json"))
     File.rmdir!(out <> ".lock")
+
+    # A stale lock (mtime backdated past the stale threshold) is
+    # reclaimed instead of blocking forever (F-4).
+    File.mkdir!(out <> ".lock")
+    old = NaiveDateTime.add(NaiveDateTime.utc_now(), -3600, :second)
+    :file.change_time!(out <> ".lock", old)
+    run(source, out)
+    refute File.exists?(out <> ".lock")
+
+    # A symlink planted inside the old pack is unlinked, not followed,
+    # when the backup is removed on regeneration (F-6).
+    outside = Path.join(tmp, "outside-target")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "keep.txt"), "keep")
+    File.ln_s!(outside, Path.join(out, "qr-level-01-level/planted-link"))
+    run(source, out)
+    assert File.read!(Path.join(outside, "keep.txt")) == "keep"
+
+    # Backslash separators in generated paths are refused (F-7).
+    put(source, "levels/01-level/concepts/a\\b.json", "{}")
+    assert_raise Mix.Error, ~r/unsafe generated path/, fn -> run(source, out) end
   end
 
   test "tag collisions, scalar docs, bad level names and symlinks refuse; failures keep a prior pack",

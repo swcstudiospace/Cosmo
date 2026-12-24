@@ -236,9 +236,14 @@ defmodule Mix.Tasks.Qr.Bundle do
   # Every generated path must stay inside <out> (mirrors the old
   # previous-manifest guard, now applied to writes too) and be unique.
   defp validate_rel!(rel, context) do
-    parts = String.split(rel, "/")
+    parts = if is_binary(rel), do: String.split(rel, "/"), else: []
 
-    if Path.type(rel) != :relative or rel == "" or ".." in parts or "." in parts do
+    unsafe? =
+      not is_binary(rel) or rel == "" or Path.type(rel) != :relative or
+        String.contains?(rel, "\\") or String.contains?(rel, <<0>>) or
+        Regex.match?(~r/\A[A-Za-z]:/, rel) or "" in parts or ".." in parts or "." in parts
+
+    if unsafe? do
       Mix.raise("qr.bundle: unsafe generated path #{inspect(rel)} from #{context}")
     end
 
@@ -247,7 +252,9 @@ defmodule Mix.Tasks.Qr.Bundle do
 
   defp validate_output_paths!(files) do
     Enum.each(files, fn {rel, _} -> validate_rel!(rel, "output") end)
-    paths = Enum.map(files, &elem(&1, 0))
+    # Compare normalized forms (backslash/"./"/"../" lexical) so URL-form
+    # and filesystem-form spellings of one path still collide.
+    paths = Enum.map(files, fn {rel, _} -> rel |> String.replace("\\", "/") |> normalize_path() end)
 
     if length(paths) != length(Enum.uniq(paths)) do
       Mix.raise("qr.bundle: duplicate generated paths #{inspect(paths -- Enum.uniq(paths))}")
@@ -438,20 +445,18 @@ defmodule Mix.Tasks.Qr.Bundle do
   # claiming hashes for files that were not written) at <out>.
   defp write_bundle(out, files) do
     validate_output_paths!(files)
-    uniq = System.unique_integer([:positive])
-    staging = out <> ".tmp-#{uniq}"
-    backup = out <> ".bak-#{uniq}"
+    # Strong-random suffix: unique across separate BEAM VMs/invocations,
+    # unlike System.unique_integer/1 which restarts from the same sequence.
+    uniq = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+    staging = out <> ".tmp-" <> uniq
+    backup = out <> ".bak-" <> uniq
     lock = out <> ".lock"
 
     # An atomic mkdir lock serialises concurrent runs to the same
     # <out>, so one run's backup can never be another's staging or
     # be deleted by the other's cleanup.
     File.mkdir_p!(Path.dirname(out))
-
-    case File.mkdir(lock) do
-      {:ok, _} -> :ok
-      {:error, reason} -> Mix.raise("qr.bundle: cannot lock #{lock} (#{:file.format_error(reason)}); another run may hold it")
-    end
+    acquire_lock(lock)
 
     try do
       refuse_symlink!(out)
@@ -500,8 +505,99 @@ defmodule Mix.Tasks.Qr.Bundle do
 
         reraise e, __STACKTRACE__
     after
-      File.rmdir(lock)
+      release_lock(lock)
     end
+  end
+
+  @lock_stale_seconds 300
+
+  defp acquire_lock(lock), do: acquire_lock(lock, 3)
+
+  defp acquire_lock(lock, attempts_left) do
+    case File.mkdir(lock) do
+      {:ok, _} ->
+        File.write!(Path.join(lock, "owner"), "#{:os.pid()} #{System.os_time(:second)}\n")
+        :ok
+
+      {:error, reason} ->
+        if attempts_left > 0 and reclaim_stale_lock(lock) do
+          acquire_lock(lock, attempts_left - 1)
+        else
+          Mix.raise(
+            "qr.bundle: cannot lock #{lock} (#{:file.format_error(reason)}); another run may hold it (if no qr.bundle is running, remove the stale lock directory)"
+          )
+        end
+    end
+  end
+
+  # Reclaim only provably-stale locks: owner pid recorded at acquire
+  # time is dead on this host, or the lock is older than the stale
+  # threshold (crash before the owner file was written). Reclaim by
+  # atomically renaming the lock dir aside so only one reclaimer wins.
+  defp reclaim_stale_lock(lock) do
+    stale? =
+      case File.lstat(lock) do
+        {:ok, %{type: :directory} = stat} ->
+          owner_dead?(Path.join(lock, "owner")) or
+            mtime_age_seconds(stat.mtime) > @lock_stale_seconds
+
+        _ ->
+          false
+      end
+
+    if stale? do
+      aside = lock <> ".stale-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
+
+      case File.rename(lock, aside) do
+        :ok ->
+          remove_tree_quiet(aside)
+          true
+
+        _ ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp mtime_to_naive(mtime), do: mtime
+
+  defp mtime_age_seconds(mtime) do
+    epoch = NaiveDateTime.from_iso8601!("1970-01-01T00:00:00")
+    System.os_time(:second) - Calendar.NaiveDateTime.diff(mtime, epoch)
+  rescue
+    _ -> 0
+  end
+
+  defp owner_dead?(owner_path) do
+    case File.read(owner_path) do
+      {:ok, contents} ->
+        case Regex.run(~r/\A<0\.(\d+)\./, String.trim(contents)) do
+          [_, pid_str] ->
+            pid = String.to_integer(pid_str)
+
+            case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
+              {_, 0} -> false
+              _ -> true
+            end
+
+          _ ->
+            false
+        end
+
+      _ ->
+        false
+    end
+  rescue
+    _ -> false
+  end
+
+  defp release_lock(lock) do
+    File.rm(Path.join(lock, "owner"))
+    File.rmdir(lock)
+  rescue
+    _ -> :ok
   end
 
   defp lexists?(path) do
@@ -534,18 +630,42 @@ defmodule Mix.Tasks.Qr.Bundle do
     _ -> :error
   end
 
-  defp safe_rm_rf(path, out) do
-    if owned_sibling?(path, out) do
-      case File.lstat(path) do
-        {:ok, %{type: :symlink}} -> File.rm(path)
-        {:ok, _} -> File.rm_rf(path)
-        {:error, _} -> :ok
-      end
-    else
-      :ok
+  # Symlink-safe recursive delete: lstat every entry, unlink symlink
+  # entries themselves (never follow into their targets), recurse
+  # only into real directories. File.rm_rf/1 would follow a planted
+  # symlink inside the old pack and delete the target's contents.
+  defp remove_tree(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :symlink}} ->
+        File.rm!(path)
+
+      {:ok, %{type: :directory}} ->
+        case File.ls(path) do
+          {:ok, names} -> Enum.each(names, fn name -> remove_tree(Path.join(path, name)) end)
+          {:error, reason} -> Mix.raise("qr.bundle: cannot list #{path}: #{:file.format_error(reason)}")
+        end
+
+        File.rmdir!(path)
+
+      {:ok, _} ->
+        File.rm!(path)
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        Mix.raise("qr.bundle: cannot stat #{path}: #{:file.format_error(reason)}")
     end
+  end
+
+  defp remove_tree_quiet(path) do
+    remove_tree(path)
   rescue
     _ -> :error
+  end
+
+  defp safe_rm_rf(path, out) do
+    if owned_sibling?(path, out), do: remove_tree_quiet(path), else: :ok
   end
 
   defp safe_rm_rf!(path, out) do
@@ -553,23 +673,7 @@ defmodule Mix.Tasks.Qr.Bundle do
       Mix.raise("qr.bundle: refusing to remove #{path}: not this run's staging/backup sibling")
     end
 
-    case File.lstat(path) do
-      {:ok, %{type: :symlink}} ->
-        File.rm!(path)
-        :ok
-
-      {:ok, _} ->
-        case File.rm_rf(path) do
-          {:ok, _} -> :ok
-          {:error, reason, _} -> Mix.raise("qr.bundle: cannot remove #{path}: #{:file.format_error(reason)}")
-        end
-
-      {:error, :enoent} ->
-        :ok
-
-      {:error, reason} ->
-        Mix.raise("qr.bundle: cannot remove #{path}: #{:file.format_error(reason)}")
-    end
+    remove_tree(path)
   end
 
   defp encode(term), do: Jason.encode!(ordered(term), pretty: true) <> "\n"

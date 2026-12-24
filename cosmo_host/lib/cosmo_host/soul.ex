@@ -1,25 +1,43 @@
 defmodule CosmoHost.Soul do
   @moduledoc """
-  Cosmo's system prompt: the repository-root `SOUL.md`, compiled into the
-  release.
+  Cosmo's system prompt: `SOUL.md` compiled into the release.
 
-  The file is resolved only relative to this source file (never
-  `File.cwd!/0`, so the compiled prompt cannot depend on the build
-  directory or pick up an unrelated `SOUL.md`), is read at compile
-  time and declared as an external resource, so editing it recompiles
-  this module. Nothing is read at runtime. If `SOUL.md` is not
-  reachable from this source file, compilation fails instead of
-  silently serving a degraded fallback prompt.
+  Resolution (first existing regular file wins, never `File.cwd!/0`):
+  `$COSMO_SOUL_PATH` at compile time, then `../../../SOUL.md` relative
+  to this file (repository-root layout), then `../../SOUL.md`
+  (app-root layout, e.g. a release build copying the host without the
+  repo-root sibling), then `../../priv/SOUL.md`. Every candidate is
+  declared an external resource so creating/editing one recompiles.
+  If none exists, compilation still succeeds with a minimal degraded
+  prompt (and a compile-time warning) instead of failing the release.
+  Nothing is read at runtime.
   """
 
-  @path Path.expand("../../../SOUL.md", __DIR__)
-  @external_resource @path
+  @candidates (
+               [
+                 System.get_env("COSMO_SOUL_PATH"),
+                 Path.expand("../../../SOUL.md", __DIR__),
+                 Path.expand("../../SOUL.md", __DIR__),
+                 Path.expand("../../priv/SOUL.md", __DIR__)
+               ]
+               |> Enum.reject(&(&1 in [nil, ""]))
+               |> Enum.map(&Path.expand/1)
+             )
 
-  unless File.exists?(@path) do
-    raise "CosmoHost.Soul: SOUL.md not found at #{@path}; refusing to compile a fallback system prompt"
+  for path <- @candidates, do: @external_resource path
+
+  @path Enum.find(@candidates, fn candidate -> File.regular?(candidate) end)
+
+  if @path do
+    @text File.read!(@path)
+  else
+    IO.warn(
+      "CosmoHost.Soul: SOUL.md not found in #{inspect(@candidates)}; compiling degraded fallback prompt"
+    )
+
+    @text "# Cosmo\n\nSystem prompt unavailable: SOUL.md was not bundled into this release.\n"
   end
 
-  @text File.read!(@path)
   @sha256 :sha256 |> :crypto.hash(@text) |> Base.encode16(case: :lower)
 
   @doc "The full text of `SOUL.md`."

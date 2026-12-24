@@ -456,6 +456,20 @@ defmodule CosmoHost.SkillsTest do
     Application.put_env(:cosmo_host, :seat_bot_id, " bot-00-prime ")
     assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations")
 
+    # Case-insensitive seat normalization (F-10) + manifest/filtered
+    # counts agree, and a caller-supplied bot gets a distinct gated
+    # message (F-8) while the public manifest hides gated entries (F-2).
+    Application.put_env(:cosmo_host, :seat_bot_id, "Bot-00-Prime")
+    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations")
+    Application.delete_env(:cosmo_host, :seat_bot_id)
+    assert {:ok, manifest} = Skills.manifest()
+    refute Enum.any?(manifest["entries"], &(&1["pack"] == "quantum-rainforest"))
+    assert manifest["count"] == length(manifest["entries"])
+    assert {:error, distinct} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
+    assert distinct =~ "caller-supplied bot"
+    assert {:ok, prompt} = Skills.assembled_prompt()
+    assert prompt =~ String.trim_trailing(CosmoHost.Soul.text())
+
     Application.put_env(:cosmo_host, :seat_bot_id, "bot-00-prime")
     on_exit(fn -> Application.delete_env(:cosmo_host, :seat_bot_id) end)
 
