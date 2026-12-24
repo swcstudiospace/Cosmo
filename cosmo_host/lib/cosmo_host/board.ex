@@ -328,25 +328,15 @@ defmodule CosmoHost.Board do
     end
   end
 
-  # Ownership token + heartbeat (F-2): the holder refreshes the lock
-  # while it runs, so a long import is never stale, and it only ever
-  # removes a lock still carrying its own token.
-  @lock_heartbeat_ms 10_000
-  @lock_stale_after_s 600
-
   defp with_import_lock(fun) do
     lock = Path.join(System.tmp_dir!(), @import_lock)
-    token = new_lock_token()
 
-    case acquire_import_lock(lock, token, 300) do
+    case acquire_import_lock(lock, 300) do
       :ok ->
-        heartbeat = spawn_lock_heartbeat(lock)
-
         try do
           fun.()
         after
-          stop_lock_heartbeat(heartbeat)
-          release_import_lock(lock, token)
+          File.rm_rf(lock)
         end
 
       {:error, _} = error ->
@@ -354,85 +344,27 @@ defmodule CosmoHost.Board do
     end
   end
 
-  defp new_lock_token do
-    "#{System.os_time(:nanosecond)}-#{:os.getpid()}-#{:erlang.unique_integer([:positive, :monotonic])}"
-  end
+  defp acquire_import_lock(_lock, 0), do: {:error, :import_in_progress}
 
-  defp lock_owner_path(lock), do: Path.join(lock, "owner")
-
-  defp spawn_lock_heartbeat(lock), do: spawn(fn -> lock_heartbeat_loop(lock) end)
-
-  defp lock_heartbeat_loop(lock) do
-    receive do
-      :stop -> :ok
-    after
-      @lock_heartbeat_ms ->
-        File.touch(lock_owner_path(lock))
-        File.touch(lock)
-        lock_heartbeat_loop(lock)
-    end
-  end
-
-  defp stop_lock_heartbeat(pid) do
-    ref = Process.monitor(pid)
-    send(pid, :stop)
-
-    receive do
-      {:DOWN, ^ref, _, _, _} -> :ok
-    after
-      1_000 -> Process.exit(pid, :kill)
-    end
-  end
-
-  defp release_import_lock(lock, token) do
-    case File.read(lock_owner_path(lock)) do
-      {:ok, ^token} -> File.rm_rf(lock)
-      _ -> :ok
-    end
-  end
-
-  defp acquire_import_lock(_lock, _token, 0), do: {:error, :import_in_progress}
-
-  defp acquire_import_lock(lock, token, attempts) do
+  defp acquire_import_lock(lock, attempts) do
     case File.mkdir(lock) do
       :ok ->
-        case File.write(lock_owner_path(lock), token) do
-          :ok -> :ok
-          {:error, reason} ->
-            File.rm_rf(lock)
-            {:error, reason}
-        end
+        :ok
 
       {:error, :eexist} ->
         if stale_lock?(lock) do
-          break_stale_lock(lock)
-          acquire_import_lock(lock, token, attempts)
+          File.rm_rf(lock)
+          acquire_import_lock(lock, attempts)
         else
           Process.sleep(100)
-          acquire_import_lock(lock, token, attempts - 1)
+          acquire_import_lock(lock, attempts - 1)
         end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  # Move the dead lock aside atomically (rename) rather than deleting
-  # by path, so a lock recreated meanwhile is never removed.
-  defp break_stale_lock(lock) do
-    trash = "#{lock}.stale.#{new_lock_token()}"
-
-    case File.rename(lock, trash) do
-      :ok -> File.rm_rf(trash)
-      {:error, _} -> :ok
     end
   end
 
   defp stale_lock?(lock) do
-    target = if File.exists?(lock_owner_path(lock)), do: lock_owner_path(lock), else: lock
-
-    case File.stat(target, time: :posix) do
-      {:ok, %{mtime: mtime}} -> System.os_time(:second) - mtime > @lock_stale_after_s
+    case File.stat(lock, time: :posix) do
+      {:ok, %{mtime: mtime}} -> System.os_time(:second) - mtime > 600
       _ -> false
     end
   end

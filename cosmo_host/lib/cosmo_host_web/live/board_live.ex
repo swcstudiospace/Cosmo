@@ -58,8 +58,6 @@ defmodule CosmoHostWeb.BoardLive do
     waves = Enum.take(assigns.detail && assigns.detail.waves || [], @display_limit)
     entries = Enum.take(assigns.detail && assigns.detail.entries || [], @display_limit)
     assigns = assigns |> Map.put(:shown_tasks, tasks) |> Map.put(:shown_waves, waves) |> Map.put(:shown_entries, entries)
-    # HEEx `@display_limit` would be an assign lookup, not this attribute.
-    display_limit = @display_limit
 
     ~H"""
     <h1>Board</h1>
@@ -96,7 +94,7 @@ defmodule CosmoHostWeb.BoardLive do
       </div>
 
       <h3>Thread</h3>
-      <p :if={length(@detail.entries) > display_limit}>Showing first {display_limit} of {length(@detail.entries)} thread entries.</p>
+      <p :if={length(@detail.entries) > @display_limit}>Showing first {@display_limit} of {length(@detail.entries)} thread entries.</p>
       <div :for={entry <- @shown_entries} class="cx-node">
         <div class="cx-node-head">
           <span>#{entry.id} {entry.kind} · {entry.author}</span>

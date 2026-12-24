@@ -90,14 +90,14 @@ defmodule CosmoHost.Board.Ledger do
   @spec ensure_tables() :: :ok | {:error, term()}
   def ensure_tables do
     if enabled?() do
-      with {:ok, ddl} <- File.read(Application.app_dir(:cosmo_host, @ddl)) do
-        ddl
-        |> String.replace(~r/^\s*--.*$/m, "")
-        |> String.split(";")
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-        |> each_ok(fn statement -> plane().exec(statement) end)
-      end
+      :cosmo_host
+      |> Application.app_dir(@ddl)
+      |> File.read!()
+      |> String.replace(~r/^\s*--.*$/m, "")
+      |> String.split(";")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> each_ok(fn statement -> plane().exec(statement) end)
     else
       :ok
     end
