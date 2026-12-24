@@ -18,3 +18,16 @@ Milestone v23. No issue tracking, by owner ruling.
 ## Verified
 `mix compile --force --warnings-as-errors` clean; `mix test` 339 passed;
 `cargo clippy -D warnings` on both crates; `cargo check` in omp-sandbox.
+
+## Part 2 — security and operations
+- Browser pages send a same-origin Content-Security-Policy.
+- Sobelow runs in CI (medium and above); the one recorded skip is a file path
+  flagged as a secret.
+- host-ci actions pinned to commit SHAs.
+- `Flow` returns an error for unencodable payloads instead of crashing.
+- Boot warns about missing credential files.
+- `cosmo_host/deploy/cosmo-host.service` and runbook steps for the operator
+  token and systemd; `.bazelignore` covers build output.
+
+Not done: `Req` migration (all three `:httpc` callers reach loopback services
+with timeouts; the dependency was judged not worth the transport risk).

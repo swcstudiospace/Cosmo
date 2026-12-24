@@ -1,5 +1,8 @@
 import Config
 
+# Boot warnings about estate credential files are for real hosts.
+config :cosmo_host, boot_check: false
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :cosmo_host, CosmoHostWeb.Endpoint,

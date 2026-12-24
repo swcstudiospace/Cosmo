@@ -29,13 +29,17 @@ defmodule CosmoHost.Continuum.Ledger do
   defp database, do: Keyword.get(cfg(), :database, "kanbanos_bridge")
   defp role, do: Keyword.get(cfg(), :role, "omega_plane")
 
-  defp password do
+  @doc "Where the ledger password is read from."
+  @spec password_path() :: Path.t()
+  def password_path do
     path =
       System.get_env("OMEGA_DATABEND_PASSWORD_PATH") ||
         Keyword.get(cfg(), :password_path, "~/.omega-bridge/databend-omega.pass")
 
-    path |> Path.expand() |> File.read!() |> String.trim()
+    Path.expand(path)
   end
+
+  defp password, do: password_path() |> File.read!() |> String.trim()
 
   # ------------------------------------------------------------------
   # Raw query surface

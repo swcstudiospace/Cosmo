@@ -1,0 +1,24 @@
+# The Cosmo host under systemd. Install and use: docs/operations.md.
+# It runs the main checkout exactly as the nohup process did; only supervision
+# changes.
+[Unit]
+Description=Cosmo host (Phoenix, cosmo_host/)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=administrator
+WorkingDirectory=/home/administrator/src/repos/Cosmo/cosmo_host
+# Optional host settings, one KEY=value per line (mode 600).
+EnvironmentFile=-/home/administrator/.omega-host/env
+ExecStart=/bin/bash -c 'source /data/dev/env.sh && exec mix phx.server'
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=60
+StandardOutput=append:/tmp/cosmo-prod.log
+StandardError=append:/tmp/cosmo-prod.log
+
+[Install]
+WantedBy=multi-user.target

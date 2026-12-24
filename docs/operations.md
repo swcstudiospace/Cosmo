@@ -17,7 +17,7 @@ the production arrangement in force at the 2026-12-24 rename.
 | Production serves from | The **main checkout**: `/home/administrator/src/repos/Cosmo/cosmo_host/` |
 | Host directory | `cosmo_host/` (OTP app `:cosmo_host`) |
 | Log | `/tmp/cosmo-prod.log` |
-| Supervision | **None — no systemd unit.** Production is a `nohup mix phx.server` process. This is a known fragility: if the process dies, nothing restarts it. Name it, don't discover it |
+| Supervision | A unit ships at `cosmo_host/deploy/cosmo-host.service` ([Run under systemd](#run-under-systemd)). Until it is installed, production is a `nohup mix phx.server` process that nothing restarts if it dies |
 
 **Never work in the main checkout.** It is production's home. All
 programme work happens in worktrees inside the folder
@@ -135,6 +135,37 @@ nohup mix phx.server > /tmp/cosmo-prod.log 2>&1 &
 curl -s http://127.0.0.1:4000/health    # status ok, app cosmo_host, native loaded
 tail -50 /tmp/cosmo-prod.log            # boot clean, no crash loop
 ```
+
+## Operator token
+
+Every route but `/health` needs the operator token: a bearer header on the
+API, HTTP Basic (any user, token as password) on the console. Create it once
+on the host, before the relaunch that first requires it:
+
+```bash
+cd ~/src/repos/Cosmo/cosmo_host && source /data/dev/env.sh
+mix cosmo.operator_token          # writes ~/.omega-host/operator-token, mode 600
+```
+
+A missing, empty or group/world-readable token file means the operator routes
+answer 404. Rotate with `--force`; console sessions end with the old token.
+
+## Run under systemd
+
+Installing the unit is a one-time, operator-run step. Stop the `nohup` process
+first with the [relaunch procedure](#relaunch-procedure), then:
+
+```bash
+sudo cp ~/src/repos/Cosmo/cosmo_host/deploy/cosmo-host.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now cosmo-host
+systemctl status cosmo-host
+curl -s http://127.0.0.1:4000/health
+```
+
+Once installed, stop-before-pull is `sudo systemctl stop cosmo-host`, pull,
+`sudo systemctl start cosmo-host`, then the health check. systemd restarts the
+host if it crashes.
 
 ## Rollback procedure
 
