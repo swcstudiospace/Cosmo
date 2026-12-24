@@ -24,7 +24,7 @@ use crate::broker::{
 };
 use crate::event::{EventKind, MarketEvent};
 use crate::money::Decimal;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -35,7 +35,14 @@ use std::collections::BTreeMap;
 pub const MAX_MOVING_AVERAGE_WINDOW: usize = 1_000_000;
 
 /// A moving-average crossover strategy specification.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// `Deserialize` is hand-written (below) so a legacy spec persisted
+/// before `slippage_tolerance_bps` existed defaults its tolerance to
+/// the modelled `slippage_bps` — preserving its fills and `run_hash`
+/// — instead of `0`, which would make the governor's liquidity floor
+/// reject every fill. An explicitly present tolerance (including
+/// `0`) is honoured as written.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BacktestSpec {
     pub strategy_id: String,
     pub instrument: String,
@@ -49,11 +56,75 @@ pub struct BacktestSpec {
     pub slippage_bps: u32,
     /// The strategy's stated slippage tolerance for the governor's
     /// liquidity floor — independent of `slippage_bps` (F-8), so the
-    /// floor can reject when modelled slippage exceeds it.
-    #[serde(default)]
+    /// floor can reject when modelled slippage exceeds it. When
+    /// absent from persisted JSON it defaults to `slippage_bps`
+    /// (see the hand-written `Deserialize` impl).
     pub slippage_tolerance_bps: u32,
     /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
     pub latency_events: usize,
+}
+
+/// Construction contract for pre-tolerance callers: struct literals
+/// written before `slippage_tolerance_bps` existed keep compiling via
+/// `..Default::default()`. The default tolerance is the maximum the
+/// validator admits (10000 bps) — permissive, matching the
+/// pre-governor behaviour where no liquidity floor rejected fills —
+/// since a `Default` cannot know the caller's modelled slippage.
+/// Callers who want the floor use an explicit tolerance.
+impl Default for BacktestSpec {
+    fn default() -> Self {
+        BacktestSpec {
+            strategy_id: String::new(),
+            instrument: String::new(),
+            short_window: 2,
+            long_window: 3,
+            order_quantity: Decimal::ZERO,
+            initial_cash: Decimal::ZERO,
+            fee_bps: 0,
+            slippage_bps: 0,
+            slippage_tolerance_bps: 10_000,
+            latency_events: 1,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BacktestSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Helper {
+            strategy_id: String,
+            instrument: String,
+            short_window: usize,
+            long_window: usize,
+            order_quantity: Decimal,
+            initial_cash: Decimal,
+            fee_bps: u32,
+            slippage_bps: u32,
+            // `Option` distinguishes "absent" (legacy W2 specs) from
+            // an explicitly stated tolerance, including `0`.
+            #[serde(default)]
+            slippage_tolerance_bps: Option<u32>,
+            latency_events: usize,
+        }
+        let helper = Helper::deserialize(deserializer)?;
+        Ok(BacktestSpec {
+            strategy_id: helper.strategy_id,
+            instrument: helper.instrument,
+            short_window: helper.short_window,
+            long_window: helper.long_window,
+            order_quantity: helper.order_quantity,
+            initial_cash: helper.initial_cash,
+            fee_bps: helper.fee_bps,
+            slippage_bps: helper.slippage_bps,
+            slippage_tolerance_bps: helper
+                .slippage_tolerance_bps
+                .unwrap_or(helper.slippage_bps),
+            latency_events: helper.latency_events,
+        })
+    }
 }
 
 impl BacktestSpec {

@@ -268,7 +268,16 @@ impl PaperBroker {
         // A bound permit only redeems for the exact intent + execution
         // tick it was issued for (F-1): no reuse for a different,
         // oversized or killed intent.
-        if permit.bound_order_id.is_some()
+        // Any bound field present makes this a bound permit: a
+        // partially-bound permit (e.g. only a strategy match) must
+        // still redeem only for its exact intent + tick, never any.
+        let is_bound = permit.bound_order_id.is_some()
+            || permit.bound_strategy_id.is_some()
+            || permit.bound_instrument.is_some()
+            || permit.bound_side.is_some()
+            || permit.bound_quantity.is_some()
+            || permit.bound_execution_event_id.is_some();
+        if is_bound
             && (permit.bound_order_id.as_deref() != Some(intent.order_id.as_str())
                 || permit.bound_strategy_id.as_deref() != Some(intent.strategy_id.as_str())
                 || permit.bound_instrument.as_deref() != Some(intent.instrument.as_str())

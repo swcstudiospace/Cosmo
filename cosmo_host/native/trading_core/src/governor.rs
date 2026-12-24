@@ -344,6 +344,15 @@ impl Governor {
     pub fn on_tick(&mut self, ts: i64, equity: Decimal) -> Vec<HaltReceipt> {
         let mut fired = Vec::new();
         let today = day_of(ts);
+        // Non-monotonic stream: a tick from an earlier day than the
+        // last seen day carries no usable day/equity state. Ignore it
+        // entirely — never evaluate it against a stale day_start and
+        // never let it move peak/last equity or the day backwards.
+        if let Some(day) = self.current_day {
+            if today < day {
+                return fired;
+            }
+        }
         match self.current_day {
             None => {
                 self.current_day = Some(today);
@@ -437,12 +446,26 @@ impl Governor {
         if !self.drawdown_latched {
             return None;
         }
+        let reset_day = day_of(ts);
+        // Stale reset: `ts` before the last tick's day must not move
+        // the day backwards, clear the latch, or erase a daily halt.
+        if let Some(day) = self.current_day {
+            if reset_day < day {
+                return None;
+            }
+        }
         self.drawdown_latched = false;
         if let Some(equity) = self.last_equity {
             self.peak_equity = Some(equity);
-            self.day_start_equity = Some(equity);
-            self.current_day = Some(day_of(ts));
-            self.daily_halted = false;
+            // Only an advancing day re-bases the day and clears the
+            // daily halt (the next-day reset). A same-day reset
+            // resumes drawdown only: day_start/current_day and an
+            // active daily-loss halt are left untouched.
+            if self.current_day != Some(reset_day) {
+                self.day_start_equity = Some(equity);
+                self.current_day = Some(reset_day);
+                self.daily_halted = false;
+            }
         }
         let mut values = BTreeMap::new();
         if let Some(equity) = self.last_equity {
