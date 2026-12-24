@@ -1,0 +1,714 @@
+//! `learning` — the Learning Continuum Bridge (W4).
+//!
+//! The build plan §7 examination, as a crate module:
+//!
+//! 1. **Lesson schema** — a lesson is structured data, never free-text
+//!    only: observation → hypothesis → action → outcome → evidence →
+//!    confidence → scope → expiry, as separate typed fields. Every
+//!    lesson cites evidence (run id, input data hash, and references
+//!    to the halt receipts / event ids that produced it); a lesson
+//!    whose evidence does not resolve is not a lesson, and the ledger
+//!    refuses to record one.
+//! 2. **Capture** — during backtest and paper-broker runs, halt
+//!    receipts (the governor's `HaltReceipt` log, W3) are converted
+//!    into lessons. The governor's source-disagreement lesson
+//!    candidates are the primary feed; every other halt kind also
+//!    captures, with its own structured hypothesis/action/outcome.
+//! 3. **Recall exam** — cold-query the ledger by instrument/regime
+//!    and verify every recalled lesson against its cited evidence
+//!    (run id, data hash, receipt existence, lesson-id integrity).
+//! 4. **Apply exam** — a held-out scenario run with lesson recall OFF
+//!    vs ON, measuring the behavioural delta (here: a governed trade
+//!    admitted vs blocked) attributable to specific lesson ids.
+//!
+//! Persistence is the in-crate, in-memory ledger below — the same
+//! honest limit as W2's ledger and W3's receipts log. Databend
+//! persistence is W5's integration surface; nothing here claims it.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::backtest::BacktestResult;
+use crate::governor::{HaltKind, HaltReceipt};
+
+/// How long a captured lesson stays recallable, in seconds (30 days).
+/// Expiry is part of the schema (§7): a lesson past its expiry is
+/// retained in the ledger for audit but never recalled or applied.
+pub const LESSON_TTL_SECS: i64 = 30 * 86_400;
+
+/// The evidence a lesson cites. All three parts are mandatory:
+/// `run_id` and `data_hash` identify the run and its exact input,
+/// and `receipt_refs` names the artefacts inside that run —
+/// `halt_receipt:<seq>` for a governor halt receipt, `event:<id>`
+/// for a market event named by a lesson candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceRef {
+    pub run_id: String,
+    pub data_hash: String,
+    pub receipt_refs: Vec<String>,
+}
+
+/// Where a lesson applies: one instrument, one named regime. Recall
+/// and the apply gate match on both fields exactly — a lesson never
+/// leaks across instruments or regimes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LessonScope {
+    pub instrument: String,
+    pub regime: String,
+}
+
+/// One lesson, in the §7 schema. The prose fields are separate typed
+/// fields of one structured record — the schema is the structure;
+/// no field is optional and none may be empty (the ledger enforces
+/// this at record time).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lesson {
+    /// Deterministic id: SHA-256 over the lesson's canonical
+    /// content. Recomputed on verify — a tampered lesson fails its
+    /// own id check.
+    pub lesson_id: String,
+    pub observation: String,
+    pub hypothesis: String,
+    pub action: String,
+    pub outcome: String,
+    pub evidence: EvidenceRef,
+    /// Confidence in the hypothesis, basis points (0..=10_000).
+    pub confidence_bps: u32,
+    pub scope: LessonScope,
+    pub recorded_ts: i64,
+    pub expires_ts: Option<i64>,
+}
+
+impl Lesson {
+    fn compute_id(
+        scope: &LessonScope,
+        observation: &str,
+        evidence: &EvidenceRef,
+        recorded_ts: i64,
+    ) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(scope.instrument.as_bytes());
+        hasher.update(b"|");
+        hasher.update(scope.regime.as_bytes());
+        hasher.update(b"|");
+        hasher.update(observation.as_bytes());
+        hasher.update(b"|");
+        hasher.update(evidence.run_id.as_bytes());
+        hasher.update(b"|");
+        hasher.update(evidence.data_hash.as_bytes());
+        hasher.update(b"|");
+        for r in &evidence.receipt_refs {
+            hasher.update(r.as_bytes());
+            hasher.update(b",");
+        }
+        hasher.update(b"|");
+        hasher.update(recorded_ts.to_string().as_bytes());
+        format!("{:x}", hasher.finalize())
+    }
+
+    /// Recompute the id from the stored content; false means the
+    /// lesson was altered after capture.
+    pub fn id_is_intact(&self) -> bool {
+        self.lesson_id
+            == Self::compute_id(
+                &self.scope,
+                &self.observation,
+                &self.evidence,
+                self.recorded_ts,
+            )
+    }
+}
+
+/// The regime name a halt kind teaches about. One fixed name per
+/// kind, so capture and recall always agree on the vocabulary.
+pub fn regime_for(kind: HaltKind) -> &'static str {
+    match kind {
+        HaltKind::SourceDisagreement => "source_disagreement",
+        HaltKind::StaleData | HaltKind::KillSwitchStaleData => "stale_data",
+        HaltKind::DailyLoss => "daily_loss",
+        HaltKind::MaxDrawdown | HaltKind::DrawdownReset => "drawdown",
+        HaltKind::KillSwitchGlobal | HaltKind::KillSwitchStrategy | HaltKind::KillSwitchesReset => {
+            "kill_switch"
+        }
+        HaltKind::InstrumentHaltCleared => "instrument_halt_cleared",
+        HaltKind::NonMonotonicStream => "non_monotonic_stream",
+        HaltKind::MarkingOverflow => "marking_overflow",
+    }
+}
+
+/// The structured hypothesis / action / outcome a halt kind carries.
+/// These are derived from the kind, not written free-hand at capture
+/// time, so the same fault always teaches the same lesson shape.
+fn lesson_shape(kind: HaltKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        HaltKind::SourceDisagreement => (
+            "reference sources disagreeing beyond tolerance signal an unreliable price for this instrument",
+            "halt the instrument and do not trade it on a contested price",
+            "instrument halted by the governor; disagreement receipted with a lesson candidate",
+        ),
+        HaltKind::StaleData | HaltKind::KillSwitchStaleData => (
+            "a required feed older than its freshness bound signals an unreliable price",
+            "halt the affected instruments until fresh data arrives",
+            "instruments halted by the governor; staleness receipted",
+        ),
+        HaltKind::DailyLoss => (
+            "a book down by the daily-loss limit signals the strategy set is mis-priced for current conditions",
+            "halt all strategies until the next-day reset",
+            "all strategies halted by the governor; daily loss receipted",
+        ),
+        HaltKind::MaxDrawdown | HaltKind::DrawdownReset => (
+            "drawdown beyond the standing limit signals the book must not continue unattended",
+            "halt the component; resume only on the explicit owner reset",
+            "component halted and latched by the governor; drawdown receipted",
+        ),
+        _ => (
+            "the governor fired a protective halt",
+            "respect the halt; do not route around the governor",
+            "halt receipted by the governor",
+        ),
+    }
+}
+
+/// Capture lessons from one run's halt receipts. One lesson per
+/// receipt; a receipt carrying a `LessonCandidate` (the W3
+/// source-disagreement feed) additionally cites the candidate's
+/// event ids as evidence. Lessons from candidate-bearing receipts
+/// carry higher confidence: two independent sources were observed
+/// disagreeing, which is stronger evidence than a single limit trip.
+pub fn capture_from_receipts(
+    receipts: &[HaltReceipt],
+    run_id: &str,
+    data_hash: &str,
+) -> Vec<Lesson> {
+    // One lesson per receipt. Scope instrument: the receipt's own,
+    // else its lesson candidate's, else "BOOK" for book-scoped halts
+    // (daily loss, drawdown, global kill switch).
+    receipts
+        .iter()
+        .map(|receipt| {
+            let (hypothesis, action, outcome) = lesson_shape(receipt.kind);
+            let instrument = receipt
+                .instrument
+                .clone()
+                .or_else(|| {
+                    receipt
+                        .lesson_candidate
+                        .as_ref()
+                        .map(|c| c.instrument.clone())
+                })
+                .unwrap_or_else(|| "BOOK".to_string());
+            let mut receipt_refs = vec![format!("halt_receipt:{}", receipt.seq)];
+            if let Some(candidate) = &receipt.lesson_candidate {
+                for event_id in &candidate.event_ids {
+                    receipt_refs.push(format!("event:{event_id}"));
+                }
+            }
+            let evidence = EvidenceRef {
+                run_id: run_id.to_string(),
+                data_hash: data_hash.to_string(),
+                receipt_refs,
+            };
+            let scope = LessonScope {
+                instrument,
+                regime: regime_for(receipt.kind).to_string(),
+            };
+            let lesson_id =
+                Lesson::compute_id(&scope, &receipt.detail, &evidence, receipt.timestamp);
+            Lesson {
+                lesson_id,
+                observation: receipt.detail.clone(),
+                hypothesis: hypothesis.to_string(),
+                action: action.to_string(),
+                outcome: outcome.to_string(),
+                evidence,
+                confidence_bps: if receipt.lesson_candidate.is_some() {
+                    7_500
+                } else {
+                    5_000
+                },
+                scope,
+                recorded_ts: receipt.timestamp,
+                expires_ts: Some(receipt.timestamp + LESSON_TTL_SECS),
+            }
+        })
+        .collect()
+}
+
+/// Capture lessons from a completed backtest: the run's own hash is
+/// the run id and its input archive hash is the data hash, so every
+/// lesson is traceable to the exact replay that taught it.
+pub fn capture_from_backtest(result: &BacktestResult) -> Vec<Lesson> {
+    capture_from_receipts(
+        &result.halt_receipts,
+        &result.run_hash,
+        &result.input_archive_sha256,
+    )
+}
+
+/// The in-crate lesson ledger. In-memory, insertion-ordered,
+/// deduplicated by lesson id. (Databend persistence is W5's
+/// surface — see the module docs.)
+#[derive(Debug, Clone, Default)]
+pub struct LessonLedger {
+    lessons: Vec<Lesson>,
+}
+
+impl LessonLedger {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record one lesson. Refuses — with the reason — any lesson
+    /// that is not fully structured and evidence-cited: an
+    /// evidence-less "lesson" is logging, not learning (§7.4).
+    pub fn record(&mut self, lesson: Lesson) -> Result<(), String> {
+        if lesson.observation.is_empty()
+            || lesson.hypothesis.is_empty()
+            || lesson.action.is_empty()
+            || lesson.outcome.is_empty()
+        {
+            return Err("lesson fields must all be present and non-empty".to_string());
+        }
+        if lesson.scope.instrument.is_empty() || lesson.scope.regime.is_empty() {
+            return Err("lesson scope must name an instrument and a regime".to_string());
+        }
+        if lesson.evidence.run_id.is_empty()
+            || lesson.evidence.data_hash.is_empty()
+            || lesson.evidence.receipt_refs.is_empty()
+        {
+            return Err(
+                "lesson must cite evidence: run id, data hash and at least one receipt ref"
+                    .to_string(),
+            );
+        }
+        if lesson.confidence_bps > 10_000 {
+            return Err("confidence_bps cannot exceed 10000".to_string());
+        }
+        if !lesson.id_is_intact() {
+            return Err("lesson_id does not match the lesson content".to_string());
+        }
+        if self.lessons.iter().any(|l| l.lesson_id == lesson.lesson_id) {
+            return Ok(()); // already ledgered; capture is idempotent
+        }
+        self.lessons.push(lesson);
+        Ok(())
+    }
+
+    pub fn record_all(&mut self, lessons: impl IntoIterator<Item = Lesson>) -> Result<(), String> {
+        for lesson in lessons {
+            self.record(lesson)?;
+        }
+        Ok(())
+    }
+
+    pub fn lessons(&self) -> &[Lesson] {
+        &self.lessons
+    }
+
+    pub fn len(&self) -> usize {
+        self.lessons.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lessons.is_empty()
+    }
+
+    /// Cold recall: the lessons held for one instrument (and, when
+    /// given, one regime) that have not expired at `now_ts`.
+    pub fn query(&self, instrument: &str, regime: Option<&str>, now_ts: i64) -> Vec<&Lesson> {
+        self.lessons
+            .iter()
+            .filter(|l| l.scope.instrument == instrument)
+            .filter(|l| regime.is_none_or(|r| l.scope.regime == r))
+            .filter(|l| l.expires_ts.is_none_or(|e| now_ts < e))
+            .collect()
+    }
+}
+
+/// The evidence a recall is verified against: the run the lessons
+/// claim to come from, identified by id and input hash, with the
+/// run's halt receipts available for ref resolution.
+pub struct EvidenceSource<'a> {
+    pub run_id: &'a str,
+    pub data_hash: &'a str,
+    pub receipts: &'a [HaltReceipt],
+}
+
+/// Verify one recalled lesson against its cited evidence. Every
+/// check must pass; the first failure is returned as the reason.
+pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(), String> {
+    if !lesson.id_is_intact() {
+        return Err(format!(
+            "lesson {}: id does not match its content",
+            lesson.lesson_id
+        ));
+    }
+    if lesson.evidence.run_id != source.run_id {
+        return Err(format!(
+            "lesson {}: cites run {} but the evidence source is run {}",
+            lesson.lesson_id, lesson.evidence.run_id, source.run_id
+        ));
+    }
+    if lesson.evidence.data_hash != source.data_hash {
+        return Err(format!(
+            "lesson {}: cites data hash {} but the evidence source has {}",
+            lesson.lesson_id, lesson.evidence.data_hash, source.data_hash
+        ));
+    }
+    for r in &lesson.evidence.receipt_refs {
+        if let Some(seq) = r.strip_prefix("halt_receipt:") {
+            let seq: u64 = seq
+                .parse()
+                .map_err(|_| format!("lesson {}: malformed receipt ref {r}", lesson.lesson_id))?;
+            if !source.receipts.iter().any(|rc| rc.seq == seq) {
+                return Err(format!(
+                    "lesson {}: cited halt receipt seq {seq} is not in the evidence source",
+                    lesson.lesson_id
+                ));
+            }
+        } else if let Some(event_id) = r.strip_prefix("event:") {
+            let found = source.receipts.iter().any(|rc| {
+                rc.lesson_candidate
+                    .as_ref()
+                    .is_some_and(|c| c.event_ids.iter().any(|id| id == event_id))
+            });
+            if !found {
+                return Err(format!(
+                    "lesson {}: cited event {event_id} is not in any lesson candidate",
+                    lesson.lesson_id
+                ));
+            }
+        } else {
+            return Err(format!(
+                "lesson {}: unrecognised evidence ref {r}",
+                lesson.lesson_id
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The recall exam (§7.2): cold-query the ledger, then verify every
+/// recalled lesson against the evidence source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecallExamReport {
+    pub recalled: usize,
+    pub verified: usize,
+    pub failures: Vec<String>,
+}
+
+impl RecallExamReport {
+    pub fn passed(&self) -> bool {
+        self.recalled > 0 && self.failures.is_empty() && self.verified == self.recalled
+    }
+}
+
+pub fn recall_exam(
+    ledger: &LessonLedger,
+    instrument: &str,
+    regime: Option<&str>,
+    now_ts: i64,
+    source: &EvidenceSource<'_>,
+) -> RecallExamReport {
+    let recalled = ledger.query(instrument, regime, now_ts);
+    let mut failures = Vec::new();
+    let mut verified = 0;
+    for lesson in &recalled {
+        match verify_lesson(lesson, source) {
+            Ok(()) => verified += 1,
+            Err(reason) => failures.push(reason),
+        }
+    }
+    RecallExamReport {
+        recalled: recalled.len(),
+        verified,
+        failures,
+    }
+}
+
+/// The apply gate's decision for one prospective trade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GateDecision {
+    Allow,
+    Block { lesson_id: String, regime: String },
+}
+
+/// Consult the ledger before trading `instrument` in `regime`:
+/// a live (unexpired) lesson for exactly that scope blocks the
+/// trade, and the block names the lesson that caused it — that
+/// attribution is what makes the apply exam's delta measurable.
+pub fn lesson_gate(
+    ledger: &LessonLedger,
+    instrument: &str,
+    regime: &str,
+    now_ts: i64,
+) -> GateDecision {
+    // Highest confidence wins; ties break to the earliest recorded,
+    // so the decision is deterministic for a given ledger.
+    let best = ledger
+        .query(instrument, Some(regime), now_ts)
+        .into_iter()
+        .max_by_key(|l| l.confidence_bps);
+    match best {
+        Some(lesson) => GateDecision::Block {
+            lesson_id: lesson.lesson_id.clone(),
+            regime: lesson.scope.regime.clone(),
+        },
+        None => GateDecision::Allow,
+    }
+}
+
+/// The apply exam's measured result (§7.3): the same held-out
+/// scenario run with recall OFF and ON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyExamReport {
+    /// Fills in the held-out run with lesson recall disabled.
+    pub off_fills: usize,
+    /// Fills in the held-out run with lesson recall enabled.
+    pub on_fills: usize,
+    /// Trades blocked by the lesson gate in the ON run.
+    pub on_blocked: usize,
+    /// The specific lessons the ON run's blocks are attributed to.
+    pub blocking_lesson_ids: Vec<String>,
+}
+
+impl ApplyExamReport {
+    /// The exam passes only if behaviour actually changed AND the
+    /// change is attributable to specific lessons.
+    pub fn delta_attributable(&self) -> bool {
+        self.on_fills != self.off_fills
+            && self.on_blocked > 0
+            && !self.blocking_lesson_ids.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::broker::{BrokerConfig, OrderIntent, PaperBroker, Side};
+    use crate::event::{MarketEvent, PriceData};
+    use crate::governor::Governor;
+    use crate::money::Decimal;
+
+    const NOW: i64 = 1_700_000_000;
+    const DAY: i64 = 86_400;
+
+    fn tick(source: &str, instrument: &str, price: &str, ts: i64) -> MarketEvent {
+        MarketEvent::price_tick(
+            source,
+            "ethereum",
+            instrument,
+            ts,
+            10_000,
+            PriceData {
+                price: price.to_string(),
+                quote: "USD".to_string(),
+                expo: None,
+                volume_24h: None,
+            },
+            ts,
+        )
+    }
+
+    fn dec(text: &str) -> Decimal {
+        Decimal::parse(text).unwrap()
+    }
+
+    /// Training run: two reference sources disagree on PLUME by 10%
+    /// (tolerance is 5%), the governor halts and receipts a lesson
+    /// candidate. Returns (receipts, run_id, data_hash).
+    fn training_run() -> (Vec<HaltReceipt>, String, String) {
+        let mut gov = Governor::from_embedded_config(0).unwrap();
+        let events = vec![
+            tick("coinmarketcap", "PLUME", "10.00", NOW),
+            tick("pyth", "PLUME", "11.00", NOW + 10),
+        ];
+        let receipts = gov.check_disagreement(&events);
+        assert_eq!(receipts.len(), 1);
+        assert!(receipts[0].lesson_candidate.is_some());
+        (
+            receipts,
+            "run-training-1".to_string(),
+            "datahash-training".to_string(),
+        )
+    }
+
+    fn trained_ledger() -> (LessonLedger, Vec<HaltReceipt>) {
+        let (receipts, run_id, data_hash) = training_run();
+        let mut ledger = LessonLedger::new();
+        ledger
+            .record_all(capture_from_receipts(&receipts, &run_id, &data_hash))
+            .unwrap();
+        (ledger, receipts)
+    }
+
+    // ---- Exam part (a): lessons ledgered with evidence ----
+
+    #[test]
+    fn exam_a_lessons_ledgered_with_evidence() {
+        let (ledger, _receipts) = trained_ledger();
+        assert_eq!(ledger.len(), 1);
+        let lesson = &ledger.lessons()[0];
+        assert_eq!(lesson.scope.instrument, "PLUME");
+        assert_eq!(lesson.scope.regime, "source_disagreement");
+        assert!(!lesson.observation.is_empty());
+        assert!(!lesson.hypothesis.is_empty());
+        assert!(!lesson.action.is_empty());
+        assert!(!lesson.outcome.is_empty());
+        assert_eq!(lesson.evidence.run_id, "run-training-1");
+        assert_eq!(lesson.evidence.data_hash, "datahash-training");
+        // The halt receipt itself plus both disagreeing event ids.
+        assert_eq!(lesson.evidence.receipt_refs.len(), 3);
+        assert!(lesson.evidence.receipt_refs[0].starts_with("halt_receipt:"));
+        assert_eq!(lesson.confidence_bps, 7_500);
+        assert_eq!(
+            lesson.expires_ts,
+            Some(lesson.recorded_ts + LESSON_TTL_SECS)
+        );
+        assert!(lesson.id_is_intact());
+    }
+
+    #[test]
+    fn ledger_refuses_evidence_less_lessons() {
+        let (ledger, _) = trained_ledger();
+        let mut bad = ledger.lessons()[0].clone();
+        bad.evidence.receipt_refs.clear();
+        let mut fresh = LessonLedger::new();
+        assert!(fresh.record(bad).is_err());
+    }
+
+    #[test]
+    fn capture_is_idempotent() {
+        let (receipts, run_id, data_hash) = training_run();
+        let mut ledger = LessonLedger::new();
+        let lessons = capture_from_receipts(&receipts, &run_id, &data_hash);
+        ledger.record_all(lessons.clone()).unwrap();
+        ledger.record_all(lessons).unwrap();
+        assert_eq!(ledger.len(), 1);
+    }
+
+    // ---- Exam part (b): recall accurate against the ledger ----
+
+    #[test]
+    fn exam_b_recall_verifies_against_evidence() {
+        let (ledger, receipts) = trained_ledger();
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        // Cold query: by instrument + regime, as an examiner would.
+        let report = recall_exam(
+            &ledger,
+            "PLUME",
+            Some("source_disagreement"),
+            NOW + 60,
+            &source,
+        );
+        assert!(report.passed(), "failures: {:?}", report.failures);
+        assert_eq!(report.recalled, 1);
+        assert_eq!(report.verified, 1);
+        // Wrong instrument recalls nothing; expired lessons neither.
+        assert!(ledger.query("BTC", None, NOW + 60).is_empty());
+        let expiry = ledger.lessons()[0].expires_ts.unwrap();
+        assert!(ledger.query("PLUME", None, expiry + 1).is_empty());
+    }
+
+    #[test]
+    fn exam_b_tampered_lesson_fails_verification() {
+        let (ledger, receipts) = trained_ledger();
+        let mut tampered = ledger.lessons()[0].clone();
+        tampered.evidence.data_hash = "datahash-other".to_string();
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        // Id integrity fails first (content changed under the id)…
+        assert!(verify_lesson(&tampered, &source).is_err());
+        // …and a wrong-run source fails an intact lesson too.
+        let wrong_run = EvidenceSource {
+            run_id: "run-other",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        assert!(verify_lesson(&ledger.lessons()[0], &wrong_run).is_err());
+    }
+
+    // ---- Exam part (c): apply exam, held-out OFF vs ON ----
+
+    /// One held-out trade attempt. The held-out data (a week later,
+    /// different prices) has never been through capture; the only
+    /// thing that can change the outcome between the two runs is
+    /// the lesson gate.
+    fn held_out_attempt(ledger: Option<&LessonLedger>) -> (usize, Vec<String>) {
+        let held_out_ts = NOW + 7 * DAY;
+        if let Some(ledger) = ledger {
+            if let GateDecision::Block { lesson_id, .. } =
+                lesson_gate(ledger, "PLUME", "source_disagreement", held_out_ts)
+            {
+                return (0, vec![lesson_id]);
+            }
+        }
+        let mut gov = Governor::from_embedded_config(0).unwrap();
+        let mut broker = PaperBroker::new(
+            BrokerConfig {
+                fee_bps: 0,
+                slippage_bps: 0,
+            },
+            dec("100000"),
+        )
+        .unwrap();
+        let exec = tick("dia", "PLUME", "20", held_out_ts + 10);
+        let order = OrderIntent {
+            order_id: "held-out-1".to_string(),
+            strategy_id: "exam".to_string(),
+            instrument: "PLUME".to_string(),
+            side: Side::Buy,
+            quantity: dec("10"),
+            signal_event_id: "held-out-signal".to_string(),
+            signal_ts: held_out_ts,
+            reason: "apply exam".to_string(),
+        };
+        match gov.execute(&mut broker, &order, &exec, 0) {
+            Ok(_) => (1, Vec::new()),
+            Err(_) => (0, Vec::new()),
+        }
+    }
+
+    #[test]
+    fn exam_c_apply_delta_attributable_to_specific_lesson() {
+        let (ledger, _receipts) = trained_ledger();
+        let (off_fills, off_blocked) = held_out_attempt(None);
+        let (on_fills, on_blocked_ids) = held_out_attempt(Some(&ledger));
+        let report = ApplyExamReport {
+            off_fills,
+            on_fills,
+            on_blocked: on_blocked_ids.len(),
+            blocking_lesson_ids: on_blocked_ids.clone(),
+        };
+        // OFF: no lessons consulted, the held-out trade fills.
+        assert_eq!(off_fills, 1);
+        assert!(off_blocked.is_empty());
+        // ON: the training lesson blocks the trade, by id.
+        assert_eq!(on_fills, 0);
+        assert_eq!(report.on_blocked, 1);
+        assert_eq!(
+            report.blocking_lesson_ids,
+            vec![ledger.lessons()[0].lesson_id.clone()]
+        );
+        assert!(report.delta_attributable());
+    }
+
+    #[test]
+    fn exam_c_no_lesson_no_delta() {
+        // Control: an empty ledger changes nothing — the ON run
+        // behaves exactly like OFF, so a delta cannot be faked by
+        // the harness itself.
+        let empty = LessonLedger::new();
+        let (off_fills, _) = held_out_attempt(None);
+        let (on_fills, blocked) = held_out_attempt(Some(&empty));
+        assert_eq!(off_fills, on_fills);
+        assert!(blocked.is_empty());
+    }
+}

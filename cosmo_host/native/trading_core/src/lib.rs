@@ -24,6 +24,7 @@
 //! - [`governor`]: the risk governor (W3) — the §6 standing limits as
 //!   a pre-trade + on-tick layer over the broker, and the only minter
 //!   of the broker's execution permits (F-1 full disposition).
+//! - learning: the Learning Continuum Bridge (W4) - lesson schema, capture from governor halt receipts, and the recall/apply examination harness.
 //! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
 //!   fill posts a balanced transaction to.
 //! - `iceberg_archive`: the Iceberg archive-tier read path (feature
@@ -48,6 +49,7 @@ pub mod event;
 pub mod governor;
 #[cfg(feature = "iceberg-replay")]
 pub mod iceberg_archive;
+pub mod learning;
 pub mod ledger;
 pub mod money;
 pub mod quality;
