@@ -34,7 +34,11 @@ defmodule CosmoHost.Agent.Reviver do
           end
       end
 
-    GenServer.cast(__MODULE__, {:watch, session_id, self(), opts})
+    # Synchronous, so the monitor is in place before the session can crash
+    # unwatched; a reviver restart is covered by the boot rescan.
+    GenServer.call(__MODULE__, {:watch, session_id, self(), opts})
+  catch
+    :exit, _ -> :ok
   end
 
   @doc "Whether a journal leaves work behind."
@@ -64,14 +68,12 @@ defmodule CosmoHost.Agent.Reviver do
       {:error, reason} -> Logger.warning("agent reviver: journal unavailable: #{inspect(reason)}")
     end
 
-    {:noreply, state}
+    {:noreply, live_sessions(state)}
   end
 
   @impl true
-  def handle_cast({:watch, id, pid, opts}, state) do
-    ref = Process.monitor(pid)
-    Process.send_after(self(), {:stable, id, pid}, @stable_ms)
-    {:noreply, put_in(state.watched[ref], {id, opts})}
+  def handle_call({:watch, id, pid, opts}, _from, state) do
+    {:reply, :ok, watch_session(state, id, pid, opts)}
   end
 
   @impl true
@@ -80,7 +82,7 @@ defmodule CosmoHost.Agent.Reviver do
     state = %{state | watched: watched}
 
     case session do
-      {id, opts} ->
+      {id, _pid, opts} ->
         if clean?(reason),
           do: {:noreply, state},
           else: {:noreply, schedule(state, id, opts, Map.get(state.crashes, id, 0))}
@@ -102,14 +104,16 @@ defmodule CosmoHost.Agent.Reviver do
 
     with {:ok, records} <- loaded,
          true <- unfinished?(records) do
-      revive(id, [])
+      # Spawned: Session.init synchronously watches, which would deadlock
+      # against this process if it waited for the start itself.
+      spawn(fn -> revive(id, []) end)
     end
 
     {:noreply, state}
   end
 
   def handle_info({:revive, id, opts}, state) do
-    revive(id, opts)
+    spawn(fn -> revive(id, opts) end)
     {:noreply, state}
   end
 
@@ -117,6 +121,34 @@ defmodule CosmoHost.Agent.Reviver do
     if Process.alive?(pid),
       do: {:noreply, %{state | crashes: Map.delete(state.crashes, id)}},
       else: {:noreply, state}
+  end
+
+  defp watch_session(state, id, pid, opts) do
+    state =
+      Enum.reduce(state.watched, state, fn {ref, {_id, watched_pid, _opts}}, acc ->
+        if watched_pid == pid do
+          Process.demonitor(ref, [:flush])
+          %{acc | watched: Map.delete(acc.watched, ref)}
+        else
+          acc
+        end
+      end)
+
+    ref = Process.monitor(pid)
+    Process.send_after(self(), {:stable, id, pid}, @stable_ms)
+    put_in(state.watched[ref], {id, pid, opts})
+  end
+
+  # A reviver restart loses its watched map; rescan the registry so live
+  # sessions are monitored again (with default revive opts).
+  defp live_sessions(state) do
+    try do
+      CosmoHost.Agent.Registry
+      |> Registry.select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+      |> Enum.reduce(state, fn {id, pid}, acc -> watch_session(acc, id, pid, []) end)
+    rescue
+      _ -> state
+    end
   end
 
   defp schedule(state, id, _opts, crashes) when crashes >= @attempts do

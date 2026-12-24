@@ -147,7 +147,11 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     %{
       name: name,
       class: class,
-      decision: if(read?, do: "allow", else: "ask"),
+      decision:
+        if(read? and
+             name not in ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status),
+           do: "allow",
+           else: "ask"),
       interruptible: read?,
       ends_turn: false,
       required: required,

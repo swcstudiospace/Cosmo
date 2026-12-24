@@ -61,6 +61,12 @@ defmodule CosmoHost.Agent.Session do
     {:reply, {:error, :queue_full}, state}
   end
 
+  # While a stamped persist is stalled, allocating seqs for new entries
+  # would let them collide with the held ones when the stall retries.
+  def handle_call({:submit, _content, _lane, _source}, _from, %{stall: %{} } = state) do
+    {:reply, {:error, :journal_unavailable}, state}
+  end
+
   def handle_call({:submit, content, lane, source}, _from, state) do
     input_id = "in-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
 
@@ -265,8 +271,7 @@ defmodule CosmoHost.Agent.Session do
 
           ended ->
             state = %{state | last_reason: ended["reason"]}
-            newer? = Enum.any?(queued, &(&1["seq"] > ended["seq"]))
-            if ended["completed"] or newer?, do: push(state, :maybe_start), else: state
+            if ended["completed"] or queued != [], do: push(state, :maybe_start), else: state
         end
     end
   end
@@ -460,7 +465,7 @@ defmodule CosmoHost.Agent.Session do
 
     announce(state, n, reason, completed)
     state = %{state | turn: nil, last_reason: reason, outcomes: %{}}
-    if completed, do: push(state, :maybe_start), else: state
+    if state.queue != [], do: push(state, :maybe_start), else: state
   end
 
   # Left over from a turn that has ended or been cancelled.
@@ -476,7 +481,7 @@ defmodule CosmoHost.Agent.Session do
 
         case native_frame(turn.kernel, payload) do
           {:fatal, frames} when is_list(frames) ->
-            refused(state, type, "kernel_fatal")
+            refused(state, type, {:fatal, frames})
 
           {:ok, frames} when is_list(frames) ->
             effects = Enum.map(frames, &Frame.decode/1)
@@ -510,6 +515,12 @@ defmodule CosmoHost.Agent.Session do
     _ -> {:error, :native_unavailable}
   catch
     _, _ -> {:error, :native_unavailable}
+  end
+
+  # A fatal frame ends the turn whatever frame it answered.
+  defp refused(state, _type, {:fatal, _frames}) do
+    state = %{state | turn: %{state.turn | error: "the kernel fatally refused: kernel_fatal"}}
+    end_turn(state, "kernel_refused", false)
   end
 
   defp refused(state, "model.done", reason) do
@@ -708,15 +719,19 @@ defmodule CosmoHost.Agent.Session do
   defp model_replied(state, response) do
     text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
 
-    calls =
+    {calls, _seen} =
       response.calls
       |> Enum.with_index(1)
-      |> Enum.map(fn {call, at} ->
-        %{
-          "id" => Frame.name(call.id, "call-#{at}"),
+      |> Enum.map_reduce(MapSet.new(), fn {call, at}, seen ->
+        id = call.id |> Frame.name("call-#{at}") |> unique_id(seen)
+
+        call = %{
+          "id" => id,
           "name" => Frame.name(call.name, "unknown"),
           "args" => call.args
         }
+
+        {call, MapSet.put(seen, id)}
       end)
 
     stop = if response.stop in @stops, do: response.stop, else: "other"
@@ -731,6 +746,17 @@ defmodule CosmoHost.Agent.Session do
 
     state = %{state | turn: %{state.turn | reply_text: text, attempt: 0}}
     push(state, {:event, "model.done", body})
+  end
+
+  defp unique_id(id, seen), do: unique_id(id, seen, 2)
+
+  defp unique_id(id, seen, n) do
+    if MapSet.member?(seen, id) do
+      base = String.slice(id, 0, 120)
+      unique_id(base <> "-" <> Integer.to_string(n), seen, n + 1)
+    else
+      id
+    end
   end
 
   defp model_failed(state, {:capacity, message}) do
@@ -910,8 +936,8 @@ defmodule CosmoHost.Agent.Session do
 
   defp stamp(state, entries) do
     Enum.map_reduce(entries, state, fn
-      %{"seq" => _} = entry, acc ->
-        {entry, acc}
+      %{"seq" => seq} = entry, acc when is_integer(seq) ->
+        {entry, %{acc | seq: max(acc.seq, seq + 1)}}
 
       entry, acc ->
         stamped = Map.merge(entry, %{"seq" => acc.seq, "at" => now(), "turn" => acc.turn_no})

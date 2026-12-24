@@ -50,7 +50,8 @@ defmodule CosmoHost.Agent.Journal.Ledger do
 
   @impl true
   def sessions do
-    with {:ok, receipts} <- Ledger.recent_receipts_by_prefix(@id_prefix <> "agt-", @limit) do
+    with {:ok, receipts} <-
+           all_receipts(&Ledger.recent_receipts_by_prefix(@id_prefix <> "agt-", &1)) do
       ids =
         for %{"correlation_id" => @correlation_prefix <> session_id} <- receipts, uniq: true do
           session_id

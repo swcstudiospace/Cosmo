@@ -52,7 +52,7 @@ defmodule CosmoHost.Agent do
   @doc "Answer a pending approval. Only the operator may (`:principal`)."
   @spec answer_approval(String.t(), String.t(), boolean(), keyword()) :: :ok | {:error, term()}
   def answer_approval(session_id, call_id, approved, opts \\ []) when is_boolean(approved) do
-    case Keyword.get(opts, :principal, "operator") do
+    case Keyword.get(opts, :principal) do
       "operator" -> call(session_id, {:answer_approval, call_id, approved})
       _other -> {:error, :operator_only}
     end

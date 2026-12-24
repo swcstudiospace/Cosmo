@@ -71,6 +71,11 @@ defmodule CosmoHost.Agent.Tools do
 
     {pid, mon_ref} =
       spawn_monitor(fn ->
+        # Linked to this wrapper (spawn_monitor links), but must not trap
+        # exits: inheriting trap_exit would let the tool outlive a wrapper
+        # terminated by the TaskSupervisor.
+        Process.flag(:trap_exit, false)
+
         result =
           try do
             tool.run.(args, context)
@@ -96,6 +101,14 @@ defmodule CosmoHost.Agent.Tools do
 
       {:DOWN, ^mon_ref, :process, ^pid, reason} ->
         {false, "tool crashed: #{inspect(reason, limit: 20)}"}
+
+      {:EXIT, ^pid, reason} when reason != :normal ->
+        {false, "tool crashed: #{inspect(reason, limit: 20)}"}
+
+      {:EXIT, from, :shutdown} when from != pid ->
+        Process.exit(pid, :kill)
+        Process.demonitor(mon_ref, [:flush])
+        exit(:shutdown)
     after
       tool.timeout_ms ->
         Process.exit(pid, :kill)

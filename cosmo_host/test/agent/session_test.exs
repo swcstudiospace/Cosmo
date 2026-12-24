@@ -124,9 +124,10 @@ defmodule CosmoHost.Agent.SessionTest do
              Agent.status(id)
 
     assert {:error, :operator_only} = Agent.answer_approval(id, "c1", true, principal: "model")
+    assert {:error, :operator_only} = Agent.answer_approval(id, "c1", true)
     refute_received :deployed
 
-    assert :ok = Agent.answer_approval(id, "c1", true)
+    assert :ok = Agent.answer_approval(id, "c1", true, principal: "operator")
     assert %{"completed" => true} = turn_end(id)
     assert_received :deployed
     assert [%{"status" => "ok", "content" => "deployed"}] = entries(id, "tool_result")
@@ -137,7 +138,7 @@ defmodule CosmoHost.Agent.SessionTest do
     id = start([use_tool("deploy"), reply("fine")])
     await_approval(id)
 
-    assert :ok = Agent.answer_approval(id, "c1", false)
+    assert :ok = Agent.answer_approval(id, "c1", false, principal: "operator")
     assert %{"completed" => true} = turn_end(id)
     refute_received :deployed
 

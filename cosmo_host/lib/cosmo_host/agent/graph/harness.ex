@@ -53,7 +53,7 @@ defmodule CosmoHost.Agent.Graph.Harness do
 
     case Ledger.seed_receipt(receipt_id, "agent.turn", "OK", detail, node_id) do
       :ok -> result(Harness.land(node_id, "ledger://receipts/" <> receipt_id))
-      {:error, _} -> result(Harness.land(node_id, "ledger://receipts/" <> receipt_id))
+      {:error, _} = error -> error
     end
   end
 
