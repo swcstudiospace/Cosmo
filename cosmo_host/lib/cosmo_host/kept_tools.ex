@@ -364,7 +364,11 @@ defmodule CosmoHost.KeptTools do
     _, _ -> SafeText.bounded_inspect(value)
   end
 
-  defp safe_tool_text(tool) when is_binary(tool), do: SafeText.reason(tool)
+  # Identifiers (tool names) render bounded-sanitized only:
+  # SafeText.reason/1's secret/path filter is for error text and
+  # would collapse a long (>=32-char) tool name carrying digits
+  # and letters to "tool error", breaking tool identity.
+  defp safe_tool_text(tool) when is_binary(tool), do: SafeText.bounded_binary(tool)
   defp safe_tool_text(tool), do: SafeText.bounded_inspect(tool)
 
   # Only a binary correlation may reach Telemetry/Ledger (whose
@@ -372,13 +376,17 @@ defmodule CosmoHost.KeptTools do
   # of non-charlist JSON values); anything else collapses to "".
   # Computed unconditionally, before the ledger-enabled branch,
   # so the sanitization runs on every path regardless of env.
+  # Binary correlations are bounded-sanitized only, not run
+  # through SafeText.reason/1: UUID/hex correlation ids match
+  # its long-opaque-token filter and would collapse to
+  # "tool error" with a false sanitized-error warning.
   # Struct args are maps, but Access raises on structs without an
   # Access implementation; they carry no plain-map "correlation".
   defp safe_correlation(%_{}), do: ""
 
   defp safe_correlation(args) when is_map(args) do
     case args["correlation"] do
-      value when is_binary(value) -> SafeText.reason(value)
+      value when is_binary(value) -> SafeText.bounded_binary(value)
       _other -> ""
     end
   end

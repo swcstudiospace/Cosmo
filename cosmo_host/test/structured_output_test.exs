@@ -690,6 +690,23 @@ defmodule CosmoHost.StructuredOutputTest do
     end
   end
 
+  # F-9/F-10: identifiers are bounded-sanitized, not run through
+  # SafeText.reason/1's sensitive filter — a UUID/hex correlation
+  # and a >=32-char alphanumeric tool name keep their identity
+  # instead of collapsing to "tool error".
+  test "long opaque identifiers survive bounded sanitization (F-9/F-10)" do
+    uuid = "550e8400-e29b-41d4-a716-446655440000"
+    assert CosmoHost.SafeText.bounded_binary(uuid) == uuid
+    assert String.length(CosmoHost.SafeText.bounded_binary(String.duplicate("a1", 600))) == 500
+
+    assert {:ok, envelope} = KeptTools.run("cron_jobs_list", %{"correlation" => uuid})
+    assert envelope["ok"] == true
+
+    long_tool = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+    assert {:error, why} = KeptTools.run(long_tool, %{"correlation" => uuid})
+    assert why =~ long_tool
+  end
+
   test "ok_envelope? requires a map result (scalar results are wrapped by envelope/2)" do
     refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => "scalar", "xml" => "<e/>"})
     refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => nil, "xml" => "<e/>"})

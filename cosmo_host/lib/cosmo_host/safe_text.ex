@@ -53,6 +53,17 @@ defmodule CosmoHost.SafeText do
   def json_safe_binary?(value) when is_binary(value), do: sanitize_binary(value) == value
   def json_safe_binary?(_value), do: false
 
+  @doc """
+  Bounded, UTF-8-safe rendering of an identifier (tool name,
+  correlation id): byte-bounded before sanitizing and sliced to
+  `#{@max_len}` chars, with no sensitive-diagnostic filter and no
+  warning log — identifiers legitimately look like long opaque
+  tokens, unlike error text.
+  """
+  def bounded_binary(value) when is_binary(value) do
+    value |> bounded_prefix() |> String.slice(0, @max_len)
+  end
+
   # Byte-wise scan of an arbitrary binary, decoding each codepoint
   # by arithmetic — never `<<o::utf8>>`, which refuses surrogates.
   # Valid sequences are copied verbatim; a CESU-8 surrogate
