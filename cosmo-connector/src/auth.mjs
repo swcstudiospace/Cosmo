@@ -68,9 +68,13 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
   let codeFailures = []; // right password, wrong authenticator code
 
   function save() {
-    for (const table of [state.access, state.refresh, state.used]) {
+    for (const table of [state.access, state.refresh]) {
       for (const [key, record] of Object.entries(table)) if (record.expiresAt <= now()) delete table[key];
     }
+    // A spent token is remembered for as long as its session lives, so a late
+    // replay still ends the session.
+    const alive = new Set(Object.values(state.refresh).map((record) => record.family));
+    for (const [key, record] of Object.entries(state.used)) if (!alive.has(record.family)) delete state.used[key];
     // Flushed before the rename, so a crash cannot bring back a used code.
     const handle = fs.openSync(`${file}.tmp`, 'w', 0o600);
     try {
@@ -210,6 +214,11 @@ export function createAuth(config, { now = Date.now, log = console.log } = {}) {
     // past the lock. A right answer takes its own count back.
     recordFailure(req.ip);
     const passwordOk = await verifyPassword(String(body.password ?? ''), config.passwordHash);
+    // Checked again after the wait, so a parallel burst cannot pass the shared cap.
+    if (codeFailures.length >= 10) {
+      audit('locked out', req.ip);
+      return page(res, 429, '<h1>Too many attempts</h1><p>Wait, then start again from Claude.</p>');
+    }
     const step = verifyTotp(config.totpSecret, String(body.totp ?? ''), state.lastTotpStep, now());
     if (!passwordOk || step === null) {
       if (passwordOk) codeFailures.push(now());

@@ -254,3 +254,31 @@ test('parallel guesses cannot slip past the lock', async (t) => {
   assert.equal(answers.filter((a) => a.status === 200).length, 5);
   assert.equal(answers.filter((a) => a.status === 429).length, 7);
 });
+
+test('a parallel burst with a leaked password stays under the shared cap', async (t) => {
+  const c = await startConnector(t);
+  const { requestId } = await c.startSignIn(c.client.client_id);
+  const from = (i) =>
+    fetch(`${c.base}/consent`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-for': `203.0.113.${i}` },
+      body: new URLSearchParams({ request_id: requestId, password: PASSWORD, totp: 'nope', action: 'approve' }).toString(),
+    });
+  const answers = await Promise.all(Array.from({ length: 30 }, (_, i) => from(i)));
+  assert.equal(answers.filter((a) => a.status === 200).length, 10);
+});
+
+test('a replay long after the spent token expired still ends the session', async (t) => {
+  let time = Date.now();
+  const c = await startConnector(t, { clock: () => time });
+  const { tokens } = await c.signIn();
+  const refresh = (value) => c.token({ grant_type: 'refresh_token', client_id: c.client.client_id, refresh_token: value });
+  let current = tokens;
+  for (let i = 0; i < 3; i += 1) {
+    time += 20 * 24 * 3600 * 1000;
+    current = await (await refresh(current.refresh_token)).json();
+  }
+  assert.equal((await refresh(tokens.refresh_token)).status, 400);
+  assert.equal((await refresh(current.refresh_token)).status, 400, 'the whole session ended');
+});
