@@ -103,30 +103,18 @@ defmodule CosmoHost.Agent.Learning do
       {:agent_learned, self(), id, info}
     )
 
-    state = state |> watch_parent(id)
     state = if review, do: watch_review(state, id, review), else: state
 
     {:noreply, state}
   end
 
-  # A review session that dies without ending a turn never broadcasts, so
-  # watch both it and its parent: death clears the entry, and a dead
-  # parent's count is evicted instead of accumulating forever.
+  # A review that dies without ending a turn never broadcasts, so it is
+  # watched. Parents are not: an idle one stops after minutes, and its turn
+  # count must survive that.
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
-    monitors = Map.get(state, :monitors, %{})
-
-    case Map.pop(monitors, ref) do
+    case Map.pop(state.monitors, ref) do
       {{:review, parent}, rest} ->
         {:noreply, %{state | monitors: rest, reviewing: Map.delete(state.reviewing, parent)}}
-
-      {{:parent, id}, rest} ->
-        {:noreply,
-         %{
-           state
-           | monitors: rest,
-             counts: Map.delete(state.counts, id),
-             reviewing: Map.delete(state.reviewing, id)
-         }}
 
       {nil, _rest} ->
         {:noreply, state}
@@ -135,25 +123,18 @@ defmodule CosmoHost.Agent.Learning do
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp monitors(state), do: Map.get(state, :monitors, %{})
-
   defp forget_review(state, review_id) do
-    monitors = monitors(state)
-
-    {parents, _} =
-      Enum.reduce(state.reviewing, {[], monitors}, fn {parent, review}, {parents, refs} ->
-        if review == review_id, do: {[parent | parents], refs}, else: {parents, refs}
-      end)
+    parents = for {parent, ^review_id} <- state.reviewing, do: parent
 
     state = Enum.reduce(parents, state, &unwatch_review(&2, &1))
     %{state | reviewing: Map.reject(state.reviewing, fn {p, _} -> p in parents end)}
   end
 
   defp unwatch_review(state, parent) do
-    case Enum.find(monitors(state), fn {_ref, who} -> who == {:review, parent} end) do
+    case Enum.find(state.monitors, fn {_ref, who} -> who == {:review, parent} end) do
       {ref, _} ->
         Process.demonitor(ref, [:flush])
-        %{state | monitors: Map.delete(monitors(state), ref)}
+        %{state | monitors: Map.delete(state.monitors, ref)}
 
       nil ->
         state
@@ -166,26 +147,11 @@ defmodule CosmoHost.Agent.Learning do
     case Agent.whereis(review) do
       pid when is_pid(pid) ->
         ref = Process.monitor(pid)
-        monitors = Map.put(monitors(state), ref, {:review, parent})
+        monitors = Map.put(state.monitors, ref, {:review, parent})
         %{state | monitors: monitors, reviewing: Map.put(state.reviewing, parent, review)}
 
       _ ->
         %{state | reviewing: Map.delete(state.reviewing, parent)}
-    end
-  end
-
-  defp watch_parent(state, id) do
-    if Enum.any?(monitors(state), fn {_ref, who} -> who == {:parent, id} end) do
-      state
-    else
-      case Agent.whereis(id) do
-        pid when is_pid(pid) ->
-          ref = Process.monitor(pid)
-          %{state | monitors: Map.put(monitors(state), ref, {:parent, id})}
-
-        _ ->
-          state
-      end
     end
   end
 
