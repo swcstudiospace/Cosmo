@@ -418,7 +418,9 @@ defmodule CosmoHost.Board do
     {entries, entry_errors} = parse_rows(payload, "entries", @entry_spec)
 
     errors =
-      task_errors ++ wave_errors ++ entry_errors ++
+      task_errors ++
+        wave_errors ++
+        entry_errors ++
         row_limit_errors([{"tasks", tasks}, {"waves", waves}, {"entries", entries}])
 
     # Reference checks only make sense once every task row parsed.
@@ -511,12 +513,6 @@ defmodule CosmoHost.Board do
   defp parse_value(value, :int) when is_integer(value), do: {:ok, value}
   defp parse_value(_value, :int), do: {:error, "must be an integer"}
 
-  defp row_limit_errors(named_rows) do
-    for {name, rows} <- named_rows, length(rows) > @max_rows do
-      "#{name} exceeds maximum of #{@max_rows} rows"
-    end
-  end
-
   defp parse_value(value, :string) when is_binary(value) do
     cond do
       String.contains?(value, <<0>>) -> {:error, "must not contain a NUL byte"}
@@ -548,6 +544,18 @@ defmodule CosmoHost.Board do
   end
 
   defp parse_value(_value, :object), do: {:error, "must be an object"}
+
+  defp parse_value(value, {:enum, allowed}) do
+    if value in allowed,
+      do: {:ok, value},
+      else: {:error, "must be one of #{Enum.join(allowed, "|")}"}
+  end
+
+  defp row_limit_errors(named_rows) do
+    for {name, rows} <- named_rows, length(rows) > @max_rows do
+      "#{name} exceeds maximum of #{@max_rows} rows"
+    end
+  end
 
   defp canonical_json(value) do
     case canonical(value) do
@@ -607,10 +615,4 @@ defmodule CosmoHost.Board do
   defp canonical(value) when is_boolean(value) or is_nil(value), do: {:ok, value}
   defp canonical(value) when is_atom(value), do: {:ok, Atom.to_string(value)}
   defp canonical(_value), do: :error
-
-  defp parse_value(value, {:enum, allowed}) do
-    if value in allowed,
-      do: {:ok, value},
-      else: {:error, "must be one of #{Enum.join(allowed, "|")}"}
-  end
 end

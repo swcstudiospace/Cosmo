@@ -242,24 +242,13 @@ defmodule CosmoHost.Board.Ledger do
   defp lit(nil), do: "NULL"
   defp lit(value) when is_integer(value), do: Integer.to_string(value)
 
-  # The plane's HTTP surface takes a single SQL string (no bound
-  # parameters), so literals are the only path: Plane.esc/1 doubles
-  # backslashes and backslash-escapes single quotes (the Databend
-  # dialect's escape convention, pinned by the kernel driver's tests
-  # in certifier_test.exs). Control bytes other than tab/LF/CR and NUL
-  # are refused rather than interpolated raw.
+  # NUL is refused; other control bytes (agent output carries ANSI escapes) are
+  # valid inside an escaped literal, as in the continuum ledger.
   defp lit(value) when is_binary(value) do
-    if :binary.match(value, <<0>>) == :nomatch and not control_bytes?(value) do
-      ["'", Plane.esc(value), "'"]
-    else
-      throw(:invalid_input)
+    case :binary.match(value, <<0>>) do
+      :nomatch -> ["'", Plane.esc(value), "'"]
+      _ -> throw(:invalid_input)
     end
-  end
-
-  defp control_bytes?(value) do
-    value
-    |> :binary.bin_to_list()
-    |> Enum.any?(fn b -> (b < 32 and b not in [9, 10, 13]) or b == 127 end)
   end
 
   defp lit(_value), do: throw(:invalid_input)
