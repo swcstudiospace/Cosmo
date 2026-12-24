@@ -239,6 +239,44 @@ defmodule CosmoHost.Forge.IntegrityTest do
     end
   end
 
+  test "discard refuses a candidate that was never kept", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @writing_states)
+    metric = %{"metric_name" => "tests", "metric_value" => 1, "direction" => "higher"}
+
+    assert {:error, "no kept candidate" <> _} = Forge.discard(@graph, metric)
+    assert File.read!(staged()) == module_source("verified")
+  end
+
+  test "write refuses files it cannot stage instead of raising", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @writing_states)
+    source = module_source("verified")
+
+    assert {:error, "candidate file contents" <> _} =
+             Forge.write(@graph, %{@file_name => source, "data" => 1})
+
+    assert {:error, "the candidate could not be staged" <> _} =
+             Forge.write(@graph, %{@file_name => source, "lib" => "", "lib/a.ex" => ""})
+  end
+
+  test "an unreadable shadow outcome set stops promotion before the gate", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states, fail: "FROM continuum_outcomes")
+
+    assert {:error, "ledger read failed"} = Forge.promote_answer(@graph, "approve")
+  end
+
+  test "a tool runs its own code after another file redefined its module name", ctx do
+    first = Path.join(ctx.tmp_dir, "first.ex")
+    second = Path.join(ctx.tmp_dir, "second.ex")
+    load = fn file, marker -> Registry.load_module(file, module_source(marker), @name) end
+
+    ExUnit.CaptureIO.capture_io(:stderr, fn ->
+      {:ok, _} = load.(first, "first")
+      {:ok, _} = load.(second, "second")
+      {:ok, mod} = load.(first, "first")
+      assert {:ok, %{"marker" => "first"}} = mod.run(%{})
+    end)
+  end
+
   test "promotion reports a filesystem fault instead of raising", ctx do
     ledger(ctx.tmp_dir, ctx.verified, @verified_states)
     File.write!(Forge.promoted_root(), "not a directory")

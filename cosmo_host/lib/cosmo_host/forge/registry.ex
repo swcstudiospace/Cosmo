@@ -107,13 +107,13 @@ defmodule CosmoHost.Forge.Registry do
   def load_module(file, source, artefact_id) do
     hash = sha256(source)
 
-    if :persistent_term.get({:forge_loaded, file}, nil) == hash do
-      case :persistent_term.get({:forge_module, file}, nil) do
-        nil -> compile(file, source, artefact_id, hash)
-        mod -> {:ok, mod}
-      end
+    # Another file may declare the same module name and replace its code, so
+    # a cached module is reused only while the VM still runs this file's build.
+    with {^hash, mod, md5} <- :persistent_term.get({:forge_loaded, file}, nil),
+         ^md5 <- mod.module_info(:md5) do
+      {:ok, mod}
     else
-      compile(file, source, artefact_id, hash)
+      _ -> compile(file, source, artefact_id, hash)
     end
   end
 
@@ -127,8 +127,7 @@ defmodule CosmoHost.Forge.Registry do
       end)
 
     if mod do
-      :persistent_term.put({:forge_loaded, file}, hash)
-      :persistent_term.put({:forge_module, file}, mod)
+      :persistent_term.put({:forge_loaded, file}, {hash, mod, mod.module_info(:md5)})
       {:ok, mod}
     else
       {:error, "no module compiled from #{file}"}

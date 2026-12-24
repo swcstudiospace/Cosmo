@@ -382,19 +382,31 @@ defmodule CosmoHost.Forge do
   end
 
   defp stage_files(dir, files) do
-    File.mkdir_p!(dir)
+    case write_files(dir, files) do
+      :ok ->
+        unless File.dir?(Path.join(dir, ".git")) do
+          {:ok, _} = git(dir, ["init", "-q"])
+        end
 
-    Enum.each(files, fn {rel, content} ->
-      path = Path.join(dir, rel)
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, content)
-    end)
+        :ok
 
-    unless File.dir?(Path.join(dir, ".git")) do
-      {:ok, _} = git(dir, ["init", "-q"])
+      {:error, reason} ->
+        {:error, "the candidate could not be staged: #{:file.format_error(reason)}"}
     end
+  end
 
-    :ok
+  # Writes `{relative_path, content}` entries under `dir`, stopping at the
+  # first filesystem fault.
+  defp write_files(dir, entries) do
+    Enum.reduce_while(entries, File.mkdir_p(dir), fn
+      {rel, content}, :ok ->
+        path = Path.join(dir, rel)
+        written = with :ok <- File.mkdir_p(Path.dirname(path)), do: File.write(path, content)
+        {:cont, written}
+
+      _entry, error ->
+        {:halt, error}
+    end)
   end
 
   # The candidate's content hash, or a refusal: an unsafe tree
@@ -416,6 +428,9 @@ defmodule CosmoHost.Forge do
          "candidate paths must be relative, inside the staging area, " <>
            "with no empty or dot-prefixed segment"}
 
+      not Enum.all?(Map.values(files), &is_binary/1) ->
+        {:error, "candidate file contents must be strings"}
+
       job["kind"] == "tool" and not Map.has_key?(files, job["name"] <> ".ex") ->
         {:error, "a tool candidate must stage its module file #{job["name"]}.ex"}
 
@@ -431,7 +446,7 @@ defmodule CosmoHost.Forge do
   # dot-prefixed one: `.git/config` in a candidate would be read by the
   # host's own git in the staging repo.
   defp safe_path?(path) do
-    not String.contains?(path, ["..", <<0>>]) and
+    is_binary(path) and not String.contains?(path, ["..", <<0>>]) and
       Enum.all?(String.split(path, "/"), &(&1 != "" and not String.starts_with?(&1, ".")))
   end
 
@@ -458,12 +473,29 @@ defmodule CosmoHost.Forge do
   end
 
   defp do_discard(graph_id, metric) do
+    dir = staging_dir(graph_id)
+
     with {:ok, states} <- stage_states(graph_id),
-         :ok <- require_stage(states, "write") do
-      dir = staging_dir(graph_id)
+         :ok <- require_stage(states, "write"),
+         :ok <- kept_candidate(dir) do
       {:ok, _} = git(dir, ["reset", "--hard", "-q", "HEAD"])
       {:ok, _} = git(dir, ["clean", "-fdq"])
       settle_candidate(graph_id, metric, "discard")
+    end
+  end
+
+  # Git is only run in the candidate's own repo: in a directory without one
+  # it would act on whatever repository encloses the forge root.
+  defp candidate_repo(dir) do
+    if File.dir?(Path.join(dir, ".git")), do: :ok, else: {:error, "no candidate is staged"}
+  end
+
+  defp kept_candidate(dir) do
+    with :ok <- candidate_repo(dir),
+         {:ok, _} <- git(dir, ["rev-parse", "--verify", "-q", "HEAD"]) do
+      :ok
+    else
+      {:error, _} -> {:error, "no kept candidate to discard back to"}
     end
   end
 
@@ -471,7 +503,8 @@ defmodule CosmoHost.Forge do
     dir = staging_dir(graph_id)
 
     with {:ok, job} <- job_for(graph_id),
-         :ok <- Verifier.check_tree(dir) do
+         :ok <- Verifier.check_tree(dir),
+         :ok <- candidate_repo(dir) do
       if verdict == "keep" do
         {:ok, status} = git(dir, ["status", "--porcelain"])
 
@@ -976,14 +1009,29 @@ defmodule CosmoHost.Forge do
   defp do_promote_answer(graph_id, decision, note) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, row} <- registry_row(graph_id, job),
+         {:ok, shadow_refs} <- shadow_refs(decision, job, row),
          {:ok, copy} <- promotion_copy(decision, graph_id, job, row) do
       try do
-        answer_promotion(graph_id, decision, note, job, row, copy)
+        answer_promotion(graph_id, decision, note, job, row, {copy, shadow_refs})
       after
         if copy, do: File.rm_rf(copy)
       end
     end
   end
+
+  # The scored shadow outcomes an approval cites, read before the gate is
+  # consumed.
+  defp shadow_refs("approve", job, row) do
+    with {:ok, outcomes} <- Store.outcomes_for_artefact(job["name"]) do
+      {:ok,
+       outcomes
+       |> Enum.filter(&Outcome.scored?/1)
+       |> Enum.filter(&((&1["scored_at"] || "") >= (row["registered_at"] || "")))
+       |> Enum.map(&("ledger://receipts/" <> &1["outcome_id"]))}
+    end
+  end
+
+  defp shadow_refs(_decision, _job, _row), do: {:ok, []}
 
   # An approval is checked before the gate is consumed. A tool gets a
   # private copy written from the very bytes that were hashed, so what is
@@ -1005,24 +1053,11 @@ defmodule CosmoHost.Forge do
 
   defp promotion_copy(_decision, _graph_id, _job, _row), do: {:ok, nil}
 
-  defp write_file(path, content) do
-    with :ok <- File.mkdir_p(Path.dirname(path)), do: File.write(path, content)
-  end
-
   defp write_copy(name, entries) do
     suffix = :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower)
     copy = Path.join(promoted_root(), ".incoming-" <> name <> "-" <> suffix)
 
-    written =
-      Enum.reduce_while(entries, File.mkdir_p(copy), fn
-        {rel, content}, :ok ->
-          {:cont, write_file(Path.join(copy, rel), content)}
-
-        _entry, error ->
-          {:halt, error}
-      end)
-
-    case written do
+    case write_files(copy, entries) do
       :ok ->
         {:ok, copy}
 
@@ -1032,20 +1067,12 @@ defmodule CosmoHost.Forge do
     end
   end
 
-  defp answer_promotion(graph_id, decision, note, job, row, copy) do
+  defp answer_promotion(graph_id, decision, note, job, row, {copy, shadow_refs}) do
     node = stage_node(graph_id, "promote")
 
     case Harness.answer_gate(node, decision, note) do
       {:ok, _} ->
         if decision == "approve" do
-          {:ok, outcomes} = Store.outcomes_for_artefact(job["name"])
-
-          shadow_refs =
-            outcomes
-            |> Enum.filter(&Outcome.scored?/1)
-            |> Enum.filter(&((&1["scored_at"] || "") >= (row["registered_at"] || "")))
-            |> Enum.map(&("ledger://receipts/" <> &1["outcome_id"]))
-
           with {:ok, ref} <- answer_receipt_ref(node),
                {:ok, outcome} <-
                  record_stage_outcome(
@@ -1056,17 +1083,14 @@ defmodule CosmoHost.Forge do
                    "pass",
                    [ref | shadow_refs]
                  ),
-               :ok <- install_promoted(job, copy) do
-            now = CosmoHost.Continuum.iso_now()
-
-            :ok =
-              Store.upsert_registry(%{
-                row
-                | "state" => "promoted",
-                  "note" => "promoted through the gate over its shadow evidence",
-                  "updated_at" => now
-              })
-
+               :ok <- install_promoted(job, copy),
+               :ok <-
+                 Store.upsert_registry(%{
+                   row
+                   | "state" => "promoted",
+                     "note" => "promoted through the gate over its shadow evidence",
+                     "updated_at" => CosmoHost.Continuum.iso_now()
+                 }) do
             {:ok, _} = Harness.land(node, "ledger://receipts/" <> outcome["outcome_id"])
 
             {:ok,
