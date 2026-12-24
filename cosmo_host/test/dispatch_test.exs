@@ -258,6 +258,20 @@ defmodule CosmoHost.DispatchTest do
     assert why =~ "key"
     assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{~D[2026-12-24] => "y"})
     assert why =~ "key"
+    # Non-text values (pid/port/reference/function/tuple) are
+    # refused by name instead of crashing to_string/1 in rendering.
+    for bad_value <- [self(), make_ref(), fn -> 1 end, {:a, :b}, [self()]] do
+      assert {:error, why} =
+               Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => bad_value})
+
+      assert why =~ "not representable"
+    end
+
+    port = Port.open({:spawn, "true"}, [])
+
+    assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => port})
+    assert why =~ "not representable"
+    Port.close(port)
     # Non-binary documents degrade to error tuples, never raises.
     assert {:error, _} = Dispatch.canonicalize_result(123)
     assert {:error, _} = Dispatch.canonical_prompt_hash_result(123)

@@ -1300,5 +1300,13 @@ defmodule CosmoHost.Dispatch do
     end)
   end
 
+  # Values with no String.Chars rendering (pid/port/reference/
+  # function/tuple) would crash xml_field/xml_item's to_string/1
+  # fallback; refuse them by name so callers get {:error, _}.
+  defp check_value(value, what)
+       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value) or
+              is_tuple(value),
+       do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
   defp check_value(_value, _what), do: :ok
 end

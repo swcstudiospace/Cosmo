@@ -174,7 +174,7 @@ defmodule CosmoHost.KeptTools do
   defp outcome_name({:ok, _}), do: "ok"
   defp outcome_name(:ok), do: "ok"
   defp outcome_name(%{}), do: "ok"
-  defp outcome_name({:refused, _}), do: "refused"
+  defp outcome_name({:refused, _}), do: "error"
   defp outcome_name(_other), do: "error"
 
   # Exhaustive over every shape a served clause (or a forged
@@ -257,9 +257,11 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
-  # Drop the codepoints XML 1.0 cannot represent (mirrors
-  # Dispatch.check_representable/2's rule) so a fallback note is
-  # itself renderable.
+  # Drop/replace every codepoint outside the XML 1.0 Char
+  # production (#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] |
+  # [#x10000-#x10FFFF]) so a fallback note/attribute is itself
+  # renderable — including surrogates U+D800-U+DFFF arriving as
+  # CESU-8 bytes, which <<o::utf8>> otherwise passes through.
   defp xml_safe_text(s), do: xml_safe_text_chars(safe_to_string(s), "")
 
   # to_string/1 raises Protocol.UndefinedError for tuples/pids/etc.;
@@ -281,8 +283,14 @@ defmodule CosmoHost.KeptTools do
 
   defp xml_safe_text_chars(<<o::utf8, rest::binary>>, acc) do
     ch = <<o::utf8>>
-    repl = if (o < 0x20 and o not in [?\t, ?\n, ?\r]) or o in [0xFFFE, 0xFFFF], do: "?", else: ch
+    repl = if xml10_char?(o), do: ch, else: "?"
     xml_safe_text_chars(rest, acc <> repl)
+  end
+
+  # XML 1.0 Char production; excludes surrogates and >U+10FFFF.
+  defp xml10_char?(o) do
+    o in [0x9, 0xA, 0xD] or (o >= 0x20 and o <= 0xD7FF) or
+      (o >= 0xE000 and o <= 0xFFFD) or (o >= 0x10000 and o <= 0x10FFFF)
   end
 
   defp xml_safe_text_chars(<<_byte, rest::binary>>, acc), do: xml_safe_text_chars(rest, acc <> "?")
