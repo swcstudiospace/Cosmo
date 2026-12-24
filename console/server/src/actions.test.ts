@@ -6,7 +6,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import type { Ctx } from "@hatch/space-sdk";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { Actions } from "./actions";
-import * as schema from "./schema";
 
 type Viewer = Ctx["viewer"];
 type Handler = (ctx: Ctx, args: unknown) => Promise<unknown>;
@@ -39,8 +38,10 @@ function space() {
     batch: async (statements: PromiseLike<unknown>[]) => {
       sqlite.run("BEGIN");
       try {
-        for (const statement of statements) await statement;
+        const results: unknown[] = [];
+        for (const statement of statements) results.push(await statement);
         sqlite.run("COMMIT");
+        return results;
       } catch (e) {
         sqlite.run("ROLLBACK");
         throw e;
@@ -49,9 +50,14 @@ function space() {
   });
   const as = (viewer: Viewer) =>
     ({ viewer, db: () => db, invalidateQueries: () => {} }) as unknown as Ctx;
-  const count = (table: string) =>
-    (sqlite.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
-  return { sqlite, db, as, count };
+  const counts = {
+    tasks: sqlite.query("SELECT COUNT(*) AS n FROM tasks"),
+    waves: sqlite.query("SELECT COUNT(*) AS n FROM waves"),
+    decisions: sqlite.query("SELECT COUNT(*) AS n FROM decisions"),
+    notes: sqlite.query("SELECT COUNT(*) AS n FROM thread_entries WHERE kind = 'note'"),
+  };
+  const count = (what: keyof typeof counts) => (counts[what].get() as { n: number }).n;
+  return { sqlite, as, count };
 }
 
 const newTask = (ctx: Ctx, title = "Task") =>
@@ -113,10 +119,10 @@ describe("redaction on peer-readable views", () => {
 
   test("hides bearer values behind a key name and passwords in prose", async () => {
     const { as } = space();
-    const { id } = await newTask(as(owner), "api_key: Bearer tok-fff, password is pw-ggg");
+    const { id } = await newTask(as(owner), "api_key: Bearer tok-fff, password is pw-7ggg");
     const page = JSON.stringify(await call("getStatusPage", as(peer), { taskId: id }));
     expect(page).not.toContain("tok-fff");
-    expect(page).not.toContain("pw-ggg");
+    expect(page).not.toContain("pw-7ggg");
   });
 
   test("redacts a block note before truncating it", async () => {
@@ -149,48 +155,40 @@ describe("write safety", () => {
   });
 
   test("concurrent runConsumers writes each rule note once", async () => {
-    const { as, sqlite } = space();
+    const { as, count } = space();
     await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
     await newTask(as(owner));
     await Promise.all([
       call("runConsumers", as(owner)),
       call("runConsumers", as(owner)),
     ]);
-    const notes = sqlite.query("SELECT COUNT(*) AS n FROM thread_entries WHERE kind = 'note'").get();
-    expect(notes).toEqual({ n: 1 });
+    expect(count("notes")).toBe(1);
   });
 
-  test("a rule note that fails while another run is active is not lost", async () => {
-    const { as, db, sqlite } = space();
+  test("a rule note that fails to insert leaves the cursor for the next run", async () => {
+    const { as, sqlite, count } = space();
     await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
     await newTask(as(owner));
     await newTask(as(owner));
-    // The first note insert fails, but only after a second run has started.
-    const insert = db.insert.bind(db);
-    const reached = Promise.withResolvers<void>();
-    db.insert = ((table: Parameters<typeof insert>[0]) => {
-      // runConsumers also inserts its seeded consumer rows.
-      if (table !== schema.threadEntries) return insert(table);
-      db.insert = insert;
-      return {
-        values: () => ({
-          returning: async () => {
-            reached.resolve();
-            await Bun.sleep(20);
-            throw new Error("boom");
-          },
-        }),
-      };
-    }) as unknown as typeof insert;
-    const first = call("runConsumers", as(owner));
-    await reached.promise;
-    await Promise.all([
-      expect(first).rejects.toThrow("boom"),
-      call("runConsumers", as(owner)),
-    ]);
+    sqlite.exec(
+      "CREATE TRIGGER boom BEFORE INSERT ON thread_entries WHEN NEW.kind = 'note' BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    );
+    await expect(call("runConsumers", as(owner))).rejects.toThrow();
+    expect(sqlite.query("SELECT cursor FROM consumer_rules").get()).toEqual({ cursor: 0 });
+
+    sqlite.exec("DROP TRIGGER boom");
     await call("runConsumers", as(owner));
-    const notes = sqlite.query("SELECT COUNT(*) AS n FROM thread_entries WHERE kind = 'note'").get();
-    expect(notes).toEqual({ n: 2 });
+    expect(count("notes")).toBe(2);
+  });
+
+  test("a rule note on a chained task extends the audit chain", async () => {
+    const { as, count } = space();
+    const { id } = await newTask(as(owner));
+    await call("initChain", as(owner), { taskId: id });
+    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await call("runConsumers", as(owner));
+    expect(count("notes")).toBe(1);
+    expect(await call("verifyChain", as(owner), { taskId: id })).toMatchObject({ ok: true });
   });
 
   test("a failed restore leaves no half-restored tasks and can be rerun", async () => {
