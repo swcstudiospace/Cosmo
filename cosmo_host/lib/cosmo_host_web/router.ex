@@ -14,6 +14,15 @@ defmodule CosmoHostWeb.Router do
     plug :accepts, ["json"]
   end
 
+  pipeline :operator_api do
+    plug :accepts, ["json"]
+    plug CosmoHostWeb.Plugs.OperatorAuth
+  end
+
+  pipeline :operator_browser do
+    plug CosmoHostWeb.Plugs.OperatorAuth, mode: :browser
+  end
+
   pipeline :connector_api do
     plug :accepts, ["json"]
     plug CosmoHostWeb.Plugs.ConnectorAuth
@@ -23,6 +32,11 @@ defmodule CosmoHostWeb.Router do
     pipe_through :api
 
     get "/health", HealthController, :index
+  end
+
+  # Everything else on the JSON surface is operator-only (bearer token).
+  scope "/", CosmoHostWeb do
+    pipe_through :operator_api
 
     # The continuum surface (Wave 3): receipts, scenario driving,
     # on-demand reconciliation, node reads and the held/gated board.
@@ -70,19 +84,25 @@ defmodule CosmoHostWeb.Router do
   end
 
   scope "/", CosmoHostWeb do
-    pipe_through :browser
+    pipe_through [:browser, :operator_browser]
 
     # The console face (Wave 6): LiveViews over the host's own
     # surfaces — continuum, connections, harness, telemetry. The
     # Agent Tasks Space remains the programme's record; this face
     # is the product surface and is wired to nothing outside the
     # host.
-    live_session :console, layout: {CosmoHostWeb.Layouts, :console} do
+    live_session :console,
+      layout: {CosmoHostWeb.Layouts, :console},
+      on_mount: {CosmoHostWeb.Plugs.OperatorAuth, :require_operator} do
       live "/console", ContinuumLive
       live "/console/connections", ConnectionsLive
       live "/console/harness", HarnessLive
       live "/console/telemetry", TelemetryLive
     end
+  end
+
+  scope "/", CosmoHostWeb do
+    pipe_through :browser
 
     get "/", PageController, :home
   end

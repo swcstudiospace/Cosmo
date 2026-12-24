@@ -6,10 +6,9 @@ defmodule CosmoHostWeb.HarnessLive do
 
   Steering from this page goes through `CosmoHost.Harness` and
   nothing else: the face holds no state of its own and bypasses no
-  guard. The principal selector is the harness's own discipline
-  made visible — operator steers; a consumer principal is refused
-  by the harness and the refusal (ledgered there as GATE_REFUSAL)
-  is shown verbatim. Gate answers travel the relay leg the harness
+  guard. The console sits behind operator authentication, so it
+  always acts as the `operator` principal; refusals are shown
+  verbatim. Gate answers travel the relay leg the harness
   built (`Harness.answer_gate/4`): approve returns the node to its
   recorded origin, reject holds it.
   """
@@ -21,6 +20,7 @@ defmodule CosmoHostWeb.HarnessLive do
   alias CosmoHost.{Console, Harness}
 
   @refresh_ms 15_000
+  @operator [principal: "operator"]
 
   @impl true
   def mount(params, _session, socket) do
@@ -30,7 +30,6 @@ defmodule CosmoHostWeb.HarnessLive do
      socket
      |> assign(:active, :harness)
      |> assign(:page_title, "Harness · Cosmo Console")
-     |> assign(:principal, "operator")
      |> assign(:result, nil)
      |> load(params["graph"])}
   end
@@ -51,11 +50,6 @@ defmodule CosmoHostWeb.HarnessLive do
     {:noreply, push_patch(socket, to: "/console/harness?graph=" <> URI.encode_www_form(graph_id))}
   end
 
-  def handle_event("set_principal", %{"principal" => principal}, socket)
-      when principal in ["operator", "consumer"] do
-    {:noreply, assign(socket, :principal, principal)}
-  end
-
   def handle_event("propose", params, socket) do
     result =
       Harness.propose(
@@ -63,25 +57,24 @@ defmodule CosmoHostWeb.HarnessLive do
         blank(params["node_name"]),
         params["title"] || "",
         "console-face",
-        principal(socket)
+        @operator
       )
 
     {:noreply, socket |> report("propose", result) |> load(socket.assigns.selected)}
   end
 
   def handle_event("steer", %{"op" => op, "node_id" => node_id} = params, socket) do
-    opts = principal(socket)
     value = params["value"] || ""
 
     result =
       case op do
-        "activate" -> Harness.activate(node_id, opts)
-        "resume" -> Harness.resume(node_id, opts)
-        "repropose" -> Harness.repropose(node_id, value, opts)
-        "hold" -> Harness.hold(node_id, value, opts)
-        "block" -> Harness.block(node_id, value, opts)
-        "gate" -> Harness.gate(node_id, value, opts)
-        "land" -> Harness.land(node_id, value, opts)
+        "activate" -> Harness.activate(node_id, @operator)
+        "resume" -> Harness.resume(node_id, @operator)
+        "repropose" -> Harness.repropose(node_id, value, @operator)
+        "hold" -> Harness.hold(node_id, value, @operator)
+        "block" -> Harness.block(node_id, value, @operator)
+        "gate" -> Harness.gate(node_id, value, @operator)
+        "land" -> Harness.land(node_id, value, @operator)
         other -> {:error, "unknown operation: #{other}"}
       end
 
@@ -93,13 +86,11 @@ defmodule CosmoHostWeb.HarnessLive do
         %{"node_id" => node_id, "decision" => decision} = params,
         socket
       ) do
-    result = Harness.answer_gate(node_id, decision, params["note"] || "", principal(socket))
+    result = Harness.answer_gate(node_id, decision, params["note"] || "", @operator)
     {:noreply, socket |> report("answer_gate", result) |> load(socket.assigns.selected)}
   end
 
   # ------------------------------------------------------------------
-
-  defp principal(socket), do: [principal: socket.assigns.principal]
 
   defp blank(value), do: String.trim(value || "")
 
@@ -194,15 +185,6 @@ defmodule CosmoHostWeb.HarnessLive do
           through the HITL relay. LAND is two-layer evidence-guarded — an empty or
           unresolvable evidence ref is refused and the refusal is ledgered.
         </p>
-        <form phx-change="set_principal" class="cx-principal">
-          <label for="principal-select">acting principal</label>
-          <select id="principal-select" name="principal">
-            <option value="operator" selected={@principal == "operator"}>operator — may steer</option>
-            <option value="consumer" selected={@principal == "consumer"}>
-              consumer — refused (proof)
-            </option>
-          </select>
-        </form>
       </div>
 
       <.error_panel :if={@error} title="Harness reads unavailable —" reason={@error} />

@@ -31,7 +31,13 @@ defmodule CosmoHostWeb.ContinuumController do
   end
 
   def reconcile(conn, params) do
-    json(conn, Reconciler.reconcile_now(params["prefix"] || ""))
+    case Reconciler.reconcile_now(params["prefix"] || "") do
+      {:error, reason} ->
+        conn |> put_status(500) |> json(%{ok: false, error: inspect(reason)})
+
+      report ->
+        json(conn, report)
+    end
   end
 
   def node(conn, %{"node_id" => node_id}) do

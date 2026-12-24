@@ -38,7 +38,7 @@ defmodule CosmoHost.Forge.Verifier do
   planned leg passes — deterministic evidence disposes (§1.3.1).
   """
 
-  alias CosmoHost.Connections.Exec
+  alias CosmoHost.Forge.Sandbox
   alias CosmoHost.KeptTools
 
   @timeout_s 180
@@ -54,18 +54,17 @@ defmodule CosmoHost.Forge.Verifier do
 
       %{"verdict" => "pass" | "fail",
         "checks" => [%{"name" => _, "status" => "pass" | "fail", "detail" => _}],
-        "candidate_ref" => sha256 hex over the staged files,
+        "candidate_ref" => sha256 hex over the staged files, or nil,
         "metrics" => %{...}}   # measured numbers (test totals etc.)
+
+  Candidate code runs against a private copy of `dir`, never `dir`
+  itself. The tree is checked (`check_tree/1`) before every leg and
+  again after the last one. An unsafe tree stops the plan with a failing `candidate_tree`
+  check and no `candidate_ref`.
   """
   def verify_candidate(job, dir) do
     plan = job["verification_plan"] || []
-    kind = job["kind"]
-
-    checks =
-      Enum.map(plan, fn leg ->
-        run_leg(leg, kind, job, dir)
-      end)
-
+    checks = run_plan(plan, job["kind"], job, dir, [])
     verdict = if Enum.all?(checks, &(&1["status"] == "pass")), do: "pass", else: "fail"
 
     %{
@@ -81,42 +80,116 @@ defmodule CosmoHost.Forge.Verifier do
   metric source, §5.3): `{:ok, %{tests, failures}}` or an error.
   """
   def candidate_tests(dir) do
-    case run_runner(dir, "test") do
-      {:ok, result} ->
-        {:ok,
-         %{
-           "tests" => String.to_integer(result["tests"] || "0"),
-           "failures" => String.to_integer(result["failures"] || "0")
-         }}
-
-      {:error, _} = error ->
-        error
+    with :ok <- check_tree(dir),
+         run = run_runner(dir, "test"),
+         :ok <- check_tree(dir),
+         {:ok, result} <- run do
+      {:ok,
+       %{
+         "tests" => String.to_integer(result["tests"] || "0"),
+         "failures" => String.to_integer(result["failures"] || "0")
+       }}
     end
   end
 
-  @doc "Content hash over a staged candidate: sha256 of path-sorted `path <> content`."
+  @doc """
+  Content hash over a staged candidate: sha256 of path-sorted
+  `path <> content`. `nil` for an unsafe tree (`check_tree/1`): no
+  bytes of it are hashed.
+  """
   def candidate_ref(dir) do
-    dir
-    |> staged_files()
-    |> Enum.sort()
-    |> Enum.reduce(:crypto.hash_init(:sha256), fn file, acc ->
-      rel = Path.relative_to(file, dir)
-      :crypto.hash_update(acc, rel <> "\0" <> File.read!(file))
-    end)
-    |> :crypto.hash_final()
-    |> Base.encode16(case: :lower)
+    case staged_files(dir) do
+      {:ok, files} ->
+        files
+        |> Enum.reduce(:crypto.hash_init(:sha256), fn file, acc ->
+          rel = Path.relative_to(file, dir)
+          :crypto.hash_update(acc, rel <> "\0" <> File.read!(file))
+        end)
+        |> :crypto.hash_final()
+        |> Base.encode16(case: :lower)
+
+      {:error, _} ->
+        nil
+    end
   end
 
-  @doc "Every regular file staged under `dir` (the candidate's bytes)."
+  @doc """
+  `:ok` when `dir` holds only regular files and directories. A
+  symlink (or socket, pipe, device) anywhere under it, dot entries
+  included, is refused and never followed.
+  """
+  @spec check_tree(Path.t()) :: :ok | {:error, String.t()}
+  def check_tree(dir) do
+    with {:ok, _files} <- staged_files(dir), do: :ok
+  end
+
+  @doc """
+  Every regular file staged under `dir` (the candidate's bytes),
+  path-sorted, or why the tree is unsafe. Dot entries are checked but
+  are not part of the artefact. A missing `dir` holds no files.
+  """
+  @spec staged_files(Path.t()) :: {:ok, [Path.t()]} | {:error, String.t()}
   def staged_files(dir) do
-    if File.dir?(dir) do
-      dir
-      |> Path.join("**/*")
-      |> Path.wildcard()
-      |> Enum.filter(&File.regular?/1)
-      |> Enum.reject(&String.contains?(&1, "/.git/"))
-    else
-      []
+    case File.lstat(dir) do
+      {:ok, %File.Stat{type: :directory}} ->
+        with {:ok, files} <- walk(dir, dir, false, []), do: {:ok, Enum.sort(files)}
+
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:ok, %File.Stat{type: type}} ->
+        unsafe("the candidate directory is a #{type}")
+
+      {:error, reason} ->
+        unsafe("the candidate directory is unreadable (#{reason})")
+    end
+  end
+
+  defp walk(root, dir, hidden?, acc) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        Enum.reduce_while(names, {:ok, acc}, fn name, {:ok, acc} ->
+          hidden? = hidden? or String.starts_with?(name, ".")
+
+          case visit(root, Path.join(dir, name), hidden?, acc) do
+            {:ok, _} = ok -> {:cont, ok}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+
+      {:error, reason} ->
+        unsafe("#{relative(dir, root)} is unreadable (#{reason})")
+    end
+  end
+
+  defp visit(root, path, hidden?, acc) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :directory}} -> walk(root, path, hidden?, acc)
+      {:ok, %File.Stat{type: :regular}} -> {:ok, if(hidden?, do: acc, else: [path | acc])}
+      {:ok, %File.Stat{type: :symlink}} -> unsafe("#{relative(path, root)} is a symlink")
+      {:ok, _} -> unsafe("#{relative(path, root)} is not a regular file or directory")
+      {:error, reason} -> unsafe("#{relative(path, root)} is unreadable (#{reason})")
+    end
+  end
+
+  # Names are candidate-chosen bytes: inspect them into the reason.
+  defp relative(path, root), do: inspect(Path.relative_to(path, root))
+
+  defp unsafe(why), do: {:error, "unsafe candidate tree: " <> why}
+
+  # ------------------------------------------------------------------
+  # Plan
+
+  defp run_plan(plan, kind, job, dir, done) do
+    case {check_tree(dir), plan} do
+      {{:error, reason}, _} ->
+        Enum.reverse(done, [leg("candidate_tree", "fail", reason)])
+
+      {:ok, []} ->
+        Enum.reverse(done)
+
+      {:ok, [name | rest]} ->
+        run_plan(rest, kind, job, dir, [run_leg(name, kind, job, dir) | done])
     end
   end
 
@@ -140,9 +213,11 @@ defmodule CosmoHost.Forge.Verifier do
   end
 
   defp run_leg("secret_scan", _kind, _job, dir) do
+    # run_plan/5 has just checked the tree.
+    {:ok, files} = staged_files(dir)
+
     findings =
-      dir
-      |> staged_files()
+      files
       |> Enum.flat_map(fn file ->
         file
         |> File.read!()
@@ -158,9 +233,10 @@ defmodule CosmoHost.Forge.Verifier do
   end
 
   defp run_leg("supply_chain", _kind, _job, dir) do
+    {:ok, files} = staged_files(dir)
+
     problems =
-      dir
-      |> staged_files()
+      files
       |> Enum.filter(&String.ends_with?(&1, ".ex"))
       |> Enum.flat_map(fn file ->
         content = File.read!(file)
@@ -342,14 +418,90 @@ defmodule CosmoHost.Forge.Verifier do
 
   # ------------------------------------------------------------------
 
+  # The jail only ever sees a throwaway copy: whatever the candidate
+  # writes there (symlinks, git hooks) never reaches `dir`.
   defp run_runner(dir, mode) do
-    case Exec.cmd("elixir", [runner_path(), dir, mode], @timeout_s) do
+    name = "forge-jail-" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+    copy = Path.join(System.tmp_dir!(), name)
+
+    # Outside the `try`: a directory this call did not create is not removed.
+    File.mkdir!(copy)
+
+    try do
+      File.chmod!(copy, 0o700)
+
+      with :ok <- copy_tree(Path.expand(dir), copy), do: run_jailed(copy, mode)
+    after
+      remove_copy(copy)
+    end
+  end
+
+  # Copies `from` into the existing directory `to`, leaving out `.git`.
+  # Anything but a regular file or directory is refused, never followed.
+  defp copy_tree(from, to) do
+    case File.ls(from) do
+      {:ok, names} ->
+        Enum.reduce_while(names, :ok, fn
+          ".git", :ok ->
+            {:cont, :ok}
+
+          name, :ok ->
+            case copy_entry(Path.join(from, name), Path.join(to, name)) do
+              :ok -> {:cont, :ok}
+              error -> {:halt, error}
+            end
+        end)
+
+      {:error, reason} ->
+        unsafe("#{inspect(from)} is unreadable (#{reason})")
+    end
+  end
+
+  defp copy_entry(from, to) do
+    case File.lstat(from) do
+      {:ok, %File.Stat{type: :directory}} ->
+        File.mkdir!(to)
+        copy_tree(from, to)
+
+      {:ok, %File.Stat{type: :regular}} ->
+        File.cp!(from, to)
+
+      {:ok, %File.Stat{type: type}} ->
+        unsafe("#{inspect(from)} is a #{type}")
+
+      {:error, reason} ->
+        unsafe("#{inspect(from)} is unreadable (#{reason})")
+    end
+  end
+
+  defp remove_copy(copy) do
+    restore_access(copy)
+    File.rm_rf!(copy)
+  end
+
+  # The candidate may have revoked permissions on directories it made,
+  # which would stop the removal. Symlinks are not followed.
+  defp restore_access(path) do
+    with {:ok, %File.Stat{type: :directory}} <- File.lstat(path),
+         :ok <- File.chmod(path, 0o700),
+         {:ok, names} <- File.ls(path) do
+      Enum.each(names, &restore_access(Path.join(path, &1)))
+    end
+  end
+
+  defp run_jailed(dir, mode) do
+    runner = runner_path()
+
+    case Sandbox.run("elixir", [runner, dir, mode], dir, @timeout_s, ro_binds: [runner]) do
       {:ok, out} ->
         case parse_result(out) do
           %{"status" => "ok"} = result -> {:ok, result}
           %{"status" => "error"} = result -> {:error, result["error"] || "runner error"}
           _ -> {:error, "runner printed no FORGE_RESULT line"}
         end
+
+      {:error, :unavailable} ->
+        {:error, "sandbox unavailable"}
 
       {:error, e} ->
         {:error, "runner exit #{e.exit}: #{e.output}"}

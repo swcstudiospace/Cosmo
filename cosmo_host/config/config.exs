@@ -71,3 +71,7 @@ config :cosmo_host, CosmoHost.Connections,
 # in a file on the host (mode 600, generated on the host, never
 # printed); only its path lives in config. Absent file = no surface.
 config :cosmo_host, CosmoHost.ConnectorSurface, token_path: "~/.omega-host/connector-token"
+
+# The operator surface (JSON routes and console): same discipline;
+# `mix cosmo.operator_token` writes the file. Absent file = no surface.
+config :cosmo_host, CosmoHost.OperatorSurface, token_path: "~/.omega-host/operator-token"
