@@ -473,8 +473,8 @@ defmodule CosmoHost.SafeText do
     |> Enum.any?(fn token ->
       t =
         token
-        |> String.trim_leading("\"'([{=:")
-        |> String.trim_trailing("\")]}.,;:\"'")
+        |> String.replace(~r/\A["'\(\[\{=:]+/, "")
+        |> String.replace(~r/[\)\]\}\.,;:"']+\z/, "")
 
       byte_size(t) >= 32 and not benign_identifier_token?(t) and
         (distinct_count(t) >= 8 or (Regex.match?(~r/\d/, t) and Regex.match?(~r/[a-z]/, t)))
