@@ -10,4 +10,4 @@ untouched.
 One time-bomb test fixed: two certify-and-land cases compared a fixture
 timestamp against the wall clock and expired after 2026-12-24T01:00Z.
 
-Verified: `mix test` 418 passed.
+Verified: `mix test` (see the CI run on the PR for the pass count).

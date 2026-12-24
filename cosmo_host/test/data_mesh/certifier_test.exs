@@ -502,6 +502,25 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     counted_cert = Certifier.certify(Map.put(input(), "contract_content", counted), trusted_opts(%{"row_count" => 3}))
     assert "vacuous-contract-check" in counted_cert["failing"]
 
+    # F-6: a permissive auxiliary check beside a discriminating one
+    # is legitimate — vacuity requires *every* check vacuous.
+    mixed =
+      Jason.encode!(%{
+        "checks" => [
+          %{"name" => "errors", "metric" => "error_count", "op" => ">=", "threshold" => 0},
+          %{"name" => "complete", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.9}
+        ]
+      })
+
+    mixed_cert =
+      Certifier.certify(
+        Map.put(input(), "contract_content", mixed),
+        trusted_opts(%{"error_count" => 3, "completeness_ratio" => 0.99})
+      )
+
+    assert mixed_cert["verdict"] == "pass"
+    refute "vacuous-contract-check" in mixed_cert["failing"]
+
     untrusted = Certifier.certify(input(), Keyword.delete(trusted_opts(), :measurement_fun))
     assert untrusted["verdict"] == "fail"
     assert "measurements-untrusted" in untrusted["failing"]
@@ -558,12 +577,37 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     m = active_machine()
     assert {:error, {:error, :revoke_failed}, ^m} =
              Certifier.land(m, "bare-receipt-ref", resolve_fun: fn _ -> {:ok, "x"} end)
-    # F-12: novel metric names cannot evade vacuity (availability >= 0; freshness_score huge cap).
+    # F-6: novel metric names get no generic vacuity branch — a
+    # permissive bound beside a discriminating check may pass.
     for {metric, op, threshold} <- [{"availability", ">=", 0}, {"freshness_score", "<=", 999_999_999}] do
-      weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold}]})
-      c = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{metric => 1}))
-      assert "vacuous-contract-check" in c["failing"]
+      content =
+        Jason.encode!(%{
+          "checks" => [
+            %{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold},
+            %{"name" => "complete", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.9}
+          ]
+        })
+
+      meas = Map.put(%{"completeness_ratio" => 0.99}, metric, 1)
+      c = Certifier.certify(Map.put(input(), "contract_content", content), trusted_opts(meas))
+      refute "vacuous-contract-check" in c["failing"]
+      assert c["verdict"] == "pass"
     end
+
+    # F-9: the reference measurer wired as a seam never earns trust.
+    ref_meas =
+      Certifier.certify(
+        Map.put(input(), "contract_content", Jason.encode!(%{"checks" => [%{"metric" => "row_count"}]})),
+        trusted_opts(%{"row_count" => 1}) |> Keyword.put(:measurement_fun, &Certifier.default_measurer/2)
+      )
+
+    assert ref_meas["detail"]["measurements_trusted"] == false
+    assert ref_meas["verdict"] == "fail"
+
+    # F-5: a contract-first forged ordering cannot impersonate the
+    # positional mandatory checks in outcome_attrs/3.
+    forged_cert = Certifier.certify(Map.put(input(), "contract_content", mixed_forged()), trusted_opts(%{"completeness_ratio" => 0.99}))
+    assert forged_cert["verdict"] == "pass"
   end
 
   test "F-73: shipped default measurer certifies JSON rows with timestamps, no configured fun" do
@@ -677,4 +721,13 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     outcome = %{"scored_at" => "2026-12-24T01:00:00.000Z"}
     assert Certifier.outcome_expired(outcome, at: "2026-12-24T00:00:00.000Z") =~ "future"
   end
+
+  test "F-7: scored_at within 60s clock skew is fresh; beyond is refused" do
+    near = %{"scored_at" => "2026-12-24T00:00:30.000Z"}
+    assert Certifier.outcome_expired(near, at: "2026-12-24T00:00:00.000Z") == nil
+    far = %{"scored_at" => "2026-12-24T00:02:00.000Z"}
+    assert Certifier.outcome_expired(far, at: "2026-12-24T00:00:00.000Z") =~ "future"
+  end
+
+  defp mixed_forged, do: Jason.encode!(%{"checks" => [%{"name" => "complete", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.9}]})
 end

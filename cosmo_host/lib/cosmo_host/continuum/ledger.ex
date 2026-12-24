@@ -41,7 +41,8 @@ defmodule CosmoHost.Continuum.Ledger do
 
     case File.read(expanded) do
       {:ok, contents} -> {:ok, String.trim(contents)}
-      {:error, reason} -> {:error, {:password_read_failed, reason, expanded}}
+      # F-10: never leak the absolute password-file path to callers/logs.
+      {:error, reason} -> {:error, {:password_read_failed, reason}}
     end
   end
 

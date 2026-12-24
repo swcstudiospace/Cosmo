@@ -234,13 +234,11 @@ defmodule CosmoHost.DataMesh.Registry do
 
   defp registrar_token_ok?(_), do: false
 
-  defp secure_compare(a, b) do
-    da = :crypto.hash(:sha256, a)
-    db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
-  rescue
-    _ -> false
-  end
+  # F-3: single shared constant-time comparison (Certifier), length-checked.
+  defp secure_compare(a, b) when is_binary(a) and is_binary(b),
+    do: CosmoHost.DataMesh.Certifier.secure_compare(a, b)
+
+  defp secure_compare(_, _), do: false
 
   # F-22: the owner string is not a credential (it is stored and
   # returned by fetch_product/1), so owner-only authorization never
