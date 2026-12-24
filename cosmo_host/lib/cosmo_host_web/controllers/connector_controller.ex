@@ -46,7 +46,11 @@ defmodule CosmoHostWeb.ConnectorController do
     if KeptTools.error_envelope?(envelope) do
       conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
     else
-      conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
+      # A non-envelope map error is a contract breach by the
+      # caller (KeptTools always envelopes or refuses in plain
+      # binary): unexpected shape, 500 like the {:ok, _} branch —
+      # but SafeText.reason/1 still surfaces a safe detail field.
+      conn |> put_status(500) |> json(%{ok: false, error: SafeText.reason(envelope)})
     end
   end
 

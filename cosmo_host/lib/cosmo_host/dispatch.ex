@@ -586,7 +586,11 @@ defmodule CosmoHost.Dispatch do
 
   @doc """
   Canonical XML (C14N 1.0, without comments) for the hook
-  documents' subset: no namespaces, no DTD. Attributes sorted by
+  documents' subset: no namespaces, no DTD. Namespaced input is
+  outside that subset: it renders in this port's expanded
+  `{uri}local` form, which is not provider-compatible C14N, so
+  its hash must not be expected to match a real C14N
+  implementation. Attributes sorted by
   name, empty elements expanded, CDATA rendered as escaped text,
   text/attribute escaping per the C14N spec. Returns
   `{:ok, canonical}` or `{:error, reason}`.
@@ -767,17 +771,38 @@ defmodule CosmoHost.Dispatch do
   # untouched (a declaration is prepended before them instead).
   defp xml_declaration?(text) do
     case text do
+      "<?xml?>" <> _rest -> true
       "<?xml" <> <<c, _rest::binary>> when c in [?\s, ?\t, ?\n, ?\r] -> true
       _ -> false
     end
   end
 
+  # Split a declaration at the first "?>" outside quoted literals:
+  # a "?>" inside an encoding="..." value must not truncate the
+  # declaration (that desync let check_utf8_only see a shorter,
+  # different encoding than xmerl later decoded the prolog with).
+  defp xml_decl_split(text), do: decl_split_scan(text, text, 0, nil)
+
+  defp decl_split_scan(<<>>, _orig, _idx, _quote), do: nil
+
+  defp decl_split_scan(rest, orig, idx, nil) do
+    if binary_prefix?(rest, "?>") do
+      {binary_part(orig, 0, idx), binary_part(orig, idx + 2, byte_size(orig) - idx - 2)}
+    else
+      <<c, tail::binary>> = rest
+      decl_split_scan(tail, orig, idx + 1, if(c in [?', ?"], do: c, else: nil))
+    end
+  end
+
+  defp decl_split_scan(<<c, tail::binary>>, orig, idx, quote),
+    do: decl_split_scan(tail, orig, idx + 1, if(c == quote, do: nil, else: quote))
+
   defp normalize_xml_declaration(doc) do
     trimmed = String.trim_leading(doc)
 
     if xml_declaration?(trimmed) do
-      case String.split(trimmed, "?>", parts: 2) do
-        [decl, rest] ->
+      case xml_decl_split(trimmed) do
+        {decl, rest} ->
           if Regex.match?(~r/encoding\s*=/i, decl) do
             decl <> "?>" <> rest
           else
@@ -833,14 +858,14 @@ defmodule CosmoHost.Dispatch do
             if xml_declaration?(trimmed) do
               # Only the declaration itself (up to "?>"): an
               # encoding="..." later in the body is not a declaration.
-              case String.split(trimmed, "?>", parts: 2) do
-                [decl, _rest] ->
+              case xml_decl_split(trimmed) do
+                {decl, _rest} ->
                   case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, decl) do
                     [_, enc] -> enc |> String.trim() |> String.downcase()
                     _ -> nil
                   end
 
-                _ ->
+                nil ->
                   nil
               end
             end
@@ -880,10 +905,29 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp dangerous_declaration?(decl) do
-    Regex.match?(~r/<!\s*ENTITY\b/is, decl) or
-      Regex.match?(~r/<!\s*DOCTYPE\b[^>\[]*\b(?:SYSTEM|PUBLIC)\b/is, decl) or
-      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, decl)
+    # Match on the declaration with quoted literals removed: a
+    # ">" (or "[") inside quotes must not stop the SYSTEM/PUBLIC
+    # or subset scan short (`[^>]`/`[^>\[]` were quote-fragile),
+    # and a SYSTEM/"[" inside a quoted literal is not a keyword.
+    stripped = strip_quoted_literals(decl)
+
+    Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
+      Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
+      Regex.match?(~r/<!\s*DOCTYPE\b.*\[/is, stripped)
   end
+
+  defp strip_quoted_literals(binary), do: strip_quoted_literals(binary, nil, [])
+  defp strip_quoted_literals(<<>>, _quote, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp strip_quoted_literals(<<c, tail::binary>>, nil, acc) when c in [?', ?"],
+    do: strip_quoted_literals(tail, c, [c | acc])
+
+  defp strip_quoted_literals(<<c, tail::binary>>, quote, acc) when not is_nil(quote) do
+    if c == quote, do: strip_quoted_literals(tail, nil, [c | acc]), else: strip_quoted_literals(tail, quote, acc)
+  end
+
+  defp strip_quoted_literals(<<c, tail::binary>>, nil, acc),
+    do: strip_quoted_literals(tail, nil, [c | acc])
 
   # True if text contains a dangerous <!...> declaration (see
   # dangerous_declaration?/1); harmless plain DOCTYPEs pass.
@@ -927,38 +971,65 @@ defmodule CosmoHost.Dispatch do
   # let a CDATA opener inside a comment swallow a real DOCTYPE
   # up to a later CDATA close). Fail closed on unterminated tokens.
   defp epilog_scan(rest) do
-    tokens = [{"<!--", "-->"}, {"<![CDATA[", "]]>"}, {"<?", "?>"}]
+    case :binary.match(rest, "<") do
+      :nomatch ->
+        false
 
-    nearest =
-      tokens
-      |> Enum.map(fn {open, close} ->
-        case :binary.match(rest, open) do
-          :nomatch -> nil
-          {idx, _len} -> {idx, open, close}
-        end
-      end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.min_by(fn {idx, _open, _close} -> idx end, fn -> nil end)
+      {idx, _len} ->
+        tail = binary_part(rest, idx, byte_size(rest) - idx)
 
-    case nearest do
-      nil ->
-        dangerous_in?(rest)
+        cond do
+          binary_prefix?(tail, "<!--") ->
+            skip_epilog(tail, "-->")
 
-      {idx, _open, close} ->
-        before = binary_part(rest, 0, idx)
+          binary_prefix?(tail, "<![CDATA[") ->
+            skip_epilog(tail, "]]>")
 
-        if dangerous_in?(before) do
-          true
-        else
-          tail = binary_part(rest, idx, byte_size(rest) - idx)
+          binary_prefix?(tail, "<?") ->
+            skip_epilog(tail, "?>")
 
-          case skip_to(tail, close) do
-            {:ok, next} -> epilog_scan(next)
-            :unterminated -> true
-          end
+          binary_prefix?(tail, "<!") ->
+            case declaration_end(tail) do
+              nil ->
+                true
+
+              len ->
+                decl = binary_part(tail, 0, len)
+                dangerous_declaration?(decl) or epilog_scan(binary_part(tail, len, byte_size(tail) - len))
+            end
+
+          true ->
+            # A tag: skip to its ">" outside quoted attribute
+            # values, so a "<?" (or "<!") inside an attribute
+            # value cannot swallow a following real declaration
+            # into a PI skip.
+            case tag_end(tail) do
+              nil -> true
+              len -> epilog_scan(binary_part(tail, len, byte_size(tail) - len))
+            end
         end
     end
   end
+
+  defp skip_epilog(tail, close) do
+    case skip_to(tail, close) do
+      {:ok, next} -> epilog_scan(next)
+      :unterminated -> true
+    end
+  end
+
+  defp tag_end(binary), do: tag_end(binary, 0, nil)
+  defp tag_end(<<>>, _idx, _quote), do: nil
+
+  defp tag_end(<<c, tail::binary>>, idx, nil) when c in [?', ?"],
+    do: tag_end(tail, idx + 1, c)
+
+  defp tag_end(<<c, tail::binary>>, idx, quote) when not is_nil(quote) do
+    if c == quote, do: tag_end(tail, idx + 1, nil), else: tag_end(tail, idx + 1, quote)
+  end
+
+  defp tag_end(<<c, tail::binary>>, idx, nil) when c == ?>, do: idx + 1
+  defp tag_end(<<_c, tail::binary>>, idx, nil), do: tag_end(tail, idx + 1, nil)
 
   defp prolog_declarations(doc), do: prolog_declarations(doc, [])
 
@@ -1101,7 +1172,7 @@ defmodule CosmoHost.Dispatch do
   defp qualified_name({uri, local}) do
     uri_s = qname_component(uri)
     local_s = qname_component(local)
-    if uri_s == "" or uri_s == "nil", do: local_s, else: if(local_s == "", do: uri_s, else: "{#{uri_s}}#{local_s}")
+    if uri_s == "", do: local_s, else: if(local_s == "", do: uri_s, else: "{#{uri_s}}#{local_s}")
   end
 
   defp qualified_name({uri, local, prefix}) do
@@ -1111,7 +1182,7 @@ defmodule CosmoHost.Dispatch do
 
     cond do
       p == "" -> qualified_name({uri, local})
-      uri_s in ["", "nil"] -> "#{p}:#{l}"
+      uri_s == "" -> "#{p}:#{l}"
       true -> "{#{uri_s}}#{p}:#{l}"
     end
   end
@@ -1254,6 +1325,9 @@ defmodule CosmoHost.Dispatch do
       error -> error
     end
   end
+
+  # nil renders empty (pre-W4 to_string(nil) == ""), not "nil".
+  defp envelope_text(nil, what), do: envelope_text("", what)
 
   defp envelope_text(value, what) when is_atom(value),
     do: envelope_text(Atom.to_string(value), what)
@@ -1595,10 +1669,10 @@ defmodule CosmoHost.Dispatch do
 
   defp check_value(value, what) when is_list(value), do: check_list_value(value, what, 0)
 
-  # Printable charlists render as strings on both twins (see
-  # CosmoHost.KeptTools.jsonable/1); any other integer list —
-  # including codepoints >255, negatives, or control codes —
-  # stays a numeric array and is validated element-wise above.
+  # Lists validate element-wise and render as numeric arrays on
+  # both twins (see CosmoHost.KeptTools.jsonable/1), including
+  # printable charlists: charlist-as-string applies to keys
+  # only (check_key/2, field_name/1), never to values.
   defp charlist_string?([]), do: false
   defp charlist_string?(value) when is_list(value), do: charlist_string?(value, 0)
   defp charlist_string?([], _n), do: true

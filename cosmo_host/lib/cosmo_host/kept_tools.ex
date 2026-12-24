@@ -76,8 +76,8 @@ defmodule CosmoHost.KeptTools do
   def tools, do: @tools
 
   @doc "True only for the exact success envelope `%{\"tool\", \"ok\" => true, \"result\", \"xml\"}`."
-  def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => _result, "xml" => xml} = envelope)
-      when is_binary(tool) and is_binary(xml),
+  def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = envelope)
+      when is_binary(tool) and is_binary(xml) and is_map(result),
       do: map_size(envelope) == 4
 
   def ok_envelope?(_other), do: false
@@ -211,7 +211,12 @@ defmodule CosmoHost.KeptTools do
   # enveloped error instead of a FunctionClauseError crash.
   defp envelope(tool, {:ok, result}) do
     tool = safe_tool_text(tool)
-    result = safe_jsonable(result)
+    # Envelope contract: `result` is always a map (the shape
+    # ok_envelope?/1 and the conformance helper both pin). A
+    # served/promoted tool returning a bare scalar/list has it
+    # wrapped under "value" rather than shipping a scalar result
+    # controllers would reject as a non-envelope.
+    result = result |> safe_jsonable() |> wrap_non_map_result()
     # Envelope contract is exactly %{"tool","ok","result","xml"}:
     # result fields are never merged to the top level (they would
     # collide with envelope keys, leak inconsistently, and bloat
@@ -380,6 +385,9 @@ defmodule CosmoHost.KeptTools do
   # choke point itself.
   # Error sanitization is the shared CosmoHost.SafeText.reason/1.
 
+  defp wrap_non_map_result(result) when is_map(result), do: result
+  defp wrap_non_map_result(result), do: %{"value" => result}
+
   defp literal_tool_envelope(tool, ok, note) do
     # ok is always a boolean from envelope/2 callers; render
     # "unknown" (typed string) rather than a misleading "false"
@@ -396,7 +404,7 @@ defmodule CosmoHost.KeptTools do
     dispatch_id = literal_dispatch_id()
     seq = System.unique_integer([:positive, :monotonic])
 
-    ~s(<event class="#{xml_attr(tool)}" dispatch_id="#{dispatch_id}" seq="#{seq}" author="omega-host">) <>
+    ~s(<event class="#{xml_attr(tool)}" dispatch_id="#{dispatch_id}" seq="#{seq}" author="omega-host" ts="#{xml_attr(CosmoHost.Dispatch.now_iso())}">) <>
       ~s(<field name="ok" type="#{ok_type}">#{ok_str}</field>) <>
       ~s(<field name="note" type="string">#{xml_text(note)}</field></event>)
   end
@@ -492,14 +500,12 @@ defmodule CosmoHost.KeptTools do
       else: candidate
   end
 
-  # A printable charlist is a string in both twins: Dispatch's
-  # xml_field/xml_item render it type="string" via List.to_string/1,
-  # so jsonable/1 must not diverge by emitting a list of numbers.
-  # Non-printable integer lists (byte arrays, control codes) stay
-  # numeric arrays on both sides.
-  # Lists stay numeric arrays (pre-W4): [104, 105] is indistinguishable
-  # from ~c"hi", and byte/codepoint arrays in printable range must not
-  # change type to string. Charlist stringification applies to keys only.
+  # Values: lists stay numeric arrays on both twins (pre-W4),
+  # including printable charlists — [104, 105] is indistinguishable
+  # from ~c"hi", and Dispatch.xml_field/1 renders every list
+  # type="array", so jsonable/1 must not diverge into a string.
+  # (Dispatch.check_value/2 likewise validates lists elementwise;
+  # its charlist_string?/1 applies to keys only, as here.)
   def jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
   def jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
 

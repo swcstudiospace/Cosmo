@@ -9,9 +9,14 @@ defmodule CosmoHost.SafeText do
   `{:refused, _}` unwrapping) within depth/size bounds — so
   pre-W4 diagnostics like `{:error, "dispatch: …"}` or keyword
   lists stay legible instead of collapsing to `"tool error"`.
-  Maps and non-exception structs still collapse (their keys are
-  not a proven text allowlist), as does any composite containing
-  an unsafe leaf (pid/port/ref/function/map/struct): those log
+  A plain map error renders only its diagnostic field
+  (`detail`/`error`/`message`/`reason`, string or atom key)
+  when that field is a safe binary/atom — map-shaped errors
+  from internal/forged/harness ops keep their detail instead
+  of collapsing indistinguishably. All other maps, non-exception
+  structs, a map whose diagnostic field is present but unsafe
+  or empty, and any composite containing an unsafe leaf
+  (pid/port/ref/function/map/struct) still collapse: those log
   by shape only, never by content, and render as `"tool error"`.
   """
 
@@ -102,8 +107,11 @@ defmodule CosmoHost.SafeText do
   atoms and exceptions keep their (truncated) text, as do
   tuple/list composites whose leaves are all such safe values
   (`{:error, inner}`/`{:refused, inner}` unwrap to `inner`).
-  Maps, non-exception structs, and composites with any unsafe
-  leaf collapse to `"tool error"` without rendering content.
+  A plain map renders only a safe `detail`/`error`/`message`/
+  `reason` field (string or atom key, binary/atom value);
+  other maps, non-exception structs, and composites with any
+  unsafe leaf collapse to `"tool error"` without rendering
+  content.
   """
   def reason(reason) when is_binary(reason), do: bounded_text(reason)
 
@@ -147,7 +155,54 @@ defmodule CosmoHost.SafeText do
     end
   end
 
+  # Plain maps (structs handled above): render a safe diagnostic
+  # field only. A present-but-unsafe/empty diagnostic field, or
+  # no diagnostic field at all, collapses closed — other fields
+  # are never cherry-picked by content.
+  def reason(%{} = reason) do
+    case map_diagnostic(reason) do
+      {:ok, text} -> text
+      :unsafe -> unsafe(reason)
+    end
+  end
+
   def reason(reason), do: unsafe(reason)
+
+  @diagnostic_keys ["detail", :detail, "error", :error, "message", :message, "reason", :reason]
+
+  defp map_diagnostic(map) do
+    Enum.find_value(@diagnostic_keys, :unsafe, fn key ->
+      case map do
+        %{^key => value} when is_binary(value) or is_atom(value) ->
+          # Atom.to_string(nil) is "nil" and "" renders empty;
+          # both are non-diagnostics, so fall through to :unsafe
+          # via the empty check in bounded_diagnostic/1.
+          bounded_diagnostic(value)
+
+        %{^key => _value} ->
+          :unsafe
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp bounded_diagnostic(value) when is_atom(value) and not is_nil(value) and not is_boolean(value) do
+    case value |> Atom.to_string() |> bounded_text() do
+      "" -> :unsafe
+      text -> {:ok, text}
+    end
+  end
+
+  defp bounded_diagnostic(value) when is_binary(value) do
+    case bounded_text(value) do
+      "" -> :unsafe
+      text -> {:ok, text}
+    end
+  end
+
+  defp bounded_diagnostic(_value), do: :unsafe
 
   # A composite is renderable only if every leaf is a safe reason
   # (bounded, shallow, small); one unsafe leaf fails the whole
@@ -188,6 +243,13 @@ defmodule CosmoHost.SafeText do
       end
     else
       :unsafe
+    end
+  end
+
+  defp render_safe(%{} = term, _depth, budget) do
+    case map_diagnostic(term) do
+      {:ok, text} -> bounded_leaf(text, budget)
+      :unsafe -> :unsafe
     end
   end
 

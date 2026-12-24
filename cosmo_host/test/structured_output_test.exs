@@ -278,12 +278,12 @@ defmodule CosmoHost.StructuredOutputTest do
   end
 
   test "SafeText collapses unsafe composites but renders all-safe tuple/list/keyword reasons" do
-    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
     assert CosmoHost.SafeText.reason(%{"pid" => self()}) == "tool error"
     assert CosmoHost.SafeText.reason(["a" | "b"]) == "tool error"
     # One unsafe leaf fails the whole composite closed.
     assert CosmoHost.SafeText.reason({:some, self()}) == "tool error"
-    assert CosmoHost.SafeText.reason([%{"detail" => "boom"}]) == "tool error"
+    assert CosmoHost.SafeText.reason([%{"detail" => "boom"}]) == "boom"
     # All-safe composites keep their diagnostics (pre-W4 legibility).
     assert CosmoHost.SafeText.reason({:some, "tuple detail"}) == "some: tuple detail"
     assert CosmoHost.SafeText.reason({:error, "dispatch: boom"}) == "dispatch: boom"
@@ -346,10 +346,13 @@ defmodule CosmoHost.StructuredOutputTest do
     assert is_binary(Jason.encode!(envelope))
   end
 
-  test "SafeText collapses a large all-safe error map over the cumulative budget" do
+  test "SafeText collapses a large error map without a diagnostic field, renders a safe detail" do
     huge = Map.new(1..500, fn n -> {"k#{n}", "v#{n}"} end)
     assert CosmoHost.SafeText.reason(huge) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
+    assert CosmoHost.SafeText.reason(%{"detail" => self()}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"other" => "boom"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{detail: :boom}) == "boom"
   end
 
   defmodule RaisingMessageError do
@@ -482,7 +485,7 @@ defmodule CosmoHost.StructuredOutputTest do
   test "SafeText fails closed on {:ok, pid} and {:error, map} reasons" do
     assert CosmoHost.SafeText.reason({:ok, self()}) == "tool error"
     assert CosmoHost.SafeText.reason({:ok, "done"}) == "ok: done"
-    assert CosmoHost.SafeText.reason({:error, %{"detail" => "boom"}}) == "tool error"
+    assert CosmoHost.SafeText.reason({:error, %{"detail" => "boom"}}) == "boom"
   end
 
   # F-5: a non-binary correlation value must not escape run/2 unshaped.
@@ -493,5 +496,11 @@ defmodule CosmoHost.StructuredOutputTest do
       assert is_binary(Jason.encode!(envelope))
       assert {:error, _} = KeptTools.run("mob_device_list", %{"correlation" => correlation})
     end
+  end
+
+  test "ok_envelope? requires a map result (scalar results are wrapped by envelope/2)" do
+    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => "scalar", "xml" => "<e/>"})
+    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => nil, "xml" => "<e/>"})
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}, "xml" => "<e/>"})
   end
 end

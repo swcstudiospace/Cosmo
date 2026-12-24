@@ -123,7 +123,7 @@ defmodule CosmoHostWeb.HarnessController do
         if KeptTools.error_envelope?(envelope) do
           conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
         else
-          conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
+          conn |> put_status(500) |> json(%{ok: false, error: SafeText.reason(envelope)})
         end
 
       {:error, reason} ->

@@ -244,6 +244,43 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, _} = Dispatch.canonicalize_result(conditional)
   end
 
+  test "canonicalize refuses DOCTYPE external/subset hidden behind a quoted >" do
+    ext = ~s(<!DOCTYPE prompt "a>b" SYSTEM "file:///etc/passwd"><prompt/>)
+    assert {:error, why} = Dispatch.canonicalize_result(ext)
+    assert why =~ "external entity forbidden"
+
+    subset = ~s(<!DOCTYPE prompt "a>" [%ext;]><prompt/>)
+    assert {:error, why2} = Dispatch.canonicalize_result(subset)
+    assert why2 =~ "external entity forbidden"
+  end
+
+  test "canonicalize quote-aware declaration split cannot hide a non-UTF-8 encoding" do
+    payload = ~s(<?xml version="1.0" encoding="UTF-8?>x" encoding="UTF-16"?><prompt/>)
+    assert {:error, why} = Dispatch.canonicalize_result(payload)
+    assert why =~ "is not UTF-8"
+    # Bare <?xml?> is the single declaration (invalid: no version), never double-prefixed.
+    assert {:error, _} = Dispatch.canonicalize_result("<?xml?><prompt/>")
+  end
+
+  test "canonicalize a PI opener inside a quoted attribute cannot swallow an epilog DOCTYPE" do
+    payload = ~s(<root a="<?">x</root><!DOCTYPE prompt SYSTEM "file:///etc/passwd">)
+    assert {:error, why} = Dispatch.canonicalize_result(payload)
+    assert why =~ "external entity forbidden"
+  end
+
+  test "canonicalize a \"nil\" namespace URI stays distinct from no namespace" do
+    canonical = Dispatch.canonicalize(~s(<prompt xmlns:ns="nil"><ns:raw>x</ns:raw></prompt>))
+    assert canonical =~ "{nil}"
+    refute canonical == Dispatch.canonicalize(~s(<prompt><raw>x</raw></prompt>))
+  end
+
+  test "xml_event_envelope nil class renders empty, not \"nil\"" do
+    assert {:ok, xml} =
+             Dispatch.xml_event_envelope("d1", nil, "a", 1, "2026-01-01T00:00:00+11:00", %{"note" => "n"})
+
+    assert xml =~ ~s(class="")
+  end
+
   test "event envelope with entity-like payload text still renders escaped (parse_ok strict)" do
     assert {:ok, env} =
              Dispatch.xml_event_envelope(
