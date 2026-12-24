@@ -64,8 +64,6 @@ defmodule CosmoHost.Dispatch do
   @roster_seats ["ember", "wonder", "haiku", "spark"]
   @caller "operator"
   @contract_version "1.0.0"
-  @lock_timeout_ms 30_000
-  @lock_attempts 3
 
   def max_in_flight, do: @max_in_flight
   def max_per_hour, do: @max_per_hour
@@ -118,54 +116,15 @@ defmodule CosmoHost.Dispatch do
   end
 
   # The dedupe check and both bounds are read, then written: originations run
-  # one at a time across the cluster (every node connected at acquisition
-  # participates in the lock, not only this node), so concurrent callers
-  # cannot both pass them. The node list is a snapshot re-read on each
-  # acquisition attempt; a node that connects mid-section is not in that
-  # attempt's quorum (accepted residual race, strictly safer than no lock).
-  # The critical section performs slow ledger reads/writes, which can
-  # outlast the default 5s lock-acquisition timeout, so acquisition uses an
-  # explicit timeout and retries an :aborted outcome before returning an
-  # error tuple — callers only ever see {:ok, _} / {:error, _}. :aborted
-  # means the locked fun never ran, so a retry cannot duplicate the
-  # origination; after the last attempt the error is safe to retry
-  # externally with the same idempotency key (dedupe returns the original).
-  # No re-entry: the critical section only calls Ledger reads/writes and
-  # Telemetry.record (via note/3), none of which call originate/3 — and
-  # do_originate/3 refuses a nested call in the same process immediately
-  # instead of deadlocking on the non-reentrant :global lock.
+  # one at a time on this node, so concurrent callers cannot both pass them.
+  # A `:global` lock id is {resource, requester}: each caller requests the one
+  # resource as itself, so callers queue for it rather than share it.
   defp do_originate(seat, task, idem) do
-    if Process.get({__MODULE__, :originating}) do
-      {:error,
-       "dispatch: nested origination in the same process refused — no work order was originated"}
-    else
-      Process.put({__MODULE__, :originating}, true)
-
-      try do
-        originate_with_lock(@lock_attempts, fn -> originate_exclusively(seat, task, idem) end)
-      after
-        Process.delete({__MODULE__, :originating})
-      end
-    end
-  end
-
-  defp originate_with_lock(attempts_left, fun) do
-    case :global.trans(__MODULE__, fun, lock_nodes(Node.list()), @lock_timeout_ms) do
-      :aborted when attempts_left > 1 ->
-        originate_with_lock(attempts_left - 1, fun)
-
-      :aborted ->
-        {:error,
-         "dispatch: could not acquire the origination lock — no work order was originated; retrying with the same idempotency_key is safe"}
-
-      result ->
-        result
-    end
-  end
-
-  @doc false
-  def lock_nodes(peers) do
-    Enum.uniq([node() | peers])
+    :global.trans(
+      {__MODULE__, self()},
+      fn -> originate_exclusively(seat, task, idem) end,
+      [node()]
+    )
   end
 
   defp originate_exclusively(seat, task, idem) do
@@ -330,15 +289,12 @@ defmodule CosmoHost.Dispatch do
   # ------------------------------------------------------------------
   # Plane ledger writes (provider store.py / events.py, replicated)
 
-  # Explicit column list (the 16 columns of store.py's dispatch_to_row /
-  # load_cache, in the same order): Databend binds by name, so a reordered
-  # or extended table fails loudly here instead of silently shifting values.
   defp persist_dispatch(d) do
     delete =
       "DELETE FROM dispatches WHERE dispatch_id = '#{sql_escape(d["dispatch_id"])}'"
 
     insert =
-      "INSERT INTO dispatches (dispatch_id,correlation_id,idempotency_key,caller,title,tier,reason,board_ref,status,stage,claimed_by,version,created_at,updated_at,completed_at,summary) VALUES (" <>
+      "INSERT INTO dispatches VALUES (" <>
         Enum.join(
           [
             lit(d["dispatch_id"]),
