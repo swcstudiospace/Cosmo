@@ -122,3 +122,23 @@ browser + captcha flow, which this seat cannot drive.
 - `W6-R2`: Solana-devnet anchor run — awaits the faucet switch above;
   code path identical to the verified SOON run, unit-verified offline
   (signed-tx test verifies the ed25519 signature + memo payload).
+  (signed-tx test verifies the ed25519 signature + memo payload).
+
+## Addendum — leverage pass attempt (2026-12-25, gate time)
+
+Attempted via `~/workspace/custom-connectors/custom.cosmo/bin/cosmo-mcp-host.py`:
+`lead_roster_status` and `qua_secret_scan` both returned the host's
+Phoenix **CompileError HTML page** instead of JSON; `list-tools` works
+(the helper's static catalogue) but the served host answers
+`GET /health` with **500** and its log repeats
+`** (RuntimeError) could not compile application: cosmo_host.` — the
+production host compiles from the **main checkout**, which another
+programme has in a non-compiling in-flight state (a `mix test` against
+the main tree was running concurrently). This branch changes no Elixir
+and does not touch the main checkout; the host fault is not W6's to fix
+in another seat's tree. **No leverage receipts could be issued** —
+recorded honestly rather than claimed. Local gate equivalents run in
+the worktree: `cargo test` 164+3 green, clippy clean (above). The four
+calls (qua_gates_run, qua_secret_scan, qua_supply_chain_check,
+lead_roster_status) should be re-run once the production host compiles
+again; CI on PR #271 runs the host + Bazel gates independently.
