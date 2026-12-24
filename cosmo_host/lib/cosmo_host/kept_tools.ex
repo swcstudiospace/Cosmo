@@ -1090,8 +1090,16 @@ defmodule CosmoHost.KeptTools do
     mix_lock = File.exists?(Path.join(root, "mix.lock"))
     cargo_lock = Enum.all?(@crates, &File.exists?(Path.join(crate_dir(root, &1), "Cargo.lock")))
 
+    missing_cargo_locks =
+      Enum.flat_map(@crates, fn crate ->
+        if File.exists?(Path.join(crate_dir(root, crate), "Cargo.lock")),
+          do: [],
+          else: ["#{crate}: Cargo.lock missing"]
+      end)
+
     unpinned =
       if(mix_lock, do: [], else: ["mix.lock missing"]) ++
+        missing_cargo_locks ++
         Enum.flat_map(@crates, &crate_unpinned(root, &1))
 
     {:ok,
@@ -1582,7 +1590,7 @@ defmodule CosmoHost.KeptTools do
   defp crate_dir(root, crate), do: Path.join([root, "native", crate])
 
   defp cargo_env,
-    do: [{"PATH", System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}]
+    do: [{"PATH", (System.get_env("HOME") || "") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}]
 
   defp cargo_test(root, crate) do
     opts = [cd: crate_dir(root, crate), env: cargo_env()]

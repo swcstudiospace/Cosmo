@@ -29,9 +29,25 @@ defmodule CosmoHost.KeptToolsFollowupsTest do
            ]
   end
 
+  # Integration check against the real tree: gated on cargo being
+  # reachable the way cargo_env/0 reaches it (PATH or ~/.cargo/bin),
+  # so a cargo-less or HOME-less environment skips it instead of
+  # failing regardless of code correctness.
   test "the supply-chain check reads every crate in the tree" do
-    assert {:ok, %{"result" => %{"verdict" => "ok", "cargo_lock" => true, "unpinned" => []}}} =
-             KeptTools.run("qua_supply_chain_check")
+    home_cargo =
+      case System.get_env("HOME") do
+        nil -> nil
+        home -> Path.join([home, ".cargo", "bin", "cargo"])
+      end
+
+    cargo_available? =
+      System.find_executable("cargo") != nil or
+        (home_cargo != nil and File.exists?(home_cargo))
+
+    if cargo_available? do
+      assert {:ok, %{"result" => %{"verdict" => "ok", "cargo_lock" => true, "unpinned" => []}}} =
+               KeptTools.run("qua_supply_chain_check")
+    end
   end
 
   test "omega_capacity selects the first allowlisted plan" do
