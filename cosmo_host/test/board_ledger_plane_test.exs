@@ -86,6 +86,18 @@ defmodule CosmoHost.BoardLedgerPlaneTest do
     refute Enum.any?(execs, &String.contains?(&1, "Board core tables"))
   end
 
+  test "ensure_tables/0 returns {:error, _} when the DDL file is missing (F-3)" do
+    ddl = Application.app_dir(:cosmo_host, "priv/board/ddl/0001_board_core.sql")
+    backup = ddl <> ".test-backup"
+    File.rename!(ddl, backup)
+
+    try do
+      assert {:error, _reason} = Ledger.ensure_tables()
+    after
+      File.rename!(backup, ddl)
+    end
+  end
+
   test "put/2 generates REPLACE with wave_position and escaped literals" do
     wave = %{
       id: 1,
