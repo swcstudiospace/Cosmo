@@ -365,8 +365,10 @@ defmodule CosmoHostWeb.HarnessController do
     end
   end
 
-  defp present_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value),
-    do: {value, nodes - 1, bytes}
+  defp present_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value) do
+    cost = if value == false, do: 5, else: 4
+    if cost > bytes, do: {"...", nodes - 1, max(bytes - 3, 0)}, else: {value, nodes - 1, bytes - cost}
+  end
 
   defp present_bounded(value, _depth, nodes, bytes) do
     text = SafeText.bounded_inspect(value)

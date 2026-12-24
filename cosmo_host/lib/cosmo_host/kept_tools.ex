@@ -92,7 +92,7 @@ defmodule CosmoHost.KeptTools do
       when is_binary(tool) and is_binary(xml) and is_map(result) do
     map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
       SafeText.json_safe_binary?(xml) and
-      envelope_xml?(xml) and ok_result_within_bytes?(tool, xml, result)
+      envelope_xml?(xml, tool) and ok_result_within_bytes?(tool, xml, result)
   end
 
   def ok_envelope?(_other), do: false
@@ -101,22 +101,43 @@ defmodule CosmoHost.KeptTools do
   # produced: it opens with "<" and never with a <script> element
   # (F-37) — a forged envelope carrying script xml is not
   # recognised, so it falls through to the bounded walker instead
-  # of shipping verbatim via the shortcut.
-  defp envelope_xml?(xml) do
-    String.starts_with?(xml, "<") and not Regex.match?(~r/^<script\b/i, xml)
+  # of shipping verbatim via the shortcut. An "<event …>" twin
+  # must also name this tool in its class attribute, as every
+  # generated envelope does (F-22): a forged event document with
+  # an arbitrary class/body is not recognised either.
+  defp envelope_xml?(xml, tool) do
+    String.starts_with?(xml, "<") and not Regex.match?(~r/^<script\b/i, xml) and
+      event_xml_for_tool?(xml, tool)
   end
 
-  # Per-value caps (F-57 vs F-11/F-12): the strict walk charges the
-  # result against the full byte budget, and tool/xml are each
-  # capped individually — a single value over the cap refuses,
-  # while a large-but-in-budget result plus a large-but-in-budget
-  # xml twin still counts as an exact envelope (the jsonable
-  # shortcut must not slice the twin). Charging tool+xml against
-  # the budget LEFT after the result walk conflated the two.
+  defp event_xml_for_tool?(xml, tool) do
+    if Regex.match?(~r/^<event[\s>]/, xml) do
+      case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, xml) do
+        [_, klass] -> klass == xml_attr_escape(tool)
+        _other -> false
+      end
+    else
+      true
+    end
+  end
+
+  defp xml_attr_escape(s) do
+    s
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+    |> String.replace("\"", "&quot;")
+  end
+
+  # Cumulative cap (F-23): tool + result walk + xml together must
+  # fit the one byte budget — a 16M result plus a 16M xml twin is
+  # a 32M response, double the intended cap. An over-budget
+  # envelope falls through to the bounded walker, which slices
+  # the later siblings (xml) against the shared budget.
   defp ok_result_within_bytes?(tool, xml, result) do
     case strict_json_value?(result, 0) do
-      {:ok, _bytes_left} ->
-        byte_size(tool) <= @jsonable_max_bytes and byte_size(xml) <= @jsonable_max_bytes
+      {:ok, bytes_left} ->
+        byte_size(tool) + byte_size(xml) <= bytes_left
 
       :error ->
         false
@@ -129,7 +150,7 @@ defmodule CosmoHost.KeptTools do
       do:
         map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
           SafeText.json_safe_binary?(error) and
-          SafeText.json_safe_binary?(xml) and envelope_xml?(xml) and
+          SafeText.json_safe_binary?(xml) and envelope_xml?(xml, tool) and
           byte_size(tool) + byte_size(error) + byte_size(xml) <= @jsonable_max_bytes
 
   def error_envelope?(_other), do: false
@@ -593,14 +614,14 @@ defmodule CosmoHost.KeptTools do
     rescue
       _ ->
         fallback = SafeText.bounded_inspect(value)
-        Process.delete(:cosmo_jsonable_truncated)
-        if nested? and previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
+        this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
+        if this_truncated or (nested? and previous_truncated == true), do: Process.put(:cosmo_jsonable_truncated, true)
         fallback
     catch
       _, _ ->
         fallback = SafeText.bounded_inspect(value)
-        Process.delete(:cosmo_jsonable_truncated)
-        if nested? and previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
+        this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
+        if this_truncated or (nested? and previous_truncated == true), do: Process.put(:cosmo_jsonable_truncated, true)
         fallback
     after
       if depth == 0,

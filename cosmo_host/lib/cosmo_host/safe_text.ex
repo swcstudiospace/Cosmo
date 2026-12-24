@@ -343,7 +343,10 @@ defmodule CosmoHost.SafeText do
       # not any /a/b/c string (tool routes, ordinary diagnostics).
       Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:etc|root|private|var|users?|home)\//, down) or
       Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
-      Regex.match?(~r/\b[a-z0-9_\-][a-z0-9_\-\.\/]*\.[a-z]{1,5}:\d+(?::\d+)?\b/, down) or
+      # Source locations only (F-16): a path-like prefix or a
+      # bare source filename with a source extension — host:port
+      # and version:port diagnostics (example.com:8080) render.
+      Regex.match?(~r/(?:\b[a-z0-9_\-][a-z0-9_\-\.\/]*\/[a-z0-9_\-\.]+\.(?:ex|exs|erl|hrl|py|jsx?|tsx?|java|go|rb|c|h|cc|cpp|rs|swift|kt|scala|php|pl|sh):\d+(?::\d+)?\b|\b[a-z0-9_\-][a-z0-9_\-]*\.(?:ex|exs|erl|hrl|py|jsx?|tsx?|java|go|rb|c|h|cc|cpp|rs|swift|kt|scala|php|pl|sh):\d+(?::\d+)?\b)/, down) or
       Regex.match?(~r/\b(stacktrace|traceback)\b/, down) or
       long_opaque_token?(down)
   end
@@ -356,7 +359,7 @@ defmodule CosmoHost.SafeText do
     down
     |> String.split(~r/[^a-z0-9_\-+=\/]+/, trim: true)
     |> Enum.any?(fn token ->
-      if byte_size(token) < 32 do
+      if byte_size(token) < 32 or benign_identifier_token?(token) do
         false
       else
         distinct = token |> String.codepoints() |> MapSet.new() |> MapSet.size()
@@ -367,6 +370,14 @@ defmodule CosmoHost.SafeText do
         hex_like or (has_digit and has_letter) or distinct >= 8
       end
     end)
+  end
+
+  # Host-generated identifiers are not secrets (F-27): dispatch /
+  # correlation / tool ids and UUIDs in an error reason keep
+  # rendering so operators retain the id they need to investigate.
+  defp benign_identifier_token?(token) do
+    Regex.match?(~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/, token) or
+      Regex.match?(~r/\A(?:dsp|corr|tool)-[0-9a-z][0-9a-z_\-]*\z/, token)
   end
 
   # A composite is renderable only if every leaf is a safe reason
@@ -540,7 +551,7 @@ defmodule CosmoHost.SafeText do
 
   @doc "`inspect/1` bounded in materialised size, then sanitized and sliced."
   def bounded_inspect(term, max \\ @max_len) do
-    {truncated, _remaining} = truncate_value(term, 0, @max_len)
+    {truncated, _remaining} = truncate_value(term, 0, max)
 
     truncated
     |> inspect(limit: @max_parts, printable_limit: max)

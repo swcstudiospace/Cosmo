@@ -118,7 +118,7 @@ defmodule CosmoHost.StructuredOutputTest do
 
     File.write!(
       Path.join(root, "native/cosmo_native/src/lib.rs"),
-      "pub fn fixture() -> u32 { 4 }\n"
+      "#[no_mangle]\npub extern \"C\" fn fixture() -> u32 { 4 }\n"
     )
 
     root
@@ -232,6 +232,7 @@ defmodule CosmoHost.StructuredOutputTest do
              KeptTools.run("dispatch", %{"seat" => huge, "task" => "x", "idempotency_key" => "k"})
 
     assert String.length(envelope["error"]) <= 500
+    assert envelope["error"] =~ "unknown seat"
     refute envelope["error"] == huge
     assert is_binary(Jason.encode!(envelope))
   end
@@ -387,6 +388,13 @@ defmodule CosmoHost.StructuredOutputTest do
   test "SafeText keeps benign secret/credentials wording, collapses dotted/JWT tokens, renders forged-struct detail (F-2/F-7)" do
     assert CosmoHost.SafeText.reason("secret_scan failed") == "secret_scan failed"
     assert CosmoHost.SafeText.reason("credentials expired") == "credentials expired"
+    # Host-generated ids and host:port diagnostics are not secrets
+    # or stack locations (F-16/F-27); source locations still collapse.
+    assert CosmoHost.SafeText.reason("dispatch dsp-0123456789abcdef0123456789ab failed") =~
+             "dsp-0123456789abcdef0123456789ab"
+
+    assert CosmoHost.SafeText.reason("connect to example.com:8080 failed") =~ "example.com:8080"
+    assert CosmoHost.SafeText.reason("crash at lib/foo.ex:12") == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "boom", __struct__: 123}) == "boom"
     assert CosmoHost.SafeText.reason([%{"detail" => "boom", __struct__: "nope"}]) == "boom"
@@ -537,7 +545,7 @@ defmodule CosmoHost.StructuredOutputTest do
     walked_deep = KeptTools.jsonable(deep)
     assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => walked_deep, "xml" => "<e/>"})
 
-    near = KeptTools.jsonable(%{"v" => String.duplicate("a", 16_000_000), "w" => "b", "f" => 1.5, "t" => true, "n" => nil})
+    near = KeptTools.jsonable(%{"v" => String.duplicate("a", 15_000_000), "w" => "b", "f" => 1.5, "t" => true, "n" => nil})
     assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => near, "xml" => "<e/>"})
     Process.delete(:cosmo_jsonable_truncated)
   end
@@ -553,6 +561,10 @@ defmodule CosmoHost.StructuredOutputTest do
     huge = Integer.pow(10, 20_000)
     assert KeptTools.jsonable(%{"v" => huge})["v"] == "..."
     assert String.length(CosmoHost.SafeText.bounded_inspect(huge)) <= 500
+    # bounded_inspect/2 honours a max above the default (F-26).
+    wide = CosmoHost.SafeText.bounded_inspect(%{"v" => String.duplicate("a", 3_000)}, 2_000)
+    assert String.length(wide) > 500
+    assert String.length(wide) <= 2_000
   end
 
   test "jsonable truncation flag reflects only its own walk (F-56)" do
@@ -713,15 +725,28 @@ defmodule CosmoHost.StructuredOutputTest do
     assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}, "xml" => "<e/>"})
   end
 
-  test "jsonable/1 leaves an exact envelope unchanged so xml is never sliced (F-11/F-12)" do
+  test "jsonable/1 leaves a within-cumulative-budget envelope unchanged; over-budget walks bounded (F-11/F-12/F-23)" do
     envelope = %{
       "tool" => "x",
       "ok" => true,
-      "result" => %{"v" => String.duplicate("a", 9_000_000)},
-      "xml" => "<event>" <> String.duplicate("b", 9_000_000) <> "</event>"
+      "result" => %{"v" => String.duplicate("a", 7_000_000)},
+      "xml" => "<event class=\"x\">" <> String.duplicate("b", 7_000_000) <> "</event>"
     }
 
     assert KeptTools.jsonable(envelope) == envelope
+
+    over = %{
+      "tool" => "x",
+      "ok" => true,
+      "result" => %{"v" => String.duplicate("a", 9_000_000)},
+      "xml" => "<event class=\"x\">" <> String.duplicate("b", 9_000_000) <> "</event>"
+    }
+
+    walked = KeptTools.jsonable(over)
+    refute walked == over
+    assert walked["result"] == over["result"]
+    assert byte_size(Jason.encode!(walked)) <= 16_100_000
+    Process.delete(:cosmo_jsonable_truncated)
   end
 
   test "canonicalize retains qualified names so namespaced docs do not collapse (F-13)" do
@@ -755,6 +780,21 @@ defmodule CosmoHost.StructuredOutputTest do
 
     forged = %{"tool" => "x", "ok" => true, "result" => %{"x" => self()}, "xml" => "<event/>"}
     refute CosmoHost.KeptTools.ok_envelope?(forged)
+
+    # A forged <event> twin not naming this tool is not recognised (F-22).
+    refute CosmoHost.KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{},
+             "xml" => ~s(<event><field name="x">evil</field></event>)
+           })
+
+    assert CosmoHost.KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{},
+             "xml" => ~s(<event class="x" dispatch_id="tool-0123456789abcdef">ok</event>)
+           })
     assert is_binary(Jason.encode!(CosmoHost.KeptTools.jsonable(forged)))
   end
 
@@ -795,8 +835,14 @@ defmodule CosmoHost.StructuredOutputTest do
     assert {:error, _} =
              CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 16_000_000)})
 
-    assert {:ok, xml} =
+    # The <event> wrapper overhead is reserved pre-render (F-14),
+    # so the formerly accepted 15,999,900 is now refused up front
+    # and a size that fits markup + wrapper renders within cap.
+    assert {:error, _} =
              CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 15_999_900)})
+
+    assert {:ok, xml} =
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 15_999_600)})
 
     assert byte_size(xml) <= 16_000_000
   end

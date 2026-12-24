@@ -111,10 +111,12 @@ defmodule CosmoHost.DispatchTest do
     assert why =~ "external entity forbidden"
   end
 
-  test "canonicalize allows entity-free internal subsets (ATTLIST/ELEMENT) (F-6)" do
+  test "canonicalize refuses any internal subset (ATTLIST defaults alter the canonical form) (F-17)" do
     subset = ~s(<!DOCTYPE prompt [<!ELEMENT prompt ANY><!ATTLIST prompt a CDATA "x">]><prompt a="1"/>)
-    assert {:ok, canonical} = Dispatch.canonicalize_result(subset)
-    assert canonical =~ ~s(<prompt a="1">)
+    assert {:error, why} = Dispatch.canonicalize_result(subset)
+    assert why =~ "entity forbidden"
+    # A plain DOCTYPE with no subset stays the pre-W4 contract.
+    assert {:ok, _} = Dispatch.canonicalize_result("<!DOCTYPE prompt><prompt/>")
   end
 
   test "canonicalize refuses internal entities (billion laughs)" do

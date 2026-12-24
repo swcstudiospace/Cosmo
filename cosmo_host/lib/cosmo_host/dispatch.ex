@@ -620,12 +620,21 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # Pre-W4 contract restored: canonicalize/1 and
-  # canonical_prompt_hash/1 return the bare binary again (raising
-  # ArgumentError on failure, as the pre-W4 xmerl exit did), so
-  # un-migrated callers keep working. Tuple-returning callers use
-  # the new canonicalize_result/1 / canonical_prompt_hash_result/1.
-  @doc "Bare canonical string (pre-W4 contract); raises ArgumentError on failure. See `canonicalize_result/1` for the tuple form."
+  # Pre-W4 bare-return contract restored: canonicalize/1 and
+  # canonical_prompt_hash/1 return the bare binary again, but
+  # failures now raise ArgumentError where pre-W4 xmerl failures
+  # escaped as exits (breaking for :exit-only catchers — see the
+  # @doc above). Tuple-returning callers use the new
+  # canonicalize_result/1 / canonical_prompt_hash_result/1.
+  @doc """
+  Bare canonical string (pre-W4 contract); raises ArgumentError on
+  failure. See `canonicalize_result/1` for the tuple form.
+
+  Breaking vs the pre-W4 behaviour: xmerl failures previously
+  escaped as Erlang `exit`s; they now raise `ArgumentError`.
+  Callers catching only `:exit` must rescue instead (new callers
+  should use `canonicalize_result/1` and avoid the raise).
+  """
   def canonicalize(xml_text) do
     case canonicalize_result(xml_text) do
       {:ok, canonical} ->
@@ -1026,62 +1035,15 @@ defmodule CosmoHost.Dispatch do
 
     Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
-      # An internal subset is refused when its content is anything
-      # beyond inert ELEMENT/ATTLIST/NOTATION declarations (F-6).
-      # The whole-declaration scans above and below still run over
-      # the subset text, so ENTITY, SYSTEM/PUBLIC, parameter-entity
-      # references and conditional sections inside a subset are
-      # refused regardless; subset_dangerous?/1 adds a whitelist
-      # over the inner declarations themselves (fail closed on
-      # anything unrecognised, comments included). A "[" inside a
-      # quoted literal was removed by strip_quoted_literals/1, so
-      # it cannot false-positive here.
-      subset_dangerous?(stripped) or
+      # Any internal subset is refused (F-17): even entity-free
+      # ATTLIST defaults let xmerl inject attributes absent from
+      # the document, changing the canonical form/hash without
+      # visible content change. A "[" inside a quoted literal was
+      # removed by strip_quoted_literals/1, so it cannot
+      # false-positive here.
+      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, stripped) or
       Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, stripped) or
       Regex.match?(~r/<\!\[[\s]*(?:INCLUDE|IGNORE)\b/is, stripped)
-  end
-
-  defp subset_dangerous?(stripped) do
-    if Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, stripped) do
-      case :binary.split(stripped, "[") do
-        [_before, subset] -> inner_declarations_dangerous?(subset)
-        _ -> true
-      end
-    else
-      false
-    end
-  end
-
-  defp inner_declarations_dangerous?(text) do
-    case :binary.match(text, "<!") do
-      :nomatch ->
-        false
-
-      {idx, _len} ->
-        tail = binary_part(text, idx, byte_size(text) - idx)
-
-        case declaration_end(tail) do
-          # Unterminated inner declaration: fail closed.
-          nil ->
-            true
-
-          len ->
-            decl = binary_part(tail, 0, len)
-            rest = binary_part(text, idx + len, byte_size(text) - idx - len)
-
-            if inner_declaration_safe?(decl),
-              do: inner_declarations_dangerous?(rest),
-              else: true
-        end
-    end
-  end
-
-  defp inner_declaration_safe?(decl) do
-    # Comments inside an internal subset are inert (F-36).
-    Regex.match?(~r/^<!--/s, decl) or
-      (Regex.match?(~r/^<!\s*(?:ELEMENT|ATTLIST|NOTATION)\b/i, decl) and
-      not Regex.match?(~r/\b(?:SYSTEM|PUBLIC)\b/i, decl) and
-      not Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, decl))
   end
 
   defp strip_quoted_literals(binary), do: strip_quoted_literals(binary, nil, [])
@@ -1551,6 +1513,17 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  # to_string/1 raises for terms without String.Chars (tuples,
+  # pids, a raising implementation): the render fallback must
+  # never crash the envelope door (F-13).
+  defp fallback_text(value) do
+    to_string(value)
+  rescue
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
+  end
+
   defp xml_field(name, value) when is_boolean(value),
     do: ~s(<field name="#{xattr(name)}" type="boolean">#{value}</field>)
 
@@ -1591,7 +1564,7 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp xml_field(name, value),
-    do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(to_string(value))}</field>)
+    do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(fallback_text(value))}</field>)
 
   defp xml_item(%_{} = value) do
     if temporal_struct?(value) do
@@ -1636,11 +1609,18 @@ defmodule CosmoHost.Dispatch do
   defp field_name(k) when is_integer(k), do: if(integer_over_budget?(k, 2000), do: "...", else: Integer.to_string(k))
   # Mirror KeptTools.jsonable_key/1: -0.0 canonicalises to "0.0"
   # so the XML and JSON twins render the same key identically.
-  defp field_name(k) when is_float(k), do: if(k == 0.0, do: "0.0", else: to_string(k))
+  defp field_name(k) when is_float(k) do
+    <<_s::1, exp::11, _f::52>> = <<k::float>>
+    cond do
+      exp == 2047 -> inspect(k)
+      k == 0.0 -> "0.0"
+      true -> to_string(k)
+    end
+  end
   defp field_name(k) when is_list(k), do: if(charlist_string?(k), do: List.to_string(k), else: SafeText.bounded_inspect(k))
   defp field_name(k), do: SafeText.bounded_inspect(k)
 
-  defp xml_item(value), do: ~s(<item type="string">#{xesc(to_string(value))}</item>)
+  defp xml_item(value), do: ~s(<item type="string">#{xesc(fallback_text(value))}</item>)
 
   # Python repr() of a float: shortest round-trip decimal.
   defp float_repr(value) do
@@ -1737,6 +1717,9 @@ defmodule CosmoHost.Dispatch do
           check_representable_chars(tail, what, i + 1)
         end
 
+      {:invalid, _len, _tail} ->
+        {:error, "#{what} is not valid UTF-8, which XML 1.0 cannot represent"}
+
       :error ->
         {:error, "#{what} is not valid UTF-8, which XML 1.0 cannot represent"}
     end
@@ -1755,7 +1738,7 @@ defmodule CosmoHost.Dispatch do
   defp decode_utf8(<<c1, c2, c3, rest::binary>>)
        when c1 in 0xE0..0xEF and c2 in 0x80..0xBF and c3 in 0x80..0xBF do
     cp = Bitwise.bsl(c1 - 0xE0, 12) + Bitwise.bsl(c2 - 0x80, 6) + (c3 - 0x80)
-    if cp < 0x800, do: :error, else: {:ok, cp, 3, rest}
+    if cp < 0x800, do: {:invalid, 3, rest}, else: {:ok, cp, 3, rest}
   end
 
   defp decode_utf8(<<c1, c2, c3, c4, rest::binary>>)
@@ -1764,7 +1747,7 @@ defmodule CosmoHost.Dispatch do
       Bitwise.bsl(c1 - 0xF0, 18) + Bitwise.bsl(c2 - 0x80, 12) + Bitwise.bsl(c3 - 0x80, 6) +
         (c4 - 0x80)
 
-    if cp < 0x10000, do: :error, else: {:ok, cp, 4, rest}
+    if cp < 0x10000 or cp > 0x10FFFF, do: {:invalid, 4, rest}, else: {:ok, cp, 4, rest}
   end
 
   defp decode_utf8(_other), do: :error
@@ -1775,6 +1758,7 @@ defmodule CosmoHost.Dispatch do
     case decode_utf8(rest) do
       {:ok, cp, _len, _tail} when cp >= 0xD800 and cp <= 0xDFFF -> true
       {:ok, _cp, _len, tail} -> contains_surrogate?(tail)
+      {:invalid, _len, tail} -> contains_surrogate?(tail)
       :error -> contains_surrogate?(binary_part(rest, 1, byte_size(rest) - 1))
     end
   end
@@ -1797,7 +1781,12 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp check_envelope_budget(value, what) do
-    case count_envelope_nodes(value, what, 0, {@xml_max_nodes, @xml_max_bytes}) do
+    # Reserve the <event …></event> wrapper (open tag incl.
+    # class/dispatch_id/seq/author/ts, plus the close tag) once, so
+    # per-field/item markup reserves plus this overhead bound the
+    # rendered document (F-14); the post-render cap in
+    # render_xml_envelope/6 remains the backstop.
+    case count_envelope_nodes(value, what, 0, {@xml_max_nodes, @xml_max_bytes - 256}) do
       {:ok, _remaining} -> :ok
       {:error, _} = error -> error
     end
@@ -1852,7 +1841,10 @@ defmodule CosmoHost.Dispatch do
           {:halt, node_budget_error(what)}
 
         # +48 reserves the <field name="…" type="…">…</field> markup
-        # (F-6) so an accepted payload's rendered xml fits the cap.
+        # (F-6: 39 fixed + key_cost already charged + longest type
+        # name) so an accepted payload's rendered xml fits the cap;
+        # the <event …></event> overhead is reserved once in
+        # check_envelope_budget/2 (F-14).
         key_cost + 48 > rem_bytes ->
           {:halt, byte_budget_error(what)}
 
@@ -1990,7 +1982,10 @@ defmodule CosmoHost.Dispatch do
   defp path_key(k) when is_binary(k), do: truncate_path_key(k)
   defp path_key(k) when is_atom(k), do: k |> to_string() |> truncate_path_key()
   defp path_key(k) when is_integer(k), do: if(integer_over_budget?(k, @path_key_max), do: "...", else: Integer.to_string(k))
-  defp path_key(k) when is_float(k), do: to_string(k)
+  defp path_key(k) when is_float(k) do
+    <<_s::1, exp::11, _f::52>> = <<k::float>>
+    if exp == 2047, do: inspect(k), else: to_string(k)
+  end
   defp path_key(k) when is_list(k), do: if(charlist_string?(k), do: k |> List.to_string() |> truncate_path_key(), else: SafeText.bounded_inspect(k))
   defp path_key(k), do: SafeText.bounded_inspect(k)
 
