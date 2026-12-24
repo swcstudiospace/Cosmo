@@ -257,16 +257,9 @@ defmodule CosmoHost.SafeText do
   end
 
   def reason(%_{} = reason) do
-    cond do
-      # Forged struct (non-atom __struct__): treat as a plain map so a
-      # safe diagnostic field still renders (F-7).
-      not is_atom(reason.__struct__) ->
-        case map_diagnostic(reason) do
-          {:ok, text} -> text
-          :unsafe -> unsafe(reason)
-        end
-
-      match?(%{__exception__: true}, reason) ->
+    # A forged non-atom __struct__ never matches %_{} — it is a
+    # plain map and renders via the map clause below (F-7).
+    if match?(%{__exception__: true}, reason) do
       case exception_message(reason) do
         {:ok, message} ->
           if sensitive_bounded?(message), do: unsafe(reason), else: bounded_text(message)
@@ -274,29 +267,9 @@ defmodule CosmoHost.SafeText do
         :error ->
           unsafe(reason)
       end
-
-      true ->
-        unsafe(reason)
+    else
+      unsafe(reason)
     end
-  end
-
-  # Exception.message/1 is caller code: a custom exception may
-  # raise/exit/throw from message/1 or return a non-binary. Never
-  # propagate that out of reason/1 — degrade to the bounded
-  # "tool error" string instead.
-  defp exception_message(term) do
-    # Dispatch to the exception module's own message/1 directly:
-    # Exception.message/1 formats a raising message/1 into a
-    # descriptive string instead of propagating, which would leak
-    # the wrapped raise (and its stacktrace) into the client text.
-    case term.__struct__.message(term) do
-      message when is_binary(message) -> {:ok, message}
-      _other -> :error
-    end
-  rescue
-    _ -> :error
-  catch
-    _, _ -> :error
   end
 
   def reason(reason) when is_tuple(reason) or is_list(reason) do
@@ -322,6 +295,25 @@ defmodule CosmoHost.SafeText do
   end
 
   def reason(reason), do: unsafe(reason)
+
+  # Exception.message/1 is caller code: a custom exception may
+  # raise/exit/throw from message/1 or return a non-binary. Never
+  # propagate that out of reason/1 — degrade to the bounded
+  # "tool error" string instead.
+  defp exception_message(term) do
+    # Dispatch to the exception module's own message/1 directly:
+    # Exception.message/1 formats a raising message/1 into a
+    # descriptive string instead of propagating, which would leak
+    # the wrapped raise (and its stacktrace) into the client text.
+    case term.__struct__.message(term) do
+      message when is_binary(message) -> {:ok, message}
+      _other -> :error
+    end
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
+  end
 
   @diagnostic_keys ["detail", :detail, "error", :error, "message", :message, "reason", :reason]
 
@@ -456,12 +448,6 @@ defmodule CosmoHost.SafeText do
   end
 
   defp render_safe(%_{} = term, _depth, budget) do
-    if not is_atom(term.__struct__) do
-      case map_diagnostic(term) do
-        {:ok, text} -> bounded_leaf(text, budget)
-        :unsafe -> :unsafe
-      end
-    else
     if match?(%{__exception__: true}, term) do
       case exception_message(term) do
         {:ok, message} -> bounded_leaf_from_source(message, budget)
@@ -469,7 +455,6 @@ defmodule CosmoHost.SafeText do
       end
     else
       :unsafe
-    end
     end
   end
 
@@ -486,7 +471,7 @@ defmodule CosmoHost.SafeText do
   defp render_safe(term, depth, budget) when is_tuple(term) do
     case Tuple.to_list(term) do
       [] -> :unsafe
-      elems when tuple_size(term) > @max_parts -> :unsafe
+      _elems when tuple_size(term) > @max_parts -> :unsafe
       elems -> render_all(elems, depth, ": ", budget)
     end
   end

@@ -875,11 +875,11 @@ defmodule CosmoHost.Dispatch do
 
           {:ok, element}
       end
+    rescue
+      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
     catch
       :exit, reason -> {:error, "xmerl scan failed: #{SafeText.bounded_inspect(reason)}"}
       kind, reason -> {:error, "xmerl scan failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
-    rescue
-      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
     end
   end
 
@@ -1253,7 +1253,7 @@ defmodule CosmoHost.Dispatch do
     if c == quote, do: tag_end(tail, idx + 1, nil), else: tag_end(tail, idx + 1, quote)
   end
 
-  defp tag_end(<<c, tail::binary>>, idx, nil) when c == ?>, do: idx + 1
+  defp tag_end(<<c, _tail::binary>>, idx, nil) when c == ?>, do: idx + 1
   defp tag_end(<<_c, tail::binary>>, idx, nil), do: tag_end(tail, idx + 1, nil)
 
   defp prolog_declarations(doc), do: prolog_declarations(doc, [])
@@ -1528,6 +1528,10 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  def xml_event_envelope(_dispatch_id, _class, _author, _seq, _ts, payload) do
+    {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
+  end
+
   # Shared render for both envelope doors: callers have already
   # run the single budget+representability validation pass (F-31).
   defp render_xml_envelope(dispatch_id, class, author, seq, ts, body) do
@@ -1557,10 +1561,6 @@ defmodule CosmoHost.Dispatch do
       :ok -> {:ok, doc}
       {:error, reason} -> {:error, "event envelope does not parse: #{reason}"}
     end
-  end
-
-  def xml_event_envelope(_dispatch_id, _class, _author, _seq, _ts, payload) do
-    {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
   end
 
   defp envelope_text(value, what) when is_binary(value) do
@@ -1719,6 +1719,8 @@ defmodule CosmoHost.Dispatch do
     ~s(<item type="array">#{inner}</item>)
   end
 
+  defp xml_item(value), do: ~s(<item type="string">#{xesc(fallback_text(value))}</item>)
+
   defp field_name(k) when is_binary(k), do: k
   defp field_name(k) when is_atom(k), do: Atom.to_string(k)
   defp field_name(k) when is_integer(k), do: if(integer_over_budget?(k, 2000), do: "...", else: Integer.to_string(k))
@@ -1734,8 +1736,6 @@ defmodule CosmoHost.Dispatch do
   end
   defp field_name(k) when is_list(k), do: if(charlist_string?(k), do: List.to_string(k), else: SafeText.bounded_inspect(k))
   defp field_name(k), do: SafeText.bounded_inspect(k)
-
-  defp xml_item(value), do: ~s(<item type="string">#{xesc(fallback_text(value))}</item>)
 
   # Python repr() of a float: shortest round-trip decimal.
   defp float_repr(value) do
@@ -2092,6 +2092,47 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  defp check_value(value, what) when is_map(value) do
+    Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
+      with :ok <- check_key(k, what),
+           :ok <- check_value(v, "#{what}.#{path_key(k)}") do
+        {:cont, :ok}
+      else
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
+    do: check_representable(Atom.to_string(value), what)
+
+  # Integers render faithfully as numbers within the shared byte
+  # budget (preserving the JSON twin's numeric type, F-8); beyond
+  # it the envelope is refused by name instead of silently
+  # corrupting the value to a "..." string.
+  defp check_value(value, what) when is_integer(value) do
+    if integer_over_budget?(value, @xml_max_bytes) do
+      {:error, "#{what} is not representable as text: integer exceeds the XML envelope byte budget"}
+    else
+      :ok
+    end
+  end
+
+  defp check_value(value, what) when is_list(value), do: check_list_value(value, what, 0)
+
+  # Values with no String.Chars rendering (pid/port/reference/
+  # function/tuple) would crash xml_field/xml_item's to_string/1
+  # fallback; refuse them by name so callers get {:error, _}.
+  defp check_value(value, what)
+       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value) or
+              is_tuple(value),
+       do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
+  defp check_value(value, _what) when is_nil(value) or is_boolean(value), do: :ok
+
+  defp check_value(value, what),
+    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
   # Struct twins mirror KeptTools.jsonable/1 (F-3): temporals render
   # as ISO strings; every other struct renders as its plain fields.
   defp temporal_struct?(%DateTime{}), do: true
@@ -2125,7 +2166,6 @@ defmodule CosmoHost.Dispatch do
 
   # Top-level only: nested "xml" fields are payload, not the
   # envelope's own twin (pre-W4 deleted only the top-level key).
-  defp strip_top_xml_keys(%_{} = value), do: value
   defp strip_top_xml_keys(%{} = value), do: value |> Map.delete("xml") |> Map.delete(:xml)
   defp strip_top_xml_keys(value), do: value
 
@@ -2176,17 +2216,6 @@ defmodule CosmoHost.Dispatch do
     _ -> nil
   catch
     _, _ -> nil
-  end
-
-  defp check_value(value, what) when is_map(value) do
-    Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
-      with :ok <- check_key(k, what),
-           :ok <- check_value(v, "#{what}.#{path_key(k)}") do
-        {:cont, :ok}
-      else
-        error -> {:halt, error}
-      end
-    end)
   end
 
   # Bounded key rendering for error paths: interpolating the raw
@@ -2245,23 +2274,6 @@ defmodule CosmoHost.Dispatch do
   defp check_key(k, what),
     do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
 
-  defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
-    do: check_representable(Atom.to_string(value), what)
-
-  # Integers render faithfully as numbers within the shared byte
-  # budget (preserving the JSON twin's numeric type, F-8); beyond
-  # it the envelope is refused by name instead of silently
-  # corrupting the value to a "..." string.
-  defp check_value(value, what) when is_integer(value) do
-    if integer_over_budget?(value, @xml_max_bytes) do
-      {:error, "#{what} is not representable as text: integer exceeds the XML envelope byte budget"}
-    else
-      :ok
-    end
-  end
-
-  defp check_value(value, what) when is_list(value), do: check_list_value(value, what, 0)
-
   # Lists validate element-wise and render as numeric arrays on
   # both twins (see CosmoHost.KeptTools.jsonable/1), including
   # printable charlists: charlist-as-string applies to keys
@@ -2292,19 +2304,6 @@ defmodule CosmoHost.Dispatch do
 
   defp check_list_value(_improper, what, _i),
     do: {:error, "#{what} is not representable as text: improper list"}
-
-  # Values with no String.Chars rendering (pid/port/reference/
-  # function/tuple) would crash xml_field/xml_item's to_string/1
-  # fallback; refuse them by name so callers get {:error, _}.
-  defp check_value(value, what)
-       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value) or
-              is_tuple(value),
-       do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
-
-  defp check_value(value, _what) when is_nil(value) or is_boolean(value), do: :ok
-
-  defp check_value(value, what),
-    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
 
   # Reject by bit-length digit estimate instead of computing
   # Integer.pow(10, budget) (mirrors CosmoHost.SafeText).

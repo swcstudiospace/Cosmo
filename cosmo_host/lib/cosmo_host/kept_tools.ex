@@ -501,12 +501,6 @@ defmodule CosmoHost.KeptTools do
     |> String.replace(">", "&gt;")
   end
 
-  @doc """
-  Walk a value into JSON shape (public for conformance tests, like
-  `run_legs/2`/`scan_content/1`): unrepresentable leaves (pids,
-  ports, references, functions, non-finite floats) are stringified
-  so `Jason.encode!/1` never raises on an enveloped result.
-  """
   # Depth/node budget (F-1): a forged/promoted tool can return a
   # deeply nested or shared-DAG term (x=[x,x] repeated); unbounded
   # recursion here expands it exponentially before Dispatch's
@@ -607,6 +601,12 @@ defmodule CosmoHost.KeptTools do
 
   defp strict_json_list(_improper, _depth, _budget), do: :error
 
+  @doc """
+  Walk a value into JSON shape (public for conformance tests, like
+  `run_legs/2`/`scan_content/1`): unrepresentable leaves (pids,
+  ports, references, functions, non-finite floats) are stringified
+  so `Jason.encode!/1` never raises on an enveloped result.
+  """
   def jsonable(value) do
     # Depth-aware flag (F-56 top-level / F-30 nested): a top-level
     # call leaves the flag reflecting only its own walk (a stale
@@ -751,24 +751,14 @@ defmodule CosmoHost.KeptTools do
   defp jsonable_bounded(%Time{} = value, _depth, nodes, bytes),
     do: temporal_leaf(Time.to_iso8601(value), nodes, bytes)
 
-  defp temporal_leaf(text, nodes, bytes) do
-    if byte_size(text) > bytes,
-      do: collapsed(nodes, bytes),
-      else: {text, nodes - 1, bytes - byte_size(text)}
-  end
-
-  # F-1: Map.from_struct/1 raises ArgumentError when __struct__ is
-  # not an atom module (forged %{__struct__: 123}); treat forged
-  # structs as plain maps (drop the __struct__ key) instead. The
-  # public jsonable/1 rescue above backstops any other raise so
-  # controllers re-running jsonable on an envelope never 500 here.
+  # F-1: %_{} only matches an atom-valued __struct__, so
+  # Map.from_struct/1 cannot raise here; a forged non-atom
+  # __struct__ lands in the plain-map clause below, which drops
+  # the key. The public jsonable/1 rescue above backstops any
+  # other raise so controllers re-running jsonable on an envelope
+  # never 500 here.
   defp jsonable_bounded(%_{} = value, depth, nodes, bytes) do
-    plain =
-      if is_atom(value.__struct__),
-        do: Map.from_struct(value),
-        else: Map.delete(value, :__struct__)
-
-    jsonable_bounded(plain, depth + 1, nodes - 1, bytes)
+    jsonable_bounded(Map.from_struct(value), depth + 1, nodes - 1, bytes)
   end
 
   defp jsonable_bounded(value, depth, nodes, bytes) when is_map(value) do
@@ -850,6 +840,12 @@ defmodule CosmoHost.KeptTools do
   defp jsonable_bounded(value, _depth, nodes, bytes) do
     {text, left} = bounded_binary_leaf(SafeText.bounded_inspect(value), bytes)
     {text, nodes - 1, left}
+  end
+
+  defp temporal_leaf(text, nodes, bytes) do
+    if byte_size(text) > bytes,
+      do: collapsed(nodes, bytes),
+      else: {text, nodes - 1, bytes - byte_size(text)}
   end
 
   # Keys charge the shared byte budget too, and binary keys are
