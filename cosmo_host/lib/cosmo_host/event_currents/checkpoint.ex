@@ -121,7 +121,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
          "[PROPOSED checkpoint monotonicity] window start #{inspect(window_start)} does not equal " <>
            "the predecessor's proven consumer_seq #{inspect(prev_seq)} — a silent gap"}
 
-      consumer_seq <= prev_seq ->
+      not (non_neg_int?(consumer_seq) and non_neg_int?(prev_seq) and consumer_seq > prev_seq) ->
         {:refused,
          "[PROPOSED checkpoint monotonicity] proven consumer_seq #{inspect(consumer_seq)} is not " <>
            "strictly greater than the predecessor's #{inspect(prev_seq)} — a regression or a re-delivery"}
@@ -943,6 +943,10 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     detail = verification["detail"] || %{}
 
     cond do
+      # Fail closed here too: only a readable checkpoint row or genesis passes.
+      not previous_seqs_ok?(previous) ->
+        {:error, :predecessor_unreadable}
+
       not is_nil(row) and
           not (non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"])) ->
         {:error, :invalid_checkpoint_sequences}
