@@ -61,7 +61,7 @@ impl GovernorToken {
         Self(())
     }
     #[cfg(test)]
-    pub(in crate::broker) fn mint_for_tests() -> Self {
+    pub(crate) fn mint_for_tests() -> Self {
         Self(())
     }
 }
@@ -222,7 +222,7 @@ impl RiskLimits {
         };
         let get_negative_pct_magnitude = |path: &[&str]| -> Result<u32, String> {
             let n = get_signed(path)?;
-            if n >= 0 || n < -100 {
+            if !(-100..=-1).contains(&n) {
                 return Err(format!(
                     "risk_limits.json {} must be a negative percent in -100..=-1, got {n}",
                     path.join(".")
@@ -893,7 +893,7 @@ impl Governor {
     /// `current_position` is the broker's held quantity for the
     /// intent's instrument; `slippage_tolerance_bps` is the strategy's
     /// stated tolerance for the liquidity floor.
-    pub(crate) fn pre_trade(
+    pub fn pre_trade(
         &self,
         intent: &OrderIntent,
         execution: &MarketEvent,
@@ -1399,7 +1399,7 @@ mod tests {
     fn f3_repeated_fault_checks_do_not_duplicate_receipts() {
         let mut gov = governor(5);
         let stale = tick("dia", "PLUME", "10", NOW - 5_000);
-        assert_eq!(gov.check_stale(&[stale.clone()], NOW).len(), 1);
+        assert_eq!(gov.check_stale(std::slice::from_ref(&stale), NOW).len(), 1);
         assert!(gov.check_stale(&[stale], NOW).is_empty());
         assert_eq!(gov.receipts().len(), 1);
         let mut gov = governor(5);

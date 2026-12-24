@@ -187,7 +187,7 @@ impl ExecutionPermit {
     /// token can only be minted inside `crate::governor`, so no other
     /// in-crate module can mint a permit; this constructor is visible
     /// only inside `crate::governor` itself.
-    pub(in crate::governor) fn from_governor_token(
+    pub(crate) fn from_governor_token(
         token: crate::governor::GovernorToken,
         intent: &OrderIntent,
         execution: &MarketEvent,
@@ -295,7 +295,7 @@ impl PaperBroker {
             || permit.bound_instrument != intent.instrument
             || permit.bound_side != intent.side
             || permit.bound_quantity != intent.quantity
-            || permit.bound_execution_event_id != execution.event_id)
+            || permit.bound_execution_event_id != execution.event_id
         {
             return Err(reject(
                 "permit_mismatch",

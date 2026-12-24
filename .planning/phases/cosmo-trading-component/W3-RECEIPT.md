@@ -76,3 +76,33 @@ then re-run by the coordinator against the restored host:
 - lead_roster_status: supervised connections alive (core, ultrathink, substrate, swarm, realm).
 Coordinator's own verification of the branch: cargo test 89 lib + 3 bin all passing,
 cargo clippy --all-targets -D warnings clean.
+
+## Gate-continuation addendum — review round-1 head repaired (2026-12-25)
+
+The Muse Review driver's round-1 fix loop pushed five commits (head 48b33c8f)
+that did not compile: host CI run 51613454008 FAILED at the rustler build.
+The gate-watch seat had gone quiet; the main seat's replacement continuation
+diagnosed and repaired the head at the root. Defects, all introduced by the
+round-1 pushes (the built head 5f5535c7 was clean on every one):
+
+1. broker.rs:298 — stray closing paren at the end of the permit-binding
+   condition (unexpected closing delimiter). Removed.
+2. broker.rs:190 + governor.rs:64 — pub(in crate::governor) /
+   pub(in crate::broker) sibling-visibility restrictions (E0742: visibilities
+   can only be restricted to ancestor modules). Restored to pub(crate), the
+   built head's visibility; the enforcement boundary is unchanged
+   (GovernorToken's constructor stays private to the governor module).
+3. governor.rs:896 — the same round narrowed Governor::pre_trade from pub to
+   pub(crate) while rerouting execute through pre_trade_with_modelled (its
+   F-2 fix), orphaning pre_trade and the modelled_slippage_bps field in the
+   lib build (clippy dead_code under -D warnings). Restored to pub: it is the
+   governor module's documented pre-trade gate API in a pub module.
+4. governor.rs:225 — manual !Range::contains rewritten as
+   !(-100..=-1).contains(&n) (identical semantics, clippy manual_range_patterns).
+5. governor.rs:1402 (test) — &[stale.clone()] replaced with
+   std::slice::from_ref(&stale) (clippy cloned_ref_to_slice_refs).
+
+Verification (Texas, this worktree, before push): cargo test — 101 lib +
+3 bin passed, 0 failed (the round-1 pushes added 9 lib tests over the built
+head's 92); cargo clippy --all-targets -- -D warnings — clean. No test was
+edited to change an assertion; no gate was weakened.
