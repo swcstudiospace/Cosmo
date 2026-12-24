@@ -241,7 +241,10 @@ defmodule CosmoHost.KeptTools do
 
       {:error, why} ->
         Logger.warning("kept tool #{inspect(tool)} output not XML-renderable in full: #{SafeText.bounded_inspect(why)}")
-        note = "tool output could not be XML-rendered in full"
+        # Name the refusal in the fallback note (XML-sanitized so
+        # the fallback itself renders) instead of silently
+        # truncating to a generic note.
+        note = "tool output could not be XML-rendered in full: " <> xml_safe_text(SafeText.reason(why))
 
         case try_tool_xml(tool, %{"tool" => tool, "ok" => payload["ok"], "note" => note}) do
           {:ok, xml} ->

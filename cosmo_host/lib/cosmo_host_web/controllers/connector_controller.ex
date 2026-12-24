@@ -42,14 +42,9 @@ defmodule CosmoHostWeb.ConnectorController do
     conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
   end
 
-  # Compat shim (pre-W4 contract): a non-envelope {:ok, value}
-  # keeps the legacy %{ok: true, result: ...} wrapper instead of
-  # falling through to the unexpected-shape 500. Envelope success
-  # above already carries the same ok/result keys additively.
-  defp respond(conn, {:ok, value}) do
-    json(conn, %{ok: true, result: KeptTools.jsonable(value)})
-  end
-
+  # No {:ok, value} compat shim: a non-envelope success falls
+  # through to the unexpected-shape 500 below — enveloped or
+  # errored, never unshaped (the W4 invariant).
   defp respond(conn, {:refused, why}) do
     conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(why)})
   end

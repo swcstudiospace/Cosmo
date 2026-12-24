@@ -2,12 +2,17 @@ defmodule CosmoHost.SafeText do
   @moduledoc """
   The one shared sanitizer for text crossing to JSON/XML clients:
   invalid UTF-8 is replaced, error reasons are bounded to 500
-  characters *before* any rendering materialises them, and only
-  plain binary/atom/exception reasons are rendered at all.
-  Composite reasons (maps, tuples, lists, non-exception structs)
-  collapse to `"tool error"` — an allowlist of parts cannot prove
-  their content non-sensitive (paths, SQL, tokens), so they are
-  logged by shape only, never by content.
+  characters *before* any rendering materialises them. Plain
+  binary/atom/exception reasons render directly; a tuple/list
+  composite renders only when every leaf is itself such a safe
+  reason (binary/atom/integer/exception, plus `{:error, _}` /
+  `{:refused, _}` unwrapping) within depth/size bounds — so
+  pre-W4 diagnostics like `{:error, "dispatch: …"}` or keyword
+  lists stay legible instead of collapsing to `"tool error"`.
+  Maps and non-exception structs still collapse (their keys are
+  not a proven text allowlist), as does any composite containing
+  an unsafe leaf (pid/port/ref/function/map/struct): those log
+  by shape only, never by content, and render as `"tool error"`.
   """
 
   require Logger
@@ -31,8 +36,11 @@ defmodule CosmoHost.SafeText do
 
   @doc """
   Bounded, UTF-8-safe rendering of an error `reason`: binaries,
-  atoms and exceptions keep their (truncated) text; every other
-  shape collapses to `"tool error"` without rendering its content.
+  atoms and exceptions keep their (truncated) text, as do
+  tuple/list composites whose leaves are all such safe values
+  (`{:error, inner}`/`{:refused, inner}` unwrap to `inner`).
+  Maps, non-exception structs, and composites with any unsafe
+  leaf collapse to `"tool error"` without rendering content.
   """
   def reason(reason) when is_binary(reason), do: bounded_text(reason)
 
@@ -47,7 +55,98 @@ defmodule CosmoHost.SafeText do
     end
   end
 
+  def reason(reason) when is_tuple(reason) or is_list(reason) do
+    case render_safe(reason, 0) do
+      {:ok, text} -> text |> sanitize_binary() |> String.slice(0, @max_len)
+      :unsafe -> unsafe(reason)
+    end
+  end
+
   def reason(reason), do: unsafe(reason)
+
+  # A composite is renderable only if every leaf is a safe reason
+  # (bounded, shallow, small); one unsafe leaf fails the whole
+  # composite closed — individual leaves are never cherry-picked.
+  defp render_safe(_term, depth) when depth > 3, do: :unsafe
+  defp render_safe(term, _depth) when is_binary(term), do: {:ok, bounded_text(term)}
+
+  defp render_safe(term, _depth) when is_atom(term),
+    do: {:ok, term |> Atom.to_string() |> bounded_text()}
+
+  defp render_safe(term, _depth) when is_integer(term), do: {:ok, Integer.to_string(term)}
+
+  defp render_safe(term, _depth) when is_float(term) do
+    <<_sign::1, exp::11, _frac::52>> = <<term::float>>
+    if exp == 2047, do: :unsafe, else: {:ok, inspect(term)}
+  end
+
+  defp render_safe(%_{} = term, _depth) do
+    if match?(%{__exception__: true}, term) do
+      {:ok, term |> Exception.message() |> bounded_text()}
+    else
+      :unsafe
+    end
+  end
+
+  defp render_safe({:error, inner}, depth), do: render_safe(inner, depth + 1)
+  defp render_safe({:refused, inner}, depth), do: render_safe(inner, depth + 1)
+
+  defp render_safe(term, depth) when is_tuple(term) do
+    case Tuple.to_list(term) do
+      [] -> :unsafe
+      elems when tuple_size(term) > @max_parts -> :unsafe
+      elems -> render_all(elems, depth, ": ")
+    end
+  end
+
+  defp render_safe(term, depth) when is_list(term) do
+    case proper_length(term, 0) do
+      :unsafe ->
+        :unsafe
+
+      {:ok, 0} ->
+        :unsafe
+
+      {:ok, _n} ->
+        if Keyword.keyword?(term),
+          do: render_keyword(term, depth),
+          else: render_all(term, depth, "; ")
+    end
+  end
+
+  defp render_safe(_term, _depth), do: :unsafe
+
+  defp render_all(elems, depth, sep) do
+    elems
+    |> Enum.reduce_while({:ok, []}, fn elem, {:ok, acc} ->
+      case render_safe(elem, depth + 1) do
+        {:ok, text} -> {:cont, {:ok, [text | acc]}}
+        :unsafe -> {:halt, :unsafe}
+      end
+    end)
+    |> case do
+      {:ok, texts} -> {:ok, texts |> Enum.reverse() |> Enum.join(sep)}
+      :unsafe -> :unsafe
+    end
+  end
+
+  defp render_keyword(pairs, depth) do
+    pairs
+    |> Enum.reduce_while({:ok, []}, fn {k, v}, {:ok, acc} ->
+      case render_safe(v, depth + 1) do
+        {:ok, text} -> {:cont, {:ok, ["#{k}: #{text}" | acc]}}
+        :unsafe -> {:halt, :unsafe}
+      end
+    end)
+    |> case do
+      {:ok, texts} -> {:ok, texts |> Enum.reverse() |> Enum.join("; ")}
+      :unsafe -> :unsafe
+    end
+  end
+
+  defp proper_length([], n), do: {:ok, n}
+  defp proper_length([_ | tail], n) when is_list(tail) and n < @max_parts, do: proper_length(tail, n + 1)
+  defp proper_length(_other, _n), do: :unsafe
 
   @doc "`inspect/1` bounded in materialised size, then sanitized and sliced."
   def bounded_inspect(term, max \\ @max_len) do

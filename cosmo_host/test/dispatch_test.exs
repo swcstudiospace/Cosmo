@@ -124,10 +124,13 @@ defmodule CosmoHost.DispatchTest do
   test "canonicalize refuses non-UTF-8 encoded documents carrying entities" do
     utf16 = :unicode.characters_to_binary(~s(<prompt>&x;</prompt>), :utf8, :utf16)
     assert {:error, why} = Dispatch.canonicalize_result(utf16)
-    assert why =~ "entity forbidden"
+    # Encoding refusal is named as such, not as an XXE refusal.
+    assert why =~ "UTF-8"
+    refute why =~ "external entity"
 
     declared = ~s(<?xml version="1.0" encoding="UTF-16"?><prompt/>)
-    assert {:error, _} = Dispatch.canonicalize_result(declared)
+    assert {:error, why2} = Dispatch.canonicalize_result(declared)
+    assert why2 =~ "UTF-16"
   end
 
   test "canonicalize uses the local component of {uri, local} names even for a short URI" do
@@ -219,6 +222,18 @@ defmodule CosmoHost.DispatchTest do
              )
 
     assert env =~ "&lt;!ENTITY"
+  end
+
+  test "xml_tool_envelope explicitly refuses unrepresentable tool, payload value, and payload key (F-1)" do
+    bad = <<0xFFFE::utf8>>
+
+    assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => "bad" <> bad})
+    assert why =~ "XML 1.0 cannot represent"
+    assert {:error, why} = Dispatch.xml_tool_envelope("bad" <> <<0x01>>, %{"x" => "y"})
+    assert why =~ "tool name"
+    assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{bad => "y"})
+    assert why =~ "key"
+    assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => <<0xFF>>})
   end
 
   test "the event envelope renders non-ASCII payloads" do

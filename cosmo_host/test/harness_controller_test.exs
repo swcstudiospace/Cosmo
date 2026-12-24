@@ -25,5 +25,8 @@ defmodule CosmoHostWeb.HarnessControllerTest do
     assert body["tool"] == "cron_jobs_list"
     assert body["ok"] == true
     assert is_binary(body["xml"])
+    # Exact envelope keys at the controller surface (F-2): no
+    # unshaped result leak beside tool/ok/result/xml.
+    assert Enum.sort(Map.keys(body)) == ["ok", "result", "tool", "xml"]
   end
 end

@@ -277,11 +277,18 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason(%Date{year: 2024, month: 1, day: 1}) == "tool error"
   end
 
-  test "SafeText collapses composite reasons (no verbatim map/list rendering)" do
+  test "SafeText collapses unsafe composites but renders all-safe tuple/list/keyword reasons" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"pid" => self()}) == "tool error"
     assert CosmoHost.SafeText.reason(["a" | "b"]) == "tool error"
-    assert CosmoHost.SafeText.reason({:some, "tuple detail"}) == "tool error"
+    # One unsafe leaf fails the whole composite closed.
+    assert CosmoHost.SafeText.reason({:some, self()}) == "tool error"
+    assert CosmoHost.SafeText.reason([%{"detail" => "boom"}]) == "tool error"
+    # All-safe composites keep their diagnostics (pre-W4 legibility).
+    assert CosmoHost.SafeText.reason({:some, "tuple detail"}) == "some: tuple detail"
+    assert CosmoHost.SafeText.reason({:error, "dispatch: boom"}) == "dispatch: boom"
+    assert CosmoHost.SafeText.reason({:refused, "nope"}) == "nope"
+    assert CosmoHost.SafeText.reason([reason: "boom", code: 42]) == "reason: boom; code: 42"
   end
 
   test "SafeText bounds a map of 100 large binaries without materialising it" do

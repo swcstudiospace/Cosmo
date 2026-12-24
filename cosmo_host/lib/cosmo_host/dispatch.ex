@@ -651,15 +651,22 @@ defmodule CosmoHost.Dispatch do
   `{:error, reason}`.
   """
   def xml_tool_envelope(tool, payload) do
-    # dispatch_id is strong-random (64-bit) per invocation — the
-    # cross-node dedup key. seq is monotonic within this node
-    # (System.unique_integer/1 with :monotonic never goes
-    # backwards and never repeats), so node-local consumers may
-    # order by it; across nodes/restarts only dispatch_id
-    # identifies an envelope.
-    dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    seq = System.unique_integer([:positive, :monotonic])
-    xml_event_envelope(dispatch_id, tool, "omega-host", seq, now_iso(), payload)
+    # Validate representability explicitly BEFORE allocating an
+    # id/seq, so an unrepresentable tool/payload is a named
+    # refusal ({:error, _} naming the field/character), not an
+    # opaque parse_ok failure discovered downstream.
+    with :ok <- check_representable(to_string(tool), "tool name"),
+         :ok <- check_value(payload, "tool payload") do
+      # dispatch_id is strong-random (64-bit) per invocation — the
+      # cross-node dedup key. seq is monotonic within this node
+      # (System.unique_integer/1 with :monotonic never goes
+      # backwards and never repeats), so node-local consumers may
+      # order by it; across nodes/restarts only dispatch_id
+      # identifies an envelope.
+      dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      seq = System.unique_integer([:positive, :monotonic])
+      xml_event_envelope(dispatch_id, tool, "omega-host", seq, now_iso(), payload)
+    end
   end
 
   # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
@@ -781,10 +788,17 @@ defmodule CosmoHost.Dispatch do
       end)
 
     cond do
-      String.contains?(doc, <<0>>) -> {:error, "xmerl scan failed: external entity forbidden"}
-      not String.valid?(doc) -> {:error, "xmerl scan failed: external entity forbidden"}
-      encoding not in [nil, "utf-8", "utf8"] -> {:error, "xmerl scan failed: external entity forbidden"}
-      true -> :ok
+      String.contains?(doc, <<0>>) ->
+        {:error, "xmerl scan failed: document contains NUL byte (possible non-UTF-8 encoding), forbidden"}
+
+      not String.valid?(doc) ->
+        {:error, "xmerl scan failed: document is not valid UTF-8, forbidden"}
+
+      encoding not in [nil, "utf-8", "utf8"] ->
+        {:error, "xmerl scan failed: declared encoding #{encoding} is not UTF-8, forbidden"}
+
+      true ->
+        :ok
     end
   end
 
@@ -1163,6 +1177,19 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp check_representable(text, what) do
+    cond do
+      not is_binary(text) ->
+        {:error, "#{what} is not text, which XML 1.0 cannot represent"}
+
+      not String.valid?(text) ->
+        {:error, "#{what} is not valid UTF-8, which XML 1.0 cannot represent"}
+
+      true ->
+        check_representable_chars(text, what)
+    end
+  end
+
+  defp check_representable_chars(text, what) do
     text
     |> String.codepoints()
     |> Enum.with_index()
@@ -1183,12 +1210,24 @@ defmodule CosmoHost.Dispatch do
 
   defp check_value(value, what) when is_map(value) do
     Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
-      case check_value(v, "#{what}.#{k}") do
-        :ok -> {:cont, :ok}
+      with :ok <- check_key(k, what),
+           :ok <- check_value(v, "#{what}.#{k}") do
+        {:cont, :ok}
+      else
         error -> {:halt, error}
       end
     end)
   end
+
+  # Keys become XML attribute names via xattr/1, which escapes
+  # only &<>" — an unrepresentable key must be refused here by
+  # name, not discovered as an opaque parse_ok failure.
+  defp check_key(k, what) when is_binary(k), do: check_representable(k, "#{what} key")
+  defp check_key(k, what) when is_atom(k) or is_integer(k), do: check_representable(to_string(k), "#{what} key")
+  defp check_key(_k, _what), do: :ok
+
+  defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
+    do: check_representable(Atom.to_string(value), what)
 
   defp check_value(value, what) when is_list(value) do
     value
