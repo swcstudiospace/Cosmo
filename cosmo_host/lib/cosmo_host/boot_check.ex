@@ -25,5 +25,11 @@ defmodule CosmoHost.BootCheck do
     ledger ++ [{"session-provider bridge token", SessionProvider.token_path()}]
   end
 
-  defp readable?(path), do: match?({:ok, <<_, _::binary>>}, File.read(path))
+  # Readers trim the file, so a blank one is as good as missing.
+  defp readable?(path) do
+    case File.read(path) do
+      {:ok, content} -> String.trim(content) != ""
+      {:error, _reason} -> false
+    end
+  end
 end

@@ -220,7 +220,7 @@ defmodule CosmoHost.SessionProvider do
   @doc "Where the bridge token is read from."
   @spec token_path() :: Path.t()
   def token_path,
-    do: System.get_env("OMEGA_BRIDGE_TOKEN_PATH") || Path.expand("~/.omega-bridge/bridge-token")
+    do: Path.expand(System.get_env("OMEGA_BRIDGE_TOKEN_PATH") || "~/.omega-bridge/bridge-token")
 
   defp read_token, do: token_path() |> File.read!() |> String.trim()
 

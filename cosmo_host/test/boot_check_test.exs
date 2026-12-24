@@ -10,13 +10,16 @@ defmodule CosmoHost.BootCheckTest do
     empty = Path.join(tmp, "empty")
     File.write!(good, "secret\n")
     File.write!(empty, "")
+    blank = Path.join(tmp, "blank")
+    File.write!(blank, "\n  \n")
 
     log =
       capture_log(fn ->
-        assert ["empty one", "absent one"] =
+        assert ["empty one", "blank one", "absent one"] =
                  CosmoHost.BootCheck.run([
                    {"good one", good},
                    {"empty one", empty},
+                   {"blank one", blank},
                    {"absent one", Path.join(tmp, "absent")}
                  ])
       end)
