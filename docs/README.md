@@ -44,6 +44,8 @@ tests/commands before relying on them:
   consumption doc. **Specified, not yet served.**
 - [Supercompute integration](supercompute-integration.md) — the
   foundations source repo, the 21 levels, the plug-in bundle.
+- [Rattle kernel](kernel.md) — the proved Rattle kernel, its Rust
+  twin and how CI compares them.
 - [Operations](operations.md) — the Texas production runbook:
   launch, health, stop-before-pull, relaunch, rollback, Realm
   pre-flight.

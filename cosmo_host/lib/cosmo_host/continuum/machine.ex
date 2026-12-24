@@ -1,15 +1,17 @@
 defmodule CosmoHost.Continuum.Machine do
   @moduledoc """
   The Continuum Kernel phase machine — phase machine version **1.1.0**
-  (kernel SPEC 1.0.0 §2/§3/§4) as a pure Elixir value.
+  (kernel SPEC 1.0.0 §2/§3/§4) as a plain Elixir value.
 
-  A semantic port of the estate kernel's XState machine
-  (`@continuum/kernel`, `phase-state.machine.ts`): identical states,
-  events, guards, history-record shapes and context updates, so the
-  record this host writes is indistinguishable from the reference
-  implementation's. The context is kept string-keyed so a node's
-  persisted snapshot has exactly the XState persisted-snapshot shape
-  the kernel ledger carries (conformance K8/K10 read that shape).
+  Which transitions are legal, and where each one leads, is decided by the
+  kernel twin (`CosmoHost.Native.phase_step/4`), the single source of truth.
+  This module owns the record around that decision: identical history-record
+  shapes and context updates to the estate kernel's XState machine
+  (`@continuum/kernel`, `phase-state.machine.ts`), so the record this host
+  writes is indistinguishable from the reference implementation's. The context
+  is kept string-keyed so a node's persisted snapshot has exactly the XState
+  persisted-snapshot shape the kernel ledger carries (conformance K8/K10 read
+  that shape).
 
   Semantics that are load-bearing (SPEC §4):
 
@@ -27,6 +29,8 @@ defmodule CosmoHost.Continuum.Machine do
       is ever sent.
   """
 
+  alias CosmoHost.Native
+
   @version "1.1.0"
   @states ["proposed", "active", "gated", "held", "landed"]
   @events [
@@ -41,11 +45,22 @@ defmodule CosmoHost.Continuum.Machine do
     "LAND"
   ]
 
+  @type t :: %{required(String.t()) => term()}
+
+  @doc "The phase machine version."
+  @spec version() :: String.t()
   def version, do: @version
+
+  @doc "The five states."
+  @spec states() :: [String.t()]
   def states, do: @states
+
+  @doc "The nine events."
+  @spec events() :: [String.t()]
   def events, do: @events
 
   @doc "A fresh machine for a node, in `proposed` with an empty history."
+  @spec new(String.t(), String.t(), String.t()) :: t()
   def new(node_id, title, owner) do
     %{
       "state" => "proposed",
@@ -58,8 +73,16 @@ defmodule CosmoHost.Continuum.Machine do
     }
   end
 
+  @doc "The current state."
+  @spec state(t()) :: String.t()
   def state(%{"state" => state}), do: state
+
+  @doc "The string-keyed context."
+  @spec context(t()) :: map()
   def context(%{"context" => context}), do: context
+
+  @doc "The history records, oldest first."
+  @spec history(t()) :: [map()]
   def history(%{"context" => %{"history" => history}}), do: history
 
   @doc """
@@ -70,93 +93,18 @@ defmodule CosmoHost.Continuum.Machine do
   or the LAND evidence guard). A refusal changes nothing and is never
   mirrored (SPEC §3).
   """
-  def send(machine, event) do
-    type = event["type"]
-    at = event["at"] || ""
+  @spec send(t(), map()) :: {:ok, t(), map()} | :refused
+  def send(%{"state" => from, "context" => context}, %{"type" => type} = event)
+      when type in @events and is_binary(from) do
+    held_from = context["holdOrigin"] || "none"
 
-    case {machine["state"], type} do
-      {"proposed", "ACTIVATE"} ->
-        transition(machine, "active", type, at)
-
-      {"active", "GATE"} ->
-        transition(machine, "gated", type, at,
-          note: event["question"],
-          context: &Map.put(&1, "gateQuestion", event["question"])
-        )
-
-      {"active", "LAND"} ->
-        if is_binary(event["evidenceRef"]) and event["evidenceRef"] != "" do
-          transition(machine, "landed", type, at,
-            note: event["evidenceRef"],
-            context: &Map.put(&1, "evidenceRef", event["evidenceRef"])
-          )
-        else
-          :refused
-        end
-
-      {"active", hold} when hold in ["HOLD", "BLOCK"] ->
-        transition(machine, "held", type, at,
-          note: event["reason"],
-          origin: "active",
-          context:
-            &(&1
-              |> Map.put("holdReason", event["reason"])
-              |> Map.put("holdOrigin", "active"))
-        )
-
-      {"gated", "GATE_APPROVE"} ->
-        transition(machine, "active", type, at,
-          note: event["note"],
-          context: &Map.delete(&1, "gateQuestion")
-        )
-
-      {"gated", "GATE_REJECT"} ->
-        transition(machine, "held", type, at,
-          note: event["reason"],
-          origin: "gated",
-          context:
-            &(&1
-              |> Map.put("holdReason", event["reason"])
-              |> Map.put("holdOrigin", "gated")
-              |> Map.delete("gateQuestion"))
-        )
-
-      {"gated", hold} when hold in ["HOLD", "BLOCK"] ->
-        # The gate question is deliberately preserved: RESUME returns
-        # to the gate (kernel machine 1.1.0, recordHoldFromGated).
-        transition(machine, "held", type, at,
-          note: event["reason"],
-          origin: "gated",
-          context:
-            &(&1
-              |> Map.put("holdReason", event["reason"])
-              |> Map.put("holdOrigin", "gated"))
-        )
-
-      {"held", "RESUME"} ->
-        origin = machine["context"]["holdOrigin"] || "active"
-
-        transition(machine, origin, type, at,
-          context:
-            &(&1
-              |> Map.delete("holdReason")
-              |> Map.delete("holdOrigin"))
-        )
-
-      {"held", "REPROPOSE"} ->
-        transition(machine, "proposed", type, at,
-          note: event["note"],
-          context:
-            &(&1
-              |> Map.delete("holdReason")
-              |> Map.delete("holdOrigin")
-              |> Map.delete("gateQuestion"))
-        )
-
-      _ ->
-        :refused
+    case Native.phase_step(from, type, held_from, evidence?(event)) do
+      {:ok, {true, to, origin}} -> transition(context, from, to, type, origin, event)
+      _refused -> :refused
     end
   end
+
+  def send(_machine, _event), do: :refused
 
   @doc """
   The XState persisted-snapshot shape for this machine — the exact
@@ -164,6 +112,7 @@ defmodule CosmoHost.Continuum.Machine do
   carries, so the estate's restore/replay tooling reads this host's
   snapshots unmodified.
   """
+  @spec persisted_snapshot(t()) :: map()
   def persisted_snapshot(machine) do
     %{
       "status" => if(machine["state"] == "landed", do: "done", else: "active"),
@@ -175,31 +124,64 @@ defmodule CosmoHost.Continuum.Machine do
   end
 
   @doc "Rebuild a machine from a persisted snapshot (SPEC §6 restore)."
+  @spec from_persisted_snapshot(map()) :: t()
   def from_persisted_snapshot(%{"value" => state, "context" => context}) do
     %{"state" => state, "context" => context}
   end
+
+  defp evidence?(%{"evidenceRef" => ref}), do: is_binary(ref) and ref != ""
+  defp evidence?(_event), do: false
 
   # Append exactly one history record and apply the context update.
   # Record key presence mirrors the kernel machine's actions: `note`
   # appears only where the XState record carries one, `origin` only on
   # transitions into `held`.
-  defp transition(machine, to, type, at, opts \\ []) do
+  defp transition(context, from, to, type, origin, event) do
     record =
-      %{"from" => machine["state"], "to" => to, "event" => type, "at" => at}
-      |> put_opt("origin", Keyword.get(opts, :origin))
-      |> put_opt("note", Keyword.get(opts, :note))
+      %{"from" => from, "to" => to, "event" => type, "at" => event["at"] || ""}
+      |> put_opt("origin", if(to == "held", do: origin))
+      |> put_opt("note", note(type, event))
 
-    context = machine["context"]
-
-    context =
-      if Keyword.has_key?(opts, :context),
-        do: Keyword.get(opts, :context).(context),
-        else: context
-
+    context = update_context(context, type, origin, event)
     context = Map.put(context, "history", context["history"] ++ [record])
 
     {:ok, %{"state" => to, "context" => context}, record}
   end
+
+  defp note("GATE", event), do: event["question"]
+  defp note("LAND", event), do: event["evidenceRef"]
+  defp note(type, event) when type in ["HOLD", "BLOCK", "GATE_REJECT"], do: event["reason"]
+  defp note(type, event) when type in ["GATE_APPROVE", "REPROPOSE"], do: event["note"]
+  defp note(_type, _event), do: nil
+
+  defp update_context(context, "GATE", _origin, event),
+    do: Map.put(context, "gateQuestion", event["question"])
+
+  defp update_context(context, "LAND", _origin, event),
+    do: Map.put(context, "evidenceRef", event["evidenceRef"])
+
+  defp update_context(context, "GATE_APPROVE", _origin, _event),
+    do: Map.delete(context, "gateQuestion")
+
+  # The gate was answered, so its question goes with it.
+  defp update_context(context, "GATE_REJECT", origin, event),
+    do: context |> hold(origin, event) |> Map.delete("gateQuestion")
+
+  # A hold from a gate keeps the question: RESUME returns to the gate
+  # (kernel machine 1.1.0, recordHoldFromGated).
+  defp update_context(context, type, origin, event) when type in ["HOLD", "BLOCK"],
+    do: hold(context, origin, event)
+
+  defp update_context(context, "RESUME", _origin, _event),
+    do: Map.drop(context, ["holdReason", "holdOrigin"])
+
+  defp update_context(context, "REPROPOSE", _origin, _event),
+    do: Map.drop(context, ["holdReason", "holdOrigin", "gateQuestion"])
+
+  defp update_context(context, "ACTIVATE", _origin, _event), do: context
+
+  defp hold(context, origin, event),
+    do: Map.merge(context, %{"holdReason" => event["reason"], "holdOrigin" => origin})
 
   # Absent and empty both omit the key, matching the kernel machine's
   # conditional spreads (`...(cond ? { note } : {})`).

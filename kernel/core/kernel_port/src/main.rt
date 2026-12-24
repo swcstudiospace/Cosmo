@@ -1,0 +1,384 @@
+//! The kernel port. It reads a framed JSON request, steps the phase or cycle machine and writes a
+//! framed JSON reply.
+
+#![targets("x86_64-linux")]
+
+use cosmo_cycle::{Cycle, Event as Turn, Stage};
+use cosmo_phase::{Event, Origin, State, step};
+use forge_protocol::json::{self, Kind, Node};
+use std::io::{self, Errno};
+
+const INPUT: u32 = 0;
+const OUTPUT: u32 = 1;
+const INTERRUPTED: u16 = 4;
+const MAX_FRAME: usize = 1_048_576;
+
+const EXIT_DONE: u8 = 0;
+const EXIT_TRUNCATED: u8 = 2;
+const EXIT_TOO_LARGE: u8 = 3;
+const EXIT_OUTPUT: u8 = 5;
+
+#[derive(Drop)]
+struct Machines {
+    state: State,
+    origin: Origin,
+    cycle: Cycle,
+}
+
+#[derive(Clone, Copy)]
+struct Request {
+    machine: Option<Node>,
+    event: Option<Node>,
+    evidence: Option<Node>,
+    power_veto: Option<Node>,
+    branches: Option<Node>,
+    branch: Option<Node>,
+    truth: Option<Node>,
+    beauty: Option<Node>,
+    power: Option<Node>,
+}
+
+fn is(left: &[u8], right: &[u8]) -> bool {
+    left == right
+}
+
+fn text(input: &[u8], node: Node) -> Option<&[u8]> {
+    if !matches!(node.kind, Kind::String) || node.escaped {
+        return None;
+    }
+    input.get(node.start..node.end)
+}
+
+fn flag(input: &[u8], node: Option<Node>) -> Result<bool, &'static [u8]> {
+    match node {
+        None => Ok(false),
+        Some(node) => {
+            if !matches!(node.kind, Kind::Bool) {
+                return Err(b"expected a boolean");
+            }
+            Ok(matches!(input.get(node.start), Some(&b't')))
+        }
+    }
+}
+
+fn number(input: &[u8], node: Option<Node>) -> Result<u32, &'static [u8]> {
+    let node = match node {
+        Some(node) => node,
+        None => return Err(b"missing number"),
+    };
+    if !matches!(node.kind, Kind::Number) {
+        return Err(b"expected a number");
+    }
+    let digits = match input.get(node.start..node.end) {
+        Some(digits) => digits,
+        None => return Err(b"expected a number"),
+    };
+    let mut value: u32 = 0;
+    for &byte in digits {
+        if byte < b'0' || byte > b'9' {
+            return Err(b"expected a non-negative integer");
+        }
+        value = match value.checked_mul(10) {
+            Some(tens) => match tens.checked_add(u32::from(byte - b'0')) {
+                Some(next) => next,
+                None => return Err(b"number out of range"),
+            },
+            None => return Err(b"number out of range"),
+        };
+    }
+    Ok(value)
+}
+
+/// Puts `value` in its field. False if the key came twice.
+fn put(slot: &mut Option<Node>, value: Node) -> bool {
+    if slot.is_some() {
+        return false;
+    }
+    *slot = Some(value);
+    true
+}
+
+fn request(input: &[u8]) -> Result<Request, &'static [u8]> {
+    let nodes = match json::parse(input) {
+        Ok(nodes) => nodes,
+        Err(_) => return Err(b"invalid JSON"),
+    };
+    if !matches!(nodes.first(), Some(Node { kind: Kind::Object, .. })) {
+        return Err(b"expected an object");
+    }
+    let mut out = Request {
+        machine: None,
+        event: None,
+        evidence: None,
+        power_veto: None,
+        branches: None,
+        branch: None,
+        truth: None,
+        beauty: None,
+        power: None,
+    };
+    let mut key: Option<Node> = None;
+    for &node in &nodes {
+        if node.depth != 1 {
+            continue;
+        }
+        match key {
+            None => key = Some(node),
+            Some(name) => {
+                key = None;
+                let name = match text(input, name) {
+                    Some(name) => name,
+                    None => return Err(b"escaped key"),
+                };
+                let fresh = if is(name, b"machine") {
+                    put(&mut out.machine, node)
+                } else if is(name, b"event") {
+                    put(&mut out.event, node)
+                } else if is(name, b"evidence") {
+                    put(&mut out.evidence, node)
+                } else if is(name, b"power_veto") {
+                    put(&mut out.power_veto, node)
+                } else if is(name, b"branches") {
+                    put(&mut out.branches, node)
+                } else if is(name, b"branch") {
+                    put(&mut out.branch, node)
+                } else if is(name, b"truth") {
+                    put(&mut out.truth, node)
+                } else if is(name, b"beauty") {
+                    put(&mut out.beauty, node)
+                } else if is(name, b"power") {
+                    put(&mut out.power, node)
+                } else {
+                    true
+                };
+                if !fresh {
+                    return Err(b"duplicate key");
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn phase_event(name: &[u8]) -> Option<Event> {
+    if is(name, b"ACTIVATE") {
+        Some(Event::Activate)
+    } else if is(name, b"GATE") {
+        Some(Event::Gate)
+    } else if is(name, b"GATE_APPROVE") {
+        Some(Event::GateApprove)
+    } else if is(name, b"GATE_REJECT") {
+        Some(Event::GateReject)
+    } else if is(name, b"HOLD") {
+        Some(Event::Hold)
+    } else if is(name, b"BLOCK") {
+        Some(Event::Block)
+    } else if is(name, b"RESUME") {
+        Some(Event::Resume)
+    } else if is(name, b"REPROPOSE") {
+        Some(Event::Repropose)
+    } else if is(name, b"LAND") {
+        Some(Event::Land)
+    } else {
+        None
+    }
+}
+
+fn cycle_event(input: &[u8], name: &[u8], fields: Request) -> Result<Turn, &'static [u8]> {
+    if is(name, b"OPEN") {
+        let branches = number(input, fields.branches)? as usize;
+        Ok(Turn::Open { branches })
+    } else if is(name, b"SCORE") {
+        let branch = number(input, fields.branch)? as usize;
+        let truth = number(input, fields.truth)?;
+        let beauty = number(input, fields.beauty)?;
+        let power = number(input, fields.power)?;
+        let power_veto = flag(input, fields.power_veto)?;
+        Ok(Turn::Score { branch, truth, beauty, power, power_veto })
+    } else if is(name, b"COLLAPSE_CHOICE") {
+        let branch = number(input, fields.branch)? as usize;
+        Ok(Turn::CollapseChoice { branch })
+    } else if is(name, b"COLLAPSE_SURGE") {
+        Ok(Turn::CollapseSurge)
+    } else if is(name, b"EMIT") {
+        Ok(Turn::Emit)
+    } else if is(name, b"ARCHIVE") {
+        Ok(Turn::Archive)
+    } else {
+        Err(b"unknown event")
+    }
+}
+
+fn head(accepted: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"{\"accepted\":");
+    out.extend_from_slice(if accepted { b"true" } else { b"false" });
+    out
+}
+
+fn phase_reply(accepted: bool, state: State, origin: Origin) -> Vec<u8> {
+    let mut out = head(accepted);
+    out.extend_from_slice(b",\"state\":\"");
+    let state: &[u8] = match state {
+        State::Proposed => b"proposed",
+        State::Active => b"active",
+        State::Gated => b"gated",
+        State::Held => b"held",
+        State::Landed => b"landed",
+    };
+    out.extend_from_slice(state);
+    out.extend_from_slice(b"\",\"origin\":\"");
+    let origin: &[u8] = match origin {
+        Origin::NoOrigin => b"none",
+        Origin::FromActive => b"active",
+        Origin::FromGated => b"gated",
+    };
+    out.extend_from_slice(origin);
+    out.extend_from_slice(b"\"}");
+    out
+}
+
+fn cycle_reply(accepted: bool, cycle: &Cycle) -> Vec<u8> {
+    let mut out = head(accepted);
+    out.extend_from_slice(b",\"stage\":\"");
+    let stage: &[u8] = match cycle.stage() {
+        Stage::Observe => b"observe",
+        Stage::Reflect => b"reflect",
+        Stage::Collapsed => b"collapsed",
+        Stage::Emitted => b"emitted",
+        Stage::Archived => b"archived",
+    };
+    out.extend_from_slice(stage);
+    out.push(b'"');
+    if let Some(chosen) = cycle.chosen() {
+        out.extend_from_slice(b",\"chosen\":");
+        // A cycle has at most nine branches.
+        let digit: &[u8] = match chosen {
+            0 => b"0",
+            1 => b"1",
+            2 => b"2",
+            3 => b"3",
+            4 => b"4",
+            5 => b"5",
+            6 => b"6",
+            7 => b"7",
+            _ => b"8",
+        };
+        out.extend_from_slice(digit);
+    }
+    out.extend_from_slice(b",\"deadlock\":");
+    out.extend_from_slice(if cycle.deadlocked() { b"true}" } else { b"false}" });
+    out
+}
+
+fn answer(machines: &mut Machines, input: &[u8]) -> Result<Vec<u8>, &'static [u8]> {
+    let fields = request(input)?;
+    let machine = match fields.machine.and_then(|node| text(input, node)) {
+        Some(machine) => machine,
+        None => return Err(b"missing machine"),
+    };
+    let name = match fields.event.and_then(|node| text(input, node)) {
+        Some(name) => name,
+        None => return Err(b"missing event"),
+    };
+    if is(machine, b"phase") {
+        if is(name, b"RESET") {
+            machines.state = State::Proposed;
+            machines.origin = Origin::NoOrigin;
+            return Ok(phase_reply(true, machines.state, machines.origin));
+        }
+        let event = match phase_event(name) {
+            Some(event) => event,
+            None => return Err(b"unknown event"),
+        };
+        let evidence = flag(input, fields.evidence)?;
+        let next = step(machines.state, event, machines.origin, evidence);
+        machines.state = next.state;
+        machines.origin = next.origin;
+        Ok(phase_reply(next.accepted, next.state, next.origin))
+    } else if is(machine, b"cycle") {
+        if is(name, b"RESET") {
+            machines.cycle = Cycle::new();
+            return Ok(cycle_reply(true, &machines.cycle));
+        }
+        let event = cycle_event(input, name, fields)?;
+        let accepted = machines.cycle.step(event);
+        Ok(cycle_reply(accepted, &machines.cycle))
+    } else {
+        Err(b"unknown machine")
+    }
+}
+
+/// Every message is a fixed string with nothing to escape.
+fn error(message: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"{\"error\":\"");
+    out.extend_from_slice(message);
+    out.extend_from_slice(b"\"}");
+    out
+}
+
+#[derive(Clone, Copy)]
+enum Filled {
+    Full,
+    Empty,
+    Short,
+}
+
+#[unconfined]
+fn fill(buffer: &mut [u8]) -> Filled {
+    let size = buffer.len();
+    let mut filled: usize = 0;
+    while filled < size {
+        match io::read(INPUT, buffer.split_at_mut(filled).1) {
+            Ok(0) => return if filled == 0 { Filled::Empty } else { Filled::Short },
+            Ok(count) => filled += count,
+            Err(Errno(errno)) => {
+                if errno != INTERRUPTED {
+                    return Filled::Short;
+                }
+            }
+        }
+    }
+    Filled::Full
+}
+
+#[unconfined]
+fn send(frame: &[u8]) -> bool {
+    let length = match u32::try_from(frame.len()) {
+        Ok(length) => length,
+        Err(_) => return false,
+    };
+    io::write_all(OUTPUT, &length.to_be_bytes()).is_ok() && io::write_all(OUTPUT, frame).is_ok()
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut machines = Machines { state: State::Proposed, origin: Origin::NoOrigin, cycle: Cycle::new() };
+    loop {
+        let mut prefix = [0u8; 4];
+        match fill(&mut prefix) {
+            Filled::Full => {}
+            Filled::Empty => return EXIT_DONE,
+            Filled::Short => return EXIT_TRUNCATED,
+        }
+        let length = u32::from_be_bytes(prefix) as usize;
+        if length > MAX_FRAME {
+            // The rest of the stream cannot be trusted.
+            let _ = send(&error(b"frame too large"));
+            return EXIT_TOO_LARGE;
+        }
+        let mut payload = vec![0u8; length];
+        match fill(&mut payload) {
+            Filled::Full => {}
+            Filled::Empty | Filled::Short => return EXIT_TRUNCATED,
+        }
+        let reply = match answer(&mut machines, &payload) {
+            Ok(reply) => reply,
+            Err(message) => error(message),
+        };
+        if !send(&reply) {
+            return EXIT_OUTPUT;
+        }
+    }
+}
