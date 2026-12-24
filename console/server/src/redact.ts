@@ -5,12 +5,12 @@
 const KEYWORD = "(?:token|secret|password|passwd|passphrase|api[-_]?key)";
 
 // Words that extend a keyword into a longer name: "secret key", "token value".
-const TAIL = "(?:key|value|code|phrase)";
+const TAIL = "(?:access|key|value|code|phrase|confirmation)";
 
 // A key name carrying a keyword as a whole part: DB_PASSWORD, client_secret,
 // OPENAI_API_KEY, secretKey — not "secretary" or "tokens". The lookahead is
 // atomic, so the scan stays linear; "api key" is the one name with a space.
-const NAME = `(?:(?<![A-Za-z0-9])api key|(?<![\\w-])(?=[\\w-]*?${KEYWORD}(?:[_-]|(?:key|value|\\d+)?(?![\\w-])))[\\w-]+)(?: ${TAIL}(?![\\w-])){0,2}`;
+const NAME = `(?:(?<![A-Za-z0-9])api key|(?<![\\w-])(?=[\\w-]*?${KEYWORD}(?:[_-]|(?:access)?(?:key|value|\\d+)?(?![\\w-])))[\\w-]+)(?: ${TAIL}(?![\\w-])){0,2}`;
 
 // Quoted values may hold spaces; an unterminated quote redacts to line end.
 const VALUE = `(?:\\\\"[^"\\\\\\n]*(?:\\\\")?|"(?:[^"\\\\\\n]|\\\\.)*"?|'(?:[^'\\\\\\n]|\\\\.)*'?|\\S+)`;
@@ -29,8 +29,8 @@ function redactProseValue(value: string): string {
 }
 
 // "password <word>" names the password, so the word goes unless it only continues
-// a sentence about passwords.
-const PASSWORD_WORD = /(?<=\bpassword[ \t]+)[^\s"']+/gi;
+// a sentence about passwords. No word boundary: DB_PASSWORD, PGPASSWORD.
+const PASSWORD_WORD = /(?=[^\s"'])(?<=(?:password|passwd)[ \t]+)[^\s"']+/gi;
 const PASSWORD_PROSE =
   /^(?:is|was|are|were|reset|resets|required|field|manager|policy|protected|protection|change|changed|expired|expiry|for|to|of|and|or|in|on|the|a|an|must|should|can|will|has|file|hash|hashing|prompt|auth|authentication|login|strength|length|rules?|rotation|storage|flow|page|form|check|validation)$/i;
 
@@ -72,6 +72,12 @@ const WHOLE_PATTERNS: RegExp[] = [
 const BEARER = /(?=\S)(?<=\bbearer\s+["']?)[^\s"']+/gi;
 // key=value and "key": "value".
 const ASSIGNMENT = new RegExp(`${NAME}(?:\\\\?["'])?\\s*[:=]\\s*${VALUE}`, "gi");
+// An unquoted password may hold spaces, so it runs to the end of the line.
+// Other credentials cannot, and keep the text that follows them.
+const SPACED_VALUE = new RegExp(
+  `(?![\\\\"'\\s])(?<=(?:password|passwd|passphrase)(?: ${TAIL}){0,2}(?:\\\\?["'])?[ \\t]*[:=][ \\t]*)[^\\r\\n]+`,
+  "gi",
+);
 // "password hunter2", "token is abc123".
 const PROSE = new RegExp(
   `(?=\\S)(?<=${KEYWORD.replace("[-_]?", "[-_ ]?")}(?:\\s+${TAIL})?\\s+(?:(?:is|was)\\s+)?)(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`,
@@ -83,6 +89,7 @@ export function redactSecrets(text: string): string {
   for (const pattern of WHOLE_PATTERNS) out = out.replace(pattern, "[redacted]");
   return out
     .replace(BEARER, redactBearerValue)
+    .replace(SPACED_VALUE, "[redacted]")
     .replace(ASSIGNMENT, "[redacted]")
     .replace(PROSE, redactProseValue)
     .replace(PASSWORD_WORD, redactPasswordWord);

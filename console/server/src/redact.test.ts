@@ -35,7 +35,15 @@ describe("redactSecrets", () => {
     ["api key is abc123", "abc123"],
     ['password is "two words"', "two", "words"],
     ["the db password hunter", "hunter"],
+    ['{"SecretAccessKey": "wJalrXUtnFEMI"}', "wJalrXUtnFEMI"],
+    ["secretAccessKey=wJalrXUtnFEMI", "wJalrXUtnFEMI"],
+    ["Password confirmation: Hunter2x", "Hunter2x"],
     ["Password swordfish.", "swordfish"],
+    ["DB_PASSWORD hunter", "hunter"],
+    ["PGPASSWORD hunter", "hunter"],
+    ["password: correct horse battery", "correct", "horse", "battery"],
+    ["DB_PASSPHRASE=correct horse, battery", "horse", "battery"],
+    ["aws secret access key: abc123", "abc123"],
   ])("hides the secret in %p", (input, ...secrets) => {
     const out = redactSecrets(input);
     expect(out).toContain("[redacted]");
@@ -60,11 +68,18 @@ describe("redactSecrets", () => {
     expect(redactSecrets(text)).toBe(text);
   });
 
+  test("keeps the text after a token or a next-line password", () => {
+    expect(redactSecrets("token: abc123 expired")).toBe("[redacted] expired");
+    expect(redactSecrets("password: two words\nretry tomorrow")).toBe("[redacted]\nretry tomorrow");
+  });
+
   test("stays linear on long hostile input", () => {
     const inputs = [
       "token-".repeat(20_000),
       "a.".repeat(50_000),
       `password${" ".repeat(50_000)}`,
+      `password:${" ".repeat(50_000)}`,
+      "password:".repeat(20_000),
       "://".repeat(20_000),
     ];
     const start = performance.now();
