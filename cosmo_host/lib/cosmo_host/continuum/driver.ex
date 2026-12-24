@@ -177,7 +177,7 @@ defmodule CosmoHost.Continuum.Driver do
         record =
           record
           |> pending("publish_pending", published, node_id, fn ->
-            mirror.republish.(node_id, seq, record)
+            Node.queue_republish(mirror.republish, node_id, seq, record)
           end)
           |> pending("snapshot_pending", saved, node_id, fn ->
             Node.resave_snapshot_later(mirror.snapshot, graph_id)
@@ -197,10 +197,8 @@ defmodule CosmoHost.Continuum.Driver do
 
     repaired =
       attempt(fn ->
-        case repair.() do
-          {:error, _} = error -> error
-          _ -> :ok
-        end
+        repair.()
+        :ok
       end)
 
     with {:error, failure} <- repaired do

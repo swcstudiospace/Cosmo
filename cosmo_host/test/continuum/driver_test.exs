@@ -241,6 +241,33 @@ defmodule CosmoHost.Continuum.DriverTest do
   end
 
   @tag :capture_log
+  test "a republish that cannot be queued is tried again" do
+    id = unique_id("republish-retry")
+    test = self()
+    {:ok, attempts} = Agent.start_link(fn -> 0 end)
+
+    mirror =
+      recording_mirror(%{
+        publish: fn _, _, _ -> {:error, :flow_unavailable} end,
+        republish: fn _, seq, _ ->
+          case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
+            0 ->
+              {:error, :flow_not_running}
+
+            _ ->
+              send(test, {:requeued, seq})
+              :ok
+          end
+        end
+      })
+
+    assert {:ok, %{"publish_pending" => true}} =
+             Driver.transition(id, %{"type" => "ACTIVATE"}, mirror: mirror)
+
+    assert_receive {:requeued, 1}, 7_000
+  end
+
+  @tag :capture_log
   test "a republish that raises after the insert does not take the node down" do
     id = unique_id("republish-raises")
 

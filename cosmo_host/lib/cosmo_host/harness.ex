@@ -340,7 +340,7 @@ defmodule CosmoHost.Harness do
       do: :ok,
       else:
         {:error,
-         "#{name} must be a non-empty string without whitespace, \"*\", \">\" or empty \".\" tokens"}
+         "#{name} must be a non-empty string without whitespace, \"*\", \">\" or empty \".\" or \"/\" tokens"}
   end
 
   defp require_graph_id(id) do

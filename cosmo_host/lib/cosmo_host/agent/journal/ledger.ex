@@ -10,8 +10,6 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   alias CosmoHost.Continuum.Ledger
 
   @tool "agent.journal"
-  # Far beyond any real session: thousands of turns of tool calls.
-  @max_rows 100_000
   @id_prefix "rcpt-agent-"
   @correlation_prefix "agent/"
   # Rows per statement.
@@ -139,13 +137,11 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   end
 
   # Keyset pages until an empty one: a short page does not prove the end, and
-  # dropped history would have its seqs assigned again. Past the cap the load
-  # fails rather than exhaust memory.
-  defp pages(read, key, last \\ "", acc \\ [], count \\ 0) do
+  # dropped history would have its seqs assigned again.
+  defp pages(read, key, last \\ "", acc \\ []) do
     case read.(last) do
       {:ok, []} -> {:ok, Enum.concat(Enum.reverse(acc))}
-      {:ok, rows} when count + length(rows) > @max_rows -> {:error, :journal_too_large}
-      {:ok, rows} -> pages(read, key, key.(List.last(rows)), [rows | acc], count + length(rows))
+      {:ok, rows} -> pages(read, key, key.(List.last(rows)), [rows | acc])
       {:error, _} = error -> error
     end
   end

@@ -31,11 +31,11 @@ defmodule CosmoHost.Continuum do
   @doc """
   Whether `id` is usable as a graph, node or node-name id: a non-empty string
   without whitespace, control characters, the NATS wildcards `*` and `>`, or an
-  empty `.`-separated token (ids become flow subjects).
+  empty `.`- or `/`-separated token (ids become flow subjects).
   """
   def valid_id?(id) when is_binary(id) do
     String.valid?(id) and Regex.match?(~r/\A[^\s\x00-\x1F\x7F*>]+\z/, id) and
-      "" not in String.split(id, ".")
+      "" not in String.split(id, [".", "/"])
   end
 
   def valid_id?(_id), do: false
