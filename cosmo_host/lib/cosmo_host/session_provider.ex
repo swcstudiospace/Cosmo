@@ -217,13 +217,12 @@ defmodule CosmoHost.SessionProvider do
 
   defp base_url, do: System.get_env("OMEGA_BRIDGE_URL") || @default_url
 
-  defp read_token do
-    path =
-      System.get_env("OMEGA_BRIDGE_TOKEN_PATH") ||
-        Path.expand("~/.omega-bridge/bridge-token")
+  @doc "Where the bridge token is read from."
+  @spec token_path() :: Path.t()
+  def token_path,
+    do: Path.expand(System.get_env("OMEGA_BRIDGE_TOKEN_PATH") || "~/.omega-bridge/bridge-token")
 
-    path |> File.read!() |> String.trim()
-  end
+  defp read_token, do: token_path() |> File.read!() |> String.trim()
 
   defp unique, do: :crypto.strong_rand_bytes(6) |> Base.encode16(case: :lower)
 end
