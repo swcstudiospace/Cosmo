@@ -759,6 +759,7 @@ defmodule CosmoHost.Dispatch do
       end
     catch
       :exit, reason -> {:error, "xmerl scan failed: #{SafeText.bounded_inspect(reason)}"}
+      kind, reason -> {:error, "xmerl scan failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
     rescue
       e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
     end
