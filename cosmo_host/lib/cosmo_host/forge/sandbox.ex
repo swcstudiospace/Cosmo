@@ -14,6 +14,9 @@ defmodule CosmoHost.Forge.Sandbox do
 
   alias CosmoHost.Connections.Exec
 
+  # Starting an empty jail takes well under this.
+  @probe_timeout_s 10
+
   @type error :: :unavailable | %{exit: integer(), output: String.t()}
 
   @doc """
@@ -43,7 +46,7 @@ defmodule CosmoHost.Forge.Sandbox do
 
         with {:error, failure} <- exec(bwrap, argv, timeout_s) do
           # Tell a jail that cannot start apart from a command that failed in it.
-          case exec(bwrap, jail ++ ["--", "/usr/bin/true"], timeout_s) do
+          case exec(bwrap, jail ++ ["--", "/usr/bin/true"], min(timeout_s, @probe_timeout_s)) do
             {:ok, _} -> {:error, failure}
             {:error, _} -> {:error, :unavailable}
           end
