@@ -83,26 +83,47 @@ impl Lesson {
     fn compute_id(
         scope: &LessonScope,
         observation: &str,
+        hypothesis: &str,
+        action: &str,
+        outcome: &str,
         evidence: &EvidenceRef,
+        confidence_bps: u32,
         recorded_ts: i64,
+        expires_ts: Option<i64>,
     ) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(scope.instrument.as_bytes());
-        hasher.update(b"|");
-        hasher.update(scope.regime.as_bytes());
-        hasher.update(b"|");
-        hasher.update(observation.as_bytes());
-        hasher.update(b"|");
-        hasher.update(evidence.run_id.as_bytes());
-        hasher.update(b"|");
-        hasher.update(evidence.data_hash.as_bytes());
-        hasher.update(b"|");
-        for r in &evidence.receipt_refs {
-            hasher.update(r.as_bytes());
-            hasher.update(b",");
+        // Hash every content field (all Lesson fields except the id
+        // itself), length-prefixed so field boundaries cannot blur.
+        // Omitting any field would let it be tampered under a still
+        // "intact" id.
+        fn put(hasher: &mut Sha256, bytes: &[u8]) {
+            hasher.update((bytes.len() as u64).to_be_bytes());
+            hasher.update(bytes);
         }
-        hasher.update(b"|");
-        hasher.update(recorded_ts.to_string().as_bytes());
+        let mut hasher = Sha256::new();
+        put(&mut hasher, scope.instrument.as_bytes());
+        put(&mut hasher, scope.regime.as_bytes());
+        put(&mut hasher, observation.as_bytes());
+        put(&mut hasher, hypothesis.as_bytes());
+        put(&mut hasher, action.as_bytes());
+        put(&mut hasher, outcome.as_bytes());
+        put(&mut hasher, evidence.run_id.as_bytes());
+        put(&mut hasher, evidence.data_hash.as_bytes());
+        put(
+            &mut hasher,
+            (evidence.receipt_refs.len() as u64).to_be_bytes().as_slice(),
+        );
+        for r in &evidence.receipt_refs {
+            put(&mut hasher, r.as_bytes());
+        }
+        put(&mut hasher, confidence_bps.to_be_bytes().as_slice());
+        put(&mut hasher, recorded_ts.to_be_bytes().as_slice());
+        match expires_ts {
+            Some(e) => {
+                put(&mut hasher, b"some");
+                put(&mut hasher, e.to_be_bytes().as_slice());
+            }
+            None => put(&mut hasher, b"none"),
+        }
         format!("{:x}", hasher.finalize())
     }
 
@@ -113,23 +134,40 @@ impl Lesson {
             == Self::compute_id(
                 &self.scope,
                 &self.observation,
+                &self.hypothesis,
+                &self.action,
+                &self.outcome,
                 &self.evidence,
+                self.confidence_bps,
                 self.recorded_ts,
+                self.expires_ts,
             )
     }
 }
 
+/// Whether a receipt clears/resets a halt rather than firing one.
+/// Clearing receipts are audit trail, not blocking lessons: capture
+/// skips them so a reset cannot be ledgered as a live halt.
+fn is_clearing_receipt(kind: HaltKind) -> bool {
+    matches!(
+        kind,
+        HaltKind::DrawdownReset | HaltKind::KillSwitchesReset | HaltKind::InstrumentHaltCleared
+    )
+}
+
 /// The regime name a halt kind teaches about. One fixed name per
 /// kind, so capture and recall always agree on the vocabulary.
+/// Clearing kinds get their own names, never the regime of the halt
+/// they clear.
 pub fn regime_for(kind: HaltKind) -> &'static str {
     match kind {
         HaltKind::SourceDisagreement => "source_disagreement",
         HaltKind::StaleData | HaltKind::KillSwitchStaleData => "stale_data",
         HaltKind::DailyLoss => "daily_loss",
-        HaltKind::MaxDrawdown | HaltKind::DrawdownReset => "drawdown",
-        HaltKind::KillSwitchGlobal | HaltKind::KillSwitchStrategy | HaltKind::KillSwitchesReset => {
-            "kill_switch"
-        }
+        HaltKind::MaxDrawdown => "drawdown",
+        HaltKind::DrawdownReset => "drawdown_reset",
+        HaltKind::KillSwitchGlobal | HaltKind::KillSwitchStrategy => "kill_switch",
+        HaltKind::KillSwitchesReset => "kill_switch_reset",
         HaltKind::InstrumentHaltCleared => "instrument_halt_cleared",
         HaltKind::NonMonotonicStream => "non_monotonic_stream",
         HaltKind::MarkingOverflow => "marking_overflow",
@@ -156,10 +194,25 @@ fn lesson_shape(kind: HaltKind) -> (&'static str, &'static str, &'static str) {
             "halt all strategies until the next-day reset",
             "all strategies halted by the governor; daily loss receipted",
         ),
-        HaltKind::MaxDrawdown | HaltKind::DrawdownReset => (
+        HaltKind::MaxDrawdown => (
             "drawdown beyond the standing limit signals the book must not continue unattended",
             "halt the component; resume only on the explicit owner reset",
             "component halted and latched by the governor; drawdown receipted",
+        ),
+        HaltKind::DrawdownReset => (
+            "an explicit owner reset clears a latched drawdown halt",
+            "resume only as the reset directs; the halt itself is not re-fired",
+            "latched drawdown halt cleared by owner reset; reset receipted",
+        ),
+        HaltKind::KillSwitchesReset => (
+            "an operator reset clears tripped kill switches",
+            "resume only as the reset directs; the trips themselves are not re-fired",
+            "kill switches cleared by operator reset; reset receipted",
+        ),
+        HaltKind::InstrumentHaltCleared => (
+            "an operator decision clears an instrument halt",
+            "re-admit the instrument as the clearance directs",
+            "instrument halt cleared by operator; clearance receipted",
         ),
         _ => (
             "the governor fired a protective halt",
@@ -170,7 +223,10 @@ fn lesson_shape(kind: HaltKind) -> (&'static str, &'static str, &'static str) {
 }
 
 /// Capture lessons from one run's halt receipts. One lesson per
-/// receipt; a receipt carrying a `LessonCandidate` (the W3
+/// halt-firing receipt; clearing receipts (drawdown reset, kill-switch
+/// reset, instrument halt cleared) are skipped — they lift a halt, so
+/// ledgering them as blocking lessons would block the very trading
+/// they re-admit. A receipt carrying a `LessonCandidate` (the W3
 /// source-disagreement feed) additionally cites the candidate's
 /// event ids as evidence. Lessons from candidate-bearing receipts
 /// carry higher confidence: two independent sources were observed
@@ -180,11 +236,12 @@ pub fn capture_from_receipts(
     run_id: &str,
     data_hash: &str,
 ) -> Vec<Lesson> {
-    // One lesson per receipt. Scope instrument: the receipt's own,
-    // else its lesson candidate's, else "BOOK" for book-scoped halts
-    // (daily loss, drawdown, global kill switch).
+    // One lesson per halt-firing receipt. Scope instrument: the
+    // receipt's own, else its lesson candidate's, else "BOOK" for
+    // book-scoped halts (daily loss, drawdown, global kill switch).
     receipts
         .iter()
+        .filter(|receipt| !is_clearing_receipt(receipt.kind))
         .map(|receipt| {
             let (hypothesis, action, outcome) = lesson_shape(receipt.kind);
             let instrument = receipt
@@ -212,8 +269,23 @@ pub fn capture_from_receipts(
                 instrument,
                 regime: regime_for(receipt.kind).to_string(),
             };
-            let lesson_id =
-                Lesson::compute_id(&scope, &receipt.detail, &evidence, receipt.timestamp);
+            let confidence_bps = if receipt.lesson_candidate.is_some() {
+                7_500
+            } else {
+                5_000
+            };
+            let expires_ts = Some(receipt.timestamp + LESSON_TTL_SECS);
+            let lesson_id = Lesson::compute_id(
+                &scope,
+                &receipt.detail,
+                hypothesis,
+                action,
+                outcome,
+                &evidence,
+                confidence_bps,
+                receipt.timestamp,
+                expires_ts,
+            );
             Lesson {
                 lesson_id,
                 observation: receipt.detail.clone(),
@@ -221,14 +293,10 @@ pub fn capture_from_receipts(
                 action: action.to_string(),
                 outcome: outcome.to_string(),
                 evidence,
-                confidence_bps: if receipt.lesson_candidate.is_some() {
-                    7_500
-                } else {
-                    5_000
-                },
+                confidence_bps,
                 scope,
                 recorded_ts: receipt.timestamp,
-                expires_ts: Some(receipt.timestamp + LESSON_TTL_SECS),
+                expires_ts,
             }
         })
         .collect()
@@ -443,12 +511,29 @@ pub fn lesson_gate(
     regime: &str,
     now_ts: i64,
 ) -> GateDecision {
-    // Highest confidence wins; ties break to the earliest recorded,
-    // so the decision is deterministic for a given ledger.
-    let best = ledger
+    // Highest confidence wins; ties break to the earliest recorded_ts
+    // (then earliest ledger position), so the decision is deterministic
+    // for a given ledger. `max_by_key` on confidence alone would
+    // return the *last* maximal lesson instead.
+    let mut best: Option<(usize, &Lesson)> = None;
+    for (idx, candidate) in ledger
         .query(instrument, Some(regime), now_ts)
         .into_iter()
-        .max_by_key(|l| l.confidence_bps);
+        .enumerate()
+    {
+        let wins = match best {
+            None => true,
+            Some((best_idx, b)) => {
+                candidate.confidence_bps > b.confidence_bps
+                    || (candidate.confidence_bps == b.confidence_bps
+                        && (candidate.recorded_ts, idx) < (b.recorded_ts, best_idx))
+            }
+        };
+        if wins {
+            best = Some((idx, candidate));
+        }
+    }
+    let best = best.map(|(_, lesson)| lesson);
     match best {
         Some(lesson) => GateDecision::Block {
             lesson_id: lesson.lesson_id.clone(),
@@ -710,5 +795,115 @@ mod tests {
         let (on_fills, blocked) = held_out_attempt(Some(&empty));
         assert_eq!(off_fills, on_fills);
         assert!(blocked.is_empty());
+    }
+
+    fn reid(l: &mut Lesson) {
+        l.lesson_id = Lesson::compute_id(
+            &l.scope,
+            &l.observation,
+            &l.hypothesis,
+            &l.action,
+            &l.outcome,
+            &l.evidence,
+            l.confidence_bps,
+            l.recorded_ts,
+            l.expires_ts,
+        );
+    }
+
+    #[test]
+    fn tampering_any_content_field_breaks_id_and_record_and_verify() {
+        let (ledger, receipts) = trained_ledger();
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        let base = ledger.lessons()[0].clone();
+        let mut tampered = Vec::new();
+        let mut m = base.clone();
+        m.hypothesis = "tampered".into();
+        tampered.push(m);
+        let mut m = base.clone();
+        m.action = "tampered".into();
+        tampered.push(m);
+        let mut m = base.clone();
+        m.outcome = "tampered".into();
+        tampered.push(m);
+        let mut m = base.clone();
+        m.confidence_bps = 10_000;
+        tampered.push(m);
+        let mut m = base.clone();
+        m.expires_ts = None;
+        tampered.push(m);
+        let mut m = base.clone();
+        m.expires_ts = Some(base.recorded_ts + 10 * LESSON_TTL_SECS);
+        tampered.push(m);
+        for m in tampered {
+            assert!(!m.id_is_intact());
+            assert!(LessonLedger::new().record(m.clone()).is_err());
+            assert!(verify_lesson(&m, &source).is_err());
+        }
+    }
+
+    #[test]
+    fn gate_tie_breaks_to_earliest_recorded_then_earliest_inserted() {
+        let (ledger, _) = trained_ledger();
+        let base = ledger.lessons()[0].clone();
+        let mut later = base.clone();
+        later.observation = "later".into();
+        later.recorded_ts = NOW + 20;
+        later.confidence_bps = 5_000;
+        reid(&mut later);
+        let mut earlier = base.clone();
+        earlier.observation = "earlier".into();
+        earlier.recorded_ts = NOW + 10;
+        earlier.confidence_bps = 5_000;
+        reid(&mut earlier);
+        let mut l = LessonLedger::new();
+        l.record(later).unwrap();
+        l.record(earlier.clone()).unwrap();
+        assert_eq!(
+            lesson_gate(&l, "PLUME", "source_disagreement", NOW + 30),
+            GateDecision::Block {
+                lesson_id: earlier.lesson_id.clone(),
+                regime: "source_disagreement".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn capture_skips_clearing_receipts_and_regimes_are_distinct() {
+        use std::collections::BTreeMap;
+        fn receipt(seq: u64, kind: HaltKind) -> HaltReceipt {
+            HaltReceipt {
+                seq,
+                kind,
+                instrument: None,
+                strategy_id: None,
+                detail: format!("detail-{seq}"),
+                triggering_values: BTreeMap::new(),
+                timestamp: NOW + seq as i64,
+                lesson_candidate: None,
+            }
+        }
+        let receipts = vec![
+            receipt(1, HaltKind::MaxDrawdown),
+            receipt(2, HaltKind::DrawdownReset),
+            receipt(3, HaltKind::KillSwitchGlobal),
+            receipt(4, HaltKind::KillSwitchesReset),
+            receipt(5, HaltKind::InstrumentHaltCleared),
+        ];
+        let lessons = capture_from_receipts(&receipts, "run-x", "hash-x");
+        assert_eq!(lessons.len(), 2);
+        assert_eq!(lessons[0].scope.regime, "drawdown");
+        assert_eq!(lessons[1].scope.regime, "kill_switch");
+        assert_ne!(regime_for(HaltKind::DrawdownReset), regime_for(HaltKind::MaxDrawdown));
+        assert_ne!(
+            regime_for(HaltKind::KillSwitchesReset),
+            regime_for(HaltKind::KillSwitchGlobal)
+        );
+        assert!(!lesson_shape(HaltKind::DrawdownReset).2.contains("halted and latched"));
+        assert!(!lesson_shape(HaltKind::InstrumentHaltCleared).2.contains("halted"));
     }
 }
