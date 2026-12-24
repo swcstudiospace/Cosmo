@@ -6,11 +6,20 @@
 //! rebuilds the archive; because ingest timestamps travel with the
 //! envelope and serialisation is deterministic, a rebuild reproduces the
 //! original bytes — and therefore the original hash — exactly.
+//!
+//! **Trust boundary** (PR #246 finding F-13): verification proves the
+//! *internal consistency* of an archive — that the manifest's counts,
+//! hash, completeness attestation and data-quality summary all agree
+//! with the archive's actual payloads. It does **not** prove the
+//! authenticity of the payloads' origin: nothing here is signed. Origin
+//! trust is what per-source provenance (every event carries its source
+//! and both timestamps) and the data-quality gates are for; a future
+//! signing wave can add origin authenticity on top of this layer.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::event::MarketEvent;
+use crate::event::{EventKind, MarketEvent};
 
 /// Per-source fetch completeness attestation, recorded in the manifest
 /// (PR #246 finding F-6). An archive is only as trustworthy as the
@@ -35,6 +44,140 @@ pub struct SourceCompleteness {
     /// Human-readable fetch record: HTTP status, chunk counts,
     /// attempts/retries, or the failure that made the source incomplete.
     pub detail: String,
+    /// Events this source contributed to the archive (PR #246 finding
+    /// F-7). Stamped by the archive builder from the actual event set —
+    /// never taken from the caller's word — and cross-checked by
+    /// [`verify_archive`] against the archive's per-source counts, so a
+    /// doctored attestation disagrees with the payloads it describes.
+    #[serde(default)]
+    pub events: usize,
+}
+
+/// Data-quality outcome recorded in the manifest (PR #246 finding
+/// F-14): counts of gate flags over the archive's event set, computed
+/// by [`summarise_dq`] at build time and recomputed by
+/// [`verify_archive`]. The behaviour chosen for F-14: flagged events
+/// stay in the archive (gates flag, they do not drop), but a `verified`
+/// verdict requires **zero flags of every kind** — no block gaps, no
+/// chain-link breaks, and no stale or cross-source-disagreeing price
+/// ticks among the included events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DqSummary {
+    pub stale: usize,
+    pub block_gap: usize,
+    pub price_disagreement: usize,
+    pub chain_link_break: usize,
+}
+
+impl DqSummary {
+    /// True when every gate passed over the event set.
+    pub fn is_clean(&self) -> bool {
+        self.stale == 0
+            && self.block_gap == 0
+            && self.price_disagreement == 0
+            && self.chain_link_break == 0
+    }
+
+    /// Total flags across all gates.
+    pub fn total(&self) -> usize {
+        self.stale + self.block_gap + self.price_disagreement + self.chain_link_break
+    }
+}
+
+/// Run the data-quality gates over an event set and summarise the flag
+/// counts. Staleness is judged at the archive's own latest ingest
+/// timestamp (the maximum `ingest_ts` present), so the summary is a
+/// pure function of the archive bytes and verification recomputes
+/// exactly what the builder computed.
+pub fn summarise_dq(events: &[MarketEvent]) -> DqSummary {
+    let now_ts = events.iter().map(|e| e.ingest_ts).max().unwrap_or(0);
+    let mut summary = DqSummary::default();
+    for flag in crate::quality::check_all(events, now_ts) {
+        match flag.kind {
+            crate::quality::FlagKind::Stale => summary.stale += 1,
+            crate::quality::FlagKind::BlockGap => summary.block_gap += 1,
+            crate::quality::FlagKind::PriceDisagreement => {
+                summary.price_disagreement += 1
+            }
+            crate::quality::FlagKind::ChainLinkBreak => {
+                summary.chain_link_break += 1
+            }
+        }
+    }
+    summary
+}
+
+/// How many "received units" an archive holds for one source — the
+/// unit the completeness attestation's `received` field counts. For
+/// SQD the fetch unit is blocks (one payload yields blocks plus their
+/// txs/logs); for the price sources the unit is the tick itself. This
+/// is the archive-side yardstick [`verify_archive`] cross-checks the
+/// attestation against (F-7).
+fn received_units(events: &[MarketEvent], source: &str) -> usize {
+    if source == "sqd_portal" {
+        events
+            .iter()
+            .filter(|e| e.source == source && e.kind == EventKind::ChainBlock)
+            .count()
+    } else {
+        events.iter().filter(|e| e.source == source).count()
+    }
+}
+
+/// Cross-check a completeness attestation against the archive's actual
+/// contents (PR #246 finding F-7). Every entry must agree with the
+/// payloads it describes: its stamped event count equals the archive's
+/// per-source event count, its `received` equals the archive's
+/// received units for that source, and a `complete` entry must have
+/// `received == expected` wherever an expected count exists. Any
+/// inconsistency is an error — flipping `verified`/`complete` flags on
+/// a manifest cannot survive this check when the underlying fetch
+/// shortfall is recorded in the counts.
+fn attestation_consistent(
+    events: &[MarketEvent],
+    completeness: &[SourceCompleteness],
+) -> Result<(), String> {
+    for entry in completeness {
+        let actual_events = events.iter().filter(|e| e.source == entry.source).count();
+        if entry.events != actual_events {
+            return Err(format!(
+                "completeness attestation inconsistent with archive: source {} \
+                 claims {} events, archive holds {actual_events}",
+                entry.source, entry.events
+            ));
+        }
+        let units = received_units(events, &entry.source);
+        if entry.received != units {
+            return Err(format!(
+                "completeness attestation inconsistent with archive: source {} \
+                 claims received {}, archive holds {units}",
+                entry.source, entry.received
+            ));
+        }
+        if entry.complete {
+            if let Some(expected) = entry.expected {
+                if expected != entry.received {
+                    return Err(format!(
+                        "completeness attestation inconsistent: source {} is marked \
+                         complete but expected {expected} != received {}",
+                        entry.source, entry.received
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// True when every source present in the event set has a completeness
+/// entry — a `verified` verdict may not silently omit a source.
+fn attestation_covers(events: &[MarketEvent], completeness: &[SourceCompleteness]) -> bool {
+    events
+        .iter()
+        .map(|e| e.source.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .iter()
+        .all(|src| completeness.iter().any(|c| c.source == *src))
 }
 
 /// Archive manifest. `sha256` is the hex SHA-256 of the archive's
@@ -61,6 +204,14 @@ pub struct Manifest {
     /// built without one (which are therefore never `verified`).
     #[serde(default)]
     pub completeness: Vec<SourceCompleteness>,
+    /// Data-quality summary over the archive's events (F-14), computed
+    /// at build time; verification recomputes and compares it. Defaults
+    /// to all-zero when deserialising a pre-F-14 manifest — and since
+    /// verification recomputes the true counts, a legacy manifest over
+    /// a flagged archive now fails verification rather than passing
+    /// silently, which is the safe direction.
+    #[serde(default)]
+    pub dq: DqSummary,
 }
 
 /// Canonical event order: by event timestamp, then source, instrument
@@ -68,12 +219,13 @@ pub struct Manifest {
 /// tie-breaker — a total order, so any input permutation of the same
 /// event set yields the same archive.
 ///
-/// The JSON tie-breaker is load-bearing (PR #246 finding F-1): the
-/// `price_tick` event id is derived from (source, instrument, event_ts)
-/// only, so two ticks from the same source+instrument at the same
-/// timestamp — differing in chain or price — tie on every named key.
-/// Without a final total tie-breaker their relative order (and thus the
-/// archive bytes and hash) would depend on the input permutation.
+/// The JSON tie-breaker is load-bearing (PR #246 finding F-1): since
+/// round 2 the `price_tick` event id incorporates chain and canonical
+/// price, so distinct ticks no longer collide on the named keys — but
+/// two events can still tie on every named key (e.g. ticks differing
+/// only in volume), and without a final total tie-breaker their
+/// relative order (and thus the archive bytes and hash) would depend
+/// on the input permutation.
 pub fn canonical_order(events: &mut [MarketEvent]) {
     events.sort_by(|a, b| {
         a.event_ts
@@ -112,19 +264,32 @@ pub fn build_archive(events: Vec<MarketEvent>) -> (String, Manifest) {
 }
 
 /// Build an archive with a per-source completeness attestation (F-6).
-/// The manifest is `verified` only when the attestation is non-empty,
-/// every source in it is complete, and the events contain no block gap
-/// in any chain's block sequence.
+/// The manifest is `verified` only when **all** of these hold:
+/// - the attestation is non-empty and every source in it is complete;
+/// - the attestation is consistent with the event set it describes
+///   (received/expected/event counts agree — F-7);
+/// - the attestation covers every source present in the events;
+/// - the data-quality summary is clean: no block gaps, no chain-link
+///   breaks, no stale or cross-source-disagreeing price ticks (F-14).
+///
+/// Each entry's `events` count is stamped here from the actual event
+/// set, overwriting whatever the caller supplied — the attestation
+/// describes the archive, and the archive is the authority.
 pub fn build_archive_with_completeness(
     mut events: Vec<MarketEvent>,
-    completeness: Vec<SourceCompleteness>,
+    mut completeness: Vec<SourceCompleteness>,
 ) -> (String, Manifest) {
     canonical_order(&mut events);
     let bytes = archive_bytes(&events);
-    let has_block_gap = !crate::quality::check_block_gaps(&events).is_empty();
+    for entry in &mut completeness {
+        entry.events = events.iter().filter(|e| e.source == entry.source).count();
+    }
+    let dq = summarise_dq(&events);
     let verified = !completeness.is_empty()
         && completeness.iter().all(|c| c.complete)
-        && !has_block_gap;
+        && attestation_consistent(&events, &completeness).is_ok()
+        && attestation_covers(&events, &completeness)
+        && dq.is_clean();
     let manifest = Manifest {
         schema_version: crate::event::SCHEMA_VERSION,
         event_count: events.len(),
@@ -133,6 +298,7 @@ pub fn build_archive_with_completeness(
         last_event_ts: events.last().map(|e| e.event_ts),
         verified,
         completeness,
+        dq,
     };
     (bytes, manifest)
 }
@@ -151,9 +317,16 @@ pub fn read_archive(bytes: &str) -> Result<Vec<MarketEvent>, String> {
     Ok(events)
 }
 
-/// Verify an archive against its manifest: event count and SHA-256 of
-/// the canonical bytes must both match. This is the same check the
-/// Elixir mirror performs host-side.
+/// Verify an archive against its manifest. The checks, in order:
+/// event count and SHA-256 of the canonical bytes; the manifest's DQ
+/// summary against a recomputation over the archive's events (F-14);
+/// the completeness attestation against the archive's actual
+/// per-source counts (F-7 — applied whenever an attestation is
+/// present, claimed-verified or not); and, for a manifest claiming
+/// `verified`, the full verdict rules (F-6/F-7/F-14): a non-empty,
+/// all-complete, archive-consistent attestation covering every source
+/// in the archive, over a DQ-clean event set. The Elixir mirror
+/// (`CosmoHost.Trading.Manifest.verify/2`) applies the same rules.
 pub fn verify_archive(bytes: &str, manifest: &Manifest) -> Result<(), String> {
     let count = bytes.lines().filter(|l| !l.trim().is_empty()).count();
     if count != manifest.event_count {
@@ -169,10 +342,23 @@ pub fn verify_archive(bytes: &str, manifest: &Manifest) -> Result<(), String> {
             manifest.sha256
         ));
     }
-    // F-6: a manifest claiming `verified` must back the claim — a
-    // non-empty, all-complete attestation and no block gaps in the
-    // archive itself. (A manifest that does not claim verified needs no
-    // such backing; the claim is what is being policed.)
+    let events = read_archive(bytes)?;
+    // F-14: the recorded DQ outcome must be the outcome the archive's
+    // events actually produce — a doctored summary is a mismatch.
+    let dq = summarise_dq(&events);
+    if dq != manifest.dq {
+        return Err(format!(
+            "dq summary mismatch: manifest {:?}, archive recomputed {:?}",
+            manifest.dq, dq
+        ));
+    }
+    // F-7: an attestation, when present, must describe *this* archive.
+    if !manifest.completeness.is_empty() {
+        attestation_consistent(&events, &manifest.completeness)?;
+    }
+    // F-6/F-7/F-14: a manifest claiming `verified` must back the claim.
+    // (A manifest that does not claim verified needs no such backing;
+    // the claim is what is being policed.)
     if manifest.verified {
         if manifest.completeness.is_empty()
             || manifest.completeness.iter().any(|c| !c.complete)
@@ -183,11 +369,18 @@ pub fn verify_archive(bytes: &str, manifest: &Manifest) -> Result<(), String> {
                     .to_string(),
             );
         }
-        let events = read_archive(bytes)?;
-        if !crate::quality::check_block_gaps(&events).is_empty() {
+        if !attestation_covers(&events, &manifest.completeness) {
             return Err(
-                "manifest claims verified but the archive contains block gaps".to_string(),
+                "manifest claims verified but its completeness attestation does \
+                 not cover every source in the archive"
+                    .to_string(),
             );
+        }
+        if !dq.is_clean() {
+            return Err(format!(
+                "manifest claims verified but the archive fails data-quality \
+                 gates: {dq:?}"
+            ));
         }
     }
     Ok(())
@@ -285,15 +478,17 @@ mod tests {
     }
 
     /// Regression (F-1): two price ticks sharing (event_ts, source,
-    /// instrument, event_id) — the id is derived from exactly those
-    /// fields — but differing in chain/price must order identically
-    /// under any input permutation. Before the fix their order followed
-    /// the input order, so the same event set hashed differently.
+    /// instrument) but differing in chain/price must order identically
+    /// under any input permutation. In round 1 their event ids collided
+    /// (the id was derived from exactly the shared fields) and only the
+    /// canonical-JSON tie-breaker kept the order total; since round 2
+    /// the ids themselves differ (see the `f1r_` test in event.rs), and
+    /// the tie-breaker remains for any residual named-key ties.
     #[test]
     fn f1_canonical_order_total_for_ticks_sharing_event_id() {
         let a = tick("ethereum", "0.0090");
         let b = tick("plume-mainnet", "0.0088");
-        assert_eq!(a.event_id, b.event_id);
+        assert_ne!(a.event_id, b.event_id);
         assert_eq!(a.event_ts, b.event_ts);
         let (bytes_ab, manifest_ab) = build_archive(vec![a.clone(), b.clone()]);
         let (bytes_ba, manifest_ba) = build_archive(vec![b, a]);
@@ -306,13 +501,26 @@ mod tests {
     }
 
     fn attestation(complete: bool) -> Vec<SourceCompleteness> {
-        vec![SourceCompleteness {
-            source: "dia".to_string(),
-            expected: Some(1),
-            received: 1,
-            complete,
-            detail: "http 200".to_string(),
-        }]
+        // Covers both sources present in `events()`: one DIA tick and
+        // one SQD block (the SQD received unit is the block).
+        vec![
+            SourceCompleteness {
+                source: "dia".to_string(),
+                expected: Some(1),
+                received: 1,
+                complete,
+                detail: "http 200".to_string(),
+                events: 0,
+            },
+            SourceCompleteness {
+                source: "sqd_portal".to_string(),
+                expected: Some(1),
+                received: 1,
+                complete,
+                detail: "1 block".to_string(),
+                events: 0,
+            },
+        ]
     }
 
     /// Regression (F-6): an archive built with no completeness
@@ -396,6 +604,153 @@ mod tests {
         manifest2.completeness.clear();
         let err2 = verify_archive(&bytes2, &manifest2).unwrap_err();
         assert!(err2.contains("claims verified"), "got: {err2}");
+    }
+
+    /// Regression (F-7): flipping `verified` and a source's `complete`
+    /// flag to true must be detected when the underlying shortfall is
+    /// in the counts. Before the fix verify trusted the flags: a Pyth
+    /// entry with expected 4 / received 0 could be flipped to
+    /// complete+verified and passed.
+    #[test]
+    fn f7_verify_rejects_flipped_complete_over_shortfall() {
+        let mut att = attestation(true);
+        att.push(SourceCompleteness {
+            source: "pyth_hermes".to_string(),
+            expected: Some(4),
+            received: 0,
+            complete: false,
+            detail: "http 401".to_string(),
+            events: 0,
+        });
+        let (bytes, mut manifest) = build_archive_with_completeness(events(), att);
+        assert!(!manifest.verified);
+        // The flip: claim everything complete and the archive verified.
+        manifest.verified = true;
+        for c in &mut manifest.completeness {
+            c.complete = true;
+        }
+        let err = verify_archive(&bytes, &manifest).unwrap_err();
+        assert!(err.contains("pyth_hermes"), "got: {err}");
+    }
+
+    /// Regression (F-7): the attestation's counts are cross-checked
+    /// against the archive's actual per-source counts even when the
+    /// manifest does not claim `verified` — a doctored `received` or
+    /// `events` count is a verification error, not a free edit.
+    #[test]
+    fn f7_verify_rejects_doctored_counts() {
+        let (bytes, manifest) =
+            build_archive_with_completeness(events(), attestation(true));
+        assert!(manifest.verified);
+        assert!(verify_archive(&bytes, &manifest).is_ok());
+
+        let mut doctored = manifest.clone();
+        doctored.completeness[0].received = 5;
+        let err = verify_archive(&bytes, &doctored).unwrap_err();
+        assert!(err.contains("dia"), "got: {err}");
+
+        let mut doctored = manifest.clone();
+        doctored.completeness[0].events = 99;
+        let err = verify_archive(&bytes, &doctored).unwrap_err();
+        assert!(err.contains("dia"), "got: {err}");
+
+        // Dropping a source's entry breaks coverage for a verified claim.
+        let mut doctored = manifest;
+        doctored.completeness.retain(|c| c.source != "sqd_portal");
+        let err = verify_archive(&bytes, &doctored).unwrap_err();
+        assert!(err.contains("cover"), "got: {err}");
+    }
+
+    /// Regression (F-14): the DQ outcome is recorded in the manifest
+    /// and a `verified` verdict requires it clean — a stale tick under
+    /// an all-complete attestation is not verified, and flipping the
+    /// flag afterwards fails verification.
+    #[test]
+    fn f14_verified_requires_clean_dq() {
+        let stale = vec![MarketEvent::price_tick(
+            "dia",
+            "ethereum",
+            "PLUME",
+            1_798_111_800,
+            8_000,
+            PriceData {
+                price: "0.0088".to_string(),
+                quote: "USD".to_string(),
+                expo: None,
+                volume_24h: None,
+            },
+            // 111_800s before ingest: far past DIA's 900s bound.
+            1_798_000_000,
+        )];
+        let att = vec![SourceCompleteness {
+            source: "dia".to_string(),
+            expected: Some(1),
+            received: 1,
+            complete: true,
+            detail: "http 200".to_string(),
+            events: 0,
+        }];
+        let (bytes, mut manifest) = build_archive_with_completeness(stale, att);
+        assert_eq!(manifest.dq.stale, 1);
+        assert!(!manifest.verified);
+        assert!(verify_archive(&bytes, &manifest).is_ok());
+        manifest.verified = true;
+        let err = verify_archive(&bytes, &manifest).unwrap_err();
+        assert!(err.contains("data-quality"), "got: {err}");
+        // A doctored DQ summary is itself a mismatch.
+        let mut doctored = manifest.clone();
+        doctored.verified = false;
+        doctored.dq.stale = 0;
+        let err = verify_archive(&bytes, &doctored).unwrap_err();
+        assert!(err.contains("dq summary mismatch"), "got: {err}");
+    }
+
+    /// Regression (F-14): a chain-link break (block whose parentHash
+    /// does not match the previous block's hash) is recorded in the DQ
+    /// summary and blocks a verified verdict.
+    #[test]
+    fn f14_chain_link_break_blocks_verified() {
+        let blocks = vec![
+            MarketEvent::chain_block(
+                "sqd_portal",
+                "plume-mainnet",
+                "PLUME",
+                1_798_111_800,
+                10_000,
+                BlockData {
+                    number: 7,
+                    hash: "0xaaa".to_string(),
+                    parent_hash: None,
+                    tx_count: 0,
+                },
+                1_798_111_000,
+            ),
+            MarketEvent::chain_block(
+                "sqd_portal",
+                "plume-mainnet",
+                "PLUME",
+                1_798_111_800,
+                10_000,
+                BlockData {
+                    number: 8,
+                    hash: "0xbbb".to_string(),
+                    parent_hash: Some("0xWRONG".to_string()),
+                    tx_count: 0,
+                },
+                1_798_111_001,
+            ),
+        ];
+        let att = vec![SourceCompleteness {
+            source: "sqd_portal".to_string(),
+            expected: Some(2),
+            received: 2,
+            complete: true,
+            detail: "2 blocks".to_string(),
+            events: 0,
+        }];
+        let (_, manifest) = build_archive_with_completeness(blocks, att);
+        assert_eq!(manifest.dq.chain_link_break, 1);
+        assert!(!manifest.verified);
     }
 
     /// Pre-F-6 manifests (no `verified`/`completeness` fields on the

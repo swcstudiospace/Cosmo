@@ -29,7 +29,9 @@
 - **Elixir mirror**: `cosmo_host/lib/cosmo_host/trading/market_event.ex` —
   `CosmoHost.Trading.MarketEvent` struct mirroring the Rust fields (Rust crate
   stated normative in the moduledoc) + `CosmoHost.Trading.Manifest.verify/2`
-  (count + SHA-256, pure Elixir), with tests.
+  (pure Elixir; since the round-2 fix pass it applies the *same* verdict
+  rules as the Rust verifier — count + SHA-256 + DQ-summary recomputation +
+  completeness cross-checks + the `verified`-claim rules), with tests.
 
 ## Live sample build (Texas, not CI)
 
@@ -59,28 +61,44 @@ not fire on the live sample.
 ### Archive rebuild proof
 
 - Archive event count: **3,076**
-- Build #1 SHA-256: `cf4a6a3562e62f9a0aa557c08cc156928e69311c52d9d473603edf5a92d5040d`
-- Build #2 SHA-256: `cf4a6a3562e62f9a0aa557c08cc156928e69311c52d9d473603edf5a92d5040d`
-- Byte-identical (`cmp` clean); `build_sample verify` OK.
+- Build #1 SHA-256: `4b9ec16c574a96243c4cf763eaf62f0df87342120afb5793cef1d740b9848146`
+- Build #2 SHA-256: `4b9ec16c574a96243c4cf763eaf62f0df87342120afb5793cef1d740b9848146`
+- Byte-identical (`cmp` clean on both archive and manifest);
+  `build_sample verify` OK.
+- (The hash changed in the round-2 fix pass: the `price_tick` event id
+  now incorporates chain + canonical price — finding F-1 — so the
+  canonical archive bytes legitimately differ from the round-1 build
+  of the same envelope. Event count and per-source counts are
+  unchanged.)
 
-**Manifest completeness (added by the PR #246 F-6 fix; archive rebuilt
-from the same recorded envelope after the fix — archive bytes and hash
-are unchanged, the manifest gained the attestation below):** the
-manifest now records a per-source completeness entry (expected vs
-received, chunk attempts, gaps) and a `verified` verdict that is true
-only when every source is complete and no block gap exists.
+**Manifest completeness (F-6 form, hardened by the round-2 pass —
+see below):** the manifest records a per-source completeness entry
+(expected vs received vs contributed events) and a `verified` verdict.
+Since F-13 the build derives every completeness count **from the
+payload files themselves** (parse outcomes, the SQD payload's own
+contiguous block range, event counts) — `meta.json` is an operator
+note and is not an input to the verdict.
 
 | Source | Expected | Received | Complete |
 | --- | --- | --- | --- |
-| SQD Portal | 1,000 blocks | 1,000 blocks (chunks 10/10, 30 attempts) | yes |
-| DIA | 1 | 1 (HTTP 200) | yes |
-| Pyth Hermes | 4 feeds | 0 (HTTP 401, payload unparseable) | **no** |
-| CoinMarketCap | 1 | 1 (HTTP 200) | yes |
+| SQD Portal | 1,000 blocks | 1,000 blocks (payload range 114380947..114381946, contiguous) | yes |
+| DIA | 1 | 1 (payload parses) | yes |
+| Pyth Hermes | 4 feeds | 0 (payload unparseable — the HTTP 401 body) | **no** |
+| CoinMarketCap | 1 | 1 (payload parses) | yes |
+
+**Data-quality outcome recorded in the manifest (F-14):** stale 0,
+block_gap 0, price_disagreement 0, chain_link_break 0 — the live
+sample's 1,000 SQD blocks link parent-to-hash cleanly and the DIA/CMC
+ticks are fresh and in agreement.
 
 - Manifest `verified`: **false** — honestly so: the Pyth fetch was
   incomplete (the 401 above), so this sample archive is **not**
   verified, and the manifest now says so itself instead of letting a
   self-consistent hash imply trust the fetch never earned.
+- **Trust boundary (F-13):** verification proves the archive's
+  internal consistency against its payloads — not the authenticity of
+  the payloads' origin (nothing is signed). Origin trust rests on
+  per-source provenance plus the DQ gates above.
 
 ## Data-quality gate demonstration (corrupted-feed fixture)
 
@@ -98,12 +116,14 @@ guarding against false positives.
 
 ## Test results (Texas)
 
-- `cargo test` (trading_core): **exit 0 — 27 passed, 0 failed** (16 at
-  W1 landing + 11 regression tests from the PR #246 fix pass below);
+- `cargo test` (trading_core): **exit 0 — 38 passed, 0 failed** (16 at
+  W1 landing + 11 round-1 regression tests + 11 round-2 regression
+  tests — 37 in the lib, 1 in the `build_sample` bin);
   clippy `--all-targets -- -D warnings` clean.
 - `cargo test` (cosmo_native, now depending on trading_core): exit 0.
 - `mix test` (full host suite, estate toolchain Elixir 1.20.5 / OTP 29):
-  **exit 0 — 607 passed** (604 baseline + 3 new trading mirror tests).
+  **exit 0 — 612 passed** (604 baseline + 8 trading mirror tests, 5 of
+  them added by the round-2 pass).
 
 ## PR #246 review fixes (driver 2/5 — all six findings fixed at root)
 
@@ -142,9 +162,84 @@ guarding against false positives.
   `f6_verify_rejects_verified_claim_without_backing`,
   `f6_legacy_manifest_deserialises_unverified`.
 
+## PR #246 review fixes — round 2 (re-review 0/5, 11 findings)
+
+- **F-1 residual (major)** The canonical-JSON tie-breaker made the
+  *order* total, but two distinct ticks could still share an
+  `event_id`. The `price_tick` id now incorporates chain + canonical
+  price (`<source>:<chain>:<instrument>:price:<ts>:<price>`), so
+  distinct ticks have distinct ids; the tie-breaker remains for
+  residual named-key ties. Regression:
+  `f1r_price_tick_event_id_includes_chain_and_price` (event.rs); the
+  round-1 archive test was updated to the new id semantics.
+- **F-2 residual / F-11** `scaled_decimal` still *stripped* non-digit
+  characters (so `"12a3"` silently became 123) and rendered zero with
+  a positive exponent as leading zeros (`"0"`, expo 2 → `"000"`). It
+  now validates strict integer syntax (optional `-`, digits only) and
+  renders zero as `"0"` at any exponent. The ±100 expo bound (F-2)
+  stands. Regression: `f11_scaled_decimal_strict_syntax_and_zero`.
+- **F-3 residual** Range checks stood, but parsing was still lax:
+  extra date/time segments were ignored, signed/unpadded fields and
+  junk fractional seconds slipped through, five-digit years accepted.
+  The parser now enforces exact RFC 3339 field widths, digit-only
+  fields, exact segment counts, digit-only fractional seconds, and
+  checked final arithmetic. Regression:
+  `f3r_rfc3339_rejects_lax_syntax`.
+- **F-7 (major)** `verify_archive` trusted the attestation's flags.
+  Every entry is now cross-checked against the archive itself
+  (stamped per-source event counts, received units, complete ⇒
+  expected == received), and a `verified` claim additionally requires
+  coverage of every source in the archive. Flipping `verified` + a
+  source's `complete` over a recorded shortfall is detected.
+  Regressions: `f7_verify_rejects_flipped_complete_over_shortfall`,
+  `f7_verify_rejects_doctored_counts`.
+- **F-8** Pyth `expo` was cast `as i32` before the bound check, so
+  4294967296 wrapped to 0 and was accepted with wrong scaling. Now a
+  checked `i32::try_from` with an error on overflow. Regression:
+  `f8_pyth_expo_out_of_i32_range_errors`.
+- **F-9 / F-12 (major)** The Elixir `Manifest.verify/2` checked only
+  count + SHA-256 — a split-brain verifier that accepted archives the
+  Rust verifier rejects. It now applies the same rules in the same
+  order (count, hash, DQ-summary recomputation, attestation
+  cross-checks, `verified`-claim rules incl. coverage and DQ-clean).
+  Regressions (Elixir): `f9_manifest_claiming_verified_without_attestation_is_rejected`,
+  `f12_falsely_verified_manifest_is_rejected_like_rust`,
+  `f12_verified_claim_over_block_gap_is_rejected`,
+  `f12_doctored_dq_summary_is_rejected`,
+  `f12_honest_verified_and_unverified_manifests_pass`.
+- **F-10** DIA (and CMC, same pattern) stored `Price` via
+  `Value::to_string()` with no validation — string prices kept their
+  JSON quotes; zero/negative/non-numeric passed. Both adapters now
+  validate at the boundary (numeric, finite, > 0) and store the
+  canonical decimal string. Regression:
+  `f10_dia_cmc_prices_validated_and_canonical`.
+- **F-13 (major)** The `verified` verdict was self-attested from the
+  unsigned, editable `meta.json`. `build_sample build` now derives
+  completeness from the payloads themselves (parse outcomes, SQD
+  block-range contiguity computed from the payload, event counts);
+  `meta.json` remains only as the ingest-ts carrier and an operator
+  note. The trust boundary is stated in the `build_sample` and
+  archive module docs and in the Live sample section above.
+  Regression: `f13_completeness_derived_from_payloads_not_meta`
+  (a lying meta changes nothing in the manifest — byte-identical).
+- **F-14 (major)** DQ gates and chain integrity are now wired into
+  build + verify. Chosen behaviour: flagged events stay in the
+  archive, the manifest records the DQ outcome (`dq` counts by flag
+  type), and a `verified` verdict requires zero flags of every kind —
+  block gaps, chain-link breaks, stale and disagreeing ticks alike;
+  `verify_archive` recomputes the summary and rejects a doctored one.
+  SQD parent linkage is validated by the new
+  `quality::check_chain_linkage` gate. Regressions:
+  `f14_chain_linkage_flags_broken_parent` (quality),
+  `f14_verified_requires_clean_dq`, `f14_chain_link_break_blocks_verified`
+  (archive).
+
 ## Leverage pass (via `custom.cosmo` helper, production host)
 
-- `qua_gates_run`: **ok: true** (mix_test exit 0 — 604 passed; cargo_test exit 0).
+- `qua_gates_run`: **ok: true** (mix_test exit 0 — 604 passed on the
+  production main tree; cargo_test exit 0). Re-run for the round-2
+  pass with the same result; the worktree's own suites (612 mix /
+  38 cargo) are recorded under Test results above.
 - `qua_secret_scan`: **ok: true**, zero findings.
 - `qua_supply_chain_check`: **verdict: ok**, no unpinned dependencies.
 

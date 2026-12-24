@@ -7,6 +7,8 @@
 //! - **Block gaps** — missing block numbers in a chain's block sequence.
 //! - **Cross-source disagreement** — same-instrument prices from
 //!   different sources, close in time, differing beyond tolerance.
+//! - **Chain linkage** — within a contiguous archived block range, each
+//!   block's recorded parent hash must equal the previous block's hash.
 //!
 //! Gates flag and quarantine; they never mutate or drop events.
 
@@ -41,6 +43,10 @@ pub enum FlagKind {
     Stale,
     BlockGap,
     PriceDisagreement,
+    /// A block whose recorded parent hash does not match the previous
+    /// block's hash (PR #246 finding F-14): the chain the archive claims
+    /// to record is not the chain the blocks themselves link into.
+    ChainLinkBreak,
 }
 
 /// One quarantined finding. `event_ids` names every event involved.
@@ -158,6 +164,51 @@ pub fn check_price_disagreement(
     flags
 }
 
+/// Flag broken SQD parent linkage (PR #246 finding F-14): within each
+/// chain, for every pair of blocks whose numbers are contiguous
+/// (`next == prev + 1`, i.e. inside a contiguous archived range), the
+/// next block's `parent_hash` must equal the previous block's `hash`.
+/// A block that records no parent hash cannot be checked and is not
+/// flagged — absence of evidence is recorded by the completeness
+/// attestation, not invented here. Non-contiguous pairs are the block
+/// gap gate's concern, not this one's.
+pub fn check_chain_linkage(events: &[MarketEvent]) -> Vec<DqFlag> {
+    let mut by_chain: BTreeMap<&str, Vec<&MarketEvent>> = BTreeMap::new();
+    for ev in events.iter().filter(|e| e.kind == EventKind::ChainBlock) {
+        by_chain.entry(ev.chain.as_str()).or_default().push(ev);
+    }
+    let mut flags = Vec::new();
+    for (chain, mut blocks) in by_chain {
+        blocks.sort_by_key(|b| b.block_number().unwrap_or(0));
+        for pair in blocks.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (na, nb) = (
+                a.block_number().unwrap_or(0),
+                b.block_number().unwrap_or(0),
+            );
+            if nb != na + 1 {
+                continue;
+            }
+            let (Some(a_block), Some(b_block)) = (&a.block, &b.block) else {
+                continue;
+            };
+            if let Some(parent) = &b_block.parent_hash {
+                if *parent != a_block.hash {
+                    flags.push(DqFlag {
+                        kind: FlagKind::ChainLinkBreak,
+                        event_ids: vec![a.event_id.clone(), b.event_id.clone()],
+                        detail: format!(
+                            "{chain}: block {nb} parentHash {parent} != block {na} hash {}",
+                            a_block.hash
+                        ),
+                    });
+                }
+            }
+        }
+    }
+    flags
+}
+
 /// Run every gate and return all flags.
 pub fn check_all(events: &[MarketEvent], now_ts: i64) -> Vec<DqFlag> {
     let mut flags = check_staleness(events, now_ts);
@@ -167,6 +218,7 @@ pub fn check_all(events: &[MarketEvent], now_ts: i64) -> Vec<DqFlag> {
         DEFAULT_PRICE_TOLERANCE_BPS,
         DEFAULT_PRICE_WINDOW_SECS,
     ));
+    flags.extend(check_chain_linkage(events));
     flags
 }
 
@@ -233,7 +285,7 @@ mod tests {
         let flags = check_staleness(&corrupted_stream(), NOW);
         assert_eq!(flags.len(), 1);
         assert_eq!(flags[0].kind, FlagKind::Stale);
-        assert!(flags[0].event_ids[0].starts_with("dia:PLUME:price:"));
+        assert!(flags[0].event_ids[0].starts_with("dia:reference:PLUME:price:"));
     }
 
     #[test]
@@ -266,6 +318,54 @@ mod tests {
             tick("coinmarketcap", "PLUME", "0.00881", NOW - 55),
         ];
         assert!(check_all(&clean, NOW).is_empty());
+    }
+
+    fn linked_block(number: u64, hash: &str, parent: Option<&str>, ts: i64) -> MarketEvent {
+        MarketEvent::chain_block(
+            "sqd_portal",
+            "plume-mainnet",
+            "PLUME",
+            NOW,
+            10_000,
+            BlockData {
+                number,
+                hash: hash.to_string(),
+                parent_hash: parent.map(str::to_string),
+                tx_count: 0,
+            },
+            ts,
+        )
+    }
+
+    /// Regression (F-14): SQD parent linkage is validated — a block
+    /// whose parentHash does not equal the previous block's hash is
+    /// flagged; a correctly linked contiguous range is not.
+    #[test]
+    fn f14_chain_linkage_flags_broken_parent() {
+        let broken = vec![
+            linked_block(100, "0xaaa", None, NOW - 10),
+            linked_block(101, "0xbbb", Some("0xWRONG"), NOW - 9),
+            linked_block(102, "0xccc", Some("0xbbb"), NOW - 8),
+        ];
+        let flags = check_chain_linkage(&broken);
+        assert_eq!(flags.len(), 1);
+        assert_eq!(flags[0].kind, FlagKind::ChainLinkBreak);
+        assert!(flags[0].detail.contains("101"), "got: {}", flags[0].detail);
+
+        let sound = vec![
+            linked_block(100, "0xaaa", None, NOW - 10),
+            linked_block(101, "0xbbb", Some("0xaaa"), NOW - 9),
+            linked_block(102, "0xccc", Some("0xbbb"), NOW - 8),
+        ];
+        assert!(check_chain_linkage(&sound).is_empty());
+        // A gap pair is not a linkage question (the gap gate owns it),
+        // and a missing parentHash is uncheckable, not a break.
+        let gapped = vec![
+            linked_block(100, "0xaaa", None, NOW - 10),
+            linked_block(105, "0xfff", Some("0xWRONG"), NOW - 9),
+            linked_block(106, "0xggg", None, NOW - 8),
+        ];
+        assert!(check_chain_linkage(&gapped).is_empty());
     }
 
     #[test]

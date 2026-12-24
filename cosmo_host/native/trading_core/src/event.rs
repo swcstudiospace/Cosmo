@@ -228,8 +228,21 @@ impl MarketEvent {
         price: PriceData,
         event_ts: i64,
     ) -> Self {
+        // The id incorporates chain and the canonical price string
+        // (PR #246 finding F-1, round 2): two distinct ticks — same
+        // source, instrument and timestamp but a different chain or a
+        // different price — must never share an event id. The id is
+        // derived from (source, chain, instrument, event_ts, price), so
+        // ticks that differ in any of those fields differ in id; only
+        // ticks identical in all five (e.g. differing only in volume)
+        // share one, and the archive's canonical-JSON tie-breaker orders
+        // even those deterministically.
+        let event_id = format!(
+            "{source}:{chain}:{instrument}:price:{event_ts}:{}",
+            price.price
+        );
         let mut ev = Self::base(
-            format!("{source}:{instrument}:price:{event_ts}"),
+            event_id,
             EventKind::PriceTick,
             source,
             instrument,
@@ -282,11 +295,29 @@ pub fn scaled_decimal(raw: &str, expo: i32) -> Result<String, String> {
             "scaled_decimal: exponent {expo} outside sane range ±{MAX_EXPO_MAGNITUDE}"
         ));
     }
-    let neg = raw.starts_with('-');
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
-    let digits = digits.trim_start_matches('0');
+    // Strict integer syntax (PR #246 finding F-11): an optional leading
+    // '-' followed by one or more ASCII digits, nothing else. The old
+    // implementation *filtered out* non-digit characters, so "12a3"
+    // silently became 123 and "+5"/"1.5"/"" were mangled or accepted —
+    // a malformed raw price must be an error, never a different number.
+    let (neg, digits_part) = match raw.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    if digits_part.is_empty() || !digits_part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "scaled_decimal: {raw:?} is not a strict integer string"
+        ));
+    }
+    let digits = digits_part.trim_start_matches('0');
     let digits = if digits.is_empty() { "0" } else { digits };
-    let sign = if neg && digits != "0" { "-" } else { "" };
+    // Zero is zero at any exponent (F-11): the old code rendered
+    // scaled_decimal("0", 2) as "000" by appending exponent zeroes to
+    // the zero digit.
+    if digits == "0" {
+        return Ok("0".to_string());
+    }
+    let sign = if neg { "-" } else { "" };
     if expo >= 0 {
         return Ok(format!("{sign}{digits}{}", "0".repeat(expo as usize)));
     }
@@ -323,23 +354,47 @@ pub fn scaled_decimal(raw: &str, expo: i32) -> Result<String, String> {
 /// field yields `None`, never a silently-wrong unix time.
 pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
     let s = s.trim();
-    let (date, rest) = s.split_once('T').or_else(|| s.split_once(' '))?;
-    let mut dparts = date.split('-');
-    let year: i64 = dparts.next()?.parse().ok()?;
-    let month: i64 = dparts.next()?.parse().ok()?;
-    let day: i64 = dparts.next()?.parse().ok()?;
+    let (date, rest) = s
+        .split_once('T')
+        .or_else(|| s.split_once('t'))
+        .or_else(|| s.split_once(' '))?;
 
-    let (time, offset_secs) = if let Some(t) = rest.strip_suffix('Z') {
+    // Strict field syntax (PR #246 finding F-3, round 2): the round-1
+    // fix range-checked the fields but still *parsed* laxly — extra
+    // date/time segments were silently ignored ("2026-01-01-99",
+    // "00:00:00:00"), a leading '+' or embedded junk could slip through
+    // `parse`, an empty/non-digit fractional part was dropped unread,
+    // and a five-digit year was accepted. RFC 3339 fields are fixed
+    // width and digit-only; anything else is not an RFC 3339 timestamp.
+    fn field(s: &str, width: usize) -> Option<i64> {
+        if s.len() == width && s.bytes().all(|b| b.is_ascii_digit()) {
+            s.parse().ok()
+        } else {
+            None
+        }
+    }
+    let dparts: Vec<&str> = date.split('-').collect();
+    if dparts.len() != 3 {
+        return None;
+    }
+    let year: i64 = field(dparts[0], 4)?;
+    let month: i64 = field(dparts[1], 2)?;
+    let day: i64 = field(dparts[2], 2)?;
+
+    let (time, offset_secs) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
         (t, 0i64)
-    } else if let Some(idx) = rest.rfind(['+', '-']) {
-        // A '-' at position 0 belongs to the time itself only for negative
-        // years in the time part, which RFC 3339 times never have; the
-        // first '+'/'-' after the seconds is the offset sign.
+    } else if let Some(idx) = rest.find(['+', '-']) {
+        // The time part (digits, ':', '.') contains no '+'/'-', so the
+        // first such character is the offset sign. The offset must be
+        // exactly `HH:MM` — no missing minutes, no trailing junk.
         let (t, off) = rest.split_at(idx);
-        let sign = if rest.as_bytes()[idx] == b'+' { 1 } else { -1 };
-        let mut oparts = off[1..].split(':');
-        let oh: i64 = oparts.next()?.parse().ok()?;
-        let om: i64 = oparts.next().unwrap_or("0").parse().ok()?;
+        let sign: i64 = if rest.as_bytes()[idx] == b'+' { 1 } else { -1 };
+        let oparts: Vec<&str> = off[1..].split(':').collect();
+        if oparts.len() != 2 {
+            return None;
+        }
+        let oh: i64 = field(oparts[0], 2)?;
+        let om: i64 = field(oparts[1], 2)?;
         if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
             return None;
         }
@@ -347,11 +402,24 @@ pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
     } else {
         (rest, 0)
     };
-    let time = time.split('.').next()?;
-    let mut tparts = time.split(':');
-    let hour: i64 = tparts.next()?.parse().ok()?;
-    let min: i64 = tparts.next()?.parse().ok()?;
-    let sec: i64 = tparts.next().unwrap_or("0").parse().ok()?;
+    // Fractional seconds, when present, must be a non-empty digit run —
+    // they are truncated to whole seconds, never guessed at.
+    let time = match time.split_once('.') {
+        Some((t, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            t
+        }
+        None => time,
+    };
+    let tparts: Vec<&str> = time.split(':').collect();
+    if tparts.len() != 3 {
+        return None;
+    }
+    let hour: i64 = field(tparts[0], 2)?;
+    let min: i64 = field(tparts[1], 2)?;
+    let sec: i64 = field(tparts[2], 2)?;
 
     // Range validation (F-3): days-from-civil happily converts nonsense
     // like month 13 or Feb 30 into a plausible-looking unix time, so the
@@ -387,7 +455,11 @@ pub fn rfc3339_to_unix(s: &str) -> Option<i64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
 
-    Some(days * 86400 + hour * 3600 + min * 60 + sec - offset_secs)
+    // Checked arithmetic: with the strict 4-digit year above this cannot
+    // overflow, but the conversion stays total — no wrapping, no panic.
+    days.checked_mul(86400)?
+        .checked_add(hour * 3600 + min * 60 + sec)?
+        .checked_sub(offset_secs)
 }
 
 #[cfg(test)]
@@ -420,7 +492,7 @@ mod tests {
         // Field order is the declaration order — pinned so archive bytes
         // (and therefore hashes) cannot drift silently.
         assert!(a.starts_with(
-            "{\"schema_version\":1,\"event_id\":\"dia:PLUME:price:1798111799\",\"kind\":\"price_tick\""
+            "{\"schema_version\":1,\"event_id\":\"dia:ethereum:PLUME:price:1798111799:0.008846748264270335\",\"kind\":\"price_tick\""
         ));
         let back: MarketEvent = serde_json::from_str(&a).unwrap();
         assert_eq!(back, ev);
@@ -465,6 +537,61 @@ mod tests {
         assert_eq!(rfc3339_to_unix("not a date"), None);
     }
 
+    /// Regression (F-1, round 2): the price_tick event id itself must be
+    /// unique per distinct tick — round 1 only made the archive *order*
+    /// total while the id still collided for ticks differing in chain or
+    /// price. The id now incorporates chain and canonical price.
+    #[test]
+    fn f1r_price_tick_event_id_includes_chain_and_price() {
+        let mk = |chain: &str, price: &str| {
+            MarketEvent::price_tick(
+                "pyth_hermes",
+                chain,
+                "PLUME",
+                1_798_111_800,
+                9_000,
+                PriceData {
+                    price: price.to_string(),
+                    quote: "USD".to_string(),
+                    expo: Some(-8),
+                    volume_24h: None,
+                },
+                1_798_111_799,
+            )
+        };
+        let a = mk("ethereum", "0.0090");
+        let b = mk("plume-mainnet", "0.0090");
+        let c = mk("ethereum", "0.0088");
+        assert_ne!(a.event_id, b.event_id, "chain must be in the id");
+        assert_ne!(a.event_id, c.event_id, "price must be in the id");
+        assert_eq!(a.event_id, mk("ethereum", "0.0090").event_id);
+        assert_eq!(
+            a.event_id,
+            "pyth_hermes:ethereum:PLUME:price:1798111799:0.0090"
+        );
+    }
+
+    /// Regression (F-11): scaled_decimal must validate strict integer
+    /// syntax instead of stripping non-digits, and zero must render as
+    /// "0" at any exponent. Before the fix "12a3" became 123 and
+    /// scaled_decimal("0", 2) was "000".
+    #[test]
+    fn f11_scaled_decimal_strict_syntax_and_zero() {
+        for bad in ["12a3", "1.5", "+5", "", "-", "--5", " 5", "5 ", "0x10"] {
+            assert!(
+                scaled_decimal(bad, -2).is_err(),
+                "must reject {bad:?}"
+            );
+        }
+        assert_eq!(scaled_decimal("0", 2).unwrap(), "0");
+        assert_eq!(scaled_decimal("0", -2).unwrap(), "0");
+        assert_eq!(scaled_decimal("000", 5).unwrap(), "0");
+        assert_eq!(scaled_decimal("-0", 5).unwrap(), "0");
+        // Legitimate forms still render exactly.
+        assert_eq!(scaled_decimal("007", 0).unwrap(), "7");
+        assert_eq!(scaled_decimal("-007", -1).unwrap(), "-0.7");
+    }
+
     /// Regression (F-3): out-of-range calendar/clock fields must be
     /// rejected, not silently converted into a wrong unix time. Before
     /// the fix every one of these produced `Some(..)`.
@@ -497,6 +624,47 @@ mod tests {
         assert_eq!(
             rfc3339_to_unix("2026-12-24T11:29:59+23:59"),
             rfc3339_to_unix("2026-12-23T11:30:59Z")
+        );
+    }
+
+    /// Regression (F-3, round 2): the round-1 fix range-checked values
+    /// but still parsed laxly — extra segments were ignored, signs and
+    /// junk could ride through `parse`, and the fractional part was
+    /// dropped unread. Every one of these must now be `None`.
+    #[test]
+    fn f3r_rfc3339_rejects_lax_syntax() {
+        for bad in [
+            "2026-01-01-99T00:00:00Z",     // extra date segment (was ignored)
+            "2026-01-01T00:00:00:00Z",     // extra time segment (was ignored)
+            "2026-01-01T00:00Z",           // missing seconds
+            "+2026-01-01T00:00:00Z",       // signed year (parse accepted it)
+            "10000-01-01T00:00:00Z",       // five-digit year
+            "2026-1-01T00:00:00Z",         // unpadded month
+            "2026-01-1T00:00:00Z",         // unpadded day
+            "2026-01-01T0:00:00Z",         // unpadded hour
+            "2026-01-01T00:00:00.Z",       // empty fractional seconds
+            "2026-01-01T00:00:00.5xZ",     // junk in fractional seconds
+            "2026-01-01T00:00:00+0100",    // offset without colon
+            "2026-01-01T00:00:00+01",      // offset missing minutes
+            "2026-01-01T00:00:00+01:0",    // unpadded offset minute
+            "2026-01-01T00:00:00+01:00x",  // trailing junk after offset
+            "2026/01/01T00:00:00Z",        // wrong date separator
+        ] {
+            assert_eq!(rfc3339_to_unix(bad), None, "must reject {bad}");
+        }
+        // Well-formed variants the sources actually emit still parse,
+        // including fractional seconds and lowercase designators.
+        assert_eq!(
+            rfc3339_to_unix("2026-12-24T11:29:59.000Z"),
+            Some(1_798_111_799)
+        );
+        assert_eq!(
+            rfc3339_to_unix("2026-12-24t11:29:59z"),
+            Some(1_798_111_799)
+        );
+        assert_eq!(
+            rfc3339_to_unix("2026-12-24T11:29:59.5+00:00"),
+            Some(1_798_111_799)
         );
     }
 }

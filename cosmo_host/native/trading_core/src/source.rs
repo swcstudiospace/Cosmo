@@ -36,6 +36,46 @@ fn get_u64(v: &Value, key: &str) -> Option<u64> {
     v.get(key).and_then(Value::as_u64)
 }
 
+/// Validate a source-reported price at the adapter boundary
+/// (PR #246 finding F-10): the value must be numeric, finite and
+/// strictly positive, and the stored form is the canonical decimal
+/// string. Before the fix DIA/CMC stored `Value::to_string()` unchecked
+/// — a JSON string price was stored *with its quotes* (`"\"0.0088\""`),
+/// and zero, negative and non-numeric prices passed straight through.
+/// A JSON number serialises canonically via serde_json; a JSON string
+/// must itself be a plain decimal literal (digits with an optional
+/// fractional part and optional exponent) that parses to a finite
+/// positive value — it is stored verbatim once validated, never quoted.
+fn validated_price(v: &Value, ctx: &str) -> Result<String, String> {
+    let (text, value) = match v {
+        Value::Number(n) => {
+            let f = n
+                .as_f64()
+                .ok_or_else(|| format!("{ctx}: price not representable as a number"))?;
+            (n.to_string(), f)
+        }
+        Value::String(s) => {
+            let f: f64 = s
+                .trim()
+                .parse()
+                .map_err(|_| format!("{ctx}: price {s:?} is not numeric"))?;
+            (s.trim().to_string(), f)
+        }
+        other => {
+            return Err(format!(
+                "{ctx}: price has unexpected JSON type {}",
+                other
+            ))
+        }
+    };
+    if !value.is_finite() || value <= 0.0 {
+        return Err(format!(
+            "{ctx}: price {text:?} is not a finite positive number"
+        ));
+    }
+    Ok(text)
+}
+
 /// Identity fields are provenance, not decoration (PR #246 finding
 /// F-4): a missing or empty identity value is an error naming the field,
 /// never a silently-defaulted empty string that lets an unidentified
@@ -189,10 +229,10 @@ impl SourceAdapter for DiaAdapter {
                 return Err(format!("dia error body: {item}"));
             }
             let symbol = get_str(item, "Symbol").ok_or("dia payload: Symbol missing")?;
-            let price = item
-                .get("Price")
-                .ok_or("dia payload: Price missing")?
-                .to_string();
+            let price = validated_price(
+                item.get("Price").ok_or("dia payload: Price missing")?,
+                "dia payload",
+            )?;
             let time = get_str(item, "Time").ok_or("dia payload: Time missing")?;
             let event_ts = crate::event::rfc3339_to_unix(time)
                 .ok_or_else(|| format!("dia payload: unparseable Time {time}"))?;
@@ -271,10 +311,16 @@ impl SourceAdapter for PythHermesAdapter {
                 .ok_or_else(|| format!("pyth payload: unknown feed id {id}"))?;
             let price = entry.get("price").ok_or("pyth payload: price missing")?;
             let raw_price = get_str(price, "price").ok_or("pyth payload: price.price missing")?;
-            let expo = price
+            // Checked conversion (PR #246 finding F-8): the old
+            // `as i32` cast wrapped out-of-range exponents (4294967296
+            // became 0) *before* scaled_decimal's ±100 bound ever saw
+            // them, silently accepting the tick with wrong scaling.
+            let expo_i64 = price
                 .get("expo")
                 .and_then(Value::as_i64)
-                .ok_or("pyth payload: price.expo missing")? as i32;
+                .ok_or("pyth payload: price.expo missing")?;
+            let expo = i32::try_from(expo_i64)
+                .map_err(|_| format!("pyth payload: price.expo {expo_i64} out of i32 range"))?;
             let publish_time = price
                 .get("publish_time")
                 .and_then(Value::as_i64)
@@ -364,10 +410,11 @@ impl SourceAdapter for CmcAdapter {
                 Value::Object(_) => quote.get("USD").ok_or("cmc payload: quote.USD missing")?,
                 _ => return Err("cmc payload: quote has unexpected shape".to_string()),
             };
-            let price = usd
-                .get("price")
-                .ok_or("cmc payload: quote.USD.price missing")?
-                .to_string();
+            let price = validated_price(
+                usd.get("price")
+                    .ok_or("cmc payload: quote.USD.price missing")?,
+                "cmc payload",
+            )?;
             let updated = get_str(usd, "last_updated").ok_or("cmc payload: last_updated missing")?;
             let event_ts = crate::event::rfc3339_to_unix(updated)
                 .ok_or_else(|| format!("cmc payload: unparseable last_updated {updated}"))?;
@@ -526,6 +573,74 @@ mod tests {
         assert_eq!(perfect[0].confidence_bps, 10_000);
         let wide = PythHermesAdapter.parse(&pyth_payload(r#""450000000000""#), INGEST).unwrap();
         assert!(wide[0].confidence_bps < 10_000);
+    }
+
+    fn pyth_payload_with_expo(expo_json: &str) -> String {
+        format!(
+            r#"{{"parsed":[{{"id":"e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43","price":{{"price":"9712345000000","conf":"100","expo":{expo_json},"publish_time":1798111799}}}}]}}"#
+        )
+    }
+
+    /// Regression (F-8): a Pyth expo outside i32 range must error, not
+    /// wrap through `as i32` into the ±100 bound as a small exponent.
+    /// Before the fix expo 4294967296 wrapped to 0 and the tick was
+    /// accepted with catastrophically wrong scaling.
+    #[test]
+    fn f8_pyth_expo_out_of_i32_range_errors() {
+        for expo in ["4294967296", "-4294967296", "1099511627776"] {
+            let err = PythHermesAdapter
+                .parse(&pyth_payload_with_expo(expo), INGEST)
+                .unwrap_err();
+            assert!(err.contains("expo"), "expo {expo} gave: {err}");
+        }
+        // An in-i32-range but absurd exponent still hits the ±100 bound.
+        let err = PythHermesAdapter
+            .parse(&pyth_payload_with_expo("100000"), INGEST)
+            .unwrap_err();
+        assert!(err.contains("exponent"), "gave: {err}");
+        // A sane exponent still parses.
+        assert_eq!(
+            PythHermesAdapter
+                .parse(&pyth_payload_with_expo("-8"), INGEST)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    fn dia_payload(price_json: &str) -> String {
+        format!(
+            r#"{{"Symbol":"PLUME","Price":{price_json},"Time":"2026-12-24T11:29:59Z","Blockchain":"Ethereum"}}"#
+        )
+    }
+
+    fn cmc_payload(price_json: &str) -> String {
+        format!(
+            r#"{{"data":[{{"symbol":"PLUME","quote":[{{"symbol":"USD","price":{price_json},"last_updated":"2026-12-24T11:29:59Z"}}]}}]}}"#
+        )
+    }
+
+    /// Regression (F-10): DIA/CMC prices are validated at the adapter
+    /// boundary — numeric, finite, > 0 — and stored as the canonical
+    /// decimal string. Before the fix a string price was stored with
+    /// its JSON quotes and zero/negative/non-numeric prices passed.
+    #[test]
+    fn f10_dia_cmc_prices_validated_and_canonical() {
+        // A string price is stored bare (no JSON quotes).
+        let evs = DiaAdapter.parse(&dia_payload(r#""0.0088""#), INGEST).unwrap();
+        assert_eq!(evs[0].price.as_ref().unwrap().price, "0.0088");
+        let evs = CmcAdapter.parse(&cmc_payload(r#""0.0088""#), INGEST).unwrap();
+        assert_eq!(evs[0].price.as_ref().unwrap().price, "0.0088");
+        // A numeric price stores its canonical decimal form.
+        let evs = DiaAdapter.parse(&dia_payload("0.0088"), INGEST).unwrap();
+        assert_eq!(evs[0].price.as_ref().unwrap().price, "0.0088");
+
+        for bad in ["0", "-1", "-0.5", "\"0\"", "\"-2.5\"", "\"abc\"", "\"\"", "null", "true"] {
+            let err = DiaAdapter.parse(&dia_payload(bad), INGEST).unwrap_err();
+            assert!(err.contains("price"), "dia price {bad} gave: {err}");
+            let err = CmcAdapter.parse(&cmc_payload(bad), INGEST).unwrap_err();
+            assert!(err.contains("price"), "cmc price {bad} gave: {err}");
+        }
     }
 
     #[test]

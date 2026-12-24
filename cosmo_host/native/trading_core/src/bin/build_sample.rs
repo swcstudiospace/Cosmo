@@ -13,6 +13,20 @@
 //! - `verify <out>` — verify an archive against its manifest.
 //!
 //! Paper only: data reads only, no keys, no credentials.
+//!
+//! **Trust boundary** (PR #246 finding F-13): `meta.json` is an
+//! *operator note* — a fetch-time record for humans (and the carrier
+//! of the envelope's `ingest_ts`, without which replay could not
+//! reproduce the archive). It is **not an input to the completeness
+//! verdict**: since F-13 the build derives every completeness count
+//! from the payload files themselves (parse outcomes, block ranges and
+//! event counts computed from the actual payloads), because meta.json
+//! sits unsigned in the same directory as the payloads and anyone who
+//! can edit the payloads can edit it. What verification then proves is
+//! the archive's *internal consistency against its payloads* — not the
+//! authenticity of the payloads' origin. Origin trust rests on the
+//! per-source provenance carried by every event plus the data-quality
+//! gates recorded in the manifest; payload signing is a future wave.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -136,9 +150,12 @@ fn fetch(dir: &Path) -> Result<(), String> {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     std::fs::write(&sqd_path, &sqd_file).map_err(|e| format!("write sqd: {e}"))?;
-    // Completeness record (F-6): the build step attests from these
-    // numbers, so fetch records the full outcome — chunks expected vs
-    // landed and every failed attempt, not just the successes.
+    // Fetch record (F-6, demoted by F-13): these numbers are an
+    // operator note for humans — the build step does NOT attest from
+    // them (it derives completeness from the payloads themselves);
+    // they are recorded in full — chunks expected vs landed and every
+    // failed attempt, not just the successes — so a human can compare
+    // the fetch record against the payload-derived verdict.
     let chunks_total = (to_block - from_block) / 100 + 1;
     meta.insert(
         "sqd".to_string(),
@@ -210,53 +227,48 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     // the archive unverified in the manifest.
     let mut completeness: Vec<SourceCompleteness> = Vec::new();
 
-    // --- SQD: completeness is measured in blocks and chunks. Expected
-    // blocks come from the fetch record in meta.json; a chunk that
-    // never landed (sqd_incomplete_at), a chunk shortfall, or a block
-    // shortfall each make the source incomplete.
-    let sqd_meta = meta.get("sqd");
-    let sqd_expected_blocks = match (
-        sqd_meta.and_then(|m| m.get("from_block")).and_then(Value::as_u64),
-        sqd_meta.and_then(|m| m.get("to_block")).and_then(Value::as_u64),
-    ) {
-        (Some(from), Some(to)) if to >= from => Some((to - from + 1) as usize),
-        _ => None,
-    };
+    // --- SQD: completeness is measured in blocks and derived from the
+    // payload itself (F-13): the expected count is the size of the
+    // block range the payload's own blocks span (max - min + 1), the
+    // received count is the number of blocks actually parsed, and the
+    // source is complete only when the payload parses cleanly and the
+    // parsed blocks form that full contiguous range (no gaps). What
+    // the payload cannot show — e.g. a fetch range truncated at either
+    // end — is outside this verdict by design (see the trust boundary
+    // in the module doc); the fetch-time range lives in meta.json as
+    // an operator note for humans to compare against.
     match read_opt(&dir.join("sqd_stream.jsonl")) {
         Some(raw) => match SqdPortalAdapter.parse(&raw, ingest_ts) {
             Ok(evs) => {
                 counts.push(("sqd_portal".into(), evs.len()));
-                let blocks_received = evs
+                let mut block_numbers: Vec<u64> = evs
                     .iter()
                     .filter(|e| e.kind == EventKind::ChainBlock)
-                    .count();
-                let chunks_ok = sqd_meta
-                    .and_then(|m| m.get("chunks_ok"))
-                    .and_then(Value::as_u64);
-                let chunks_total = sqd_meta
-                    .and_then(|m| m.get("chunks_total"))
-                    .and_then(Value::as_u64)
-                    .or_else(|| sqd_expected_blocks.map(|n| ((n - 1) / 100 + 1) as u64));
-                let attempts = sqd_meta
-                    .and_then(|m| m.get("attempts"))
-                    .and_then(Value::as_u64);
-                let stopped_early = meta.get("sqd_incomplete_at").is_some();
-                let complete = !stopped_early
-                    && chunks_ok.is_some()
-                    && chunks_ok == chunks_total
-                    && sqd_expected_blocks == Some(blocks_received);
+                    .filter_map(|e| e.block_number())
+                    .collect();
+                block_numbers.sort_unstable();
+                block_numbers.dedup();
+                let blocks_received = block_numbers.len();
+                let sqd_expected_blocks = match (block_numbers.first(), block_numbers.last()) {
+                    (Some(&lo), Some(&hi)) => Some((hi - lo + 1) as usize),
+                    _ => None,
+                };
+                let complete = sqd_expected_blocks == Some(blocks_received)
+                    && blocks_received > 0;
                 completeness.push(SourceCompleteness {
                     source: "sqd_portal".into(),
                     expected: sqd_expected_blocks,
                     received: blocks_received,
                     complete,
                     detail: format!(
-                        "blocks {blocks_received}/{}; chunks {}/{}; attempts {}; stopped_early={stopped_early}",
-                        sqd_expected_blocks.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-                        chunks_ok.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-                        chunks_total.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-                        attempts.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        "payload-derived: blocks {blocks_received}/{} contiguous range {}..{}",
+                        sqd_expected_blocks
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "?".into()),
+                        block_numbers.first().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        block_numbers.last().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
                     ),
+                    events: 0,
                 });
                 events.extend(evs);
             }
@@ -264,10 +276,11 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                 notes.push(format!("sqd_portal: {e}"));
                 completeness.push(SourceCompleteness {
                     source: "sqd_portal".into(),
-                    expected: sqd_expected_blocks,
+                    expected: None,
                     received: 0,
                     complete: false,
                     detail: format!("payload unparseable: {e}"),
+                    events: 0,
                 });
             }
         },
@@ -275,28 +288,27 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
             notes.push("sqd_portal: no payload file".into());
             completeness.push(SourceCompleteness {
                 source: "sqd_portal".into(),
-                expected: sqd_expected_blocks,
+                expected: None,
                 received: 0,
                 complete: false,
                 detail: "payload file missing".into(),
+                events: 0,
             });
         }
     }
 
-    // --- Single-quotation sources (DIA, CMC): expected exactly 1 event;
-    // complete only on an HTTP 200 fetch record plus a clean parse.
+    // --- Single-quotation sources (DIA, CMC): expected exactly 1
+    // event, derived from the payload alone (F-13): complete only on a
+    // clean parse yielding that one event. The fetch's HTTP status
+    // stays in meta.json as an operator note and plays no part here —
+    // a payload that parses *is* the evidence the fetch landed.
     let single = |name: &str,
                   file: &str,
-                  meta_key: &str,
                   parse: &dyn Fn(&str) -> Result<Vec<trading_core::event::MarketEvent>, String>,
                   events: &mut Vec<trading_core::event::MarketEvent>,
                   counts: &mut Vec<(String, usize)>,
                   notes: &mut Vec<String>,
                   completeness: &mut Vec<SourceCompleteness>| {
-        let http = meta
-            .get(meta_key)
-            .and_then(|m| m.get("http"))
-            .and_then(Value::as_u64);
         match read_opt(&dir.join(file)) {
             Some(raw) => match parse(&raw) {
                 Ok(evs) => {
@@ -306,11 +318,9 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                         source: name.into(),
                         expected: Some(1),
                         received,
-                        complete: http == Some(200) && received == 1,
-                        detail: format!(
-                            "http {}; events {received}/1",
-                            http.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
-                        ),
+                        complete: received == 1,
+                        detail: format!("payload-derived: events {received}/1"),
+                        events: 0,
                     });
                     events.extend(evs);
                 }
@@ -322,6 +332,7 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                         received: 0,
                         complete: false,
                         detail: format!("payload unparseable: {e}"),
+                        events: 0,
                     });
                 }
             },
@@ -333,6 +344,7 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                     received: 0,
                     complete: false,
                     detail: "payload file missing".into(),
+                    events: 0,
                 });
             }
         }
@@ -340,7 +352,6 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     single(
         "dia",
         "dia_plume.json",
-        "dia",
         &|raw| DiaAdapter.parse(raw, ingest_ts),
         &mut events,
         &mut counts,
@@ -348,11 +359,9 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
         &mut completeness,
     );
 
-    // --- Pyth: expected one tick per feed in the requested universe.
-    let pyth_http = meta
-        .get("pyth")
-        .and_then(|m| m.get("latest_http"))
-        .and_then(Value::as_u64);
+    // --- Pyth: expected one tick per feed in the requested universe —
+    // a constant of the code (PYTH_FEEDS), not a meta.json claim
+    // (F-13). Complete only on a clean parse yielding every feed.
     match read_opt(&dir.join("pyth_latest.json")) {
         Some(raw) => match PythHermesAdapter.parse(&raw, ingest_ts) {
             Ok(evs) => {
@@ -362,12 +371,12 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                     source: "pyth_hermes".into(),
                     expected: Some(PYTH_FEEDS.len()),
                     received,
-                    complete: pyth_http == Some(200) && received == PYTH_FEEDS.len(),
+                    complete: received == PYTH_FEEDS.len(),
                     detail: format!(
-                        "http {}; feeds {received}/{}",
-                        pyth_http.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        "payload-derived: feeds {received}/{}",
                         PYTH_FEEDS.len()
                     ),
+                    events: 0,
                 });
                 events.extend(evs);
             }
@@ -380,10 +389,8 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                     expected: Some(PYTH_FEEDS.len()),
                     received: 0,
                     complete: false,
-                    detail: format!(
-                        "http {}; payload unparseable: {e}",
-                        pyth_http.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
-                    ),
+                    detail: format!("payload unparseable: {e}"),
+                    events: 0,
                 });
             }
         },
@@ -395,6 +402,7 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                 received: 0,
                 complete: false,
                 detail: "payload file missing".into(),
+                events: 0,
             });
         }
     }
@@ -402,7 +410,6 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     single(
         "coinmarketcap",
         "cmc_plume.json",
-        "cmc",
         &|raw| CmcAdapter.parse(raw, ingest_ts),
         &mut events,
         &mut counts,
@@ -436,6 +443,13 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
         println!("note: {note}");
     }
     println!(
+        "dq: stale {}, block_gap {}, price_disagreement {}, chain_link_break {}",
+        manifest.dq.stale,
+        manifest.dq.block_gap,
+        manifest.dq.price_disagreement,
+        manifest.dq.chain_link_break
+    );
+    println!(
         "archive: {} events, sha256 {}, verified {}",
         manifest.event_count, manifest.sha256, manifest.verified
     );
@@ -453,6 +467,13 @@ fn verify(out: &Path) -> Result<(), String> {
     println!(
         "verify OK: {} events, sha256 {}, verified {}",
         manifest.event_count, manifest.sha256, manifest.verified
+    );
+    println!(
+        "dq: stale {}, block_gap {}, price_disagreement {}, chain_link_break {}",
+        manifest.dq.stale,
+        manifest.dq.block_gap,
+        manifest.dq.price_disagreement,
+        manifest.dq.chain_link_break
     );
     for c in &manifest.completeness {
         println!(
@@ -480,3 +501,57 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regression (F-13): completeness is derived from the payloads,
+    /// never from meta.json. This envelope's meta *lies* — it claims
+    /// DIA's fetch was HTTP 500 and invents an SQD range — yet the DIA
+    /// payload parses cleanly, so DIA is complete; and rewriting meta
+    /// with the opposite claims changes nothing in the manifest.
+    #[test]
+    fn f13_completeness_derived_from_payloads_not_meta() {
+        let base = std::env::temp_dir().join(format!(
+            "trading-f13-{}",
+            std::process::id()
+        ));
+        let dir = base.join("envelope");
+        let out1 = base.join("out1");
+        let out2 = base.join("out2");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("dia_plume.json"),
+            include_str!("../../fixtures/dia_plume.json"),
+        )
+        .unwrap();
+
+        let meta_lying = r#"{"ingest_ts":1798111800,
+            "dia":{"http":500},
+            "sqd":{"from_block":1,"to_block":999999,"chunks_ok":0,"chunks_total":9999,"attempts":0},
+            "pyth":{"latest_http":401},"cmc":{"http":500}}"#;
+        std::fs::write(dir.join("meta.json"), meta_lying).unwrap();
+        build(&dir, &out1).unwrap();
+        let m1 = std::fs::read_to_string(out1.join("manifest.json")).unwrap();
+        let manifest1: Manifest = serde_json::from_str(&m1).unwrap();
+        let dia = manifest1
+            .completeness
+            .iter()
+            .find(|c| c.source == "dia")
+            .unwrap();
+        assert!(dia.complete, "payload parses, so DIA is complete: {dia:?}");
+        assert!(!manifest1.verified, "other sources are missing");
+
+        let meta_flattering = r#"{"ingest_ts":1798111800,
+            "dia":{"http":200},
+            "sqd":{"from_block":1,"to_block":1,"chunks_ok":1,"chunks_total":1,"attempts":1},
+            "pyth":{"latest_http":200},"cmc":{"http":200}}"#;
+        std::fs::write(dir.join("meta.json"), meta_flattering).unwrap();
+        build(&dir, &out2).unwrap();
+        let m2 = std::fs::read_to_string(out2.join("manifest.json")).unwrap();
+        assert_eq!(m1, m2, "meta.json claims must not move the manifest");
+        std::fs::remove_dir_all(&base).ok();
+    }
+}
+
