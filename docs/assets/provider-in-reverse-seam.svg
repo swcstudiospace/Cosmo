@@ -67,13 +67,13 @@
 <text x="541" y="306" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="800" fill="#2dd4bf" text-anchor="middle">1</text>
 <line x1="1000" y1="300" x2="1102" y2="300" stroke="#8b5cf6" stroke-width="2.5" marker-end="url(#arrV)"/>
 <circle cx="1051" cy="300" r="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
-<text x="1051" y="306" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="800" fill="#8b5cf6" text-anchor="middle">2</text>
+<text x="1051" y="306" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="800" fill="#8b5cf6" text-anchor="middle">3</text>
 <line x1="1102" y1="352" x2="1008" y2="352" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
 <circle cx="1051" cy="352" r="14" fill="#161d27" stroke="#9aa4b2" stroke-width="2.5"/>
-<text x="1051" y="358" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="800" fill="#9aa4b2" text-anchor="middle">3</text>
+<text x="1051" y="358" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="800" fill="#9aa4b2" text-anchor="middle">4</text>
 <line x1="592" y1="352" x2="498" y2="352" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
 <circle cx="541" cy="352" r="14" fill="#161d27" stroke="#9aa4b2" stroke-width="2.5"/>
-<text x="541" y="358" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="800" fill="#9aa4b2" text-anchor="middle">4</text>
+<text x="541" y="358" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="800" fill="#9aa4b2" text-anchor="middle">2</text>
 <rect x="60" y="790" width="1480" height="130" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
 <text x="78" y="820" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">ONE DISPATCH, AS DOCUMENTED</text>
 <text x="85" y="838" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">1  Host originates: ledger row + job.stage, then dispatch.intent (XML event envelope stamped in first — fail-closed)   ·   2  Receipt returns immediately; origination never waits for a seat</text>
