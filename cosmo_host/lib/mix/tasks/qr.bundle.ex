@@ -22,10 +22,11 @@ defmodule Mix.Tasks.Qr.Bundle do
   companion copies are never altered.
 
   `<out>/BUNDLE-MANIFEST.json` lists every generated file with its sha256
-  and size, sorted by path. The output is deterministic. Files listed by
-  a previous manifest that are no longer generated are removed; nothing
-  else under `<out>` is touched. All sources are read and checked before
-  anything is written.
+  and size, sorted by path. The output is deterministic. All sources are
+  read, checked (no symlinks, no escaping or duplicate output paths)
+  before anything is written, and the pack is staged in a sibling temp
+  directory and swapped into place, so a failed run leaves any previous
+  pack untouched and a successful run drops stale files with the old pack.
 
   Afterwards run `mix skills.build --force` to record the new skills in
   the carry manifest.
@@ -63,6 +64,7 @@ defmodule Mix.Tasks.Qr.Bundle do
       |> Enum.flat_map(&skill_files(source, commit, &1))
       |> Enum.sort_by(&elem(&1, 0))
 
+    validate_output_paths!(files)
     write_bundle(out, files)
     Mix.shell().info("qr.bundle: wrote #{length(files)} files and #{@manifest} to #{out}")
   end
@@ -74,18 +76,39 @@ defmodule Mix.Tasks.Qr.Bundle do
     end
   end
 
+  # Symlinks are refused everywhere in the source walk: a loop would
+  # recurse forever and a link could copy files from outside the tree.
+  defp lstat!(path, rel) do
+    case File.lstat(path) do
+      {:ok, %{type: :symlink}} ->
+        Mix.raise("qr.bundle: source path #{rel} is a symlink; refusing to follow it")
+
+      {:ok, stat} ->
+        stat
+
+      {:error, reason} ->
+        Mix.raise("qr.bundle: cannot stat #{rel}: #{:file.format_error(reason)}")
+    end
+  end
+
+  defp list_dir!(dir, rel) do
+    case File.ls(dir) do
+      {:ok, names} -> Enum.sort(names)
+      {:error, reason} -> Mix.raise("qr.bundle: cannot list #{rel}: #{:file.format_error(reason)}")
+    end
+  end
+
   # {skill name, source file, companion files}, all paths relative to source.
   defp level_skills(source) do
     levels_dir = Path.join(source, "levels")
 
     dirs =
-      case File.ls(levels_dir) do
-        {:ok, names} ->
-          names |> Enum.filter(&File.dir?(Path.join(levels_dir, &1))) |> Enum.sort()
-
-        {:error, reason} ->
-          Mix.raise("qr.bundle: cannot list #{levels_dir}: #{:file.format_error(reason)}")
-      end
+      levels_dir
+      |> list_dir!("levels")
+      |> Enum.filter(fn name ->
+        rel = "levels/" <> name
+        lstat!(Path.join(source, rel), rel).type == :directory
+      end)
 
     levels =
       Enum.map(dirs, fn dir ->
@@ -106,30 +129,27 @@ defmodule Mix.Tasks.Qr.Bundle do
 
     Enum.map(levels, fn {_number, dir} ->
       level = "levels/" <> dir <> "/LEVEL.json"
-      {"qr-level-" <> dir, level, json_files(source, "levels/" <> dir) -- [level]}
+      {"qr-level-" <> dir, level, json_files(source, "levels/" <> dir, MapSet.new()) -- [level]}
     end)
   end
 
-  defp json_files(source, rel_dir) do
-    dir = Path.join(source, rel_dir)
+  defp json_files(source, rel_dir, visited) do
+    abs = Path.expand(Path.join(source, rel_dir))
+    if MapSet.member?(visited, abs), do: Mix.raise("qr.bundle: directory cycle at #{rel_dir}")
+    visited = MapSet.put(visited, abs)
 
-    case File.ls(dir) do
-      {:ok, names} ->
-        names
-        |> Enum.sort()
-        |> Enum.flat_map(fn name ->
-          rel = rel_dir <> "/" <> name
+    abs
+    |> list_dir!(rel_dir)
+    |> Enum.flat_map(fn name ->
+      rel = rel_dir <> "/" <> name
+      stat = lstat!(Path.join(source, rel), rel)
 
-          cond do
-            File.dir?(Path.join(source, rel)) -> json_files(source, rel)
-            String.ends_with?(name, ".json") -> [rel]
-            true -> []
-          end
-        end)
-
-      {:error, reason} ->
-        Mix.raise("qr.bundle: cannot list #{dir}: #{:file.format_error(reason)}")
-    end
+      cond do
+        stat.type == :directory -> json_files(source, rel, visited)
+        stat.type == :regular and String.ends_with?(name, ".json") -> [rel]
+        true -> []
+      end
+    end)
   end
 
   # The {output relative path, bytes} pairs of one skill.
@@ -146,7 +166,9 @@ defmodule Mix.Tasks.Qr.Bundle do
 
     companions =
       Enum.map(companion_rels, fn rel ->
-        {Path.relative_to(rel, base), read_source!(source, rel)}
+        out_rel = Path.relative_to(rel, base)
+        validate_rel!(out_rel, rel)
+        {out_rel, read_source!(source, rel)}
       end)
 
     paths = Enum.map(companions, &elem(&1, 0))
@@ -169,12 +191,42 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   defp read_source!(source, rel) do
-    case File.read(Path.join(source, rel)) do
-      {:ok, bytes} ->
-        bytes
+    path = Path.join(source, rel)
+    stat = lstat!(path, rel)
 
-      {:error, reason} ->
-        Mix.raise("qr.bundle: missing source file #{rel}: #{:file.format_error(reason)}")
+    unless stat.type == :regular do
+      Mix.raise("qr.bundle: missing source file #{rel}: not a regular file")
+    end
+
+    expanded = Path.expand(path)
+    unless String.starts_with?(expanded, Path.expand(source) <> "/") do
+      Mix.raise("qr.bundle: source path #{rel} escapes the source tree")
+    end
+
+    case File.read(path) do
+      {:ok, bytes} -> bytes
+      {:error, reason} -> Mix.raise("qr.bundle: missing source file #{rel}: #{:file.format_error(reason)}")
+    end
+  end
+
+  # Every generated path must stay inside <out> (mirrors the old
+  # previous-manifest guard, now applied to writes too) and be unique.
+  defp validate_rel!(rel, context) do
+    parts = String.split(rel, "/")
+
+    if Path.type(rel) != :relative or rel == "" or ".." in parts or "." in parts do
+      Mix.raise("qr.bundle: unsafe generated path #{inspect(rel)} from #{context}")
+    end
+
+    rel
+  end
+
+  defp validate_output_paths!(files) do
+    Enum.each(files, fn {rel, _} -> validate_rel!(rel, "output") end)
+    paths = Enum.map(files, &elem(&1, 0))
+
+    if length(paths) != length(Enum.uniq(paths)) do
+      Mix.raise("qr.bundle: duplicate generated paths #{inspect(paths -- Enum.uniq(paths))}")
     end
   end
 
@@ -234,57 +286,114 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   # `mix skills.build` refuses body links that do not resolve on disk.
+  # Mirror its normalization (percent-decoding, backslashes, ?/# suffix,
+  # optional title, <target>, ./ and ../ forms) so every form it would
+  # check is either a kept companion or de-linked here.
   defp delink(text, companions) do
+    normalized = MapSet.new(companions, &normalize_path/1)
+
     text =
-      Regex.replace(~r/\]\(([^)\s]+)\)/, text, fn link, target ->
-        if dangling?(target, companions), do: "] (" <> target <> ")", else: link
+      Regex.replace(~r/\]\((<[^>\s]+>|[^\s)]+)(\s+(?:"[^"]*"|'[^']*'))?\s*\)/, text, fn _link, target, title ->
+        title = title || ""
+        if dangling?(target, normalized), do: "] (" <> bare(target) <> title <> ")", else: "](" <> target <> title <> ")"
       end)
 
-    Regex.replace(~r/`(\.\.\/[^`\s]+)`/, text, fn quoted, target ->
-      if dangling?(target, companions), do: "'" <> target <> "'", else: quoted
+    Regex.replace(~r/`(\.\.?\/[^`\s]+|\/[^`\s]+)`/, text, fn quoted, target ->
+      if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
     end)
   end
+
+  defp bare("<" <> inner), do: String.trim_suffix(inner, ">")
+  defp bare(target), do: target
 
   defp dangling?(target, companions) do
-    path = target |> String.split(["#", "?"]) |> hd()
+    decoded = target |> bare() |> String.replace("\\", "/") |> percent_decode_all()
 
-    String.ends_with?(path, [".md", ".json"]) and not String.contains?(path, "://") and
-      not String.starts_with?(path, "/") and not MapSet.member?(companions, path)
+    path =
+      decoded
+      |> String.split(["#", "?"])
+      |> hd()
+      |> normalize_path()
+
+    cond do
+      String.contains?(decoded, "://") -> false
+      not String.ends_with?(String.downcase(path), [".md", ".json"]) -> false
+      true -> not MapSet.member?(companions, path)
+    end
   end
 
-  defp write_bundle(out, files) do
-    stale = previous_paths(out) -- Enum.map(files, &elem(&1, 0))
-    Enum.each(stale, &File.rm(Path.join(out, &1)))
-
-    Enum.each(files, fn {rel, bytes} ->
-      path = Path.join(out, rel)
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, bytes)
+  # Lexically resolve "." and ".." (keeping leading ".."), so
+  # ./concepts/a.json, concepts/../concepts/a.json and %2e%2e forms
+  # compare equal to the companion paths they name.
+  defp normalize_path(path) do
+    path
+    |> String.split("/")
+    |> Enum.reduce([], fn
+      "", acc -> acc
+      ".", acc -> acc
+      "..", [prev | rest] when prev != ".." -> rest
+      "..", acc -> [".." | acc]
+      part, acc -> [part | acc]
     end)
+    |> Enum.reverse()
+    |> Enum.join("/")
+  end
 
-    entries =
-      Enum.map(files, fn {rel, bytes} ->
-        %{"path" => rel, "sha256" => sha256(bytes), "bytes" => byte_size(bytes)}
+  defp percent_decode_all(text), do: Enum.reduce(1..3, text, fn _, acc -> decode_percent(acc) end)
+
+  defp decode_percent(text) do
+    Regex.replace(~r/%([0-9A-Fa-f]{2})/, text, fn _, hex -> <<String.to_integer(hex, 16)>> end)
+  end
+
+  # Stage the whole pack beside <out> and swap it in with renames, so a
+  # failure mid-write never leaves a truncated/mixed pack (or a manifest
+  # claiming hashes for files that were not written) at <out>.
+  defp write_bundle(out, files) do
+    validate_output_paths!(files)
+    uniq = System.unique_integer([:positive])
+    staging = out <> ".tmp-#{uniq}"
+    backup = out <> ".bak-#{uniq}"
+
+    try do
+      File.mkdir_p!(staging)
+
+      Enum.each(files, fn {rel, bytes} ->
+        path = Path.join(staging, rel)
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, bytes)
       end)
 
-    File.write!(Path.join(out, @manifest), encode(%{"files" => entries}))
-  end
+      entries =
+        Enum.map(files, fn {rel, bytes} ->
+          %{"path" => rel, "sha256" => sha256(bytes), "bytes" => byte_size(bytes)}
+        end)
 
-  # Paths recorded by an earlier run; anything escaping `out` is ignored.
-  defp previous_paths(out) do
-    with {:ok, raw} <- File.read(Path.join(out, @manifest)),
-         {:ok, %{"files" => entries}} when is_list(entries) <- Jason.decode(raw) do
-      for %{"path" => path} when is_binary(path) <- entries,
-          match?({:ok, _}, Path.safe_relative(path, out)),
-          do: path
-    else
-      _ -> []
+      File.write!(Path.join(staging, @manifest), encode(%{"files" => entries}))
+
+      if File.exists?(out) do
+        File.rename!(out, backup)
+
+        try do
+          File.rename!(staging, out)
+        rescue
+          e ->
+            File.rename!(backup, out)
+            reraise e, __STACKTRACE__
+        end
+
+        File.rm_rf!(backup)
+      else
+        File.rename!(staging, out)
+      end
+    rescue
+      e ->
+        File.rm_rf!(staging)
+        reraise e, __STACKTRACE__
     end
   end
 
   defp encode(term), do: Jason.encode!(ordered(term), pretty: true) <> "\n"
 
-  # Sorted object keys, so bytes do not depend on map iteration order.
   defp ordered(map) when is_map(map) do
     map
     |> Enum.sort_by(&elem(&1, 0))

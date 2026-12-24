@@ -436,6 +436,34 @@ defmodule CosmoHost.SkillsTest do
     end
   end
 
+  test "quantum-rainforest skills serve read-only and are not recorded as invocations" do
+    for id <- [
+          "quantum-rainforest/qr-level-01-seeds-quantum-genesis",
+          "qr-level-01-seeds-quantum-genesis",
+          "quantum-rainforest/qr-foundations"
+        ] do
+      assert {:ok, %{"entry" => entry, "content" => content}} = Skills.read(id)
+      assert entry["pack"] == "quantum-rainforest"
+      assert Skills.sha256(content) == entry["sha256"]
+    end
+
+    id = "lc-skills-qr-#{:os.system_time(:millisecond)}"
+
+    assert {:ok, _ep} =
+             CosmoHost.Learning.open_episode(%{
+               "episode_id" => id,
+               "task_class" => "other",
+               "surface" => "test",
+               "principal" => "test"
+             })
+
+    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations", id)
+    assert {:ok, result} = CosmoHost.Learning.close_episode(id)
+    tools = Enum.map(result["episode"]["invocations"], & &1["tool"])
+    refute Enum.any?(tools, &String.starts_with?(&1, "skill:qr-"))
+    refute Enum.any?(tools, &String.starts_with?(&1, "skill:quantum-rainforest/"))
+  end
+
   # Containment on resolved paths, mirroring skills.build: lexical
   # Path.expand/2 plus File.regular?/1 follows symlinks, so a link
   # inside the skill directory pointing outside (directly, through

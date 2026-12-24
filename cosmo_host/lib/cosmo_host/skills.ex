@@ -61,7 +61,12 @@ defmodule CosmoHost.Skills do
   # Bare names de-prefixing collided between core and commands; these
   # (and only these) resolve bare/legacy-omega forms to the core entry.
   @twin_names ~w(desk-bootstrap desk-doctor desk-gateway lead-pack security-secrets-handling security-supply-chain verification-receipts)
-  @invocable_packs ["core", "redteam", "prime-agent", "commands", "quantum-rainforest"]
+  # quantum-rainforest is deliberately NOT invocable: it is served
+  # read-only reference material (see SOUL.md), its generated skills
+  # carry no `bots` restriction, and counting speculative modules as
+  # skill invocations would pollute efficacy telemetry. Revisit only
+  # together with a bot gate on the generated pack.
+  @invocable_packs ["core", "redteam", "prime-agent", "commands"]
 
   @doc "All carried entries (manifest order)."
   def list do

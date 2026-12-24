@@ -103,6 +103,63 @@ defmodule Mix.Tasks.Qr.BundleTest do
     refute File.exists?(out)
   end
 
+  test "delinks every dangling link form but keeps companion forms", %{source: source, out: out} do
+    body =
+      ~s|{"body": {"overview": "[a](gone.md \\"t\\") [b](./concepts/a.json) [c](../qr-level-02-level/concepts/x.json) [d](/abs/x.json) [e](%63oncepts/a.json) [f](https://example.com/x.md) `../gone.md` `gone.md`"}}|
+
+    put(source, "levels/01-level/LEVEL.json", body)
+    run(source, out)
+    doc = Jason.decode!(File.read!(Path.join(out, "qr-level-01-level/SKILL.json")))
+    text = doc["body"]["overview"]
+    refute text =~ "](gone.md"
+    refute text =~ "](/abs/x.json)"
+    refute text =~ "`../gone.md`"
+    assert text =~ "](./concepts/a.json)"
+    assert text =~ "](%63oncepts/a.json)"
+    assert text =~ "](https://example.com/x.md)"
+  end
+
+  test "tag collisions, scalar docs, bad level names and symlinks refuse; failures keep a prior pack",
+       %{source: source, out: out} do
+    put(source, "levels/01-level/LEVEL.json", ~s|{"a b": "1", "a-b": "2"}|)
+    assert_raise Mix.Error, ~r/collide/, fn -> run(source, out) end
+
+    put(source, "levels/01-level/LEVEL.json", ~s|"scalar"|)
+    assert_raise Mix.Error, ~r/no content/, fn -> run(source, out) end
+
+    put(source, "levels/01-level/LEVEL.json", ~s|{"body": {"overview": "ok"}}|)
+    File.mkdir_p!(Path.join(source, "levels/99-BAD"))
+    assert_raise Mix.Error, ~r/not NN-slug/, fn -> run(source, out) end
+    File.rm_rf!(Path.join(source, "levels/99-BAD"))
+
+    # Already-wrapped sections and list docs are accepted.
+    put(source, "levels/01-level/LEVEL.json", ~s|{"body": {"overview": "<overview>hi</overview>"}}|)
+    put(source, "meta/etd.json", ~s|[1, 2]|)
+    run(source, out)
+    doc = Jason.decode!(File.read!(Path.join(out, "qr-level-01-level/SKILL.json")))
+    assert doc["body"]["overview"] == "<overview>hi</overview>"
+
+    # A pre-existing pack (even one whose manifest lists a traversal
+    # path) is untouched by a later failing run, and the traversal
+    # target outside <out> is never deleted.
+    outside = Path.join(Path.dirname(out), "evil.json")
+    File.write!(outside, "keep")
+    File.mkdir_p!(out)
+    File.write!(Path.join(out, "sentinel.txt"), "keep")
+    File.write!(Path.join(out, "BUNDLE-MANIFEST.json"),
+      Jason.encode!(%{"files" => [%{"path" => "../evil.json"}]}))
+
+    File.rm!(Path.join(source, "meta/provenance.json"))
+    assert_raise Mix.Error, ~r/meta\/provenance\.json/, fn -> run(source, out) end
+    assert File.read!(Path.join(out, "sentinel.txt")) == "keep"
+    assert File.read!(outside) == "keep"
+
+    # Symlinked source dirs/files are refused instead of followed.
+    put(source, "meta/provenance.json", "{}")
+    File.ln_s!(Path.dirname(source), Path.join(source, "levels/01-level/concepts/loop"))
+    assert_raise Mix.Error, ~r/symlink/, fn -> run(source, out) end
+  end
+
   defp run(source, out),
     do: Bundle.run(["--source", source, "--out", out, "--commit", "abc123"])
 
