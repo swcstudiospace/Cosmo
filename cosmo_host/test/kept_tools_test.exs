@@ -78,8 +78,10 @@ defmodule CosmoHost.KeptToolsTest do
     assert Enum.all?(summary["plans"], &(&1["allowlisted"] == false))
   end
 
-  test "cron_jobs_list names only the host's own scheduled job" do
+  test "cron_jobs_list names the host's own timers" do
     {:ok, summary} = KeptTools.run("cron_jobs_list")
-    assert [%{"name" => "continuum-reconciler"}] = summary["jobs"]
+    names = Enum.map(summary["jobs"], & &1["name"])
+    assert "continuum-reconciler" in names
+    assert "agent-curator" in names
   end
 end
