@@ -363,6 +363,35 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.bounded_inspect(%{"n" => 42}) =~ "42"
   end
 
+  test "jsonable bounds huge integer/tuple keys without materialising them (F-3)" do
+    huge = Integer.pow(10, 20_000)
+    value = KeptTools.jsonable(%{huge => 1, {huge, String.duplicate("s", 5_000)} => 2, 1.5 => 3})
+
+    assert map_size(value) == 3
+    assert Enum.sort(Map.values(value)) == [1, 2, 3]
+    assert Enum.all?(Map.keys(value), &(String.valid?(&1) and String.length(&1) <= 500))
+    assert is_binary(Jason.encode!(value))
+  end
+
+  test "jsonable suffixing never shadows a legitimate reserved key (F-4)" do
+    value = KeptTools.jsonable(%{<<0xFF>> => 1, <<0xFE>> => 2, "?#1" => 3})
+    assert map_size(value) == 3
+    assert Enum.sort(Map.values(value)) == [1, 2, 3]
+    assert value["?#1"] == 3
+  end
+
+  test "envelope predicates require the full envelope key set (F-6)" do
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>"})
+    assert KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => "<e/>"})
+
+    refute KeptTools.ok_envelope?(%{"tool" => "x", "xml" => "<script>"})
+    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>", "extra" => 1})
+    refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => "<e/>"})
+    refute KeptTools.error_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>"})
+    refute KeptTools.error_envelope?(%{"tool" => "x", "xml" => "<script>"})
+    refute KeptTools.ok_envelope?("nope")
+  end
+
   test "run/2 with a non-text tool name refuses without raising" do
     assert {:error, why} = KeptTools.run({:not, :a, :tool}, %{})
     assert is_binary(why)

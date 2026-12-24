@@ -34,12 +34,20 @@ defmodule CosmoHostWeb.ConnectorController do
   # A non-envelope {:ok, value} is NOT wrapped unshaped: it falls
   # through to the unexpected-shape 500 below (enveloped or errored,
   # never unshaped).
-  defp respond(conn, {:ok, %{"tool" => _, "xml" => _} = envelope}) do
-    json(conn, KeptTools.jsonable(envelope))
+  defp respond(conn, {:ok, envelope}) do
+    if KeptTools.ok_envelope?(envelope) do
+      json(conn, KeptTools.jsonable(envelope))
+    else
+      unexpected_shape(conn, {:ok, envelope})
+    end
   end
 
-  defp respond(conn, {:error, %{"tool" => _, "xml" => _} = envelope}) do
-    conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
+  defp respond(conn, {:error, %{} = envelope}) do
+    if KeptTools.error_envelope?(envelope) do
+      conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
+    else
+      conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
+    end
   end
 
   # No {:ok, value} compat shim: a non-envelope success falls
@@ -53,7 +61,9 @@ defmodule CosmoHostWeb.ConnectorController do
     conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(reason)})
   end
 
-  defp respond(conn, other) do
+  defp respond(conn, other), do: unexpected_shape(conn, other)
+
+  defp unexpected_shape(conn, other) do
     Logger.warning("connector: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}")
     conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
   end

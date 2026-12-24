@@ -105,7 +105,7 @@ defmodule CosmoHost.SafeText do
   # Integer.to_string/1 on a huge bigint materialises megabytes
   # of decimal text before bounded_leaf/2 could refuse it.
   defp render_safe(term, _depth, budget) when is_integer(term) do
-    if budget <= 0 or abs(term) >= Integer.pow(10, budget) do
+    if integer_over_budget?(term, budget) do
       :unsafe
     else
       bounded_leaf(Integer.to_string(term), budget)
@@ -160,6 +160,23 @@ defmodule CosmoHost.SafeText do
     size = byte_size(text)
     if size > budget, do: :unsafe, else: {:ok, text, budget - size}
   end
+
+  # Decimal digits are ~bits * log10(2): reject by that estimate
+  # (one digit of slack, so a passing value materialises at most
+  # budget+1 digits) instead of computing Integer.pow(10, budget)
+  # per leaf.
+  defp integer_over_budget?(term, budget) do
+    budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
+  end
+
+  defp integer_bit_length(n), do: integer_bit_length(n, 0)
+  defp integer_bit_length(n, acc) when n < 1_048_576, do: acc + small_bit_length(n)
+  defp integer_bit_length(n, acc), do: integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+
+  defp small_bit_length(0), do: 1
+  defp small_bit_length(n), do: small_bit_length(n, 0)
+  defp small_bit_length(0, acc), do: acc
+  defp small_bit_length(n, acc), do: small_bit_length(Bitwise.bsr(n, 1), acc + 1)
 
   defp render_all(elems, depth, sep, budget) do
     elems
@@ -260,7 +277,7 @@ defmodule CosmoHost.SafeText do
   defp truncate_value(value, _depth, budget) when is_integer(value) do
     cond do
       budget <= 0 -> {"...", 0}
-      abs(value) >= Integer.pow(10, budget) -> {"...", 0}
+      integer_over_budget?(value, budget) -> {"...", 0}
       true -> {value, budget - byte_size(Integer.to_string(value))}
     end
   end
@@ -322,7 +339,7 @@ defmodule CosmoHost.SafeText do
   defp key_text(k) when is_atom(k), do: to_string(k)
 
   defp key_text(k) when is_integer(k) do
-    if abs(k) >= Integer.pow(10, @max_len), do: "...", else: Integer.to_string(k)
+    if integer_over_budget?(k, @max_len), do: "...", else: Integer.to_string(k)
   end
 
   defp key_text(_k), do: "..."

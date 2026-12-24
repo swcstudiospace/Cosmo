@@ -75,6 +75,20 @@ defmodule CosmoHost.KeptTools do
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
 
+  @doc "True only for the exact success envelope `%{\"tool\", \"ok\" => true, \"result\", \"xml\"}`."
+  def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => _result, "xml" => xml} = envelope)
+      when is_binary(tool) and is_binary(xml),
+      do: map_size(envelope) == 4
+
+  def ok_envelope?(_other), do: false
+
+  @doc "True only for the exact error envelope `%{\"tool\", \"ok\" => false, \"error\", \"xml\"}`."
+  def error_envelope?(%{"tool" => tool, "ok" => false, "error" => error, "xml" => xml} = envelope)
+      when is_binary(tool) and is_binary(error) and is_binary(xml),
+      do: map_size(envelope) == 4
+
+  def error_envelope?(_other), do: false
+
   @doc """
   Invoke one kept tool by name. Returns `{:ok, summary}` or
   `{:error, reason}`; an unknown name is refused — the kept surface
@@ -164,8 +178,11 @@ defmodule CosmoHost.KeptTools do
   defp safe_invoke(fun) do
     fun.()
   rescue
-    e -> {:error, e}
+    e -> {:error, SafeText.reason(e)}
   catch
+    # Supervision exits must propagate, not be enveloped as errors.
+    :exit, reason when reason in [:normal, :shutdown] -> exit(reason)
+    :exit, {:shutdown, _} = reason -> exit(reason)
     kind, reason -> {:error, "#{kind}: #{SafeText.bounded_inspect(reason)}"}
   end
 
@@ -363,19 +380,33 @@ defmodule CosmoHost.KeptTools do
   def jsonable(%_{} = value), do: value |> Map.from_struct() |> jsonable()
 
   def jsonable(value) when is_map(value) do
-    Enum.reduce(value, %{}, fn {k, v}, acc ->
-      Map.put(acc, unique_jsonable_key(acc, jsonable_key(k)), jsonable(v))
+    entries = Enum.map(value, fn {k, v} -> {jsonable_key(k), v} end)
+    reserved = MapSet.new(entries, fn {k, _v} -> k end)
+
+    Enum.reduce(entries, %{}, fn {k, v}, acc ->
+      Map.put(acc, unique_jsonable_key(acc, reserved, k), jsonable(v))
     end)
   end
 
   # Sanitized binary keys can collide ("?" replacements for
   # distinct invalid bytes): suffix rather than silently
-  # dropping an entry in Map.new/2.
-  defp unique_jsonable_key(acc, key), do: unique_jsonable_key(acc, key, 1)
+  # dropping an entry in Map.new/2. Suffixed candidates must
+  # also skip every reserved original key, so a legitimate
+  # "?#1" key is never shadowed/renamed by an earlier suffix.
+  defp unique_jsonable_key(acc, reserved, key), do: unique_jsonable_key(acc, reserved, key, 1)
 
-  defp unique_jsonable_key(acc, key, n) do
-    candidate = if n == 1, do: key, else: key <> "#" <> Integer.to_string(n)
-    if Map.has_key?(acc, candidate), do: unique_jsonable_key(acc, key, n + 1), else: candidate
+  defp unique_jsonable_key(acc, reserved, key, 1) do
+    if Map.has_key?(acc, key),
+      do: unique_jsonable_key(acc, reserved, key, 2),
+      else: key
+  end
+
+  defp unique_jsonable_key(acc, reserved, key, n) do
+    candidate = key <> "#" <> Integer.to_string(n)
+
+    if Map.has_key?(acc, candidate) or MapSet.has_key?(reserved, candidate),
+      do: unique_jsonable_key(acc, reserved, key, n + 1),
+      else: candidate
   end
 
   def jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
@@ -396,11 +427,29 @@ defmodule CosmoHost.KeptTools do
   # collapse a nil key onto an empty-string key.
   defp jsonable_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
 
-  defp jsonable_key(key) do
-    to_string(key)
-  rescue
-    Protocol.UndefinedError -> inspect(key)
+  defp jsonable_key(key) when is_integer(key) do
+    if integer_over_budget?(key, 2000), do: "...", else: Integer.to_string(key)
   end
+
+  defp jsonable_key(key) when is_float(key), do: to_string(key)
+
+  # Tuples/lists/pids/etc.: bounded_inspect/1 slices binaries and
+  # refuses huge integers by magnitude before rendering, so no
+  # unbounded text is materialised (unlike to_string/inspect).
+  defp jsonable_key(key), do: SafeText.bounded_inspect(key)
+
+  defp integer_over_budget?(term, budget) do
+    budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
+  end
+
+  defp integer_bit_length(n), do: integer_bit_length(n, 0)
+  defp integer_bit_length(n, acc) when n < 1_048_576, do: acc + small_bit_length(n)
+  defp integer_bit_length(n, acc), do: integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+
+  defp small_bit_length(0), do: 1
+  defp small_bit_length(n), do: small_bit_length(n, 0)
+  defp small_bit_length(0, acc), do: acc
+  defp small_bit_length(n, acc), do: small_bit_length(Bitwise.bsr(n, 1), acc + 1)
 
   # ------------------------------------------------------------------
   # The gate trio (K6)

@@ -277,6 +277,45 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, _} = Dispatch.canonical_prompt_hash_result(123)
   end
 
+  test "xml_event_envelope refuses unrepresentable payload/headers with {:error, _}, never raises (F-1/F-2)" do
+    bad = <<0xFFFE::utf8>>
+
+    for payload <- [
+          %{"x" => self()},
+          %{"x" => make_ref()},
+          %{"x" => fn -> 1 end},
+          %{"x" => {:a, :b}},
+          %{"x" => %Date{year: 2026, month: 1, day: 1}},
+          %{"x" => "bad" <> bad},
+          %{"x" => "bad" <> <<0x01>>},
+          %{"x" => <<0xFF>>},
+          %{"x" => <<0xED, 0xA0, 0x80>>},
+          %{bad => "y"},
+          %{{:a, :b} => "y"},
+          %{"x" => ["a" | "b"]}
+        ] do
+      assert {:error, _why} =
+               Dispatch.xml_event_envelope(
+                 "dsp-1",
+                 "job.stage",
+                 "bridge",
+                 1,
+                 "2026-12-24T00:00:00+11:00",
+                 payload
+               )
+    end
+
+    assert {:error, why} =
+             Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", %{"x" => "bad" <> bad})
+
+    assert why =~ "XML 1.0 cannot represent"
+    assert {:error, _} = Dispatch.xml_event_envelope(self(), "job.stage", "bridge", 1, "t", %{"x" => "y"})
+    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", {:a, :b}, "bridge", 1, "t", %{"x" => "y"})
+    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", self(), "t", %{"x" => "y"})
+    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", "not-a-map")
+    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", nil)
+  end
+
   test "the event envelope renders non-ASCII payloads" do
     assert {:ok, env} =
              Dispatch.xml_event_envelope(

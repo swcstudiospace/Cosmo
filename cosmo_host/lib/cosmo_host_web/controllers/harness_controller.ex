@@ -111,11 +111,20 @@ defmodule CosmoHostWeb.HarnessController do
       # KeptTools must not crash Jason on unshaped maps. A
       # non-envelope {:ok, value} is NOT wrapped unshaped: it
       # falls through to the unexpected-shape 500 below.
-      {:ok, %{"tool" => _, "xml" => _} = envelope} ->
-        json(conn, KeptTools.jsonable(envelope))
+      {:ok, envelope} ->
+        if KeptTools.ok_envelope?(envelope) do
+          json(conn, KeptTools.jsonable(envelope))
+        else
+          Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
+          conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+        end
 
-      {:error, %{"tool" => _, "xml" => _} = envelope} ->
-        conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
+      {:error, %{} = envelope} ->
+        if KeptTools.error_envelope?(envelope) do
+          conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
+        else
+          conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
+        end
 
       {:error, reason} ->
         conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(reason)})

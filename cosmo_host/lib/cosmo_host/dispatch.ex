@@ -674,7 +674,7 @@ defmodule CosmoHost.Dispatch do
   # String.Chars implementation (tuples, pids, ...); direct callers
   # get the documented {:error, reason} instead of a raise.
   defp tool_name(tool) when is_integer(tool) do
-    if abs(tool) >= Integer.pow(10, 2000) do
+    if integer_over_budget?(tool, 2000) do
       {:error, "tool name is not representable as text: #{SafeText.bounded_inspect(tool)}"}
     else
       {:ok, Integer.to_string(tool)}
@@ -1075,10 +1075,15 @@ defmodule CosmoHost.Dispatch do
   one event payload — keys sorted, values typed, objects nested,
   arrays as items. Parse-verified before return.
   """
-  def xml_event_envelope(dispatch_id, class, author, seq, ts, payload) do
+  def xml_event_envelope(dispatch_id, class, author, seq, ts, payload) when is_map(payload) do
     body = Map.delete(payload, "xml")
 
-    with :ok <- check_value(body, "event payload") do
+    with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
+         {:ok, class} <- envelope_text(class, "event class"),
+         {:ok, author} <- envelope_text(author, "event author"),
+         {:ok, ts} <- envelope_text(ts, "event ts"),
+         {:ok, seq} <- envelope_seq(seq),
+         :ok <- check_value(body, "event payload") do
       inner =
         body
         |> Map.keys()
@@ -1095,6 +1100,42 @@ defmodule CosmoHost.Dispatch do
       end
     end
   end
+
+  def xml_event_envelope(_dispatch_id, _class, _author, _seq, _ts, payload) do
+    {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
+  end
+
+  defp envelope_text(value, what) when is_binary(value) do
+    case check_representable(value, what) do
+      :ok -> {:ok, value}
+      error -> error
+    end
+  end
+
+  defp envelope_text(value, what) when is_atom(value),
+    do: envelope_text(Atom.to_string(value), what)
+
+  defp envelope_text(value, what) when is_integer(value) do
+    if integer_over_budget?(value, 2000) do
+      {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+    else
+      envelope_text(Integer.to_string(value), what)
+    end
+  end
+
+  defp envelope_text(value, what),
+    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
+  defp envelope_seq(seq) when is_integer(seq) do
+    if integer_over_budget?(seq, 2000) do
+      {:error, "event seq is not representable as text: #{SafeText.bounded_inspect(seq)}"}
+    else
+      {:ok, Integer.to_string(seq)}
+    end
+  end
+
+  defp envelope_seq(seq),
+    do: {:error, "event seq is not representable as text: #{SafeText.bounded_inspect(seq)}"}
 
   # Only called on internally generated, escaped documents
   # (xml_event_envelope/6), which carry no DOCTYPE/ENTITY. Strict
@@ -1246,7 +1287,8 @@ defmodule CosmoHost.Dispatch do
     |> Enum.reduce_while(:ok, fn {ch, i}, :ok ->
       <<o::utf8>> = ch
 
-      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF] do
+      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF] or
+           (o >= 0xD800 and o <= 0xDFFF) do
         {:halt,
          {:error,
           "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}}
@@ -1257,6 +1299,19 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
+
+  defp check_value(value, what) when is_float(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+
+    if exp == 2047 do
+      {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+    else
+      :ok
+    end
+  end
+
+  defp check_value(%_{} = value, what),
+    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
 
   defp check_value(value, what) when is_map(value) do
     Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
@@ -1276,7 +1331,7 @@ defmodule CosmoHost.Dispatch do
   defp check_key(k, what) when is_atom(k), do: check_representable(to_string(k), "#{what} key")
 
   defp check_key(k, what) when is_integer(k) do
-    if abs(k) >= Integer.pow(10, 2000) do
+    if integer_over_budget?(k, 2000) do
       {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
     else
       check_representable(Integer.to_string(k), "#{what} key")
@@ -1289,16 +1344,20 @@ defmodule CosmoHost.Dispatch do
   defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: check_representable(Atom.to_string(value), what)
 
-  defp check_value(value, what) when is_list(value) do
-    value
-    |> Enum.with_index()
-    |> Enum.reduce_while(:ok, fn {v, i}, :ok ->
-      case check_value(v, "#{what}[#{i}]") do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
+  defp check_value(value, what) when is_list(value),
+    do: check_list_value(value, what, 0)
+
+  defp check_list_value([], _what, _i), do: :ok
+
+  defp check_list_value([v | tail], what, i) when is_list(tail) do
+    case check_value(v, "#{what}[#{i}]") do
+      :ok -> check_list_value(tail, what, i + 1)
+      error -> error
+    end
   end
+
+  defp check_list_value(_improper, what, _i),
+    do: {:error, "#{what} is not representable as text: improper list"}
 
   # Values with no String.Chars rendering (pid/port/reference/
   # function/tuple) would crash xml_field/xml_item's to_string/1
@@ -1309,4 +1368,19 @@ defmodule CosmoHost.Dispatch do
        do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
 
   defp check_value(_value, _what), do: :ok
+
+  # Reject by bit-length digit estimate instead of computing
+  # Integer.pow(10, budget) (mirrors CosmoHost.SafeText).
+  defp integer_over_budget?(term, budget) do
+    budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
+  end
+
+  defp integer_bit_length(n), do: integer_bit_length(n, 0)
+  defp integer_bit_length(n, acc) when n < 1_048_576, do: acc + small_bit_length(n)
+  defp integer_bit_length(n, acc), do: integer_bit_length(Bitwise.bsr(n, 20), acc + 20)
+
+  defp small_bit_length(0), do: 1
+  defp small_bit_length(n), do: small_bit_length(n, 0)
+  defp small_bit_length(0, acc), do: acc
+  defp small_bit_length(n, acc), do: small_bit_length(Bitwise.bsr(n, 1), acc + 1)
 end
