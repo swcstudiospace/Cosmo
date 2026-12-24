@@ -112,6 +112,14 @@ defmodule CosmoHostWeb.ConnectorController do
     conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(reason)})
   end
 
+  defp respond(conn, {:refused, why}) do
+    conn |> put_status(422) |> json(%{ok: false, refused: SafeText.reason(why)})
+  end
+
+  # Any non-envelope result shape: 500 unexpected-shape envelope
+  # (enveloped-or-errored invariant), never an unhandled raise.
+  defp respond(conn, other), do: unexpected_shape(conn, other)
+
   defp envelope_shaped?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
        when is_binary(tool) and is_binary(xml) and is_map(result) do
     map_size(e) == 4 and

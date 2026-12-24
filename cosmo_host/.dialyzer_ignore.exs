@@ -1,5 +1,4 @@
-# One finding remains from adoption: a compiler-generated boolean branch,
-# reported without a source line. Anything new fails CI.
-[
-  {"lib/cosmo_host/event_currents/checkpoint.ex", :pattern_match, 1}
-]
+# No remaining findings: checkpoint.ex reads its compile-env trust
+# root through a plain accessor instead of an inlinable identity call,
+# so no broad count-based ignore is needed. Anything new fails CI.
+[]

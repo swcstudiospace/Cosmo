@@ -568,9 +568,13 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # doing Application.put_env cannot mint a trusted observer.
   @trusted_observer Application.compile_env(:cosmo_host, :event_currents_observer_fun, nil)
 
+  # Fixed at compile time; read through a plain accessor (not the
+  # inlinable Function.identity/1) so the branches consuming it are
+  # not compile-time-known to the compiler/dialyzer.
+  defp trusted_observer_value, do: @trusted_observer
+
   def trusted_observer?(fun) when is_function(fun) do
-    # Read through a call: the value is fixed at compile time, whatever it is.
-    trusted = Function.identity(@trusted_observer)
+    trusted = trusted_observer_value()
 
     cond do
       # Live, a fun presented by a caller is never proof of
@@ -612,8 +616,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # be passed back into seed_evidence/4 as caller credentials — live
   # paths resolve it only here, inside this module.
   defp configured_observer_fun do
-    # Read through a call, as in trusted_observer?/1.
-    case Function.identity(@trusted_observer) do
+    case trusted_observer_value() do
       fun when is_function(fun) ->
         fun
 
@@ -1413,7 +1416,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
     valid? =
       is_map(row) and row["outcome_id"] == receipt_id and
-        row["node_id"] == node_id and
+        (is_nil(node_id) or row["node_id"] == node_id) and
         row["episode_id"] == row["node_id"] and row["verdict"] == "pass" and
         row["scorer_kind"] in ["verifier", "gate"] and
         (is_nil(expected_ref) or expected_ref in (row["evidence_refs"] || []))

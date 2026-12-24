@@ -57,7 +57,7 @@ defmodule CosmoHostWeb.ContinuumLive do
         |> assign(:graphs, graphs)
         |> assign(:selected, selected)
         |> assign(:nodes, nodes)
-        |> assign(:counts, Console.state_counts(nodes))
+        |> assign(:counts, if(is_list(nodes), do: Console.state_counts(nodes), else: %{}))
         |> assign(:attention, attention)
         |> assign(:error, nil)
 

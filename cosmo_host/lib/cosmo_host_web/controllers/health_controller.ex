@@ -14,9 +14,11 @@ defmodule CosmoHostWeb.HealthController do
   end
 
   defp native_status do
-    _version = CosmoHost.Native.kernel_version()
-    "loaded"
+    case CosmoHost.Native.kernel_version() do
+      version when is_binary(version) and version != "" -> "loaded"
+      _other -> "error"
+    end
   rescue
-    _ -> "not_loaded"
+    _ -> "error"
   end
 end

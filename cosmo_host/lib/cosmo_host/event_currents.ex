@@ -998,6 +998,7 @@ defmodule CosmoHost.EventCurrents do
       case other do
         {:refused, why} -> why
         {:error, reason} -> inspect(reason)
+        _other -> inspect(other)
       end
 
     case Checkpoint.rollback_evidence(receipt_id, node_id, seed_capability) do

@@ -625,7 +625,8 @@ defmodule CosmoHost.DataMesh do
       id when is_binary(id) ->
         case Certifier.revoke_evidence(id) do
           :ok -> :ok
-          other -> other
+          {:error, _} = error -> error
+          _other -> {:error, :revoke_failed}
         end
 
       _ ->
@@ -636,7 +637,11 @@ defmodule CosmoHost.DataMesh do
   end
 
   defp revoke_checked(receipt_id) do
-    Certifier.revoke_evidence(receipt_id)
+    case Certifier.revoke_evidence(receipt_id) do
+      :ok -> :ok
+      {:error, _} = error -> error
+      _other -> {:error, :revoke_failed}
+    end
   rescue
     _ -> {:error, :revoke_failed}
   end
