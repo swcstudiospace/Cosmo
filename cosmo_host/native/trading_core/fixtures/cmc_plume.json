@@ -1,0 +1,33 @@
+{
+ "data": [
+  {
+   "id": 35364,
+   "name": "Plume",
+   "symbol": "PLUME",
+   "slug": "plume",
+   "quote": [
+    {
+     "id": 2781,
+     "symbol": "USD",
+     "price": 0.008842299438755983,
+     "volume_24h": 11556923.581473462,
+     "volume_change_24h": 43.747897241541,
+     "cex_volume_24h": 11548416.380445436,
+     "dex_volume_24h": 8507.20102802491,
+     "percent_change_1h": 1.630839536504,
+     "percent_change_24h": 12.971683094091,
+     "percent_change_7d": 13.458635470908,
+     "percent_change_30d": -17.367433031444,
+     "percent_change_60d": -42.181583791239,
+     "percent_change_90d": -53.312556833933,
+     "market_cap": 64040269.78061083,
+     "market_cap_dominance": 0.0036,
+     "fully_diluted_market_cap": 88422994.39,
+     "minted_market_cap": 88422994.39,
+     "tvl": null,
+     "last_updated": "2026-12-24T11:34:05.000Z"
+    }
+   ]
+  }
+ ]
+}
