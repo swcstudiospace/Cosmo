@@ -22,12 +22,13 @@ defmodule CosmoHost.Trading.MarketEventTest do
   end
 
   test "manifest verification accepts a well-formed archive" do
-    archive = "{\"event\":1}\n{\"event\":2}\n"
+    archive =
+      archive_bytes([
+        tick("dia", "0.0088", 1_798_111_799),
+        tick("coinmarketcap", "0.00881", 1_798_111_798)
+      ])
 
-    manifest = %{
-      "event_count" => 2,
-      "sha256" => :crypto.hash(:sha256, archive) |> Base.encode16(case: :lower)
-    }
+    manifest = manifest_for(archive, %{})
 
     assert Manifest.verify(archive, manifest) == :ok
   end
@@ -204,5 +205,137 @@ defmodule CosmoHost.Trading.MarketEventTest do
     assert msg =~ "event count mismatch"
 
     assert {:error, _} = Manifest.verify(archive, %{"event_count" => 2})
+  end
+
+  # --- Round-3 parity tests (F-17/F-18/F-19/F-21) --------------------
+
+  test "f17_schema_invalid_event_lines_are_rejected_like_rust" do
+    # The pre-fix acceptance case: a bare JSON object is not an event.
+    archive = "{\"event\":1}\n{\"event\":2}\n"
+    manifest = manifest_for(archive, %{})
+    assert {:error, msg} = Manifest.verify(archive, manifest)
+    assert msg =~ "invalid event"
+
+    # A line that is not a JSON object at all.
+    archive = "[1,2]\n"
+    assert {:error, msg} = Manifest.verify(archive, manifest_for(archive, %{}))
+    assert msg =~ "not a JSON object"
+
+    # Envelope field with the wrong type.
+    bad = Map.put(tick("dia", "0.0088", @ingest - 1), "event_ts", "soon")
+    archive = archive_bytes([bad])
+    assert {:error, msg} = Manifest.verify(archive, manifest_for(archive, %{}))
+    assert msg =~ "event_ts"
+
+    # Unknown kind.
+    bad = Map.put(tick("dia", "0.0088", @ingest - 1), "kind", "order_book")
+    archive = archive_bytes([bad])
+    assert {:error, msg} = Manifest.verify(archive, manifest_for(archive, %{}))
+    assert msg =~ "invalid event"
+
+    # Kind/payload mismatch: a price_tick without its price payload,
+    # and a chain_block whose block payload is missing a field.
+    bad = Map.delete(tick("dia", "0.0088", @ingest - 1), "price")
+    archive = archive_bytes([bad])
+    assert {:error, msg} = Manifest.verify(archive, manifest_for(archive, %{}))
+    assert msg =~ "invalid event"
+
+    bad_block = block(7, "0xaaa", nil) |> Map.update!("block", &Map.delete(&1, "hash"))
+    archive = archive_bytes([bad_block])
+    assert {:error, msg} = Manifest.verify(archive, manifest_for(archive, %{}))
+    assert msg =~ "invalid event"
+
+    # The well-formed forms still pass.
+    archive = archive_bytes([tick("dia", "0.0088", @ingest - 1), block(7, "0xaaa", nil)])
+    assert Manifest.verify(archive, manifest_for(archive, %{})) == :ok
+  end
+
+  test "f18_missing_parent_hash_inside_contiguous_range_is_a_link_break" do
+    # Blocks 7,8 contiguous; block 8 records no parent_hash. The Rust
+    # gate counts one chain_link_break, so a manifest claiming a clean
+    # DQ summary must mismatch here too.
+    bytes = archive_bytes([block(7, "0xaaa", nil), block(8, "0xbbb", nil)])
+
+    clean_claim =
+      manifest_for(bytes, %{
+        "verified" => false,
+        "dq" => %{
+          "stale" => 0,
+          "block_gap" => 0,
+          "price_disagreement" => 0,
+          "chain_link_break" => 0
+        }
+      })
+
+    assert {:error, msg} = Manifest.verify(bytes, clean_claim)
+    assert msg =~ "dq summary mismatch"
+
+    honest =
+      manifest_for(bytes, %{
+        "verified" => false,
+        "dq" => %{
+          "stale" => 0,
+          "block_gap" => 0,
+          "price_disagreement" => 0,
+          "chain_link_break" => 1
+        }
+      })
+
+    assert Manifest.verify(bytes, honest) == :ok
+  end
+
+  test "f19_duplicate_block_numbers_count_in_dq_summary" do
+    bytes =
+      archive_bytes([
+        block(7, "0xaaa", nil),
+        block(8, "0xbbb", "0xaaa"),
+        block(8, "0xbbb", "0xaaa")
+      ])
+
+    # Received units dedupe by block number (2, not 3) and the
+    # duplicate surfaces as duplicate_block: 1.
+    honest =
+      manifest_for(bytes, %{
+        "verified" => false,
+        "dq" => %{
+          "stale" => 0,
+          "block_gap" => 0,
+          "price_disagreement" => 0,
+          "chain_link_break" => 0,
+          "duplicate_block" => 1
+        },
+        "completeness" => [entry("sqd_portal", 2, 2, true, 3)]
+      })
+
+    assert Manifest.verify(bytes, honest) == :ok
+
+    doctored = put_in(honest, ["dq", "duplicate_block"], 0)
+    assert {:error, msg} = Manifest.verify(bytes, doctored)
+    assert msg =~ "dq summary mismatch"
+  end
+
+  test "f21_malformed_completeness_entries_yield_errors_not_raises" do
+    bytes = archive_bytes([tick("dia", "0.0088", @ingest - 1)])
+
+    for completeness <- [
+          ["bogus"],
+          [42],
+          [%{"source" => "dia"}],
+          [%{"source" => "dia", "received" => "one", "complete" => true}],
+          [%{"source" => "dia", "received" => 1, "complete" => "yes"}]
+        ] do
+      manifest =
+        manifest_for(bytes, %{"verified" => false, "completeness" => completeness})
+
+      assert {:error, _msg} = Manifest.verify(bytes, manifest),
+             "entry #{inspect(completeness)} must yield an error verdict"
+    end
+
+    # A non-map entry under a verified claim likewise errors (via the
+    # attestation check, which runs before the claim check).
+    manifest =
+      manifest_for(bytes, %{"verified" => true, "completeness" => ["bogus"]})
+
+    assert {:error, _msg} = Manifest.verify(bytes, manifest)
   end
 end

@@ -12,6 +12,20 @@
 //!   byte-for-byte (the W1 rebuild check).
 //! - `verify <out>` — verify an archive against its manifest.
 //!
+//! **Round-3 amendment (F-15):** the SQD completeness verdict is the
+//! one place a build input beyond the payloads enters — by necessity.
+//! "Complete" for a ranged fetch means *the requested range arrived*;
+//! a payload cannot state what was requested of it, so the requested
+//! start/end block — the fetch parameters, recorded in `meta.json` at
+//! fetch time alongside `ingest_ts` — is an operator-supplied build
+//! input, and the build attests the payload's received blocks against
+//! that requested range. (Round 2 derived "expected" from the
+//! payload's own span, which any contiguous sub-range satisfies — a
+//! truncated fetch attested itself complete.) Every other source's
+//! verdict remains purely payload-derived, and `meta.json`'s other
+//! claims (HTTP codes, chunk counts) remain operator notes that move
+//! nothing.
+//!
 //! Paper only: data reads only, no keys, no credentials.
 //!
 //! **Trust boundary** (PR #246 finding F-13): `meta.json` is an
@@ -227,16 +241,31 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
     // the archive unverified in the manifest.
     let mut completeness: Vec<SourceCompleteness> = Vec::new();
 
-    // --- SQD: completeness is measured in blocks and derived from the
-    // payload itself (F-13): the expected count is the size of the
-    // block range the payload's own blocks span (max - min + 1), the
-    // received count is the number of blocks actually parsed, and the
-    // source is complete only when the payload parses cleanly and the
-    // parsed blocks form that full contiguous range (no gaps). What
-    // the payload cannot show — e.g. a fetch range truncated at either
-    // end — is outside this verdict by design (see the trust boundary
-    // in the module doc); the fetch-time range lives in meta.json as
-    // an operator note for humans to compare against.
+    // --- SQD: completeness is measured in blocks against the
+    // REQUESTED range (F-15): the fetch parameters recorded at fetch
+    // time in meta.json (`sqd.from_block`/`sqd.to_block`) — an
+    // operator-supplied build input, like `ingest_ts`. The received
+    // count is the number of distinct blocks actually parsed
+    // (deduplicated by block number — the same counting rule the
+    // archive's received-units cross-check applies, F-19), and the
+    // source is complete only when the parsed blocks cover the whole
+    // requested range: count matches and the span endpoints are
+    // exactly the requested start/end. Deriving "expected" from the
+    // payload's own span (the round-2 form) was tautological: any
+    // contiguous sub-range — e.g. a truncated fetch — attested itself
+    // complete. If the requested range was not recorded, no
+    // attestation is possible and the source is incomplete.
+    let sqd_requested: Option<(u64, u64)> = match (
+        meta.get("sqd")
+            .and_then(|s| s.get("from_block"))
+            .and_then(Value::as_u64),
+        meta.get("sqd")
+            .and_then(|s| s.get("to_block"))
+            .and_then(Value::as_u64),
+    ) {
+        (Some(lo), Some(hi)) if hi >= lo => Some((lo, hi)),
+        _ => None,
+    };
     match read_opt(&dir.join("sqd_stream.jsonl")) {
         Some(raw) => match SqdPortalAdapter.parse(&raw, ingest_ts) {
             Ok(evs) => {
@@ -249,25 +278,37 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
                 block_numbers.sort_unstable();
                 block_numbers.dedup();
                 let blocks_received = block_numbers.len();
-                let sqd_expected_blocks = match (block_numbers.first(), block_numbers.last()) {
-                    (Some(&lo), Some(&hi)) => Some((hi - lo + 1) as usize),
-                    _ => None,
+                let sqd_expected_blocks = sqd_requested.and_then(|(lo, hi)| {
+                    usize::try_from(hi - lo).ok().and_then(|n| n.checked_add(1))
+                });
+                let complete = match sqd_requested {
+                    Some((lo, hi)) => {
+                        sqd_expected_blocks == Some(blocks_received)
+                            && block_numbers.first() == Some(&lo)
+                            && block_numbers.last() == Some(&hi)
+                    }
+                    None => false,
                 };
-                let complete = sqd_expected_blocks == Some(blocks_received)
-                    && blocks_received > 0;
                 completeness.push(SourceCompleteness {
                     source: "sqd_portal".into(),
                     expected: sqd_expected_blocks,
                     received: blocks_received,
                     complete,
-                    detail: format!(
-                        "payload-derived: blocks {blocks_received}/{} contiguous range {}..{}",
-                        sqd_expected_blocks
-                            .map(|n| n.to_string())
-                            .unwrap_or_else(|| "?".into()),
-                        block_numbers.first().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-                        block_numbers.last().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-                    ),
+                    detail: match sqd_requested {
+                        Some((lo, hi)) => format!(
+                            "requested range {lo}..{hi}: blocks {blocks_received}/{} received, span {}..{}",
+                            sqd_expected_blocks
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "?".into()),
+                            block_numbers.first().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                            block_numbers.last().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        ),
+                        None => format!(
+                            "requested range not recorded at fetch time: blocks {blocks_received} received, span {}..{} — cannot attest completeness",
+                            block_numbers.first().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                            block_numbers.last().map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+                        ),
+                    },
                     events: 0,
                 });
                 events.extend(evs);
@@ -443,11 +484,12 @@ fn build(dir: &Path, out: &Path) -> Result<(), String> {
         println!("note: {note}");
     }
     println!(
-        "dq: stale {}, block_gap {}, price_disagreement {}, chain_link_break {}",
+        "dq: stale {}, block_gap {}, price_disagreement {}, chain_link_break {}, duplicate_block {}",
         manifest.dq.stale,
         manifest.dq.block_gap,
         manifest.dq.price_disagreement,
-        manifest.dq.chain_link_break
+        manifest.dq.chain_link_break,
+        manifest.dq.duplicate_block
     );
     println!(
         "archive: {} events, sha256 {}, verified {}",
@@ -469,11 +511,12 @@ fn verify(out: &Path) -> Result<(), String> {
         manifest.event_count, manifest.sha256, manifest.verified
     );
     println!(
-        "dq: stale {}, block_gap {}, price_disagreement {}, chain_link_break {}",
+        "dq: stale {}, block_gap {}, price_disagreement {}, chain_link_break {}, duplicate_block {}",
         manifest.dq.stale,
         manifest.dq.block_gap,
         manifest.dq.price_disagreement,
-        manifest.dq.chain_link_break
+        manifest.dq.chain_link_break,
+        manifest.dq.duplicate_block
     );
     for c in &manifest.completeness {
         println!(
@@ -551,6 +594,131 @@ mod tests {
         build(&dir, &out2).unwrap();
         let m2 = std::fs::read_to_string(out2.join("manifest.json")).unwrap();
         assert_eq!(m1, m2, "meta.json claims must not move the manifest");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    fn sqd_line(number: u64, parent: Option<&str>) -> String {
+        let parent_field = match parent {
+            Some(p) => format!(r#","parentHash":"{p}""#),
+            None => String::new(),
+        };
+        format!(
+            r#"{{"header":{{"number":{number},"hash":"0xh{number}","timestamp":1798111000{parent_field}}},"transactions":[]}}"#
+        )
+    }
+
+    fn sqd_entry(manifest: &Manifest) -> &SourceCompleteness {
+        manifest
+            .completeness
+            .iter()
+            .find(|c| c.source == "sqd_portal")
+            .unwrap()
+    }
+
+    /// Regression (F-15): SQD expected comes from the REQUESTED range
+    /// recorded at fetch time, not from the payload's own span. Before
+    /// the fix a payload covering a contiguous sub-range of the
+    /// request attested itself complete (expected was derived as
+    /// max - min + 1 of what arrived).
+    #[test]
+    fn f15_sqd_completeness_measured_against_requested_range() {
+        let base = std::env::temp_dir().join(format!(
+            "trading-f15-{}",
+            std::process::id()
+        ));
+        let dir = base.join("envelope");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Payload: blocks 10..12, internally contiguous.
+        let payload = format!(
+            "{}\n{}\n{}\n",
+            sqd_line(10, None),
+            sqd_line(11, Some("0xh10")),
+            sqd_line(12, Some("0xh11"))
+        );
+        std::fs::write(dir.join("sqd_stream.jsonl"), &payload).unwrap();
+
+        // Requested 10..15 (6 blocks): the truncated fetch must NOT
+        // attest complete, and expected is the requested size.
+        std::fs::write(
+            dir.join("meta.json"),
+            r#"{"ingest_ts":1798111800,"sqd":{"from_block":10,"to_block":15}}"#,
+        )
+        .unwrap();
+        let out_short = base.join("out-short");
+        build(&dir, &out_short).unwrap();
+        let m: Manifest = serde_json::from_str(
+            &std::fs::read_to_string(out_short.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let sqd = sqd_entry(&m);
+        assert_eq!(sqd.expected, Some(6));
+        assert_eq!(sqd.received, 3);
+        assert!(!sqd.complete, "truncated fetch attested complete: {sqd:?}");
+
+        // Requested exactly 10..12: the same payload is complete.
+        std::fs::write(
+            dir.join("meta.json"),
+            r#"{"ingest_ts":1798111800,"sqd":{"from_block":10,"to_block":12}}"#,
+        )
+        .unwrap();
+        let out_full = base.join("out-full");
+        build(&dir, &out_full).unwrap();
+        let m: Manifest = serde_json::from_str(
+            &std::fs::read_to_string(out_full.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let sqd = sqd_entry(&m);
+        assert_eq!(sqd.expected, Some(3));
+        assert_eq!(sqd.received, 3);
+        assert!(sqd.complete, "full requested range must attest: {sqd:?}");
+
+        // No requested range recorded: no attestation is possible.
+        std::fs::write(dir.join("meta.json"), r#"{"ingest_ts":1798111800}"#).unwrap();
+        let out_none = base.join("out-none");
+        build(&dir, &out_none).unwrap();
+        let m: Manifest = serde_json::from_str(
+            &std::fs::read_to_string(out_none.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let sqd = sqd_entry(&m);
+        assert_eq!(sqd.expected, None);
+        assert!(!sqd.complete);
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Regression (F-19, build side): a repeated block line in the SQD
+    /// payload counts once toward received (the same deduplicated rule
+    /// the archive applies), and the duplication surfaces in the
+    /// manifest's DQ summary as `duplicate_block`.
+    #[test]
+    fn f19_build_counts_distinct_blocks_and_flags_duplicates() {
+        let base = std::env::temp_dir().join(format!(
+            "trading-f19-{}",
+            std::process::id()
+        ));
+        let dir = base.join("envelope");
+        let out = base.join("out");
+        std::fs::create_dir_all(&dir).unwrap();
+        let payload = format!(
+            "{}\n{}\n{}\n",
+            sqd_line(10, None),
+            sqd_line(11, Some("0xh10")),
+            sqd_line(11, Some("0xh10"))
+        );
+        std::fs::write(dir.join("sqd_stream.jsonl"), &payload).unwrap();
+        std::fs::write(
+            dir.join("meta.json"),
+            r#"{"ingest_ts":1798111800,"sqd":{"from_block":10,"to_block":11}}"#,
+        )
+        .unwrap();
+        build(&dir, &out).unwrap();
+        let m: Manifest = serde_json::from_str(
+            &std::fs::read_to_string(out.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        let sqd = sqd_entry(&m);
+        assert_eq!(sqd.received, 2, "duplicates must not inflate received");
+        assert_eq!(m.dq.duplicate_block, 1);
         std::fs::remove_dir_all(&base).ok();
     }
 }

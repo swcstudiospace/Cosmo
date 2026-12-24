@@ -111,6 +111,16 @@ impl SourceAdapter for SqdPortalAdapter {
 
     fn parse(&self, raw: &str, ingest_ts: i64) -> Result<Vec<MarketEvent>, String> {
         let mut events = Vec::new();
+        // Position within the payload stream (PR #246 finding F-18):
+        // `parentHash` is a required identity field for every block
+        // except the first block of the archived range — the
+        // genesis-of-range block's parent lives outside the range, so
+        // its absence proves nothing either way. The adapter knows
+        // each block's position in its own parse stream, so it enforces
+        // the rule here: any later block with a missing, non-string or
+        // empty parentHash is an error, never a silent `None` the
+        // linkage gate would then skip.
+        let mut blocks_seen = 0usize;
         for (lineno, line) in raw.lines().enumerate() {
             let line = line.trim();
             if line.is_empty() {
@@ -130,12 +140,33 @@ impl SourceAdapter for SqdPortalAdapter {
                 .get("timestamp")
                 .and_then(Value::as_i64)
                 .ok_or_else(|| format!("sqd batch line {}: header.timestamp missing", lineno + 1))?;
-            let txs = batch
-                .get("transactions")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            // Present-but-wrong-type is an error (PR #246 finding
+            // F-20): a non-array `transactions`/`logs` field means the
+            // payload is not the shape the adapter was asked to parse,
+            // and silently treating it as empty would drop events and
+            // record a false tx_count of 0. Absent remains the default.
+            let txs: Vec<Value> = match batch.get("transactions") {
+                None => Vec::new(),
+                Some(Value::Array(a)) => a.clone(),
+                Some(other) => {
+                    return Err(format!(
+                        "sqd batch line {}: transactions is not an array ({other})",
+                        lineno + 1
+                    ))
+                }
+            };
             let ctx = format!("sqd batch line {}", lineno + 1);
+            let parent_hash = if blocks_seen == 0 {
+                // Genesis-of-range: parentHash optional, but when
+                // present it must still be a non-empty string.
+                match header.get("parentHash") {
+                    None => None,
+                    Some(_) => Some(get_required_str(header, "parentHash", &ctx)?.to_string()),
+                }
+            } else {
+                Some(get_required_str(header, "parentHash", &ctx)?.to_string())
+            };
+            blocks_seen += 1;
             events.push(MarketEvent::chain_block(
                 self.name(),
                 "plume-mainnet",
@@ -145,7 +176,7 @@ impl SourceAdapter for SqdPortalAdapter {
                 BlockData {
                     number,
                     hash: get_required_str(header, "hash", &ctx)?.to_string(),
-                    parent_hash: get_str(header, "parentHash").map(str::to_string),
+                    parent_hash,
                     tx_count: txs.len() as u64,
                 },
                 ts,
@@ -171,8 +202,20 @@ impl SourceAdapter for SqdPortalAdapter {
                     ts,
                 ));
             }
-            if let Some(logs) = batch.get("logs").and_then(Value::as_array) {
-                for log in logs {
+            // F-20, as for `transactions` above: present-but-non-array
+            // `logs` is an error; absent means no logs.
+            let logs: Vec<Value> = match batch.get("logs") {
+                None => Vec::new(),
+                Some(Value::Array(a)) => a.clone(),
+                Some(other) => {
+                    return Err(format!(
+                        "sqd batch line {}: logs is not an array ({other})",
+                        lineno + 1
+                    ))
+                }
+            };
+            {
+                for log in &logs {
                     let topic0 = log
                         .get("topics")
                         .and_then(Value::as_array)
@@ -339,11 +382,20 @@ impl SourceAdapter for PythHermesAdapter {
                 return Err("pyth payload: price.conf negative".to_string());
             }
             let price_raw: i128 = raw_price.parse().map_err(|_| "pyth payload: price not an integer")?;
-            let confidence_bps = if price_raw > 0 {
+            // The same validated_price rule DIA/CMC enforce (PR #246
+            // finding F-16): a price must be numeric, finite and
+            // strictly positive. Before the fix a zero price merely
+            // zeroed the confidence and a negative price rendered
+            // through scaled_decimal into a pushed price_tick — a
+            // non-positive price is not a price observation at all.
+            if price_raw <= 0 {
+                return Err(format!(
+                    "pyth payload: price {raw_price:?} is not a positive number"
+                ));
+            }
+            let confidence_bps = {
                 let penalty = (conf_raw.saturating_mul(10_000) / price_raw).clamp(0, 10_000);
                 (10_000 - penalty) as u32
-            } else {
-                0
             };
             events.push(MarketEvent::price_tick(
                 self.name(),
@@ -648,6 +700,112 @@ mod tests {
         // The body Hermes returned keyless on 2026-12-24 (HTTP 401).
         let err = PythHermesAdapter.parse("unauthorized", INGEST).unwrap_err();
         assert!(err.contains("not JSON"), "got: {err}");
+    }
+
+    fn pyth_payload_with_price(price_json: &str) -> String {
+        format!(
+            r#"{{"parsed":[{{"id":"e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43","price":{{"price":{price_json},"conf":"100","expo":-8,"publish_time":1798111799}}}}]}}"#
+        )
+    }
+
+    /// Regression (F-16): Pyth prices obey the same validated_price
+    /// rule as DIA/CMC — zero and negative prices are errors, not a
+    /// zero-confidence tick or a negative rendered price.
+    #[test]
+    fn f16_pyth_non_positive_price_errors() {
+        for bad in [r#""0""#, r#""-1""#, r#""-8846748264270335""#, r#""abc""#, "0", "-5"] {
+            let err = PythHermesAdapter
+                .parse(&pyth_payload_with_price(bad), INGEST)
+                .unwrap_err();
+            assert!(err.contains("price"), "pyth price {bad} gave: {err}");
+        }
+        // A positive price still parses with derived confidence.
+        let evs = PythHermesAdapter
+            .parse(&pyth_payload_with_price(r#""9712345000000""#), INGEST)
+            .unwrap();
+        assert_eq!(evs.len(), 1);
+        assert!(evs[0].price_f64().unwrap() > 0.0);
+        assert!(evs[0].confidence_bps > 0);
+    }
+
+    fn sqd_block_line(number: u64, parent: Option<&str>) -> String {
+        let parent_field = match parent {
+            Some(p) => format!(r#","parentHash":"{p}""#),
+            None => String::new(),
+        };
+        format!(
+            r#"{{"header":{{"number":{number},"hash":"0xh{number}","timestamp":1798111000{parent_field}}},"transactions":[]}}"#
+        )
+    }
+
+    /// Regression (F-18): `parentHash` is required for every SQD block
+    /// except the first block of the archived range. Before the fix a
+    /// missing/non-string parentHash became `None` and the linkage
+    /// gate skipped the pair, so omitting it defeated linkage.
+    #[test]
+    fn f18_sqd_parent_hash_required_after_first_block() {
+        // First block may omit parentHash (genesis-of-range).
+        let raw = format!(
+            "{}\n{}",
+            sqd_block_line(7, None),
+            sqd_block_line(8, Some("0xh7"))
+        );
+        let evs = SqdPortalAdapter.parse(&raw, INGEST).unwrap();
+        assert_eq!(evs[0].block.as_ref().unwrap().parent_hash, None);
+        assert_eq!(
+            evs[1].block.as_ref().unwrap().parent_hash.as_deref(),
+            Some("0xh7")
+        );
+
+        // Second block missing parentHash: error.
+        let raw = format!(
+            "{}\n{}",
+            sqd_block_line(7, Some("0xh6")),
+            sqd_block_line(8, None)
+        );
+        let err = SqdPortalAdapter.parse(&raw, INGEST).unwrap_err();
+        assert!(err.contains("parentHash"), "gave: {err}");
+
+        // Second block with a non-string parentHash: error.
+        let raw = format!(
+            "{}\n{}",
+            sqd_block_line(7, Some("0xh6")),
+            r#"{"header":{"number":8,"hash":"0xh8","timestamp":1798111001,"parentHash":42},"transactions":[]}"#
+        );
+        let err = SqdPortalAdapter.parse(&raw, INGEST).unwrap_err();
+        assert!(err.contains("parentHash"), "gave: {err}");
+
+        // First block with a non-string parentHash: also an error —
+        // optional means omittable, not untyped.
+        let raw = r#"{"header":{"number":7,"hash":"0xh7","timestamp":1798111000,"parentHash":42},"transactions":[]}"#;
+        let err = SqdPortalAdapter.parse(raw, INGEST).unwrap_err();
+        assert!(err.contains("parentHash"), "gave: {err}");
+    }
+
+    /// Regression (F-20): present-but-non-array `transactions`/`logs`
+    /// is an error; absent fields still default to empty. Before the
+    /// fix a wrong-typed field silently dropped events and recorded
+    /// tx_count 0.
+    #[test]
+    fn f20_sqd_non_array_transactions_or_logs_error() {
+        let header = r#"{"number":7,"hash":"0xabc","parentHash":"0xdef","timestamp":1798111000}"#;
+        for raw in [
+            format!(r#"{{"header":{header},"transactions":{{"hash":"0x1"}}}}"#),
+            format!(r#"{{"header":{header},"transactions":"none"}}"#),
+            format!(r#"{{"header":{header},"transactions":[],"logs":42}}"#),
+            format!(r#"{{"header":{header},"transactions":[],"logs":"none"}}"#),
+        ] {
+            let err = SqdPortalAdapter.parse(&raw, INGEST).unwrap_err();
+            assert!(
+                err.contains("not an array"),
+                "case {raw} gave: {err}"
+            );
+        }
+        // Absent transactions/logs parse as an empty block.
+        let raw = format!(r#"{{"header":{header}}}"#);
+        let evs = SqdPortalAdapter.parse(&raw, INGEST).unwrap();
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].block.as_ref().unwrap().tx_count, 0);
     }
 
     #[test]

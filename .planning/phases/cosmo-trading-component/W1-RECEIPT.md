@@ -70,26 +70,39 @@ not fire on the live sample.
   canonical archive bytes legitimately differ from the round-1 build
   of the same envelope. Event count and per-source counts are
   unchanged.)
+- (Round-3 re-check, 2026-12-24: rebuilt twice again from the same
+  envelope — byte-identical, archive SHA-256 **unchanged** at
+  `4b9ec16c…` (no event-format change in round 3). The manifest gained
+  the `duplicate_block` DQ field (0 on this sample) and the SQD
+  completeness detail now records the requested-range attestation
+  (F-15). The Elixir mirror verifies the real sample archive +
+  manifest: `:ok`.)
 
-**Manifest completeness (F-6 form, hardened by the round-2 pass —
-see below):** the manifest records a per-source completeness entry
-(expected vs received vs contributed events) and a `verified` verdict.
-Since F-13 the build derives every completeness count **from the
-payload files themselves** (parse outcomes, the SQD payload's own
-contiguous block range, event counts) — `meta.json` is an operator
-note and is not an input to the verdict.
+**Manifest completeness (F-6 form, hardened by the round-2 and
+round-3 passes — see below):** the manifest records a per-source
+completeness entry (expected vs received vs contributed events) and a
+`verified` verdict. Since F-13 the build derives the completeness
+counts **from the payload files themselves** (parse outcomes, event
+counts) — `meta.json`'s fetch-outcome claims are an operator note and
+are not an input to the verdict. The one deliberate exception since
+round 3 (F-15): the SQD *expected* count is the **requested range**
+recorded at fetch time (`sqd.from_block`/`sqd.to_block` in meta.json,
+an operator-supplied build input like `ingest_ts`), because a payload
+cannot state what was requested of it — deriving expected from the
+payload's own span made the verdict tautological.
 
 | Source | Expected | Received | Complete |
 | --- | --- | --- | --- |
-| SQD Portal | 1,000 blocks | 1,000 blocks (payload range 114380947..114381946, contiguous) | yes |
+| SQD Portal | 1,000 blocks | 1,000 blocks (requested range 114380947..114381946 — since round 3 (F-15) expected is the *requested* range recorded at fetch time, and the received span matches it exactly) | yes |
 | DIA | 1 | 1 (payload parses) | yes |
 | Pyth Hermes | 4 feeds | 0 (payload unparseable — the HTTP 401 body) | **no** |
 | CoinMarketCap | 1 | 1 (payload parses) | yes |
 
 **Data-quality outcome recorded in the manifest (F-14):** stale 0,
-block_gap 0, price_disagreement 0, chain_link_break 0 — the live
-sample's 1,000 SQD blocks link parent-to-hash cleanly and the DIA/CMC
-ticks are fresh and in agreement.
+block_gap 0, price_disagreement 0, chain_link_break 0, duplicate_block
+0 (the fifth count added in round 3, F-19) — the live sample's 1,000
+SQD blocks link parent-to-hash cleanly and the DIA/CMC ticks are fresh
+and in agreement.
 
 - Manifest `verified`: **false** — honestly so: the Pyth fetch was
   incomplete (the 401 above), so this sample archive is **not**
@@ -116,14 +129,14 @@ guarding against false positives.
 
 ## Test results (Texas)
 
-- `cargo test` (trading_core): **exit 0 — 38 passed, 0 failed** (16 at
-  W1 landing + 11 round-1 regression tests + 11 round-2 regression
-  tests — 37 in the lib, 1 in the `build_sample` bin);
+- `cargo test` (trading_core): **exit 0 — 47 passed, 0 failed** (38 at
+  the round-2 head + 9 round-3 regression tests — 44 in the lib, 3 in
+  the `build_sample` bin);
   clippy `--all-targets -- -D warnings` clean.
 - `cargo test` (cosmo_native, now depending on trading_core): exit 0.
 - `mix test` (full host suite, estate toolchain Elixir 1.20.5 / OTP 29):
-  **exit 0 — 612 passed** (604 baseline + 8 trading mirror tests, 5 of
-  them added by the round-2 pass).
+  **exit 0 — 616 passed** (612 at the round-2 head + 4 round-3 trading
+  mirror tests).
 
 ## PR #246 review fixes (driver 2/5 — all six findings fixed at root)
 
@@ -234,12 +247,93 @@ guarding against false positives.
   `f14_verified_requires_clean_dq`, `f14_chain_link_break_blocks_verified`
   (archive).
 
+## PR #246 review fixes — round 3 (8 genuine findings; F-1/F-2/F-3/F-7/F-8 stale carries rebutted on the PR, untouched here)
+
+- **F-15 (major)** SQD completeness was tautological: expected was
+  derived from the payload's own min/max span, so any contiguous
+  sub-range attested complete. Expected now comes from the **requested
+  range** recorded at fetch time (`meta.json` `sqd.from_block` /
+  `sqd.to_block` — operator-supplied build inputs, like `ingest_ts`),
+  and complete requires the received span's endpoints to match the
+  requested start/end exactly; an unrecorded range attests nothing.
+  Regression: `f15_sqd_completeness_measured_against_requested_range`
+  (build_sample). The live sample's requested range is
+  114380947..114381946 and the payload covers it exactly — still
+  complete, now meaningfully.
+- **F-16 / F-25 (major)** `PythHermesAdapter` accepted zero/negative
+  prices (zero merely zeroed confidence; negative rendered into a
+  pushed tick). It now applies the same rule as DIA/CMC — a
+  non-positive or unparseable price is an error. Regression:
+  `f16_pyth_non_positive_price_errors`.
+- **F-17 / F-24 (major)** The Elixir `Manifest.verify/2` accepted any
+  JSON object per archive line (`{"event":1}` verified) while the
+  Rust verifier rejects schema-invalid events. The mirror now
+  validates the event schema essentials on decode: envelope fields
+  with types, `kind` in the closed enum, and the kind's payload
+  present with its required typed fields. The pre-existing Elixir
+  test that asserted `{"event":1}` verifies was corrected to use real
+  events (it encoded the bug). Regressions (Elixir):
+  `f17_schema_invalid_event_lines_are_rejected_like_rust`; the mirror
+  also verifies the real 3,076-event sample archive (`:ok`).
+- **F-18 / F-23 (major)** SQD `parentHash` was optional, and the
+  linkage gate skipped pairs whose next block had none — omitting it
+  defeated linkage. Design chosen: the adapter knows each block's
+  position in its own parse stream, so `parentHash` is a **required
+  identity field for every block except the first block of the
+  archived range** (missing/non-string/empty errors at parse), and
+  the linkage gate now treats a missing parent hash inside a
+  contiguous range as a **chain-link break**, never a skip. The
+  Elixir mirror counts it identically. Regressions:
+  `f18_sqd_parent_hash_required_after_first_block` (source),
+  `f18_missing_parent_inside_range_is_a_break` (quality),
+  `f18_missing_parent_hash_inside_contiguous_range_is_a_link_break`
+  (Elixir). The round-2 `f14` gapped-pair case was updated to the new
+  semantics (its "missing parentHash is uncheckable" expectation was
+  the F-18 bug).
+- **F-19 (minor)** `build_sample` counted SQD received deduplicated
+  by block number while the archive counted chain_block events
+  including duplicates — a repeated block line made them disagree.
+  One rule now: `archive::received_units` deduplicates by (chain,
+  block number), the Elixir mirror likewise, and the duplication
+  itself surfaces as a new `duplicate_block` DQ count (new
+  `FlagKind::DuplicateBlock` gate; `DqSummary.duplicate_block`,
+  serde-defaulted for legacy manifests) that blocks `verified`.
+  Regressions: `f19_received_units_dedupe_duplicate_blocks`
+  (archive), `f19_duplicate_block_numbers_flagged` (quality),
+  `f19_build_counts_distinct_blocks_and_flags_duplicates`
+  (build_sample), `f19_duplicate_block_numbers_count_in_dq_summary`
+  (Elixir).
+- **F-20 (minor)** `SqdPortalAdapter` silently treated
+  present-but-non-array `transactions`/`logs` as empty (dropping
+  events, recording tx_count 0). Present-but-wrong-type is now an
+  error; absent still defaults. Regression:
+  `f20_sqd_non_array_transactions_or_logs_error`.
+- **F-21 (minor)** Elixir `check_attestation` assumed every
+  completeness entry is a map — a non-object entry raised instead of
+  returning a verdict. Entries are now shape-validated (object with
+  string `source`, non-negative integer `received`, boolean
+  `complete`, typed `events`/`expected` when present); malformed
+  entries yield `{:error, ...}`. Regression (Elixir):
+  `f21_malformed_completeness_entries_yield_errors_not_raises`.
+- **F-22 (minor)** The quality gates used unchecked arithmetic on
+  deserialised values (`now_ts - event_ts`, `(a - b).abs()`,
+  `na + 1`) — crafted i64::MIN/MAX / u64::MAX inputs could panic in
+  debug or wrap in release. All gate arithmetic is now
+  checked/saturating (staleness, block gaps, disagreement window,
+  linkage contiguity); the audit of archive.rs/source.rs found no
+  other unchecked arithmetic on deserialised data (Pyth confidence
+  already used `saturating_mul`; `rfc3339_to_unix` already checked).
+  Regression: `f22_gates_survive_extreme_values`.
+
 ## Leverage pass (via `custom.cosmo` helper, production host)
 
 - `qua_gates_run`: **ok: true** (mix_test exit 0 — 604 passed on the
   production main tree; cargo_test exit 0). Re-run for the round-2
   pass with the same result; the worktree's own suites (612 mix /
-  38 cargo) are recorded under Test results above.
+  38 cargo) are recorded under Test results above. Re-run for the
+  round-3 pass: **ok: true** again (mix_test exit 0 — 604 passed on
+  the production main tree; cargo_test exit 0); the worktree's own
+  suites (616 mix / 47 cargo) are recorded under Test results above.
 - `qua_secret_scan`: **ok: true**, zero findings.
 - `qua_supply_chain_check`: **verdict: ok**, no unpinned dependencies.
 

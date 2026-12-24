@@ -67,6 +67,11 @@ pub struct DqSummary {
     pub block_gap: usize,
     pub price_disagreement: usize,
     pub chain_link_break: usize,
+    /// Duplicated block numbers (PR #246 finding F-19). Defaults to 0
+    /// when deserialising a pre-F-19 manifest; verification recomputes
+    /// the true count, so the default cannot launder a duplicate.
+    #[serde(default)]
+    pub duplicate_block: usize,
 }
 
 impl DqSummary {
@@ -76,11 +81,16 @@ impl DqSummary {
             && self.block_gap == 0
             && self.price_disagreement == 0
             && self.chain_link_break == 0
+            && self.duplicate_block == 0
     }
 
     /// Total flags across all gates.
     pub fn total(&self) -> usize {
-        self.stale + self.block_gap + self.price_disagreement + self.chain_link_break
+        self.stale
+            + self.block_gap
+            + self.price_disagreement
+            + self.chain_link_break
+            + self.duplicate_block
     }
 }
 
@@ -102,6 +112,9 @@ pub fn summarise_dq(events: &[MarketEvent]) -> DqSummary {
             crate::quality::FlagKind::ChainLinkBreak => {
                 summary.chain_link_break += 1
             }
+            crate::quality::FlagKind::DuplicateBlock => {
+                summary.duplicate_block += 1
+            }
         }
     }
     summary
@@ -115,10 +128,19 @@ pub fn summarise_dq(events: &[MarketEvent]) -> DqSummary {
 /// attestation against (F-7).
 fn received_units(events: &[MarketEvent], source: &str) -> usize {
     if source == "sqd_portal" {
+        // One counting rule everywhere (PR #246 finding F-19): SQD
+        // received units are *distinct* block numbers. Before the fix
+        // this counted chain_block events including duplicates, while
+        // `build_sample` counted deduplicated block numbers — a
+        // repeated block line made the attestation and the archive
+        // disagree. The duplication itself is not hidden by the
+        // dedup: it surfaces as a `duplicate_block` DQ flag.
         events
             .iter()
             .filter(|e| e.source == source && e.kind == EventKind::ChainBlock)
-            .count()
+            .filter_map(|e| e.block_number().map(|n| (e.chain.clone(), n)))
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
     } else {
         events.iter().filter(|e| e.source == source).count()
     }
@@ -751,6 +773,54 @@ mod tests {
         let (_, manifest) = build_archive_with_completeness(blocks, att);
         assert_eq!(manifest.dq.chain_link_break, 1);
         assert!(!manifest.verified);
+    }
+
+    /// Regression (F-19): received units are counted deduplicated by
+    /// block number in the archive exactly as in `build_sample` — a
+    /// repeated block line does not inflate `received` — and the
+    /// duplication surfaces in the DQ summary, blocking `verified`.
+    /// Before the fix the archive counted the duplicate (received 3
+    /// for 2 distinct blocks) while build_sample counted 2.
+    #[test]
+    fn f19_received_units_dedupe_duplicate_blocks() {
+        let block = |number: u64, hash: &str, parent: Option<&str>, ts: i64| {
+            MarketEvent::chain_block(
+                "sqd_portal",
+                "plume-mainnet",
+                "PLUME",
+                1_798_111_800,
+                10_000,
+                BlockData {
+                    number,
+                    hash: hash.to_string(),
+                    parent_hash: parent.map(str::to_string),
+                    tx_count: 0,
+                },
+                ts,
+            )
+        };
+        // Block 8 recorded twice (identical line, as a repeated
+        // payload line would produce).
+        let evs = vec![
+            block(7, "0xaaa", None, 1_798_111_000),
+            block(8, "0xbbb", Some("0xaaa"), 1_798_111_001),
+            block(8, "0xbbb", Some("0xaaa"), 1_798_111_001),
+        ];
+        assert_eq!(received_units(&evs, "sqd_portal"), 2);
+        let att = vec![SourceCompleteness {
+            source: "sqd_portal".to_string(),
+            expected: Some(2),
+            received: 2,
+            complete: true,
+            detail: "2 distinct blocks, one recorded twice".to_string(),
+            events: 0,
+        }];
+        let (bytes, manifest) = build_archive_with_completeness(evs, att);
+        assert_eq!(manifest.dq.duplicate_block, 1);
+        assert!(!manifest.verified, "a duplicate blocks the verified verdict");
+        // The attestation (received = deduplicated count) is
+        // consistent with the archive, so plain verification passes.
+        assert!(verify_archive(&bytes, &manifest).is_ok());
     }
 
     /// Pre-F-6 manifests (no `verified`/`completeness` fields on the

@@ -76,18 +76,29 @@ defmodule CosmoHost.Trading.Manifest do
   host-side check. In order:
 
     1. `event_count` and the hex `sha256` of the canonical bytes.
-    2. The manifest's `"dq"` summary against a recomputation of the
+    2. Every archive line must decode to a schema-valid event
+       (round 3, F-17): the provenance envelope's required fields with
+       their types, `kind` in the closed enum, and the kind's payload
+       present with its required typed fields — the same essentials
+       the Rust verifier enforces deserialising into `MarketEvent`.
+    3. The manifest's `"dq"` summary against a recomputation of the
        data-quality gates over the archive's events (a missing `"dq"`
-       reads as all-zero, exactly like the Rust `#[serde(default)]`).
-    3. The completeness attestation, when present and non-empty,
+       reads as all-zero, exactly like the Rust `#[serde(default)]`;
+       the gates include the round-3 rules: a missing `parent_hash`
+       inside a contiguous range is a chain-link break (F-18), and
+       duplicated block numbers are counted (F-19)).
+    4. The completeness attestation, when present and non-empty,
        against the archive's actual per-source counts: each entry's
        `"events"` and `"received"` must match the payloads, and a
        `"complete"` entry must have `"received" == "expected"` where an
-       expected count exists.
-    4. For a manifest claiming `"verified" => true`: a non-empty,
+       expected count exists. Malformed entries — non-objects or
+       wrongly typed fields — yield `{:error, ...}`, never a raise
+       (round 3, F-21).
+    5. For a manifest claiming `"verified" => true`: a non-empty,
        all-complete, archive-consistent attestation covering every
        source in the archive, over a DQ-clean event set (zero stale,
-       block-gap, price-disagreement and chain-link-break flags).
+       block-gap, price-disagreement, chain-link-break and
+       duplicate-block flags).
 
   Trust boundary (F-13): verification proves the archive's internal
   consistency against its payloads, not the authenticity of the
@@ -153,15 +164,125 @@ defmodule CosmoHost.Trading.Manifest do
     lines
     |> Enum.with_index(1)
     |> Enum.reduce_while({:ok, []}, fn {line, lineno}, {:ok, acc} ->
-      case Jason.decode(line) do
-        {:ok, %{} = ev} -> {:cont, {:ok, [ev | acc]}}
-        _ -> {:halt, {:error, "archive line #{lineno}: not a JSON object"}}
+      with {:ok, %{} = ev} <- Jason.decode(line),
+           :ok <- validate_event(ev) do
+        {:cont, {:ok, [ev | acc]}}
+      else
+        {:ok, _non_object} ->
+          {:halt, {:error, "archive line #{lineno}: not a JSON object"}}
+
+        {:error, %Jason.DecodeError{}} ->
+          {:halt, {:error, "archive line #{lineno}: not a JSON object"}}
+
+        {:error, reason} ->
+          {:halt, {:error, "archive line #{lineno}: invalid event: #{reason}"}}
       end
     end)
     |> case do
       {:ok, events} -> {:ok, Enum.reverse(events)}
       error -> error
     end
+  end
+
+  # --- Event schema validation (F-17) --------------------------------
+  #
+  # Mirrors what the Rust verifier enforces when it deserialises each
+  # archive line into `trading_core::event::MarketEvent`: the
+  # provenance envelope's required fields with their types, `kind` in
+  # the closed enum, and the kind's payload present with its required
+  # typed fields. Before F-17 any JSON object verified — a line like
+  # `{"event":1}` passed here while the Rust verifier rejected it, so
+  # the two verifiers disagreed on schema-invalid archives.
+
+  @kinds ~w(chain_block chain_tx chain_log price_tick)
+  @u32_max 4_294_967_295
+
+  defp validate_event(ev) do
+    with :ok <- require_fields(ev, %{
+           "schema_version" => &u32?/1,
+           "event_id" => &is_binary/1,
+           "kind" => &(&1 in @kinds),
+           "source" => &is_binary/1,
+           "instrument" => &is_binary/1,
+           "chain" => &is_binary/1,
+           "event_ts" => &is_integer/1,
+           "ingest_ts" => &is_integer/1,
+           "confidence_bps" => &u32?/1
+         }),
+         :ok <- validate_payload(ev) do
+      :ok
+    end
+  end
+
+  defp u32?(v), do: is_integer(v) and v >= 0 and v <= @u32_max
+  defp u64?(v), do: is_integer(v) and v >= 0
+
+  defp require_fields(map, fields) when is_map(map) do
+    Enum.reduce_while(fields, :ok, fn {key, type?}, :ok ->
+      case Map.fetch(map, key) do
+        {:ok, value} ->
+          if type?.(value) do
+            {:cont, :ok}
+          else
+            {:halt, {:error, "field #{inspect(key)} has the wrong type"}}
+          end
+
+        :error ->
+          {:halt, {:error, "missing required field #{inspect(key)}"}}
+      end
+    end)
+  end
+
+  defp require_fields(_other, _fields), do: {:error, "payload is not an object"}
+
+  # Optional fields: when present (and non-null, matching serde's
+  # `Option` decoding of JSON null), they must carry the typed value.
+  defp optional_field(map, key, type?) do
+    case Map.get(map, key) do
+      nil -> :ok
+      value -> if type?.(value), do: :ok, else: {:error, "field #{inspect(key)} has the wrong type"}
+    end
+  end
+
+  defp validate_payload(%{"kind" => "chain_block", "block" => block}) do
+    with :ok <- require_fields(block, %{"number" => &u64?/1, "hash" => &is_binary/1, "tx_count" => &u64?/1}),
+         :ok <- optional_field(block, "parent_hash", &is_binary/1) do
+      :ok
+    end
+  end
+
+  defp validate_payload(%{"kind" => "chain_tx", "tx" => tx}) do
+    with :ok <- require_fields(tx, %{"hash" => &is_binary/1, "block_number" => &u64?/1}),
+         :ok <- optional_field(tx, "from", &is_binary/1),
+         :ok <- optional_field(tx, "to", &is_binary/1),
+         :ok <- optional_field(tx, "value", &is_binary/1) do
+      :ok
+    end
+  end
+
+  defp validate_payload(%{"kind" => "chain_log", "log" => log}) do
+    with :ok <-
+           require_fields(log, %{
+             "block_number" => &u64?/1,
+             "tx_hash" => &is_binary/1,
+             "log_index" => &u64?/1,
+             "address" => &is_binary/1
+           }),
+         :ok <- optional_field(log, "topic0", &is_binary/1) do
+      :ok
+    end
+  end
+
+  defp validate_payload(%{"kind" => "price_tick", "price" => price}) do
+    with :ok <- require_fields(price, %{"price" => &is_binary/1, "quote" => &is_binary/1}),
+         :ok <- optional_field(price, "expo", &is_integer/1),
+         :ok <- optional_field(price, "volume_24h", &is_binary/1) do
+      :ok
+    end
+  end
+
+  defp validate_payload(%{"kind" => kind}) do
+    {:error, "kind #{inspect(kind)} is missing its payload object"}
   end
 
   # --- Data-quality recomputation (mirrors `summarise_dq`) -----------
@@ -173,7 +294,8 @@ defmodule CosmoHost.Trading.Manifest do
       "stale" => count_stale(events, now),
       "block_gap" => count_block_gaps(events),
       "price_disagreement" => count_disagreements(events),
-      "chain_link_break" => count_link_breaks(events)
+      "chain_link_break" => count_link_breaks(events),
+      "duplicate_block" => count_duplicate_blocks(events)
     }
   end
 
@@ -217,12 +339,23 @@ defmodule CosmoHost.Trading.Manifest do
       blocks
       |> Enum.chunk_every(2, 1, :discard)
       |> Enum.filter(fn [a, b] ->
+        # F-18 parity: since round 3 the Rust gate treats a *missing*
+        # parent_hash on a block inside a contiguous range as a break,
+        # not a skip — the mirror must count it the same way.
         block_number(b) == block_number(a) + 1 and
-          not is_nil(get_in(b, ["block", "parent_hash"])) and
           get_in(b, ["block", "parent_hash"]) != get_in(a, ["block", "hash"])
       end)
     end)
     |> length()
+  end
+
+  # F-19 parity: one flag per (chain, block number) recorded more
+  # than once — mirrors `quality::check_duplicate_blocks`.
+  defp count_duplicate_blocks(events) do
+    events
+    |> Enum.filter(&(&1["kind"] == "chain_block"))
+    |> Enum.group_by(&{&1["chain"], block_number(&1)})
+    |> Enum.count(fn {_key, dupes} -> length(dupes) > 1 end)
   end
 
   defp count_disagreements(events) do
@@ -279,11 +412,20 @@ defmodule CosmoHost.Trading.Manifest do
             "stale" => Map.get(dq, "stale", 0),
             "block_gap" => Map.get(dq, "block_gap", 0),
             "price_disagreement" => Map.get(dq, "price_disagreement", 0),
-            "chain_link_break" => Map.get(dq, "chain_link_break", 0)
+            "chain_link_break" => Map.get(dq, "chain_link_break", 0),
+            # Pre-F-19 manifests carry no duplicate_block key; the
+            # Rust `#[serde(default)]` reads it as 0, and so does this.
+            "duplicate_block" => Map.get(dq, "duplicate_block", 0)
           }
 
         _ ->
-          %{"stale" => 0, "block_gap" => 0, "price_disagreement" => 0, "chain_link_break" => 0}
+          %{
+            "stale" => 0,
+            "block_gap" => 0,
+            "price_disagreement" => 0,
+            "chain_link_break" => 0,
+            "duplicate_block" => 0
+          }
       end
 
     recomputed = dq_summary(events)
@@ -299,7 +441,13 @@ defmodule CosmoHost.Trading.Manifest do
   # --- Completeness attestation cross-checks (F-7) -------------------
 
   defp received_units(events, "sqd_portal") do
-    Enum.count(events, &(&1["source"] == "sqd_portal" and &1["kind"] == "chain_block"))
+    # F-19 parity: distinct block numbers, exactly like the Rust
+    # `archive::received_units` — a duplicated block line counts once.
+    events
+    |> Enum.filter(&(&1["source"] == "sqd_portal" and &1["kind"] == "chain_block"))
+    |> Enum.map(&{&1["chain"], block_number(&1)})
+    |> MapSet.new()
+    |> MapSet.size()
   end
 
   defp received_units(events, source) do
@@ -309,34 +457,81 @@ defmodule CosmoHost.Trading.Manifest do
   defp check_attestation(events, %{"completeness" => completeness})
        when is_list(completeness) and completeness != [] do
     Enum.reduce_while(completeness, :ok, fn entry, :ok ->
-      source = entry["source"]
-      actual_events = Enum.count(events, &(&1["source"] == source))
-      units = received_units(events, source)
+      # Shape first (F-21): a malformed entry — not an object, or its
+      # fields wrongly typed — is a verdict, never a raise. Before the
+      # fix a non-map entry crashed `entry["source"]` (Access on a
+      # non-map) instead of returning {:error, ...}.
+      case validate_attestation_entry(entry) do
+        {:error, reason} ->
+          {:halt, {:error, reason}}
 
-      cond do
-        Map.get(entry, "events", 0) != actual_events ->
-          {:halt,
-           {:error,
-            "completeness attestation inconsistent with archive: source #{source} claims #{Map.get(entry, "events", 0)} events, archive holds #{actual_events}"}}
+        :ok ->
+          source = entry["source"]
+          actual_events = Enum.count(events, &(&1["source"] == source))
+          units = received_units(events, source)
 
-        entry["received"] != units ->
-          {:halt,
-           {:error,
-            "completeness attestation inconsistent with archive: source #{source} claims received #{entry["received"]}, archive holds #{units}"}}
+          cond do
+            Map.get(entry, "events", 0) != actual_events ->
+              {:halt,
+               {:error,
+                "completeness attestation inconsistent with archive: source #{source} claims #{Map.get(entry, "events", 0)} events, archive holds #{actual_events}"}}
 
-        entry["complete"] == true and not is_nil(entry["expected"]) and
-            entry["expected"] != entry["received"] ->
-          {:halt,
-           {:error,
-            "completeness attestation inconsistent: source #{source} is marked complete but expected #{entry["expected"]} != received #{entry["received"]}"}}
+            entry["received"] != units ->
+              {:halt,
+               {:error,
+                "completeness attestation inconsistent with archive: source #{source} claims received #{entry["received"]}, archive holds #{units}"}}
 
-        true ->
-          {:cont, :ok}
+            entry["complete"] == true and not is_nil(entry["expected"]) and
+                entry["expected"] != entry["received"] ->
+              {:halt,
+               {:error,
+                "completeness attestation inconsistent: source #{source} is marked complete but expected #{entry["expected"]} != received #{entry["received"]}"}}
+
+            true ->
+              {:cont, :ok}
+          end
       end
     end)
   end
 
   defp check_attestation(_events, _manifest), do: :ok
+
+  # A completeness entry mirrors the Rust `SourceCompleteness` struct:
+  # an object with a string `source`, a non-negative integer
+  # `received`, a boolean `complete`, and — when present — a
+  # non-negative integer `events` (serde-defaulted to 0 in Rust) and a
+  # null-or-non-negative-integer `expected`.
+  defp validate_attestation_entry(entry) when is_map(entry) do
+    cond do
+      not is_binary(entry["source"]) ->
+        {:error, "completeness entry has no string source: #{inspect(entry)}"}
+
+      not (is_integer(entry["received"]) and entry["received"] >= 0) ->
+        {:error,
+         "completeness entry for #{entry["source"]} has a malformed received count: #{inspect(entry["received"])}"}
+
+      not is_boolean(entry["complete"]) ->
+        {:error,
+         "completeness entry for #{entry["source"]} has a malformed complete flag: #{inspect(entry["complete"])}"}
+
+      not (is_nil(entry["events"]) or
+             (is_integer(entry["events"]) and entry["events"] >= 0)) ->
+        {:error,
+         "completeness entry for #{entry["source"]} has a malformed events count: #{inspect(entry["events"])}"}
+
+      not (is_nil(entry["expected"]) or
+             (is_integer(entry["expected"]) and entry["expected"] >= 0)) ->
+        {:error,
+         "completeness entry for #{entry["source"]} has a malformed expected count: #{inspect(entry["expected"])}"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_attestation_entry(entry) do
+    {:error, "completeness entry is not an object: #{inspect(entry)}"}
+  end
 
   # --- The `verified` claim (F-6/F-7/F-9/F-12/F-14) ------------------
 
@@ -345,7 +540,7 @@ defmodule CosmoHost.Trading.Manifest do
 
     cond do
       not is_list(completeness) or completeness == [] or
-          Enum.any?(completeness, &(&1["complete"] != true)) ->
+          Enum.any?(completeness, &(not is_map(&1) or &1["complete"] != true)) ->
         {:error,
          "manifest claims verified but its completeness attestation is missing or incomplete"}
 
