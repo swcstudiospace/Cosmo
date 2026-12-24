@@ -173,7 +173,7 @@ out({ event: "ready" });
         let root = std::env::temp_dir().join(format!("osa-serve-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         // The stub core is an executable Node script; Core::spawn runs $OMP_SANDBOX_CORE_BIN.
-        let stub = root.join("core-stub.mjs");
+        let stub = root.join("core-stub.cjs"); // .cjs: the stub body is CommonJS (require), as the old TS file was
         std::fs::write(&stub, format!("#!/usr/bin/env node\n{STUB}")).unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
