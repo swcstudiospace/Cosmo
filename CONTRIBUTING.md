@@ -32,9 +32,8 @@ cd omega_host/native/omega_native && cargo test
 ```
 
 A local pass is not proof that hosted jobs ran; CI state is read from
-the PR, not assumed. Other trees keep their own gates (for example
-`packages/eventstream-ts` typechecks and tests via npm, gated by
-ci.yml; `console/` and `omp-sandbox/` have their own workflows).
+the PR, not assumed. Other trees keep their own gates
+(console and omp-sandbox have their own workflows).
 
 ## Working agreements
 
