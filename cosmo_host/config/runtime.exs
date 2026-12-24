@@ -20,6 +20,19 @@ if System.get_env("PHX_SERVER") do
   config :cosmo_host, CosmoHostWeb.Endpoint, server: true
 end
 
+# Data-mesh live certification wiring (F-73): a durable certifier
+# proof secret when set; when unset the certifier fails closed
+# (self-scored evidence, never verifier-stamped) — there is no
+# ephemeral fallback secret. No default measurer is wired as trusted:
+# default_measurer/2 derives values solely from caller-supplied
+# content, so the operator must configure an independent trusted
+# :data_mesh_measurement_fun or certification fails closed.
+if config_env() in [:dev, :prod] do
+  if secret = System.get_env("DATA_MESH_CERTIFIER_SECRET") do
+    config :cosmo_host, :data_mesh_certifier_secret, secret
+  end
+end
+
 config :cosmo_host, CosmoHostWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
