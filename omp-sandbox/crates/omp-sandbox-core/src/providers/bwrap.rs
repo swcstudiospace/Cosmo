@@ -196,6 +196,37 @@ impl BwrapTier {
         }
         Ok(self.host_root.join(&path["/sbx/".len()..]))
     }
+
+    /// host() plus confinement verification for host-side file transfers: the mapped
+    /// path's deepest existing ancestor must canonicalize to inside the tier's base
+    /// (host_root or the workspace), and the final component must not be a symlink.
+    /// Confined sandbox code can plant symlinks under host_root; fs::copy would follow
+    /// them out of the tree. (Review F-29/F-32.)
+    fn host_checked(&self, path: &str) -> Result<PathBuf, String> {
+        let mapped = self.host(path)?;
+        let base = match &self.workspace_host_path {
+            Some(ws) if mapped.starts_with(ws) => PathBuf::from(ws),
+            _ => self.host_root.clone(),
+        };
+        let canon_base = std::fs::canonicalize(&base).map_err(|e| format!("{e}"))?;
+        let mut cur = mapped.clone();
+        while !cur.exists() {
+            match cur.parent() {
+                Some(p) => cur = p.to_path_buf(),
+                None => return Err(format!("path outside the sandbox root: {path}")),
+            }
+        }
+        let canon = std::fs::canonicalize(&cur).map_err(|e| format!("{e}"))?;
+        if !canon.starts_with(&canon_base) {
+            return Err(format!("path escapes the sandbox root via a symlink: {path}"));
+        }
+        if let Ok(md) = std::fs::symlink_metadata(&mapped) {
+            if md.file_type().is_symlink() {
+                return Err(format!("refusing to transfer through a symlinked path: {path}"));
+            }
+        }
+        Ok(mapped)
+    }
 }
 
 impl SandboxTier for BwrapTier {
@@ -308,7 +339,7 @@ impl SandboxTier for BwrapTier {
     }
 
     fn upload(&self, local: &str, dest: &str) -> Option<Result<crate::util::ExecResult, TierErr>> {
-        Some(match self.host(dest) {
+        Some(match self.host_checked(dest) {
             Ok(h) => match std::fs::copy(local, &h) {
                 Ok(_) => Ok(crate::util::ExecResult { code: Some(0), stdout: String::new(), stderr: String::new() }),
                 Err(e) => Err(format!("{e}").into()),
@@ -318,7 +349,7 @@ impl SandboxTier for BwrapTier {
     }
 
     fn download(&self, path: &str, dest_dir: &str) -> Option<Result<crate::util::ExecResult, TierErr>> {
-        Some(match self.host(path) {
+        Some(match self.host_checked(path) {
             Ok(h) => {
                 let name = Path::new(path).file_name().unwrap_or_default();
                 match std::fs::copy(&h, Path::new(dest_dir).join(name)) {

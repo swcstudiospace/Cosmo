@@ -96,9 +96,33 @@ fn string_of(v: &Value) -> String {
     }
 }
 
+static TERM_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_term_signal(_sig: i32) {
+    TERM_FLAG.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Run the stdio protocol server on stdin/stdout (the binary's main).
 pub fn run_server() {
     let core = Core::shared();
+    // The TS server ran core.down() on SIGTERM/SIGINT before exiting; without a handler a
+    // direct terminate orphaned the sandbox tier, the VM and the broker. A watchdog thread
+    // polls the flag (the handler itself only sets it) and runs the same teardown as the
+    // stdin-close path. (Review F-24.)
+    unsafe {
+        libc::signal(libc::SIGTERM, on_term_signal as extern "C" fn(i32) as usize);
+        libc::signal(libc::SIGINT, on_term_signal as extern "C" fn(i32) as usize);
+    }
+    {
+        let core = core.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if TERM_FLAG.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = Core::down_core(&core);
+                std::process::exit(0);
+            }
+        });
+    }
     let out_lock = Arc::new(Mutex::new(()));
     let out_lock2 = out_lock.clone();
     let write_line = move |v: &Value| {

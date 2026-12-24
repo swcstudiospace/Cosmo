@@ -52,7 +52,11 @@ impl EventBus {
     }
     pub fn emit(&self, body: Value) {
         let scrubbed = scrub_deep(&self.secrets.lock().unwrap(), &body);
-        for cb in self.cbs.lock().unwrap().iter() {
+        // Snapshot and drop the lock before invoking: callbacks take the Core mutex
+        // (the CLI's question handler does), while emit itself is called with the Core
+        // mutex held — holding cbs across the calls is a lock-order inversion. (F-27.)
+        let cbs: Vec<Arc<dyn Fn(Value) + Send + Sync>> = self.cbs.lock().unwrap().clone();
+        for cb in cbs.iter() {
             cb(scrubbed.clone());
         }
     }
@@ -129,12 +133,29 @@ impl UpOpts {
             }
             Some(other) => invalid = Some(format!("stage must be an array, got {other}")),
         }
+        // seed / workspace_host_path / py_deps: present-but-non-string is a refusal too,
+        // not a silent drop to None (F-25, same rule as tiers/stage above).
+        let str_field = |name: &str, invalid: &mut Option<String>| -> Option<String> {
+            match a.get(name) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                Some(other) => {
+                    if invalid.is_none() {
+                        *invalid = Some(format!("{name} must be a string, got {other}"));
+                    }
+                    None
+                }
+            }
+        };
+        let seed = str_field("seed", &mut invalid);
+        let workspace_host_path = str_field("workspace_host_path", &mut invalid);
+        let py_deps = str_field("py_deps", &mut invalid);
         UpOpts {
             tiers,
-            seed: a.get("seed").and_then(|x| x.as_str()).map(|s| s.to_string()),
-            workspace_host_path: a.get("workspace_host_path").and_then(|x| x.as_str()).map(|s| s.to_string()),
+            seed,
+            workspace_host_path,
             seed_repo: a.get("seed_repo").map(|x| SeedRepo::from_json(x)),
-            py_deps: a.get("py_deps").and_then(|x| x.as_str()).map(|s| s.to_string()),
+            py_deps,
             stage,
             invalid,
         }

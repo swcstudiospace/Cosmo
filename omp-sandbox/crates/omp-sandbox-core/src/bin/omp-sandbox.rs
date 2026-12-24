@@ -51,8 +51,19 @@ fn run(core: &Arc<Mutex<Core>>, cmd: &str, rest: &[String]) -> Result<(), Box<dy
                 let _ = done_tx.send(());
             }
         }));
-        let _ = done_rx.recv();
-        let result = core.lock().unwrap().status(Some(&stage_id))?;
+        // Poll status alongside the event: a fast-failing stage can emit stage_done
+        // before this listener is registered (run_stage spawns the drive thread first),
+        // and waiting on the channel alone would hang forever. (Review F-26.)
+        let result = loop {
+            let s = core.lock().unwrap().status(Some(&stage_id))?;
+            let st = s.get("status").and_then(|x| x.as_str()).unwrap_or("");
+            if ["completed", "failed", "aborted"].contains(&st) {
+                break s;
+            }
+            if done_rx.recv_timeout(std::time::Duration::from_millis(500)).is_ok() {
+                break core.lock().unwrap().status(Some(&stage_id))?;
+            }
+        };
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
         // A failed or aborted stage does not throw; scripts must still see a nonzero exit.
         // Return the failure instead of process::exit(1) here: main() runs the down_core

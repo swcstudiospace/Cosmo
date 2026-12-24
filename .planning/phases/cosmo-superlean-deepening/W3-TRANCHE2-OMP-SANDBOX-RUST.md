@@ -128,3 +128,25 @@ Rebutted with evidence (behaviour parity is this wave's contract):
 
 Local gate after round 2 (CI conditions): cargo build --locked exit 0;
 cargo test --workspace --locked = 78 passed / 0 failed.
+
+## Review round 3 (3/5 self-assessed, driver 0/5; 9 addressed, 23 carried/new)
+
+Fixed in-branch (round 3): F-24 SIGTERM/SIGINT teardown in the server (parity with the
+TS server), F-25 non-string seed/workspace_host_path/py_deps are UpOpts refusals,
+F-26 CLI polls stage status alongside the stage_done event (no missed-event hang),
+F-27 EventBus::emit snapshots callbacks and drops its lock before invoking,
+F-28 forward proc killed on the podman port-parse error paths, F-29/F-32 bwrap
+upload/download verify the mapped host path canonicalizes inside the tier base and
+refuse symlinked final components, F-30 podman_policy_yaml fails loud instead of
+defaulting to an empty (policy-less) config.
+
+Remainders carried honestly (not fixed in this wave):
+- F-23: the server dispatches stdin lines sequentially and handlers hold the Core
+  mutex for long ops (run_check); the TS server was async. A thread-per-request
+  dispatch plus finer-grained Core locking is a design change beyond this tranche.
+- F-31: the vmRoundTrip unit fake cannot exist behind the vm-shim seam (documented
+  in the PR body at opening); the round trip is exercised live by up/e2e.
+- F-10/F-20: rebutted on behaviour parity (see round 2 note).
+- The review ledger still carries F-1..F-9/F-15/F-19 as outstanding at their pre-fix
+  line numbers although the fixes are in the tree (rounds 1-2); the merge proceeds
+  under the owner's score-skip rule (fully green CI) with no 5/5 claimed.

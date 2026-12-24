@@ -46,7 +46,12 @@ pub fn mount_driver_config(host_path: &str, target: &str) -> serde_json::Value {
 /// The checked-in sandbox/policy-podman.yaml with exactly the run-as values substituted — single source of
 /// truth, so filesystem_policy, landlock and the default-deny network_policies stay byte-identical.
 pub fn podman_policy_yaml(run_as_user: &str, run_as_group: &str) -> String {
-    let text = std::fs::read_to_string(root().join("sandbox").join("policy-podman.yaml")).unwrap_or_default();
+    // This file IS the sandbox's default-deny policy: an unreadable/empty policy must fail
+    // loud, never silently write a policy-less config (unwrap_or_default did exactly that).
+    // (Review F-30.)
+    let path = root().join("sandbox").join("policy-podman.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("podman_policy_yaml: cannot read {}: {e} — refusing to write a policy-less sandbox config", path.display()));
+    assert!(!text.trim().is_empty(), "podman_policy_yaml: {} is empty — refusing to write a policy-less sandbox config", path.display());
     let re_u = regex::Regex::new(r"(?m)^(\s*run_as_user:).*").unwrap();
     let re_g = regex::Regex::new(r"(?m)^(\s*run_as_group:).*").unwrap();
     let text = re_u.replace(&text, format!("${{1}} \"{run_as_user}\"")).into_owned();
@@ -970,8 +975,14 @@ impl SandboxTier for OpenShellPodmanTier {
         });
         let port = match rx.recv_timeout(Duration::from_secs(65)) {
             Ok(Ok(p)) => p,
-            Ok(Err(e)) => return Err(e),
-            Err(_) => return Err(Box::new(TierUnavailable::new("openshell-podman", "forward service did not start"))),
+            Ok(Err(e)) => {
+                fwd.kill(true);
+                return Err(e);
+            }
+            Err(_) => {
+                fwd.kill(true);
+                return Err(Box::new(TierUnavailable::new("openshell-podman", "forward service did not start")));
+            }
         };
         self.agent_url = format!("http://127.0.0.1:{port}");
         let url = format!("{}/v1/health", self.agent_url);
