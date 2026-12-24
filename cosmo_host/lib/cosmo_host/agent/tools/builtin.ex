@@ -207,23 +207,15 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
   defp type?("string", value), do: is_binary(value)
   defp type?("integer", value), do: is_integer(value)
-  # Any JSON object: values may nest maps/lists arbitrarily; KeptTools
-  # performs its own validation of the contents.
   defp type?("object", value) when is_map(value) do
-    Enum.all?(value, fn {k, v} -> is_binary(k) and json_value?(v) end)
+    Enum.all?(value, fn {k, v} ->
+      is_binary(k) and
+        (is_binary(v) or is_number(v) or is_boolean(v) or
+           (is_map(v) and Enum.all?(v, fn {kk, vv} -> is_binary(kk) and is_binary(vv) end)))
+    end)
   end
 
   defp type?("object", _value), do: false
-
-  defp json_value?(value) when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-    do: true
-
-  defp json_value?(value) when is_list(value), do: Enum.all?(value, &json_value?/1)
-
-  defp json_value?(value) when is_map(value),
-    do: Enum.all?(value, fn {k, v} -> is_binary(k) and json_value?(v) end)
-
-  defp json_value?(_value), do: false
 
   defp clamp_deadline(%{"deadline_ms" => ms} = args),
     do: %{args | "deadline_ms" => ms |> max(1) |> min(@max_deadline_ms)}

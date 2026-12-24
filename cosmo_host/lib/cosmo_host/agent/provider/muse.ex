@@ -165,24 +165,7 @@ defmodule CosmoHost.Agent.Provider.Muse do
   end
 
   defp completed(job, id, meta) do
-    # The configured session module's own extraction wins when it has one;
-    # a failing events read or extraction surfaces as :no_reply_text (after
-    # the bounded empty-read retries in wait/4) instead of polling forever.
-    text =
-      try do
-        extractor =
-          if function_exported?(job.session, :extract_reply, 2),
-            do: job.session,
-            else: SessionProvider
-
-        extractor.extract_reply(meta, job.session.fetch_events(id))
-      rescue
-        _ -> nil
-      catch
-        _, _ -> nil
-      end
-
-    case text do
+    case SessionProvider.extract_reply(meta, job.session.fetch_events(id)) do
       text when is_binary(text) -> Prompt.parse(text, job.turn)
       _ -> {:error, :no_reply_text}
     end

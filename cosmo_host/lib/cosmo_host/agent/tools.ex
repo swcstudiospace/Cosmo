@@ -33,13 +33,6 @@ defmodule CosmoHost.Agent.Tools do
   @decisions ["allow", "ask", "deny"]
   # The kernel's longest list.
   @max_tools 256
-  # The open frame is capped at 1 MiB and carries every tool's metadata, so
-  # per-tool and aggregate sizes are bounded at validation time.
-  @max_description 8_192
-  @max_schema 65_536
-  @max_required 256
-  @max_required_name 128
-  @max_metadata 524_288
 
   @doc "The configured tool list, else the built-in one."
   @spec default() :: [tool()]
@@ -50,21 +43,9 @@ defmodule CosmoHost.Agent.Tools do
   def validate(tools) when is_list(tools) and length(tools) <= @max_tools do
     case Enum.reject(tools, &valid?/1) do
       [] ->
-        total =
-          Enum.reduce(tools, 0, fn tool, acc ->
-            acc + byte_size(tool.description) + schema_size(tool.schema)
-          end)
-
-        cond do
-          length(Enum.uniq_by(tools, & &1.name)) != length(tools) ->
-            {:error, :duplicate_tool_name}
-
-          total > @max_metadata ->
-            {:error, :tools_too_large}
-
-          true ->
-            {:ok, tools}
-        end
+        if length(Enum.uniq_by(tools, & &1.name)) == length(tools),
+          do: {:ok, tools},
+          else: {:error, :duplicate_tool_name}
 
       [invalid | _] ->
         {:error, {:invalid_tool, invalid}}
@@ -119,18 +100,9 @@ defmodule CosmoHost.Agent.Tools do
        }) do
     is_binary(name) and name != "" and Frame.name(name, "") == name and
       class in @classes and decision in @decisions and is_boolean(interruptible) and
-      is_boolean(ends_turn) and is_list(required) and length(required) <= @max_required and
-      Enum.all?(required, &(is_binary(&1) and byte_size(&1) <= @max_required_name)) and
-      is_binary(description) and byte_size(description) <= @max_description and
-      is_map(schema) and schema_size(schema) <= @max_schema and is_integer(timeout_ms) and
-      timeout_ms > 0 and is_function(run, 2)
-  end
-
-  defp schema_size(schema) do
-    case Jason.encode(schema) do
-      {:ok, json} -> byte_size(json)
-      _ -> @max_schema + 1
-    end
+      is_boolean(ends_turn) and is_list(required) and Enum.all?(required, &is_binary/1) and
+      is_binary(description) and is_map(schema) and is_integer(timeout_ms) and timeout_ms > 0 and
+      is_function(run, 2)
   end
 
   defp valid?(_tool), do: false

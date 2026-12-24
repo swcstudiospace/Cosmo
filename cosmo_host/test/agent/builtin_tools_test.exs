@@ -42,15 +42,6 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
     assert {:error, _} = lead.run.(%{}, Map.put(@ctx, :kind, "child"))
   end
 
-  test "object arguments may contain lists and nested maps" do
-    forge = Enum.find(Builtin.tools(), &(&1.name == "forge_run"))
-
-    args = %{"spec" => %{"answers" => ["a", "b"], "nested" => %{"k" => [1, 2]}}, "files" => %{}}
-    # Well-formed shape passes type checking and fails only downstream.
-    assert {:error, msg} = forge.run.(args, @ctx)
-    refute msg =~ "must be of type object"
-  end
-
   test "skill_read returns the carried skill as a string" do
     skill_read = Enum.find(Builtin.tools(), &(&1.name == "skill_read"))
 

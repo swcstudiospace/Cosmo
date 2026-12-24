@@ -28,11 +28,4 @@ defmodule CosmoHost.Agent.Journal.Memory do
 
   @impl true
   def sessions, do: {:ok, Agent.get(__MODULE__, &Map.keys/1)}
-
-  # Derived here so listing never copies a whole journal to the caller.
-  @impl true
-  def summary(session_id) do
-    stored = Agent.get(__MODULE__, &Map.get(&1, session_id, %{}))
-    {:ok, CosmoHost.Agent.Journal.summarize(session_id, Map.values(stored))}
-  end
 end

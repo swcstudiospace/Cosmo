@@ -28,25 +28,10 @@ defmodule CosmoHost.Agent do
     with :ok <- check_limit(Keyword.get(opts, :max_model_calls, 32)),
          :ok <- check_title(opts[:title]),
          {:ok, tools} <- Tools.validate(tools),
-         :ok <- check_owner_tools(Keyword.get(opts, :owner, "operator"), tools),
          {:ok, _pid} <- start(id, Keyword.merge(defaults(opts), tools: tools, new: true)) do
       {:ok, id}
     end
   end
-
-  # Built-in tools refuse every non-operator principal at call time; refuse
-  # that pairing at open time instead, before any turn can consume a call.
-  defp check_owner_tools("operator", _tools), do: :ok
-
-  defp check_owner_tools(owner, tools) when is_binary(owner) and owner != "" do
-    builtin = MapSet.new(CosmoHost.Agent.Tools.Builtin.tools(), & &1.name)
-
-    if Enum.any?(tools, &MapSet.member?(builtin, &1.name)),
-      do: {:error, :operator_only},
-      else: :ok
-  end
-
-  defp check_owner_tools(_owner, _tools), do: {:error, :invalid_owner}
 
   @doc """
   Queue an input. Options: `:lane` (`"follow_up"` by default) and `:source`
@@ -58,7 +43,7 @@ defmodule CosmoHost.Agent do
     source = Keyword.get(opts, :source, "operator")
 
     cond do
-      not is_binary(content) or String.trim(content) == "" -> {:error, :invalid_content}
+      not is_binary(content) or content == "" -> {:error, :invalid_content}
       lane not in @lanes -> {:error, :invalid_lane}
       source not in @sources -> {:error, :invalid_source}
       true -> call(session_id, {:submit, content, lane, source})
@@ -182,34 +167,19 @@ defmodule CosmoHost.Agent do
   # The same shape Session.status/1 reports, derived from the journal
   # alone so that listing never starts a process.
   defp stopped_status(journal, id) do
-    if function_exported?(journal, :summary, 1) do
-      case safe_summary(journal, id) do
-        {:ok, %{} = summary} -> [summary]
-        _other -> []
+    loaded =
+      try do
+        journal.load(id)
+      rescue
+        _ -> {:error, :corrupt_journal}
+      catch
+        _, _ -> {:error, :corrupt_journal}
       end
-    else
-      loaded =
-        try do
-          journal.load(id)
-        rescue
-          _ -> {:error, :corrupt_journal}
-        catch
-          _, _ -> {:error, :corrupt_journal}
-        end
 
-      case loaded do
-        {:ok, [_ | _] = records} -> [stopped(id, records)]
-        _other -> []
-      end
+    case loaded do
+      {:ok, [_ | _] = records} -> [stopped(id, records)]
+      _other -> []
     end
-  end
-
-  defp safe_summary(journal, id) do
-    journal.summary(id)
-  rescue
-    _ -> {:error, :corrupt_journal}
-  catch
-    _, _ -> {:error, :corrupt_journal}
   end
 
   defp stopped(id, records) do
