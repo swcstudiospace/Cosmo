@@ -404,7 +404,7 @@ defmodule CosmoHost.KeptTools do
   defp unique_jsonable_key(acc, reserved, key, n) do
     candidate = key <> "#" <> Integer.to_string(n)
 
-    if Map.has_key?(acc, candidate) or MapSet.has_key?(reserved, candidate),
+    if Map.has_key?(acc, candidate) or MapSet.member?(reserved, candidate),
       do: unique_jsonable_key(acc, reserved, key, n + 1),
       else: candidate
   end
