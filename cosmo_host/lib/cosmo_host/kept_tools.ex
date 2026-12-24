@@ -190,9 +190,12 @@ defmodule CosmoHost.KeptTools do
   rescue
     e -> {:error, SafeText.reason(e)}
   catch
-    # Supervision exits must propagate, not be enveloped as errors.
-    :exit, reason when reason in [:normal, :shutdown] -> exit(reason)
-    :exit, {:shutdown, _} = reason -> exit(reason)
+    # Supervision/linked-process exits must propagate, not be
+    # enveloped as errors (422 would mask supervisor signals like
+    # {:restart_limit,_} or GenServer.call :timeout). Only a plain
+    # exit({:error, _}) from the tool itself is enveloped.
+    :exit, {:error, reason} -> {:error, SafeText.reason(reason)}
+    :exit, reason -> exit(reason)
     kind, reason -> {:error, "#{kind}: #{SafeText.bounded_inspect(reason)}"}
   end
 
@@ -475,13 +478,10 @@ defmodule CosmoHost.KeptTools do
   # so jsonable/1 must not diverge by emitting a list of numbers.
   # Non-printable integer lists (byte arrays, control codes) stay
   # numeric arrays on both sides.
-  def jsonable(value) when is_list(value) do
-    if charlist_string?(value) do
-      value |> List.to_string() |> SafeText.sanitize_binary()
-    else
-      Enum.map(value, &jsonable/1)
-    end
-  end
+  # Lists stay numeric arrays (pre-W4): [104, 105] is indistinguishable
+  # from ~c"hi", and byte/codepoint arrays in printable range must not
+  # change type to string. Charlist stringification applies to keys only.
+  def jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
   def jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
 
   def jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
@@ -489,8 +489,13 @@ defmodule CosmoHost.KeptTools do
 
   def jsonable(value) when is_binary(value), do: SafeText.sanitize_binary(value)
 
-  def jsonable(value) when is_integer(value) or is_boolean(value) or is_nil(value),
-    do: value
+  # Bound huge ints in JSON too (matching XML "..."): Jason must not
+  # materialise megabyte decimal text the XML twin refuses/bounds.
+  def jsonable(value) when is_integer(value) do
+    if integer_over_budget?(value, 2000), do: "...", else: value
+  end
+
+  def jsonable(value) when is_boolean(value) or is_nil(value), do: value
 
   def jsonable(value), do: inspect(value)
 

@@ -425,10 +425,10 @@ defmodule CosmoHost.StructuredOutputTest do
   end
 
   # F-1/F-4: charlists and float/list keys agree across JSON/XML twins.
-  test "printable charlists are strings in both twins; other int lists stay numeric" do
-    assert KeptTools.jsonable(%{"v" => ~c"hi"}) == %{"v" => "hi"}
+  test "printable charlists are numeric arrays in both twins; other int lists stay numeric" do
+    assert KeptTools.jsonable(%{"v" => ~c"hi"}) == %{"v" => [104, 105]}
     assert {:ok, xml} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => ~c"hi"})
-    assert xml =~ ~s(<field name="v" type="string">hi</field>)
+    assert xml =~ ~s(<field name="v" type="array">)
 
     assert KeptTools.jsonable(%{"v" => [1, 2]}) == %{"v" => [1, 2]}
     assert {:ok, xml2} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => [1, 2]})

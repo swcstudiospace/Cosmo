@@ -144,12 +144,16 @@ defmodule CosmoHost.DispatchTest do
     assert is_binary(Dispatch.canonicalize(body))
   end
 
-  test "canonicalize uses the local component of {uri, local} names even for a short URI" do
+  test "canonicalize retains qualified {uri, local} names even for a short URI (F-3)" do
     canonical =
       Dispatch.canonicalize(~s(<prompt xmlns:ns="x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
 
-    assert canonical =~ ~s(<verylonglocalname>x</verylonglocalname>)
+    assert canonical =~ "verylonglocalname"
+    refute canonical =~ ~s(<verylonglocalname>x</verylonglocalname>)
     refute canonical =~ "<x>"
+    # Distinct from the un-namespaced document (no prefix collapse).
+    refute canonical ==
+             Dispatch.canonicalize(~s(<prompt><verylonglocalname>x</verylonglocalname></prompt>))
   end
 
   test "canonicalize refuses external DTD hidden after a comment or PI containing markup" do
@@ -197,19 +201,22 @@ defmodule CosmoHost.DispatchTest do
     assert canonical =~ "café"
   end
 
-  test "canonicalize renders namespaced elements/attrs by local name" do
+  test "canonicalize renders namespaced elements/attrs by qualified name (F-3)" do
     canonical =
       Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x" ns:a="1"><ns:raw>x</ns:raw></prompt>))
 
-    assert canonical =~ ~s(<raw>x</raw>)
-    refute canonical =~ "<ns:raw>"
+    # Namespace retained (prefix or expanded URI), never bare local name.
+    refute canonical =~ ~s(<raw>x</raw>)
+    assert canonical =~ "raw"
+    # ns:a must not collapse onto a plain a attribute.
+    refute canonical ==
+             Dispatch.canonicalize(~s(<prompt a="1"><raw>x</raw></prompt>))
 
-    # Local name longer than the short uri must still win
-    # (shortest-component selection inverted this case).
     canonical2 =
       Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
 
-    assert canonical2 =~ ~s(<verylonglocalname>x</verylonglocalname>)
+    assert canonical2 =~ "verylonglocalname"
+    refute canonical2 =~ ~s(<verylonglocalname>x</verylonglocalname>)
   end
 
   test "canonicalize does not corrupt an xml-stylesheet PI as a declaration" do
@@ -277,8 +284,8 @@ defmodule CosmoHost.DispatchTest do
     assert why =~ "key"
     assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{self() => "y"})
     assert why =~ "key"
-    assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{1.5 => "y"})
-    assert why =~ "key"
+    assert {:ok, xml} = Dispatch.xml_tool_envelope("cron_jobs_list", %{1.5 => "y"})
+    assert xml =~ ~s(name="1.5")
     assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{~D[2026-12-24] => "y"})
     assert why =~ "key"
     # Non-text values (pid/port/reference/function/tuple) are
@@ -308,7 +315,6 @@ defmodule CosmoHost.DispatchTest do
           %{"x" => make_ref()},
           %{"x" => fn -> 1 end},
           %{"x" => {:a, :b}},
-          %{"x" => %Date{year: 2026, month: 1, day: 1}},
           %{"x" => "bad" <> bad},
           %{"x" => "bad" <> <<0x01>>},
           %{"x" => <<0xFF>>},

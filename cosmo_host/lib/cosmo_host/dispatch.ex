@@ -1005,10 +1005,21 @@ defmodule CosmoHost.Dispatch do
     byte_size(binary) >= byte_size(prefix) and binary_part(binary, 0, byte_size(prefix)) == prefix
   end
 
+  # ASCII-only case-insensitive prefix compare: slicing 9 bytes and
+  # downcasing can cut a multi-byte codepoint (e.g. "<!é…") in half
+  # and String.downcase/1 raises on the invalid UTF-8 slice.
   defp binary_prefix_ci?(binary, prefix) do
     byte_size(binary) >= byte_size(prefix) and
-      String.downcase(binary_part(binary, 0, byte_size(prefix))) == String.downcase(prefix)
+      ascii_prefix_ci?(binary_part(binary, 0, byte_size(prefix)), prefix)
   end
+
+  defp ascii_prefix_ci?(<<>>, <<>>), do: true
+
+  defp ascii_prefix_ci?(<<a, rest_a::binary>>, <<b, rest_b::binary>>),
+    do: ascii_downcase_byte(a) == ascii_downcase_byte(b) and ascii_prefix_ci?(rest_a, rest_b)
+
+  defp ascii_downcase_byte(c) when c in ?A..?Z, do: c + 32
+  defp ascii_downcase_byte(c), do: c
 
   defp skip_to(binary, delimiter) do
     case :binary.match(binary, delimiter) do
@@ -1081,6 +1092,36 @@ defmodule CosmoHost.Dispatch do
 
   defp local_part(qname), do: qname |> String.split(":") |> List.last()
 
+  # Qualified name for C14N: retain namespace distinction so
+  # ns:a vs a / ns1:a vs ns2:a never collapse to same canonical form.
+  defp qualified_name(name) when is_atom(name), do: Atom.to_string(name)
+  defp qualified_name(name) when is_binary(name), do: SafeText.sanitize_binary(name)
+  defp qualified_name(name) when is_list(name), do: name |> to_string() |> SafeText.sanitize_binary()
+
+  defp qualified_name({uri, local}) do
+    uri_s = qname_component(uri)
+    local_s = qname_component(local)
+    if uri_s == "" or uri_s == "nil", do: local_s, else: if(local_s == "", do: uri_s, else: "{#{uri_s}}#{local_s}")
+  end
+
+  defp qualified_name({_uri, local, prefix}) do
+    p = qname_component(prefix)
+    l = qname_component(local)
+    if p == "", do: qualified_name({elem({_uri, local}, 0), local}), else: "#{p}:#{l}"
+  end
+
+  defp qualified_name(name) when is_tuple(name),
+    do: name |> Tuple.to_list() |> Enum.map(&qualified_name/1) |> Enum.join(":")
+
+  defp qualified_name(name), do: SafeText.bounded_inspect(name)
+
+  defp qname_component(nil), do: ""
+  defp qname_component(c) when is_atom(c), do: Atom.to_string(c)
+  defp qname_component(c) when is_binary(c), do: SafeText.sanitize_binary(c)
+  defp qname_component(c) when is_list(c), do: c |> to_string() |> SafeText.sanitize_binary()
+  defp qname_component(c) when is_integer(c), do: Integer.to_string(c)
+  defp qname_component(c), do: SafeText.bounded_inspect(c)
+
   defp c14n_element(
          {:xmlElement, name, _exp, _nsinfo, _ns, _parents, _pos, attrs, content, _lang, _base,
           _def}
@@ -1088,13 +1129,13 @@ defmodule CosmoHost.Dispatch do
     attr_s =
       attrs
       |> Enum.map(fn {:xmlAttribute, aname, _e, _nsi, _ns, _p, _pos, _vs, value, _norm} ->
-        {local_name(aname), value |> to_string()}
+        {qualified_name(aname), value |> to_string()}
       end)
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map_join("", fn {k, v} -> ~s( #{k}="#{c14n_attr(v)}") end)
 
     inner = Enum.map_join(content, "", &c14n_node/1)
-    lname = local_name(name)
+    lname = qualified_name(name)
     "<#{lname}#{attr_s}>#{inner}</#{lname}>"
   end
 
@@ -1129,7 +1170,9 @@ defmodule CosmoHost.Dispatch do
       case xmerl_scan_safe(doc) do
         {:ok, element} ->
           case find_raw(element) do
-            nil -> {:error, "structured prompt has no <raw> element"}
+            # Pre-W4 contract: no <raw> is {:ok, nil}. build_dispatch_prompt/3
+            # still rejects it via its {:ok, ^raw} match.
+            nil -> {:ok, nil}
             content -> {:ok, raw_text(content)}
           end
 
@@ -1181,8 +1224,8 @@ defmodule CosmoHost.Dispatch do
       inner =
         body
         |> Map.keys()
-        |> Enum.sort_by(&to_string/1)
-        |> Enum.map_join("", fn k -> xml_field(to_string(k), body[k]) end)
+        |> Enum.sort_by(&field_name/1)
+        |> Enum.map_join("", fn k -> xml_field(field_name(k), body[k]) end)
 
       doc =
         ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
@@ -1214,6 +1257,13 @@ defmodule CosmoHost.Dispatch do
       {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
     else
       envelope_text(Integer.to_string(value), what)
+    end
+  end
+
+  defp envelope_text(%_{} = value, what) do
+    case safe_chars_text(value) do
+      nil -> {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+      text -> envelope_text(text, what)
     end
   end
 
@@ -1251,8 +1301,13 @@ defmodule CosmoHost.Dispatch do
   defp xml_field(name, value) when is_boolean(value),
     do: ~s(<field name="#{xattr(name)}" type="boolean">#{value}</field>)
 
-  defp xml_field(name, value) when is_integer(value),
-    do: ~s(<field name="#{xattr(name)}" type="number">#{value}</field>)
+  defp xml_field(name, %_{} = value),
+    do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(safe_chars_text(value) || SafeText.bounded_inspect(value))}</field>)
+
+  defp xml_field(name, value) when is_integer(value) do
+    text = if integer_over_budget?(value, 2000), do: "...", else: Integer.to_string(value)
+    ~s(<field name="#{xattr(name)}" type="number">#{text}</field>)
+  end
 
   defp xml_field(name, value) when is_float(value),
     do: ~s(<field name="#{xattr(name)}" type="number">#{float_repr(value)}</field>)
@@ -1263,26 +1318,29 @@ defmodule CosmoHost.Dispatch do
     inner =
       value
       |> Map.keys()
-      |> Enum.sort_by(&to_string/1)
-      |> Enum.map_join("", fn k -> xml_field(to_string(k), value[k]) end)
+      |> Enum.sort_by(&field_name/1)
+      |> Enum.map_join("", fn k -> xml_field(field_name(k), value[k]) end)
 
     ~s(<field name="#{xattr(name)}" type="object">#{inner}</field>)
   end
 
   defp xml_field(name, value) when is_list(value) do
-    if charlist_string?(value) do
-      ~s(<field name="#{xattr(name)}" type="string">#{xesc(List.to_string(value))}</field>)
-    else
-      inner = Enum.map_join(value, "", &xml_item/1)
-      ~s(<field name="#{xattr(name)}" type="array">#{inner}</field>)
-    end
+    inner = Enum.map_join(value, "", &xml_item/1)
+    ~s(<field name="#{xattr(name)}" type="array">#{inner}</field>)
   end
 
   defp xml_field(name, value),
     do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(to_string(value))}</field>)
 
+  defp xml_item(%_{} = value),
+    do: ~s(<item type="string">#{xesc(safe_chars_text(value) || SafeText.bounded_inspect(value))}</item>)
+
   defp xml_item(value) when is_boolean(value), do: ~s(<item type="boolean">#{value}</item>)
-  defp xml_item(value) when is_integer(value), do: ~s(<item type="number">#{value}</item>)
+
+  defp xml_item(value) when is_integer(value) do
+    text = if integer_over_budget?(value, 2000), do: "...", else: Integer.to_string(value)
+    ~s(<item type="number">#{text}</item>)
+  end
 
   defp xml_item(value) when is_float(value),
     do: ~s(<item type="number">#{float_repr(value)}</item>)
@@ -1293,20 +1351,23 @@ defmodule CosmoHost.Dispatch do
     inner =
       value
       |> Map.keys()
-      |> Enum.sort_by(&to_string/1)
-      |> Enum.map_join("", fn k -> xml_field(to_string(k), value[k]) end)
+      |> Enum.sort_by(&field_name/1)
+      |> Enum.map_join("", fn k -> xml_field(field_name(k), value[k]) end)
 
     ~s(<item type="object">#{inner}</item>)
   end
 
   defp xml_item(value) when is_list(value) do
-    if charlist_string?(value) do
-      ~s(<item type="string">#{xesc(List.to_string(value))}</item>)
-    else
-      inner = Enum.map_join(value, "", &xml_item/1)
-      ~s(<item type="array">#{inner}</item>)
-    end
+    inner = Enum.map_join(value, "", &xml_item/1)
+    ~s(<item type="array">#{inner}</item>)
   end
+
+  defp field_name(k) when is_binary(k), do: k
+  defp field_name(k) when is_atom(k), do: Atom.to_string(k)
+  defp field_name(k) when is_integer(k), do: if(integer_over_budget?(k, 2000), do: "...", else: Integer.to_string(k))
+  defp field_name(k) when is_float(k), do: to_string(k)
+  defp field_name(k) when is_list(k), do: if(charlist_string?(k), do: List.to_string(k), else: SafeText.bounded_inspect(k))
+  defp field_name(k), do: SafeText.bounded_inspect(k)
 
   defp xml_item(value), do: ~s(<item type="string">#{xesc(to_string(value))}</item>)
 
@@ -1459,8 +1520,24 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  defp check_value(%_{} = value, what),
-    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+  # String.Chars structs (Date/Time/DateTime/URI/Decimal-like) render
+  # as their string form (pre-W4 to_string/1 fall-through); only
+  # structs without a String.Chars impl are refused.
+  defp check_value(%_{} = value, what) do
+    string = safe_chars_text(value)
+    if string, do: check_representable(string, what), else: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+  end
+
+  defp safe_chars_text(value) do
+    case String.Chars.impl_for(value) do
+      nil -> nil
+      _ -> to_string(value)
+    end
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
 
   defp check_value(value, what) when is_map(value) do
     Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
@@ -1479,12 +1556,17 @@ defmodule CosmoHost.Dispatch do
   defp check_key(k, what) when is_binary(k), do: check_representable(k, "#{what} key")
   defp check_key(k, what) when is_atom(k), do: check_representable(to_string(k), "#{what} key")
 
-  defp check_key(k, what) when is_integer(k) do
-    if integer_over_budget?(k, 2000) do
-      {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
-    else
-      check_representable(Integer.to_string(k), "#{what} key")
-    end
+  defp check_key(k, what) when is_float(k) do
+    <<_s::1, exp::11, _f::52>> = <<k::float>>
+    if exp == 2047, do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}, else: check_representable(to_string(k), "#{what} key")
+  end
+
+  # Huge int keys render bounded ("...") via field_name/1 instead of
+  # erroring the whole envelope / materialising megabytes.
+  defp check_key(k, what) when is_integer(k), do: :ok
+
+  defp check_key(k, what) when is_list(k) do
+    if charlist_string?(k), do: check_representable(List.to_string(k), "#{what} key"), else: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
   end
 
   defp check_key(k, what),
@@ -1496,21 +1578,10 @@ defmodule CosmoHost.Dispatch do
   # Huge integers would materialise unbounded decimal text in
   # xml_field/xml_item's interpolation; refuse by magnitude by
   # name, mirroring check_key/2 (keys) and SafeText.
-  defp check_value(value, what) when is_integer(value) do
-    if integer_over_budget?(value, 2000) do
-      {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
-    else
-      :ok
-    end
-  end
+  # Huge ints render bounded ("...") in xml_field/xml_item, not error.
+  defp check_value(value, _what) when is_integer(value), do: :ok
 
-  defp check_value(value, what) when is_list(value) do
-    if charlist_string?(value) do
-      check_representable(List.to_string(value), what)
-    else
-      check_list_value(value, what, 0)
-    end
-  end
+  defp check_value(value, what) when is_list(value), do: check_list_value(value, what, 0)
 
   # Printable charlists render as strings on both twins (see
   # CosmoHost.KeptTools.jsonable/1); any other integer list —
@@ -1551,7 +1622,10 @@ defmodule CosmoHost.Dispatch do
               is_tuple(value),
        do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
 
-  defp check_value(_value, _what), do: :ok
+  defp check_value(value, _what) when is_nil(value) or is_boolean(value), do: :ok
+
+  defp check_value(value, what),
+    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
 
   # Reject by bit-length digit estimate instead of computing
   # Integer.pow(10, budget) (mirrors CosmoHost.SafeText).
