@@ -565,6 +565,16 @@ defmodule CosmoHost.Dispatch do
   canonical form of the structured prompt. Returns
   `{:ok, hash}` or `{:error, reason}` — a prompt that cannot be
   canonicalised degrades to an error tuple, never a crash.
+
+  Breaking change (W4): pre-W4 callers received a bare hash
+  binary here. That contract is deliberately replaced by the
+  tuple form (a bare binary cannot express failure); the hash
+  *value* for a given prompt is unchanged from the provider.
+  Every in-repo caller was grepped and migrated (the only one,
+  `persist_and_publish/3`, now matches `{:ok, hash}`); external
+  callers must migrate to the tuple form or use the raising
+  `canonical_prompt_hash!/1` shim. The shim eases migration but
+  does not preserve the old contract for un-migrated callers.
   """
   def canonical_prompt_hash(xml_text) do
     case canonicalize(xml_text) do
@@ -582,6 +592,10 @@ defmodule CosmoHost.Dispatch do
   name, empty elements expanded, CDATA rendered as escaped text,
   text/attribute escaping per the C14N spec. Returns
   `{:ok, canonical}` or `{:error, reason}`.
+
+  Breaking change (W4): pre-W4 callers received a bare canonical
+  string; see `canonical_prompt_hash/1` — same migration note
+  (`canonicalize!/1` is the raising shim, not compatibility).
   """
   def canonicalize(xml_text) do
     try do
@@ -597,9 +611,13 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # Compatibility shims for pre-W4 callers expecting a bare
-  # hash/string (every in-repo Elixir caller now uses the tuple
-  # forms above; these remain for any external/binary consumer).
+  # Migration shims for pre-W4 callers expecting a bare
+  # hash/string. These are NOT backward compatibility: an
+  # un-migrated caller of canonical_prompt_hash/1 or
+  # canonicalize/1 now receives a tuple (e.g. hashing/encoding
+  # it as a binary will raise) and must opt into the shim or
+  # the tuple form explicitly. Every in-repo caller was
+  # grepped and migrated to the tuple forms above.
   @doc "Bare-hash shim for `canonical_prompt_hash/1`: returns the hash, raises on failure."
   def canonical_prompt_hash!(xml_text) do
     case canonical_prompt_hash(xml_text) do
@@ -629,22 +647,14 @@ defmodule CosmoHost.Dispatch do
   """
   def xml_tool_envelope(tool, payload) do
     # dispatch_id is strong-random (64-bit) per invocation — the
-    # dedup key across restarts/nodes. seq is likewise a positive
-    # strong-random integer: it is NOT monotonic or ordered across
-    # nodes/restarts (node-local at best), so consumers must dedup
-    # on dispatch_id, never order by seq alone.
+    # cross-node dedup key. seq is monotonic within this node
+    # (System.unique_integer/1 with :monotonic never goes
+    # backwards and never repeats), so node-local consumers may
+    # order by it; across nodes/restarts only dispatch_id
+    # identifies an envelope.
     dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    seq = strong_seq()
+    seq = System.unique_integer([:positive, :monotonic])
     xml_event_envelope(dispatch_id, tool, "omega-host", seq, now_iso(), payload)
-  end
-
-  defp strong_seq do
-    n =
-      :crypto.strong_rand_bytes(8)
-      |> Base.encode16(case: :lower)
-      |> String.to_integer(16)
-
-    1 + rem(n, 900_000_000)
   end
 
   # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
@@ -665,18 +675,19 @@ defmodule CosmoHost.Dispatch do
           doc = normalize_xml_declaration(stripped)
 
           # fetch_fun backstop: :xmerl_scan calls it for any external
-          # entity/DTD fetch; returning {:error, state} refuses the
-          # fetch (the scan then fails closed, caught below), and the
-          # prolog check above refuses external entities before that
-          # point, so external content is never fetched or silently
-          # expanded. (The option is fetch_fun/2-arity — a fetch_file
-          # option does not exist in xmerl and makes initial_state/2
-          # fail on every scan.)
+          # entity/DTD fetch. It must fail the scan, not degrade to
+          # an empty expansion (whose hash would silently differ
+          # from the provider's), so it exits — caught by the
+          # catch below as {:error, _}. The prolog check above
+          # refuses external entities before this point; this is
+          # the backstop for anything it misses. (The option is
+          # fetch_fun/2-arity — a fetch_file option does not exist
+          # in xmerl and makes initial_state/2 fail on every scan.)
           {element, _rest} =
             :xmerl_scan.string(
               :binary.bin_to_list(doc),
               quiet: true,
-              fetch_fun: fn _uri, state -> {:error, state} end
+              fetch_fun: fn uri, _state -> exit({:external_entity_forbidden, uri}) end
             )
 
           {:ok, element}
@@ -696,10 +707,21 @@ defmodule CosmoHost.Dispatch do
   # explicit encoding is respected as-is, and a declaration-less doc
   # gains a declaration. Leading whitespace before a declaration is
   # dropped (a declaration is only valid at the very start).
+  # True only for a real XML declaration: `<?xml` followed by
+  # whitespace or `?>`. PIs such as `<?xml-stylesheet …?>` start
+  # with `<?xml` but are not declarations and must pass through
+  # untouched (a declaration is prepended before them instead).
+  defp xml_declaration?(text) do
+    case text do
+      "<?xml" <> <<c, _rest::binary>> when c in [?\s, ?\t, ?\n, ?\r, ??] -> true
+      _ -> false
+    end
+  end
+
   defp normalize_xml_declaration(doc) do
     trimmed = String.trim_leading(doc)
 
-    if String.starts_with?(trimmed, "<?xml") do
+    if xml_declaration?(trimmed) do
       case String.split(trimmed, "?>", parts: 2) do
         [decl, rest] ->
           if Regex.match?(~r/encoding\s*=/i, decl) do
@@ -753,18 +775,21 @@ defmodule CosmoHost.Dispatch do
       binary_prefix?(trimmed, "<?") ->
         case skip_to(trimmed, "?>") do
           {:ok, tail} -> prolog_declarations(tail, acc)
-          :unterminated -> Enum.reverse(acc)
+          # Fail closed: an unterminated prolog token must not
+          # stop collection and let the check pass. The sentinel
+          # reuses the ENTITY refusal in check_no_external_entities/1.
+          :unterminated -> Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
         end
 
       binary_prefix?(trimmed, "<!--") ->
         case skip_to(trimmed, "-->") do
           {:ok, tail} -> prolog_declarations(tail, acc)
-          :unterminated -> Enum.reverse(acc)
+          :unterminated -> Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
         end
 
       binary_prefix_ci?(trimmed, "<!DOCTYPE") or binary_prefix?(trimmed, "<!") ->
         case declaration_end(trimmed) do
-          nil -> Enum.reverse(acc)
+          nil -> Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
           len -> prolog_declarations(binary_part(trimmed, len, byte_size(trimmed) - len), [binary_part(trimmed, 0, len) | acc])
         end
 
@@ -842,10 +867,20 @@ defmodule CosmoHost.Dispatch do
   defp local_name(name) when is_list(name), do: name |> to_string() |> local_part()
 
   defp local_name(name) when is_tuple(name) do
-    name
-    |> Tuple.to_list()
-    |> Enum.map(&local_name/1)
-    |> Enum.min_by(&String.length/1, fn -> "" end)
+    # xmerl expanded names are {uri, local} or {local, uri}
+    # (charlists/atoms/binaries by context). Shortest-wins
+    # inverts when the uri is empty/short or the local name is
+    # long; instead drop empty/URI-like components (a local
+    # name never contains "://", "urn:" or "/") and take the
+    # last remaining component, in either tuple order.
+    parts = name |> Tuple.to_list() |> Enum.map(&local_name/1)
+    candidates = Enum.reject(parts, &( &1 == "" or uri_like?(&1)))
+    List.last(candidates) || List.last(parts) || ""
+  end
+
+  defp uri_like?(part) do
+    String.contains?(part, "://") or String.starts_with?(part, "urn:") or
+      String.contains?(part, "/")
   end
 
   defp local_name(name), do: name |> SafeText.bounded_inspect() |> local_part()

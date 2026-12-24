@@ -262,22 +262,23 @@ defmodule CosmoHost.KeptTools do
   # Error sanitization is the shared CosmoHost.SafeText.reason/1.
 
   defp literal_tool_envelope(tool, ok, note) do
-    ok_str = if ok == true, do: "true", else: "false"
+    # ok is always a boolean from envelope/2 callers; render
+    # "unknown" (typed string) rather than a misleading "false"
+    # if a future caller passes anything else.
+    {ok_type, ok_str} =
+      case ok do
+        true -> {"boolean", "true"}
+        false -> {"boolean", "false"}
+        _ -> {"string", "unknown"}
+      end
 
-    # Strong-random dispatch_id (the dedup key) and seq; seq is not
-    # monotonic/ordered across nodes or restarts (see
-    # Dispatch.xml_tool_envelope/2).
+    # Strong-random dispatch_id (the dedup key); seq is
+    # node-monotonic (see Dispatch.xml_tool_envelope/2).
     dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-
-    seq =
-      1 +
-        rem(
-          :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower) |> String.to_integer(16),
-          900_000_000
-        )
+    seq = System.unique_integer([:positive, :monotonic])
 
     ~s(<event class="#{xml_attr(tool)}" dispatch_id="#{dispatch_id}" seq="#{seq}" author="omega-host">) <>
-      ~s(<field name="ok" type="boolean">#{ok_str}</field>) <>
+      ~s(<field name="ok" type="#{ok_type}">#{ok_str}</field>) <>
       ~s(<field name="note" type="string">#{xml_text(note)}</field></event>)
   end
 
@@ -323,7 +324,19 @@ defmodule CosmoHost.KeptTools do
   def jsonable(%_{} = value), do: value |> Map.from_struct() |> jsonable()
 
   def jsonable(value) when is_map(value) do
-    Map.new(value, fn {k, v} -> {jsonable_key(k), jsonable(v)} end)
+    Enum.reduce(value, %{}, fn {k, v}, acc ->
+      Map.put(acc, unique_jsonable_key(acc, jsonable_key(k)), jsonable(v))
+    end)
+  end
+
+  # Sanitized binary keys can collide ("?" replacements for
+  # distinct invalid bytes): suffix rather than silently
+  # dropping an entry in Map.new/2.
+  defp unique_jsonable_key(acc, key), do: unique_jsonable_key(acc, key, 1)
+
+  defp unique_jsonable_key(acc, key, n) do
+    candidate = if n == 1, do: key, else: key <> "#" <> Integer.to_string(n)
+    if Map.has_key?(acc, candidate), do: unique_jsonable_key(acc, key, n + 1), else: candidate
   end
 
   def jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)

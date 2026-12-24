@@ -150,8 +150,8 @@ defmodule CosmoHost.StructuredOutputTest do
     envelope
   end
 
-  test "all 17 served tools return through the envelope" do
-    assert length(KeptTools.tools()) == 17
+  test "all served tools return through the envelope" do
+    assert length(KeptTools.tools()) == map_size(@args)
     assert Enum.sort(Map.keys(@args)) == Enum.sort(KeptTools.tools())
 
     for tool <- KeptTools.tools() do
@@ -189,6 +189,9 @@ defmodule CosmoHost.StructuredOutputTest do
     assert {:ok, b} = KeptTools.run("cron_jobs_list")
     id = fn xml -> Regex.run(~r/dispatch_id="([^"]+)" seq="(\d+)"/, xml) end
     assert id.(a["xml"]) != id.(b["xml"])
+    # seq is node-monotonic, not random (F-2).
+    seq = fn xml -> xml |> Regex.run(~r/seq="(\d+)"/) |> List.last() |> String.to_integer() end
+    assert seq.(b["xml"]) > seq.(a["xml"])
     refute a["xml"] == b["xml"]
   end
 
@@ -266,6 +269,19 @@ defmodule CosmoHost.StructuredOutputTest do
     assert String.length(reason) <= 500
     assert String.valid?(reason)
     assert is_binary(Jason.encode!(%{"error" => reason}))
+  end
+
+  test "SafeText keeps safe map error detail and collapses unsafe maps" do
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) =~ "boom"
+    assert CosmoHost.SafeText.reason(%{"pid" => self()}) == "tool error"
+    assert CosmoHost.SafeText.reason(["a" | "b"]) |> String.valid?()
+    assert String.length(CosmoHost.SafeText.reason(["a" | "b"])) <= 500
+  end
+
+  test "jsonable does not silently drop entries whose sanitized keys collide" do
+    value = KeptTools.jsonable(%{<<0xFF>> => 1, <<0xFE>> => 2})
+    assert map_size(value) == 2
+    assert Enum.sort(Map.values(value)) == [1, 2]
   end
 
   test "refusals outside the served surface keep the plain refusal contract" do

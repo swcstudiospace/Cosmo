@@ -105,14 +105,16 @@ defmodule CosmoHostWeb.HarnessController do
     # itself, not the generic harness responder below, so no served
     # tool output escapes the envelope through this controller.
     case KeptTools.run(tool, params["args"] || %{}) do
+      # jsonable/1 even for envelopes: a caller bypassing
+      # KeptTools must not crash Jason on unshaped maps.
       {:ok, envelope} when is_map(envelope) ->
-        json(conn, envelope)
+        json(conn, KeptTools.jsonable(envelope))
 
       {:ok, value} ->
         json(conn, %{ok: true, result: KeptTools.jsonable(value)})
 
       {:error, envelope} when is_map(envelope) ->
-        conn |> put_status(422) |> json(envelope)
+        conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
 
       {:error, reason} ->
         conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(reason)})

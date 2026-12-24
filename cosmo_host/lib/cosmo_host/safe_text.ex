@@ -38,6 +38,20 @@ defmodule CosmoHost.SafeText do
     end
   end
 
+  # Plain maps keep bounded diagnostic text (e.g. a served tool's
+  # %{"detail" => ...}) when keys are plain scalars and values
+  # pass the same safe_parts/3 walk as tuple/list reasons;
+  # anything else collapses to "tool error" as before.
+  def reason(reason) when is_map(reason) do
+    safe_map? =
+      Enum.all?(reason, fn {k, v} ->
+        (is_binary(k) or is_atom(k) or is_integer(k)) and
+          match?({:ok, _}, safe_parts(v, 0, @max_parts))
+      end)
+
+    if safe_map?, do: reason |> bounded_inspect() |> String.slice(0, @max_len), else: unsafe(reason)
+  end
+
   def reason(reason) when is_tuple(reason) or is_list(reason) do
     case safe_parts(reason, 0, @max_parts) do
       {:ok, _remaining} -> reason |> bounded_inspect() |> String.slice(0, @max_len)

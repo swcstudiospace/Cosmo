@@ -26,12 +26,15 @@ defmodule CosmoHostWeb.ConnectorController do
   # structured-output hook in KeptTools.run/2 (W4): render the
   # envelope directly. A plain-binary error is a refusal of a name
   # outside the served surface and keeps the refusal shape.
+  # jsonable/1 even here: a caller bypassing KeptTools (mock,
+  # future internal path) must not crash Jason on pid/tuple/
+  # atom-keyed maps instead of getting a rendered response.
   defp respond(conn, {:ok, envelope}) when is_map(envelope) do
-    json(conn, envelope)
+    json(conn, KeptTools.jsonable(envelope))
   end
 
   defp respond(conn, {:error, envelope}) when is_map(envelope) do
-    conn |> put_status(422) |> json(envelope)
+    conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
   end
 
   defp respond(conn, {:ok, value}) do

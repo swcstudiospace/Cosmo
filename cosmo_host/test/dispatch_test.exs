@@ -126,6 +126,28 @@ defmodule CosmoHost.DispatchTest do
 
     assert canonical =~ ~s(<raw>x</raw>)
     refute canonical =~ "<ns:raw>"
+
+    # Local name longer than the short uri must still win
+    # (shortest-component selection inverted this case).
+    assert {:ok, canonical2} =
+             Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
+
+    assert canonical2 =~ ~s(<verylonglocalname>x</verylonglocalname>)
+  end
+
+  test "canonicalize does not corrupt an xml-stylesheet PI as a declaration" do
+    assert {:ok, canonical} =
+             Dispatch.canonicalize(~s(<?xml-stylesheet type="text/xsl" href="x"?><prompt><raw>x</raw></prompt>))
+
+    assert canonical =~ "x"
+    refute canonical =~ "encoding="
+  end
+
+  test "canonicalize fails closed on an unterminated prolog declaration" do
+    xxe = ~s(<!DOCTYPE prompt [<!-- unterminated ]><prompt>&a;</prompt>)
+
+    assert {:error, why} = Dispatch.canonicalize(xxe)
+    assert why =~ "entity forbidden"
   end
 
   test "the event envelope renders non-ASCII payloads" do
