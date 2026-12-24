@@ -424,7 +424,7 @@ defmodule CosmoHost.SafeText do
       Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
       # Relative sensitive paths/filenames (F-6): secret/credentials
       # segments, credential files, dot-env anywhere in a path.
-      Regex.match?(~r/(?:^|[\s"'\(\[=:\/])(?:\.{1,2}\/)?(?:[a-z0-9_.\-]+\/)*(?:secret|credentials?|passwd|shadow|id_rsa|\.env)(?:[^a-z0-9_/\-]|$)/, down) or
+      Regex.match?(~r/(?:\/|\.{1,2}\/)(?:[a-z0-9_.\-]+\/)*(?:secret|credentials?|passwd|shadow|id_rsa|\.env)(?:[^a-z0-9_\/\-]|$)/, down) or
       Regex.match?(~r/(?:^|[\s"'\(\[=:\/])[^\/\s"'\(\]]*\.(?:pem|key|env)(?:[\s"'\)\]]|$)/, down) or
       # Source locations only (F-16): a path-like prefix or a
       # bare source filename with a source extension — host:port

@@ -155,8 +155,15 @@ defmodule CosmoHost.KeptTools do
   def run(tool, args) when tool in @tools do
     # Non-map args are a caller bug: refuse explicitly (enveloped)
     # instead of silently coercing to %{} (F-5).
-    result0 = if is_map(args), do: nil, else: {:error, "tool arguments must be a map"}
-    args = if is_map(args), do: args, else: %{}
+    original_args = args
+
+    {result0, args} =
+      if is_map(args) do
+        {nil, args}
+      else
+        {{:error, "tool arguments must be a map"}, %{}}
+      end
+
     started = System.monotonic_time(:millisecond)
     result = result0 || safe_invoke(fn -> dispatch(tool, args) end)
     elapsed = System.monotonic_time(:millisecond) - started
@@ -165,7 +172,7 @@ defmodule CosmoHost.KeptTools do
 
     # Correlation from the caller's original args (F-16), not the
     # coerced %{} used for a non-map refusal short-circuit.
-    correlation = safe_correlation(result0 && args || if(is_map(args), do: args, else: args))
+    correlation = safe_correlation(original_args)
 
     if Ledger.enabled?() do
       Telemetry.record(safe_tool_text(tool), outcome, "elapsed_ms=#{elapsed}", correlation)

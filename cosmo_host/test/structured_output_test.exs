@@ -945,6 +945,10 @@ defmodule CosmoHost.StructuredOutputTest do
   # ok_envelope?/1 combined accounting, but its bounded walked
   # form is still an envelope-shaped, JSON-safe value controllers
   # render instead of 500ing.
+  # Heavyweight by construction (three ~15MB renders/walks plus a
+  # 16MB Jason encode): the default 60s per-test timeout flakes
+  # under full-suite parallel load on a shared box.
+  @tag timeout: 180_000
   test "near-budget generated envelope walks to a renderable envelope (F-33)" do
     result = %{"v" => String.duplicate("a", 15_000_000)}
     payload = %{"tool" => "x", "ok" => true, "result" => result}
