@@ -7,21 +7,33 @@
 //!
 //! Usage:
 //!   witness_anchor --rpc-url <url> --keypair <solana-keygen json file>
-//!                  [--airdrop-lamports <n>]
+//!                  [--program-id <id>] [--airdrop-lamports <n>]
+//!                  [--expected-genesis <base58 hash>]
 //!
 //! The keypair is throwaway devnet/testnet material living outside the
 //! repo (estate secret discipline); its secret is never printed. The
-//! output is one structured JSON receipt: chain genesis + slot, the
-//! anchor transaction signature, the memo, and the inclusion-proof
+//! output is exactly one structured JSON receipt: chain genesis + slot,
+//! the anchor transaction signature, the memo, and the inclusion-proof
 //! verification result for a sample leaf — all re-fetched from the
-//! chain, not trusted from the send path.
+//! chain, not trusted from the send path. Stdout carries exactly one
+//! JSON object on every path, success or failure (PR #271 F-5).
+//!
+//! The chain is pinned before anything is sent: endpoints this build
+//! knows (Solana devnet, the estate SOON deployment) are checked
+//! against their recorded genesis hashes, and any endpoint can be
+//! pinned explicitly with --expected-genesis (PR #271 F-6). The
+//! fetched anchor transaction must also have been paid for by this
+//! keypair's account — a well-formed memo from anyone else is not an
+//! anchor by this witness (PR #271 F-7).
 
 use std::process::Command;
 use trading_core::ledger::{Account, Ledger, Posting};
 use trading_core::money::Decimal;
 use trading_core::witness::{
-    attestation_leaf_hash, base58_decode, build_signed_anchor_tx_for_program, inclusion_proof,
-    ledger_leaf_hashes, parse_memo, verify_inclusion, Anchor, WitnessSigner, MEMO_PROGRAM_ID,
+    anchor_tx_payer, attestation_leaf_hash, base58_decode, base58_decode_32,
+    build_signed_anchor_tx_for_program, confirmation_error, confirmation_finalized,
+    expected_genesis_for_rpc, inclusion_proof, ledger_leaf_hashes, parse_memo, verify_inclusion,
+    Anchor, WitnessSigner, MEMO_PROGRAM_ID,
 };
 
 fn rpc(url: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
@@ -118,18 +130,27 @@ fn sample_batch() -> Result<(Vec<[u8; 32]>, usize), String> {
 }
 
 fn main() {
-    if let Err(e) = run() {
-        println!("{}", serde_json::json!({"ok": false, "error": e}));
-        std::process::exit(1);
+    // Exactly one JSON object reaches stdout on every path (F-5):
+    // run() prints the receipt itself on the verification path and
+    // reports Ok(false) for a failed verification; only a hard error
+    // (Err) is printed here, as the single error object.
+    match run() {
+        Ok(true) => {}
+        Ok(false) => std::process::exit(1),
+        Err(e) => {
+            println!("{}", serde_json::json!({"ok": false, "error": e}));
+            std::process::exit(1);
+        }
     }
 }
 
-fn run() -> Result<(), String> {
+fn run() -> Result<bool, String> {
     let args: Vec<String> = std::env::args().collect();
     let mut rpc_url: Option<String> = None;
     let mut keypair_path: Option<String> = None;
     let mut program_id: String = MEMO_PROGRAM_ID.to_string();
     let mut airdrop_lamports: u64 = 0;
+    let mut expected_genesis_arg: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -149,6 +170,10 @@ fn run() -> Result<(), String> {
                 airdrop_lamports = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
                 i += 2;
             }
+            "--expected-genesis" => {
+                expected_genesis_arg = args.get(i + 1).cloned();
+                i += 2;
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -163,6 +188,22 @@ fn run() -> Result<(), String> {
     let payer = signer.pubkey();
 
     let genesis = rpc(&rpc_url, "getGenesisHash", serde_json::json!([]))?;
+    let genesis_hash = genesis
+        .as_str()
+        .ok_or("getGenesisHash: no genesis hash in result")?;
+    // Pin the chain before anything is sent (F-6): an explicit
+    // --expected-genesis wins; otherwise a known endpoint is checked
+    // against its recorded genesis. A mismatch means the RPC does not
+    // reach the chain the caller believes it does — refuse to anchor.
+    let expected_genesis =
+        expected_genesis_arg.or_else(|| expected_genesis_for_rpc(&rpc_url).map(str::to_string));
+    if let Some(expected) = &expected_genesis {
+        if genesis_hash != expected {
+            return Err(format!(
+                "genesis mismatch: expected {expected}, RPC reports {genesis_hash} — refusing to anchor to an unpinned chain"
+            ));
+        }
+    }
     let slot_before = rpc(&rpc_url, "getSlot", serde_json::json!([]))?;
 
     if airdrop_lamports > 0 {
@@ -198,18 +239,13 @@ fn run() -> Result<(), String> {
     let bh58 = bh["value"]["blockhash"]
         .as_str()
         .ok_or("getLatestBlockhash: no blockhash")?;
-    let bh_bytes_vec = base58_decode(bh58)?;
-    let mut blockhash = [0u8; 32];
-    blockhash.copy_from_slice(&bh_bytes_vec);
+    // A malformed blockhash from the RPC is an error receipt, never a
+    // panic from copy_from_slice (F-4).
+    let blockhash =
+        base58_decode_32(bh58).map_err(|e| format!("getLatestBlockhash blockhash: {e}"))?;
 
-    let program_bytes_vec = base58_decode(&program_id)?;
-    if program_bytes_vec.len() != 32 {
-        return Err(format!(
-            "--program-id {program_id} does not decode to 32 bytes"
-        ));
-    }
-    let mut program_bytes = [0u8; 32];
-    program_bytes.copy_from_slice(&program_bytes_vec);
+    let program_bytes =
+        base58_decode_32(&program_id).map_err(|e| format!("--program-id {program_id}: {e}"))?;
     let (tx_bytes, signature) =
         build_signed_anchor_tx_for_program(&signer, &blockhash, &memo, &program_bytes)?;
     let sent = rpc(
@@ -224,35 +260,58 @@ fn run() -> Result<(), String> {
         ));
     }
 
-    // Poll for confirmation.
+    // Poll until the transaction is FINALIZED, bounded at 90 polls
+    // (F-2): the read-back below uses finalized commitment, so stopping
+    // at the first non-null status (processed/confirmed) raced it and
+    // produced spurious verification failures.
     let mut status: Option<serde_json::Value> = None;
-    for _ in 0..60 {
+    for _ in 0..90 {
         let st = rpc(
             &rpc_url,
             "getSignatureStatuses",
             serde_json::json!([[signature], {"searchTransactionHistory": true}]),
         )?;
         if let Some(entry) = st["value"].get(0).filter(|v| !v.is_null()) {
-            if entry.get("err").map(|e| !e.is_null()).unwrap_or(false) {
-                return Err(format!(
-                    "anchor transaction failed on-chain: {}",
-                    entry["err"]
-                ));
+            if let Some(err) = confirmation_error(entry) {
+                return Err(format!("anchor transaction failed on-chain: {err}"));
             }
-            status = Some(entry.clone());
-            break;
+            if confirmation_finalized(entry) {
+                status = Some(entry.clone());
+                break;
+            }
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    let status = status.ok_or("anchor transaction not seen within 60s")?;
+    let status = status.ok_or("anchor transaction not finalized within 90s")?;
     let anchor_slot = status["slot"].as_u64().unwrap_or(0);
 
-    // Fetch the transaction back and verify the memo + inclusion proof.
-    let tx = rpc(
-        &rpc_url,
-        "getTransaction",
-        serde_json::json!([signature, {"encoding": "jsonParsed", "commitment": "finalized", "maxSupportedTransactionVersion": 0}]),
-    )?;
+    // Fetch the transaction back and verify the memo + inclusion
+    // proof. Retried (F-2): a just-finalized transaction can lag on
+    // the serving node, so a single read is not proof of absence.
+    let mut tx = serde_json::Value::Null;
+    let mut last_err = String::new();
+    for attempt in 0..10 {
+        match rpc(
+            &rpc_url,
+            "getTransaction",
+            serde_json::json!([signature, {"encoding": "jsonParsed", "commitment": "finalized", "maxSupportedTransactionVersion": 0}]),
+        ) {
+            Ok(v) if !v.is_null() => {
+                tx = v;
+                break;
+            }
+            Ok(_) => last_err = "null result".to_string(),
+            Err(e) => last_err = e,
+        }
+        if attempt < 9 {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+    if tx.is_null() {
+        return Err(format!(
+            "getTransaction: transaction not available after 10 attempts ({last_err})"
+        ));
+    }
     let instructions = tx["transaction"]["message"]["instructions"]
         .as_array()
         .ok_or("getTransaction: no instructions")?;
@@ -292,6 +351,9 @@ fn run() -> Result<(), String> {
     let memo_matches = on_chain_memo == memo;
     let parsed = parse_memo(&on_chain_memo).ok_or("on-chain memo does not parse as a v1 anchor")?;
     let root_matches = parsed.root == anchor.root && parsed.count == anchor.count;
+    // The anchor is only this witness's anchor if this witness paid
+    // for the transaction carrying it (F-7).
+    let payer_matches = anchor_tx_payer(&tx).as_deref() == Some(payer.as_str());
 
     // Inclusion proof for a middle ledger leaf, verified against the
     // anchored root.
@@ -299,13 +361,17 @@ fn run() -> Result<(), String> {
     let proof = inclusion_proof(&leaf_bytes, proof_index)?;
     let proof_ok = verify_inclusion(&leaf_bytes[proof_index], &proof, &anchor.root);
 
+    let genesis_matches = expected_genesis.as_ref().map(|e| e == genesis_hash);
     let receipt = serde_json::json!({
-        "ok": memo_matches && root_matches && proof_ok,
+        "ok": memo_matches && root_matches && proof_ok && payer_matches,
         "rpc_url": rpc_url,
         "anchor_program": program_id,
         "genesis_hash": genesis,
+        "expected_genesis": expected_genesis,
+        "genesis_matches": genesis_matches,
         "slot_before": slot_before,
         "payer": payer,
+        "payer_matches": payer_matches,
         "root_hex": trading_core::witness::hash_hex(&anchor.root),
         "leaf_count": anchor.count,
         "ledger_leaves": ledger_leaves,
@@ -323,10 +389,9 @@ fn run() -> Result<(), String> {
             "verified": proof_ok
         }
     });
+    // The receipt is the one JSON object this run prints (F-5): a
+    // failed verification reports through it (ok: false) and the
+    // process exit code, never through a second error object.
     println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
-    if receipt["ok"].as_bool() == Some(true) {
-        Ok(())
-    } else {
-        Err("verification failed (see receipt)".into())
-    }
+    Ok(receipt["ok"].as_bool() == Some(true))
 }

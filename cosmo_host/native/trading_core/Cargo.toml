@@ -47,3 +47,8 @@ path = "src/bin/witness_anchor.rs"
 name = "iceberg_replay"
 path = "src/bin/iceberg_replay.rs"
 required-features = ["iceberg-replay"]
+
+# For tests/witness_anchor_cli.rs: assert the binary's stdout contract
+# by parsing its output as JSON.
+[dev-dependencies]
+serde_json = { version = "1", features = ["arbitrary_precision"] }
