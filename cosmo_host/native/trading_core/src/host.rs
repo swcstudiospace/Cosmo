@@ -142,11 +142,13 @@ fn origin_name(origin: EvidenceOrigin) -> &'static str {
 }
 
 /// A canonical digest of the exact receipt set an attestation
-/// covers (review round 2, F-3): seq, timestamp, kind, instrument,
-/// strategy and detail of every receipt, in order. The
-/// attestation MAC binds this digest, so an attestation minted
-/// for one receipt set cannot be replayed over another, and
-/// `capture_attested` refuses any set whose digest differs.
+/// covers (review round 2, F-3): EVERY field of every receipt —
+/// seq, timestamp, kind, instrument, strategy, detail,
+/// triggering values and lesson candidate — in order (the
+/// triggering-values/candidate pair joined in round 3, F-8).
+/// The attestation MAC binds this digest, so an attestation
+/// minted for one receipt set cannot be replayed over another,
+/// and `capture_attested` refuses any set whose digest differs.
 fn receipts_digest(receipts: &[HaltReceipt]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"cosmo.trading.run-attestation-receipts/v1");
@@ -159,6 +161,8 @@ fn receipts_digest(receipts: &[HaltReceipt]) -> String {
             receipt.instrument.clone().unwrap_or_default(),
             receipt.strategy_id.clone().unwrap_or_default(),
             receipt.detail.clone(),
+            format!("{:?}", receipt.triggering_values),
+            format!("{:?}", receipt.lesson_candidate),
         ] {
             hasher.update((field.len() as u64).to_be_bytes());
             hasher.update(field.as_bytes());
@@ -318,7 +322,7 @@ impl GateVerifier {
         now_ts: i64,
         policy: LiveGatePolicy,
     ) -> GateDecision {
-        if ledger.keyring().fingerprint() != self.keyring.fingerprint() {
+        if !self.keyring.key_eq(ledger.keyring()) {
             return GateDecision::Refuse {
                 lesson_id: String::new(),
                 reason:
@@ -737,6 +741,30 @@ mod tests {
             1
         );
         assert_eq!(ledger.len(), 1);
+    }
+
+    #[test]
+    fn w5_receipts_digest_covers_every_receipt_field() {
+        // F-8: the digest binds triggering_values and
+        // lesson_candidate too — a receipt set differing only
+        // in either must digest differently.
+        let base = receipt(1, 1_000);
+        let mut with_values = base.clone();
+        with_values
+            .triggering_values
+            .insert("mark_price".to_string(), "42".to_string());
+        assert_ne!(
+            receipts_digest(std::slice::from_ref(&base)),
+            receipts_digest(&[with_values])
+        );
+        let mut with_candidate = base.clone();
+        with_candidate.lesson_candidate = Some(crate::governor::LessonCandidate {
+            instrument: "PLUME".to_string(),
+            detail: "candidate".to_string(),
+            event_ids: vec!["e1".to_string()],
+            recorded_ts: 1_000,
+        });
+        assert_ne!(receipts_digest(&[base]), receipts_digest(&[with_candidate]));
     }
 
     #[test]

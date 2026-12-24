@@ -1132,12 +1132,12 @@
       "sha256": "0b0b38218a2342ea9195908d74f14d6544b736bd2f235873497f2c92ad539d3c"
     },
     {
-      "bytes": 2031,
+      "bytes": 2221,
       "id": "trading/component-status",
       "name": "component-status",
       "pack": "trading",
       "path": "trading/component-status/SKILL.json",
-      "sha256": "6318d4027a5c64ecb558f20d2ec7ead0c22990dafd7a174729e6307c779d9997"
+      "sha256": "c27838c11f06a7c9c8543fa727fb79d5e9272c6b2db54174f02823dd4ddf61b7"
     },
     {
       "bytes": 1827,

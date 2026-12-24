@@ -263,3 +263,90 @@ bound to the receipt set per F-3; (e) F-19/F-22 dispositions
 stand (F-22's bound strengthened by the digest binding);
 (f) docs wording stands. Nothing from addendum 9 remains
 open inside this wave's scope.
+
+## ADDENDUM 2 — review round 2 verdict + round 3 fixes (2026-12-25)
+
+Round 2 verdict on head `6dbb8322`: reviewer 3/5, driver 0/5 —
+2 addressed (F-6, F-7), 13 outstanding. The 13 split into three
+classes, handled differently:
+
+**Class 1 — F-1..F-5 carried with round-1 text (re-verification
+requested).** The verdict lists F-1..F-5 at their round-1 line
+numbers with round-1 descriptions, but head `6dbb8322` contains
+the fixes: F-1 at host.rs `GateVerifier::verify` (source re-bound
+to the verifier's own keyring; pinned by
+`w5_verifier_verifies_under_its_own_keyring_only`, which fails
+against the round-1 code), F-2 in the removed `keyring()`
+accessors, F-3 in the `receipts_digest` MAC binding, F-4 in
+`boolean_field/3`, F-5 in the `string_map_field` key filter.
+The same evidence is posted on the PR as a re-verification
+request. This is the W4 ledger pattern (findings carried across
+heads without re-verification) recurring on this PR; it is
+recorded here so the pin, if it persists, is attributable.
+
+**Class 2 — new findings on the round-2 code, fixed (round 3):**
+
+- **F-8 (major) — digest omitted two receipt fields.**
+  `receipts_digest` now covers EVERY `HaltReceipt` field,
+  including `triggering_values` and `lesson_candidate`.
+  Pinned by `w5_receipts_digest_covers_every_receipt_field`.
+- **F-9 (minor) — custody check compared 64-bit fingerprints.**
+  `GateVerifier::gate` now compares the full 32-byte keys via
+  the crate-internal `LessonKeyring::key_eq`; the truncated
+  fingerprint is report-only again.
+- **F-10 (minor) — malformed sub-snapshots crashed.**
+  `Reports` now routes `:status`/`:risk` through `map_field/2`
+  and `:backtests`/`:lessons` through `list_field/2`: an
+  explicit nil or non-map/list degrades to the empty snapshot.
+  Pinned by the new Reports test.
+- **F-11 (minor) — component-status SKILL.json predated the
+  ruling.** Its summary and failure-mode table now state the
+  2026-12-25 `paper_only` ruling; manifest regenerated
+  (144 entries).
+- **F-13 (minor) — posture/policy strings passed through.**
+  `key_source`, `live_gate_policy` and `key_fingerprint` now
+  render from allowlists/shape checks: unknown source →
+  `dev_default` (safe direction), unknown policy → the ruled
+  `paper_only`, fingerprint only as 16 lowercase hex or empty.
+  Pinned by the new Reports test.
+
+**Class 3 — dispositioned, not code-changed:**
+
+- **F-12 (minor) — the in-crate primitives `capture_into` /
+  `lesson_gate` remain public and dev-key-tolerant.** By
+  design: they are the crate's exam/test composition surface
+  (§7 exams run under the labelled dev key — W4's documented
+  posture, merged in PR #255). The host-facing seam is where
+  the refusal lives: `capture_attested`, `live_gate` and
+  `GateVerifier` — the paths a host integration calls — all
+  refuse under the dev-default key (F-7 fix). Making the
+  primitives refuse would break the exam composition and the
+  W2–W4 suites without changing any host-reachable behaviour.
+- **F-14 (minor) — the custody split is API-only over one
+  symmetric key; `ProvisionedKeyring::keyring()` is pub.**
+  The same-key limit is HMAC-inherent and was declared in the
+  W5 receipt before review: verify and mint are the same key
+  by construction; the split is a custody/API boundary inside
+  the host process, and a separate custodian process is a
+  deployment act. `ProvisionedKeyring::keyring()` is the
+  provisioning act's output — the host needs the keyring to
+  construct the ledger; what round 2 removed is every
+  accessor DOWNSTREAM of the split (GateVerifier and
+  MintAuthority now expose `fingerprint()` only).
+- **F-15 (minor) — provisioning accepts any ≥16-byte secret.**
+  `from_secret` enforces the 16-byte floor and the posture
+  detects the exact dev default; entropy quality of a
+  host-supplied secret is the host's provisioning act (the
+  same owner/host act as carry (a)) — a crate cannot measure
+  the entropy of a secret it is handed. No code change;
+  recorded as a known boundary.
+
+**Verification (this worktree, Texas, round 3):** cargo
+**156 lib + 3 bin passed** (+1 F-8 test), clippy clean,
+rustfmt clean on host.rs/learning.rs; mix Reports **9 passed**
+(+2), full host suite re-run for this head (count in the PR
+record). Leverage pass for the round-2 head: `qua_gates_run`
+ok:true (production tree: mix 731 passed, all cargo legs
+exit 0), `qua_secret_scan` zero findings,
+`qua_supply_chain_check` ok, `lead_roster_status` 5
+connections alive / 1,700 continuum receipts.

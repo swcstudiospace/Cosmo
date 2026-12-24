@@ -54,6 +54,41 @@ defmodule CosmoHost.Trading.ReportsTest do
     assert envelope["result"]["key_posture"]["is_dev_default"] == true
   end
 
+  test "malformed sub-snapshots degrade instead of crashing" do
+    envelope = Reports.component_status(%{status: nil})
+    assert_envelope(envelope, "trading_component_status")
+    assert envelope["result"]["key_posture"]["is_dev_default"] == true
+
+    envelope = Reports.risk_report(%{risk: nil})
+    assert_envelope(envelope, "trading_risk_report")
+    assert envelope["result"]["receipts_by_kind"] == %{}
+  end
+
+  test "posture and policy strings render from allowlists" do
+    envelope =
+      Reports.component_status(%{
+        status: %{
+          key_source: "bogus_source",
+          key_fingerprint: "not-a-fingerprint!",
+          live_gate_policy: "bogus_policy"
+        }
+      })
+
+    assert_envelope(envelope, "trading_component_status")
+    assert envelope["result"]["key_posture"]["source"] == "dev_default"
+    assert envelope["result"]["key_posture"]["fingerprint"] == ""
+    assert envelope["result"]["live_gate_policy"] == "paper_only"
+
+    # A true-shaped fingerprint and an explicit undecided pass.
+    envelope =
+      Reports.component_status(%{
+        status: %{key_fingerprint: "0123456789abcdef", live_gate_policy: "undecided"}
+      })
+
+    assert envelope["result"]["key_posture"]["fingerprint"] == "0123456789abcdef"
+    assert envelope["result"]["live_gate_policy"] == "undecided"
+  end
+
   test "risk_report drops malformed receipt-kind keys instead of raising" do
     snapshot = %{risk: %{receipts_by_kind: %{{:tuple, 1} => 9, "source_disagreement" => 4}}}
 

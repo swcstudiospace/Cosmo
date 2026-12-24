@@ -36,17 +36,17 @@ defmodule CosmoHost.Trading.Reports do
   lesson count and halt state, from the snapshot's `:status` map.
   """
   def component_status(snapshot) when is_map(snapshot) do
-    status = Map.get(snapshot, :status, %{})
+    status = map_field(snapshot, :status)
 
     envelop(:component_status, %{
       "surface" => "component_status",
       "mode" => "paper",
       "key_posture" => %{
-        "source" => string_field(status, :key_source, "dev_default"),
-        "fingerprint" => string_field(status, :key_fingerprint, ""),
+        "source" => source_field(status),
+        "fingerprint" => fingerprint_field(status),
         "is_dev_default" => boolean_field(status, :key_is_dev_default, true)
       },
-      "live_gate_policy" => string_field(status, :live_gate_policy, "paper_only"),
+      "live_gate_policy" => policy_field(status),
       "lessons" => integer_field(status, :lessons, 0),
       "halts_active" => integer_field(status, :halts_active, 0)
     })
@@ -58,7 +58,7 @@ defmodule CosmoHost.Trading.Reports do
   from the snapshot's `:risk` map.
   """
   def risk_report(snapshot) when is_map(snapshot) do
-    risk = Map.get(snapshot, :risk, %{})
+    risk = map_field(snapshot, :risk)
 
     envelop(:risk_report, %{
       "surface" => "risk_report",
@@ -82,7 +82,7 @@ defmodule CosmoHost.Trading.Reports do
   def backtest_results(snapshot) when is_map(snapshot) do
     runs =
       snapshot
-      |> Map.get(:backtests, [])
+      |> list_field(:backtests)
       |> Enum.filter(&is_map/1)
       |> Enum.map(fn run ->
         %{
@@ -110,7 +110,7 @@ defmodule CosmoHost.Trading.Reports do
   def lessons_list(snapshot) when is_map(snapshot) do
     lessons =
       snapshot
-      |> Map.get(:lessons, [])
+      |> list_field(:lessons)
       |> Enum.filter(&is_map/1)
       |> Enum.map(fn lesson ->
         %{
@@ -161,6 +161,57 @@ defmodule CosmoHost.Trading.Reports do
     case Map.get(map, key) do
       value when is_binary(value) -> value
       _ -> default
+    end
+  end
+
+  # A sub-snapshot is used only when it IS a map: an explicit
+  # nil (or any non-map) degrades to the empty snapshot instead
+  # of crashing the surface (review round 3, F-10). Same shape
+  # for list fields.
+  defp map_field(map, key) do
+    case Map.get(map, key) do
+      value when is_map(value) -> value
+      _ -> %{}
+    end
+  end
+
+  defp list_field(map, key) do
+    case Map.get(map, key) do
+      value when is_list(value) -> value
+      _ -> []
+    end
+  end
+
+  # Posture/policy strings are rendered from allowlists, never
+  # passed through verbatim (review round 3, F-13): an unknown
+  # key source reports as the dev default (the safe direction),
+  # an unknown policy reports as the ruled default, and a
+  # fingerprint renders only in its true shape (16 lowercase
+  # hex chars) or not at all.
+  @key_sources ~w(dev_default secret_file secret_env)
+  @gate_policies ~w(paper_only trust_all undecided)
+
+  defp source_field(status) do
+    case Map.get(status, :key_source) do
+      value when is_binary(value) and value in @key_sources -> value
+      _ -> "dev_default"
+    end
+  end
+
+  defp policy_field(status) do
+    case Map.get(status, :live_gate_policy) do
+      value when is_binary(value) and value in @gate_policies -> value
+      _ -> "paper_only"
+    end
+  end
+
+  defp fingerprint_field(status) do
+    case Map.get(status, :key_fingerprint) do
+      value when is_binary(value) ->
+        if value =~ ~r/\A[0-9a-f]{16}\z/, do: value, else: ""
+
+      _ ->
+        ""
     end
   end
 

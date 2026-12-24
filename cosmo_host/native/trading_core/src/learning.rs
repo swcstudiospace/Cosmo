@@ -173,6 +173,18 @@ impl LessonKeyring {
         self.key == Self::dev_default().key
     }
 
+    /// True when `other` holds the same key, compared over the
+    /// full 32 bytes. Crate-internal: custody comparisons must
+    /// never rely on the truncated public fingerprint
+    /// (review round 2, F-9).
+    pub(crate) fn key_eq(&self, other: &Self) -> bool {
+        self.key
+            .iter()
+            .zip(other.key.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+    }
+
     /// A non-secret identifier for this keyring: the first 16 hex
     /// chars of a domain-separated SHA-256 over the derived key.
     /// Lets the host report WHICH key is provisioned (and detect
