@@ -470,7 +470,7 @@ defmodule CosmoHost.SafeText do
   defp integer_bit_length(0), do: 1
 
   defp integer_bit_length(n) do
-    bin = :erlang.binary_encode_unsigned(n)
+    bin = :binary.encode_unsigned(n)
     <<first::8, _rest::binary>> = bin
     (byte_size(bin) - 1) * 8 + small_bit_length(first)
   end

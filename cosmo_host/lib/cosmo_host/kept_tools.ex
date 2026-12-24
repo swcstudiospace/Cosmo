@@ -79,6 +79,13 @@ defmodule CosmoHost.KeptTools do
   # shortcut must not bypass it, so the predicates below charge
   # every binary (tool/result leaves and keys/error/xml) against it.
   @jsonable_max_bytes 16_000_000
+  # Absolute per-integer digit cap (F-28): beyond it an integer
+  # collapses by magnitude even when the shared byte budget would
+  # allow it — materialising tens of thousands of digits into both
+  # twins is never a faithful rendering. Above the F-8 pin (a
+  # 2_501-digit integer keeps its numeric type), below the F-28
+  # pin (a 20_001-digit integer collapses).
+  @jsonable_max_integer_digits 10_000
 
   @doc "True only for the exact success envelope `%{\"tool\", \"ok\" => true, \"result\", \"xml\"}`."
   def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = envelope)
@@ -496,7 +503,10 @@ defmodule CosmoHost.KeptTools do
 
   defp strict_json_node(value, _d, {nodes, bytes}) when is_integer(value) do
     cost = div(integer_bit_length(abs(value)) * 30103, 100_000) + 1
-    if cost <= bytes, do: {:ok, {nodes - 1, bytes - cost}}, else: :error
+
+    if cost <= bytes and cost <= @jsonable_max_integer_digits,
+      do: {:ok, {nodes - 1, bytes - cost}},
+      else: :error
   end
 
   # Charge the actual encoded lengths jsonable_bounded charges, so
@@ -768,7 +778,7 @@ defmodule CosmoHost.KeptTools do
   defp jsonable_bounded(value, _depth, nodes, bytes) when is_integer(value) do
     # Preserve numeric type within the shared byte budget (F-8):
     # refuse-by-magnitude only beyond it, matching Dispatch.
-    if integer_cost(value) > bytes do
+    if integer_cost(value) > bytes or integer_cost(value) > @jsonable_max_integer_digits do
       collapsed(nodes, bytes)
     else
       {value, nodes - 1, bytes - integer_cost(value)}
@@ -899,7 +909,7 @@ defmodule CosmoHost.KeptTools do
   defp integer_bit_length(0), do: 1
 
   defp integer_bit_length(n) do
-    bin = :erlang.binary_encode_unsigned(n)
+    bin = :binary.encode_unsigned(n)
     <<first::8, _rest::binary>> = bin
     (byte_size(bin) - 1) * 8 + small_bit_length(first)
   end
