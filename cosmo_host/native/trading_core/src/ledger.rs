@@ -1,0 +1,154 @@
+//! The paper PnL ledger: double-entry-style postings for every fill.
+//!
+//! Every broker transaction posts a set of signed account deltas (in the
+//! quote currency) that sum to exactly zero — cash, inventory at cost,
+//! fee expense, and realised PnL as the balancing equity account. The
+//! ledger is append-only and sequence-numbered, so a run's fills can be
+//! replayed against it entry by entry.
+
+use crate::money::Decimal;
+use serde::{Deserialize, Serialize};
+
+/// Ledger accounts. Amounts are signed balance deltas in quote currency:
+/// assets/expenses move positive when they grow, cash moves by what it
+/// actually gains or loses, and `RealizedPnl` is the equity account that
+/// balances each transaction (negative when profit is realised).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Account {
+    Cash,
+    Inventory,
+    FeeExpense,
+    RealizedPnl,
+}
+
+/// One posting line.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedgerEntry {
+    pub sequence: u64,
+    pub transaction_id: String,
+    pub account: Account,
+    pub amount: Decimal,
+    pub instrument: Option<String>,
+    /// The fill (or other evidence) this posting belongs to.
+    pub reference: String,
+}
+
+/// An append-only ledger whose transactions must balance to zero.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ledger {
+    pub entries: Vec<LedgerEntry>,
+    next_sequence: u64,
+}
+
+/// A posting as supplied by the broker, before sequencing.
+pub struct Posting {
+    pub account: Account,
+    pub amount: Decimal,
+    pub instrument: Option<String>,
+}
+
+impl Ledger {
+    pub fn new() -> Self {
+        Ledger {
+            entries: Vec::new(),
+            next_sequence: 1,
+        }
+    }
+
+    /// Append one balanced transaction. Rejects an unbalanced set: the
+    /// ledger never records a transaction that creates or destroys value
+    /// on paper.
+    pub fn append_transaction(
+        &mut self,
+        transaction_id: &str,
+        reference: &str,
+        postings: Vec<Posting>,
+    ) -> Result<(), String> {
+        let mut sum = Decimal::ZERO;
+        for posting in &postings {
+            sum = sum.checked_add(posting.amount)?;
+        }
+        if !sum.is_zero() {
+            return Err(format!(
+                "unbalanced ledger transaction {transaction_id}: postings sum to {sum}"
+            ));
+        }
+        for posting in postings {
+            let sequence = self.next_sequence;
+            self.next_sequence += 1;
+            self.entries.push(LedgerEntry {
+                sequence,
+                transaction_id: transaction_id.to_string(),
+                account: posting.account,
+                amount: posting.amount,
+                instrument: posting.instrument,
+                reference: reference.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Sum of every posting — must be zero for a well-formed ledger.
+    pub fn trial_balance(&self) -> Result<Decimal, String> {
+        let mut sum = Decimal::ZERO;
+        for entry in &self.entries {
+            sum = sum.checked_add(entry.amount)?;
+        }
+        Ok(sum)
+    }
+
+    /// Current balance of one account (sum of its postings).
+    pub fn account_balance(&self, account: Account) -> Result<Decimal, String> {
+        let mut sum = Decimal::ZERO;
+        for entry in self.entries.iter().filter(|e| e.account == account) {
+            sum = sum.checked_add(entry.amount)?;
+        }
+        Ok(sum)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn posting(account: Account, amount: &str) -> Posting {
+        Posting {
+            account,
+            amount: Decimal::parse(amount).unwrap(),
+            instrument: None,
+        }
+    }
+
+    #[test]
+    fn balanced_transaction_appends_and_sums_zero() {
+        let mut ledger = Ledger::new();
+        ledger
+            .append_transaction(
+                "tx-1",
+                "fill-1",
+                vec![
+                    posting(Account::Cash, "-100.25"),
+                    posting(Account::Inventory, "100"),
+                    posting(Account::FeeExpense, "0.25"),
+                ],
+            )
+            .unwrap();
+        assert_eq!(ledger.entries.len(), 3);
+        assert_eq!(ledger.trial_balance().unwrap(), Decimal::ZERO);
+        assert_eq!(
+            ledger.account_balance(Account::Cash).unwrap().to_string(),
+            "-100.25"
+        );
+    }
+
+    #[test]
+    fn unbalanced_transaction_is_rejected_atomically() {
+        let mut ledger = Ledger::new();
+        let err = ledger
+            .append_transaction("tx-1", "fill-1", vec![posting(Account::Cash, "-1")])
+            .unwrap_err();
+        assert!(err.contains("unbalanced"), "got: {err}");
+        assert!(ledger.entries.is_empty());
+    }
+}

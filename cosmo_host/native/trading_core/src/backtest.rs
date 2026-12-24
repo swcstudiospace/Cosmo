@@ -1,0 +1,444 @@
+//! The backtest engine: deterministic, event-driven replay.
+//!
+//! The engine consumes W1 `MarketEvent`s, extracts the price ticks for
+//! one instrument in canonical order, and runs a moving-average
+//! crossover strategy over them. Two laws keep the replay honest:
+//!
+//! - **No lookahead.** A signal computed at tick *i* executes at tick
+//!   *i + latency_events* (latency at least 1), priced from that later
+//!   tick. A strategy can never trade on the price that told it to trade.
+//! - **Reproducibility.** The result carries the SHA-256 of the input
+//!   archive (W1 canonical form) and a run hash over the spec, the
+//!   outcomes, and the final report. Same inputs ⇒ same hash, twice —
+//!   that is W2's acceptance test, and it is in the test suite below.
+//!
+//! Costs are the broker's: fee and slippage models from `BrokerConfig`.
+//! Risk governance is not applied here — W3's governor will sit between
+//! intent and broker; W2 proves the engine and the broker first.
+
+use crate::archive::{build_archive, sha256_hex};
+use crate::broker::{
+    BrokerConfig, Fill, OrderIntent, OrderRejection, PaperBroker, PortfolioReport, Side,
+};
+use crate::event::{EventKind, MarketEvent};
+use crate::money::Decimal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// A moving-average crossover strategy specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BacktestSpec {
+    pub strategy_id: String,
+    pub instrument: String,
+    pub short_window: usize,
+    pub long_window: usize,
+    /// Fixed order size, in units of the instrument.
+    pub order_quantity: Decimal,
+    pub initial_cash: Decimal,
+    pub fee_bps: u32,
+    pub slippage_bps: u32,
+    /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
+    pub latency_events: usize,
+}
+
+impl BacktestSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.strategy_id.is_empty() {
+            return Err("strategy_id must not be empty".to_string());
+        }
+        if self.instrument.is_empty() {
+            return Err("instrument must not be empty".to_string());
+        }
+        if self.short_window == 0 || self.long_window == 0 {
+            return Err("moving-average windows must be positive".to_string());
+        }
+        if self.short_window >= self.long_window {
+            return Err("short_window must be smaller than long_window".to_string());
+        }
+        if !self.order_quantity.is_positive() {
+            return Err("order_quantity must be positive".to_string());
+        }
+        if !self.initial_cash.is_positive() {
+            return Err("initial_cash must be positive".to_string());
+        }
+        if self.latency_events == 0 {
+            return Err(
+                "latency_events must be at least 1: execution is next-tick at the earliest"
+                    .to_string(),
+            );
+        }
+        BrokerConfig {
+            fee_bps: self.fee_bps,
+            slippage_bps: self.slippage_bps,
+        }
+        .validate()
+    }
+}
+
+/// What became of one order intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderStatus {
+    Filled,
+    Rejected,
+    Expired,
+}
+
+/// The recorded fate of one intent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderOutcome {
+    pub intent: OrderIntent,
+    pub status: OrderStatus,
+    pub fill: Option<Fill>,
+    pub rejection: Option<OrderRejection>,
+    /// For expired orders: why no execution tick arrived.
+    pub note: Option<String>,
+}
+
+/// Portfolio value at one tick, after any fills priced from that tick.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EquityPoint {
+    pub event_id: String,
+    pub event_ts: i64,
+    pub cash: Decimal,
+    pub equity: Decimal,
+}
+
+/// The full, hashable result of one replay.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BacktestResult {
+    pub strategy_id: String,
+    pub instrument: String,
+    /// SHA-256 of the canonical W1 archive of the *entire* input set.
+    pub input_archive_sha256: String,
+    pub ticks_considered: usize,
+    pub outcomes: Vec<OrderOutcome>,
+    pub fills: Vec<Fill>,
+    pub final_report: PortfolioReport,
+    pub equity_curve: Vec<EquityPoint>,
+    /// SHA-256 over the canonical serialisation of spec + input hash +
+    /// outcomes + fills + final report + equity curve.
+    pub run_hash: String,
+}
+
+struct Pending {
+    outcome_index: usize,
+    intent: OrderIntent,
+    execute_at: usize,
+}
+
+fn average(prices: &[Decimal]) -> Result<Decimal, String> {
+    let mut sum = Decimal::ZERO;
+    for price in prices {
+        sum = sum.checked_add(*price)?;
+    }
+    sum.div_u64(prices.len() as u64)
+}
+
+/// Run one backtest. Pure: no clock, no IO, no randomness.
+pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<BacktestResult, String> {
+    spec.validate()?;
+
+    // Input provenance: hash the whole input set in W1 canonical form.
+    let (_, manifest) = build_archive(events.to_vec());
+    let input_archive_sha256 = manifest.sha256;
+
+    // Extract this instrument's price ticks in canonical event order.
+    let mut ordered = events.to_vec();
+    crate::archive::canonical_order(&mut ordered);
+    let mut ticks: Vec<MarketEvent> = Vec::new();
+    for event in ordered {
+        if event.kind != EventKind::PriceTick || event.instrument != spec.instrument {
+            continue;
+        }
+        let price = event
+            .price
+            .as_ref()
+            .ok_or_else(|| format!("price tick {} carries no price payload", event.event_id))?;
+        if price.quote != "USD" {
+            return Err(format!(
+                "price tick {} is quoted in {}, but the paper book is USD",
+                event.event_id, price.quote
+            ));
+        }
+        Decimal::parse(&price.price)?;
+        ticks.push(event);
+    }
+
+    let mut broker = PaperBroker::new(
+        BrokerConfig {
+            fee_bps: spec.fee_bps,
+            slippage_bps: spec.slippage_bps,
+        },
+        spec.initial_cash,
+    )?;
+
+    let mut prices: Vec<Decimal> = Vec::new();
+    let mut latest_prices: BTreeMap<String, Decimal> = BTreeMap::new();
+    let mut outcomes: Vec<Option<OrderOutcome>> = Vec::new();
+    let mut pending: Vec<Pending> = Vec::new();
+    let mut fills: Vec<Fill> = Vec::new();
+    let mut equity_curve: Vec<EquityPoint> = Vec::new();
+    let mut previous_diff: Option<Decimal> = None;
+    let mut order_seq = 0u64;
+
+    for (index, tick) in ticks.iter().enumerate() {
+        // 1. Execute everything scheduled for this tick, priced from it.
+        let mut still_pending = Vec::new();
+        for item in pending.drain(..) {
+            if item.execute_at == index {
+                match broker.execute(&item.intent, tick) {
+                    Ok(fill) => {
+                        fills.push(fill.clone());
+                        outcomes[item.outcome_index] = Some(OrderOutcome {
+                            intent: item.intent,
+                            status: OrderStatus::Filled,
+                            fill: Some(fill),
+                            rejection: None,
+                            note: None,
+                        });
+                    }
+                    Err(rejection) => {
+                        outcomes[item.outcome_index] = Some(OrderOutcome {
+                            intent: item.intent,
+                            status: OrderStatus::Rejected,
+                            fill: None,
+                            rejection: Some(rejection),
+                            note: None,
+                        });
+                    }
+                }
+            } else {
+                still_pending.push(item);
+            }
+        }
+        pending = still_pending;
+
+        // 2. Observe the price and evaluate the crossover signal.
+        let price = Decimal::parse(&tick.price.as_ref().expect("validated above").price)?;
+        prices.push(price);
+        latest_prices.insert(spec.instrument.clone(), price);
+
+        if prices.len() >= spec.long_window {
+            let short = average(&prices[prices.len() - spec.short_window..])?;
+            let long = average(&prices[prices.len() - spec.long_window..])?;
+            let diff = short.checked_sub(long)?;
+            if let Some(previous) = previous_diff {
+                let crossed_up =
+                    (previous.is_zero() || previous < Decimal::ZERO) && diff.is_positive();
+                let crossed_down =
+                    (previous.is_zero() || previous > Decimal::ZERO) && diff < Decimal::ZERO;
+                if crossed_up || crossed_down {
+                    order_seq += 1;
+                    let (side, reason) = if crossed_up {
+                        (Side::Buy, "sma_crossover_up")
+                    } else {
+                        (Side::Sell, "sma_crossover_down")
+                    };
+                    let intent = OrderIntent {
+                        order_id: format!("order-{order_seq}"),
+                        strategy_id: spec.strategy_id.clone(),
+                        instrument: spec.instrument.clone(),
+                        side,
+                        quantity: spec.order_quantity,
+                        signal_event_id: tick.event_id.clone(),
+                        signal_ts: tick.event_ts,
+                        reason: reason.to_string(),
+                    };
+                    outcomes.push(None);
+                    pending.push(Pending {
+                        outcome_index: outcomes.len() - 1,
+                        intent,
+                        execute_at: index + spec.latency_events,
+                    });
+                }
+            }
+            previous_diff = Some(diff);
+        }
+
+        // 3. Mark to market at this tick.
+        let report = broker.report(&latest_prices)?;
+        equity_curve.push(EquityPoint {
+            event_id: tick.event_id.clone(),
+            event_ts: tick.event_ts,
+            cash: report.cash,
+            equity: report.equity,
+        });
+    }
+
+    // Orders whose execution tick never arrived expire, recorded.
+    for item in pending.drain(..) {
+        outcomes[item.outcome_index] = Some(OrderOutcome {
+            intent: item.intent,
+            status: OrderStatus::Expired,
+            fill: None,
+            rejection: None,
+            note: Some(
+                "no execution tick arrived within the replay window (latency unmet)".to_string(),
+            ),
+        });
+    }
+    let outcomes: Vec<OrderOutcome> = outcomes
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or("internal error: an order outcome was never resolved")?;
+
+    let final_report = broker.report(&latest_prices).or_else(|_| {
+        // No ticks at all (or no position): report against an empty
+        // price map; a held position without a price is an error above.
+        broker.report(&BTreeMap::new())
+    })?;
+
+    let canonical = serde_json::json!({
+        "spec": spec,
+        "input_archive_sha256": input_archive_sha256,
+        "ticks_considered": ticks.len(),
+        "outcomes": outcomes,
+        "fills": fills,
+        "final_report": final_report,
+        "equity_curve": equity_curve,
+    });
+    let run_hash =
+        sha256_hex(&serde_json::to_string(&canonical).expect("result serialisation is infallible"));
+
+    Ok(BacktestResult {
+        strategy_id: spec.strategy_id.clone(),
+        instrument: spec.instrument.clone(),
+        input_archive_sha256,
+        ticks_considered: ticks.len(),
+        outcomes,
+        fills,
+        final_report,
+        equity_curve,
+        run_hash,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::PriceData;
+
+    fn tick(price: &str, ts: i64) -> MarketEvent {
+        MarketEvent::price_tick(
+            "dia",
+            "ethereum",
+            "PLUME",
+            ts,
+            10_000,
+            PriceData {
+                price: price.to_string(),
+                quote: "USD".to_string(),
+                expo: None,
+                volume_24h: None,
+            },
+            ts,
+        )
+    }
+
+    fn spec() -> BacktestSpec {
+        BacktestSpec {
+            strategy_id: "sma-demo".to_string(),
+            instrument: "PLUME".to_string(),
+            short_window: 2,
+            long_window: 3,
+            order_quantity: Decimal::parse("100").unwrap(),
+            initial_cash: Decimal::parse("100000").unwrap(),
+            fee_bps: 10,
+            slippage_bps: 0,
+            latency_events: 1,
+        }
+    }
+
+    /// A price path that falls, then rises hard (crossover up), then
+    /// falls hard (crossover down): one buy and one sell.
+    fn worked_example_events() -> Vec<MarketEvent> {
+        let prices = ["10", "9", "8", "12", "14", "15", "14", "13", "16"];
+        prices
+            .iter()
+            .enumerate()
+            .map(|(i, p)| tick(p, 100 + i as i64))
+            .collect()
+    }
+
+    #[test]
+    fn worked_example_plume_end_to_end() {
+        let result = run_backtest(&worked_example_events(), &spec()).unwrap();
+        assert_eq!(result.ticks_considered, 9);
+        assert_eq!(
+            result.fills.len(),
+            2,
+            "expected one buy and one sell: {:?}",
+            result.outcomes
+        );
+        assert_eq!(result.fills[0].side, Side::Buy);
+        assert_eq!(result.fills[1].side, Side::Sell);
+        assert!(result.final_report.positions.is_empty());
+        assert!(result.final_report.realized_pnl.is_positive());
+        assert_eq!(result.final_report.total_fees.to_string(), "3");
+        // Buy: signal at 12 (ts 103), executed next tick at 14 (ts 104).
+        assert_eq!(result.fills[0].signal_ts, 103);
+        assert_eq!(result.fills[0].execution_ts, 104);
+        assert_eq!(result.fills[0].execution_price.to_string(), "14");
+    }
+
+    #[test]
+    fn reproducibility_same_inputs_same_hash_twice() {
+        let events = worked_example_events();
+        let first = run_backtest(&events, &spec()).unwrap();
+        let second = run_backtest(&events, &spec()).unwrap();
+        assert_eq!(first.run_hash, second.run_hash);
+        assert_eq!(first, second);
+        // Input order must not matter: the engine canonicalises.
+        let mut shuffled = events.clone();
+        shuffled.reverse();
+        let third = run_backtest(&shuffled, &spec()).unwrap();
+        assert_eq!(first.run_hash, third.run_hash);
+    }
+
+    #[test]
+    fn no_lookahead_execution_uses_a_later_tick() {
+        let result = run_backtest(&worked_example_events(), &spec()).unwrap();
+        for fill in &result.fills {
+            assert!(
+                fill.execution_ts > fill.signal_ts,
+                "fill {} executed at its signal tick",
+                fill.fill_id
+            );
+            assert_ne!(fill.execution_event_id, fill.signal_event_id);
+        }
+    }
+
+    #[test]
+    fn order_at_the_final_tick_expires_and_is_recorded() {
+        // The crossover up lands on the last tick, so no execution tick follows.
+        let events: Vec<MarketEvent> = ["10", "9", "8", "12"]
+            .iter()
+            .enumerate()
+            .map(|(i, p)| tick(p, 200 + i as i64))
+            .collect();
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert_eq!(result.outcomes.len(), 1);
+        assert_eq!(result.outcomes[0].status, OrderStatus::Expired);
+        assert!(result.fills.is_empty());
+    }
+
+    #[test]
+    fn invalid_specs_are_rejected() {
+        let mut bad = spec();
+        bad.latency_events = 0;
+        assert!(run_backtest(&worked_example_events(), &bad).is_err());
+        let mut bad = spec();
+        bad.short_window = 3;
+        bad.long_window = 3;
+        assert!(run_backtest(&worked_example_events(), &bad).is_err());
+    }
+
+    #[test]
+    fn non_usd_ticks_are_rejected() {
+        let mut event = tick("10", 1);
+        event.price.as_mut().unwrap().quote = "EUR".to_string();
+        let err = run_backtest(&[event], &spec()).unwrap_err();
+        assert!(err.contains("quoted in EUR"), "got: {err}");
+    }
+}

@@ -1,0 +1,601 @@
+//! The paper broker: order intent → simulated fill → ledger postings.
+//!
+//! Paper only. The broker holds no keys and talks to no venue; a fill is
+//! priced from the execution tick supplied by the backtest engine, moved
+//! adversely by the configured slippage model, and charged the configured
+//! fee. Sells cannot exceed the held position (no shorting in the paper
+//! MVP) and buys cannot exceed the paper cash. Every fill posts a
+//! balanced transaction to the PnL ledger.
+//!
+//! Risk limits (position caps, loss halts, kill switches) are **not**
+//! enforced here — that is W3's Risk Governor, the only module allowed
+//! to say NO on risk grounds. This broker enforces only arithmetic
+//! reality: you cannot spend cash you do not have or sell units you do
+//! not hold.
+
+use crate::event::{EventKind, MarketEvent};
+use crate::ledger::{Account, Ledger, Posting};
+use crate::money::Decimal;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Buy or sell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+/// A strategy's request to trade, stamped with the signal evidence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderIntent {
+    pub order_id: String,
+    pub strategy_id: String,
+    pub instrument: String,
+    pub side: Side,
+    pub quantity: Decimal,
+    /// The price tick that produced the signal.
+    pub signal_event_id: String,
+    pub signal_ts: i64,
+    /// Why the strategy asked (e.g. `sma_crossover_up`).
+    pub reason: String,
+}
+
+/// Cost model for simulated fills, in basis points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokerConfig {
+    pub fee_bps: u32,
+    pub slippage_bps: u32,
+}
+
+impl BrokerConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.fee_bps > 10_000 {
+            return Err("fee_bps cannot exceed 10000".to_string());
+        }
+        if self.slippage_bps >= 10_000 {
+            return Err("slippage_bps must be below 10000".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Why an order did not fill.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderRejection {
+    pub code: String,
+    pub message: String,
+}
+
+/// A simulated fill, with full provenance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fill {
+    pub fill_id: String,
+    pub order_id: String,
+    pub strategy_id: String,
+    pub instrument: String,
+    pub side: Side,
+    pub quantity: Decimal,
+    pub signal_event_id: String,
+    /// The tick the fill was priced from (always *after* the signal tick:
+    /// the engine enforces next-tick execution, never lookahead).
+    pub execution_event_id: String,
+    pub signal_ts: i64,
+    pub execution_ts: i64,
+    /// Slippage-adjusted execution price.
+    pub execution_price: Decimal,
+    pub notional: Decimal,
+    pub fee: Decimal,
+    /// Realised PnL closed by this fill (sells only): gross trading PnL,
+    /// `notional - cost basis removed`. Fees are *not* netted here — they
+    /// are expensed separately (see `total_fees` and the ledger's
+    /// FeeExpense account), so net PnL is `realized_pnl - total_fees`.
+    pub realized_pnl: Decimal,
+    pub cash_after: Decimal,
+    pub position_after: Decimal,
+    pub ledger_transaction_id: String,
+}
+
+/// An open paper position at average cost.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    pub quantity: Decimal,
+    /// Total cost basis of the held quantity (excluding fees).
+    pub cost_basis: Decimal,
+}
+
+impl Position {
+    pub fn average_cost(&self) -> Result<Decimal, String> {
+        if self.quantity.is_zero() {
+            return Ok(Decimal::ZERO);
+        }
+        // average = cost_basis * 1 / quantity, on scaled integers.
+        Decimal::proportional(self.cost_basis, Decimal::from_i64(1), self.quantity)
+    }
+}
+
+/// One position, marked to a latest price.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PositionReport {
+    pub instrument: String,
+    pub quantity: Decimal,
+    pub average_cost: Decimal,
+    pub cost_basis: Decimal,
+    pub latest_price: Decimal,
+    pub market_value: Decimal,
+    pub unrealized_pnl: Decimal,
+}
+
+/// The broker's whole book at a set of latest prices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortfolioReport {
+    pub cash: Decimal,
+    pub positions: Vec<PositionReport>,
+    pub market_value: Decimal,
+    pub equity: Decimal,
+    pub unrealized_pnl: Decimal,
+    pub realized_pnl: Decimal,
+    pub total_fees: Decimal,
+}
+
+/// The simulated broker. Deterministic: the same intents against the
+/// same ticks always produce the same fills and the same ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaperBroker {
+    config: BrokerConfig,
+    cash: Decimal,
+    positions: BTreeMap<String, Position>,
+    pub ledger: Ledger,
+    realized_pnl: Decimal,
+    total_fees: Decimal,
+    next_fill: u64,
+}
+
+impl PaperBroker {
+    pub fn new(config: BrokerConfig, initial_cash: Decimal) -> Result<Self, String> {
+        config.validate()?;
+        if initial_cash.is_zero() || !initial_cash.is_positive() {
+            return Err("initial paper cash must be positive".to_string());
+        }
+        Ok(PaperBroker {
+            config,
+            cash: initial_cash,
+            positions: BTreeMap::new(),
+            ledger: Ledger::new(),
+            realized_pnl: Decimal::ZERO,
+            total_fees: Decimal::ZERO,
+            next_fill: 1,
+        })
+    }
+
+    pub fn cash(&self) -> Decimal {
+        self.cash
+    }
+
+    pub fn position_quantity(&self, instrument: &str) -> Decimal {
+        self.positions
+            .get(instrument)
+            .map(|p| p.quantity)
+            .unwrap_or(Decimal::ZERO)
+    }
+
+    /// Execute an intent against an execution tick. The tick must be a
+    /// price tick for the intent's instrument.
+    pub fn execute(
+        &mut self,
+        intent: &OrderIntent,
+        execution: &MarketEvent,
+    ) -> Result<Fill, OrderRejection> {
+        let reject = |code: &str, message: String| OrderRejection {
+            code: code.to_string(),
+            message,
+        };
+        if execution.kind != EventKind::PriceTick || execution.instrument != intent.instrument {
+            return Err(reject(
+                "execution_tick_mismatch",
+                format!(
+                    "execution event {} is not a price tick for {}",
+                    execution.event_id, intent.instrument
+                ),
+            ));
+        }
+        if !intent.quantity.is_positive() {
+            return Err(reject(
+                "invalid_quantity",
+                "order quantity must be positive".to_string(),
+            ));
+        }
+        let price_data = execution.price.as_ref().ok_or_else(|| {
+            reject(
+                "execution_tick_mismatch",
+                "execution tick carries no price payload".to_string(),
+            )
+        })?;
+        let raw_price =
+            Decimal::parse(&price_data.price).map_err(|e| reject("invalid_price", e))?;
+        if !raw_price.is_positive() {
+            return Err(reject(
+                "invalid_price",
+                "execution price must be positive".to_string(),
+            ));
+        }
+
+        let (execution_price, notional, fee) = match intent.side {
+            Side::Buy => {
+                let adjusted = raw_price
+                    .mul_ratio(10_000 + self.config.slippage_bps, 10_000)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let notional = adjusted
+                    .checked_mul(intent.quantity)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let fee = notional
+                    .mul_bps(self.config.fee_bps)
+                    .map_err(|e| reject("arithmetic", e))?;
+                (adjusted, notional, fee)
+            }
+            Side::Sell => {
+                let adjusted = raw_price
+                    .mul_ratio(10_000 - self.config.slippage_bps, 10_000)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let notional = adjusted
+                    .checked_mul(intent.quantity)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let fee = notional
+                    .mul_bps(self.config.fee_bps)
+                    .map_err(|e| reject("arithmetic", e))?;
+                (adjusted, notional, fee)
+            }
+        };
+
+        let fill_seq = self.next_fill;
+        let fill_id = format!("fill-{fill_seq}");
+        let transaction_id = format!("tx-{fill_seq}");
+
+        let realized_pnl = match intent.side {
+            Side::Buy => {
+                let total_cost = notional
+                    .checked_add(fee)
+                    .map_err(|e| reject("arithmetic", e))?;
+                if self.cash < total_cost {
+                    return Err(reject(
+                        "insufficient_cash",
+                        format!(
+                            "buy needs {total_cost} (notional {notional} + fee {fee}), cash is {}",
+                            self.cash
+                        ),
+                    ));
+                }
+                // Post first, mutate after — a ledger rejection must
+                // never leave a half-applied fill behind.
+                self.ledger
+                    .append_transaction(
+                        &transaction_id,
+                        &fill_id,
+                        vec![
+                            Posting {
+                                account: Account::Cash,
+                                amount: Decimal::ZERO
+                                    .checked_sub(total_cost)
+                                    .map_err(|e| reject("arithmetic", e))?,
+                                instrument: None,
+                            },
+                            Posting {
+                                account: Account::Inventory,
+                                amount: notional,
+                                instrument: Some(intent.instrument.clone()),
+                            },
+                            Posting {
+                                account: Account::FeeExpense,
+                                amount: fee,
+                                instrument: None,
+                            },
+                        ],
+                    )
+                    .map_err(|e| reject("ledger", e))?;
+                self.cash = self
+                    .cash
+                    .checked_sub(total_cost)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let position =
+                    self.positions
+                        .entry(intent.instrument.clone())
+                        .or_insert(Position {
+                            quantity: Decimal::ZERO,
+                            cost_basis: Decimal::ZERO,
+                        });
+                position.quantity = position
+                    .quantity
+                    .checked_add(intent.quantity)
+                    .map_err(|e| reject("arithmetic", e))?;
+                position.cost_basis = position
+                    .cost_basis
+                    .checked_add(notional)
+                    .map_err(|e| reject("arithmetic", e))?;
+                Decimal::ZERO
+            }
+            Side::Sell => {
+                let held = self.position_quantity(&intent.instrument);
+                if held < intent.quantity {
+                    return Err(reject(
+                        "insufficient_position",
+                        format!(
+                            "sell of {} {} exceeds held position {held} (no shorting in paper mode)",
+                            intent.quantity, intent.instrument
+                        ),
+                    ));
+                }
+                let proceeds = notional
+                    .checked_sub(fee)
+                    .map_err(|e| reject("arithmetic", e))?;
+                let (cost_removed, remaining_qty, remaining_cost) = {
+                    let position = self
+                        .positions
+                        .get(&intent.instrument)
+                        .expect("position checked above");
+                    if intent.quantity == position.quantity {
+                        (position.cost_basis, Decimal::ZERO, Decimal::ZERO)
+                    } else {
+                        let removed = Decimal::proportional(
+                            position.cost_basis,
+                            intent.quantity,
+                            position.quantity,
+                        )
+                        .map_err(|e| reject("arithmetic", e))?;
+                        (
+                            removed,
+                            position
+                                .quantity
+                                .checked_sub(intent.quantity)
+                                .map_err(|e| reject("arithmetic", e))?,
+                            position
+                                .cost_basis
+                                .checked_sub(removed)
+                                .map_err(|e| reject("arithmetic", e))?,
+                        )
+                    }
+                };
+                // Gross trading PnL: notional minus cost removed. The
+                // fee is expensed separately (FeeExpense posting), which
+                // is what makes the four postings balance:
+                // (notional - fee) - cost + fee - (notional - cost) = 0.
+                let realized = notional
+                    .checked_sub(cost_removed)
+                    .map_err(|e| reject("arithmetic", e))?;
+                // Post to the ledger *before* mutating broker state, so
+                // a ledger rejection can never leave a half-applied fill.
+                self.ledger
+                    .append_transaction(
+                        &transaction_id,
+                        &fill_id,
+                        vec![
+                            Posting {
+                                account: Account::Cash,
+                                amount: proceeds,
+                                instrument: None,
+                            },
+                            Posting {
+                                account: Account::Inventory,
+                                amount: Decimal::ZERO
+                                    .checked_sub(cost_removed)
+                                    .map_err(|e| reject("arithmetic", e))?,
+                                instrument: Some(intent.instrument.clone()),
+                            },
+                            Posting {
+                                account: Account::FeeExpense,
+                                amount: fee,
+                                instrument: None,
+                            },
+                            Posting {
+                                account: Account::RealizedPnl,
+                                amount: Decimal::ZERO
+                                    .checked_sub(realized)
+                                    .map_err(|e| reject("arithmetic", e))?,
+                                instrument: None,
+                            },
+                        ],
+                    )
+                    .map_err(|e| reject("ledger", e))?;
+                self.cash = self
+                    .cash
+                    .checked_add(proceeds)
+                    .map_err(|e| reject("arithmetic", e))?;
+                if remaining_qty.is_zero() {
+                    self.positions.remove(&intent.instrument);
+                } else if let Some(position) = self.positions.get_mut(&intent.instrument) {
+                    position.quantity = remaining_qty;
+                    position.cost_basis = remaining_cost;
+                }
+                self.realized_pnl = self
+                    .realized_pnl
+                    .checked_add(realized)
+                    .map_err(|e| reject("arithmetic", e))?;
+                realized
+            }
+        };
+
+        self.total_fees = self
+            .total_fees
+            .checked_add(fee)
+            .map_err(|e| reject("arithmetic", e))?;
+        self.next_fill += 1;
+
+        Ok(Fill {
+            fill_id,
+            order_id: intent.order_id.clone(),
+            strategy_id: intent.strategy_id.clone(),
+            instrument: intent.instrument.clone(),
+            side: intent.side,
+            quantity: intent.quantity,
+            signal_event_id: intent.signal_event_id.clone(),
+            execution_event_id: execution.event_id.clone(),
+            signal_ts: intent.signal_ts,
+            execution_ts: execution.event_ts,
+            execution_price,
+            notional,
+            fee,
+            realized_pnl,
+            cash_after: self.cash,
+            position_after: self.position_quantity(&intent.instrument),
+            ledger_transaction_id: transaction_id,
+        })
+    }
+
+    /// Mark the book to the latest prices.
+    pub fn report(
+        &self,
+        latest_prices: &BTreeMap<String, Decimal>,
+    ) -> Result<PortfolioReport, String> {
+        let mut positions = Vec::new();
+        let mut market_value = Decimal::ZERO;
+        let mut unrealized = Decimal::ZERO;
+        for (instrument, position) in &self.positions {
+            let latest = latest_prices
+                .get(instrument)
+                .copied()
+                .ok_or_else(|| format!("no latest price for held instrument {instrument}"))?;
+            let value = latest.checked_mul(position.quantity)?;
+            let pnl = value.checked_sub(position.cost_basis)?;
+            market_value = market_value.checked_add(value)?;
+            unrealized = unrealized.checked_add(pnl)?;
+            positions.push(PositionReport {
+                instrument: instrument.clone(),
+                quantity: position.quantity,
+                average_cost: position.average_cost()?,
+                cost_basis: position.cost_basis,
+                latest_price: latest,
+                market_value: value,
+                unrealized_pnl: pnl,
+            });
+        }
+        Ok(PortfolioReport {
+            cash: self.cash,
+            positions,
+            market_value,
+            equity: self.cash.checked_add(market_value)?,
+            unrealized_pnl: unrealized,
+            realized_pnl: self.realized_pnl,
+            total_fees: self.total_fees,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::PriceData;
+
+    fn tick(instrument: &str, price: &str, ts: i64) -> MarketEvent {
+        MarketEvent::price_tick(
+            "dia",
+            "ethereum",
+            instrument,
+            ts,
+            10_000,
+            PriceData {
+                price: price.to_string(),
+                quote: "USD".to_string(),
+                expo: None,
+                volume_24h: None,
+            },
+            ts,
+        )
+    }
+
+    fn intent(side: Side, quantity: &str, order: u32) -> OrderIntent {
+        OrderIntent {
+            order_id: format!("order-{order}"),
+            strategy_id: "test".to_string(),
+            instrument: "PLUME".to_string(),
+            side,
+            quantity: Decimal::parse(quantity).unwrap(),
+            signal_event_id: "signal".to_string(),
+            signal_ts: 0,
+            reason: "test".to_string(),
+        }
+    }
+
+    fn broker() -> PaperBroker {
+        PaperBroker::new(
+            BrokerConfig {
+                fee_bps: 10,
+                slippage_bps: 5,
+            },
+            Decimal::parse("100000").unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn buy_applies_slippage_and_fee_and_posts_balanced_ledger() {
+        let mut broker = broker();
+        let fill = broker
+            .execute(&intent(Side::Buy, "1000", 1), &tick("PLUME", "10", 10))
+            .unwrap();
+        // Slippage: 10 * 1.0005 = 10.005; notional 10005; fee 0.1% = 10.005.
+        assert_eq!(fill.execution_price.to_string(), "10.005");
+        assert_eq!(fill.notional.to_string(), "10005");
+        assert_eq!(fill.fee.to_string(), "10.005");
+        assert_eq!(fill.cash_after.to_string(), "89984.995");
+        assert_eq!(fill.position_after.to_string(), "1000");
+        assert_eq!(broker.ledger.trial_balance().unwrap(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn sell_closes_position_and_realises_pnl() {
+        let mut broker = broker();
+        broker
+            .execute(&intent(Side::Buy, "1000", 1), &tick("PLUME", "10", 10))
+            .unwrap();
+        let fill = broker
+            .execute(&intent(Side::Sell, "1000", 2), &tick("PLUME", "12", 20))
+            .unwrap();
+        // Sell price 12 * 0.9995 = 11.994; notional 11994; fee 11.994;
+        // cost removed 10005 → gross realised 11994 - 10005 = 1989
+        // (fees expensed separately: net = 1989 - 21.999 total fees).
+        assert_eq!(fill.realized_pnl.to_string(), "1989");
+        assert_eq!(fill.position_after.to_string(), "0");
+        assert_eq!(broker.ledger.trial_balance().unwrap(), Decimal::ZERO);
+        let report = broker.report(&BTreeMap::new()).unwrap();
+        assert_eq!(report.realized_pnl.to_string(), "1989");
+        assert_eq!(report.total_fees.to_string(), "21.999");
+    }
+
+    #[test]
+    fn buy_beyond_cash_is_rejected_without_state_change() {
+        let mut broker = broker();
+        let err = broker
+            .execute(&intent(Side::Buy, "20000", 1), &tick("PLUME", "10", 10))
+            .unwrap_err();
+        assert_eq!(err.code, "insufficient_cash");
+        assert_eq!(broker.cash().to_string(), "100000");
+        assert!(broker.ledger.entries.is_empty());
+    }
+
+    #[test]
+    fn sell_without_position_is_rejected() {
+        let mut broker = broker();
+        let err = broker
+            .execute(&intent(Side::Sell, "1", 1), &tick("PLUME", "10", 10))
+            .unwrap_err();
+        assert_eq!(err.code, "insufficient_position");
+    }
+
+    #[test]
+    fn report_marks_open_position_to_market() {
+        let mut broker = broker();
+        broker
+            .execute(&intent(Side::Buy, "100", 1), &tick("PLUME", "10", 10))
+            .unwrap();
+        let mut prices = BTreeMap::new();
+        prices.insert("PLUME".to_string(), Decimal::parse("11").unwrap());
+        let report = broker.report(&prices).unwrap();
+        assert_eq!(report.positions.len(), 1);
+        assert_eq!(report.positions[0].market_value.to_string(), "1100");
+        assert_eq!(report.positions[0].unrealized_pnl.to_string(), "99.5");
+        assert_eq!(
+            report.equity,
+            report.cash.checked_add(report.market_value).unwrap()
+        );
+    }
+}

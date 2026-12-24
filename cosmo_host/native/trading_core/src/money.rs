@@ -1,0 +1,297 @@
+//! Exact decimal arithmetic for paper-trading quantities and prices.
+//!
+//! Market prices arrive as decimal strings (W1 schema law: never floats).
+//! W2 therefore does its arithmetic on a fixed-point decimal with 18
+//! fractional digits, backed by `i128` and checked operations. Every
+//! failure is an error, never a wrap or a panic: a number that cannot be
+//! represented exactly at 18 fractional digits does not trade, even on
+//! paper.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+
+pub const SCALE_DIGITS: u32 = 18;
+const SCALE: i128 = 1_000_000_000_000_000_000;
+
+/// A decimal value stored as an integer count of 10^-18 units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Decimal(i128);
+
+impl Decimal {
+    pub const ZERO: Decimal = Decimal(0);
+
+    pub fn from_i64(value: i64) -> Decimal {
+        Decimal((value as i128) * SCALE)
+    }
+
+    /// Parse a plain decimal string (`-123`, `0.0088`, `42.5`). Rejects
+    /// exponent notation, empty digit runs, and more than 18 fractional
+    /// digits — the stored form must be exact.
+    pub fn parse(text: &str) -> Result<Decimal, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("decimal is empty".to_string());
+        }
+        let (negative, unsigned) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text.strip_prefix('+').unwrap_or(text)),
+        };
+        let mut parts = unsigned.splitn(2, '.');
+        let int_part = parts.next().unwrap_or("");
+        let frac_part = parts.next().unwrap_or("");
+        if int_part.is_empty() && frac_part.is_empty() {
+            return Err(format!("invalid decimal: {text:?}"));
+        }
+        if !int_part.chars().all(|c| c.is_ascii_digit())
+            || !frac_part.chars().all(|c| c.is_ascii_digit())
+        {
+            return Err(format!("invalid decimal: {text:?}"));
+        }
+        if frac_part.len() > SCALE_DIGITS as usize {
+            return Err(format!(
+                "decimal has more than {SCALE_DIGITS} fractional digits: {text:?}"
+            ));
+        }
+        let int_value: i128 = if int_part.is_empty() {
+            0
+        } else {
+            int_part
+                .parse()
+                .map_err(|_| format!("decimal integer part out of range: {text:?}"))?
+        };
+        let mut frac_value: i128 = 0;
+        for ch in frac_part.chars() {
+            frac_value = frac_value * 10 + (ch as i128 - '0' as i128);
+        }
+        for _ in frac_part.len()..SCALE_DIGITS as usize {
+            frac_value *= 10;
+        }
+        let scaled = int_value
+            .checked_mul(SCALE)
+            .and_then(|v| v.checked_add(frac_value))
+            .ok_or_else(|| format!("decimal out of range: {text:?}"))?;
+        Ok(Decimal(if negative { -scaled } else { scaled }))
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn is_positive(&self) -> bool {
+        self.0 > 0
+    }
+
+    pub fn checked_add(self, other: Decimal) -> Result<Decimal, String> {
+        self.0
+            .checked_add(other.0)
+            .map(Decimal)
+            .ok_or_else(|| "decimal addition overflow".to_string())
+    }
+
+    pub fn checked_sub(self, other: Decimal) -> Result<Decimal, String> {
+        self.0
+            .checked_sub(other.0)
+            .map(Decimal)
+            .ok_or_else(|| "decimal subtraction overflow".to_string())
+    }
+
+    /// Multiply two decimals, truncating toward zero beyond 18 fractional
+    /// digits (deterministic; the truncation is part of the spec).
+    pub fn checked_mul(self, other: Decimal) -> Result<Decimal, String> {
+        mul_div(self.0, other.0, SCALE)
+            .map(Decimal)
+            .ok_or_else(|| "decimal multiplication overflow".to_string())
+    }
+
+    /// Multiply by a basis-point fraction: `self * bps / 10_000`.
+    pub fn mul_bps(self, bps: u32) -> Result<Decimal, String> {
+        mul_div(self.0, bps as i128, 10_000)
+            .map(Decimal)
+            .ok_or_else(|| "decimal bps multiplication overflow".to_string())
+    }
+
+    /// Multiply by the exact ratio `numerator / denominator`.
+    pub fn mul_ratio(self, numerator: u32, denominator: u32) -> Result<Decimal, String> {
+        if denominator == 0 {
+            return Err("decimal ratio with zero denominator".to_string());
+        }
+        mul_div(self.0, numerator as i128, denominator as i128)
+            .map(Decimal)
+            .ok_or_else(|| "decimal ratio multiplication overflow".to_string())
+    }
+
+    /// Divide by a whole number (moving averages, proportional costs).
+    pub fn div_u64(self, divisor: u64) -> Result<Decimal, String> {
+        if divisor == 0 {
+            return Err("decimal division by zero".to_string());
+        }
+        Ok(Decimal(self.0 / divisor as i128))
+    }
+
+    /// `total * part / whole` with the division applied to the scaled
+    /// integers, so proportional cost-basis removal stays exact.
+    pub fn proportional(total: Decimal, part: Decimal, whole: Decimal) -> Result<Decimal, String> {
+        if whole.0 == 0 {
+            return Err("proportional share of a zero whole".to_string());
+        }
+        mul_div(total.0, part.0, whole.0)
+            .map(Decimal)
+            .ok_or_else(|| "decimal proportional overflow".to_string())
+    }
+}
+
+/// Exact `a * b / d` (truncating toward zero) with a 256-bit intermediate.
+///
+/// Scaled-integer multiplication overflows `i128` long before the
+/// *result* does (a 10.0 price times a 1,000 quantity is a 10^40
+/// intermediate for a 10^22 result), so the product is formed in 256
+/// bits and divided bit-by-bit. Returns `None` on a zero divisor, a
+/// divisor too large for the divider, or a quotient outside `i128`.
+fn mul_div(a: i128, b: i128, d: i128) -> Option<i128> {
+    if d == 0 {
+        return None;
+    }
+    let negative = ((a < 0) != (b < 0)) != (d < 0);
+    let divisor = d.unsigned_abs();
+    if divisor >= (1u128 << 127) {
+        return None;
+    }
+    // 256-bit product of the magnitudes, as (high, low) u128 halves.
+    let (a_lo, a_hi) = (a.unsigned_abs() as u64 as u128, a.unsigned_abs() >> 64);
+    let (b_lo, b_hi) = (b.unsigned_abs() as u64 as u128, b.unsigned_abs() >> 64);
+    let mut low: u128 = a_lo * b_lo;
+    let mut high: u128 = a_hi * b_hi;
+    for term in [a_lo * b_hi, a_hi * b_lo] {
+        let (new_low, carry) = low.overflowing_add(term << 64);
+        low = new_low;
+        high = high.checked_add((term >> 64) + carry as u128)?;
+    }
+    // Bit-by-bit long division of the 256-bit product by the divisor.
+    let mut remainder: u128 = 0;
+    let mut quotient: u128 = 0;
+    let mut quotient_overflow = false;
+    for bit in (0..256usize).rev() {
+        let dividend_bit = if bit >= 128 {
+            (high >> (bit - 128)) & 1
+        } else {
+            (low >> bit) & 1
+        };
+        remainder = (remainder << 1) | dividend_bit;
+        if remainder >= divisor {
+            remainder -= divisor;
+            if bit >= 128 {
+                quotient_overflow = true;
+            } else {
+                quotient |= 1u128 << bit;
+            }
+        }
+    }
+    if quotient_overflow || quotient > i128::MAX as u128 {
+        return None;
+    }
+    let magnitude = quotient as i128;
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == 0 {
+            return write!(f, "0");
+        }
+        let sign = if self.0 < 0 { "-" } else { "" };
+        let magnitude = self.0.unsigned_abs();
+        let int_part = magnitude / SCALE as u128;
+        let frac_part = magnitude % SCALE as u128;
+        if frac_part == 0 {
+            return write!(f, "{sign}{int_part}");
+        }
+        let mut frac = format!("{frac_part:018}");
+        while frac.ends_with('0') {
+            frac.pop();
+        }
+        write!(f, "{sign}{int_part}.{frac}")
+    }
+}
+
+impl Serialize for Decimal {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for Decimal {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Decimal::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_render_round_trip() {
+        for text in [
+            "0",
+            "100000",
+            "0.0088",
+            "42.5000",
+            "-3.25",
+            "0.000000000000000001",
+        ] {
+            let parsed = Decimal::parse(text).unwrap();
+            let rendered = parsed.to_string();
+            assert_eq!(Decimal::parse(&rendered).unwrap(), parsed, "for {text}");
+        }
+        assert_eq!(Decimal::parse("42.5000").unwrap().to_string(), "42.5");
+        assert_eq!(Decimal::parse("-0").unwrap().to_string(), "0");
+    }
+
+    #[test]
+    fn parse_rejects_inexact_or_malformed() {
+        for text in [
+            "",
+            "abc",
+            "1e5",
+            "1.0000000000000000001",
+            ".",
+            "1..2",
+            "--1",
+        ] {
+            assert!(
+                Decimal::parse(text).is_err(),
+                "expected rejection: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn arithmetic_is_exact_at_18_digits() {
+        let price = Decimal::parse("0.008801313828148482").unwrap();
+        let qty = Decimal::parse("1000").unwrap();
+        assert_eq!(
+            price.checked_mul(qty).unwrap().to_string(),
+            "8.801313828148482"
+        );
+        let fee = Decimal::parse("100").unwrap().mul_bps(25).unwrap();
+        assert_eq!(fee.to_string(), "0.25");
+        let slipped = Decimal::parse("100")
+            .unwrap()
+            .mul_ratio(10_010, 10_000)
+            .unwrap();
+        assert_eq!(slipped.to_string(), "100.1");
+    }
+
+    #[test]
+    fn proportional_share_is_exact() {
+        let total = Decimal::parse("90").unwrap();
+        let share = Decimal::proportional(
+            total,
+            Decimal::parse("1").unwrap(),
+            Decimal::parse("3").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(share.to_string(), "30");
+    }
+}
