@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1040" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1040" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="1038" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Session Provider — Seat / Bridge Sequence</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">Store-and-forward: a dispatched work order becomes a Muse session, and the result streams back with receipts</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="50" y="180" width="300" height="84" rx="14" fill="#161d27" stroke="url(#edge)" stroke-width="2.5"/>
+<text x="200.0" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Host</text>
+<text x="200" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="1" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<text x="200" y="238" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="1" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<line x1="200" y1="264" x2="200" y2="900" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="200" y="292" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">CosmoHost.Dispatch /</text>
+<text x="200" y="312" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">SessionProvider</text>
+<rect x="470" y="180" width="300" height="84" rx="14" fill="#161d27" stroke="url(#edge)" stroke-width="2.5"/>
+<text x="620.0" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">KanbanOS bridge</text>
+<text x="620" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="1" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<line x1="620" y1="264" x2="620" y2="900" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="620" y="292" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">POST /dispatch</text>
+<rect x="890" y="180" width="300" height="84" rx="14" fill="#161d27" stroke="url(#edge)" stroke-width="2.5"/>
+<text x="1040.0" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Session Provider</text>
+<text x="1040" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="1" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<line x1="1040" y1="264" x2="1040" y2="900" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="1040" y="292" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">session-provider/ component</text>
+<rect x="1270" y="180" width="300" height="84" rx="14" fill="#161d27" stroke="url(#edge)" stroke-width="2.5"/>
+<text x="1420.0" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Muse seat</text>
+<text x="1420" y="218" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="1" font-weight="400" fill="#f0f3f6" text-anchor="start"></text>
+<line x1="1420" y1="264" x2="1420" y2="900" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="4 7"/>
+<text x="1420" y="292" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">a Muse session</text>
+<line x1="200" y1="380" x2="620" y2="380" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="410.0" y="368" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="600" fill="#2dd4bf" text-anchor="middle">1 · originate work order — ledger row + job.stage, then dispatch.intent (fail-closed)</text>
+<line x1="620" y1="450" x2="200" y2="450" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<text x="410.0" y="438" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="600" fill="#9aa4b2" text-anchor="middle">receipt returns immediately — origination never waits for a seat</text>
+<line x1="620" y1="530" x2="1040" y2="530" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="830.0" y="518" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="600" fill="#2dd4bf" text-anchor="middle">2 · work order waits in the queue (store-and-forward)</text>
+<line x1="1040" y1="610" x2="1420" y2="610" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="1230.0" y="598" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="600" fill="#2dd4bf" text-anchor="middle">3 · seat claims the dispatch</text>
+<line x1="1420" y1="690" x2="620" y2="690" stroke="#8b5cf6" stroke-width="2.5" marker-end="url(#arrV)"/>
+<text x="1020.0" y="678" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="600" fill="#8b5cf6" text-anchor="middle">4 · events stream back — tool calls, progress; optional HITL relay to the owner</text>
+<line x1="1420" y1="780" x2="200" y2="780" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="810.0" y="768" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="600" fill="#2dd4bf" text-anchor="middle">5 · completion receipt — the dispatch completes</text>
+<rect x="60" y="830" width="1480" height="130" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="860" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">QUEUE IDENTITY — FROZEN (component README)</text>
+<text x="85" y="878" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Stream KANBANOS_BRIDGE · durable consumer bridge-link-events · database kanbanos_bridge · subjects kb.&gt; · deployment consumes the package by path-based import;</text>
+<text x="85" y="910" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">the host launcher logs the package path and checkout SHA at boot — which source is running is always provable. Token / password / env / seat files are never committed.</text>
+<text x="800.0" y="1012" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/session-provider.md + docs/provider-in-reverse.md · component authority: session-provider/README.md, contracts/SEAT-CONTRACT.md</text>
+</svg>

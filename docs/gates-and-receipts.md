@@ -4,8 +4,9 @@ Cosmo's work is governed by gates, and every claim about that work
 is backed by a receipt. This document states the rules as they
 operate today.
 
-> Visual documentation planned: gate pipeline render. Rendered
-> assets are added by a later wave.
+![Gate pipeline: a change (PR) passes qua_gates_run (mix test + cargo test, both legs green), then fully green CI, then review — a genuine 5/5, or the score-skip rule on fully green CI with no 5/5 claimed — then merge; receipts land in .receipts/, the Databend continuum ledger, invocation telemetry and the programme record](assets/gates-and-receipts-pipeline.png)
+
+*Gate pipeline render. SVG source: [assets/gates-and-receipts-pipeline.svg](assets/gates-and-receipts-pipeline.svg).*
 
 ## PD-1 — no receipt, not done
 

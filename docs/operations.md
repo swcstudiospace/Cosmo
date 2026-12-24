@@ -4,8 +4,9 @@ How Cosmo runs in production on the Texas estate server, how to
 check it, stop it, relaunch it, and roll it back. Written against
 the production arrangement in force at the 2026-12-24 rename.
 
-> Visual documentation planned: Texas production topology.
-> Rendered assets are added by a later wave.
+![Texas production topology: the main checkout serving cosmo_host/ as a nohup mix phx.server process on loopback :4000, worktrees under .wt/ for all programme work, the /data/dev/env.sh toolchain (OTP 29 / Elixir 1.20.5), the Texas data plane, and the Muse connector helper reaching the host over the estate SSH switch with the token at ~/.omega-host/connector-token](assets/operations-texas-topology.png)
+
+*Texas production topology. SVG source: [assets/operations-texas-topology.svg](assets/operations-texas-topology.svg).*
 
 ## Production home
 

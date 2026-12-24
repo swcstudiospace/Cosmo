@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1180" viewBox="0 0 1600 1180" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1180" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1180" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="1178" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Quantum Rainforest — 21 Levels (Specification Render)</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">SPECIFICATION RENDER — specified, not yet served: Cosmo consumes zero Quantum Rainforest content today</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="180.0" y="200" width="720" height="31" rx="9" fill="#161d27" stroke="#2dd4bf" stroke-width="2"/>
+<text x="540.0" y="219.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="700" fill="#f0f3f6" text-anchor="middle">Level 21 — Applied Scientific Programming</text>
+<rect x="171.0" y="236" width="738" height="31" rx="9" fill="#161d27" stroke="#31cec1" stroke-width="2"/>
+<text x="540.0" y="255.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 20</text>
+<rect x="162.0" y="272" width="756" height="31" rx="9" fill="#161d27" stroke="#36c8c4" stroke-width="2"/>
+<text x="540.0" y="291.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 19</text>
+<rect x="153.0" y="308" width="774" height="31" rx="9" fill="#161d27" stroke="#3bc2c7" stroke-width="2"/>
+<text x="540.0" y="327.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 18</text>
+<rect x="144.0" y="344" width="792" height="31" rx="9" fill="#161d27" stroke="#3fbcca" stroke-width="2"/>
+<text x="540.0" y="363.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 17</text>
+<rect x="135.0" y="380" width="810" height="31" rx="9" fill="#161d27" stroke="#44b6cc" stroke-width="2"/>
+<text x="540.0" y="399.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 16</text>
+<rect x="126.0" y="416" width="828" height="31" rx="9" fill="#161d27" stroke="#49b0cf" stroke-width="2"/>
+<text x="540.0" y="435.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 15</text>
+<rect x="117.0" y="452" width="846" height="31" rx="9" fill="#161d27" stroke="#4daad2" stroke-width="2"/>
+<text x="540.0" y="471.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 14</text>
+<rect x="108.0" y="488" width="864" height="31" rx="9" fill="#161d27" stroke="#52a4d5" stroke-width="2"/>
+<text x="540.0" y="507.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 13</text>
+<rect x="99.0" y="524" width="882" height="31" rx="9" fill="#161d27" stroke="#579ed7" stroke-width="2"/>
+<text x="540.0" y="543.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 12</text>
+<rect x="90.0" y="560" width="900" height="31" rx="9" fill="#161d27" stroke="#5c98da" stroke-width="2"/>
+<text x="540.0" y="579.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 11</text>
+<rect x="99.0" y="596" width="882" height="31" rx="9" fill="#161d27" stroke="#6092dd" stroke-width="2"/>
+<text x="540.0" y="615.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 10</text>
+<rect x="108.0" y="632" width="864" height="31" rx="9" fill="#161d27" stroke="#658ce0" stroke-width="2"/>
+<text x="540.0" y="651.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 09</text>
+<rect x="117.0" y="668" width="846" height="31" rx="9" fill="#161d27" stroke="#6a86e2" stroke-width="2"/>
+<text x="540.0" y="687.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 08</text>
+<rect x="126.0" y="704" width="828" height="31" rx="9" fill="#161d27" stroke="#6e80e5" stroke-width="2"/>
+<text x="540.0" y="723.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 07</text>
+<rect x="135.0" y="740" width="810" height="31" rx="9" fill="#161d27" stroke="#737ae8" stroke-width="2"/>
+<text x="540.0" y="759.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 06</text>
+<rect x="144.0" y="776" width="792" height="31" rx="9" fill="#161d27" stroke="#7874eb" stroke-width="2"/>
+<text x="540.0" y="795.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 05</text>
+<rect x="153.0" y="812" width="774" height="31" rx="9" fill="#161d27" stroke="#7c6eed" stroke-width="2"/>
+<text x="540.0" y="831.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 04</text>
+<rect x="162.0" y="848" width="756" height="31" rx="9" fill="#161d27" stroke="#8168f0" stroke-width="2"/>
+<text x="540.0" y="867.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 03</text>
+<rect x="171.0" y="884" width="738" height="31" rx="9" fill="#161d27" stroke="#8662f3" stroke-width="2"/>
+<text x="540.0" y="903.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="middle">Level 02</text>
+<rect x="180.0" y="920" width="720" height="31" rx="9" fill="#161d27" stroke="#8b5cf6" stroke-width="2"/>
+<text x="540.0" y="939.0" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="700" fill="#f0f3f6" text-anchor="middle">Level 01 — Seeds · Quantum Genesis</text>
+<text x="535" y="178" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#2dd4bf" text-anchor="middle">CANOPY — level 21</text>
+<text x="535" y="978" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#8b5cf6" text-anchor="middle">ROOTS — level 01 · more levels = more XML tags = more powerful logic writable into Cosmo</text>
+<rect x="1060" y="200" width="480" height="420" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1078" y="230" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">THE SPECIFIED BUNDLE</text>
+<text x="1085" y="252" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Pack: quantum-rainforest</text>
+<text x="1085" y="282" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">176 files: 25 SKILL.json + 151 verbatim</text>
+<text x="1085" y="312" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">companion files (177 incl. manifest)</text>
+<text x="1085" y="342" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Carry version: bundle-preview-1.0.0</text>
+<text x="1085" y="372" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Skills: qr-cognitiveos · qr-etd ·</text>
+<text x="1085" y="402" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">qr-level-01 … qr-level-21 + foundations /</text>
+<text x="1085" y="432" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">tag-registry entries</text>
+<text x="1085" y="462" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">ETD (Engineering Time Diverted) is</text>
+<text x="1085" y="492" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">first-class; tag registry: 199 tags</text>
+<text x="1085" y="522" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Verified at build: 25/25 deep-compare,</text>
+<text x="1085" y="552" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">151/151 byte-identical</text>
+<rect x="1060" y="650" width="480" height="300" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1078" y="680" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">LANDING PATH (specified)</text>
+<text x="1085" y="702" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">1 · Bundle drops into cosmo_host/priv/skills/</text>
+<text x="1085" y="732" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">     quantum-rainforest/&lt;name&gt;/SKILL.json</text>
+<text x="1085" y="762" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">2 · mix skills.build --force regenerates</text>
+<text x="1085" y="792" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">     manifest.json (never hand-edited)</text>
+<text x="1085" y="822" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">3 · skill_read serves each level&#x27;s spec as</text>
+<text x="1085" y="852" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">     JSON with XML-tagged sections,</text>
+<text x="1085" y="882" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#f0f3f6" text-anchor="start">     sha256-verified against the manifest</text>
+<rect x="90" y="1010" width="1450" height="86" rx="14" fill="#2a1416" stroke="#e05a6b" stroke-width="2.5"/>
+<text x="815" y="1046" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="22" font-weight="800" fill="#ff8b98" text-anchor="middle">NOT LIVE — this render depicts the specification only</text>
+<text x="815" y="1076" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">No quantum-rainforest pack exists in cosmo_host/priv/skills/ and nothing QR is reachable through skill_read. Landing: cosmo-superlean-deepening W5.</text>
+<text x="800.0" y="1152" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/quantum-rainforest.md (status: specified, not yet served) · level names shown only where documented (01 and 21)</text>
+</svg>

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1000" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1000" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="998" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Gates and Receipts — the Pipeline</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">PD-1: never claim work complete, tested or verified without running a command and observing its exit code</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="60" y="230" width="250" height="170" rx="14" fill="#161d27" stroke="#9aa4b2" stroke-width="2.5"/>
+<text x="185.0" y="268" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">1 · CHANGE</text>
+<text x="185.0" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">a programme PR against main</text>
+<rect x="330" y="230" width="280" height="170" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="470.0" y="268" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">2 · qua_gates_run</text>
+<text x="470.0" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">mix test (cosmo_host/) +</text>
+<text x="470.0" y="320" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">cargo test (cosmo_native/)</text>
+<text x="470.0" y="346" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">ok:true needs BOTH legs green</text>
+<rect x="640" y="230" width="250" height="170" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="765.0" y="268" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">3 · CI</text>
+<text x="765.0" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">.github/workflows/host-ci.yml</text>
+<text x="765.0" y="320" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">the same suites CI verifies</text>
+<text x="765.0" y="346" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">— all checks fully green</text>
+<rect x="910" y="230" width="280" height="170" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1050.0" y="268" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">4 · REVIEW</text>
+<text x="1050.0" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">genuine 5/5 via the review</text>
+<text x="1050.0" y="320" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">chain — OR score-skip on</text>
+<text x="1050.0" y="346" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">fully green CI (no 5/5 claimed)</text>
+<rect x="1220" y="230" width="280" height="170" rx="14" fill="#161d27" stroke="url(#edge)" stroke-width="2.5"/>
+<text x="1360.0" y="268" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">5 · MERGE</text>
+<text x="1360.0" y="294" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">automerge at the gate is the</text>
+<text x="1360.0" y="320" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">definition of done — “PR opened”</text>
+<text x="1360.0" y="346" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14.5" font-weight="400" fill="#9aa4b2" text-anchor="middle">and “held” are not conclusions</text>
+<line x1="310" y1="315" x2="324" y2="315" stroke="#2dd4bf" stroke-width="3" marker-end="url(#arrT)"/>
+<line x1="610" y1="315" x2="634" y2="315" stroke="#2dd4bf" stroke-width="3" marker-end="url(#arrT)"/>
+<line x1="890" y1="315" x2="904" y2="315" stroke="#2dd4bf" stroke-width="3" marker-end="url(#arrT)"/>
+<line x1="1190" y1="315" x2="1214" y2="315" stroke="#2dd4bf" stroke-width="3" marker-end="url(#arrT)"/>
+<text x="800" y="460" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="600" fill="#ff8b98" text-anchor="middle">Red checks or unresolved major findings qualify under NEITHER branch · false findings get a rebuttal with proof — never a silent fix or dismissal</text>
+<rect x="60" y="510" width="1480" height="250" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="540" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">RECEIPTS — every claim cites a command and its observed result</text>
+<text x="90" y="566" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#2dd4bf" text-anchor="start">In-repo</text>
+<text x="250" y="566" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">.receipts/ — the receipt record</text>
+<text x="90" y="596" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#8b5cf6" text-anchor="start">Continuum</text>
+<text x="250" y="596" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">ledgered in Databend (continuum_receipts);</text>
+<text x="250" y="626" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">evidence refs: ledger://receipts/&lt;id&gt;</text>
+<text x="90" y="656" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#2dd4bf" text-anchor="start">Telemetry</text>
+<text x="250" y="656" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">written on every kept-tool invocation,</text>
+<text x="250" y="686" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">before the tool returns</text>
+<text x="90" y="716" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#8b5cf6" text-anchor="start">Programme</text>
+<text x="250" y="716" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">the programme&#x27;s folder under ~/workspace/programmes/</text>
+<text x="90" y="746" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="700" fill="#2dd4bf" text-anchor="start">Realm</text>
+<text x="250" y="746" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">binding receipts filed per pre-flight</text>
+<rect x="60" y="790" width="1480" height="150" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="78" y="820" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">THE SAME DISCIPLINE, IN CODE — and the leverage pass</text>
+<text x="85" y="838" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Landing is evidence-guarded: LAND needs a non-empty evidence ref (machine, layer 1) that resolves in the ledger (driver, layer 2). No resolving evidence, no landing.</text>
+<text x="85" y="872" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Leverage pass (mandatory in every executor brief): qua_gates_run + task-relevant roster calls through the connector helper, receipts attached — no receipt, no completion claim.</text>
+<text x="85" y="906" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16.5" font-weight="400" fill="#f0f3f6" text-anchor="start">Unverified work is reported as unverified, in a mandatory unverified list — not smoothed over.</text>
+<text x="800.0" y="972" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/gates-and-receipts.md · companion gate tools: qua_secret_scan, qua_supply_chain_check</text>
+</svg>

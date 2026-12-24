@@ -7,10 +7,13 @@ the system as it exists in the tree at `origin/main`. Component-level
 detail lives in the linked documents; historical record lives in
 `.planning/` and `.receipts/` and is not rewritten.
 
-> Visual documentation planned: system context render, host internal
-> module map, data-flow video (session → bridge → host → tools →
-> ledger/flow). Rendered assets are added by a later wave; no image
-> links are present until the files exist.
+![Cosmo system context: the Cosmo host at the centre (Phoenix/LiveView + Rust NIF core, the Graph Phase Continuum, the 17-tool kept surface), Muse sessions, the Session Provider component and the KanbanOS bridge on the left, the five OTP-supervised connections (Core, Ultrathink, Substrate, Swarm, Realm) on the right, the in-host LiveView console below, and the Texas data plane (Databend ledger, NATS JetStream flow) beneath](assets/architecture-system-context.png)
+
+*System context render. SVG source: [assets/architecture-system-context.svg](assets/architecture-system-context.svg).*
+
+![Cosmo host internal module map: continuum (Machine, Node, Driver, Ledger, Flow, Reconciler), connections and the session seam (Client, Supervisor, Connections.Continuum, SessionProvider, Dispatch, KeptTools), Learning, Forge, skills as data, CognitiveOS, the Rust native core and the console/harness](assets/architecture-host-modules.png)
+
+*Host internal module map. SVG source: [assets/architecture-host-modules.svg](assets/architecture-host-modules.svg). The data-flow video (session → bridge → host → tools → ledger/flow) remains planned for a later wave.*
 
 ## The host
 

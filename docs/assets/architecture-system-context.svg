@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1080" viewBox="0 0 1600 1080" role="img">
+<defs>
+<linearGradient id="edge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient>
+<radialGradient id="ground" cx="0.28" cy="0.4" r="1.0"><stop offset="0" stop-color="#161d27"/><stop offset="1" stop-color="#0b0e13"/></radialGradient>
+<pattern id="dots" width="36" height="36" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="2.2" fill="#ffffff" opacity="0.05"/></pattern>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#9aa4b2"/></marker>
+<marker id="arrT" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2dd4bf"/></marker>
+<marker id="arrV" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b5cf6"/></marker>
+</defs>
+<rect width="1600" height="1080" rx="28" fill="url(#ground)"/>
+<rect width="1600" height="1080" rx="28" fill="url(#dots)"/>
+<rect x="1" y="1" width="1598" height="1078" rx="27" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="2"/>
+<g transform="translate(46,34) scale(0.34)" fill="none" stroke="url(#edge)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M136 8 L247 72 L247 200 L136 264 L25 200 L25 72 Z"/></g>
+<g transform="translate(46,34) scale(0.34)"><circle cx="136" cy="136" r="26" fill="url(#edge)"/></g>
+<text x="150" y="84" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="800" fill="#f0f3f6" text-anchor="start">Cosmo — System Context</text>
+<text x="150" y="122" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="400" fill="#9aa4b2" text-anchor="start">One host on the Texas server · the session is the model · five connections · one data plane</text>
+<rect x="150" y="140" width="150" height="6" rx="3" fill="url(#edge)"/>
+<rect x="60" y="190" width="300" height="120" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="210.0" y="228" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle">Muse session</text>
+<text x="210.0" y="254" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">operator seat · Muse app</text>
+<text x="210.0" y="280" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">token pool</text>
+<rect x="60" y="400" width="300" height="130" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="210.0" y="438" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle">Session Provider</text>
+<text x="210.0" y="464" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">session-provider/ component</text>
+<text x="210.0" y="490" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">provider half of the bridge</text>
+<text x="210.0" y="516" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">Python — the named exception</text>
+<rect x="60" y="620" width="300" height="120" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="210.0" y="658" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle">KanbanOS bridge</text>
+<text x="210.0" y="684" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">POST /dispatch</text>
+<text x="210.0" y="710" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">async store-and-forward</text>
+<rect x="470" y="180" width="520" height="470" rx="20" fill="#11161f" stroke="url(#edge)" stroke-width="3.5"/>
+<text x="730" y="232" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="34" font-weight="800" fill="#f0f3f6" text-anchor="middle" letter-spacing="3">COSMO HOST</text>
+<text x="730" y="264" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">cosmo_host/ · OTP app :cosmo_host · v0.1.0</text>
+<rect x="505" y="290" width="450" height="96" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="730.0" y="328" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Phoenix / LiveView + Bandit</text>
+<text x="730.0" y="354" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Rust core cosmo_native via Rustler NIFs</text>
+<rect x="505" y="402" width="450" height="96" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="730.0" y="440" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Graph Phase Continuum</text>
+<text x="730.0" y="466" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Machine · Node · Driver · Ledger · Flow · Reconciler</text>
+<rect x="505" y="514" width="450" height="96" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="730.0" y="552" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="middle">Kept tool surface — 17 served</text>
+<text x="730.0" y="578" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">qua_* gates · lead_* desk reads · ult_* reads</text>
+<text x="730.0" y="604" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">skill_read · forge_run · dispatch</text>
+<rect x="470" y="700" width="520" height="120" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="730.0" y="738" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle">Console (inside the host)</text>
+<text x="730.0" y="764" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">Phoenix LiveView: Continuum · Connections</text>
+<text x="730.0" y="790" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9aa4b2" text-anchor="middle">Harness · Telemetry — reads live surfaces only</text>
+<rect x="1080" y="180" width="460" height="470" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1098" y="210" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">CONNECTIONS — OTP-supervised clients</text>
+<rect x="1105" y="232" width="410" height="66" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1310.0" y="270" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1130" y="262" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="start">Core</text>
+<text x="1130" y="286" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="start">the /gsd-poteto engine</text>
+<rect x="1105" y="312" width="410" height="66" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1310.0" y="350" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1130" y="342" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="start">Ultrathink</text>
+<text x="1130" y="366" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="start">loopback MCP over mTLS</text>
+<rect x="1105" y="392" width="410" height="66" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1310.0" y="430" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1130" y="422" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="start">Substrate</text>
+<text x="1130" y="446" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="start">loopback MCP</text>
+<rect x="1105" y="472" width="410" height="66" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1310.0" y="510" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1130" y="502" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="start">Swarm</text>
+<text x="1130" y="526" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="start">live script</text>
+<rect x="1105" y="552" width="410" height="66" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1310.0" y="590" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="23" font-weight="700" fill="#f0f3f6" text-anchor="middle"></text>
+<text x="1130" y="582" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="21" font-weight="700" fill="#f0f3f6" text-anchor="start">Realm</text>
+<text x="1130" y="606" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="start">Realm CLI</text>
+<rect x="1080" y="700" width="460" height="250" rx="18" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2" stroke-dasharray="7 6"/>
+<text x="1098" y="730" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" font-weight="700" fill="#9aa4b2" text-anchor="start">TEXAS DATA PLANE</text>
+<rect x="1105" y="748" width="410" height="84" rx="14" fill="#161d27" stroke="#2dd4bf" stroke-width="2.5"/>
+<text x="1310.0" y="786" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">Databend — the ledger</text>
+<text x="1310.0" y="812" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">db kanbanos_bridge · continuum_* tables</text>
+<rect x="1105" y="848" width="410" height="84" rx="14" fill="#161d27" stroke="#8b5cf6" stroke-width="2.5"/>
+<text x="1310.0" y="886" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" font-weight="700" fill="#f0f3f6" text-anchor="middle">NATS JetStream — the flow</text>
+<text x="1310.0" y="912" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#9aa4b2" text-anchor="middle">server omega-plane-nats · CONTINUUM_MACHINES</text>
+<line x1="360" y1="250" x2="462" y2="250" stroke="#2dd4bf" stroke-width="2.5" marker-end="url(#arrT)"/>
+<text x="411" y="168" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#2dd4bf" text-anchor="middle">connector helper over SSH — kept tools</text>
+<line x1="360" y1="465" x2="462" y2="465" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<path d="M360 680 L420 680 L420 560 L462 560" fill="none" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<text x="300" y="770" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#9aa4b2" text-anchor="middle">dispatch seam (Provider-in-Reverse)</text>
+<line x1="730" y1="650" x2="730" y2="692" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<line x1="990" y1="415" x2="1072" y2="415" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<path d="M880 650 L880 880 L1097 880" fill="none" stroke="#9aa4b2" stroke-width="2.5" marker-end="url(#arr)"/>
+<text x="830" y="905" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#9aa4b2" text-anchor="middle">ledger insert, then flow publish</text>
+<text x="800.0" y="1052" font-family="Inter,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#9aa4b2" text-anchor="middle">Source: docs/architecture.md · facts as documented at origin/main 3f29c510 · the plane is never a synchronous row-store</text>
+</svg>
