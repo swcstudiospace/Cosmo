@@ -1,6 +1,6 @@
-//! omp-sandbox-anda: the Anda Engine access layer for the omp-sandbox TypeScript core.
+//! omp-sandbox-anda: the Anda Engine access layer for the omp-sandbox Rust core.
 //!   keygen                   create local identities (0600, ~/.local/state/omp-sandbox-anda); prints principals only
-//!   serve  [--addr A]        Anda engine + anda_engine_server on loopback in front of the TS core
+//!   serve  [--addr A]        Anda engine + anda_engine_server on loopback in front of the Rust core
 //!   client [--spawn|--addr URL]  stdio JSON-lines -> signed Anda tool_calls (default: --spawn)
 //!   --list-tools             print the tool surface
 mod attestation;

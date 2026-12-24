@@ -1,0 +1,16 @@
+[package]
+name = "omp-sandbox-core"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.85"
+description = "omp-sandbox core in Rust: auth-broker -> sandbox tier -> agentOS VM (via the vm-shim) -> GSD-Core -> omp RPC stages. Ported from the TypeScript core (W3 tranche 2); behaviour parity with the TS implementation is the contract."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+sha2 = "0.10"
+libc = "0.2"
+
+[dev-dependencies]
+serde_json = "1"

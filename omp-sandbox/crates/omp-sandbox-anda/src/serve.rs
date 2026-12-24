@@ -1,5 +1,5 @@
 //! `omp-sandbox-anda serve`: Anda Engine (Private, controller = client principal) in front of the
-//! TS core, served by anda_engine_server on loopback. Prints one `anda_ready` JSON line on stdout.
+//! Rust core, served by anda_engine_server on loopback. Prints one `anda_ready` JSON line on stdout.
 use crate::{
     core_child::Core,
     keys,
@@ -62,7 +62,7 @@ pub async fn build_engine(
 pub async fn run(root: &Path, addr: &str) -> Result<(), String> {
     let controller = keys::client_principal()?;
     let web3 = keys::engine().await?;
-    let (core, mut child) = Core::spawn(root).map_err(|e| format!("spawn TS core: {e}"))?;
+    let (core, mut child) = Core::spawn(root).map_err(|e| format!("spawn Rust core: {e}"))?;
     let engine = build_engine(core.clone(), controller, web3).await?;
     let id = engine.id();
     let app = ServerBuilder::new()
@@ -141,7 +141,7 @@ async fn axum_serve(
 #[cfg(test)]
 mod tests {
     //! In-process integration: real Anda engine + anda_engine_server on loopback in front of a stub
-    //! core (a tiny JS echo server), exercised with signed and unsigned requests.
+    //! core (a tiny JS echo server speaking the core protocol), exercised with signed and unsigned requests.
     use super::*;
     use crate::client::{Conn, auth_probe, call};
 
@@ -171,8 +171,16 @@ out({ event: "ready" });
             return;
         }
         let root = std::env::temp_dir().join(format!("osa-serve-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("src/core")).unwrap();
-        std::fs::write(root.join("src/core/server.ts"), STUB).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        // The stub core is an executable Node script; Core::spawn runs $OMP_SANDBOX_CORE_BIN.
+        let stub = root.join("core-stub.mjs");
+        std::fs::write(&stub, format!("#!/usr/bin/env node\n{STUB}")).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        // SAFETY: this test is the only writer of this variable in the test process.
+        unsafe { std::env::set_var("OMP_SANDBOX_CORE_BIN", &stub) };
         let me = keys::ephemeral().await.unwrap();
         let eng = keys::ephemeral().await.unwrap();
         let (core, _child) = Core::spawn(&root).unwrap();
