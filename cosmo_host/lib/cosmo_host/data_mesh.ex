@@ -220,8 +220,11 @@ defmodule CosmoHost.DataMesh do
   at `v<n+1>` — never a reopening of the landed node.
   """
   def correction_release(product, dataset, version) when is_binary(version) do
-    case Integer.parse(version) do
-      {n, ""} when n >= 1 -> release_node(product, dataset, n + 1)
+    # F-3: only the canonical [1-9][0-9]* form (as valid_version!/1 and
+    # release_node_parts/1 require); Integer.parse/1 alone would accept
+    # non-canonical "01"/"+1" and silently map them to the next version.
+    case Regex.run(~r/\A[1-9][0-9]*\z/, version) do
+      [_] -> release_node(product, dataset, String.to_integer(version) + 1)
       _ -> raise ArgumentError, "invalid version #{inspect(version)}: must be a positive integer"
     end
   end

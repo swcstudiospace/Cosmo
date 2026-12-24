@@ -1258,18 +1258,19 @@ defmodule CosmoHost.DataMesh.Certifier do
                 if Machine.state(machine) != "active" do
                   {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
                 else
-                  # F-24/F-28: consume before Machine.send only after
-                  # every pre-check (incl. landable state) passed, so
-                  # the send cannot refuse with evidence destroyed.
-                  case consume_evidence(evidence_ref, opts) do
-                    :ok ->
-                      case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
-                        {:ok, landed, record} -> {:ok, landed, record}
-                        :refused -> {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
+                  # F-2: LAND first, consume only after a successful
+                  # send (as the live DataMesh.land/3 does after the
+                  # Driver LAND), so a refused send leaves the
+                  # single-use evidence retryable instead of destroyed.
+                  case Machine.send(machine, %{"type" => "LAND", "evidenceRef" => evidence_ref, "at" => at}) do
+                    {:ok, landed, record} ->
+                      case consume_evidence(evidence_ref, opts) do
+                        :ok -> {:ok, landed, record}
+                        {:error, _} = e -> {:error, e, landed}
                       end
 
-                    {:error, _} = e ->
-                      {:error, e, machine}
+                    :refused ->
+                      {:refused, "machine refused LAND in state #{Machine.state(machine)}", machine}
                   end
                 end
 
@@ -1422,10 +1423,10 @@ defmodule CosmoHost.DataMesh.Certifier do
       diff = DateTime.diff(now, scored, :second)
 
       cond do
-        # F-7: refuse future scored_at beyond a 60s clock-skew
-        # allowance (NTP steps / seam hosts); within allowance the
-        # outcome is treated as fresh-now and can never extend TTL.
-        diff < -60 ->
+        # F-4: refuse future scored_at beyond a few seconds of clock
+        # skew; a 60s allowance would grant ttl+60s of validity and
+        # let a future-dated outcome outlive the effective_ttl/1 ceiling.
+        diff < -5 ->
           "evidence outcome scored_at #{outcome["scored_at"]} is in the future"
 
         diff > ttl ->

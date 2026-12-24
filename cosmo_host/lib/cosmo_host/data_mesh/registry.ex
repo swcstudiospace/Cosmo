@@ -268,7 +268,12 @@ defmodule CosmoHost.DataMesh.Registry do
     case insert_authorized?(row, opts, :product) do
       :ok ->
         case rebuild_product(row) do
-          {:ok, row} -> do_insert_product(row)
+          # F-1: create tables before fetch/insert on the live plane
+          # (as insert_contract/2 does), so a first direct insert on a
+          # fresh database succeeds instead of failing in fetch_product/1.
+          {:ok, row} ->
+            with :ok <- (if Ledger.enabled?(), do: ensure_tables(), else: :ok),
+              do: do_insert_product(row)
           {:error, _} = error -> error
         end
 

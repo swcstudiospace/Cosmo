@@ -341,7 +341,7 @@ defmodule CosmoHost.DataMeshTest do
   end
 
   test "F-5: correction_release/3 raises ArgumentError for every invalid version shape" do
-    for bad <- [nil, [], %{}, 0, -1, 1.5, "0", "x", "1x"] do
+    for bad <- [nil, [], %{}, 0, -1, 1.5, "0", "x", "1x", "01", "+1"] do
       assert_raise ArgumentError, ~r/invalid version/, fn ->
         DataMesh.correction_release(@product, "events", bad)
       end
