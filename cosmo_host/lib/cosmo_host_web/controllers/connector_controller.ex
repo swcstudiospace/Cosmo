@@ -1,12 +1,17 @@
 defmodule CosmoHostWeb.ConnectorController do
   @moduledoc """
-  The connector surface of the host (repoint serving leg): exactly the
-  kept-tool surface of `CosmoHost.KeptTools`, exposed for the
-  `custom.omega-prime` connector's staged helper behind
-  `CosmoHostWeb.Plugs.ConnectorAuth`. Nothing beyond the kept surface
-  is reachable here — an archived tool name is refused by KeptTools
-  itself, and the refusal is the answer (the rewrite archived those
-  tools deliberately; they do not come back by being asked for).
+  The connector surface of the host (repoint serving leg): the kept
+  tools of `CosmoHost.KeptTools`, exposed for the `custom.omega-prime`
+  connector's staged helper behind `CosmoHostWeb.Plugs.ConnectorAuth`.
+  Nothing beyond the kept surface is reachable here — an archived tool
+  name is refused by KeptTools itself, and the refusal is the answer
+  (the rewrite archived those tools deliberately; they do not come back
+  by being asked for).
+
+  The connector token holds only `KeptTools.read_tools/0`. A tool that
+  writes, executes or reaches outside (and any promoted forged tool) is
+  a 403 unless the operator names it in `:allow_tools` of
+  `CosmoHost.ConnectorSurface` (env `COSMO_CONNECTOR_ALLOW`).
   """
 
   use CosmoHostWeb, :controller
@@ -17,11 +22,29 @@ defmodule CosmoHostWeb.ConnectorController do
   alias CosmoHost.SafeText
 
   def tools(conn, _params) do
-    json(conn, %{"surface" => "omega-host-connector/1.0.0", "tools" => KeptTools.tools()})
+    granted = granted()
+    held = Enum.filter(KeptTools.tools(), &(&1 in KeptTools.read_tools() or &1 in granted))
+    json(conn, %{"surface" => "omega-host-connector/1.0.0", "tools" => held})
   end
 
   def run_tool(conn, %{"tool" => tool} = params) do
-    respond(conn, KeptTools.run(tool, params["args"] || %{}))
+    case KeptTools.run_scoped(tool, params["args"] || %{}, granted()) do
+      {:forbidden, name} ->
+        error =
+          "#{name} is not in the connector allowlist (read-only by default); " <>
+            "the operator opts in with COSMO_CONNECTOR_ALLOW"
+
+        conn |> put_status(403) |> json(%{ok: false, error: error})
+
+      result ->
+        respond(conn, result)
+    end
+  end
+
+  defp granted do
+    :cosmo_host
+    |> Application.get_env(CosmoHost.ConnectorSurface, [])
+    |> Keyword.get(:allow_tools, [])
   end
 
   # Tool results arrive already enveloped and JSON-shaped by the
