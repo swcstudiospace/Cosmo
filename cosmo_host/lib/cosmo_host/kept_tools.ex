@@ -75,21 +75,34 @@ defmodule CosmoHost.KeptTools do
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
 
+  # Cumulative byte budget for jsonable/1 (F-57): the exact-envelope
+  # shortcut must not bypass it, so the predicates below charge
+  # every binary (tool/result leaves and keys/error/xml) against it.
+  @jsonable_max_bytes 16_000_000
+
   @doc "True only for the exact success envelope `%{\"tool\", \"ok\" => true, \"result\", \"xml\"}`."
   def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = envelope)
-      when is_binary(tool) and is_binary(xml) and is_map(result),
-      do:
-        map_size(envelope) == 4 and String.valid?(tool) and String.valid?(xml) and
-          String.starts_with?(xml, "<event") and strict_json_value?(result, 0)
+      when is_binary(tool) and is_binary(xml) and is_map(result) do
+    map_size(envelope) == 4 and String.valid?(tool) and String.valid?(xml) and
+      String.starts_with?(xml, "<event") and ok_result_within_bytes?(tool, xml, result)
+  end
 
   def ok_envelope?(_other), do: false
+
+  defp ok_result_within_bytes?(tool, xml, result) do
+    case strict_json_value?(result, 0) do
+      {:ok, bytes_left} -> byte_size(tool) + byte_size(xml) <= bytes_left
+      :error -> false
+    end
+  end
 
   @doc "True only for the exact error envelope `%{\"tool\", \"ok\" => false, \"error\", \"xml\"}`."
   def error_envelope?(%{"tool" => tool, "ok" => false, "error" => error, "xml" => xml} = envelope)
       when is_binary(tool) and is_binary(error) and is_binary(xml),
       do:
         map_size(envelope) == 4 and String.valid?(tool) and String.valid?(error) and
-          String.valid?(xml) and String.starts_with?(xml, "<event")
+          String.valid?(xml) and String.starts_with?(xml, "<event") and
+          byte_size(tool) + byte_size(error) + byte_size(xml) <= @jsonable_max_bytes
 
   def error_envelope?(_other), do: false
 
@@ -481,7 +494,7 @@ defmodule CosmoHost.KeptTools do
   # materialise unbounded bytes into both twins. Binaries/keys are
   # truncated against this shared budget before sanitizing copies
   # them, bounding total output bytes, not just node count.
-  @jsonable_max_bytes 16_000_000
+  # (@jsonable_max_bytes is defined with the envelope predicates.)
 
   # Strict JSON-shape check for the envelope shortcut (F-37/F-38):
   # only already-encoded leaves pass; pid/tuple/struct/atom-keyed
@@ -493,31 +506,46 @@ defmodule CosmoHost.KeptTools do
   # an improper list raises ArgumentError instead of failing closed.
   @strict_json_max_nodes 100_000
 
-  defp strict_json_value?(value, depth),
-    do: match?({:ok, _budget}, strict_json_node(value, depth, @strict_json_max_nodes))
+  # Returns {:ok, bytes_left} or :error. Binaries (values and map
+  # keys) charge their byte_size, integers an estimated digit
+  # count, against @jsonable_max_bytes alongside the node budget
+  # (F-57): an oversized envelope-shaped result must fall through
+  # to the bounded walker instead of shipping verbatim.
+  defp strict_json_value?(value, depth) do
+    case strict_json_node(value, depth, {@strict_json_max_nodes, @jsonable_max_bytes}) do
+      {:ok, {_nodes, bytes_left}} -> {:ok, bytes_left}
+      :error -> :error
+    end
+  end
 
   defp strict_json_node(_value, depth, _budget) when depth > 100, do: :error
-  defp strict_json_node(_value, _depth, budget) when budget <= 0, do: :error
+  defp strict_json_node(_value, _depth, {nodes, _bytes}) when nodes <= 0, do: :error
+  defp strict_json_node(_value, _depth, {_nodes, bytes}) when bytes < 0, do: :error
 
-  defp strict_json_node(value, _d, budget) when is_binary(value) do
-    if String.valid?(value), do: {:ok, budget - 1}, else: :error
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_binary(value) do
+    cost = byte_size(value)
+    if String.valid?(value) and cost <= bytes, do: {:ok, {nodes - 1, bytes - cost}}, else: :error
   end
 
-  defp strict_json_node(value, _d, budget) when is_integer(value), do: {:ok, budget - 1}
-
-  defp strict_json_node(value, _d, budget) when is_float(value) do
-    if non_finite_float?(value), do: :error, else: {:ok, budget - 1}
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_integer(value) do
+    cost = div(integer_bit_length(abs(value)) * 30103, 100_000) + 1
+    if cost <= bytes, do: {:ok, {nodes - 1, bytes - cost}}, else: :error
   end
 
-  defp strict_json_node(value, _d, budget) when is_boolean(value) or is_nil(value),
-    do: {:ok, budget - 1}
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_float(value) do
+    if non_finite_float?(value) or bytes < 8, do: :error, else: {:ok, {nodes - 1, bytes - 8}}
+  end
+
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_boolean(value) or is_nil(value) do
+    if bytes < 5, do: :error, else: {:ok, {nodes - 1, bytes - 5}}
+  end
 
   defp strict_json_node(%_{}, _d, _budget), do: :error
 
-  defp strict_json_node(value, depth, budget) when is_map(value) do
-    Enum.reduce_while(value, {:ok, budget - 1}, fn {k, v}, {:ok, remaining} ->
-      if is_binary(k) and String.valid?(k) do
-        case strict_json_node(v, depth + 1, remaining) do
+  defp strict_json_node(value, depth, {nodes, bytes}) when is_map(value) do
+    Enum.reduce_while(value, {:ok, {nodes - 1, bytes}}, fn {k, v}, {:ok, {rn, rb}} ->
+      if is_binary(k) and String.valid?(k) and byte_size(k) <= rb do
+        case strict_json_node(v, depth + 1, {rn, rb - byte_size(k)}) do
           {:ok, left} -> {:cont, {:ok, left}}
           :error -> {:halt, :error}
         end
@@ -527,8 +555,8 @@ defmodule CosmoHost.KeptTools do
     end)
   end
 
-  defp strict_json_node(value, depth, budget) when is_list(value),
-    do: strict_json_list(value, depth, budget - 1)
+  defp strict_json_node(value, depth, {nodes, bytes}) when is_list(value),
+    do: strict_json_list(value, depth, {nodes - 1, bytes})
 
   defp strict_json_node(_value, _d, _budget), do: :error
 
@@ -544,29 +572,44 @@ defmodule CosmoHost.KeptTools do
   defp strict_json_list(_improper, _depth, _budget), do: :error
 
   def jsonable(value) do
-    # Save/restore around re-entrant calls (F-39): a nested jsonable/1
-    # (e.g. via an Inspect impl) must not steal the outer flag.
+    # The flag left set on return must reflect THIS call only
+    # (F-56): a completing call that did not truncate clears any
+    # mark an earlier call in this process left behind, so
+    # envelope/2 cannot stamp truncated=true on an untruncated
+    # result. A raising walk instead clears its own partial mark
+    # and restores the pre-call mark, so an outer caller's flag
+    # (F-39 re-entrant save) is not stolen by the failure.
     previous_truncated = Process.delete(:cosmo_jsonable_truncated)
 
-    # F-11/F-12: an exact envelope is already JSON-shaped; re-walking
-    # result+xml against one shared budget slices the xml sibling.
-    if ok_envelope?(value) or error_envelope?(value) do
-      if previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
-      value
-    else
-      {result, _nodes, _bytes} =
-        jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
+    try do
+      # F-11/F-12: an exact envelope is already JSON-shaped; re-walking
+      # result+xml against one shared budget slices the xml sibling.
+      # The shortcut truncates nothing, so the deleted stale mark
+      # stays deleted.
+      if ok_envelope?(value) or error_envelope?(value) do
+        value
+      else
+        {result, _nodes, _bytes} =
+          jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
 
-      _restored_flag =
-        if Process.delete(:cosmo_jsonable_truncated) == true or previous_truncated == true,
+        if Process.delete(:cosmo_jsonable_truncated) == true,
           do: Process.put(:cosmo_jsonable_truncated, true)
 
-      result
+        result
+      end
+    rescue
+      _ ->
+        fallback = SafeText.bounded_inspect(value)
+        Process.delete(:cosmo_jsonable_truncated)
+        if previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
+        fallback
+    catch
+      _, _ ->
+        fallback = SafeText.bounded_inspect(value)
+        Process.delete(:cosmo_jsonable_truncated)
+        if previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
+        fallback
     end
-  rescue
-    _ -> SafeText.bounded_inspect(value)
-  catch
-    _, _ -> SafeText.bounded_inspect(value)
   end
 
   # Caller-visible truncation signal (F-10): jsonable/1 records

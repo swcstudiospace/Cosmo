@@ -1245,31 +1245,6 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # Local name for C14N output: atom/binary/charlist qnames lose any
-  # namespace prefix; namespace-expanded tuples ({uri, local} or
-  # {local, uri}) resolve to their shortest (local) component.
-  defp local_name(name) when is_atom(name), do: name |> Atom.to_string() |> local_part()
-  defp local_name(name) when is_binary(name), do: name |> SafeText.sanitize_binary() |> local_part()
-  defp local_name(name) when is_list(name), do: name |> to_string() |> local_part()
-
-  defp local_name(name) when is_tuple(name) and tuple_size(name) == 2 do
-    # xmerl expanded names are documented as {uri, local}: the
-    # local name is the second component regardless of URI length
-    # (a short URI like "x" must not win over the local name).
-    case elem(name, 1) do
-      local when local in [nil, ""] -> local_name(elem(name, 0))
-      local -> local_name(local)
-    end
-  end
-
-  defp local_name(name) when is_tuple(name) do
-    name |> Tuple.to_list() |> Enum.map(&local_name/1) |> List.last() || ""
-  end
-
-  defp local_name(name), do: name |> SafeText.bounded_inspect() |> local_part()
-
-  defp local_part(qname), do: qname |> String.split(":") |> List.last()
-
   # Qualified name for C14N: retain namespace distinction so
   # ns:a vs a / ns1:a vs ns2:a never collapse to same canonical form.
   defp qualified_name(name) when is_atom(name), do: Atom.to_string(name)

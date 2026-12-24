@@ -138,8 +138,18 @@ defmodule CosmoHost.DispatchTest do
     utf16 = :unicode.characters_to_binary(~s(<prompt><raw>café</raw></prompt>), :utf8, :utf16)
     assert {:ok, canonical} = Dispatch.canonicalize_result(utf16)
     assert canonical =~ "café"
-    utf16_entity = :unicode.characters_to_binary(~s(<prompt>&x;</prompt>), :utf8, :utf16)
-    assert {:error, _} = Dispatch.canonicalize_result(utf16_entity)
+    # A UTF-16 document carrying an ENTITY declaration must be
+    # refused by the transcode-then-refuse path itself (F-59), not
+    # merely fail on an undefined entity reference.
+    utf16_entity =
+      :unicode.characters_to_binary(
+        ~s(<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE prompt [<!ENTITY x "boom">]><prompt>&x;</prompt>),
+        :utf8,
+        :utf16
+      )
+
+    assert {:error, why_entity} = Dispatch.canonicalize_result(utf16_entity)
+    assert why_entity =~ "entity forbidden"
 
     declared = ~s(<?xml version="1.0" encoding="UTF-16"?><prompt/>)
     assert {:error, why2} = Dispatch.canonicalize_result(declared)

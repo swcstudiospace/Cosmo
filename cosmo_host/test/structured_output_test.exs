@@ -470,6 +470,60 @@ defmodule CosmoHost.StructuredOutputTest do
     refute KeptTools.ok_envelope?("nope")
   end
 
+  test "envelope predicates refuse oversized strings beyond the jsonable byte budget (F-57)" do
+    huge = String.duplicate("a", 16_000_001)
+
+    refute KeptTools.ok_envelope?(%{
+      "tool" => "x",
+      "ok" => true,
+      "result" => %{"v" => huge},
+      "xml" => "<event/>"
+    })
+
+    refute KeptTools.ok_envelope?(%{
+      "tool" => "x",
+      "ok" => true,
+      "result" => %{},
+      "xml" => "<event " <> huge
+    })
+
+    refute KeptTools.error_envelope?(%{
+      "tool" => "x",
+      "ok" => false,
+      "error" => huge,
+      "xml" => "<event/>"
+    })
+
+    refute KeptTools.error_envelope?(%{
+      "tool" => "x",
+      "ok" => false,
+      "error" => "e",
+      "xml" => "<event " <> huge
+    })
+
+    # An oversized envelope-shaped value falls through the bounded
+    # walker instead of shipping verbatim.
+    bounded =
+      KeptTools.jsonable(%{
+        "tool" => "x",
+        "ok" => true,
+        "result" => %{"v" => huge},
+        "xml" => "<event/>"
+      })
+
+    assert byte_size(Jason.encode!(bounded)) <= 16_100_000
+    Process.delete(:cosmo_jsonable_truncated)
+  end
+
+  test "jsonable truncation flag reflects only its own walk (F-56)" do
+    Process.delete(:cosmo_jsonable_truncated)
+    _ = KeptTools.jsonable(%{"v" => String.duplicate("a", 17_000_000)})
+    assert Process.get(:cosmo_jsonable_truncated) == true
+    _ = KeptTools.jsonable(%{"v" => "small"})
+    refute Process.get(:cosmo_jsonable_truncated) == true
+    Process.delete(:cosmo_jsonable_truncated)
+  end
+
   test "run/2 with a non-text tool name refuses without raising" do
     assert {:error, why} = KeptTools.run({:not, :a, :tool}, %{})
     assert is_binary(why)
