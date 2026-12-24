@@ -162,6 +162,22 @@ defmodule CosmoHost.DispatchTest do
     assert why2 =~ "entity forbidden"
   end
 
+  test "canonicalize refuses epilog DOCTYPE hidden by overlapping comment/PI/CDATA constructs (F-2)" do
+    payloads = [
+      ~s(<root/><!-- <![CDATA[ --> <!DOCTYPE prompt SYSTEM "file:///etc/passwd"> <![CDATA[ --> ]]>),
+      ~s(<root/><?pi <![CDATA[ ?> <!DOCTYPE prompt SYSTEM "file:///etc/passwd"> <![CDATA[ ]]>),
+      ~s(<root><![CDATA[<!--]]></root><!DOCTYPE prompt SYSTEM "file:///etc/passwd">)
+    ]
+
+    for payload <- payloads do
+      assert {:error, why} = Dispatch.canonicalize_result(payload)
+      assert why =~ "external entity forbidden"
+    end
+
+    assert {:ok, _} = Dispatch.canonicalize_result("<root><![CDATA[<!-- <!DOCTYPE x> ]]></root>")
+    assert {:ok, _} = Dispatch.canonicalize_result("<root><!-- <![CDATA[ --></root>")
+  end
+
   test "canonicalize handles BOM and a declaration without encoding" do
     canonical =
       Dispatch.canonicalize(<<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0"?><prompt><raw>café —</raw></prompt>))

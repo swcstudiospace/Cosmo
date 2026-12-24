@@ -892,13 +892,45 @@ defmodule CosmoHost.Dispatch do
   # a CDATA lookalike must pass); a raw "<" cannot appear in text
   # or attribute values in well-formed XML, so any remaining
   # DOCTYPE/ENTITY opener is a real declaration.
-  defp epilog_declaration?(doc) do
-    stripped =
-      doc
-      |> then(&Regex.replace(~r/<!\[CDATA\[.*?\]\]>/s, &1, ""))
-      |> then(&Regex.replace(~r/<!--.*?-->/s, &1, ""))
+  defp epilog_declaration?(doc), do: epilog_scan(doc)
 
-    Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, stripped)
+  # Left-to-right token walk: skip whichever of comment / CDATA /
+  # PI opens first to its own close, so an opener inside another
+  # construct is text, not a token (regex stripping CDATA-first
+  # let a CDATA opener inside a comment swallow a real DOCTYPE
+  # up to a later CDATA close). Fail closed on unterminated tokens.
+  defp epilog_scan(rest) do
+    tokens = [{"<!--", "-->"}, {"<![CDATA[", "]]>"}, {"<?", "?>"}]
+
+    nearest =
+      tokens
+      |> Enum.map(fn {open, close} ->
+        case :binary.match(rest, open) do
+          :nomatch -> nil
+          {idx, _len} -> {idx, open, close}
+        end
+      end)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.min_by(fn {idx, _open, _close} -> idx end, fn -> nil end)
+
+    case nearest do
+      nil ->
+        Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, rest)
+
+      {idx, _open, close} ->
+        before = binary_part(rest, 0, idx)
+
+        if Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, before) do
+          true
+        else
+          tail = binary_part(rest, idx, byte_size(rest) - idx)
+
+          case skip_to(tail, close) do
+            {:ok, next} -> epilog_scan(next)
+            :unterminated -> true
+          end
+        end
+    end
   end
 
   defp prolog_declarations(doc), do: prolog_declarations(doc, [])

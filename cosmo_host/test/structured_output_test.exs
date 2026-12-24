@@ -456,8 +456,11 @@ defmodule CosmoHost.StructuredOutputTest do
 
   # F-5: a non-binary correlation value must not escape run/2 unshaped.
   test "run/2 with a non-binary correlation still returns an envelope" do
-    assert {:ok, envelope} = KeptTools.run("cron_jobs_list", %{"correlation" => self()})
-    assert envelope["ok"] == true
-    assert is_binary(Jason.encode!(envelope))
+    for correlation <- [self(), ["x"], %{"a" => 1}, {:a, :b}, 123] do
+      assert {:ok, envelope} = KeptTools.run("cron_jobs_list", %{"correlation" => correlation})
+      assert envelope["ok"] == true
+      assert is_binary(Jason.encode!(envelope))
+      assert {:error, _} = KeptTools.run("mob_device_list", %{"correlation" => correlation})
+    end
   end
 end

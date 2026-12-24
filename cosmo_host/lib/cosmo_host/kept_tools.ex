@@ -105,8 +105,10 @@ defmodule CosmoHost.KeptTools do
 
     outcome = outcome_name(result)
 
+    correlation = safe_correlation(args)
+
     if Ledger.enabled?() do
-      Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", args["correlation"] || "")
+      Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", correlation)
     end
 
     envelope(tool, result)
@@ -124,6 +126,8 @@ defmodule CosmoHost.KeptTools do
         result = safe_invoke(fn -> CosmoHost.Forge.Registry.invoke(tool, args) end)
         elapsed = System.monotonic_time(:millisecond) - started
 
+        correlation = safe_correlation(args)
+
         if Ledger.enabled?() do
           outcome = outcome_name(result)
 
@@ -131,19 +135,21 @@ defmodule CosmoHost.KeptTools do
             tool,
             outcome,
             "forged tool (promoted), elapsed_ms=#{elapsed}",
-            args["correlation"] || ""
+            correlation
           )
         end
 
         envelope(tool, result)
 
       :shadow ->
+        correlation = safe_correlation(args)
+
         if Ledger.enabled?() do
           Telemetry.record(
             tool,
             "refused",
             "forged tool in shadow — trial path only (design §5.1)",
-            args["correlation"] || ""
+            correlation
           )
         end
 
@@ -154,12 +160,14 @@ defmodule CosmoHost.KeptTools do
         # A refusal is an invocation too (K13): the Python gate ledgered
         # every GATE_REFUSAL, and a closed surface that refuses silently
         # would repeat the census defect. Record it, then refuse.
+        correlation = safe_correlation(args)
+
         if Ledger.enabled?() do
           Telemetry.record(
             tool,
             "refused",
             "unknown or archived tool — the kept surface is closed",
-            args["correlation"] || ""
+            correlation
           )
         end
 
@@ -295,6 +303,20 @@ defmodule CosmoHost.KeptTools do
 
   defp safe_tool_text(tool) when is_binary(tool), do: SafeText.reason(tool)
   defp safe_tool_text(tool), do: SafeText.bounded_inspect(tool)
+
+  # Only a binary correlation may reach Telemetry/Ledger (whose
+  # lit/1 calls to_string/1 and raises on pids/tuples/maps/lists
+  # of non-charlist JSON values); anything else collapses to "".
+  # Computed unconditionally, before the ledger-enabled branch,
+  # so the sanitization runs on every path regardless of env.
+  defp safe_correlation(args) when is_map(args) do
+    case args["correlation"] do
+      value when is_binary(value) -> value
+      _other -> ""
+    end
+  end
+
+  defp safe_correlation(_args), do: ""
 
   # Byte-wise decode by arithmetic, never `<<o::utf8>>`: that
   # segment refuses CESU-8 lone surrogates, which previously fell
