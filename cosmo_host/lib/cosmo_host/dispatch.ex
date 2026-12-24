@@ -55,6 +55,7 @@ defmodule CosmoHost.Dispatch do
   """
 
   alias CosmoHost.Continuum.{Flow, Ledger}
+  alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
   @max_in_flight 3
@@ -249,8 +250,7 @@ defmodule CosmoHost.Dispatch do
            "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
        }}
     else
-      {:error, reason} when is_binary(reason) -> {:error, "dispatch: " <> reason}
-      {:error, reason} -> {:error, "dispatch: " <> safe_reason(reason)}
+      {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
     end
   end
 
@@ -593,7 +593,7 @@ defmodule CosmoHost.Dispatch do
       e -> {:error, "canonicalize failed: #{Exception.message(e)}"}
     catch
       kind, reason ->
-        {:error, "canonicalize failed: #{kind} #{inspect(reason) |> String.slice(0, 500)}"}
+        {:error, "canonicalize failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
     end
   end
 
@@ -616,31 +616,8 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # Preserve known-safe non-binary reasons (atoms, and tuples/lists
-  # built only from binaries/atoms/integers) instead of collapsing
-  # every non-binary to a generic string.
-  defp safe_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp safe_reason(%_{} = reason), do: safe_reason_text(reason)
-  defp safe_reason(reason) when is_tuple(reason) or is_list(reason) do
-    if safe_reason_parts?(reason),
-      do: reason |> inspect() |> String.slice(0, 500),
-      else: safe_reason_text(reason)
-  end
-
-  defp safe_reason(reason), do: safe_reason_text(reason)
-
-  defp safe_reason_text(reason) do
-    Logger.warning(
-      "dispatch error (sanitized for clients): #{inspect(reason) |> String.slice(0, 500)}"
-    )
-
-    "tool error"
-  end
-
-  defp safe_reason_parts?(value) when is_binary(value) or is_atom(value) or is_integer(value), do: true
-  defp safe_reason_parts?(value) when is_tuple(value), do: safe_reason_parts?(Tuple.to_list(value))
-  defp safe_reason_parts?(value) when is_list(value), do: Enum.all?(value, &safe_reason_parts?/1)
-  defp safe_reason_parts?(_value), do: false
+  # Error reasons are sanitized/bounded by the shared
+  # CosmoHost.SafeText.reason/1 (binary reasons included).
 
   @doc """
   The tool-output envelope (superlean-deepening W4, design D4):
@@ -651,11 +628,23 @@ defmodule CosmoHost.Dispatch do
   `{:error, reason}`.
   """
   def xml_tool_envelope(tool, payload) do
-    # Unique per invocation so consumers ordering/deduping by
-    # (dispatch_id, seq) never collide across tool outputs.
-    dispatch_id = "tool-" <> unique_hex()
-    seq = System.unique_integer([:positive, :monotonic])
+    # dispatch_id is strong-random (64-bit) per invocation — the
+    # dedup key across restarts/nodes. seq is likewise a positive
+    # strong-random integer: it is NOT monotonic or ordered across
+    # nodes/restarts (node-local at best), so consumers must dedup
+    # on dispatch_id, never order by seq alone.
+    dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    seq = strong_seq()
     xml_event_envelope(dispatch_id, tool, "omega-host", seq, now_iso(), payload)
+  end
+
+  defp strong_seq do
+    n =
+      :crypto.strong_rand_bytes(8)
+      |> Base.encode16(case: :lower)
+      |> String.to_integer(16)
+
+    1 + rem(n, 900_000_000)
   end
 
   # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
@@ -668,25 +657,96 @@ defmodule CosmoHost.Dispatch do
   # `rescue` does not catch — every call site goes through this
   # wrapper's try/catch and degrades to `{:error, reason}`.
   defp xmerl_scan_safe(xml_text) when is_binary(xml_text) do
-    doc =
-      if xml_text |> String.trim_leading() |> String.starts_with?("<?xml") do
-        xml_text
-      else
-        ~s(<?xml version="1.0" encoding="UTF-8"?>) <> xml_text
+    try do
+      stripped = String.replace_prefix(xml_text, <<0xEF, 0xBB, 0xBF>>, "")
+
+      case check_no_external_entities(stripped) do
+        :ok ->
+          doc = normalize_xml_declaration(stripped)
+
+          # fetch_file backstop: :xmerl_scan calls it for any external
+          # entity/DTD fetch and expects {:ok, binary} | {:error, reason};
+          # an error return exits the scan (caught below), and the prolog
+          # check above refuses external entities before that point, so
+          # external content is never fetched or silently expanded.
+          {element, _rest} =
+            :xmerl_scan.string(
+              :binary.bin_to_list(doc),
+              quiet: true,
+              fetch_file: fn _ -> {:error, :external_fetch_forbidden} end
+            )
+
+          {:ok, element}
+
+        {:error, _} = error ->
+          error
+      end
+    catch
+      :exit, reason -> {:error, "xmerl scan failed: #{SafeText.bounded_inspect(reason)}"}
+    rescue
+      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
+    end
+  end
+
+  # Strip a UTF-8 BOM, then make the declaration carry UTF-8: a
+  # declaration without encoding gains encoding="UTF-8", one with an
+  # explicit encoding is respected as-is, and a declaration-less doc
+  # gains a declaration. Leading whitespace before a declaration is
+  # dropped (a declaration is only valid at the very start).
+  defp normalize_xml_declaration(doc) do
+    trimmed = String.trim_leading(doc)
+
+    if String.starts_with?(trimmed, "<?xml") do
+      case String.split(trimmed, "?>", parts: 2) do
+        [decl, rest] ->
+          if Regex.match?(~r/encoding\s*=/i, decl) do
+            decl <> "?>" <> rest
+          else
+            decl <> ~s( encoding="UTF-8"?>) <> rest
+          end
+
+        _ ->
+          trimmed
+      end
+    else
+      ~s(<?xml version="1.0" encoding="UTF-8"?>) <> doc
+    end
+  end
+
+  # Refuse external entities/DTD in the prolog (before the root
+  # element, so CDATA/comment text in the body cannot false-positive).
+  defp check_no_external_entities(doc) do
+    prolog =
+      case Regex.run(~r/<(?![?!])/, doc, return: :index) do
+        [{idx, _len} | _] -> binary_part(doc, 0, idx)
+        _ -> doc
       end
 
-    {element, _rest} =
-      :xmerl_scan.string(
-        :binary.bin_to_list(doc),
-        quiet: true,
-        fetch_file: fn _ -> {:error, :external_fetch_forbidden} end
-      )
-    {:ok, element}
-  catch
-    :exit, reason -> {:error, "xmerl scan failed: #{inspect(reason)}"}
-  rescue
-    e -> {:error, Exception.message(e)}
+    if Regex.match?(~r/<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b/i, prolog) or
+         Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog) do
+      {:error, "xmerl scan failed: external entity forbidden"}
+    else
+      :ok
+    end
   end
+
+  # Local name for C14N output: atom/binary/charlist qnames lose any
+  # namespace prefix; namespace-expanded tuples ({uri, local} or
+  # {local, uri}) resolve to their shortest (local) component.
+  defp local_name(name) when is_atom(name), do: name |> Atom.to_string() |> local_part()
+  defp local_name(name) when is_binary(name), do: name |> SafeText.sanitize_binary() |> local_part()
+  defp local_name(name) when is_list(name), do: name |> to_string() |> local_part()
+
+  defp local_name(name) when is_tuple(name) do
+    name
+    |> Tuple.to_list()
+    |> Enum.map(&local_name/1)
+    |> Enum.min_by(&String.length/1, fn -> "" end)
+  end
+
+  defp local_name(name), do: name |> SafeText.bounded_inspect() |> local_part()
+
+  defp local_part(qname), do: qname |> String.split(":") |> List.last()
 
   defp c14n_element(
          {:xmlElement, name, _exp, _nsinfo, _ns, _parents, _pos, attrs, content, _lang, _base,
@@ -695,13 +755,14 @@ defmodule CosmoHost.Dispatch do
     attr_s =
       attrs
       |> Enum.map(fn {:xmlAttribute, aname, _e, _nsi, _ns, _p, _pos, _vs, value, _norm} ->
-        {Atom.to_string(aname), value |> to_string()}
+        {local_name(aname), value |> to_string()}
       end)
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map_join("", fn {k, v} -> ~s( #{k}="#{c14n_attr(v)}") end)
 
     inner = Enum.map_join(content, "", &c14n_node/1)
-    "<#{name}#{attr_s}>#{inner}</#{name}>"
+    lname = local_name(name)
+    "<#{lname}#{attr_s}>#{inner}</#{lname}>"
   end
 
   defp c14n_node({:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el), do: c14n_element(el)
@@ -733,29 +794,35 @@ defmodule CosmoHost.Dispatch do
   defp parse_back_raw(doc) do
     try do
       case xmerl_scan_safe(doc) do
-        {:ok, element} -> {:ok, element |> find_raw() |> raw_text()}
-        {:error, _} = error -> error
+        {:ok, element} ->
+          case find_raw(element) do
+            nil -> {:error, "structured prompt has no <raw> element"}
+            content -> {:ok, raw_text(content)}
+          end
+
+        {:error, _} = error ->
+          error
       end
     rescue
-      e -> {:error, Exception.message(e)}
+      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
     catch
       kind, reason ->
-        {:error, "raw extraction failed: #{kind} #{inspect(reason) |> String.slice(0, 500)}"}
+        {:error, "raw extraction failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
     end
   end
 
-  defp find_raw({:xmlElement, :raw, _, _, _, _, _, _, content, _, _, _}), do: content
-
-  defp find_raw({:xmlElement, _, _, _, _, _, _, _, content, _, _, _}) do
-    Enum.find_value(content, fn
-      {:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el -> find_raw(el)
-      _ -> nil
-    end)
+  defp find_raw({:xmlElement, name, _, _, _, _, _, _, content, _, _, _}) do
+    if local_name(name) == "raw" do
+      content
+    else
+      Enum.find_value(content, fn
+        {:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el -> find_raw(el)
+        _ -> nil
+      end)
+    end
   end
 
   defp find_raw(_other), do: nil
-
-  defp raw_text(nil), do: nil
 
   defp raw_text(content) when is_list(content) do
     Enum.map_join(content, "", fn

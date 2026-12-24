@@ -53,6 +53,7 @@ defmodule CosmoHost.KeptTools do
   alias CosmoHost.Connections
   alias CosmoHost.Connections.{Exec, Ultrathink}
   alias CosmoHost.Continuum.{Ledger, Reconciler}
+  alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
   require Logger
@@ -166,13 +167,11 @@ defmodule CosmoHost.KeptTools do
   # enveloped error instead of a FunctionClauseError crash.
   defp envelope(tool, {:ok, result}) do
     result = safe_jsonable(result)
+    # Envelope contract is exactly %{"tool","ok","result","xml"}:
+    # result fields are never merged to the top level (they would
+    # collide with envelope keys, leak inconsistently, and bloat
+    # the XML twin rendered from this payload).
     payload = %{"tool" => tool, "ok" => true, "result" => result}
-    # Additive compat with the pre-W4 {:ok, result} contract: a
-    # map result's fields are also merged at the top level (without
-    # shadowing envelope keys), so existing field-matching callers
-    # keep working. All in-repo callers use the enveloped shape.
-    payload = if is_map(result), do: Map.merge(result, payload, fn _k, v1, _v2 -> v1 end), else: payload
-    payload = Map.merge(payload, %{"tool" => tool, "ok" => true, "result" => result})
     {:ok, Map.put(payload, "xml", tool_xml(tool, payload))}
   end
 
@@ -183,14 +182,14 @@ defmodule CosmoHost.KeptTools do
 
   defp envelope(tool, other) do
     Logger.warning(
-      "kept tool #{inspect(tool)} returned unexpected shape (enveloped as error): #{inspect(other) |> String.slice(0, 500)}"
+      "kept tool #{inspect(tool)} returned unexpected shape (enveloped as error): #{SafeText.bounded_inspect(other)}"
     )
 
-    error_envelope(tool, "tool returned unexpected shape: #{safe_error_reason(other)}")
+    error_envelope(tool, "tool returned unexpected shape: " <> SafeText.reason(other))
   end
 
   defp error_envelope(tool, reason) do
-    reason = safe_error_reason(reason)
+    reason = SafeText.reason(reason)
     payload = %{"tool" => tool, "ok" => false, "error" => reason}
     {:error, Map.put(payload, "xml", tool_xml(tool, payload))}
   end
@@ -204,12 +203,12 @@ defmodule CosmoHost.KeptTools do
     jsonable(result)
   rescue
     e ->
-      Logger.warning("kept tool result not JSON-shaped: #{Exception.message(e)}")
-      result |> inspect() |> String.slice(0, 500)
+      Logger.warning("kept tool result not JSON-shaped: #{SafeText.bounded_inspect(Exception.message(e))}")
+      SafeText.bounded_inspect(result)
   catch
     kind, reason ->
-      Logger.warning("kept tool result not JSON-shaped: #{kind} #{inspect(reason) |> String.slice(0, 500)}")
-      result |> inspect() |> String.slice(0, 500)
+      Logger.warning("kept tool result not JSON-shaped: #{kind} #{SafeText.bounded_inspect(reason)}")
+      SafeText.bounded_inspect(result)
   end
 
   defp try_tool_xml(tool, payload) do
@@ -217,7 +216,7 @@ defmodule CosmoHost.KeptTools do
   rescue
     e -> {:error, Exception.message(e)}
   catch
-    kind, reason -> {:error, "#{kind} #{inspect(reason) |> String.slice(0, 500)}"}
+    kind, reason -> {:error, "#{kind} #{SafeText.bounded_inspect(reason)}"}
   end
 
   defp tool_xml(tool, payload) do
@@ -226,7 +225,7 @@ defmodule CosmoHost.KeptTools do
         xml
 
       {:error, why} ->
-        Logger.warning("kept tool #{inspect(tool)} output not XML-renderable in full: #{inspect(why) |> String.slice(0, 500)}")
+        Logger.warning("kept tool #{inspect(tool)} output not XML-renderable in full: #{SafeText.bounded_inspect(why)}")
         note = "tool output could not be XML-rendered in full"
 
         case try_tool_xml(tool, %{"tool" => tool, "ok" => payload["ok"], "note" => note}) do
@@ -234,7 +233,7 @@ defmodule CosmoHost.KeptTools do
             xml
 
           {:error, fallback_why} ->
-            Logger.warning("kept tool #{inspect(tool)} fallback XML also failed: #{inspect(fallback_why) |> String.slice(0, 500)}")
+            Logger.warning("kept tool #{inspect(tool)} fallback XML also failed: #{SafeText.bounded_inspect(fallback_why)}")
             literal_tool_envelope(tool, payload["ok"], note)
         end
     end
@@ -256,50 +255,22 @@ defmodule CosmoHost.KeptTools do
   # Walk a value into JSON shape: the controllers' presentation
   # rule, applied here so the envelope is JSON-shaped at the
   # choke point itself.
-  defp safe_error_reason(reason) when is_binary(reason),
-    do: reason |> sanitize_binary() |> String.slice(0, 500)
-
-  defp safe_error_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
-
-  defp safe_error_reason(%_{} = reason) do
-    if is_struct(reason, Exception),
-      do: reason |> Exception.message() |> sanitize_binary() |> String.slice(0, 500),
-      else: sanitized_error(reason)
-  end
-
-  defp safe_error_reason(reason) when is_tuple(reason) or is_list(reason) do
-    if safe_reason_parts?(reason),
-      do: reason |> inspect() |> String.slice(0, 500),
-      else: sanitized_error(reason)
-  end
-
-  defp safe_error_reason(reason), do: sanitized_error(reason)
-
-  defp sanitized_error(reason) do
-    Logger.warning(
-      "kept tool error (sanitized for clients): #{inspect(reason) |> String.slice(0, 500)}"
-    )
-
-    "tool error"
-  end
-
-  # Invalid UTF-8 (raw file/subprocess bytes) would make
-  # Jason.encode!/1 raise; replace invalid sequences so the
-  # never-raises guarantee holds.
-  defp sanitize_binary(value) when is_binary(value) do
-    if String.valid?(value), do: value, else: String.replace_invalid(value, "?")
-  end
-
-  defp safe_reason_parts?(value) when is_binary(value) or is_atom(value) or is_integer(value), do: true
-  defp safe_reason_parts?(value) when is_tuple(value), do: safe_reason_parts?(Tuple.to_list(value))
-  defp safe_reason_parts?(value) when is_list(value), do: Enum.all?(value, &safe_reason_parts?/1)
-  defp safe_reason_parts?(_value), do: false
+  # Error sanitization is the shared CosmoHost.SafeText.reason/1.
 
   defp literal_tool_envelope(tool, ok, note) do
     ok_str = if ok == true, do: "true", else: "false"
 
-    dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
-    seq = System.unique_integer([:positive, :monotonic])
+    # Strong-random dispatch_id (the dedup key) and seq; seq is not
+    # monotonic/ordered across nodes or restarts (see
+    # Dispatch.xml_tool_envelope/2).
+    dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    seq =
+      1 +
+        rem(
+          :crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower) |> String.to_integer(16),
+          900_000_000
+        )
 
     ~s(<event class="#{xml_attr(tool)}" dispatch_id="#{dispatch_id}" seq="#{seq}" author="omega-host">) <>
       ~s(<field name="ok" type="boolean">#{ok_str}</field>) <>
@@ -357,14 +328,14 @@ defmodule CosmoHost.KeptTools do
   def jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: Atom.to_string(value)
 
-  def jsonable(value) when is_binary(value), do: sanitize_binary(value)
+  def jsonable(value) when is_binary(value), do: SafeText.sanitize_binary(value)
 
   def jsonable(value) when is_integer(value) or is_boolean(value) or is_nil(value),
     do: value
 
   def jsonable(value), do: inspect(value)
 
-  defp jsonable_key(key) when is_binary(key), do: sanitize_binary(key)
+  defp jsonable_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
   defp jsonable_key(key) when is_atom(key), do: to_string(key)
 
   defp jsonable_key(key) do
@@ -674,7 +645,7 @@ defmodule CosmoHost.KeptTools do
     case CosmoHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"]) do
       {:ok, receipt} -> {:ok, receipt}
       {:error, reason} when is_binary(reason) -> {:error, reason}
-      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
     end
   end
 
@@ -726,7 +697,7 @@ defmodule CosmoHost.KeptTools do
         {:error, "forge_run: malformed spec: " <> Enum.join(errors, "; ")}
 
       {:error, reason} ->
-        {:error, "forge_run: #{inspect(reason)}"}
+        {:error, "forge_run: " <> SafeText.reason(reason)}
     end
   end
 
@@ -743,11 +714,11 @@ defmodule CosmoHost.KeptTools do
             {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
 
           {:error, reason} ->
-            {:error, "forge_run: verify failed to run: #{inspect(reason)}"}
+            {:error, "forge_run: verify failed to run: " <> SafeText.reason(reason)}
         end
 
       {:error, reason} ->
-        {:error, "forge_run: candidate write refused: #{inspect(reason)}"}
+        {:error, "forge_run: candidate write refused: " <> SafeText.reason(reason)}
     end
   end
 

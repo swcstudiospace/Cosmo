@@ -233,6 +233,23 @@ defmodule CosmoHost.StructuredOutputTest do
     assert is_binary(Jason.encode!(envelope))
   end
 
+  test "ok envelope carries exactly tool/ok/result/xml (no result-field leak)" do
+    assert {:ok, envelope} = KeptTools.run("cron_jobs_list")
+    assert Enum.sort(Map.keys(envelope)) == ["ok", "result", "tool", "xml"]
+    refute Map.has_key?(envelope, "jobs")
+  end
+
+  test "SafeText bounds deeply nested/huge/invalid-UTF8 reasons" do
+    deep = Enum.reduce(1..50, "x", fn _, acc -> [acc] end)
+    assert CosmoHost.SafeText.reason(deep) == "tool error"
+
+    huge = String.duplicate("s", 5_000) <> <<0xFF>>
+    reason = CosmoHost.SafeText.reason(huge)
+    assert String.length(reason) <= 500
+    assert String.valid?(reason)
+    assert is_binary(Jason.encode!(%{"error" => reason}))
+  end
+
   test "refusals outside the served surface keep the plain refusal contract" do
     assert {:error, why} = KeptTools.run("omega_command", %{"command" => "status"})
     assert is_binary(why)

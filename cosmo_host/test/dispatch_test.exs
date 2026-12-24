@@ -88,12 +88,23 @@ defmodule CosmoHost.DispatchTest do
 
   test "canonicalize refuses external DTD entities instead of fetching them" do
     xxe = ~s(<!DOCTYPE prompt [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><prompt>&xxe;</prompt>)
-    assert {:error, _why} = Dispatch.canonicalize(xxe)
+    assert {:error, why} = Dispatch.canonicalize(xxe)
+    assert why =~ "external entity forbidden"
   end
 
-  test "canonicalize degrades to an error tuple (never raises) outside the supported subset" do
-    result = Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x" ns:a="1"><ns:raw>x</ns:raw></prompt>))
-    assert match?({:ok, _}, result) or match?({:error, _}, result)
+  test "canonicalize handles BOM and a declaration without encoding" do
+    assert {:ok, canonical} =
+             Dispatch.canonicalize(<<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0"?><prompt><raw>café —</raw></prompt>))
+
+    assert canonical =~ "café —"
+  end
+
+  test "canonicalize renders namespaced elements/attrs by local name" do
+    assert {:ok, canonical} =
+             Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x" ns:a="1"><ns:raw>x</ns:raw></prompt>))
+
+    assert canonical =~ ~s(<raw>x</raw>)
+    refute canonical =~ "<ns:raw>"
   end
 
   test "the event envelope renders non-ASCII payloads" do
