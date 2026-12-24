@@ -49,10 +49,28 @@ defmodule CosmoHost.SafeText do
 
   def reason(%_{} = reason) do
     if match?(%{__exception__: true}, reason) do
-      reason |> Exception.message() |> bounded_text()
+      case exception_message(reason) do
+        {:ok, message} -> bounded_text(message)
+        :error -> unsafe(reason)
+      end
     else
       unsafe(reason)
     end
+  end
+
+  # Exception.message/1 is caller code: a custom exception may
+  # raise/exit/throw from message/1 or return a non-binary. Never
+  # propagate that out of reason/1 — degrade to the bounded
+  # "tool error" string instead.
+  defp exception_message(term) do
+    case Exception.message(term) do
+      message when is_binary(message) -> {:ok, message}
+      _other -> :error
+    end
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
   end
 
   def reason(reason) when is_tuple(reason) or is_list(reason) do
@@ -79,8 +97,16 @@ defmodule CosmoHost.SafeText do
   defp render_safe(term, _depth, budget) when is_atom(term),
     do: bounded_leaf(term |> Atom.to_string() |> bounded_text(), budget)
 
-  defp render_safe(term, _depth, budget) when is_integer(term),
-    do: bounded_leaf(Integer.to_string(term), budget)
+  # Reject by magnitude (digits > budget) before converting:
+  # Integer.to_string/1 on a huge bigint materialises megabytes
+  # of decimal text before bounded_leaf/2 could refuse it.
+  defp render_safe(term, _depth, budget) when is_integer(term) do
+    if budget <= 0 or abs(term) >= Integer.pow(10, budget) do
+      :unsafe
+    else
+      bounded_leaf(Integer.to_string(term), budget)
+    end
+  end
 
   defp render_safe(term, _depth, budget) when is_float(term) do
     <<_sign::1, exp::11, _frac::52>> = <<term::float>>
@@ -89,7 +115,10 @@ defmodule CosmoHost.SafeText do
 
   defp render_safe(%_{} = term, _depth, budget) do
     if match?(%{__exception__: true}, term) do
-      bounded_leaf(term |> Exception.message() |> bounded_text(), budget)
+      case exception_message(term) do
+        {:ok, message} -> bounded_leaf(bounded_text(message), budget)
+        :error -> :unsafe
+      end
     else
       :unsafe
     end
@@ -221,8 +250,19 @@ defmodule CosmoHost.SafeText do
     end
   end
 
+  # Integers: refuse by magnitude (digits > remaining budget)
+  # instead of returning the leaf unchanged — inspect/1 downstream
+  # would materialise its full decimal text before any slice.
+  defp truncate_value(value, _depth, budget) when is_integer(value) do
+    cond do
+      budget <= 0 -> {"...", 0}
+      abs(value) >= Integer.pow(10, budget) -> {"...", 0}
+      true -> {value, budget - byte_size(Integer.to_string(value))}
+    end
+  end
+
   defp truncate_value(value, _depth, budget)
-       when is_atom(value) or is_integer(value) or is_float(value),
+       when is_atom(value) or is_float(value),
        do: {value, budget}
 
   defp truncate_value(_value, depth, budget) when depth > @max_depth, do: {"...", budget}
@@ -275,6 +315,11 @@ defmodule CosmoHost.SafeText do
   end
 
   defp key_text(k) when is_binary(k), do: k
-  defp key_text(k) when is_atom(k) or is_integer(k), do: to_string(k)
+  defp key_text(k) when is_atom(k), do: to_string(k)
+
+  defp key_text(k) when is_integer(k) do
+    if abs(k) >= Integer.pow(10, @max_len), do: "...", else: Integer.to_string(k)
+  end
+
   defp key_text(_k), do: "..."
 end

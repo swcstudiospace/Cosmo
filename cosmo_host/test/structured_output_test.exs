@@ -335,6 +335,43 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "tool error"
   end
 
+  defmodule RaisingMessageError do
+    defstruct __exception__: true, message: nil
+    def message(_term), do: raise("kaboom in message/1")
+  end
+
+  defmodule NonBinaryMessageError do
+    defstruct __exception__: true, message: nil
+    def message(_term), do: 123
+  end
+
+  test "SafeText degrades exceptions whose message/1 raises or returns non-binary" do
+    assert CosmoHost.SafeText.reason(%RaisingMessageError{}) == "tool error"
+    assert CosmoHost.SafeText.reason(%NonBinaryMessageError{}) == "tool error"
+    assert CosmoHost.SafeText.reason({:error, %RaisingMessageError{}}) == "tool error"
+    assert CosmoHost.SafeText.reason({:error, %NonBinaryMessageError{}}) == "tool error"
+  end
+
+  test "SafeText bounds huge bigint leaves without rendering them in full" do
+    big = Integer.pow(10, 20_000)
+    assert CosmoHost.SafeText.reason([big]) == "tool error"
+    assert CosmoHost.SafeText.reason({:error, big}) == "tool error"
+    assert String.length(CosmoHost.SafeText.bounded_inspect([big, big])) <= 500
+    assert String.length(CosmoHost.SafeText.bounded_inspect(big)) <= 500
+    # Ordinary integers still render.
+    assert CosmoHost.SafeText.reason([code: 42]) == "code: 42"
+    assert CosmoHost.SafeText.bounded_inspect(%{"n" => 42}) =~ "42"
+  end
+
+  test "run/2 with a non-text tool name refuses without raising" do
+    assert {:error, why} = KeptTools.run({:not, :a, :tool}, %{})
+    assert is_binary(why)
+    assert why =~ "kept surface is closed"
+    assert {:error, why} = KeptTools.run(self(), %{})
+    assert is_binary(why)
+    assert why =~ "kept surface is closed"
+  end
+
   test "refusals outside the served surface keep the plain refusal contract" do
     assert {:error, why} = KeptTools.run("omega_command", %{"command" => "status"})
     assert is_binary(why)

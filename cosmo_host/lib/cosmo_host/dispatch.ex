@@ -566,15 +566,13 @@ defmodule CosmoHost.Dispatch do
   `{:ok, hash}` or `{:error, reason}` — a prompt that cannot be
   canonicalised degrades to an error tuple, never a crash.
 
-  Breaking change (W4): pre-W4 callers received a bare hash
-  binary here. That contract is deliberately replaced by the
-  tuple form (a bare binary cannot express failure); the hash
-  *value* for a given prompt is unchanged from the provider.
-  Every in-repo caller was grepped and migrated (the only one,
-  `persist_and_publish/3`, now matches `{:ok, hash}`); external
-  callers must migrate to the tuple form or use the raising
-  `canonical_prompt_hash!/1` shim. The shim eases migration but
-  does not preserve the old contract for un-migrated callers.
+  Tuple form alongside the pre-W4 bare `canonical_prompt_hash/1`,
+  which is unchanged: it still returns the bare hash binary and
+  raises `ArgumentError` on failure (`canonical_prompt_hash!/1`
+  aliases it). The hash *value* for a given prompt is unchanged
+  from the provider; new callers should prefer this tuple form
+  so a canonicalisation failure is an error tuple, not a raise.
+  `persist_and_publish/3` matches `{:ok, hash}`.
   """
   def canonical_prompt_hash_result(xml_text) do
     case canonicalize_result(xml_text) do
@@ -593,9 +591,10 @@ defmodule CosmoHost.Dispatch do
   text/attribute escaping per the C14N spec. Returns
   `{:ok, canonical}` or `{:error, reason}`.
 
-  Breaking change (W4): pre-W4 callers received a bare canonical
-  string; see `canonical_prompt_hash/1` — same migration note
-  (`canonicalize!/1` is the raising shim, not compatibility).
+  Tuple form alongside the pre-W4 bare `canonicalize/1`, which
+  is unchanged: it still returns the bare canonical string and
+  raises `ArgumentError` on failure (`canonicalize!/1` aliases
+  it); see `canonical_prompt_hash_result/1` for the same note.
   """
   def canonicalize_result(xml_text) do
     try do
@@ -657,6 +656,7 @@ defmodule CosmoHost.Dispatch do
     # opaque parse_ok failure discovered downstream.
     with {:ok, tool_name} <- tool_name(tool),
          :ok <- check_representable(tool_name, "tool name"),
+         :ok <- check_tool_name(tool_name),
          :ok <- check_value(payload, "tool payload") do
       # dispatch_id is strong-random (64-bit) per invocation — the
       # cross-node dedup key. seq is monotonic within this node
@@ -666,17 +666,40 @@ defmodule CosmoHost.Dispatch do
       # identifies an envelope.
       dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
       seq = System.unique_integer([:positive, :monotonic])
-      xml_event_envelope(dispatch_id, tool, "omega-host", seq, now_iso(), payload)
+      xml_event_envelope(dispatch_id, tool_name, "omega-host", seq, now_iso(), payload)
     end
   end
 
   # to_string/1 raises Protocol.UndefinedError for terms without a
   # String.Chars implementation (tuples, pids, ...); direct callers
   # get the documented {:error, reason} instead of a raise.
+  defp tool_name(tool) when is_integer(tool) do
+    if abs(tool) >= Integer.pow(10, 2000) do
+      {:error, "tool name is not representable as text: #{SafeText.bounded_inspect(tool)}"}
+    else
+      {:ok, Integer.to_string(tool)}
+    end
+  end
+
   defp tool_name(tool) do
     {:ok, to_string(tool)}
   rescue
     _ -> {:error, "tool name is not representable as text: #{SafeText.bounded_inspect(tool)}"}
+  end
+
+  # A tool name becomes the envelope's `class` attribute. Refuse
+  # (rather than merely escape) any name outside the tool-name
+  # alphabet, so a quote/markup-bearing name such as
+  # `x"><field …` can never inject envelope structure; the
+  # validated string (not the caller's original term) is what
+  # xml_event_envelope/6 then attribute-escapes via xattr/1.
+  defp check_tool_name(tool_name) do
+    if Regex.match?(~r/\A[A-Za-z0-9_\-.:\/]+\z/, tool_name) do
+      :ok
+    else
+      {:error,
+       "tool name is not a valid tool name (would break the XML envelope class attribute): #{SafeText.bounded_inspect(tool_name)}"}
+    end
   end
 
   # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
@@ -694,6 +717,9 @@ defmodule CosmoHost.Dispatch do
   # escaped documents): harmless internal entities are accepted as
   # pre-W4, while external entities/DTDs stay refused and the
   # fetch_fun backstop below still aborts any external fetch.
+  defp xmerl_scan_safe(xml_text, _allow_internal) when not is_binary(xml_text),
+    do: {:error, "xmerl scan failed: document is not text"}
+
   defp xmerl_scan_safe(xml_text, allow_internal) when is_binary(xml_text) do
     try do
       stripped = String.replace_prefix(xml_text, <<0xEF, 0xBB, 0xBF>>, "")
@@ -1075,9 +1101,15 @@ defmodule CosmoHost.Dispatch do
   # mode still applies: a future caller passing attacker text
   # here must not get internal-entity expansion (no fetch backstop).
   defp parse_ok(doc) do
-    case xmerl_scan_safe(doc, false) do
-      {:ok, _element} -> :ok
-      {:error, _} = error -> error
+    try do
+      case xmerl_scan_safe(doc, false) do
+        {:ok, _element} -> :ok
+        {:error, _} = error -> error
+      end
+    rescue
+      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
+    catch
+      kind, reason -> {:error, "xmerl scan failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
     end
   end
 
@@ -1241,8 +1273,18 @@ defmodule CosmoHost.Dispatch do
   # only &<>" — an unrepresentable key must be refused here by
   # name, not discovered as an opaque parse_ok failure.
   defp check_key(k, what) when is_binary(k), do: check_representable(k, "#{what} key")
-  defp check_key(k, what) when is_atom(k) or is_integer(k), do: check_representable(to_string(k), "#{what} key")
-  defp check_key(_k, _what), do: :ok
+  defp check_key(k, what) when is_atom(k), do: check_representable(to_string(k), "#{what} key")
+
+  defp check_key(k, what) when is_integer(k) do
+    if abs(k) >= Integer.pow(10, 2000) do
+      {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
+    else
+      check_representable(Integer.to_string(k), "#{what} key")
+    end
+  end
+
+  defp check_key(k, what),
+    do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
 
   defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: check_representable(Atom.to_string(value), what)

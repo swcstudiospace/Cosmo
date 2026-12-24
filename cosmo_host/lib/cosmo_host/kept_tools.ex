@@ -132,7 +132,7 @@ defmodule CosmoHost.KeptTools do
         end
 
         {:error,
-         "forged tool in shadow: #{tool} — invocable only through the forge trial path until promoted"}
+         "forged tool in shadow: #{safe_tool_text(tool)} — invocable only through the forge trial path until promoted"}
 
       _ ->
         # A refusal is an invocation too (K13): the Python gate ledgered
@@ -147,7 +147,7 @@ defmodule CosmoHost.KeptTools do
           )
         end
 
-        {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
+        {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
     end
   end
 
@@ -260,7 +260,20 @@ defmodule CosmoHost.KeptTools do
   # Drop the codepoints XML 1.0 cannot represent (mirrors
   # Dispatch.check_representable/2's rule) so a fallback note is
   # itself renderable.
-  defp xml_safe_text(s), do: xml_safe_text_chars(to_string(s), "")
+  defp xml_safe_text(s), do: xml_safe_text_chars(safe_to_string(s), "")
+
+  # to_string/1 raises Protocol.UndefinedError for tuples/pids/etc.;
+  # the never-crash envelope guarantee requires a bounded fallback.
+  defp safe_to_string(value) do
+    to_string(value)
+  rescue
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
+  end
+
+  defp safe_tool_text(tool) when is_binary(tool), do: SafeText.reason(tool)
+  defp safe_tool_text(tool), do: SafeText.bounded_inspect(tool)
 
   # Iterate Unicode codepoints (not grapheme clusters, which can
   # span several codepoints and would not match <<o::utf8>>).
@@ -302,7 +315,7 @@ defmodule CosmoHost.KeptTools do
 
   defp xml_attr(s) do
     s
-    |> to_string()
+    |> safe_to_string()
     |> xml_safe_text()
     |> String.replace("&", "&amp;")
     |> String.replace("<", "&lt;")
