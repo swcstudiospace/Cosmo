@@ -130,7 +130,8 @@ defmodule CosmoHost.Trading.Manifest do
       :crypto.hash(:sha256, archive_bytes)
       |> Base.encode16(case: :lower)
 
-    with :ok <- check_count(count, length(lines)),
+    with :ok <- check_manifest_shape(manifest),
+         :ok <- check_count(count, length(lines)),
          :ok <- check_sha(sha, actual_sha),
          {:ok, events} <- decode_events(lines),
          :ok <- check_dq(manifest, events),
@@ -138,6 +139,39 @@ defmodule CosmoHost.Trading.Manifest do
          :ok <- check_verified_claim(manifest, events) do
       :ok
     end
+  end
+
+  # W7 (PR #246 F-30): Rust cannot even deserialise a manifest
+  # whose typed fields carry the wrong JSON types, but the
+  # mirror's verify/2 pattern-matched only event_count/sha256
+  # and read the rest leniently — a non-list completeness, a
+  # string `verified` flag or a non-map dq passed here as long
+  # as the manifest did not claim verified. Every known field,
+  # when present, must carry the type the Rust Manifest struct
+  # declares. (Unknown keys are ignored, exactly like serde.)
+  defp check_manifest_shape(manifest) do
+    checks = [
+      {"schema_version", &is_integer/1},
+      {"first_event_ts", fn v -> is_integer(v) or is_nil(v) end},
+      {"last_event_ts", fn v -> is_integer(v) or is_nil(v) end},
+      {"verified", &is_boolean/1},
+      {"completeness", &is_list/1},
+      {"dq", &is_map/1}
+    ]
+
+    Enum.reduce_while(checks, :ok, fn {key, type?}, :ok ->
+      case Map.fetch(manifest, key) do
+        :error ->
+          {:cont, :ok}
+
+        {:ok, value} ->
+          if type?.(value) do
+            {:cont, :ok}
+          else
+            {:halt, {:error, "manifest field #{inspect(key)} has the wrong type"}}
+          end
+      end
+    end)
   end
 
   def verify(_archive_bytes, _manifest) do
@@ -206,17 +240,36 @@ defmodule CosmoHost.Trading.Manifest do
              "source" => &is_binary/1,
              "instrument" => &is_binary/1,
              "chain" => &is_binary/1,
-             "event_ts" => &is_integer/1,
-             "ingest_ts" => &is_integer/1,
+             "event_ts" => &i64?/1,
+             "ingest_ts" => &i64?/1,
              "confidence_bps" => &u32?/1
            }),
-         :ok <- validate_payload(ev) do
+         :ok <- validate_payload(ev),
+         :ok <- validate_other_payloads(ev, payload_key(ev)) do
       :ok
     end
   end
 
+  defp payload_key(%{"kind" => "chain_block"}), do: "block"
+  defp payload_key(%{"kind" => "chain_tx"}), do: "tx"
+  defp payload_key(%{"kind" => "chain_log"}), do: "log"
+  defp payload_key(%{"kind" => "price_tick"}), do: "price"
+  defp payload_key(_other), do: nil
+
   defp u32?(v), do: is_integer(v) and v >= 0 and v <= @u32_max
-  defp u64?(v), do: is_integer(v) and v >= 0
+  # W7 (PR #246 F-29): Elixir integers are arbitrary precision,
+  # so the mirror must bound them explicitly to what Rust's
+  # fixed-width decoding accepts — u64? previously had no upper
+  # bound at all, and event_ts/ingest_ts (Rust i64) and expo
+  # (Rust i32) were checked with bare is_integer.
+  @u64_max 18_446_744_073_709_551_615
+  @i64_min -9_223_372_036_854_775_808
+  @i64_max 9_223_372_036_854_775_807
+  @i32_min -2_147_483_648
+  @i32_max 2_147_483_647
+  defp u64?(v), do: is_integer(v) and v >= 0 and v <= @u64_max
+  defp i64?(v), do: is_integer(v) and v >= @i64_min and v <= @i64_max
+  defp i32?(v), do: is_integer(v) and v >= @i32_min and v <= @i32_max
 
   defp require_fields(map, fields) when is_map(map) do
     Enum.reduce_while(fields, :ok, fn {key, type?}, :ok ->
@@ -284,7 +337,7 @@ defmodule CosmoHost.Trading.Manifest do
 
   defp validate_payload(%{"kind" => "price_tick", "price" => price}) do
     with :ok <- require_fields(price, %{"price" => &is_binary/1, "quote" => &is_binary/1}),
-         :ok <- optional_field(price, "expo", &is_integer/1),
+         :ok <- optional_field(price, "expo", &i32?/1),
          :ok <- optional_field(price, "volume_24h", &is_binary/1) do
       :ok
     end
@@ -292,6 +345,41 @@ defmodule CosmoHost.Trading.Manifest do
 
   defp validate_payload(%{"kind" => kind}) do
     {:error, "kind #{inspect(kind)} is missing its payload object"}
+  end
+
+  # W7 (PR #246 F-28): Rust deserialisation into MarketEvent
+  # validates EVERY present payload field — the struct carries
+  # block/tx/log/price as optional fields and serde decodes (and
+  # type-checks) whichever are present, whatever `kind` says.
+  # The mirror previously validated only the payload matching
+  # kind, so a price_tick line carrying a malformed `block`
+  # object passed here and failed in Rust. After the kind's own
+  # payload validates, any other present payload object must
+  # validate too.
+  defp validate_other_payloads(ev, own_key) do
+    Enum.reduce_while(
+      [
+        {"block", "chain_block"},
+        {"tx", "chain_tx"},
+        {"log", "chain_log"},
+        {"price", "price_tick"}
+      ],
+      :ok,
+      fn
+        {^own_key, _kind}, :ok ->
+          {:cont, :ok}
+
+        {key, kind}, :ok ->
+          if Map.has_key?(ev, key) do
+            case validate_payload(Map.put(ev, "kind", kind)) do
+              :ok -> {:cont, :ok}
+              {:error, _} = err -> {:halt, err}
+            end
+          else
+            {:cont, :ok}
+          end
+      end
+    )
   end
 
   # --- Data-quality recomputation (mirrors `summarise_dq`) -----------

@@ -104,10 +104,7 @@ pub fn check_block_gaps(events: &[MarketEvent]) -> Vec<DqFlag> {
         blocks.sort_by_key(|b| b.block_number().unwrap_or(0));
         for pair in blocks.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let (na, nb) = (
-                a.block_number().unwrap_or(0),
-                b.block_number().unwrap_or(0),
-            );
+            let (na, nb) = (a.block_number().unwrap_or(0), b.block_number().unwrap_or(0));
             // Checked comparison (F-22): `na + 1` overflows at
             // u64::MAX; saturating arithmetic keeps the verdict sane.
             if nb > na.saturating_add(1) {
@@ -138,7 +135,10 @@ pub fn check_price_disagreement(
 ) -> Vec<DqFlag> {
     let mut by_instrument: BTreeMap<&str, Vec<&MarketEvent>> = BTreeMap::new();
     for ev in events.iter().filter(|e| e.kind == EventKind::PriceTick) {
-        by_instrument.entry(ev.instrument.as_str()).or_default().push(ev);
+        by_instrument
+            .entry(ev.instrument.as_str())
+            .or_default()
+            .push(ev);
     }
     let mut flags = Vec::new();
     for (instrument, ticks) in by_instrument {
@@ -201,10 +201,7 @@ pub fn check_chain_linkage(events: &[MarketEvent]) -> Vec<DqFlag> {
         blocks.sort_by_key(|b| b.block_number().unwrap_or(0));
         for pair in blocks.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let (na, nb) = (
-                a.block_number().unwrap_or(0),
-                b.block_number().unwrap_or(0),
-            );
+            let (na, nb) = (a.block_number().unwrap_or(0), b.block_number().unwrap_or(0));
             // Checked (F-22): `na + 1` overflows at u64::MAX.
             if na.checked_add(1) != Some(nb) {
                 continue;
@@ -259,10 +256,7 @@ pub fn check_duplicate_blocks(events: &[MarketEvent]) -> Vec<DqFlag> {
             flags.push(DqFlag {
                 kind: FlagKind::DuplicateBlock,
                 event_ids: dupes.iter().map(|e| e.event_id.clone()).collect(),
-                detail: format!(
-                    "{chain}: block {number} recorded {} times",
-                    dupes.len()
-                ),
+                detail: format!("{chain}: block {number} recorded {} times", dupes.len()),
             });
         }
     }
@@ -309,6 +303,24 @@ mod tests {
             },
             ts,
         )
+    }
+
+    /// W7 (PR #246 F-31/F-36): non-finite price strings ("inf",
+    /// "NaN", "1e999") do not participate in disagreement — the
+    /// Elixir mirror rejects them at Float.parse, and Rust now
+    /// filters them in price_f64, so both verifiers agree.
+    #[test]
+    fn w7_non_finite_prices_never_disagree() {
+        for bad in ["inf", "NaN", "1e999", "-inf"] {
+            let events = vec![
+                tick("dia", "PLUME", bad, 1_700_000_000),
+                tick("coinmarketcap", "PLUME", "0.0088", 1_700_000_000),
+            ];
+            assert!(
+                check_price_disagreement(&events, 500, 300).is_empty(),
+                "price {bad} must not produce a disagreement flag"
+            );
+        }
     }
 
     fn tick(source: &str, instrument: &str, price: &str, ts: i64) -> MarketEvent {
@@ -358,7 +370,11 @@ mod tests {
         let flags = check_block_gaps(&corrupted_stream());
         assert_eq!(flags.len(), 1);
         assert_eq!(flags[0].kind, FlagKind::BlockGap);
-        assert!(flags[0].detail.contains("102..103"), "got: {}", flags[0].detail);
+        assert!(
+            flags[0].detail.contains("102..103"),
+            "got: {}",
+            flags[0].detail
+        );
     }
 
     #[test]

@@ -268,7 +268,16 @@ impl MarketEvent {
     /// The event's price as an `f64`, if it is a price tick. Used only by
     /// the data-quality comparisons; the stored form stays a string.
     pub fn price_f64(&self) -> Option<f64> {
-        self.price.as_ref().and_then(|p| p.price.parse().ok())
+        // W7 (PR #246 F-31/F-36): f64 parsing accepts "inf",
+        // "NaN" and overflow strings like "1e999" — a non-finite
+        // "price" then saturates the disagreement spread and
+        // flags, while the Elixir mirror's Float.parse rejects
+        // the same strings outright, so the two verifiers
+        // disagreed. Only finite prices participate, both sides.
+        self.price
+            .as_ref()
+            .and_then(|p| p.price.parse::<f64>().ok())
+            .filter(|f| f.is_finite())
     }
 
     /// Serialise to the canonical one-line JSON form used in archives.
