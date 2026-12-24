@@ -1,0 +1,141 @@
+# Operations — production runbook
+
+How Cosmo runs in production on the Texas estate server, how to
+check it, stop it, relaunch it, and roll it back. Written against
+the production arrangement in force at the 2026-12-24 rename.
+
+> Visual documentation planned: Texas production topology.
+> Rendered assets are added by a later wave.
+
+## Production home
+
+| Fact | Value |
+|---|---|
+| Server | Texas dedicated server (the estate home; the VPS is legacy/rollback only) |
+| Checkout | `~/src/repos/Cosmo` on Texas — one folder, named `Cosmo` |
+| Production serves from | The **main checkout**: `~/src/repos/Cosmo/cosmo_host/` |
+| Host directory | `cosmo_host/` (OTP app `:cosmo_host`) |
+| Log | `/tmp/cosmo-prod.log` |
+| Supervision | **None — no systemd unit.** Production is a `nohup mix phx.server` process. This is a known fragility: if the process dies, nothing restarts it. Name it, don't discover it |
+
+**Never work in the main checkout.** It is production's home. All
+programme work happens in worktrees inside the folder
+(`~/src/repos/Cosmo/.wt/<name>`), landed by PR to `main`.
+
+## Toolchain — the env.sh rule
+
+Production builds and runs on the estate toolchain, not the system
+default:
+
+```bash
+source /data/dev/env.sh   # OTP 29 / Elixir 1.20.5
+```
+
+The system OTP 27 **fails at boot on xmerl**. Any launch, relaunch
+or manual `mix` work against production that skips `env.sh` will
+fail for this reason — check the toolchain before suspecting the
+code.
+
+## Health check
+
+```bash
+curl -s http://127.0.0.1:4000/health
+```
+
+Expected shape (`CosmoHostWeb.HealthController` — liveness of the
+host itself: no model, no plane, just the BEAM):
+
+```json
+{
+  "status": "ok",
+  "app": "cosmo_host",
+  "version": "0.1.0",
+  "node": "<node name>",
+  "native": "loaded",
+  "time": "<ISO-8601>"
+}
+```
+
+`native` must read `loaded` (the `cosmo_native` NIF answering
+`echo(:loaded)`); `error` / `not_loaded` means the host is up but
+its Rust core is not — treat that as not healthy.
+
+## Stop-before-pull — the standing rule
+
+**Never pull (or rename, or move) under a live BEAM.** The
+directory-rename lesson of the rename programme's PR3: a checkout
+that a running production process serves from must be stopped
+before its tree changes underneath it. The sequence for any update
+to the main checkout is always: stop → update → relaunch → verify.
+No exceptions for "small" pulls.
+
+## Relaunch procedure
+
+```bash
+# 1. Stop the running host (find it first; there is no unit to stop)
+pgrep -af "phx.server"        # identify the production BEAM
+kill <pid>                    # graceful first; verify it is gone
+
+# 2. Update the main checkout (only now — never under a live BEAM)
+cd ~/src/repos/Cosmo
+git pull --ff-only            # or the recorded rollback step, below
+
+# 3. Relaunch from the host directory, on the estate toolchain
+source /data/dev/env.sh
+cd ~/src/repos/Cosmo/cosmo_host
+nohup mix phx.server > /tmp/cosmo-prod.log 2>&1 &
+
+# 4. Verify
+curl -s http://127.0.0.1:4000/health    # status ok, app cosmo_host, native loaded
+tail -50 /tmp/cosmo-prod.log            # boot clean, no crash loop
+```
+
+## Rollback procedure
+
+1. Stop the host (as above).
+2. In `~/src/repos/Cosmo`, check out the last-known-good commit:
+   `git checkout <recorded-good-sha>` (or reset the branch to it,
+   per the programme record for the change being rolled back).
+3. Relaunch (as above) and verify `/health`.
+4. Record the rollback — what was rolled back, to which SHA, and
+   why — in the programme record (`.planning/`) in the same run.
+   An unrecorded rollback is an undiscovered state change.
+
+## Connector token contract
+
+The Cosmo connector reaches the host through its helper over the
+estate SSH switch; the host binds loopback only. The connector
+token lives at:
+
+```
+~/.omega-host/connector-token
+```
+
+**The name is intentionally kept.** It is an external file contract
+surviving the omega→cosmo rename: the token stays at that path, and
+no rename wave moves it. The token's value never leaves the server
+and is never logged, echoed, or committed.
+
+## Realm pre-flight — before coding, every resumption
+
+No coding happens in this repo from a Muse session until the
+Realm binding pre-flight passes **for that resumption**:
+
+- Workspace: `/home/administrator/src/repos/Cosmo` on Texas.
+- The binding must evidence **this Muse application arriving over
+  SSH as Realm host `muse-ssh`**, attaching to the workspace's
+  sandbox — never a local agent on the server.
+- A probe PASS receipt is filed in the programme evidence before
+  coding; a FAIL means **no coding** — no plain-SSH or worktree
+  fallback substituted silently.
+- A PASS does not carry forward: each resumption of a coding lane
+  re-proves.
+
+## Related records
+
+- [Retired infrastructure](retired-infrastructure.md) — what was
+  removed from the estate, when, and what replaced it.
+- [`session-provider/deploy/RESTORE.md`](../session-provider/deploy/RESTORE.md)
+  — restore procedure for the Session Provider deployment (a
+  separate component, on the bridge VM).
+- Gates before any merge: [Gates and receipts](gates-and-receipts.md).

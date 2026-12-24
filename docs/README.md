@@ -18,6 +18,37 @@ on 2026-12-23 and are recalled from the archive — see
   runner pool and the Pulsar deploy, retired 2026-12-23/24: what was
   removed, when, and what replaced it.
 
+## Cosmo as a system
+
+The system documentation set (true-form W3, 2026-12-24) — Cosmo
+described as a system, verified against the tree:
+
+- [Architecture](architecture.md) — host, continuum, connections,
+  learning, forge, console, session-provider, data plane.
+- [Graph Phase Continuum](graph-phase-continuum.md) — the design
+  pattern: the state moves through the continuum; the machine, the
+  driver discipline, the ledger, the flow, the reconciler.
+- [Provider-in-Reverse](provider-in-reverse.md) — the host holds
+  no model credentials; the session is the model.
+- [Session Provider](session-provider.md) — the provider component,
+  summarised and linked to its own README and contracts.
+- [Continuums, not loops](continuums-not-loops.md) — the design
+  rule, with the continuum module map as evidence.
+- [Quantum Rainforest](quantum-rainforest.md) — the meta-framework
+  consumption doc. **Specified, not yet served.**
+- [Supercompute integration](supercompute-integration.md) — the
+  foundations source repo, the 21 levels, the plug-in bundle.
+- [Operations](operations.md) — the Texas production runbook:
+  launch, health, stop-before-pull, relaunch, rollback, Realm
+  pre-flight.
+- [Gates and receipts](gates-and-receipts.md) — `qua_gates_run`,
+  the 5/5 automerge gate, the score-skip rule, the leverage pass,
+  PD-1.
+- [Skills system](skills-system.md) — `SKILL.json` XML-tagged
+  format, packs, and the generated manifest.
+- [Structured output](structured-output.md) — the universal
+  structured-output hook. **Specified and in build — not live yet.**
+
 ## The system's own docs
 
 The Super Intelligence host documents itself in
