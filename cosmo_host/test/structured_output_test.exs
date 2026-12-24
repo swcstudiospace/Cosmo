@@ -466,6 +466,19 @@ defmodule CosmoHost.StructuredOutputTest do
     end
   end
 
+  test "bounded_inspect bounds a forged __struct__ value (F-1)" do
+    forged_int = %{__struct__: Integer.pow(10, 20_000), x: 1}
+    int_out = CosmoHost.SafeText.bounded_inspect(forged_int)
+    assert String.length(int_out) <= 500
+    refute int_out =~ String.duplicate("0", 100)
+
+    forged_binary = %{__struct__: String.duplicate("a", 20_000), x: 1}
+    assert String.length(CosmoHost.SafeText.bounded_inspect(forged_binary)) <= 500
+
+    # Real structs still render their module.
+    assert CosmoHost.SafeText.bounded_inspect(%Date{year: 2024, month: 1, day: 1}) =~ "Date"
+  end
+
   test "run/2 with non-binary tool keeps binary envelope tool (F-1)" do
     for tool <- [self(), {:a, :b}, %{"k" => 1}] do
       assert {:error, why} = KeptTools.run(tool, %{})

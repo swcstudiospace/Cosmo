@@ -452,8 +452,11 @@ defmodule CosmoHost.SafeText do
   end
 
   defp truncate_value(%_{} = value, depth, budget) do
-    {fields, remaining} = truncate_map(Map.from_struct(value), depth, budget)
-    {Map.put(fields, :__struct__, value.__struct__), remaining}
+    # Map.delete/2 (not Map.from_struct/1): a forged non-atom
+    # __struct__ must not raise/materialise via from_struct/1.
+    {fields, remaining} = truncate_map(Map.delete(value, :__struct__), depth, budget)
+    {mod, remaining} = truncate_value(value.__struct__, depth + 1, remaining)
+    {Map.put(fields, :__struct__, mod), remaining}
   end
 
   defp truncate_value(value, depth, budget) when is_map(value),
