@@ -359,6 +359,19 @@ defmodule CosmoHost.Agent.SessionTest do
     assert :ok = Agent.cancel(id)
   end
 
+  test "a turn the kernel refuses does not start again by itself" do
+    bad = %{"id" => "in-1", "lane" => "nowhere", "source" => "operator", "content" => "go"}
+
+    id =
+      seed([
+        %{"kind" => "session", "turn" => 0, "title" => "t", "owner" => "operator", "tools" => []},
+        Map.merge(bad, %{"kind" => "queued", "turn" => 0})
+      ])
+
+    assert %{"reason" => "kernel_refused"} = turn_end(id)
+    refute_receive {:agent_event, ^id, %{"kind" => "turn_end"}}, 200
+  end
+
   test "a title with control characters is refused" do
     assert {:error, :invalid_title} =
              Agent.open_session(title: "a\0", journal: Journal.Memory, graph: Graph.Memory)

@@ -286,10 +286,16 @@ defmodule CosmoHost.Agent.Session do
           ended ->
             state = %{state | last_reason: ended["reason"]}
             state = land_or_hold(state, n, node_id, turn_records, ended)
-            if ended["completed"] or queued != [], do: push(state, :maybe_start), else: state
+            if ended["completed"] or starts_next?(state, ended["reason"]),
+              do: push(state, :maybe_start),
+              else: state
         end
     end
   end
+
+  # A refused turn admits nothing and would be refused again at once: it
+  # waits for the next submit.
+  defp starts_next?(state, reason), do: state.queue != [] and reason != "kernel_refused"
 
   # The last turn has no end: a new kernel is told what was left without a result.
   defp resume_turn(state, records) do
@@ -495,7 +501,7 @@ defmodule CosmoHost.Agent.Session do
 
     announce(state, n, reason, completed)
     state = %{state | turn: nil, last_reason: reason, outcomes: %{}}
-    if state.queue != [], do: push(state, :maybe_start), else: state
+    if starts_next?(state, reason), do: push(state, :maybe_start), else: state
   end
 
   # Left over from a turn that has ended or been cancelled.
