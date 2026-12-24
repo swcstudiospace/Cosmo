@@ -36,6 +36,12 @@ use crate::governor::{HaltKind, HaltReceipt};
 /// retained in the ledger for audit but never recalled or applied.
 pub const LESSON_TTL_SECS: i64 = 30 * 86_400;
 
+/// Scope instrument for book-level halts (daily loss, max drawdown,
+/// global kill switch). A lesson scoped here applies to every
+/// instrument: recall and the apply gate fall back to it for any
+/// traded instrument, so a book-level halt can actually block trades.
+pub const BOOK_INSTRUMENT: &str = "BOOK";
+
 /// The evidence a lesson cites. All three parts are mandatory:
 /// `run_id` and `data_hash` identify the run and its exact input,
 /// and `receipt_refs` names the artefacts inside that run —
@@ -49,8 +55,10 @@ pub struct EvidenceRef {
 }
 
 /// Where a lesson applies: one instrument, one named regime. Recall
-/// and the apply gate match on both fields exactly — a lesson never
-/// leaks across instruments or regimes.
+/// and the apply gate match the regime exactly and the instrument
+/// exactly, except that a [`BOOK_INSTRUMENT`]-scoped lesson applies
+/// to every instrument — a lesson never leaks across regimes, and
+/// an instrument lesson never leaks to another instrument.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LessonScope {
     pub instrument: String,
@@ -242,6 +250,10 @@ fn lesson_shape(kind: HaltKind) -> (&'static str, &'static str, &'static str) {
 /// event ids as evidence. Lessons from candidate-bearing receipts
 /// carry higher confidence: two independent sources were observed
 /// disagreeing, which is stronger evidence than a single limit trip.
+/// Receipts whose timestamp has no representable expiry
+/// (`timestamp + LESSON_TTL_SECS` overflows) are skipped: receipt
+/// timestamps derive from event timestamps, i.e. untrusted archive
+/// input, and must never panic or wrap into a past expiry.
 pub fn capture_from_receipts(
     receipts: &[HaltReceipt],
     run_id: &str,
@@ -253,7 +265,8 @@ pub fn capture_from_receipts(
     receipts
         .iter()
         .filter(|receipt| !is_clearing_receipt(receipt.kind))
-        .map(|receipt| {
+        .filter_map(|receipt| {
+            let expires_ts = receipt.timestamp.checked_add(LESSON_TTL_SECS)?;
             let (hypothesis, action, outcome) = lesson_shape(receipt.kind);
             let instrument = receipt
                 .instrument
@@ -264,7 +277,7 @@ pub fn capture_from_receipts(
                         .as_ref()
                         .map(|c| c.instrument.clone())
                 })
-                .unwrap_or_else(|| "BOOK".to_string());
+                .unwrap_or_else(|| BOOK_INSTRUMENT.to_string());
             let mut receipt_refs = vec![format!("halt_receipt:{}", receipt.seq)];
             if let Some(candidate) = &receipt.lesson_candidate {
                 for event_id in &candidate.event_ids {
@@ -285,7 +298,6 @@ pub fn capture_from_receipts(
             } else {
                 5_000
             };
-            let expires_ts = Some(receipt.timestamp + LESSON_TTL_SECS);
             let lesson_id = Lesson::compute_id(&LessonIdParts {
                 scope: &scope,
                 observation: &receipt.detail,
@@ -295,9 +307,9 @@ pub fn capture_from_receipts(
                 evidence: &evidence,
                 confidence_bps,
                 recorded_ts: receipt.timestamp,
-                expires_ts,
+                expires_ts: Some(expires_ts),
             });
-            Lesson {
+            Some(Lesson {
                 lesson_id,
                 observation: receipt.detail.clone(),
                 hypothesis: hypothesis.to_string(),
@@ -307,8 +319,8 @@ pub fn capture_from_receipts(
                 confidence_bps,
                 scope,
                 recorded_ts: receipt.timestamp,
-                expires_ts,
-            }
+                expires_ts: Some(expires_ts),
+            })
         })
         .collect()
 }
@@ -332,6 +344,46 @@ pub struct LessonLedger {
     lessons: Vec<Lesson>,
 }
 
+fn validate_lesson(lesson: &Lesson) -> Result<(), String> {
+    if lesson.observation.is_empty()
+        || lesson.hypothesis.is_empty()
+        || lesson.action.is_empty()
+        || lesson.outcome.is_empty()
+    {
+        return Err("lesson fields must all be present and non-empty".to_string());
+    }
+    if lesson.scope.instrument.is_empty() || lesson.scope.regime.is_empty() {
+        return Err("lesson scope must name an instrument and a regime".to_string());
+    }
+    if lesson.evidence.run_id.is_empty()
+        || lesson.evidence.data_hash.is_empty()
+        || lesson.evidence.receipt_refs.is_empty()
+    {
+        return Err(
+            "lesson must cite evidence: run id, data hash and at least one receipt ref".to_string(),
+        );
+    }
+    if lesson.confidence_bps > 10_000 {
+        return Err("confidence_bps cannot exceed 10000".to_string());
+    }
+    // TTL is part of the schema: expiry is exactly recorded + TTL.
+    // `None` (never expiring) or any other expiry would let a crafted
+    // lesson block trading indefinitely or be born expired.
+    let expected_expiry = lesson
+        .recorded_ts
+        .checked_add(LESSON_TTL_SECS)
+        .ok_or_else(|| "lesson recorded_ts has no representable expiry".to_string())?;
+    if lesson.expires_ts != Some(expected_expiry) {
+        return Err(format!(
+            "lesson expires_ts must be recorded_ts + {LESSON_TTL_SECS} seconds"
+        ));
+    }
+    if !lesson.id_is_intact() {
+        return Err("lesson_id does not match the lesson content".to_string());
+    }
+    Ok(())
+}
+
 impl LessonLedger {
     pub fn new() -> Self {
         Self::default()
@@ -341,31 +393,7 @@ impl LessonLedger {
     /// that is not fully structured and evidence-cited: an
     /// evidence-less "lesson" is logging, not learning (§7.4).
     pub fn record(&mut self, lesson: Lesson) -> Result<(), String> {
-        if lesson.observation.is_empty()
-            || lesson.hypothesis.is_empty()
-            || lesson.action.is_empty()
-            || lesson.outcome.is_empty()
-        {
-            return Err("lesson fields must all be present and non-empty".to_string());
-        }
-        if lesson.scope.instrument.is_empty() || lesson.scope.regime.is_empty() {
-            return Err("lesson scope must name an instrument and a regime".to_string());
-        }
-        if lesson.evidence.run_id.is_empty()
-            || lesson.evidence.data_hash.is_empty()
-            || lesson.evidence.receipt_refs.is_empty()
-        {
-            return Err(
-                "lesson must cite evidence: run id, data hash and at least one receipt ref"
-                    .to_string(),
-            );
-        }
-        if lesson.confidence_bps > 10_000 {
-            return Err("confidence_bps cannot exceed 10000".to_string());
-        }
-        if !lesson.id_is_intact() {
-            return Err("lesson_id does not match the lesson content".to_string());
-        }
+        validate_lesson(&lesson)?;
         if self.lessons.iter().any(|l| l.lesson_id == lesson.lesson_id) {
             return Ok(()); // already ledgered; capture is idempotent
         }
@@ -373,9 +401,18 @@ impl LessonLedger {
         Ok(())
     }
 
+    /// Record a batch atomically: every lesson is validated before
+    /// any is inserted, so a failed batch leaves the ledger unchanged
+    /// rather than partially applied.
     pub fn record_all(&mut self, lessons: impl IntoIterator<Item = Lesson>) -> Result<(), String> {
+        let lessons: Vec<Lesson> = lessons.into_iter().collect();
+        for lesson in &lessons {
+            validate_lesson(lesson)?;
+        }
         for lesson in lessons {
-            self.record(lesson)?;
+            if !self.lessons.iter().any(|l| l.lesson_id == lesson.lesson_id) {
+                self.lessons.push(lesson);
+            }
         }
         Ok(())
     }
@@ -394,12 +431,17 @@ impl LessonLedger {
 
     /// Cold recall: the lessons held for one instrument (and, when
     /// given, one regime) that have not expired at `now_ts`.
+    /// Book-scoped lessons ([`BOOK_INSTRUMENT`]) recall for every
+    /// instrument; instrument-scoped lessons recall only for their
+    /// own. Lessons with no expiry fail closed (never recalled).
     pub fn query(&self, instrument: &str, regime: Option<&str>, now_ts: i64) -> Vec<&Lesson> {
         self.lessons
             .iter()
-            .filter(|l| l.scope.instrument == instrument)
+            .filter(|l| {
+                l.scope.instrument == instrument || l.scope.instrument == BOOK_INSTRUMENT
+            })
             .filter(|l| regime.is_none_or(|r| l.scope.regime == r))
-            .filter(|l| l.expires_ts.is_none_or(|e| now_ts < e))
+            .filter(|l| matches!(l.expires_ts, Some(e) if now_ts < e))
             .collect()
     }
 }
@@ -434,34 +476,80 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
             lesson.lesson_id, lesson.evidence.data_hash, source.data_hash
         ));
     }
+    // Cited receipts must be the halt this lesson describes: same
+    // regime (via the receipt kind) and same effective instrument
+    // (receipt instrument, else candidate instrument, else BOOK).
+    // Existence alone would let any intact-id lesson cite an
+    // unrelated receipt in the same run.
+    let mut cited: Vec<&HaltReceipt> = Vec::new();
     for r in &lesson.evidence.receipt_refs {
         if let Some(seq) = r.strip_prefix("halt_receipt:") {
             let seq: u64 = seq
                 .parse()
                 .map_err(|_| format!("lesson {}: malformed receipt ref {r}", lesson.lesson_id))?;
-            if !source.receipts.iter().any(|rc| rc.seq == seq) {
+            let receipt = source
+                .receipts
+                .iter()
+                .find(|rc| rc.seq == seq)
+                .ok_or_else(|| {
+                    format!(
+                        "lesson {}: cited halt receipt seq {seq} is not in the evidence source",
+                        lesson.lesson_id
+                    )
+                })?;
+            if is_clearing_receipt(receipt.kind) {
                 return Err(format!(
-                    "lesson {}: cited halt receipt seq {seq} is not in the evidence source",
+                    "lesson {}: cited halt receipt seq {seq} is a clearing receipt, not a halt",
                     lesson.lesson_id
                 ));
             }
-        } else if let Some(event_id) = r.strip_prefix("event:") {
-            let found = source.receipts.iter().any(|rc| {
+            if regime_for(receipt.kind) != lesson.scope.regime {
+                return Err(format!(
+                    "lesson {}: cited halt receipt seq {seq} is regime {} but the lesson claims {}",
+                    lesson.lesson_id,
+                    regime_for(receipt.kind),
+                    lesson.scope.regime
+                ));
+            }
+            let effective = receipt
+                .instrument
+                .clone()
+                .or_else(|| {
+                    receipt
+                        .lesson_candidate
+                        .as_ref()
+                        .map(|c| c.instrument.clone())
+                })
+                .unwrap_or_else(|| BOOK_INSTRUMENT.to_string());
+            if effective != lesson.scope.instrument {
+                return Err(format!(
+                    "lesson {}: cited halt receipt seq {seq} is for instrument {effective} but the lesson claims {}",
+                    lesson.lesson_id, lesson.scope.instrument
+                ));
+            }
+            cited.push(receipt);
+        } else if !r.starts_with("event:") {
+            return Err(format!(
+                "lesson {}: unrecognised evidence ref {r}",
+                lesson.lesson_id
+            ));
+        }
+    }
+    // Event refs must belong to a cited receipt's own lesson
+    // candidate — not merely to some candidate in the run.
+    for r in &lesson.evidence.receipt_refs {
+        if let Some(event_id) = r.strip_prefix("event:") {
+            let found = cited.iter().any(|rc| {
                 rc.lesson_candidate
                     .as_ref()
                     .is_some_and(|c| c.event_ids.iter().any(|id| id == event_id))
             });
             if !found {
                 return Err(format!(
-                    "lesson {}: cited event {event_id} is not in any lesson candidate",
+                    "lesson {}: cited event {event_id} is not in the lesson candidate of any cited halt receipt",
                     lesson.lesson_id
                 ));
             }
-        } else {
-            return Err(format!(
-                "lesson {}: unrecognised evidence ref {r}",
-                lesson.lesson_id
-            ));
         }
     }
     Ok(())
@@ -864,11 +952,13 @@ mod tests {
         let mut later = base.clone();
         later.observation = "later".into();
         later.recorded_ts = NOW + 20;
+        later.expires_ts = Some(later.recorded_ts + LESSON_TTL_SECS);
         later.confidence_bps = 5_000;
         reid(&mut later);
         let mut earlier = base.clone();
         earlier.observation = "earlier".into();
         earlier.recorded_ts = NOW + 10;
+        earlier.expires_ts = Some(earlier.recorded_ts + LESSON_TTL_SECS);
         earlier.confidence_bps = 5_000;
         reid(&mut earlier);
         let mut l = LessonLedger::new();
@@ -923,5 +1013,84 @@ mod tests {
         assert!(!lesson_shape(HaltKind::InstrumentHaltCleared)
             .2
             .contains("halted"));
+    }
+
+    #[test]
+    fn round2_book_binding_atomic_ttl_and_overflow() {
+        use std::collections::BTreeMap;
+        fn receipt(seq: u64, kind: HaltKind, ts: i64) -> HaltReceipt {
+            HaltReceipt {
+                seq,
+                kind,
+                instrument: None,
+                strategy_id: None,
+                detail: format!("detail-{seq}"),
+                triggering_values: BTreeMap::new(),
+                timestamp: ts,
+                lesson_candidate: None,
+            }
+        }
+        // F-5: overflow timestamp is skipped, never panics/wraps.
+        let overflow = vec![receipt(9, HaltKind::DailyLoss, i64::MAX)];
+        assert!(capture_from_receipts(&overflow, "r", "h").is_empty());
+        // F-1: BOOK lesson blocks any instrument in its regime only.
+        let book = vec![receipt(1, HaltKind::DailyLoss, NOW)];
+        let mut ledger = LessonLedger::new();
+        ledger
+            .record_all(capture_from_receipts(&book, "run-x", "hash-x"))
+            .unwrap();
+        assert_eq!(ledger.lessons()[0].scope.instrument, BOOK_INSTRUMENT);
+        assert!(matches!(
+            lesson_gate(&ledger, "PLUME", "daily_loss", NOW + 60),
+            GateDecision::Block { .. }
+        ));
+        assert_eq!(
+            lesson_gate(&ledger, "PLUME", "source_disagreement", NOW + 60),
+            GateDecision::Allow
+        );
+        // F-3: a failing batch inserts nothing.
+        let mut valid = ledger.lessons()[0].clone();
+        valid.observation = "valid-2".into();
+        reid(&mut valid);
+        let mut bad = valid.clone();
+        bad.observation = String::new();
+        reid(&mut bad);
+        assert!(ledger.record_all(vec![valid, bad]).is_err());
+        assert_eq!(ledger.len(), 1);
+        // F-4: None / non-TTL expiry rejected even with an intact id.
+        let mut never = ledger.lessons()[0].clone();
+        never.observation = "never".into();
+        never.expires_ts = None;
+        reid(&mut never);
+        assert!(LessonLedger::new().record(never).is_err());
+        let mut far = ledger.lessons()[0].clone();
+        far.observation = "far".into();
+        far.expires_ts = Some(far.recorded_ts + 10 * LESSON_TTL_SECS);
+        reid(&mut far);
+        assert!(LessonLedger::new().record(far).is_err());
+        // F-2: fabricated evidence binding fails verification.
+        let (trained, train_receipts) = trained_ledger();
+        let mut fab = trained.lessons()[0].clone();
+        fab.evidence.receipt_refs = vec![format!("halt_receipt:{}", book[0].seq)];
+        reid(&mut fab);
+        let mut source_receipts = train_receipts.clone();
+        source_receipts.push(book[0].clone());
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &source_receipts,
+        };
+        assert!(verify_lesson(&fab, &source).is_err());
+        let mut fab2 = trained.lessons()[0].clone();
+        fab2.scope = LessonScope {
+            instrument: BOOK_INSTRUMENT.to_string(),
+            regime: "daily_loss".to_string(),
+        };
+        fab2.evidence.receipt_refs = vec![
+            format!("halt_receipt:{}", book[0].seq),
+            trained.lessons()[0].evidence.receipt_refs[1].clone(),
+        ];
+        reid(&mut fab2);
+        assert!(verify_lesson(&fab2, &source).is_err());
     }
 }
