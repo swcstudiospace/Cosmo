@@ -28,15 +28,16 @@ defmodule CosmoHost.Skills do
   @doc "The skills root inside the host's priv."
   def root, do: Path.join(Application.app_dir(:cosmo_host, "priv"), "skills")
 
-  # Public manifest views are the gated-filtered view: every caller
-  # enumerating through manifest/0, list/0 or counts/0 sees only the
-  # same visible set. manifest_entries/0 (private, unfiltered) is
-  # used only by read/3 so it can report "gated" vs "not found".
-  @doc "The carry manifest as visible to this seat (gated entries filtered, count adjusted)."
+  # Public manifest views (manifest/0, list/0, counts/0) are the
+  # UNFILTERED integrity view: drill/doctor/count reconciliation
+  # compares them against the on-disk tree and the full manifest, so
+  # silently dropping gated entries would mask missing/corrupt files.
+  # Gating applies only to serving content/existence in read/3.
+  @doc "The carry manifest (all entries, count matching the on-disk manifest)."
   def manifest do
     case manifest_entries() do
       {:ok, entries} ->
-        visible = Enum.reject(entries, &gated?/1)
+        visible = entries
 
         raw =
           case File.read(Path.join(root(), "manifest.json")) do
@@ -103,16 +104,11 @@ defmodule CosmoHost.Skills do
   @invocable_packs ["core", "redteam", "prime-agent", "commands"]
   @bot_gated_packs %{"quantum-rainforest" => ["bot-00-prime"]}
 
-  # Public listing hides bot-gated entries unless the host-configured
-  # seat may read them (metadata must not leak to any list/search
-  # caller); read/3 uses the unfiltered manifest_entries/0 so it can
-  # still report the gate instead of "not found".
-  @doc "Carried entries visible to this seat (manifest order)."
+  # Public listing is the unfiltered integrity view (see manifest/0);
+  # read/3 alone enforces the bot gate, indistinguishably from missing.
+  @doc "All carried entries (manifest order)."
   def list do
-    case manifest_entries() do
-      {:ok, entries} -> {:ok, Enum.reject(entries, &gated?/1)}
-      {:error, _} = error -> error
-    end
+    manifest_entries()
   end
 
   defp manifest_entries do
@@ -174,7 +170,7 @@ defmodule CosmoHost.Skills do
   """
   def read(name, correlation \\ "", _bot \\ nil)
 
-  def read(name, correlation, bot_arg) do
+  def read(name, correlation, _bot_arg) do
     # Telemetry-only argument: a non-binary/nil correlation (accepted
     # by the pre-gate read/2) must neither crash nor fail the load.
     correlation = if is_binary(correlation), do: correlation, else: ""
@@ -191,7 +187,9 @@ defmodule CosmoHost.Skills do
               stripped = deprefix(name)
 
               candidates =
-                Enum.filter(entries, &(&1["name"] == name or &1["name"] == stripped))
+                entries
+                |> Enum.reject(&gated?/1)
+                |> Enum.filter(&(&1["name"] == name or &1["name"] == stripped))
 
               if length(candidates) > 1 do
                 ids = candidates |> Enum.map(& &1["id"]) |> Enum.sort()
@@ -207,17 +205,13 @@ defmodule CosmoHost.Skills do
             path = Path.join(root(), entry["path"])
 
             if gated?(entry) do
+              # Indistinguishable from not-found: no existence oracle
+              # for gated entries, whatever bot argument was supplied.
               Logger.warning(
                 "CosmoHost.Skills: gated read refused for #{inspect(name)} (pack #{inspect(entry["pack"])}); host seat principal does not admit this pack"
               )
 
-              suffix =
-                if is_binary(bot_arg) and String.trim(bot_arg) != "",
-                  do:
-                    "; caller-supplied bot argument is ignored (identity comes from host configuration, never request/tool arguments)",
-                  else: ""
-
-              {:error, "carried skill #{inspect(name)} is gated (not available to this seat)" <> suffix}
+              {:error, "no carried skill/prompt file named #{inspect(name)}"}
             else
 
             if String.starts_with?(path, root()) and File.regular?(path) do

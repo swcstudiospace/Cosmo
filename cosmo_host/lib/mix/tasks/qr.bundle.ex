@@ -398,7 +398,10 @@ defmodule Mix.Tasks.Qr.Bundle do
     # disguised local traversal; decoding (3 passes, mirroring
     # skills.build) then catches %252e%252e%252f forms.
     external? = Regex.match?(~r/\A[A-Za-z][A-Za-z0-9+.-]*:/, raw)
-    decoded = raw |> String.replace("\\", "/") |> percent_decode_all()
+    # Percent-decoding can yield invalid UTF-8 (e.g. %FF); scrub it
+    # so the String operations below never raise ArgumentError and
+    # the target simply fails to name a companion (de-linked).
+    decoded = raw |> String.replace("\\", "/") |> percent_decode_all() |> String.replace_invalid("?")
 
     path =
       decoded
@@ -515,8 +518,8 @@ defmodule Mix.Tasks.Qr.Bundle do
 
   defp acquire_lock(lock, attempts_left) do
     case File.mkdir(lock) do
-      {:ok, _} ->
-        File.write!(Path.join(lock, "owner"), "#{:os.pid()} #{System.os_time(:second)}\n")
+      :ok ->
+        File.write!(Path.join(lock, "owner"), "#{os_pid_string()} #{System.os_time(:second)}\n")
         :ok
 
       {:error, reason} ->
@@ -570,13 +573,56 @@ defmodule Mix.Tasks.Qr.Bundle do
     _ -> 0
   end
 
+  # Real OS pid of this BEAM process as a plain integer string.
+  # :os.pid/0 renders as "#PID<0.N.0>" where N is not reliably the
+  # OS pid, so prefer the os_pid system_info integer and only fall
+  # back to parsing :os.pid/0.
+  defp os_pid_string do
+    case :erlang.system_info(:os_pid) do
+      pid when is_integer(pid) and pid > 0 -> Integer.to_string(pid)
+      _ -> os_pid_fallback()
+    end
+  rescue
+    _ -> os_pid_fallback()
+  end
+
+  defp os_pid_fallback do
+    text = :os.pid() |> List.to_string()
+
+    case Regex.run(~r/<\d+\.(\d+)\./, text) do
+      [_, pid_str] -> pid_str
+      _ -> text |> String.trim() |> String.replace(~r/\D.*\z/s, "")
+    end
+  end
+
+  # Owner files are written as "<os-pid> <epoch-seconds>". Also accept
+  # the legacy "#PID<0.N.0>"/"<0.N.0>" spelling so a lock left by an
+  # older build can still be reclaimed when its owner is dead.
+  defp owner_pid(contents) do
+    trimmed = String.trim(contents)
+
+    cond do
+      Regex.match?(~r/\A\d+(?:\s|\z)/, trimmed) ->
+        [pid_str | _] = String.split(trimmed, ~r/\s+/, parts: 2)
+        String.to_integer(pid_str)
+
+      true ->
+        case Regex.run(~r/\A#?PID<(\d+)\.(\d+)\./, trimmed) do
+          [_, _, pid_str] -> String.to_integer(pid_str)
+          _ ->
+            case Regex.run(~r/\A<(\d+)\.(\d+)\./, trimmed) do
+              [_, _, pid_str] -> String.to_integer(pid_str)
+              _ -> nil
+            end
+        end
+    end
+  end
+
   defp owner_dead?(owner_path) do
     case File.read(owner_path) do
       {:ok, contents} ->
-        case Regex.run(~r/\A<0\.(\d+)\./, String.trim(contents)) do
-          [_, pid_str] ->
-            pid = String.to_integer(pid_str)
-
+        case owner_pid(contents) do
+          pid when is_integer(pid) and pid > 0 ->
             case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
               {_, 0} -> false
               _ -> true
