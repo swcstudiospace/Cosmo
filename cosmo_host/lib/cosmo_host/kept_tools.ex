@@ -1090,16 +1090,8 @@ defmodule CosmoHost.KeptTools do
     mix_lock = File.exists?(Path.join(root, "mix.lock"))
     cargo_lock = Enum.all?(@crates, &File.exists?(Path.join(crate_dir(root, &1), "Cargo.lock")))
 
-    missing_cargo_locks =
-      Enum.flat_map(@crates, fn crate ->
-        if File.exists?(Path.join(crate_dir(root, crate), "Cargo.lock")),
-          do: [],
-          else: ["#{crate}: Cargo.lock missing"]
-      end)
-
     unpinned =
       if(mix_lock, do: [], else: ["mix.lock missing"]) ++
-        missing_cargo_locks ++
         Enum.flat_map(@crates, &crate_unpinned(root, &1))
 
     {:ok,
@@ -1590,7 +1582,7 @@ defmodule CosmoHost.KeptTools do
   defp crate_dir(root, crate), do: Path.join([root, "native", crate])
 
   defp cargo_env,
-    do: [{"PATH", (System.get_env("HOME") || "") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}]
+    do: [{"PATH", System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}]
 
   defp cargo_test(root, crate) do
     opts = [cd: crate_dir(root, crate), env: cargo_env()]
@@ -1602,11 +1594,17 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp crate_unpinned(root, crate) do
+    dir = crate_dir(root, crate)
     args = ["metadata", "--no-deps", "--offline", "--format-version", "1"]
 
-    case Exec.cmd("cargo", args, 60, cd: crate_dir(root, crate), env: cargo_env()) do
-      {:ok, out} -> unpinned_deps(Jason.decode!(out))
-      {:error, e} -> ["#{crate}: cargo metadata failed (exit #{e.exit})"]
+    lock =
+      if File.exists?(Path.join(dir, "Cargo.lock")),
+        do: [],
+        else: ["#{crate}: Cargo.lock missing"]
+
+    case Exec.cmd("cargo", args, 60, cd: dir, env: cargo_env()) do
+      {:ok, out} -> lock ++ unpinned_deps(Jason.decode!(out))
+      {:error, e} -> lock ++ ["#{crate}: cargo metadata failed (exit #{e.exit})"]
     end
   end
 
