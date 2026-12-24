@@ -318,3 +318,24 @@ Remainders carried to WZ: console stored-record keys migration
 (actions.ts/schema.ts "omega-prime" keys); 18 priv/skills omega-era
 files (deepening surface); QR/structured-output doc rewrites owed
 when deepening W5/W4 land.
+
+## WZ — Close-out (2026-12-24)
+
+- This PR: REMAINDERS.md register (R-TF-1..R-TF-7) added beside this
+  record; ROADMAP.md and STATE.md mark the cosmo-true-form phase
+  COMPLETE; this SUMMARY gains the WZ completion record.
+- Plane materialisation: workspace `swcstudiospace`, project COSMO —
+  a new Task for this programme with W1..W6 + WZ as Sub-Issues, all
+  set to Done (identifiers in the Muse-side close-out report).
+- Housekeeping: merged true-form worktrees removed on Texas (evidence
+  in the Muse-side close-out report); production verified healthy
+  after housekeeping.
+- Close-out report Muse-side at
+  `~/workspace/programmes/cosmo-true-form/close-out.md`, with the WZ
+  step receipts in `~/workspace/programmes/cosmo-true-form/wz/`.
+- Honest score record for the programme: PR1/PR2 merged score-skip on
+  green CI (no 5/5 claimed); PR3 genuine 5/5; PR4/PR5/#227/#228/#229/
+  #230 genuine 5/5. This WZ PR merges on fully green CI under
+  score-skip unless a genuine 5/5 is posted.
+
+**Cosmo True Form: COMPLETE (2026-12-24).**
