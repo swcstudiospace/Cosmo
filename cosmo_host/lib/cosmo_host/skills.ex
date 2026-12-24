@@ -73,8 +73,19 @@ defmodule CosmoHost.Skills do
   @invocable_packs ["core", "redteam", "prime-agent", "commands"]
   @bot_gated_packs %{"quantum-rainforest" => ["bot-00-prime"]}
 
-  @doc "All carried entries (manifest order)."
+  # Public listing hides bot-gated entries unless the host-configured
+  # seat may read them (metadata must not leak to any list/search
+  # caller); read/3 uses the unfiltered manifest_entries/0 so it can
+  # still report the gate instead of "not found".
+  @doc "Carried entries visible to this seat (manifest order)."
   def list do
+    case manifest_entries() do
+      {:ok, entries} -> {:ok, Enum.reject(entries, &gated?/1)}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp manifest_entries do
     case manifest() do
       {:ok, %{"entries" => entries} = decoded} when is_list(entries) ->
         cond do
@@ -127,7 +138,7 @@ defmodule CosmoHost.Skills do
     # Telemetry-only argument: a non-binary/nil correlation (accepted
     # by the pre-gate read/2) must neither crash nor fail the load.
     correlation = if is_binary(correlation), do: correlation, else: ""
-    case list() do
+    case manifest_entries() do
       {:ok, entries} ->
         case find_entry(entries, name) do
           nil ->
@@ -156,8 +167,7 @@ defmodule CosmoHost.Skills do
             path = Path.join(root(), entry["path"])
 
             if gated?(entry) do
-              {:error,
-               "carried skill #{inspect(name)} is gated to the host-configured seat principal #{inspect(@bot_gated_packs[entry["pack"]])}"}
+              {:error, "carried skill #{inspect(name)} is gated (not available to this seat)"}
             else
 
             if String.starts_with?(path, root()) and File.regular?(path) do
@@ -185,7 +195,10 @@ defmodule CosmoHost.Skills do
   defp gated?(%{"pack" => pack}) do
     case @bot_gated_packs[pack] do
       nil -> false
-      allowed -> Application.get_env(:cosmo_host, :seat_bot_id) not in allowed
+      allowed ->
+        seat = Application.get_env(:cosmo_host, :seat_bot_id)
+        seat = if is_binary(seat), do: String.trim(seat), else: seat
+        seat not in allowed
     end
   end
 
@@ -400,6 +413,13 @@ defmodule CosmoHost.Skills do
     end
   end
 
+  defp escape_xml(text) do
+    text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+  end
+
   @doc """
   The assembled system prompt served by the host: `SOUL.md` text
   (`CosmoHost.Soul.text/0`, the compiled-in live system prompt)
@@ -412,7 +432,10 @@ defmodule CosmoHost.Skills do
     with {:ok, directives} <- prompt_xml("prompts/core-directives"),
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
       soul = CosmoHost.Soul.text() |> String.trim_trailing()
-      {:ok, soul <> "\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
+      # SOUL.md is wrapped and XML-escaped like every other prompt
+      # part, so markdown/XML-looking text in it is data for the
+      # <soul> wrapper and cannot inject closing-tag structure.
+      {:ok, "<soul>\n" <> escape_xml(soul) <> "\n</soul>\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
     end
   end
 

@@ -105,7 +105,7 @@ defmodule Mix.Tasks.Qr.BundleTest do
 
   test "delinks every dangling link form but keeps companion forms", %{source: source, out: out} do
     body =
-      ~s|{"body": {"overview": "[a](gone.md \\"t\\") [b](./concepts/a.json) [c](../qr-level-02-level/concepts/x.json) [d](/abs/x.json) [e](%63oncepts/a.json) [f](https://example.com/x.md) [g](%252e%252e%252fgone.md) [h](%3A%2F%2Fexample.com/x.md) `../gone.md` `gone.md`"}}|
+      ~s|{"body": {"overview": "[a](gone.md \\"t\\") [b](./concepts/a.json) [c](../qr-level-02-level/concepts/x.json) [d](/abs/x.json) [e](%63oncepts/a.json) [f](https://example.com/x.md) [g](%252e%252e%252fgone.md) [h](%3A%2F%2Fexample.com/x.md) `../gone.md` `gone.md` [ref][r1] bare gone-bare.md bare concepts/a.json [nul](a%00.md) <a href=\\"gone-html.json\\">html</a> <a href=\\"./concepts/a.json\\">keep</a>\n\n[r1]: gone-ref.md"}}|
 
     put(source, "levels/01-level/LEVEL.json", body)
     run(source, out)
@@ -123,6 +123,35 @@ defmodule Mix.Tasks.Qr.BundleTest do
     assert text =~ "](./concepts/a.json)"
     assert text =~ "](%63oncepts/a.json)"
     assert text =~ "](https://example.com/x.md)"
+    refute text =~ "[ref][r1]"
+    refute text =~ "[r1]: gone-ref.md"
+    refute text =~ "gone-html.json"
+    assert text =~ ">html</a>" or text =~ "html"
+    assert text =~ "href=\"./concepts/a.json\""
+    assert text =~ "'gone-bare.md'"
+    assert text =~ "concepts/a.json"
+    refute text =~ "](a%00.md)"
+  end
+
+  test "symlinked out and a held lock refuse without touching the target", %{source: source, out: out} do
+    run(source, out)
+    tmp = Path.dirname(out)
+    target = Path.join(tmp, "elsewhere")
+    File.mkdir_p!(target)
+    File.write!(Path.join(target, "sentinel.txt"), "keep")
+    link_out = out <> "-link"
+    File.ln_s!(target, link_out)
+
+    assert_raise Mix.Error, ~r/symlink/, fn ->
+      Bundle.run(["--source", source, "--out", link_out, "--commit", "abc123"])
+    end
+
+    assert File.read!(Path.join(target, "sentinel.txt")) == "keep"
+
+    File.mkdir!(out <> ".lock")
+    assert_raise Mix.Error, ~r/cannot lock/, fn -> run(source, out) end
+    assert File.exists?(Path.join(out, "BUNDLE-MANIFEST.json"))
+    File.rmdir!(out <> ".lock")
   end
 
   test "tag collisions, scalar docs, bad level names and symlinks refuse; failures keep a prior pack",
@@ -151,7 +180,8 @@ defmodule Mix.Tasks.Qr.BundleTest do
     File.rm!(Path.join(source, "levels/stray.txt"))
 
     put(source, "levels/01-level/notes.md", "x")
-    assert_raise Mix.Error, ~r/non-JSON/, fn -> run(source, out) end
+    run(source, out)
+    refute File.exists?(Path.join(out, "qr-level-01-level/notes.md"))
     File.rm!(Path.join(source, "levels/01-level/notes.md"))
 
     File.rename!(Path.join(source, "meta"), Path.join(source, "meta-real"))

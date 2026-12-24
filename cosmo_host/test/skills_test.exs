@@ -158,7 +158,8 @@ defmodule CosmoHost.SkillsTest do
     assert {:error, msg} = Skills.read("prime")
     assert msg =~ "ambiguous"
     assert {:ok, xml} = Skills.assembled_prompt()
-    assert String.starts_with?(xml, String.trim_trailing(CosmoHost.Soul.text()))
+    assert String.starts_with?(xml, "<soul>\n")
+    assert xml =~ "</soul>"
     assert xml =~ "<core_directives" and xml =~ "<agent id="
     refute String.starts_with?(xml, "<content>")
     refute xml |> String.trim_trailing() |> String.ends_with?("</content>")
@@ -444,10 +445,16 @@ defmodule CosmoHost.SkillsTest do
     Application.delete_env(:cosmo_host, :seat_bot_id)
     assert {:error, gated} = Skills.read("quantum-rainforest/qr-foundations")
     assert gated =~ "gated"
+    refute gated =~ "bot-00-prime"
+    assert {:ok, visible} = Skills.list()
+    refute Enum.any?(visible, &(&1["pack"] == "quantum-rainforest"))
     assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "corr")
     assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
     assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", nil, "bot-00-prime")
     assert {:ok, _} = Skills.read("core/rust", nil, "bot-00-prime")
+
+    Application.put_env(:cosmo_host, :seat_bot_id, " bot-00-prime ")
+    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations")
 
     Application.put_env(:cosmo_host, :seat_bot_id, "bot-00-prime")
     on_exit(fn -> Application.delete_env(:cosmo_host, :seat_bot_id) end)

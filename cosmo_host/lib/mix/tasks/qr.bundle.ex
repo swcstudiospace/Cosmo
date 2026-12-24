@@ -151,7 +151,10 @@ defmodule Mix.Tasks.Qr.Bundle do
       cond do
         stat.type == :directory -> json_files(source, rel, visited)
         stat.type == :regular and String.ends_with?(name, ".json") -> [rel]
-        true -> Mix.raise("qr.bundle: refusing non-JSON/non-regular entry #{rel} (#{stat.type}) in level directory")
+        # Regular non-JSON files (e.g. a README.md in a future source
+        # tree) are simply not companions; non-regular entries refuse.
+        stat.type == :regular -> []
+        true -> Mix.raise("qr.bundle: refusing non-regular entry #{rel} (#{stat.type}) in level directory")
       end
     end)
   end
@@ -333,8 +336,48 @@ defmodule Mix.Tasks.Qr.Bundle do
         if dangling?(target, normalized), do: "] (" <> bare(target) <> title <> ")", else: "](" <> target <> title <> ")"
       end)
 
-    Regex.replace(~r/`(\.\.?\/[^`\s]+|\/[^`\s]+)`/, text, fn quoted, target ->
-      if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
+    text = delink_reference_links(text, normalized)
+    text = delink_html_links(text, normalized)
+
+    text =
+      Regex.replace(~r/`(\.\.?\/[^`\s]+|\/[^`\s]+)`/, text, fn quoted, target ->
+        if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
+      end)
+
+    # Bare path-like mentions (no link syntax): quote dangling
+    # .md/.json paths so no resolver treats them as links. The
+    # lookbehind excludes chars that already delimit a link/quote.
+    Regex.replace(~r/(?<![\w.\/`"'\]\)\/-])(?:\.\.\/|\.\/|\/)?[\w.-]+(?:\/[\w.-]+)*\.(?:md|json)\b/i, text, fn token ->
+      if dangling?(token, normalized), do: "'" <> token <> "'", else: token
+    end)
+  end
+
+  # Reference-style links: `[text][ref]` + `[ref]: target`. Renderers
+  # resolve these even though skills.build only scans inline forms.
+  defp delink_reference_links(text, normalized) do
+    dangling_refs =
+      ~r/^\s{0,3}\[([^\]]+)\]:\s*(<[^>\s]+>|[^\s]+)/m
+      |> Regex.scan(text)
+      |> Enum.filter(fn [_, _ref, target] -> dangling?(target, normalized) end)
+      |> MapSet.new(fn [_, ref, _target] -> ref_key(ref) end)
+
+    text =
+      Regex.replace(~r/^(\s{0,3})\[([^\]]+)\]:[^\n]*(\n|$)/m, text, fn whole, _indent, ref, _nl ->
+        if MapSet.member?(dangling_refs, ref_key(ref)), do: "", else: whole
+      end)
+
+    Regex.replace(~r/\[([^\]]+)\]\[([^\]]+)\]/, text, fn whole, label, ref ->
+      if MapSet.member?(dangling_refs, ref_key(ref)), do: label, else: whole
+    end)
+  end
+
+  defp ref_key(ref), do: ref |> String.trim() |> String.replace(~r/\s+/, " ") |> String.downcase()
+
+  # HTML anchors resolve in renderers too; keep the link text.
+  defp delink_html_links(text, normalized) do
+    Regex.replace(~r/<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>(.*?)<\/a\s*>/is, text, fn whole, dq, sq, inner ->
+      target = Enum.find([dq, sq], &(&1 not in [nil, ""])) || ""
+      if dangling?(target, normalized), do: inner, else: whole
     end)
   end
 
@@ -358,6 +401,9 @@ defmodule Mix.Tasks.Qr.Bundle do
 
     cond do
       external? -> false
+      # A decoded NUL (%00) can never name a companion; delink it
+      # rather than letting it flow into a filesystem path.
+      String.contains?(decoded, <<0>>) -> true
       String.starts_with?(decoded, "/") -> String.ends_with?(String.downcase(path), [".md", ".json"])
       not String.ends_with?(String.downcase(path), [".md", ".json"]) -> false
       true -> not MapSet.member?(companions, path)
@@ -395,9 +441,21 @@ defmodule Mix.Tasks.Qr.Bundle do
     uniq = System.unique_integer([:positive])
     staging = out <> ".tmp-#{uniq}"
     backup = out <> ".bak-#{uniq}"
+    lock = out <> ".lock"
+
+    # An atomic mkdir lock serialises concurrent runs to the same
+    # <out>, so one run's backup can never be another's staging or
+    # be deleted by the other's cleanup.
+    File.mkdir_p!(Path.dirname(out))
+
+    case File.mkdir(lock) do
+      {:ok, _} -> :ok
+      {:error, reason} -> Mix.raise("qr.bundle: cannot lock #{lock} (#{:file.format_error(reason)}); another run may hold it")
+    end
 
     try do
-      File.mkdir_p!(staging)
+      refuse_symlink!(out)
+      File.mkdir!(staging)
 
       Enum.each(files, fn {rel, bytes} ->
         path = Path.join(staging, rel)
@@ -412,7 +470,8 @@ defmodule Mix.Tasks.Qr.Bundle do
 
       File.write!(Path.join(staging, @manifest), encode(%{"files" => entries}))
 
-      if File.exists?(out) do
+      if lexists?(out) do
+        refuse_symlink!(out)
         File.rename!(out, backup)
 
         try do
@@ -423,19 +482,50 @@ defmodule Mix.Tasks.Qr.Bundle do
             reraise e, __STACKTRACE__
         end
 
-        safe_rm_rf!(backup)
+        safe_rm_rf!(backup, out)
       else
         File.rename!(staging, out)
       end
     rescue
       e ->
-        safe_rm_rf(staging)
+        safe_rm_rf(staging, out)
         # If the swap was interrupted after out -> backup, restore
-        # the previous pack; never mask the original error.
-        if File.exists?(backup) and not File.exists?(out), do: safe_rename(backup, out)
-        if File.exists?(backup) and File.exists?(out), do: safe_rm_rf(backup)
+        # the previous pack; never mask the original error. Only
+        # this run's own uniquely-suffixed backup is ever touched.
+        if owned_sibling?(backup, out) and lexists?(backup) and not lexists?(out),
+          do: safe_rename(backup, out)
+
+        if owned_sibling?(backup, out) and lexists?(backup) and lexists?(out),
+          do: safe_rm_rf(backup, out)
+
         reraise e, __STACKTRACE__
+    after
+      File.rmdir(lock)
     end
+  end
+
+  defp lexists?(path) do
+    case File.lstat(path) do
+      {:ok, _} -> true
+      {:error, _} -> false
+    end
+  end
+
+  defp refuse_symlink!(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :symlink}} -> Mix.raise("qr.bundle: refusing symlinked output #{path}; refusing to replace the link itself")
+      {:ok, _} -> :ok
+      {:error, :enoent} -> :ok
+      {:error, reason} -> Mix.raise("qr.bundle: cannot stat #{path}: #{:file.format_error(reason)}")
+    end
+  end
+
+  # Only this run's staging/backup siblings (same parent, <out>.*
+  # basename) may be removed; a pre-planted symlink there loses
+  # only the link itself, never its target.
+  defp owned_sibling?(path, out) do
+    Path.dirname(path) == Path.dirname(out) and
+      String.starts_with?(Path.basename(path), Path.basename(out) <> ".")
   end
 
   defp safe_rename(from, to) do
@@ -444,14 +534,42 @@ defmodule Mix.Tasks.Qr.Bundle do
     _ -> :error
   end
 
-  defp safe_rm_rf(path), do: File.rm_rf(path)
-  defp safe_rm_rf!(path) do
-    case File.rm_rf(path) do
-      {:ok, _} -> :ok
-      {:error, reason, _} -> Mix.raise("qr.bundle: cannot remove #{path}: #{:file.format_error(reason)}")
+  defp safe_rm_rf(path, out) do
+    if owned_sibling?(path, out) do
+      case File.lstat(path) do
+        {:ok, %{type: :symlink}} -> File.rm(path)
+        {:ok, _} -> File.rm_rf(path)
+        {:error, _} -> :ok
+      end
+    else
+      :ok
     end
   rescue
-    e in Mix.Error -> reraise e, __STACKTRACE__
+    _ -> :error
+  end
+
+  defp safe_rm_rf!(path, out) do
+    unless owned_sibling?(path, out) do
+      Mix.raise("qr.bundle: refusing to remove #{path}: not this run's staging/backup sibling")
+    end
+
+    case File.lstat(path) do
+      {:ok, %{type: :symlink}} ->
+        File.rm!(path)
+        :ok
+
+      {:ok, _} ->
+        case File.rm_rf(path) do
+          {:ok, _} -> :ok
+          {:error, reason, _} -> Mix.raise("qr.bundle: cannot remove #{path}: #{:file.format_error(reason)}")
+        end
+
+      {:error, :enoent} ->
+        :ok
+
+      {:error, reason} ->
+        Mix.raise("qr.bundle: cannot remove #{path}: #{:file.format_error(reason)}")
+    end
   end
 
   defp encode(term), do: Jason.encode!(ordered(term), pretty: true) <> "\n"
