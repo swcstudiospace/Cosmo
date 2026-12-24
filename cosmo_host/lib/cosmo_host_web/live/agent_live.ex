@@ -210,10 +210,10 @@ defmodule CosmoHostWeb.AgentLive do
 
         <div :if={@status["pending_approvals"] != []} class="cx-gates">
           <h3>Pending approvals</h3>
-          <div :for={call <- @status["pending_approvals"]} class="cx-gate">
+          <div :for={{call, idx} <- Enum.with_index(@status["pending_approvals"])} class="cx-gate">
             <div class="cx-gate-node">{call["name"]}</div>
             <.text_block text={encode_args(call["args"])} />
-            <div class="cx-gate-form">
+            <div :if={idx == 0} class="cx-gate-form">
               <button
                 type="button"
                 phx-click="answer"

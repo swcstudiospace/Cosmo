@@ -102,11 +102,15 @@ defmodule CosmoHostWeb.AgentController do
   # ------------------------------------------------------------------
 
   defp open(conn, opts) do
-    principal = conn.assigns[:principal] || "operator"
+    case conn.assigns[:principal] do
+      principal when is_binary(principal) and principal != "" ->
+        case Agent.open_session([owner: principal] ++ opts) do
+          {:ok, id} -> conn |> put_status(201) |> json(%{ok: true, session_id: id})
+          {:error, reason} -> refuse(conn, reason)
+        end
 
-    case Agent.open_session([owner: principal] ++ opts) do
-      {:ok, id} -> conn |> put_status(201) |> json(%{ok: true, session_id: id})
-      {:error, reason} -> refuse(conn, reason)
+      _ ->
+        refuse(conn, :operator_only)
     end
   end
 

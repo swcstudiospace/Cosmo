@@ -134,6 +134,46 @@ defmodule CosmoHost.Agent.SessionTest do
     assert graph_ops(id) == [:open_turn, :gate, :answer_gate, :land]
   end
 
+  test "answering a non-head pending call is refused without consuming the gate" do
+    two = %{
+      id: "c1",
+      name: "deploy",
+      args: %{}
+    }
+
+    script = [
+      {:ok,
+       %{
+         stop: "tool_use",
+         text: nil,
+         calls: [two, %{two | id: "c2"}],
+         usage: nil
+       }},
+      reply("done")
+    ]
+
+    id = start(script)
+    await_approval(id)
+    ops_before = graph_ops(id)
+
+    assert {:error, :unknown_call} = Agent.answer_approval(id, "c2", true, principal: "operator")
+    assert {:ok, %{"pending_approvals" => [%{"id" => "c1"}, %{"id" => "c2"}]}} = Agent.status(id)
+    assert graph_ops(id) == ops_before
+
+    assert :ok = Agent.answer_approval(id, "c1", true, principal: "operator")
+    assert_receive :deployed, 2_000
+    assert :ok = Agent.answer_approval(id, "c2", false, principal: "operator")
+    assert %{"completed" => true} = turn_end(id)
+  end
+
+  test "oversized call args are capped before journalling" do
+    id = start([use_tool("echo", %{"text" => String.duplicate("x", 300_000)}), reply("done")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{"calls" => [%{"args" => args}]} | _] = entries(id, "assistant")
+    assert byte_size(Jason.encode!(args)) <= 65_536
+  end
+
   test "a denied call is not executed" do
     id = start([use_tool("deploy"), reply("fine")])
     await_approval(id)

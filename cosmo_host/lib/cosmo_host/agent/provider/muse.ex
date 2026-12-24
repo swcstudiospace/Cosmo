@@ -149,6 +149,8 @@ defmodule CosmoHost.Agent.Provider.Muse do
       _ ->
         :pending
     end
+  rescue
+    _ -> :pending
   catch
     _kind, _reason -> :pending
   end

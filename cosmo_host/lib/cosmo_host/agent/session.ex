@@ -98,11 +98,10 @@ defmodule CosmoHost.Agent.Session do
   def handle_call({:answer_approval, call_id, approved}, _from, state) do
     pending = if state.turn, do: state.turn.pending, else: []
 
-    case Enum.split_with(pending, &(&1["id"] == call_id)) do
-      {[], _} ->
-        {:reply, {:error, :unknown_call}, state}
-
-      {_answered, rest} ->
+    # The graph has a single gate, for the head pending call: answering any
+    # other call would consume the head's gate and diverge from the kernel.
+    case pending do
+      [%{"id" => ^call_id} | rest] ->
         decision = if approved, do: "approve", else: "reject"
         on_node(state, :answer_gate, [decision])
 
@@ -112,6 +111,9 @@ defmodule CosmoHost.Agent.Session do
           |> push({:event, "approval.answer", %{"id" => call_id, "approved" => approved}})
 
         {:reply, :ok, state, {:continue, :drain}}
+
+      _other ->
+        {:reply, {:error, :unknown_call}, state}
     end
   end
 
@@ -271,6 +273,7 @@ defmodule CosmoHost.Agent.Session do
 
           ended ->
             state = %{state | last_reason: ended["reason"]}
+            state = land_or_hold(state, n, node_id, turn_records, ended)
             if ended["completed"] or queued != [], do: push(state, :maybe_start), else: state
         end
     end
@@ -413,11 +416,18 @@ defmodule CosmoHost.Agent.Session do
       end
 
     if kernel do
-      turn = %{state.turn | kernel: kernel, sent: MapSet.new(queued, & &1["id"])}
+      turn = %{
+        state.turn
+        | kernel: kernel,
+          sent: MapSet.new(queued, & &1["id"]),
+          seq: 0,
+          open_unfinished: unfinished,
+          open_resume: resume
+      }
+
       feed(%{state | turn: turn}, "open", body)
     else
-      state = %{state | turn: %{state.turn | error: "the kernel refused to open: native_unavailable"}}
-      end_turn(state, "kernel_refused", false)
+      stall(state, {:open_kernel, unfinished, resume}, "the kernel refused to open: native_unavailable")
     end
   end
 
@@ -517,7 +527,12 @@ defmodule CosmoHost.Agent.Session do
     _, _ -> {:error, :native_unavailable}
   end
 
-  # A fatal frame ends the turn whatever frame it answered.
+  # A fatal frame ends the turn whatever frame it answered, except an
+  # "open": stalling it (with backoff) avoids a tight close/reopen loop
+  # while unadmitted inputs remain queued.
+  defp refused(state, "open", {:fatal, _frames}),
+    do: stall_open(state, "kernel_fatal")
+
   defp refused(state, _type, {:fatal, _frames}) do
     state = %{state | turn: %{state.turn | error: "the kernel fatally refused: kernel_fatal"}}
     end_turn(state, "kernel_refused", false)
@@ -529,9 +544,16 @@ defmodule CosmoHost.Agent.Session do
     push(state, {:event, "model.error", %{}})
   end
 
-  defp refused(state, "open", reason) do
-    state = %{state | turn: %{state.turn | error: "the kernel refused to open: " <> reason}}
-    end_turn(state, "kernel_refused", false)
+  defp refused(state, "open", reason), do: stall_open(state, reason)
+
+  defp stall_open(state, reason) do
+    turn = state.turn
+
+    stall(
+      state,
+      {:open_kernel, turn[:open_unfinished] || [], turn[:open_resume] || false},
+      "the kernel refused to open: " <> reason
+    )
   end
 
   # An input that came too late stays queued; a late result has no one to go to.
@@ -728,7 +750,7 @@ defmodule CosmoHost.Agent.Session do
         call = %{
           "id" => id,
           "name" => Frame.name(call.name, "unknown"),
-          "args" => call.args
+          "args" => Frame.cap_args(call.args)
         }
 
         {call, MapSet.put(seen, id)}
@@ -930,8 +952,25 @@ defmodule CosmoHost.Agent.Session do
       gated: false,
       tasks: %{},
       cancelled: false,
-      error: nil
+      error: nil,
+      open_unfinished: [],
+      open_resume: false
     }
+  end
+
+  # Recovery for a turn whose turn_end was persisted but whose close_turn
+  # never ran: land or hold its node instead of leaving it active.
+  defp land_or_hold(state, n, node_id, turn_records, ended) do
+    turn_state = %{state | turn: new_turn(state.id, n, node_id)}
+
+    if ended["completed"] do
+      entries = Enum.filter(turn_records, &(&1["kind"] in @public))
+      on_node(turn_state, :land, [entries])
+    else
+      on_node(turn_state, :hold, [ended["reason"] || "interrupted"])
+    end
+
+    state
   end
 
   defp stamp(state, entries) do
