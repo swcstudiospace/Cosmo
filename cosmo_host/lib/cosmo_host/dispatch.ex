@@ -712,24 +712,125 @@ defmodule CosmoHost.Dispatch do
           trimmed
       end
     else
-      ~s(<?xml version="1.0" encoding="UTF-8"?>) <> doc
+      ~s(<?xml version="1.0" encoding="UTF-8"?>) <> trimmed
     end
   end
 
-  # Refuse external entities/DTD in the prolog (before the root
-  # element, so CDATA/comment text in the body cannot false-positive).
+  # Refuse entities/DTD in the prolog (before the root element, so
+  # CDATA/comment text in the body cannot false-positive). Walk the
+  # prolog token by token — skipping comments/PIs wholesale so
+  # markup-like text inside them cannot hide a following DOCTYPE —
+  # and collect only declaration markup for the check. Any ENTITY
+  # declaration is refused (internal ones expand under :xmerl_scan
+  # with no fetch_fun backstop: billion-laughs), as is a DOCTYPE
+  # naming an external DTD.
   defp check_no_external_entities(doc) do
     prolog =
-      case Regex.run(~r/<(?![?!])/, doc, return: :index) do
-        [{idx, _len} | _] -> binary_part(doc, 0, idx)
-        _ -> doc
-      end
+      doc
+      |> prolog_declarations()
+      |> Enum.map(fn segment ->
+        Regex.replace(~r/<!--.*?-->|<\?.*?\?>/s, segment, "")
+      end)
+      |> Enum.join(" ")
 
-    if Regex.match?(~r/<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b/i, prolog) or
+    if Regex.match?(~r/<!ENTITY\b/i, prolog) or
          Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog) do
       {:error, "xmerl scan failed: external entity forbidden"}
     else
       :ok
+    end
+  end
+
+  defp prolog_declarations(doc), do: prolog_declarations(doc, [])
+
+  defp prolog_declarations(rest, acc) do
+    trimmed = String.trim_leading(rest)
+
+    cond do
+      trimmed == "" ->
+        Enum.reverse(acc)
+
+      binary_prefix?(trimmed, "<?") ->
+        case skip_to(trimmed, "?>") do
+          {:ok, tail} -> prolog_declarations(tail, acc)
+          :unterminated -> Enum.reverse(acc)
+        end
+
+      binary_prefix?(trimmed, "<!--") ->
+        case skip_to(trimmed, "-->") do
+          {:ok, tail} -> prolog_declarations(tail, acc)
+          :unterminated -> Enum.reverse(acc)
+        end
+
+      binary_prefix_ci?(trimmed, "<!DOCTYPE") or binary_prefix?(trimmed, "<!") ->
+        case declaration_end(trimmed) do
+          nil -> Enum.reverse(acc)
+          len -> prolog_declarations(binary_part(trimmed, len, byte_size(trimmed) - len), [binary_part(trimmed, 0, len) | acc])
+        end
+
+      binary_prefix?(trimmed, "<") ->
+        Enum.reverse(acc)
+
+      true ->
+        case :binary.match(trimmed, "<") do
+          :nomatch -> Enum.reverse(acc)
+          {idx, _len} -> prolog_declarations(binary_part(trimmed, idx, byte_size(trimmed) - idx), acc)
+        end
+    end
+  end
+
+  defp binary_prefix?(binary, prefix) do
+    byte_size(binary) >= byte_size(prefix) and binary_part(binary, 0, byte_size(prefix)) == prefix
+  end
+
+  defp binary_prefix_ci?(binary, prefix) do
+    byte_size(binary) >= byte_size(prefix) and
+      String.downcase(binary_part(binary, 0, byte_size(prefix))) == String.downcase(prefix)
+  end
+
+  defp skip_to(binary, delimiter) do
+    case :binary.match(binary, delimiter) do
+      :nomatch ->
+        :unterminated
+
+      {idx, _len} ->
+        {:ok, binary_part(binary, idx + byte_size(delimiter), byte_size(binary) - idx - byte_size(delimiter))}
+    end
+  end
+
+  # Length (bytes) of a `<!...>` declaration, honouring quoted
+  # strings and a bracketed internal subset (comments/PIs inside
+  # the subset are skipped so `>`/`]` in them cannot end it early).
+  defp declaration_end(binary), do: declaration_end(binary, 0, 0, nil)
+
+  defp declaration_end(<<>>, _idx, _depth, _quote), do: nil
+
+  defp declaration_end(rest, idx, depth, quote) do
+    cond do
+      is_nil(quote) and binary_prefix?(rest, "<!--") ->
+        case skip_to(rest, "-->") do
+          {:ok, tail} -> declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
+          :unterminated -> nil
+        end
+
+      is_nil(quote) and binary_prefix?(rest, "<?") ->
+        case skip_to(rest, "?>") do
+          {:ok, tail} -> declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
+          :unterminated -> nil
+        end
+
+      true ->
+        <<c, tail::binary>> = rest
+
+        cond do
+          not is_nil(quote) and c == quote -> declaration_end(tail, idx + 1, depth, nil)
+          not is_nil(quote) -> declaration_end(tail, idx + 1, depth, quote)
+          c in [?', ?"] -> declaration_end(tail, idx + 1, depth, c)
+          c == ?[ -> declaration_end(tail, idx + 1, depth + 1, nil)
+          c == ?] -> declaration_end(tail, idx + 1, max(depth - 1, 0), nil)
+          c == ?> and depth == 0 -> idx + 1
+          true -> declaration_end(tail, idx + 1, depth, nil)
+        end
     end
   end
 

@@ -242,15 +242,19 @@ defmodule CosmoHost.KeptTools do
   # Drop the codepoints XML 1.0 cannot represent (mirrors
   # Dispatch.check_representable/2's rule) so a fallback note is
   # itself renderable.
-  defp xml_safe_text(s) do
-    s
-    |> String.codepoints()
-    |> Enum.map(fn ch ->
-      <<o::utf8>> = ch
-      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF], do: "?", else: ch
-    end)
-    |> Enum.join()
+  defp xml_safe_text(s), do: xml_safe_text_chars(to_string(s), "")
+
+  # Iterate Unicode codepoints (not grapheme clusters, which can
+  # span several codepoints and would not match <<o::utf8>>).
+  defp xml_safe_text_chars(<<>>, acc), do: acc
+
+  defp xml_safe_text_chars(<<o::utf8, rest::binary>>, acc) do
+    ch = <<o::utf8>>
+    repl = if (o < 0x20 and o not in [?\t, ?\n, ?\r]) or o in [0xFFFE, 0xFFFF], do: "?", else: ch
+    xml_safe_text_chars(rest, acc <> repl)
   end
+
+  defp xml_safe_text_chars(<<_byte, rest::binary>>, acc), do: xml_safe_text_chars(rest, acc <> "?")
 
   # Walk a value into JSON shape: the controllers' presentation
   # rule, applied here so the envelope is JSON-shaped at the
@@ -326,7 +330,7 @@ defmodule CosmoHost.KeptTools do
   def jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
 
   def jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
-    do: Atom.to_string(value)
+    do: SafeText.sanitize_binary(Atom.to_string(value))
 
   def jsonable(value) when is_binary(value), do: SafeText.sanitize_binary(value)
 
@@ -336,7 +340,7 @@ defmodule CosmoHost.KeptTools do
   def jsonable(value), do: inspect(value)
 
   defp jsonable_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
-  defp jsonable_key(key) when is_atom(key), do: to_string(key)
+  defp jsonable_key(key) when is_atom(key), do: key |> to_string() |> SafeText.sanitize_binary()
 
   defp jsonable_key(key) do
     to_string(key)

@@ -27,7 +27,8 @@ defmodule CosmoHost.SafeText do
   def reason(reason) when is_binary(reason),
     do: reason |> sanitize_binary() |> String.slice(0, @max_len)
 
-  def reason(reason) when is_atom(reason), do: Atom.to_string(reason)
+  def reason(reason) when is_atom(reason),
+    do: reason |> Atom.to_string() |> sanitize_binary() |> String.slice(0, @max_len)
 
   def reason(%_{} = reason) do
     if is_struct(reason, Exception) do

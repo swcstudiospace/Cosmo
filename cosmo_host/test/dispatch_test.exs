@@ -92,11 +92,32 @@ defmodule CosmoHost.DispatchTest do
     assert why =~ "external entity forbidden"
   end
 
+  test "canonicalize refuses internal entities (billion laughs)" do
+    xxe = ~s(<!DOCTYPE prompt [<!ENTITY a "xxxxxxxxxx"><!ENTITY b "&a;&a;&a;">]><prompt>&b;</prompt>)
+    assert {:error, why} = Dispatch.canonicalize(xxe)
+    assert why =~ "entity forbidden"
+  end
+
+  test "canonicalize refuses external DTD hidden after a comment or PI containing markup" do
+    commented = ~s(<!-- <x> --><!DOCTYPE prompt SYSTEM "file:///etc/passwd"><prompt/>)
+    assert {:error, why} = Dispatch.canonicalize(commented)
+    assert why =~ "external entity forbidden"
+
+    pi = ~s(<?pi <x> ?><!DOCTYPE prompt [<!ENTITY a "v">]><prompt>&a;</prompt>)
+    assert {:error, why2} = Dispatch.canonicalize(pi)
+    assert why2 =~ "entity forbidden"
+  end
+
   test "canonicalize handles BOM and a declaration without encoding" do
     assert {:ok, canonical} =
              Dispatch.canonicalize(<<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0"?><prompt><raw>café —</raw></prompt>))
 
     assert canonical =~ "café —"
+  end
+
+  test "canonicalize accepts declaration-less input with leading whitespace" do
+    assert {:ok, canonical} = Dispatch.canonicalize("  \n<prompt><raw>café</raw></prompt>")
+    assert canonical =~ "café"
   end
 
   test "canonicalize renders namespaced elements/attrs by local name" do

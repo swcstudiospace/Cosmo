@@ -239,6 +239,19 @@ defmodule CosmoHost.StructuredOutputTest do
     refute Map.has_key?(envelope, "jobs")
   end
 
+  test "SafeText and jsonable sanitize atoms with invalid UTF-8 (values and keys)" do
+    atom = String.to_atom("bad" <> <<0xFF, 0xFE>> <> String.duplicate("t", 600))
+    reason = CosmoHost.SafeText.reason(atom)
+    assert String.valid?(reason)
+    assert String.length(reason) <= 500
+    assert is_binary(Jason.encode!(%{"error" => reason}))
+
+    value = KeptTools.jsonable(%{atom => atom, "list" => [atom]})
+    assert is_binary(Jason.encode!(value))
+    assert Enum.all?(Map.keys(value), &String.valid?/1)
+    assert String.valid?(hd(value["list"]))
+  end
+
   test "SafeText bounds deeply nested/huge/invalid-UTF8 reasons" do
     deep = Enum.reduce(1..50, "x", fn _, acc -> [acc] end)
     assert CosmoHost.SafeText.reason(deep) == "tool error"
