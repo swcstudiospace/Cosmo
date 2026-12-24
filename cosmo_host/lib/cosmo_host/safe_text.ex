@@ -226,7 +226,29 @@ defmodule CosmoHost.SafeText do
         do: wide,
         else: rendered <> (rest |> String.split(~r/\s/, parts: 2) |> hd())
 
-    sensitive_diagnostic?(check)
+    pathological_token?(check) or sensitive_diagnostic?(check)
+  rescue
+    _ -> true
+  catch
+    _, _ -> true
+  end
+
+  # An unbroken (whitespace-free) run beyond this bound cannot be
+  # judged whole by the filter within its working window — the
+  # slash-segment match-limit exhaustion shape (F-7). Benign
+  # tokens (ids, hashes, paths) are far shorter.
+  @max_token_bytes 2048
+
+  defp pathological_token?(text) do
+    text
+    |> String.split()
+    |> Enum.any?(fn token ->
+      # Only slash-segmented runs exhaust the path patterns; a
+      # single long segment (a huge seat/id token) is judged by
+      # the ordinary patterns and renders bounded (F-11).
+      byte_size(token) > @max_token_bytes and
+        length(:binary.matches(token, "/")) > 100
+    end)
   end
 
   @doc """
