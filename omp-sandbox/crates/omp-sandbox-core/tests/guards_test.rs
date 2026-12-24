@@ -682,11 +682,11 @@ fn launched_rejects_instead_of_crashing_when_a_launcher_cannot_execute() {
     // A process that exits during startup fails the wait with its exit code.
     let q = StdioProc::spawn("node", &["-e".to_string(), "process.exit(4)".to_string()], SpawnCfg::default()).unwrap();
     let never = || -> Result<(), String> { std::thread::sleep(Duration::from_secs(30)); Ok(()) };
-    let e = launched_wait(&q, "sandbox-agent", &never, Duration::from_secs(10)).unwrap_err();
+    let e = launched_wait(&q, "sandbox-agent", Arc::new(never), Duration::from_secs(10)).unwrap_err();
     assert!(e.contains("exited during startup (4)"), "{e}");
     // A ready process passes the wait.
     let ok = StdioProc::spawn("node", &["-e".to_string(), "setTimeout(() => {}, 200)".to_string()], SpawnCfg::default()).unwrap();
-    assert!(launched_wait(&ok, "x", &|| Ok(()), Duration::from_secs(10)).is_ok());
+    assert!(launched_wait(&ok, "x", Arc::new(|| Ok(())), Duration::from_secs(10)).is_ok());
 }
 
 #[test]

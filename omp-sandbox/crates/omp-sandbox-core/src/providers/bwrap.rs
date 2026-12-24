@@ -140,9 +140,14 @@ impl BwrapTier {
 
     /// Write the tier env to the private home as a 0600 file (the host side of BWRAP_ENV_FILE).
     pub fn write_env_file(&self, env: &[(String, String)]) -> Result<(), String> {
+        // This file carries the broker token and any opted-in API keys: create it 0600
+        // from the first byte, never write-then-chmod (review F-22).
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
         let p = self.host_root.join("home").join(".omp-sandbox.env");
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("{e}"))?;
-        std::fs::write(&p, env_file_text(env)?).map_err(|e| format!("{e}"))?;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p).map_err(|e| format!("{e}"))?;
+        f.write_all(env_file_text(env)?.as_bytes()).map_err(|e| format!("{e}"))?;
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{e}"))?;
         Ok(())
     }
@@ -254,7 +259,12 @@ impl SandboxTier for BwrapTier {
         let agent = StdioProc::spawn(&self.bwrap, &argv, SpawnCfg { extra_fds: self.fds(), ..Default::default() })?;
         let url = format!("{}/v1/health", self.agent_url);
         let token = self.agent_token.clone();
-        launched_wait(&agent, "bwrap sandbox-agent", &move || wait_http(&url, &token, 30_000).map(|_| ()), std::time::Duration::from_secs(35))?;
+        // On startup failure the agent proc must be killed explicitly: StdioProc has no
+        // Drop-kill, and self.agent is only assigned on success (review F-16).
+        if let Err(e) = launched_wait(&agent, "bwrap sandbox-agent", Arc::new(move || wait_http(&url, &token, 30_000).map(|_| ())), std::time::Duration::from_secs(35)) {
+            agent.kill(true);
+            return Err(e.into());
+        }
         self.agent = Some(agent);
         Ok(())
     }

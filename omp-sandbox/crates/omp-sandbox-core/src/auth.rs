@@ -64,6 +64,8 @@ impl AuthBroker {
             if proc.exited() {
                 return Err(format!("auth-broker exited early ({})", proc.exit_code().map(|c| c.to_string()).unwrap_or_default()));
             }
+            // (error paths below kill proc before returning — a dropped StdioProc is not
+            // killed on drop, so an unstored broker would leak. Review F-15.)
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(line) => {
                     if line.contains("auth-broker listening") {
@@ -72,11 +74,13 @@ impl AuthBroker {
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     if Instant::now() >= deadline {
+                        proc.kill(true);
                         return Err("auth-broker: did not start in 30s".into());
                     }
                 }
                 Err(_) => {
                     if Instant::now() >= deadline {
+                        proc.kill(true);
                         return Err("auth-broker: did not start in 30s".into());
                     }
                 }

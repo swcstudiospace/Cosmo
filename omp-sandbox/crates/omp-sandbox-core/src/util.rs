@@ -325,29 +325,31 @@ pub fn owns_group(pgid: u32, marker: &str, proc_dir: &str) -> bool {
 /// Wait for `ready`, but fail as soon as `p` fails to launch or exits first, so a broken binary goes through the
 /// caller's normal failed-startup cleanup. In this synchronous port `ready` runs on a thread; a spawn error is
 /// reported by the caller before waiting (StdioProc::spawn returns Err), and an early exit is detected by polling.
-pub fn launched_wait(child: &StdioProc, what: &str, ready: &(dyn Fn() -> Result<(), String> + Sync), timeout: Duration) -> Result<(), String> {
+pub fn launched_wait(child: &StdioProc, what: &str, ready: std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>, timeout: Duration) -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            let _ = tx.send(ready());
-        });
-        let t0 = Instant::now();
-        loop {
-            match rx.try_recv() {
-                Ok(r) => return r.map_err(|e| format!("{what}: {e}")),
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if child.exited() {
-                        return Err(format!("{what} exited during startup ({})", child.exit_code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into())));
-                    }
-                    if t0.elapsed() > timeout {
-                        return Err(format!("{what}: startup timed out"));
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+    // Detached probe thread, NOT a scoped thread: a scope joins its threads before
+    // returning, which made the fail-fast paths below (child exited / timeout) still wait
+    // for a hung probe to finish on its own schedule. The probe is bounded by its own
+    // internal timeout (wait_http), so a detached thread always terminates. (Review F-17.)
+    std::thread::spawn(move || {
+        let _ = tx.send(ready());
+    });
+    let t0 = Instant::now();
+    loop {
+        match rx.try_recv() {
+            Ok(r) => return r.map_err(|e| format!("{what}: {e}")),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if child.exited() {
+                    return Err(format!("{what} exited during startup ({})", child.exit_code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into())));
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(format!("{what}: startup waiter died")),
+                if t0.elapsed() > timeout {
+                    return Err(format!("{what}: startup timed out"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
             }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(format!("{what}: startup waiter died")),
         }
-    })
+    }
 }
 
 // ---------------------------------------------------------------------------

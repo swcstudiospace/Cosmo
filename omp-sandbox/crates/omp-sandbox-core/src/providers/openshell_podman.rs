@@ -593,7 +593,7 @@ impl OpenShellPodmanTier {
         let pid = svc.pid;
         record_service("podmanService", pid, &services_file());
         let sock2 = sock.to_string();
-        launched_wait(&svc, "podman system service", &move || {
+        launched_wait(&svc, "podman system service", Arc::new(move || {
             for _ in 0..60 {
                 if ping(&sock2) {
                     return Ok(());
@@ -601,7 +601,7 @@ impl OpenShellPodmanTier {
                 sleep(500);
             }
             Err("podman API socket did not answer".into())
-        }, Duration::from_secs(35))
+        }), Duration::from_secs(35))
         .map_err(|e| -> TierErr {
             if e.contains("did not answer") {
                 Box::new(TierUnavailable::new("openshell-podman", format!("podman API socket did not answer at {sock}")))
@@ -976,7 +976,10 @@ impl SandboxTier for OpenShellPodmanTier {
         self.agent_url = format!("http://127.0.0.1:{port}");
         let url = format!("{}/v1/health", self.agent_url);
         let token = self.agent_token.clone();
-        launched_wait(&agent, "in-sandbox sandbox-agent", &move || wait_http(&url, &token, 60_000).map(|_| ()), Duration::from_secs(65))?;
+        if let Err(e) = launched_wait(&agent, "in-sandbox sandbox-agent", Arc::new(move || wait_http(&url, &token, 60_000).map(|_| ())), Duration::from_secs(65)) {
+            agent.kill(true);
+            return Err(e.into());
+        }
         self.fwd = Some(fwd);
         Ok(())
     }
@@ -1026,7 +1029,11 @@ impl SandboxTier for OpenShellPodmanTier {
                 let (m, cv) = &*slot;
                 let mut g = m.lock().unwrap();
                 loop {
-                    if let Some(r) = g.take() {
+                    // Peek, never take: settled() is called more than once for the same
+                    // client on the fallback path (drive_with settles the primary, the
+                    // outer drive settles it again). Consuming the slot made the second
+                    // call wait forever on an empty slot. (Review F-12/F-21.)
+                    if let Some(r) = g.clone() {
                         return r;
                     }
                     let (g2, _) = cv.wait_timeout(g, Duration::from_millis(100)).unwrap();

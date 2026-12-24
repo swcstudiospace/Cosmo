@@ -175,7 +175,10 @@ impl SandboxTier for LocalTier {
         let _ = agent.take_stderr_rx();
         let url = format!("{}/v1/health", self.url);
         let token = self.token.clone();
-        launched_wait(&agent, "sandbox-agent", &move || wait_http(&url, &token, 30_000).map(|_| ()), Duration::from_secs(35))?;
+        if let Err(e) = launched_wait(&agent, "sandbox-agent", Arc::new(move || wait_http(&url, &token, 30_000).map(|_| ())), Duration::from_secs(35)) {
+            agent.kill(true);
+            return Err(e.into());
+        }
         self.agent = Some(agent);
         Ok(())
     }

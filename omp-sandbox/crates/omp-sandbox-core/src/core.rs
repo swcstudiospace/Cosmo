@@ -957,14 +957,6 @@ impl Core {
         Ok(r)
     }
 
-    pub fn abort(&mut self, stage_id: &str) -> Result<Value, Box<dyn std::error::Error>> {
-        let rec = match self.stages.get(stage_id) {
-            Some(r) => r.clone(),
-            None => return Err(format!("unknown stage {stage_id}").into()),
-        };
-        abort_rec(&rec)
-    }
-
     /// Abort a stage WITHOUT holding the Core lock during the settle wait. drive_stage can
     /// only publish settled/done after acquiring the Core mutex, so a caller that holds the
     /// mutex across the wait (the server dispatch did, via `core.lock().unwrap().abort(..)`)
@@ -1072,17 +1064,6 @@ impl Core {
         self.unsettled = None;
         self.broker.stop();
         (leftovers, owned_before)
-    }
-
-    pub fn down(&mut self) -> DownReport {
-        // Refuse new work before the first wait: the core is no longer ready.
-        self.stopping = true;
-        self.ready = false;
-        let stage_ids: Vec<String> = self.stages.iter().filter(|(_, r)| !r.lock().unwrap().settled).map(|(id, _)| id.clone()).collect();
-        for id in stage_ids {
-            let _ = self.abort(&id);
-        }
-        self.down_finish()
     }
 
     /// The teardown half of down(), run once unsettled stages have been aborted. Split out

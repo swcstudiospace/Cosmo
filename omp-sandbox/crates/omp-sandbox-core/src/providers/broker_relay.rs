@@ -95,21 +95,28 @@ impl BrokerRelay {
                         stats.lock().unwrap().connections += 1;
                         match TcpStream::connect((target.0.as_str(), target.1)) {
                             Ok(stream) => {
+                                // The reader thread owns a CLONED handle and never takes the
+                                // stream mutex: holding it across the blocking read() starved
+                                // the 'D' writer and stop() shutdown on idle connections
+                                // (review F-13). shutdown() on the stored handle still
+                                // interrupts the reader's read on the clone.
+                                let read_half = match stream.try_clone() {
+                                    Ok(s) => s,
+                                    Err(_) => continue,
+                                };
                                 let stream = Arc::new(Mutex::new(stream));
                                 socks.lock().unwrap().insert(id.clone(), stream.clone());
                                 let proc2 = proc.clone();
                                 let socks2 = socks.clone();
                                 let stats2 = stats.clone();
                                 std::thread::spawn(move || {
+                                    let mut read_half = read_half;
                                     let mut buf = [0u8; 16384];
                                     loop {
-                                        let n = {
-                                            let mut g = stream.lock().unwrap();
-                                            match g.read(&mut buf) {
-                                                Ok(0) => break,
-                                                Ok(n) => n,
-                                                Err(_) => break,
-                                            }
+                                        let n = match read_half.read(&mut buf) {
+                                            Ok(0) => break,
+                                            Ok(n) => n,
+                                            Err(_) => break,
                                         };
                                         stats2.lock().unwrap().bytes_out += n as u64;
                                         let line = format!("D {} {}", id, base64_encode(&buf[..n]));

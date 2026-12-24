@@ -110,7 +110,19 @@ pub fn fill_cache_at(claude_dir: &Path, now: u64) -> bool {
     result
 }
 
+/// Remove a destination entry WITHOUT following it if it is a symlink. The destination
+/// tree can be a mounted PR worktree other jobs edit: a planted symlink at any depth must
+/// never redirect a copy outside the tree (fs::copy / create_dir_all would follow it).
+/// (Review F-19 — refuse_linked_claude only guarded the .claude roots, not deeper entries.)
+fn unplant(to: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(to) {
+        Ok(md) if md.file_type().is_symlink() => std::fs::remove_file(to),
+        _ => Ok(()),
+    }
+}
+
 fn cp_sync(src: &Path, dst: &Path) -> std::io::Result<()> {
+    unplant(dst)?;
     std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)? {
         let e = e?;
@@ -120,11 +132,22 @@ fn cp_sync(src: &Path, dst: &Path) -> std::io::Result<()> {
         if ft.is_dir() {
             cp_sync(&from, &to)?;
         } else if ft.is_file() {
+            unplant(&to)?;
             std::fs::copy(&from, &to)?;
         } else if ft.is_symlink() {
             // cpSync follows symlinks by default (dereference: false is NOT the Node default for cpSync;
             // Node cpSync dereferences only with {dereference:true}; default copies the link itself).
             let target = std::fs::read_link(&from)?;
+            unplant(&to)?;
+            if std::fs::symlink_metadata(&to).is_ok() {
+                // A real file/dir already sits at the destination; replace it with the link.
+                let md = std::fs::symlink_metadata(&to)?;
+                if md.is_dir() {
+                    std::fs::remove_dir_all(&to)?;
+                } else {
+                    std::fs::remove_file(&to)?;
+                }
+            }
             #[cfg(unix)]
             std::os::unix::fs::symlink(&target, &to)?;
         }

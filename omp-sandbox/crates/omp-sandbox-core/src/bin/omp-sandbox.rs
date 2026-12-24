@@ -55,8 +55,11 @@ fn run(core: &Arc<Mutex<Core>>, cmd: &str, rest: &[String]) -> Result<(), Box<dy
         let result = core.lock().unwrap().status(Some(&stage_id))?;
         println!("{}", serde_json::to_string_pretty(&result).unwrap());
         // A failed or aborted stage does not throw; scripts must still see a nonzero exit.
+        // Return the failure instead of process::exit(1) here: main() runs the down_core
+        // teardown before exiting, and exit() would bypass it, leaking the sandbox.
+        // (Review F-14; the TS CLI used process.exitCode with a finally-block down.)
         if result.get("status").and_then(|x| x.as_str()) != Some("completed") {
-            std::process::exit(1);
+            return Err(format!("stage {stage_id} did not complete").into());
         }
     }
     Ok(())

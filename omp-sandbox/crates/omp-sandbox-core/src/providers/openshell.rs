@@ -6,6 +6,7 @@
 //! exec stdio streaming, forward, upload/download (no VM ever came up).
 //! Port of src/core/providers/openshell.ts.
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
@@ -208,7 +209,10 @@ impl SandboxTier for OpenShellTier {
         self.url = format!("http://127.0.0.1:{port}");
         let url = format!("{}/v1/health", self.url);
         let token = self.token.clone();
-        launched_wait(&agent, "sandbox-agent", &move || wait_http(&url, &token, 60_000).map(|_| ()), std::time::Duration::from_secs(65))?;
+        if let Err(e) = launched_wait(&agent, "sandbox-agent", Arc::new(move || wait_http(&url, &token, 60_000).map(|_| ())), std::time::Duration::from_secs(65)) {
+            agent.kill(true);
+            return Err(e.into());
+        }
         self.fwd = Some(fwd);
         Ok(())
     }

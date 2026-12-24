@@ -88,3 +88,43 @@ live by up/e2e instead of a unit fake.
 - Regression tests: core_test grows 3 -> 6 (UpOpts refusal, random_hex shape, huge-timeout);
   workspace total 75 -> 78, all passing locally under CI conditions
   (OMP_SANDBOX_REQUIRE_NODE=1, OMP_SANDBOX_NODE outside the default path).
+
+## Review round 2 (1/5 — F-1..F-9 carried by the ledger, F-10..F-22 new)
+
+Fixed in-branch:
+- F-12/F-21 (blocker): OpenShellPodmanTier::settled() consumed its result slot with
+  Option::take(), so the fallback path's second settle of the same client waited forever.
+  settled() now peeks (clone) — idempotent.
+- F-13 (blocker): BrokerRelay's reader thread held the TcpStream mutex across the blocking
+  read(), starving the D writer and stop(). The reader now owns a try_clone() handle;
+  shutdown on the stored handle still interrupts it.
+- F-14: the CLI returned stage failure via process::exit(1) inside run(), bypassing
+  main()'s down teardown. It now returns Err; main downs, then exits 1.
+- F-15: AuthBroker::start() kills the spawned broker on its timeout error paths (a dropped
+  StdioProc is not killed on drop).
+- F-16: bwrap/local/openshell/openshell-podman agent startup failures kill the spawned
+  agent explicitly (same dropped-proc leak pattern).
+- F-17: launched_wait() no longer uses a scoped thread (scope joins a hung probe before
+  returning); the probe runs detached with its own internal timeout.
+- F-18 (+F-1/F-2 closed by construction): the &mut Core::abort / Core::down methods are
+  deleted — abort_stage / down_core are the only entry points, so no caller can hold the
+  Core mutex across a settle wait again.
+- F-19: cp_sync (GSD cache copy) unplants destination symlinks at every depth before
+  writing, so a planted link in a mounted worktree cannot redirect copies outside the tree.
+- F-22: BwrapTier::write_env_file creates the secret env file 0600 from the first byte
+  (OpenOptionsExt mode), same fix shape as F-3.
+- F-3/F-4/F-5/F-6/F-7/F-8/F-9 were fixed in round 1 (dae46465) and remain fixed; the
+  round-2 ledger carried their pre-fix line numbers.
+
+Rebutted with evidence (behaviour parity is this wave's contract):
+- F-10: core_binary() PATH fallback is the last of four resolutions (env override,
+  sibling binary, target/{debug,release}) and was documented in the PR body at opening;
+  PATH trust is the invoking user's own environment, the same trust every PATH-resolved
+  tool in this crate already assumes.
+- F-20: the agentos-local last-resort tier is the TS original's documented behaviour
+  (tiers.ts order openshell-podman -> openshell -> bwrap -> agentos-local, local tier
+  labelled "no isolation" in its own source and in the census). Removing it would break
+  behaviour parity; the downgrade is recorded in skipped-tier data exactly as in TS.
+
+Local gate after round 2 (CI conditions): cargo build --locked exit 0;
+cargo test --workspace --locked = 78 passed / 0 failed.
