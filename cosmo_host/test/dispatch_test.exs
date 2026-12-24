@@ -270,7 +270,10 @@ defmodule CosmoHost.DispatchTest do
 
   test "canonicalize a \"nil\" namespace URI stays distinct from no namespace" do
     canonical = Dispatch.canonicalize(~s(<prompt xmlns:ns="nil"><ns:raw>x</ns:raw></prompt>))
-    assert canonical =~ "{nil}"
+    # No namespace conformance: the qualified name renders in its
+    # written prefix form and the declaration as an attribute, so
+    # the namespaced element stays distinct from its bare namesake.
+    assert canonical == ~s(<prompt xmlns:ns="nil"><ns:raw>x</ns:raw></prompt>)
     refute canonical == Dispatch.canonicalize(~s(<prompt><raw>x</raw></prompt>))
   end
 

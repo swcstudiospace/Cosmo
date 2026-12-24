@@ -587,10 +587,13 @@ defmodule CosmoHost.Dispatch do
   @doc """
   Canonical XML (C14N 1.0, without comments) for the hook
   documents' subset: no namespaces, no DTD. Namespaced input is
-  outside that subset: it renders in this port's expanded
-  `{uri}local` form, which is not provider-compatible C14N, so
-  its hash must not be expected to match a real C14N
-  implementation. Attributes sorted by
+  outside that subset: the scanner runs without namespace
+  conformance, so qualified names render in their written
+  `prefix:local` form and xmlns declarations render as ordinary
+  attributes — a namespaced element therefore never collapses
+  onto its no-namespace namesake, but the result is not
+  provider-compatible C14N and its hash must not be expected to
+  match a real C14N implementation. Attributes sorted by
   name, empty elements expanded, CDATA rendered as escaped text,
   text/attribute escaping per the C14N spec. Returns
   `{:ok, canonical}` or `{:error, reason}`.
