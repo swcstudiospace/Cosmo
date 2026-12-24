@@ -82,13 +82,15 @@ defmodule CosmoHostWeb.HarnessController do
     end
   end
 
-  # Absent assign is :error (caller refuses 401, F-5): forwarding
-  # no opt would let Harness default to "operator". A present
-  # assign (binary, atom, nil, …) is forwarded untouched.
+  # Absent or invalid assign is :error (caller refuses 401, F-5/F-9):
+  # forwarding no opt would let Harness default to "operator", and a
+  # present-but-nil assign must not bypass that. Only a non-empty
+  # binary or a non-nil/non-boolean atom principal is forwarded.
   defp principal_opts(conn) do
     case Map.fetch(conn.assigns, :principal) do
-      {:ok, principal} -> {:ok, [principal: principal]}
-      :error -> :error
+      {:ok, principal} when is_binary(principal) and principal != "" -> {:ok, [principal: principal]}
+      {:ok, principal} when is_atom(principal) and not is_nil(principal) and not is_boolean(principal) -> {:ok, [principal: principal]}
+      _ -> :error
     end
   end
 
@@ -399,12 +401,8 @@ defmodule CosmoHostWeb.HarnessController do
         if nodes <= 0 do
           {acc, nodes, bytes}
         else
-          key = present_key(k)
-          take = min(byte_size(key), max(bytes, 0))
-          # Sanitize after slicing (F-40): a mid-codepoint slice of a
-          # pre-sanitized key would otherwise yield invalid UTF-8.
-          key = key |> binary_part(0, take) |> SafeText.sanitize_binary()
-          {[{key, v} | acc], nodes - 1, max(bytes - byte_size(key), 0)}
+          {key, bytes} = present_key_bounded(k, bytes)
+          {[{key, v} | acc], nodes - 1, bytes}
         end
       end)
 
@@ -506,28 +504,47 @@ defmodule CosmoHostWeb.HarnessController do
   defp present_small_bit_length(0, acc), do: acc
   defp present_small_bit_length(n, acc), do: present_small_bit_length(Bitwise.bsr(n, 1), acc + 1)
 
-  defp present_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
-  # Pre-W4 present/1 rendered keys via to_string/1 (nil -> ""), while
-  # Atom.to_string(nil) is "nil"; nil keys keep the "" wire shape.
-  defp present_key(nil), do: ""
-  defp present_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
-  # Pre-W4 used to_string/1: charlist keys (~c"hi") rendered as
-  # "hi", not inspect's ~c"hi". Non-charlist lists keep the
-  # bounded_inspect/1 fallback below.
-  defp present_key(key) when is_list(key) do
-    if present_charlist?(key),
-      do: key |> List.to_string() |> SafeText.sanitize_binary(),
-      else: SafeText.bounded_inspect(key)
+  # Keys are sliced to the remaining byte budget BEFORE any
+  # sanitize/List.to_string copy (F-8): a huge charlist/binary key
+  # must not materialise unbounded bytes before charging. Charlist
+  # scan is capped at 5_000 codepoints (as KeptTools/Dispatch) and
+  # at the remaining byte budget; beyond either, only the bounded
+  # prefix (valid charlist) or bounded_inspect fallback is built.
+  @present_charlist_max 5_000
+
+  defp present_key_bounded(key, bytes) when is_binary(key), do: bounded_key_text(key, bytes)
+  defp present_key_bounded(nil, bytes), do: {"", max(bytes, 0)}
+  defp present_key_bounded(key, bytes) when is_atom(key), do: bounded_key_text(Atom.to_string(key), bytes)
+
+  defp present_key_bounded(key, bytes) when is_list(key) do
+    limit = min(@present_charlist_max, max(bytes, 0))
+
+    case bounded_charlist_prefix(key, limit, []) do
+      {:ok, cps} -> bounded_key_text(List.to_string(cps), bytes)
+      :not_charlist -> bounded_key_text(SafeText.bounded_inspect(key), bytes)
+    end
   end
 
-  defp present_key(key), do: SafeText.bounded_inspect(key)
+  defp present_key_bounded(key, bytes), do: bounded_key_text(SafeText.bounded_inspect(key), bytes)
 
-  defp present_charlist?(key) do
-    Enum.all?(key, fn
-      cp when is_integer(cp) and cp >= 0 and cp <= 0x10FFFF and not (cp in 0xD800..0xDFFF) -> true
-      _other -> false
-    end)
+  defp bounded_key_text(raw, bytes) do
+    take = min(byte_size(raw), max(bytes, 0))
+    text = raw |> binary_part(0, take) |> SafeText.sanitize_binary()
+    {text, max(bytes - byte_size(text), 0)}
   end
+
+  # Walks at most `limit` elements; returns accumulated prefix on
+  # budget/cap exhaustion (caller slices to the same budget) or
+  # :not_charlist on any invalid/improper element seen first.
+  defp bounded_charlist_prefix([], _limit, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp bounded_charlist_prefix([cp | _tail], 0, acc) when is_integer(cp), do: {:ok, Enum.reverse(acc)}
+
+  defp bounded_charlist_prefix([cp | tail], limit, acc)
+       when is_integer(cp) and cp >= 0 and cp <= 0x10FFFF and not (cp in 0xD800..0xDFFF) and is_list(tail),
+       do: bounded_charlist_prefix(tail, limit - 1, [cp | acc])
+
+  defp bounded_charlist_prefix(_other, _limit, _acc), do: :not_charlist
 
   defp unique_present_key(acc, reserved, key), do: unique_present_key(acc, reserved, key, 1)
 

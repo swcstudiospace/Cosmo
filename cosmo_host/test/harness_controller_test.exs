@@ -24,6 +24,11 @@ defmodule CosmoHostWeb.HarnessControllerTest do
     assert json_response(conn, 401)["ok"] == false
   end
 
+  test "op refuses a present-but-nil principal (F-9)", %{conn: conn} do
+    conn = CosmoHostWeb.HarnessController.op(assign(conn, :principal, nil), %{"op" => "activate", "node_id" => "g/n"})
+    assert json_response(conn, 401)["ok"] == false
+  end
+
   test "gate_answer refuses without an authenticated principal; params cannot spoof it (F-6)", %{conn: conn} do
     conn = CosmoHostWeb.HarnessController.gate_answer(conn, %{"node_id" => "g/n", "decision" => "yes", "principal" => "operator"})
     assert json_response(conn, 401)["ok"] == false

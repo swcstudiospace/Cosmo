@@ -646,9 +646,7 @@ defmodule CosmoHost.Dispatch do
           |> SafeText.reason()
           |> String.replace_prefix("canonicalize failed: ", "")
 
-        # Restore pre-W4 exit contract (F-12): xmerl failures escaped
-        # as :exit; raising ArgumentError breaks :exit-only catchers.
-        exit({:canonicalize_failed, detail})
+        raise ArgumentError, "canonicalize failed: #{detail}"
     end
   end
 
@@ -665,7 +663,7 @@ defmodule CosmoHost.Dispatch do
           |> String.replace_prefix("canonicalize failed: ", "")
           |> String.replace_prefix("canonical_prompt_hash failed: ", "")
 
-        exit({:canonical_prompt_hash_failed, detail})
+        raise ArgumentError, "canonical_prompt_hash failed: #{detail}"
     end
   end
 
@@ -773,9 +771,15 @@ defmodule CosmoHost.Dispatch do
 
         if String.starts_with?(note, "tool output could not be XML-rendered in full: ") and
              is_boolean(payload["ok"]) and is_binary(payload["tool"]) do
-          # Exact render only, tool field included (F-14): a forged
-          # tool-less fallback envelope is not genuine.
-          inner == rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note})
+          # Exact renders only (F-14/F-5): the sorted tool/ok/note
+          # fallback from xml_tool_envelope/2, and the literal
+          # fallback KeptTools ships when even that fails (e.g. a
+          # control-char tool name envelope_text/2 refuses) — which
+          # omits the tool field and renders ok then note (the
+          # sorted note/ok order is also accepted as rendered).
+          inner == rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note}) or
+            inner == rendered_inner(%{"note" => note, "ok" => payload["ok"]}) or
+            inner == xml_field("ok", payload["ok"]) <> xml_field("note", note)
         else
           false
         end

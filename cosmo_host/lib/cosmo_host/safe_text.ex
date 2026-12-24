@@ -389,12 +389,12 @@ defmodule CosmoHost.SafeText do
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
       Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
-      # Narrowed (F-26): only sensitive-root / credential-file paths,
-      # not any /a/b/c string (tool routes, ordinary diagnostics).
-      # Any multi-segment absolute path is path-bearing (F-6):
-      # /srv/app/secret.txt, /opt/x/credentials, /data/... collapse,
-      # not only listed sensitive roots. Single-segment / routes pass.
-      Regex.match?(~r/(^|[\s"'\(\[=:\/])\/(?:[^\/\s"'\(\]]+\/)+[^\/\s"'\(\]]*/, down) or
+      # Narrowed (F-26/F-5): only absolute paths under a sensitive
+      # filesystem root, terminated at a path boundary — not any
+      # /a/b/c string, so benign routes (/connector/tools/run),
+      # host:port-adjacent and version paths render verbatim.
+      # Sensitive segments/files elsewhere are caught below.
+      Regex.match?(~r/(?:^|[\s"'\(\[=:])\/(?:etc|home|root|var|opt|srv|data|private|usr|mnt|media|tmp|proc|sys|dev)(?:\/[^\/\s"'\(\],;]+)+(?=[\s"'\)\]\},;:]|$)/, down) or
       Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
       # Relative sensitive paths/filenames (F-6): secret/credentials
       # segments, credential files, dot-env anywhere in a path.
