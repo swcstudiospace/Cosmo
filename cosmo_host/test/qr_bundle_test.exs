@@ -253,6 +253,32 @@ defmodule Mix.Tasks.Qr.BundleTest do
     assert_raise Mix.Error, ~r/symlink/, fn -> run(source, out) end
   end
 
+  test "orphaned staging/backup siblings from a killed run are swept, symlinks not followed",
+       %{source: source, out: out} do
+    run(source, out)
+    tmp = Path.dirname(out)
+
+    for suffix <- [".tmp-deadbeef", ".bak-deadbeef"] do
+      File.mkdir_p!(out <> suffix)
+      File.write!(Path.join(out <> suffix, "leftover.txt"), "old")
+    end
+
+    outside = Path.join(tmp, "outside-target")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "keep.txt"), "keep")
+    File.ln_s!(outside, out <> ".bak-link")
+    File.write!(out <> ".keep", "keep")
+
+    run(source, out)
+
+    refute File.exists?(out <> ".tmp-deadbeef")
+    refute File.exists?(out <> ".bak-deadbeef")
+    refute File.exists?(out <> ".bak-link")
+    assert File.read!(Path.join(outside, "keep.txt")) == "keep"
+    assert File.read!(out <> ".keep") == "keep"
+    assert File.exists?(Path.join(out, "BUNDLE-MANIFEST.json"))
+  end
+
   defp run(source, out),
     do: Bundle.run(["--source", source, "--out", out, "--commit", "abc123"])
 

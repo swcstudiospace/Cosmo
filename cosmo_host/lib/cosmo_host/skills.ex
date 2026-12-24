@@ -42,14 +42,15 @@ defmodule CosmoHost.Skills do
       {:ok, entries, raw} ->
         visible = visible_entries(entries)
 
-        filtered =
+        # No "filtered"/"visible_count" marker: count is rewritten to
+        # the visible length so a gated pack is indistinguishable from
+        # an absent one (count == length(entries) either way).
+        visible_manifest =
           raw
           |> Map.put("entries", visible)
           |> Map.put("count", length(visible))
-          |> Map.put("visible_count", length(visible))
-          |> Map.put("filtered", length(visible) != length(entries))
 
-        {:ok, filtered}
+        {:ok, visible_manifest}
 
       {:error, _} = error ->
         error

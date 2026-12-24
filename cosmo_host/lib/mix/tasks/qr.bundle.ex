@@ -513,6 +513,13 @@ defmodule Mix.Tasks.Qr.Bundle do
     try do
       refuse_symlinked_ancestors!(out)
       refuse_symlink!(out)
+      # Under the lock no live run owns a sibling, so orphans from a
+      # killed run can be recovered/swept before staging (F-35). A
+      # crash between out -> backup and staging -> out left <out>
+      # missing with the previous pack in a .bak-* sibling: restore
+      # it first so a failure in this run still leaves it intact.
+      recover_orphaned_backup(out)
+      sweep_orphaned_siblings(out, [staging, backup])
       File.mkdir!(staging)
 
       Enum.each(files, fn {rel, bytes} ->
@@ -572,6 +579,61 @@ defmodule Mix.Tasks.Qr.Bundle do
     after
       release_lock(lock, token)
     end
+  end
+
+  # Sibling trees named <out>.tmp-<uniq>/<out>.bak-<uniq> left by a
+  # killed run (crash during staging writes or between the swap
+  # renames). Only called under the write_bundle/2 lock, so no live
+  # run can own one; anything else in the parent is left alone.
+  defp orphaned_siblings(out, marker) do
+    prefix = Path.basename(out) <> marker
+
+    case File.ls(Path.dirname(out)) do
+      {:ok, names} ->
+        names
+        |> Enum.filter(&String.starts_with?(&1, prefix))
+        |> Enum.map(&Path.join(Path.dirname(out), &1))
+
+      _ ->
+        []
+    end
+  end
+
+  defp recover_orphaned_backup(out) do
+    if lexists?(out) do
+      :ok
+    else
+      backups =
+        out
+        |> orphaned_siblings(".bak-")
+        |> Enum.filter(fn path ->
+          case File.lstat(path) do
+            {:ok, %{type: type}} -> type != :symlink
+            _ -> false
+          end
+        end)
+        |> Enum.sort_by(fn path ->
+          case File.lstat(path) do
+            {:ok, %{mtime: mtime}} -> mtime
+            _ -> nil
+          end
+        end, :desc)
+
+      case backups do
+        [backup | _] ->
+          refuse_symlinked_ancestors!(out)
+          safe_rename(backup, out)
+
+        [] ->
+          :ok
+      end
+    end
+  end
+
+  defp sweep_orphaned_siblings(out, keep) do
+    (orphaned_siblings(out, ".tmp-") ++ orphaned_siblings(out, ".bak-"))
+    |> Enum.reject(&(&1 in keep))
+    |> Enum.each(&safe_rm_rf(&1, out))
   end
 
   @lock_stale_seconds 300

@@ -482,8 +482,8 @@ defmodule CosmoHost.SkillsTest do
     assert {:ok, manifest} = Skills.manifest()
     refute Enum.any?(manifest["entries"], &(&1["pack"] == "quantum-rainforest"))
     assert manifest["count"] == length(manifest["entries"])
-    assert manifest["filtered"] == true
-    assert manifest["visible_count"] == length(manifest["entries"])
+    refute Map.has_key?(manifest, "filtered")
+    refute Map.has_key?(manifest, "visible_count")
     assert {:error, distinct} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
     assert distinct == gated
     assert {:ok, counts} = Skills.counts()
