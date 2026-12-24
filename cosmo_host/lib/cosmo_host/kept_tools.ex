@@ -1028,6 +1028,9 @@ defmodule CosmoHost.KeptTools do
   # ------------------------------------------------------------------
   # The gate trio (K6)
 
+  # Every Rust crate the host builds or ships.
+  @crates ["cosmo_native", "cosmo_kernel", "trading_core"]
+
   defp dispatch("qua_gates_run", _args) do
     root = app_root()
 
@@ -1037,31 +1040,8 @@ defmodule CosmoHost.KeptTools do
         {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
       end
 
-    cargo =
-      case Exec.cmd("cargo", ["test", "--release"], 240,
-             cd: Path.join(root, "native/cosmo_native"),
-             env: [
-               {"PATH",
-                System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
-             ]
-           ) do
-        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
-        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
-      end
-
-    cargo_trading =
-      case Exec.cmd("cargo", ["test", "--release"], 240,
-             cd: Path.join(root, "native/trading_core"),
-             env: [
-               {"PATH",
-                System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
-             ]
-           ) do
-        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
-        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
-      end
-
-    ok = mix["exit"] == 0 and cargo["exit"] == 0 and cargo_trading["exit"] == 0
+    [cargo, cargo_kernel, cargo_trading] = Enum.map(@crates, &cargo_test(root, &1))
+    ok = Enum.all?([mix, cargo, cargo_kernel, cargo_trading], &(&1["exit"] == 0))
 
     {:ok,
      %{
@@ -1069,6 +1049,7 @@ defmodule CosmoHost.KeptTools do
        "ok" => ok,
        "mix_test" => mix,
        "cargo_test" => cargo,
+       "cargo_test_kernel" => cargo_kernel,
        "cargo_test_trading" => cargo_trading
      }}
   end
@@ -1076,11 +1057,10 @@ defmodule CosmoHost.KeptTools do
   defp dispatch("qua_secret_scan", _args) do
     root = app_root()
 
-    scan_roots = [
-      Path.join(root, "lib"),
-      Path.join(root, "native/cosmo_native/src"),
-      Path.join(root, "scripts")
-    ]
+    scan_roots =
+      [Path.join(root, "lib")] ++
+        Enum.map(@crates, &Path.join(crate_dir(root, &1), "src")) ++
+        [Path.join(root, "scripts")]
 
     findings =
       Enum.flat_map(scan_roots, fn dir ->
@@ -1107,23 +1087,20 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch("qua_supply_chain_check", _args) do
     root = app_root()
-    mix_lock = Path.join(root, "mix.lock")
-    cargo_lock = Path.join(root, "native/cosmo_native/Cargo.lock")
-    cargo_toml = Path.join(root, "native/cosmo_native/Cargo.toml")
+    mix_lock = File.exists?(Path.join(root, "mix.lock"))
+    cargo_lock = Enum.all?(@crates, &File.exists?(Path.join(crate_dir(root, &1), "Cargo.lock")))
 
     unpinned =
-      []
-      |> Kernel.++(if(File.exists?(mix_lock), do: [], else: ["mix.lock missing"]))
-      |> Kernel.++(if(File.exists?(cargo_lock), do: [], else: ["Cargo.lock missing"]))
-      |> Kernel.++(cargo_unpinned(cargo_toml))
+      if(mix_lock, do: [], else: ["mix.lock missing"]) ++
+        Enum.flat_map(@crates, &crate_unpinned(root, &1))
 
     {:ok,
      %{
        "tool" => "qua_supply_chain_check",
        "verdict" => if(unpinned == [], do: "ok", else: "review"),
        "unpinned" => unpinned,
-       "mix_lock" => File.exists?(mix_lock),
-       "cargo_lock" => File.exists?(cargo_lock)
+       "mix_lock" => mix_lock,
+       "cargo_lock" => cargo_lock
      }}
   end
 
@@ -1186,6 +1163,8 @@ defmodule CosmoHost.KeptTools do
         chatgpt: false
       )
 
+    allowlisted = for {id, true} <- plans, do: Atom.to_string(id)
+
     {:ok,
      %{
        "tool" => "omega_capacity",
@@ -1193,8 +1172,9 @@ defmodule CosmoHost.KeptTools do
          Enum.map(plans, fn {id, allowlisted} ->
            %{"id" => Atom.to_string(id), "allowlisted" => allowlisted}
          end),
-       "selected" => nil,
-       "select_error" => "no coding plan is on the allowlist",
+       # The configured order is the preference order.
+       "selected" => List.first(allowlisted),
+       "select_error" => if(allowlisted == [], do: "no coding plan is on the allowlist"),
        "note" =>
          "mirrors the estate truth (harness prerequisite P-1): allowlisting a plan is the owner's act, by card."
      }}
@@ -1211,18 +1191,17 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp dispatch("cron_jobs_list", _args) do
+    reconciler = %{
+      "name" => "continuum-reconciler",
+      "schedule" => "every 5 minutes",
+      "source" => "CosmoHost.Continuum.Reconciler (supervised, in-host)"
+    }
+
     {:ok,
      %{
        "tool" => "cron_jobs_list",
-       "jobs" => [
-         %{
-           "name" => "continuum-reconciler",
-           "schedule" => "every 5 minutes",
-           "source" => "CosmoHost.Continuum.Reconciler (supervised, in-host)"
-         }
-       ],
-       "note" =>
-         "the host's only scheduled job is its own reconciler; no external cron is claimed."
+       "jobs" => [reconciler | curator_jobs() ++ schedule_jobs()],
+       "note" => "the host's own timers; no external cron is claimed."
      }}
   end
 
@@ -1565,6 +1544,30 @@ defmodule CosmoHost.KeptTools do
     end)
   end
 
+  @doc """
+  Dependencies in a `cargo metadata` document that can change under a build:
+  git sources without a `rev`, and `*` versions. Path crates live in this
+  repository, and registry versions are held by `Cargo.lock`.
+  """
+  def unpinned_deps(%{"packages" => packages}) do
+    for %{"name" => package, "dependencies" => dependencies} <- packages,
+        %{"name" => name} = dependency <- dependencies,
+        why = unpinned(dependency),
+        why != nil do
+      "#{package}: #{name} #{why}"
+    end
+  end
+
+  # A path dependency has no source, and its version reads `*`.
+  defp unpinned(%{"source" => nil}), do: nil
+
+  defp unpinned(%{"source" => "git+" <> url}) do
+    if not String.contains?(url, ["?rev=", "&rev="]), do: "is a git dependency without a rev"
+  end
+
+  defp unpinned(%{"req" => "*"}), do: "accepts any version (*)"
+  defp unpinned(_dependency), do: nil
+
   defp source_files(dir) do
     if File.dir?(dir) do
       dir
@@ -1576,19 +1579,70 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
-  defp cargo_unpinned(cargo_toml) do
-    if File.exists?(cargo_toml) do
-      content = File.read!(cargo_toml)
+  defp crate_dir(root, crate), do: Path.join([root, "native", crate])
 
-      if String.contains?(content, "path =") or String.contains?(content, "git =") do
-        []
-      else
-        []
-      end
-    else
-      ["Cargo.toml missing"]
+  defp cargo_env,
+    do: [{"PATH", System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}]
+
+  defp cargo_test(root, crate) do
+    opts = [cd: crate_dir(root, crate), env: cargo_env()]
+
+    case Exec.cmd("cargo", ["test", "--release"], 240, opts) do
+      {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
+      {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
     end
   end
+
+  defp crate_unpinned(root, crate) do
+    dir = crate_dir(root, crate)
+    args = ["metadata", "--no-deps", "--offline", "--format-version", "1"]
+
+    lock =
+      if File.exists?(Path.join(dir, "Cargo.lock")),
+        do: [],
+        else: ["#{crate}: Cargo.lock missing"]
+
+    case Exec.cmd("cargo", args, 60, cd: dir, env: cargo_env()) do
+      {:ok, out} -> lock ++ unpinned_deps(Jason.decode!(out))
+      {:error, e} -> lock ++ ["#{crate}: cargo metadata failed (exit #{e.exit})"]
+    end
+  end
+
+  defp curator_jobs do
+    if Process.whereis(CosmoHost.Agent.Curator) do
+      [
+        %{
+          "name" => "agent-curator",
+          "schedule" => "weekly",
+          "source" => "CosmoHost.Agent.Curator (supervised, in-host)"
+        }
+      ]
+    else
+      []
+    end
+  end
+
+  # What the agent scheduler holds, without the prompts.
+  defp schedule_jobs do
+    case CosmoHost.Agent.Scheduler.list() do
+      {:ok, schedules} ->
+        for %{"state" => "active"} = schedule <- schedules do
+          %{
+            "name" => "agent-schedule " <> schedule["id"],
+            "schedule" => cadence(schedule),
+            "source" => "agent session " <> schedule["session_id"]
+          }
+        end
+
+      _ ->
+        []
+    end
+  catch
+    :exit, _reason -> []
+  end
+
+  defp cadence(%{"every_seconds" => every}) when is_integer(every), do: "every #{every} s"
+  defp cadence(%{"next_at" => at}), do: "once at #{at}"
 
   defp last_lines(out, n) do
     out
