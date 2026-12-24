@@ -917,7 +917,12 @@ defmodule CosmoHost.Dispatch do
         if encoding in [nil, "utf-8", "utf8"] do
           :ok
         else
-          {:error, "xmerl scan failed: declared encoding #{encoding} is not UTF-8, forbidden"}
+          # The encoding capture is attacker-controlled text from
+          # the declaration: bound and sanitize it before it is
+          # interpolated into the error (F-4), like every other
+          # error this module returns.
+          shown = encoding |> SafeText.sanitize_binary() |> String.slice(0, 64)
+          {:error, "xmerl scan failed: declared encoding #{shown} is not UTF-8, forbidden"}
         end
     end
   end

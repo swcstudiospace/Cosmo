@@ -576,7 +576,13 @@ defmodule CosmoHost.KeptTools do
 
   defp jsonable_bounded(value, _depth, nodes, bytes)
        when is_atom(value) and not is_nil(value) and not is_boolean(value) do
-    text = SafeText.sanitize_binary(Atom.to_string(value))
+    # F-3: slice to the remaining byte budget like the binary
+    # clause — charging the budget without slicing let a long
+    # atom name emit more bytes than the budget allows.
+    raw = Atom.to_string(value)
+    take = min(byte_size(raw), max(bytes, 0))
+    kept = raw |> binary_part(0, take) |> SafeText.sanitize_binary()
+    text = if byte_size(raw) > take, do: kept <> "...", else: kept
     {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
