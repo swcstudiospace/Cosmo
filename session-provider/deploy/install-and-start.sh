@@ -30,8 +30,24 @@ health_gate() {  # port -> 0 when /health answers READY
   return 1
 }
 
+# The KBRIDGE_HOST_EXEC_SECRET_FILE override is no longer honoured: report
+# one that points elsewhere instead of letting signatures stop verifying.
+secret_override_ok() {
+  local v="${KBRIDGE_HOST_EXEC_SECRET_FILE:-}"
+  if [ -z "$v" ]; then
+    v="$(grep -E '^KBRIDGE_HOST_EXEC_SECRET_FILE=' "$BASE/run/bridge.env" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+  fi
+  v="${v#[\"\']}"
+  v="${v%[\"\']}"
+  [ -z "$v" ] && return 0
+  [ "$v" = "$BASE/run/host-exec-token" ] && return 0
+  echo "GAP: KBRIDGE_HOST_EXEC_SECRET_FILE is no longer supported — move that secret to $BASE/run/host-exec-token (mode 600), then remove the setting" >&2
+  return 1
+}
+
 doctor() {
   local gaps=0
+  secret_override_ok || gaps=$((gaps+1))
   # Same lookup path as host_exec's BWRAP_PATH.
   PATH=/usr/bin:/bin command -v bwrap >/dev/null \
     && echo "ok: bwrap present (host_exec sandbox)" \
@@ -145,6 +161,8 @@ case "${1:-}" in
   *) echo "usage: $0 [--check|--canary PORT|--rollback]" >&2; exit 2 ;;
 esac
 
+secret_override_ok || exit 1
+
 # 1. Bridge tokens (OWNERSHIP row 20): generated once, mode 600, values
 #    never printed. Rotation = replace the file + restart the bridge.
 # F-4: host-exec-token is the wrapper-held HMAC secret (host_exec.py
@@ -232,6 +250,10 @@ if [ -f "$PREV_ENV" ]; then
   if [ -n "$KEPT" ]; then
     printf '%s\n' "$KEPT" >> "$NEW_ENV"
     echo "carried over from bridge.env: $(printf '%s\n' "$KEPT" | cut -d= -f1 | tr '\n' ' ')"
+  fi
+  DROPPED="$(awk -F= 'NF > 1 && !/^[[:space:]]*[#;]/ && $1 !~ /^KBRIDGE_[A-Z0-9_]+$/ { print $1 }' "$PREV_ENV" | tr '\n' ' ')"
+  if [ -n "$DROPPED" ]; then
+    echo "WARNING: dropped from bridge.env (not a KBRIDGE_ key): $DROPPED" >&2
   fi
 fi
 chmod 600 "$NEW_ENV"

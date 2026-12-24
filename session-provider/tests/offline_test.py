@@ -30,6 +30,7 @@ import muse_session_provider as sp  # noqa: E402
 from muse_session_provider import events, provider, store  # noqa: E402
 from muse_session_provider.runtime import Refusal  # noqa: E402
 
+import bridge_client  # noqa: E402
 import host_exec  # noqa: E402
 import seat  # noqa: E402
 
@@ -199,6 +200,27 @@ class PublishOutbox(ProviderCase):
         events.flush_outbox()
         self.assertEqual(sent, 2)
         self.assertEqual(len(self.flow.published), sent)
+        self.assertEqual(self.ledger.rows("SELECT count(*) FROM events")[0][0],
+                         sent)
+
+    def test_failed_event_write_rolls_the_dispatch_row_back(self):
+        _, created = self.dispatch()
+        self.ledger.fail_on = "'seat.claimed'"
+        with self.assertRaises(RuntimeError):
+            self.claim(created["dispatch_id"])
+        self.ledger.fail_on = None
+        self.reboot()
+        self.assertEqual(store.CACHE[created["dispatch_id"]]["status"],
+                         "QUEUED")
+
+    def test_row_left_without_events_does_not_suppress_the_retry(self):
+        _, created = self.dispatch()
+        self.ledger.query("DELETE FROM events WHERE TRUE")
+        self.reboot()
+        status, retried = self.dispatch()
+        self.assertEqual(status, 202)
+        self.assertNotEqual(retried["dispatch_id"], created["dispatch_id"])
+        self.assertEqual(list(store.CACHE), [retried["dispatch_id"]])
 
     def test_unpublishable_message_does_not_block_later_ones(self):
         with mock.patch.object(events, "MAX_PUBLISH_BYTES", 2000):
@@ -325,6 +347,28 @@ class HostExec(unittest.TestCase):
         self.work = Path(tempfile.mkdtemp(dir=TMP.name))
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.work)
+        installed = mock.patch.object(bridge_client, "INSTALL_BASE", HOME)
+        installed.start()
+        self.addCleanup(installed.stop)
+
+    def test_caller_environment_cannot_move_the_secret_or_its_mask(self):
+        decoy = self.work / "run"
+        decoy.mkdir()
+        (decoy / "host-exec-token").write_text("decoy")
+        with mock.patch.dict(os.environ, {"KBRIDGE_RUN_DIR": str(decoy),
+                                          "KBRIDGE_HOME": str(self.work)}):
+            self.assertEqual(bridge_client.host_exec_secret(), SECRET)
+            self.assertIn(RUN.resolve(), host_exec.masked_dirs())
+
+    def test_run_dir_configured_in_bridge_env_is_used_and_masked(self):
+        moved = self.work / "moved"
+        moved.mkdir()
+        (moved / "host-exec-token").write_text("moved-secret")
+        (RUN / "bridge.env").write_text(f"KBRIDGE_RUN_DIR={moved}\n")
+        self.addCleanup((RUN / "bridge.env").unlink)
+        self.assertEqual(bridge_client.host_exec_secret(), "moved-secret")
+        self.assertLessEqual({RUN.resolve(), moved.resolve()},
+                             set(host_exec.masked_dirs()))
 
     def run_exec(self, *cmd, env=None):
         out, err = io.StringIO(), io.StringIO()
@@ -411,6 +455,15 @@ class Deploy(unittest.TestCase):
             [x for x in lines if x.startswith("KBRIDGE_LINK_HOST=")],
             ["KBRIDGE_LINK_HOST=fresh"])
         self.assertEqual(env_file.stat().st_mode & 0o777, 0o600)
+        with env_file.open("a") as f:
+            f.write("KBRIDGE_HOST_EXEC_SECRET_FILE=/elsewhere/secret\n")
+        before = env_file.read_text()
+        refused = subprocess.run(
+            ["bash", str(ROOT / "deploy" / "install-and-start.sh")],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("KBRIDGE_HOST_EXEC_SECRET_FILE", refused.stderr)
+        self.assertEqual(env_file.read_text(), before)
 
 
 if __name__ == "__main__":

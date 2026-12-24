@@ -32,8 +32,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from bridge_client import (BASE, call, host_exec_secret,  # noqa: E402
-                           host_exec_secret_path, load_claim_token)
+from bridge_client import (BASE, _run_dir, call,  # noqa: E402
+                           host_exec_secret, load_claim_token,
+                           provider_run_dirs)
 
 ALLOWLIST = frozenset((
     "echo", "true", "false", "pwd", "ls", "touch", "sha256sum", "md5sum",
@@ -68,13 +69,12 @@ def emit(dispatch_id, seat_id, payload, signature, claim_token):
 
 
 def masked_dirs():
-    """The run/ directories holding tokens, hidden inside the sandbox."""
-    account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    """The run/ directories holding tokens, hidden inside the sandbox:
+    the provider's, plus the ones this environment keeps claim and seat
+    tokens in (which can only add masks)."""
     return sorted(p for p in {
-        host_exec_secret_path().resolve().parent,
-        (BASE / "run").resolve(),
-        (account_home / "workspace" / "harness" / "kanbanos-bridge"
-         / "run").resolve(),
+        d.resolve()
+        for d in (*provider_run_dirs(), _run_dir(), BASE / "run")
     } if p.is_dir())
 
 
@@ -136,7 +136,7 @@ def main(argv):
         return 2
     cmd = args[1:]
     tool = Path(cmd[0]).name
-    run_dir = os.path.abspath(host_exec_secret_path().parent)
+    run_dirs = [str(d) for d in masked_dirs()]
     def _arg_refuses(arg):
         a = str(arg).lower().strip(" \t'\"`")
         if any(s in a for s in DENY_SUBSTRINGS):
@@ -146,7 +146,7 @@ def main(argv):
                 or a.split("=", 1)[0] in EXEC_FLAGS:
             return True
         ap = os.path.abspath(os.path.expanduser(str(arg)))
-        return ap == run_dir or ap.startswith(run_dir + os.sep)
+        return any(ap == d or ap.startswith(d + os.sep) for d in run_dirs)
     if tool not in ALLOWLIST or any(_arg_refuses(a) for a in cmd[1:]):
         print(f"host_exec: command refused by allowlist/denylist: {tool}",
               file=sys.stderr)

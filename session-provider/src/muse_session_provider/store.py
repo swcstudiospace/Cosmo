@@ -52,17 +52,44 @@ def dispatch_to_row(d):
             f"'{sql_escape(d['completed_at'])}','{sql_escape(d['summary'])}')")
 
 
-def persist_dispatch(d):
-    # Insert the new version before dropping older ones: a failure in
-    # between leaves a stale extra row (load_cache takes the highest
-    # version), never a missing dispatch.
-    PLANE.query(dispatch_to_row(d), database=DB_NAME)
-    CACHE[d["dispatch_id"]] = dict(d)
+# Dispatches holding a row whose rollback failed; cleared before the next
+# write of that version.
+_ROLLBACK_PENDING = set()
+
+
+def delete_rows(dispatch_id, where="TRUE"):
+    PLANE.query(
+        "DELETE FROM dispatches WHERE "
+        f"dispatch_id='{sql_escape(dispatch_id)}' AND {where}",
+        database=DB_NAME)
+
+
+def persist_dispatch(d, emit=None):
+    """Commit d's new version: the row first, then `emit()` (its events,
+    one atomic write). If either fails the row is removed again, so no
+    event or publish ever describes a state that did not commit. Caller
+    holds STORE_LOCK."""
+    dispatch_id, version = d["dispatch_id"], int(d["version"])
+    if dispatch_id in _ROLLBACK_PENDING:
+        delete_rows(dispatch_id, f"version>={version}")
+        _ROLLBACK_PENDING.discard(dispatch_id)
+    # Older versions are dropped last: a failure in between leaves a
+    # stale extra row (load_cache takes the highest version), never a
+    # missing dispatch.
     try:
-        PLANE.query(
-            "DELETE FROM dispatches WHERE "
-            f"dispatch_id='{sql_escape(d['dispatch_id'])}' "
-            f"AND version<{int(d['version'])}", database=DB_NAME)
+        PLANE.query(dispatch_to_row(d), database=DB_NAME)
+        if emit:
+            emit()
+    except Exception:
+        try:
+            delete_rows(dispatch_id, f"version={version}")
+        except Exception as e:  # noqa: BLE001 — the first error is raised
+            _ROLLBACK_PENDING.add(dispatch_id)
+            log(f"dispatch row rollback failed for {dispatch_id}: {e}")
+        raise
+    CACHE[dispatch_id] = dict(d)
+    try:
+        delete_rows(dispatch_id, f"version<{version}")
     except Exception as e:  # noqa: BLE001 — the new row is committed
         log(f"stale dispatch row cleanup failed: {e}")
 

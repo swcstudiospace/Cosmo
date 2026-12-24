@@ -29,6 +29,12 @@ without it every command is refused, as it is while any file under `run/`
 has a second hard link. Run it from a workspace directory
 (not the home directory or above): only that directory and the system
 directories are visible to the command (`/tmp` is private and empty).
+It signs with the `host-exec-token` of the install it sits in (or of the
+account's default bridge home), so run it from the installed `tools/`.
+A relocated run directory must be set as `KBRIDGE_RUN_DIR` in that
+install's `run/bridge.env`; the caller's environment is not consulted.
+`KBRIDGE_HOST_EXEC_SECRET_FILE` is no longer supported: the install
+script stops until the secret is at `run/host-exec-token`.
 
 ## Tokens
 

@@ -39,15 +39,15 @@ from . import events as _events_mod, health as _health_mod
 from . import hitl as _hitl_mod, receipts as _receipts_mod, store as _store_mod
 from .auth import load_host_exec_secret
 from .health import PLANE_STATE
-from .events import emit_event, publish_after_commit
+from .events import emit_event, emit_events
 from .hitl import hitl_summary, render_hitl_template
 from .ledger import sql_escape
 from .receipts import write_audit
 from .runtime import _SHUTDOWN, ID_RE, Refusal, log, log_event, now_iso
 from .seat_contract import (SEAT_CONTRACT_MISSING, SEAT_CONTRACT_OK,
                             require_seat_contract, seat_contract_check)
-from .store import (CACHE, STORE_LOCK, kill_switch_engaged, load_cache,
-                    persist_dispatch, sync_payload)
+from .store import (CACHE, STORE_LOCK, delete_rows, kill_switch_engaged,
+                    load_cache, persist_dispatch, sync_payload)
 from .xml_hooks import (HOOK_COUNTERS, XML_HOOK_VERSION,
                         PromptStructureError, _xattr, _xml_field,
                         canonical_prompt_hash, note_hook_refusal,
@@ -124,13 +124,11 @@ def _issue_claim(d, seat_id):
     only its hash is stored, on the record and the ledger event."""
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode()).hexdigest()
-    # Event first: the transition's dispatch row is the commit point,
-    # so a ledger failure never leaves CLAIMED with no token returned.
-    with publish_after_commit():
-        emit_event(d["dispatch_id"], "seat.claimed", seat_id,
-                   {"seat_id": seat_id, "claim_token_hash": token_hash})
-        transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
-                   claim_token_hash=token_hash)
+    transition(d, status="CLAIMED", stage="claimed", claimed_by=seat_id,
+               claim_token_hash=token_hash,
+               events=[("seat.claimed", seat_id,
+                        {"seat_id": seat_id,
+                         "claim_token_hash": token_hash})])
     return token
 
 def session_context(dispatch_id):
@@ -230,7 +228,9 @@ def hourly_count():
     return n
 
 
-def transition(d, status=None, stage=None, **fields):
+def transition(d, status=None, stage=None, events=(), **fields):
+    """Commit a dispatch change with its job.stage event, preceded by
+    any `events` that belong to the same change."""
     new = {**d, **fields}
     if status:
         new["status"] = status
@@ -238,13 +238,12 @@ def transition(d, status=None, stage=None, **fields):
         new["stage"] = stage
     new["version"] = int(d["version"]) + 1
     new["updated_at"] = now_iso()
-    # Event first, dispatch row last: a failed ledger write leaves the
-    # record (and the cached one) unchanged and the call retryable.
-    with publish_after_commit():
-        emit_event(new["dispatch_id"], "job.stage", "bridge",
-                   {"status": new["status"], "stage": new["stage"],
-                    "version": new["version"]})
-        persist_dispatch(new)
+    # A failed ledger write leaves the record (and the cached one)
+    # unchanged and the call retryable.
+    records = [*events, ("job.stage", "bridge",
+                         {"status": new["status"], "stage": new["stage"],
+                          "version": new["version"]})]
+    persist_dispatch(new, lambda: emit_events(new["dispatch_id"], records))
     d.update(new)
     return d
 
@@ -471,12 +470,19 @@ class ProviderService:
         idem = str(body.get("idempotency_key", "")).strip()
         with STORE_LOCK:
             if idem:
-                for d in CACHE.values():
-                    if d["idempotency_key"] == idem:
-                        return 200, {"outcome": "ok", "duplicate_suppressed": True,
-                                     "dispatch_id": d["dispatch_id"],
-                                     "status": d["status"],
-                                     "correlation_id": d["correlation_id"]}
+                for d in list(CACHE.values()):
+                    if d["idempotency_key"] != idem:
+                        continue
+                    if d["status"] == "QUEUED" and _claim_gates(d) is None:
+                        # The process died between the row and its
+                        # events: the dispatch never happened.
+                        delete_rows(d["dispatch_id"])
+                        del CACHE[d["dispatch_id"]]
+                        continue
+                    return 200, {"outcome": "ok", "duplicate_suppressed": True,
+                                 "dispatch_id": d["dispatch_id"],
+                                 "status": d["status"],
+                                 "correlation_id": d["correlation_id"]}
             if kill_switch_engaged():
                 raise Refusal("GATE_REFUSAL",
                               "dispatch kill switch engaged (run/DISPATCH.PAUSED)")
@@ -548,30 +554,27 @@ class ProviderService:
                  "tool_surface": tool_surface, "fulfilment": fulfilment}
             # The prompt is work content, not a bridge record field: it rides
             # the dispatch event payload to the claiming seat, never a receipt.
-            # Both ledger events go first and the dispatch row last, so a
-            # failed write never leaves a dispatch without its prompt
-            # (nor an idempotency key that suppresses the retry).
-            with publish_after_commit():
-                emit_event(d["dispatch_id"], "job.stage", "bridge",
-                           {"status": "QUEUED", "stage": "queued", "version": 1})
-                intent_payload = {
-                    "prompt": prompt, "prompt_xml": prompt_xml,
-                    "prompt_sha256": canonical_prompt_hash(prompt_xml),
-                    "structure_hash": canonical_prompt_hash(prompt_xml),
-                    "tier": tier, "reason": reason,
-                    "title": d["title"], "board_ref": d["board_ref"],
-                    "correlation_id": correlation, "priority": priority,
-                    "required_capabilities": req_caps}
-                if tool_surface:
-                    intent_payload["tool_surface"] = tool_surface
-                if fulfilment:
-                    intent_payload["fulfilment"] = fulfilment
-                if quarantine:
-                    intent_payload["quarantine"] = {
-                        "flagged": True, "patterns": quarantine}
-                emit_event(d["dispatch_id"], "dispatch.intent", principal,
-                           intent_payload)
-                persist_dispatch(d)
+            intent_payload = {
+                "prompt": prompt, "prompt_xml": prompt_xml,
+                "prompt_sha256": canonical_prompt_hash(prompt_xml),
+                "structure_hash": canonical_prompt_hash(prompt_xml),
+                "tier": tier, "reason": reason,
+                "title": d["title"], "board_ref": d["board_ref"],
+                "correlation_id": correlation, "priority": priority,
+                "required_capabilities": req_caps}
+            if tool_surface:
+                intent_payload["tool_surface"] = tool_surface
+            if fulfilment:
+                intent_payload["fulfilment"] = fulfilment
+            if quarantine:
+                intent_payload["quarantine"] = {
+                    "flagged": True, "patterns": quarantine}
+            # A failed write leaves neither a dispatch without its prompt
+            # nor an idempotency key that suppresses the retry.
+            persist_dispatch(d, lambda: emit_events(d["dispatch_id"], [
+                ("job.stage", "bridge",
+                 {"status": "QUEUED", "stage": "queued", "version": 1}),
+                ("dispatch.intent", principal, intent_payload)]))
         return 202, {"outcome": "ok", "dispatch_id": d["dispatch_id"],
                      "status": "QUEUED", "stage": "queued",
                      "priority": priority,
@@ -1127,19 +1130,18 @@ class ProviderService:
                     raise Refusal(
                         "UPSTREAM_ERROR",
                         f"summary_xml is not well-formed XML: {e}", 400)
-            # F-5: emit dispatch.stats FIRST so the stored stats (and
-            # the load_cache recovery payload) count that event;
-            # stats/summary_xml ride the transition into CACHE.
-            stats = dispatch_stats(dispatch_id, d)
-            emit_event(dispatch_id, "dispatch.stats", d["claimed_by"],
-                       {**stats,
-                        "summary_xml": summary_xml_s})
-            stats = dispatch_stats(dispatch_id, d)
+            # F-5: the stored stats count the dispatch.stats event
+            # itself; stats/summary_xml ride the transition into CACHE.
+            before = dispatch_stats(dispatch_id, d)
+            stats = {**before, "events": before["events"] + 1}
             _done = {"stats": stats}
             if summary_xml_s is not None:
                 _done["summary_xml"] = summary_xml_s
             transition(d, status=outcome.upper(), stage="done",
-                       completed_at=now_iso(), summary=summary, **_done)
+                       completed_at=now_iso(), summary=summary,
+                       events=[("dispatch.stats", d["claimed_by"],
+                                {**before, "summary_xml": summary_xml_s})],
+                       **_done)
             try:
                 (RUN / "seat-claims" / (re.sub(
                     r"[^A-Za-z0-9_-]", "_", dispatch_id) + ".token")).unlink()
