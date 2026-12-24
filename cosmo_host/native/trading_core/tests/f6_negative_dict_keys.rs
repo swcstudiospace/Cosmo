@@ -19,7 +19,9 @@ use arrow_array::{
 };
 use arrow_schema::TimeUnit;
 use arrow_schema::{DataType, Field, Schema as ArrowSchema};
-use trading_core::iceberg_archive::events_from_batch;
+use trading_core::iceberg_archive::{
+    events_from_batch, events_from_batch_capped, MAX_MAX_EVENTS,
+};
 
 fn batch_from_cols(cols: Vec<ArrayRef>) -> RecordBatch {
     let names = [
@@ -87,12 +89,50 @@ fn negative_dictionary_key_in_string_column_is_an_error() {
 fn negative_dictionary_key_in_int_column_is_an_error() {
     let mut cols = base_cols();
     cols[8] = neg_dict(Arc::new(Int32Array::from(vec![10_000])));
-    // The int columns also need a dictionary data type in the schema;
-    // batch_from_cols derives field types from the arrays, so this is
-    // consistent.
     let _ = DataType::Int32;
     let _ = TimeUnit::Microsecond;
     let batch = batch_from_cols(cols);
     let e = events_from_batch(&batch).unwrap_err();
     assert!(e.contains("dictionary key -1 is negative"), "{e}");
+}
+
+fn oob_dict<T: arrow_array::Array + 'static>(key: i32, values: Arc<T>) -> ArrayRef {
+    // SAFETY: same rationale as `neg_dict` — key 5 with a 1-entry values
+    // array mimics a crafted-Parquet out-of-bounds dictionary key.
+    Arc::new(unsafe {
+        DictionaryArray::<arrow_array::types::Int32Type>::new_unchecked(
+            Int32Array::from(vec![key]),
+            values,
+        )
+    })
+}
+
+#[test]
+fn out_of_bounds_dictionary_key_in_string_column_is_corruption_not_null() {
+    let mut cols = base_cols();
+    cols[1] = oob_dict(5, Arc::new(StringArray::from(vec!["e1"])));
+    let batch = batch_from_cols(cols);
+    let e = events_from_batch(&batch).unwrap_err();
+    assert!(e.contains("dictionary key 5 out of bounds"), "{e}");
+    assert!(!e.contains("is null"), "{e}");
+}
+
+#[test]
+fn out_of_bounds_dictionary_key_in_int_column_is_corruption_not_null() {
+    let mut cols = base_cols();
+    cols[8] = oob_dict(5, Arc::new(Int32Array::from(vec![10_000])));
+    let batch = batch_from_cols(cols);
+    let e = events_from_batch(&batch).unwrap_err();
+    assert!(e.contains("dictionary key 5 out of bounds"), "{e}");
+    assert!(!e.contains("is null"), "{e}");
+}
+
+#[test]
+fn uncapped_batch_conversion_is_rejected() {
+    let batch = batch_from_cols(base_cols());
+    let e = events_from_batch_capped(&batch, usize::MAX).unwrap_err();
+    assert!(e.contains(&format!("max_rows must be <= {MAX_MAX_EVENTS}")), "{e}");
+    assert!(events_from_batch_capped(&batch, MAX_MAX_EVENTS + 1).is_err());
+    assert!(events_from_batch_capped(&batch, 0).is_err());
+    assert!(events_from_batch_capped(&batch, 1).is_ok());
 }

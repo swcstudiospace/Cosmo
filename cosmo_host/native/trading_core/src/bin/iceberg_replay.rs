@@ -105,11 +105,20 @@ fn main() {
             let count = bytes.lines().filter(|l| !l.trim().is_empty()).count();
             println!("snapshot_id: {snapshot_id}");
             println!("events: {count}");
-            println!("sha256: {sha}");
             if expected_normalized.is_some() {
+                // Verified path: `replay_bytes_at_snapshot_verified`
+                // already required this hash to match inside the lib.
+                println!("sha256: {sha}");
                 println!("manifest match: true");
             } else {
-                println!("manifest match: not checked (no --expect-sha256 given)");
+                // F-5: label the digest unverified on its own line so
+                // scripts parsing `sha256:` cannot mistake it for a
+                // manifest-verified hash.
+                println!("sha256 (unverified): {sha}");
+                println!(
+                    "manifest match: not checked (no --expect-sha256 given; \
+                     sha256 above is UNVERIFIED)"
+                );
             }
         }
         Err(e) => {

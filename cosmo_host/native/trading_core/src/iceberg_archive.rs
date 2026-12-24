@@ -759,20 +759,32 @@ pub fn replay_bytes_at_snapshot_verified(
 /// Reconstruct events from one Arrow batch in the W1 table schema.
 /// Column order is not assumed; columns are looked up by name. This is
 /// a pure function of the batch — unit-tested without a catalog.
+///
+/// Bounded by [`DEFAULT_MAX_EVENTS`] (F-3): there is no uncapped
+/// public entry point, so a hostile batch handed to this API cannot
+/// bypass the loader caps and force unbounded column/string allocation.
 pub fn events_from_batch(batch: &RecordBatch) -> Result<Vec<MarketEvent>, String> {
-    events_from_batch_capped(batch, usize::MAX)
+    events_from_batch_capped(batch, DEFAULT_MAX_EVENTS)
 }
 
 /// Like [`events_from_batch`] but rejects a batch whose row count
-/// exceeds `max_rows` *before* allocating the output Vec (F-6). The
-/// loader passes the remaining event cap, so one huge batch cannot
+/// exceeds `max_rows` *before* allocating any column/output Vec (F-6).
+/// The loader passes the remaining event cap, so one huge batch cannot
 /// allocate far beyond the cap before the check runs (the batch
 /// itself was already allocated by the scanner; per-string caps in
 /// the core loop bound what this conversion copies out of it).
+/// `max_rows` above [`MAX_MAX_EVENTS`] (including `usize::MAX`) is
+/// rejected rather than treated as uncapped (F-3).
 pub fn events_from_batch_capped(
     batch: &RecordBatch,
     max_rows: usize,
 ) -> Result<Vec<MarketEvent>, String> {
+    if max_rows > MAX_MAX_EVENTS {
+        return Err(format!(
+            "max_rows must be <= {MAX_MAX_EVENTS}, got {max_rows} \
+             (no uncapped batch conversion)"
+        ));
+    }
     events_from_batch_inner(batch, max_rows, None)
 }
 
@@ -781,6 +793,10 @@ fn events_from_batch_inner(
     max_rows: usize,
     decode_cancel: Option<&AtomicBool>,
 ) -> Result<Vec<MarketEvent>, String> {
+    // Defence in depth (F-3): even an internal caller passing
+    // `usize::MAX` is clamped to the absolute ceiling, and the check
+    // runs before any column Vecs are allocated below.
+    let max_rows = max_rows.min(MAX_MAX_EVENTS);
     if batch.num_rows() > max_rows {
         return Err(format!(
             "batch has {} rows, exceeds the remaining event cap of {max_rows}",
@@ -935,7 +951,21 @@ fn string_values<'a>(batch: &'a RecordBatch, name: &str) -> Result<Vec<Option<&'
                         if k < 0 {
                             return Err(format!("column {name}: dictionary key {k} is negative"));
                         }
-                        out.push(vals.get(k as usize).copied().flatten());
+                        // F-4: an out-of-bounds key is corruption, not a
+                        // null — fail explicitly instead of `get().flatten()`
+                        // masking it as "column is null" downstream. A
+                        // legitimately null dictionary *value* still maps
+                        // to None via `Some(None)`.
+                        match vals.get(k as usize) {
+                            Some(v) => out.push(*v),
+                            None => {
+                                return Err(format!(
+                                    "column {name}: dictionary key {k} out of bounds \
+                                     at row {i} (values len {})",
+                                    vals.len()
+                                ))
+                            }
+                        }
                     }
                 }
                 Ok(out)
@@ -950,7 +980,16 @@ fn string_values<'a>(batch: &'a RecordBatch, name: &str) -> Result<Vec<Option<&'
                         let idx = usize::try_from(k).map_err(|_| {
                             format!("column {name}: dictionary key {k} is negative")
                         })?;
-                        out.push(vals.get(idx).copied().flatten());
+                        match vals.get(idx) {
+                            Some(v) => out.push(*v),
+                            None => {
+                                return Err(format!(
+                                    "column {name}: dictionary key {k} out of bounds \
+                                     at row {i} (values len {})",
+                                    vals.len()
+                                ))
+                            }
+                        }
                     }
                 }
                 Ok(out)
@@ -1003,7 +1042,16 @@ fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>
                         if k < 0 {
                             return Err(format!("column {name}: dictionary key {k} is negative"));
                         }
-                        out.push(v.get(k as usize).copied().flatten());
+                        match v.get(k as usize) {
+                            Some(val) => out.push(*val),
+                            None => {
+                                return Err(format!(
+                                    "column {name}: dictionary key {k} out of bounds \
+                                     at row {i} (values len {})",
+                                    v.len()
+                                ))
+                            }
+                        }
                     }
                 }
                 Ok(out)
@@ -1018,7 +1066,16 @@ fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>
                         let idx = usize::try_from(k).map_err(|_| {
                             format!("column {name}: dictionary key {k} is negative")
                         })?;
-                        out.push(v.get(idx).copied().flatten());
+                        match v.get(idx) {
+                            Some(val) => out.push(*val),
+                            None => {
+                                return Err(format!(
+                                    "column {name}: dictionary key {k} out of bounds \
+                                     at row {i} (values len {})",
+                                    v.len()
+                                ))
+                            }
+                        }
                     }
                 }
                 Ok(out)
