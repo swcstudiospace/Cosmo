@@ -155,4 +155,6 @@ tests/commands before relying on any of these): the 115
 five-states/nine-events vocabulary (asserted in
 `cosmo_host/test/continuum/machine_test.exs`), the connector
 `token_path` in `cosmo_host/config/config.exs` and the
-`ConnectorAuth` default, and the W3 `qua_gates_run` result above.
+`ConnectorAuth` default, the absence of a dedicated
+output-structurer module in `cosmo_host/lib` (asserted in
+`docs/structured-output.md`), and the W3 `qua_gates_run` result above.

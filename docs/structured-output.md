@@ -17,12 +17,14 @@
 > Visual documentation planned: none assigned to this document in
 > the visual wave list.
 
-## What exists today (verified in the tree)
+## What exists today
 
 No dedicated output-structurer module exists in the host yet — at
 census (2026-12-24), a grep of `cosmo_host/lib` for an
-output-structuring hook found none. The adjacent pieces that do
-exist:
+output-structuring hook found none. No receipt for this absence
+claim is included in this PR — treat it as unverified from the PR
+alone and re-check with a grep of `cosmo_host/lib` before relying
+on it. The adjacent pieces that do exist:
 
 | Piece | Where | What it does today |
 |---|---|---|

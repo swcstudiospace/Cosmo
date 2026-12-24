@@ -63,8 +63,11 @@ foundations as part of this meta-framework (the source repo's
    `cosmo_host/priv/skills/quantum-rainforest/<name>/SKILL.json`
    in this repo.
 2. The landing seat regenerates `cosmo_host/priv/skills/manifest.json`
-   with `mix skills.build` — the manifest is never hand-edited
-   (see [Skills system](skills-system.md)).
+   with `mix skills.build --force` — the intentional-recount form,
+   required because dropping in the new pack changes the recorded
+   count and plain `mix skills.build` refuses a count disagreement
+   (see [Skills system](skills-system.md)). The manifest is never
+   hand-edited.
 3. `skill_read` then serves each level's spec as JSON with
    XML-tagged body sections, sha256-verified against the manifest.
 

@@ -103,13 +103,23 @@ if kill -0 <pid> 2>/dev/null; then
   now_cwd=$(readlink /proc/<pid>/cwd 2>/dev/null)
   if [ "$now_lstart" = "$orig_lstart" ] && [ "$now_cmd" = "$orig_cmd" ] && [ "$now_cwd" = "/home/administrator/src/repos/Cosmo/cosmo_host" ]; then
     kill -KILL <pid>   # only reached on exact identity match (lstart+cmdline+cwd), identical PID
+    # SIGKILL delivery is asynchronous — poll bounded, as for TERM above,
+    # until the PID disappears before the still-alive abort below:
+    for i in $(seq 1 30); do kill -0 <pid> 2>/dev/null || break; sleep 1; done
   else
     echo "identity changed or process gone — do NOT kill, abort pull"; exit 1
   fi
 fi
 kill -0 <pid> 2>/dev/null && { echo "production BEAM still alive — abort pull"; exit 1; }
-# Verify gone before step 2: no production BEAM left for that cwd, e.g.
-pgrep -af "phx.server"        # no candidate serving /home/administrator/src/repos/Cosmo/cosmo_host remains
+# Verify gone before step 2: no production BEAM left for that cwd.
+# pgrep -af lists cmdlines, not cwd — prove cwd per candidate, as in step 1:
+for cand in $(pgrep -f "phx.server"); do
+  cand_cwd=$(readlink /proc/$cand/cwd 2>/dev/null)
+  echo "candidate $cand cwd: $cand_cwd"
+  if [ "$cand_cwd" = "/home/administrator/src/repos/Cosmo/cosmo_host" ]; then
+    echo "production BEAM still serving $cand_cwd — abort pull"; exit 1
+  fi
+done
 
 # 2. Update the main checkout (only now — never under a live BEAM)
 cd ~/src/repos/Cosmo || exit 1
