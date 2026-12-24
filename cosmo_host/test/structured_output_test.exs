@@ -673,4 +673,36 @@ defmodule CosmoHost.StructuredOutputTest do
     refute CosmoHost.KeptTools.ok_envelope?(forged)
     assert is_binary(Jason.encode!(CosmoHost.KeptTools.jsonable(forged)))
   end
+
+  # F-18/F-19/F-20/F-21 (round 2)
+  test "nested xml keys and non-temporal String.Chars structs mirror across twins; shared DAG refuses bounded" do
+    assert {:ok, xml} =
+             CosmoHost.Dispatch.xml_tool_envelope("probe", %{
+               "xml" => "drop-top",
+               "nested" => %{"xml" => "keep-nested"}
+             })
+
+    refute xml =~ "drop-top"
+    assert xml =~ "keep-nested"
+
+    uri = %URI{scheme: "https", host: "example.com", path: "/a"}
+    assert KeptTools.jsonable(%{"u" => uri})["u"]["host"] == "example.com"
+    assert {:ok, xml2} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"u" => uri})
+    assert xml2 =~ ~s(<field name="u" type="object">)
+    assert xml2 =~ ~s(name="host")
+
+    dag =
+      Enum.reduce(1..30, %{"leaf" => "x"}, fn _, acc -> %{"a" => acc, "b" => acc} end)
+
+    assert {:error, _} =
+             CosmoHost.Dispatch.xml_event_envelope("d1", "c", "a", 1, "t", dag)
+  end
+
+  test "SafeText collapses a bare long opaque token" do
+    assert CosmoHost.SafeText.reason("session 0123456789abcdef0123456789abcdef") ==
+             "tool error"
+
+    assert CosmoHost.SafeText.reason(String.duplicate("a", 40)) ==
+             String.duplicate("a", 40)
+  end
 end

@@ -273,7 +273,29 @@ defmodule CosmoHost.SafeText do
       Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:etc|root|private|var|users?|home)\//, down) or
       Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
       Regex.match?(~r/\b[a-z0-9_\-][a-z0-9_\-\.\/]*\.[a-z]{1,5}:\d+(?::\d+)?\b/, down) or
-      Regex.match?(~r/\b(stacktrace|traceback)\b/, down)
+      Regex.match?(~r/\b(stacktrace|traceback)\b/, down) or
+      long_opaque_token?(down)
+  end
+
+  # Long opaque tokens (F-21): a bare 32+ char token (hex session
+  # id, mixed alphanumeric/base64 secret) with no assignment,
+  # scheme or known prefix. Low-entropy runs (one repeated char,
+  # e.g. 40 "a"s) are not opaque and keep rendering.
+  defp long_opaque_token?(down) do
+    down
+    |> String.split(~r/[^a-z0-9_\-+=\/]+/, trim: true)
+    |> Enum.any?(fn token ->
+      if byte_size(token) < 32 do
+        false
+      else
+        distinct = token |> String.codepoints() |> MapSet.new() |> MapSet.size()
+        has_digit = Regex.match?(~r/\d/, token)
+        has_letter = Regex.match?(~r/[a-z]/, token)
+        hex_like = Regex.match?(~r/\A[0-9a-f]+\z/, token) and distinct >= 4
+
+        hex_like or (has_digit and has_letter) or distinct >= 8
+      end
+    end)
   end
 
   # A composite is renderable only if every leaf is a safe reason

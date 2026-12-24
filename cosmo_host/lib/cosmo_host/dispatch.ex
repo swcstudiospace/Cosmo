@@ -1016,7 +1016,6 @@ defmodule CosmoHost.Dispatch do
     stripped = strip_quoted_literals(decl)
 
     Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
-      Regex.match?(~r/<!\s*DOCTYPE\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
       # An internal subset is refused when its content is anything
       # beyond inert ELEMENT/ATTLIST/NOTATION declarations (F-6).
@@ -1423,10 +1422,14 @@ defmodule CosmoHost.Dispatch do
     # Top-level structs convert like nested ones (F-28): temporals
     # render as their string form, other structs as plain fields
     # (forged non-atom __struct__ dropped by struct_plain_map/1).
+    # Only the top-level "xml" is dropped (pre-W4): the strip is a
+    # shallow Map.delete/2, so it is safe before the budget check,
+    # and nested "xml" fields render in both twins. No deep
+    # pre-walk runs ahead of check_envelope_budget/2.
     body =
       payload
       |> top_level_plain()
-      |> deep_strip_xml_keys()
+      |> strip_top_xml_keys()
 
     with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
          {:ok, class} <- envelope_text(class, "event class"),
@@ -1518,8 +1521,13 @@ defmodule CosmoHost.Dispatch do
   defp xml_field(name, value) when is_boolean(value),
     do: ~s(<field name="#{xattr(name)}" type="boolean">#{value}</field>)
 
-  defp xml_field(name, %_{} = value),
-    do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(safe_chars_text(value) || SafeText.bounded_inspect(value))}</field>)
+  defp xml_field(name, %_{} = value) do
+    if temporal_struct?(value) do
+      ~s(<field name="#{xattr(name)}" type="string">#{xesc(safe_chars_text(value) || "")}</field>)
+    else
+      xml_field(name, struct_plain_map(value))
+    end
+  end
 
   defp xml_field(name, value) when is_integer(value) do
     if integer_over_budget?(value, @xml_max_bytes) do
@@ -1552,8 +1560,13 @@ defmodule CosmoHost.Dispatch do
   defp xml_field(name, value),
     do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(to_string(value))}</field>)
 
-  defp xml_item(%_{} = value),
-    do: ~s(<item type="string">#{xesc(safe_chars_text(value) || SafeText.bounded_inspect(value))}</item>)
+  defp xml_item(%_{} = value) do
+    if temporal_struct?(value) do
+      ~s(<item type="string">#{xesc(safe_chars_text(value) || "")}</item>)
+    else
+      xml_item(struct_plain_map(value))
+    end
+  end
 
   defp xml_item(value) when is_boolean(value), do: ~s(<item type="boolean">#{value}</item>)
 
@@ -1839,12 +1852,16 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # String.Chars structs (Date/Time/DateTime/URI/Decimal-like) render
-  # as their string form (pre-W4 to_string/1 fall-through); only
-  # structs without a String.Chars impl are refused.
+  # Structs mirror KeptTools.jsonable/1 exactly: temporals render
+  # as ISO strings; every other struct (URI/Decimal-like included,
+  # String.Chars or not) renders as its plain fields, checked
+  # field-wise so unrepresentable leaves fail closed by name.
   defp check_value(%_{} = value, what) do
-    string = safe_chars_text(value)
-    if string, do: check_representable(string, what), else: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+    if temporal_struct?(value) do
+      check_representable(safe_chars_text(value), what)
+    else
+      check_value(struct_plain_map(value), what)
+    end
   end
 
   # Struct twins mirror KeptTools.jsonable/1 (F-3): temporals render
@@ -1869,25 +1886,11 @@ defmodule CosmoHost.Dispatch do
 
   defp top_level_plain(payload), do: payload
 
-  defp deep_strip_xml_keys(%_{} = value) do
-    if temporal_struct?(value) do
-      value
-    else
-      value |> struct_plain_map() |> deep_strip_xml_keys()
-    end
-  end
-
-  defp deep_strip_xml_keys(%{} = value) do
-    value
-    |> Map.delete("xml")
-    |> Map.delete(:xml)
-    |> Map.new(fn {k, v} -> {k, deep_strip_xml_keys(v)} end)
-  end
-
-  defp deep_strip_xml_keys(value) when is_list(value),
-    do: Enum.map(value, &deep_strip_xml_keys/1)
-
-  defp deep_strip_xml_keys(value), do: value
+  # Top-level only: nested "xml" fields are payload, not the
+  # envelope's own twin (pre-W4 deleted only the top-level key).
+  defp strip_top_xml_keys(%_{} = value), do: value
+  defp strip_top_xml_keys(%{} = value), do: value |> Map.delete("xml") |> Map.delete(:xml)
+  defp strip_top_xml_keys(value), do: value
 
   # Temporals render in ISO8601, matching KeptTools.jsonable/1's
   # twin (String.Chars would give the space-separated form, so the

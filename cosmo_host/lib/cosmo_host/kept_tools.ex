@@ -107,8 +107,8 @@ defmodule CosmoHost.KeptTools do
   # the budget LEFT after the result walk conflated the two.
   defp ok_result_within_bytes?(tool, xml, result) do
     case strict_json_value?(result, 0) do
-      {:ok, bytes_left} ->
-        byte_size(tool) + byte_size(xml) <= bytes_left
+      {:ok, _bytes_left} ->
+        byte_size(tool) <= @jsonable_max_bytes and byte_size(xml) <= @jsonable_max_bytes
 
       :error ->
         false
