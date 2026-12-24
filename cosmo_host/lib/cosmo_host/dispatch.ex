@@ -744,7 +744,15 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp event_inner(xml, tool) do
-    re = ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="tool-[0-9a-f]{16}" seq="[1-9][0-9]*" author="omega-host" ts="[^"]+">/
+    # Accept the envelope coordinates of both genuine renderers —
+    # xml_tool_envelope/2 (tool-…/omega-host) and xml_event_envelope/6
+    # (arbitrary dispatch_id/author/seq/ts, incl. empty nil-rendered
+    # text and zero/negative seq) — F-5: one format, two doors, so a
+    # genuine envelope from either is not rejected here. The class
+    # pin plus the exact inner-document pin in full_render?/1 and
+    # fallback_note_inner?/2 still reject forged markup: a header
+    # alone proves nothing, the whole body must match the render.
+    re = ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="[^"]+" seq="-?[0-9]+" author="[^"]*" ts="[^"]*">/
     suffix = "</event>"
 
     case Regex.run(re, xml) do

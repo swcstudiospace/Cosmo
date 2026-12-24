@@ -725,6 +725,36 @@ defmodule CosmoHost.StructuredOutputTest do
     assert xml =~ ~s(name="note")
   end
 
+  # F-5: both envelope doors strip a top-level "xml"/:xml payload key
+  # (tool_payload_body/1 and xml_event_envelope/6 share the strip), and
+  # tool_envelope_xml?/3 recomputes through that same strip — so a
+  # genuine envelope rendered by either door from a payload carrying a
+  # top-level xml field is recognised, while a result-level nested
+  # "xml" still renders. KeptTools predicates reconstruct the payload
+  # without the xml twin and must still match the stripped rendering.
+  test "top-level xml payload renders stripped yet passes envelope predicates (F-5)" do
+    payload = %{"xml" => "spurious", :xml => "atom-spurious", "tool" => "x", "ok" => true, "result" => %{"xml" => "keep-nested"}}
+    assert {:ok, xml} = CosmoHost.Dispatch.xml_tool_envelope("x", payload)
+    refute xml =~ "spurious"
+    assert xml =~ "keep-nested"
+    assert CosmoHost.Dispatch.tool_envelope_xml?(xml, "x", payload)
+    assert CosmoHost.Dispatch.tool_envelope_xml?(xml, "x", Map.delete(payload, "xml") |> Map.delete(:xml))
+
+    envelope = %{"tool" => "x", "ok" => true, "result" => %{"xml" => "keep-nested"}, "xml" => xml}
+    assert KeptTools.ok_envelope?(envelope)
+
+    err_payload = %{"xml" => "spurious", "tool" => "x", "ok" => false, "error" => "e"}
+    assert {:ok, err_xml} = CosmoHost.Dispatch.xml_tool_envelope("x", err_payload)
+    assert KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => err_xml})
+
+    # xml_event_envelope/6 compatibility: same format, other coordinates.
+    assert {:ok, event_xml} =
+             CosmoHost.Dispatch.xml_event_envelope("dsp-1", "x", "bridge", 1, "2026-01-01T00:00:00+11:00", %{"xml" => "spurious", "tool" => "x", "ok" => true, "result" => %{"xml" => "keep-nested"}})
+
+    assert CosmoHost.Dispatch.tool_envelope_xml?(event_xml, "x", payload)
+    assert KeptTools.ok_envelope?(%{envelope | "xml" => event_xml})
+  end
+
   # F-3: {:ok, _} tuples render with their tag only when all-safe; unsafe leaves fail closed.
   test "SafeText fails closed on {:ok, pid} and {:error, map} reasons" do
     assert CosmoHost.SafeText.reason({:ok, self()}) == "tool error"
