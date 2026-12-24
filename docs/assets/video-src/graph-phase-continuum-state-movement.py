@@ -4,14 +4,15 @@
 # proposed -ACTIVATE-> active -GATE-> gated -GATE_APPROVE-> active -HOLD-> held
 # -RESUME-> active (recorded origin) -LAND-> landed (evidence-guarded).
 # Palette/layout reuse docs/assets/graph-phase-continuum-phase-graph.svg.
-import bpy, math
+import bpy, math, os
 
 FPS = 24
 END = 648  # 27 s
-OUT = "/home/administrator/src/repos/Cosmo/.wt/true-form-w5/docs/assets/graph-phase-continuum-state-movement.mp4"
-FONT = "/usr/share/fonts/opentype/inter/Inter-Regular.otf"
-FONTB = "/usr/share/fonts/opentype/inter/Inter-Bold.otf"
-FONTEB = "/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+FONT_DIR = os.environ.get("INTER_FONT_DIR", os.path.join(SCRIPT_DIR, "fonts"))
+FONT = os.path.join(FONT_DIR, "Inter-Regular.otf")
+FONTB = os.path.join(FONT_DIR, "Inter-Bold.otf")
+FONTEB = os.path.join(FONT_DIR, "Inter-ExtraBold.otf")
 
 
 def _lin(r, g, b):
@@ -42,10 +43,13 @@ scene.world.node_tree.nodes["Background"].inputs[0].default_value = BG
 scene.world.node_tree.nodes["Background"].inputs[1].default_value = 1.0
 scene.view_settings.view_transform = 'Standard'
 scene.view_settings.look = 'None'
-# Blender 5 build on Texas has no FFMPEG image format: render PNG frames,
-# encode to H.264 MP4 with system ffmpeg (see docs commit / PR body).
+# Some Blender 5 builds have no FFMPEG image format: render PNG frames to
+# frames-graph-phase-continuum-state-movement/ next to this script, then
+# encode to H.264 MP4 with ffmpeg, e.g. ffmpeg -framerate 24 -i frame_%04d.png ...mp4
 scene.render.image_settings.file_format = 'PNG'
-scene.render.filepath = "/home/administrator/w5-render/v2/frame_"
+RENDER_DIR = os.path.join(SCRIPT_DIR, "frames-graph-phase-continuum-state-movement")
+os.makedirs(RENDER_DIR, exist_ok=True)
+scene.render.filepath = os.path.join(RENDER_DIR, "frame_")
 
 def mat(name, color, strength=1.0):
     m = bpy.data.materials.new(name)

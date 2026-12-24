@@ -3,14 +3,15 @@
 # CosmoHost dispatch -> kept tool executes -> result returns; in parallel the
 # write path: ledger record to Databend + flow event on JetStream.
 # Palette/layout reuse docs/assets/architecture-system-context.svg + assets/banner.svg.
-import bpy, math
+import bpy, math, os
 
 FPS = 24
 END = 600  # 25 s
-OUT = "/home/administrator/src/repos/Cosmo/.wt/true-form-w5/docs/assets/architecture-data-flow.mp4"
-FONT = "/usr/share/fonts/opentype/inter/Inter-Regular.otf"
-FONTB = "/usr/share/fonts/opentype/inter/Inter-Bold.otf"
-FONTEB = "/usr/share/fonts/opentype/inter/Inter-ExtraBold.otf"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+FONT_DIR = os.environ.get("INTER_FONT_DIR", os.path.join(SCRIPT_DIR, "fonts"))
+FONT = os.path.join(FONT_DIR, "Inter-Regular.otf")
+FONTB = os.path.join(FONT_DIR, "Inter-Bold.otf")
+FONTEB = os.path.join(FONT_DIR, "Inter-ExtraBold.otf")
 
 
 def _lin(r, g, b):
@@ -24,7 +25,6 @@ WHITE = _lin(0xf0, 0xf3, 0xf6)   # #f0f3f6
 MUTED = _lin(0x9a, 0xa4, 0xb2)   # #9aa4b2
 TEAL = _lin(0x2d, 0xd4, 0xbf)    # #2dd4bf
 VIOLET = _lin(0x8b, 0x5c, 0xf6)  # #8b5cf6
-AMBER = _lin(0xe0, 0xa4, 0x58)   # #e0a458
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -41,10 +41,13 @@ scene.world.node_tree.nodes["Background"].inputs[0].default_value = BG
 scene.world.node_tree.nodes["Background"].inputs[1].default_value = 1.0
 scene.view_settings.view_transform = 'Standard'
 scene.view_settings.look = 'None'
-# Blender 5 build on Texas has no FFMPEG image format: render PNG frames,
-# encode to H.264 MP4 with system ffmpeg (see docs commit / PR body).
+# Some Blender 5 builds have no FFMPEG image format: render PNG frames to
+# frames-architecture-data-flow/ next to this script, then encode to H.264
+# MP4 with ffmpeg, e.g. ffmpeg -framerate 24 -i frame_%04d.png ...mp4
 scene.render.image_settings.file_format = 'PNG'
-scene.render.filepath = "/home/administrator/w5-render/v1/frame_"
+RENDER_DIR = os.path.join(SCRIPT_DIR, "frames-architecture-data-flow")
+os.makedirs(RENDER_DIR, exist_ok=True)
+scene.render.filepath = os.path.join(RENDER_DIR, "frame_")
 
 def mat(name, color, strength=1.0):
     m = bpy.data.materials.new(name)
@@ -101,11 +104,6 @@ def move(obj, keys):
 def pop(obj, frame, final_scale=1.0):
     obj.scale = (0.001, 0.001, 0.001); obj.keyframe_insert(data_path="scale", frame=frame-6)
     obj.scale = (final_scale, final_scale, final_scale); obj.keyframe_insert(data_path="scale", frame=frame)
-
-def hide_until(obj, frame):
-    obj.scale = (0.001, 0.001, 0.001); obj.keyframe_insert(data_path="scale", frame=1)
-    obj.keyframe_insert(data_path="scale", frame=frame-1)
-    obj.scale = (1, 1, 1); obj.keyframe_insert(data_path="scale", frame=frame)
 
 # camera
 bpy.ops.object.camera_add(location=(0, 0, 20))
