@@ -37,6 +37,8 @@ defmodule CosmoHost.KeptTools do
   returns — the census defect (no usage evidence) is not repeated.
   """
 
+  require Logger
+
   alias CosmoHost.Connections
   alias CosmoHost.Connections.{Exec, Ultrathink}
   alias CosmoHost.Continuum.{Ledger, Reconciler}
@@ -401,7 +403,29 @@ defmodule CosmoHost.KeptTools do
     if is_binary(id) and String.trim(id) != "" do
       # Never forward a caller-supplied "bot" argument: gated-pack
       # identity is the host-configured seat principal only.
-      correlation = if is_binary(args["correlation"]), do: args["correlation"], else: ""
+      if args["bot"] not in [nil, ""] do
+        Logger.warning(
+          "CosmoHost.KeptTools: ignoring caller-supplied bot #{inspect(args["bot"])} for skill_read; gate identity comes from host configuration"
+        )
+      end
+
+      correlation =
+        case args["correlation"] do
+          value when is_binary(value) ->
+            value
+
+          nil ->
+            ""
+
+          other ->
+            # Do not silently drop structured correlation: log it and
+            # preserve an inspected form for telemetry correlation.
+            Logger.warning(
+              "CosmoHost.KeptTools: non-binary correlation #{inspect(other)} for skill_read; preserving inspected form"
+            )
+
+            other |> inspect() |> String.slice(0, 200)
+        end
 
       case CosmoHost.Skills.read(id, correlation, nil) do
         {:ok, %{"entry" => entry, "content" => content}} ->

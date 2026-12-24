@@ -41,6 +41,17 @@ defmodule CosmoHost.Soul do
 
   @path Enum.find(@candidates, fn candidate -> File.regular?(candidate) end)
 
+  # Size bound: a mistaken COSMO_SOUL_PATH must not embed an arbitrary
+  # large file in the BEAM as the system prompt.
+  @max_soul_bytes 1_000_000
+
+  if @path && File.stat!(@path).size > @max_soul_bytes do
+    raise """
+    CosmoHost.Soul: SOUL.md at #{inspect(@path)} exceeds #{@max_soul_bytes} bytes; \
+    refusing to embed it. Point COSMO_SOUL_PATH at the intended SOUL.md.
+    """
+  end
+
   if @path do
     @text File.read!(@path)
   else

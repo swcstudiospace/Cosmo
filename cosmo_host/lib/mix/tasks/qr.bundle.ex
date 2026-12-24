@@ -514,6 +514,7 @@ defmodule Mix.Tasks.Qr.Bundle do
         end
 
         refuse_symlinked_ancestors!(out)
+        refuse_symlinked_ancestors!(backup)
         safe_rm_rf!(backup, out)
       else
         refuse_symlinked_ancestors!(out)
@@ -582,18 +583,34 @@ defmodule Mix.Tasks.Qr.Bundle do
   # reclaimer wins.
   defp reclaim_stale_lock(lock) do
     if lock_stale?(lock) do
+      probed = lock_identity(lock)
       aside = lock <> ".stale-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
 
       case File.rename(lock, aside) do
         :ok ->
           # Re-verify aside is still stale: a new lock created between
           # the probe and the rename would otherwise be reclaimed.
+          # Identity (inode+owner) distinguishes the probed stale lock
+          # from a fresh lock moved by mistake.
           if lock_stale?(aside) do
             remove_tree_quiet(aside)
             true
           else
-            safe_rename(aside, lock)
-            false
+            case File.rename(aside, lock) do
+              :ok ->
+                false
+
+              {:error, reason} ->
+                # EEXIST (a newer lock now occupies lock/): never delete
+                # the live aside and never claim reclaim — leave it
+                # named for an operator and fail this acquire.
+                Mix.shell().error(
+                  "qr.bundle: stale-lock reclaim could not restore live lock #{aside} -> #{lock} (#{:file.format_error(reason)}); leaving #{aside} in place"
+                )
+
+                _ = probed
+                false
+            end
           end
 
         _ ->
@@ -601,6 +618,22 @@ defmodule Mix.Tasks.Qr.Bundle do
       end
     else
       false
+    end
+  end
+
+  defp lock_identity(dir) do
+    case File.lstat(dir) do
+      {:ok, %{inode: inode}} ->
+        owner =
+          case File.read(Path.join(dir, "owner")) do
+            {:ok, contents} -> contents
+            _ -> nil
+          end
+
+        {inode, owner}
+
+      _ ->
+        nil
     end
   end
 
@@ -713,8 +746,25 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   defp kill0_exit(pid) do
-    case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
-      {_output, status} -> status
+    # Absolute path only: PATH is inherited and a planted "kill" must
+    # not be able to fake liveness. No trusted kill => nonzero, and
+    # pid_state/1 falls back to the /proc-only verdict.
+    kill =
+      Enum.find(["/bin/kill", "/usr/bin/kill"], fn path ->
+        case File.stat(path) do
+          {:ok, %{type: :regular, mode: mode}} -> Bitwise.band(mode, 0o111) != 0
+          _ -> false
+        end
+      end)
+
+    case kill do
+      nil ->
+        1
+
+      path ->
+        case System.cmd(path, ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
+          {_output, status} -> status
+        end
     end
   rescue
     _ -> 1
@@ -831,7 +881,11 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   defp safe_rm_rf(path, out) do
-    if owned_sibling?(path, out), do: remove_tree_quiet(path), else: :ok
+    # Check ancestors of the path itself (not just out): a swapped
+    # backup ancestor must not redirect deletion outside the sibling.
+    if owned_sibling?(path, out) and not symlinked_ancestor?(path),
+      do: remove_tree_quiet(path),
+      else: :ok
   end
 
   defp safe_rm_rf!(path, out) do
@@ -839,7 +893,22 @@ defmodule Mix.Tasks.Qr.Bundle do
       Mix.raise("qr.bundle: refusing to remove #{path}: not this run's staging/backup sibling")
     end
 
+    refuse_symlinked_ancestors!(path)
     remove_tree(path)
+  end
+
+  defp symlinked_ancestor?(path) do
+    parent = Path.expand(path) |> Path.dirname()
+
+    Enum.reduce(String.split(parent, "/", trim: true), "/", fn part, acc ->
+      if acc == :symlinked,
+        do: :symlinked,
+        else:
+          case File.lstat(Path.join(acc, part)) do
+            {:ok, %{type: :symlink}} -> :symlinked
+            _ -> Path.join(acc, part)
+          end
+    end) == :symlinked
   end
 
   defp encode(term), do: Jason.encode!(ordered(term), pretty: true) <> "\n"

@@ -41,7 +41,15 @@ defmodule CosmoHost.Skills do
     case manifest_with_raw() do
       {:ok, entries, raw} ->
         visible = visible_entries(entries)
-        {:ok, raw |> Map.put("entries", visible) |> Map.put("count", length(visible))}
+
+        filtered =
+          raw
+          |> Map.put("entries", visible)
+          |> Map.put("count", length(visible))
+          |> Map.put("visible_count", length(visible))
+          |> Map.put("filtered", length(visible) != length(entries))
+
+        {:ok, filtered}
 
       {:error, _} = error ->
         error
@@ -175,7 +183,14 @@ defmodule CosmoHost.Skills do
   def read(name, correlation, _bot_arg) do
     # Telemetry-only argument: a non-binary/nil correlation (accepted
     # by the pre-gate read/2) must neither crash nor fail the load.
-    correlation = if is_binary(correlation), do: correlation, else: ""
+    correlation =
+      case correlation do
+        value when is_binary(value) -> value
+        nil -> ""
+        other ->
+          Logger.warning("CosmoHost.Skills: non-binary correlation #{inspect(other)}; preserving inspected form")
+          other |> inspect() |> String.slice(0, 200)
+      end
     case manifest_entries() do
       {:ok, entries} ->
         case find_entry(entries, name) do
@@ -486,17 +501,30 @@ defmodule CosmoHost.Skills do
   # prompt; the full text is served unchanged once the seat admits it.
   defp soul_without_unavailable_modules(soul) do
     if gated?(%{"pack" => "quantum-rainforest"}) do
-      soul
-      |> String.replace(
-        "depth lives in the Quantum Rainforest skills, which you load with `skill_read` when a task needs them.",
-        "depth lives in the Quantum Rainforest skills when this host serves them."
-      )
-      |> Regex.replace(
-        ~r/\n## The 21 foundation modules\n.*?(?=\n## In one line)/s,
-        "\n## Foundation modules\n\nThe Quantum Rainforest foundation modules are not served in this configuration. Do not attempt to load them.\n"
-      )
+      rewritten =
+        soul
+        |> String.replace(
+          "depth lives in the Quantum Rainforest skills, which you load with `skill_read` when a task needs them.",
+          "depth lives in the Quantum Rainforest skills when this host serves them."
+        )
+        |> Regex.replace(
+          ~r/\n## The 21 foundation modules\n.*?(?=\n## In one line)/s,
+          "\n## Foundation modules\n\nThe Quantum Rainforest foundation modules are not served in this configuration. Do not attempt to load them.\n"
+        )
+
+      # Fail closed: if SOUL.md headings drifted and the gated rewrite
+      # silently no-ops, refuse the prompt rather than serving a
+      # self-contradictory instruction to load unavailable modules.
+      if String.contains?(rewritten, "## The 21 foundation modules") or
+           not String.contains?(rewritten, "not served in this configuration") or
+           String.contains?(rewritten, "which you load with `skill_read` when a task needs them") do
+        Logger.error("CosmoHost.Skills: gated SOUL rewrite did not apply; refusing assembled prompt")
+        {:error, "assembled prompt refused: gated SOUL.md rewrite failed (foundation-modules section not found — update soul_without_unavailable_modules/1)"}
+      else
+        {:ok, rewritten}
+      end
     else
-      soul
+      {:ok, soul}
     end
   end
 
@@ -510,17 +538,19 @@ defmodule CosmoHost.Skills do
   """
   def assembled_prompt do
     with {:ok, directives} <- prompt_xml("prompts/core-directives"),
-         {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
-      # Escape a literal </soul> inside SOUL.md (per prompt_format:
-      # closing tags inside text are escaped) so operator-supplied
-      # text cannot break out of the wrapper early.
-      soul =
-        CosmoHost.Soul.text()
-        |> String.trim_trailing()
-        |> soul_without_unavailable_modules()
-        |> then(&Regex.replace(~r/<\/soul\s*>/i, &1, "&lt;/soul&gt;"))
+         {:ok, seat} <- prompt_xml("prompts/bot-00-prime"),
+         {:ok, soul_text} <-
+           CosmoHost.Soul.text() |> String.trim_trailing() |> soul_without_unavailable_modules() do
+      # SOUL is plain text inside <soul>: escape every "<" so no
+      # wrapper breakout (</soul> variants or other tags) survives.
+      # Directives/seat are intentional XML after </soul>, but escape
+      # any literal <soul>/</soul> variants there too so trailing
+      # prompt text cannot create a second/confusing soul wrapper.
+      soul = String.replace(soul_text, "<", "&lt;")
+      directives = directives |> String.trim_trailing() |> escape_soul_wrapper_tags()
+      seat = seat |> String.trim_leading() |> escape_soul_wrapper_tags()
 
-      {:ok, "<soul>\n" <> soul <> "\n</soul>\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
+      {:ok, "<soul>\n" <> soul <> "\n</soul>\n" <> directives <> "\n" <> seat}
     end
   end
 
@@ -585,6 +615,14 @@ defmodule CosmoHost.Skills do
       end
     end)
     |> Enum.reverse()
+  end
+
+  # Escape <soul>/</soul> variants (attributes/whitespace/case) in
+  # trailing prompt XML so it cannot open/close a second soul wrapper.
+  defp escape_soul_wrapper_tags(text) do
+    text
+    |> then(&Regex.replace(~r/<\/\s*soul\b[^>]*>/i, &1, "&lt;/soul&gt;"))
+    |> then(&Regex.replace(~r/<\s*soul\b[^>]*>/i, &1, "&lt;soul&gt;"))
   end
 
   @doc "sha256 hex of a binary — the manifest's hash form."
