@@ -442,3 +442,65 @@ posture, trust-boundary/attestation) with CI fully green, the
 remainder escalates to the owner with this pack rather than looping
 further — the owner declined a skip once; no skip is self-approved
 here either.
+
+---
+
+## Gate-fix addendum 8 — remainder round 2 verdicted; ESCALATION to the main seat (2026-12-25)
+
+Gate round 6 verdict on head `e8a91d00` (code `f905de06`): reviewer
+3/5 (up from 2/5), driver 0/5, 22 addressed / 31 outstanding. CI
+fully green: host PASS, Bazel PASS (the review check fails by
+design below 5/5). Local verification for the code head: cargo test
+145 lib + 3 bin, clippy `--all-targets -D warnings` clean.
+
+**The pin is no longer made of fixable in-crate defects.** Triage of
+the 31 outstanding:
+
+- **Provably stale (fixed in this head, carried with pre-fix
+  text):** F-33 ("EvidenceSource carries no origin" — it does
+  since `f905de06`; the same verdict's F-43 concedes "origin is
+  now checked against source.origin"), F-34 ("retain_evidence
+  appends without dedup" — it dedupes and refuses conflicts),
+  F-35 ("no timestamp/order check" — the guard is in and tested).
+  The findings ledger is not re-verifying carried findings
+  against the new head.
+- **Incorrect about the current code:** F-43's multi-cite exploit —
+  exact reproduction compares the FULL lesson including its
+  receipt_refs, so a lesson re-keyed to cite an extra receipt is
+  reproduced by no single cited receipt and fails verification.
+- **Self-negating:** F-42 concludes "not a bug" twice in its own
+  body; F-46 says "No issue — remove?".
+- **Commissioned posture (owner's design, restated):** F-32/F-41
+  (the labelled dev key; provisioning is W5), F-47 (a docs-wording
+  point about the same seam).
+- **Trust-boundary class:** F-50 (= F-38, capture-as-oracle),
+  F-51, F-52, F-44 (second half) — every variant reduces to "a
+  caller with mutable ledger access can use the public API".
+  Inside one process that caller IS the session driver; closing
+  this class requires host-side key custody and run attestation
+  — W5 host integration, as scoped in addendum 6.
+- **Design-policy class:** F-53 and F-44 (first half) attack
+  `trust_all` — the §7 exam's own composition. The mitigation
+  exists (`GatePolicy::paper_only`); which policy the LIVE gate
+  runs is the named W5 owner/plan decision carried in addendum 6.
+  F-53's chain otherwise describes the exam working as designed:
+  genuine backtest lessons, genuinely verified.
+- **Pre-existing carried items** with dispositions in addenda
+  3–7: F-1, F-2, F-5, F-6, F-7, F-9, F-19, F-24/F-45, F-25, F-26,
+  F-27, F-28, F-36, F-49 (a test-strengthening nit).
+
+**Escalation.** Per the remainder brief's stop rule — a pin below
+5/5 resting on the same theme re-raised under new ids (F-41 =
+F-32, F-50 = F-38, F-45 = F-24, F-43/F-44/F-53 = the F-21/F-33
+lineage) with CI fully green — this wave STOPS here and escalates
+to the main seat with this pack. No merge, no board tick, no
+score-skip requested or self-approved: the owner declined a skip
+once, and the remaining questions are his (the dev-key posture,
+the live gate policy, and whether the gate's ledger-carry
+behaviour itself needs a word with the review leg's operators).
+What would change the picture: a verdict that re-verifies carried
+findings against the head, or an owner ruling on the posture /
+policy questions above.
+
+State: PR #255 OPEN at this docs head; branch
+`feat/trading-w4-learning-continuum`; paper-first throughout.
