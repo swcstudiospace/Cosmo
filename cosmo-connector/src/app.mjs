@@ -20,6 +20,34 @@ function instructions(access) {
   ].join(' ');
 }
 
+const MCP_REQUESTS_PER_MINUTE = 120;
+
+// Answer only to our own name or a loopback literal, so a web page that points
+// its own domain at this machine (DNS rebinding) is turned away.
+function onlyOwnHost(config) {
+  const own = new URL(config.origin).host;
+  return (req, res, next) => {
+    const host = String(req.headers.host ?? '');
+    if (host === own || /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(host)) return next();
+    return res.status(421).json({ error: 'misdirected_request' });
+  };
+}
+
+// One owner, so one shared window is enough to stop a runaway caller.
+function requestLimit(max, now = Date.now) {
+  let windowStart = 0;
+  let used = 0;
+  return (_req, res, next) => {
+    if (now() - windowStart >= 60_000) {
+      windowStart = now();
+      used = 0;
+    }
+    used += 1;
+    if (used <= max) return next();
+    return res.status(429).set('Retry-After', '60').json({ error: 'too_many_requests' });
+  };
+}
+
 export function createApp(config, { host, auth, log = console.error } = {}) {
   const cosmo = host ?? createHost({ baseUrl: config.cosmoUrl, tokenPath: config.cosmoTokenPath });
   const { provider, consentRouter } = auth ?? createAuth(config);
@@ -29,6 +57,7 @@ export function createApp(config, { host, auth, log = console.error } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 'loopback'); // the client address comes from the local reverse proxy
+  app.use(onlyOwnHost(config));
 
   app.use(
     mcpAuthRouter({
@@ -50,7 +79,8 @@ export function createApp(config, { host, auth, log = console.error } = {}) {
     expectedResource: resourceUrl,
   });
 
-  app.post('/mcp', bearer, express.json({ limit: '1mb' }), async (req, res) => {
+  const limit = requestLimit(MCP_REQUESTS_PER_MINUTE);
+  app.post('/mcp', bearer, limit, express.json({ limit: '1mb' }), async (req, res) => {
     const server = new McpServer({ name: 'cosmo', version: '1.0.0' }, { instructions: instructions(config.access) });
     registerTools(server, { host: cosmo, soulPath: config.soulPath, access: config.access, gates });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

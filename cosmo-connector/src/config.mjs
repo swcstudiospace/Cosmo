@@ -15,6 +15,14 @@ function required(env, name) {
   return env[name];
 }
 
+function whole(env, name, fallback, min, max) {
+  const value = Number(env[name] || fallback);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${name} must be a whole number from ${min} to ${max}`);
+  }
+  return value;
+}
+
 function originOnly(value, name) {
   const url = new URL(value);
   if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
@@ -25,7 +33,8 @@ function originOnly(value, name) {
 
 export function loadConfig(env = process.env) {
   const publicUrl = originOnly(required(env, 'PUBLIC_URL'), 'PUBLIC_URL');
-  if (publicUrl.protocol !== 'https:' && !LOOPBACK.has(publicUrl.hostname)) {
+  const testing = env.ALLOW_HTTP_FOR_TESTING === '1' && LOOPBACK.has(publicUrl.hostname);
+  if (publicUrl.protocol !== 'https:' && !testing) {
     throw new Error('PUBLIC_URL must use https://');
   }
 
@@ -40,12 +49,9 @@ export function loadConfig(env = process.env) {
     throw new Error(`COSMO_CONNECTOR_ACCESS must be one of: ${ACCESS_MODES.join(', ')}`);
   }
 
-  const port = Number(env.PORT || 8790);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be a port number');
-
   // A malformed secret should stop the service, not fail at sign-in.
   const passwordHash = required(env, 'OWNER_PASSWORD_HASH');
-  if (!/^scrypt\$[A-Za-z0-9_-]{16,}\$[A-Za-z0-9_-]{40,}$/.test(passwordHash)) {
+  if (!/^scrypt:[A-Za-z0-9_-]{16,}:[A-Za-z0-9_-]{40,}$/.test(passwordHash)) {
     throw new Error('OWNER_PASSWORD_HASH is not a hash made by bin/setup.mjs');
   }
   const totpSecret = required(env, 'TOTP_SECRET');
@@ -56,7 +62,7 @@ export function loadConfig(env = process.env) {
   return Object.freeze({
     origin: publicUrl.origin,
     mcpUrl: `${publicUrl.origin}/mcp`,
-    port,
+    port: whole(env, 'PORT', 8790, 1, 65535),
     stateDir: expandHome(env.STATE_DIR || '~/.local/state/cosmo-connector'),
     passwordHash,
     totpSecret,
@@ -65,7 +71,7 @@ export function loadConfig(env = process.env) {
     cosmoTokenPath: expandHome(env.COSMO_TOKEN_PATH || '~/.omega-host/operator-token'),
     soulPath: env.COSMO_SOUL_PATH ? expandHome(env.COSMO_SOUL_PATH) : path.resolve(here, '../../SOUL.md'),
     access,
-    accessTokenTtl: Number(env.ACCESS_TOKEN_TTL_SECONDS || 3600),
-    refreshTokenTtl: Number(env.REFRESH_TOKEN_TTL_SECONDS || 30 * 24 * 3600),
+    accessTokenTtl: whole(env, 'ACCESS_TOKEN_TTL_SECONDS', 3600, 60, 24 * 3600),
+    refreshTokenTtl: whole(env, 'REFRESH_TOKEN_TTL_SECONDS', 30 * 24 * 3600, 3600, 90 * 24 * 3600),
   });
 }

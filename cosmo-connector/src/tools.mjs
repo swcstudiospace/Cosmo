@@ -117,9 +117,12 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
     'continuum_receipts',
     'Ledger receipts, by correlation (a node or graph id) or by receipt id prefix. Give exactly one.',
     { correlation: shortText.optional(), prefix: shortText.optional(), limit: z.number().int().min(1).max(200).default(50) },
-    ({ correlation, prefix, limit }) => {
+    async ({ correlation, prefix, limit }) => {
       if (Boolean(correlation) === Boolean(prefix)) throw new Error('give exactly one of correlation or prefix');
-      return host.get('/harness/receipts', { query: prefix ? { prefix, limit } : { correlation } });
+      if (prefix) return host.get('/harness/receipts', { query: { prefix, limit } });
+      // The host returns up to 200 by correlation, newest first, and takes no limit.
+      const data = await host.get('/harness/receipts', { query: { correlation } });
+      return Array.isArray(data.result) ? { ...data, result: data.result.slice(0, limit) } : data;
     },
   );
 
@@ -208,7 +211,7 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
       }
       return host.post('/harness/op', { op: event, node_id, ...(needed && { [needed]: extra[needed] }) });
     },
-    { readOnlyHint: false, destructiveHint: false },
+    { readOnlyHint: false, destructiveHint: true },
   );
 
   tool(
@@ -225,6 +228,6 @@ export function registerTools(server, { host, soulPath, access, gates = { runnin
         gates.running = false;
       }
     },
-    { readOnlyHint: false, destructiveHint: false },
+    { readOnlyHint: false, destructiveHint: true },
   );
 }

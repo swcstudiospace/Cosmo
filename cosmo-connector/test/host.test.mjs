@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -73,6 +74,10 @@ test('settings refuse a remote host, plain http and unknown access', () => {
   assert.throws(() => loadConfig({ ...base, PUBLIC_URL: 'http://cosmo.example.com' }), /https/);
   assert.throws(() => loadConfig({ ...base, COSMO_CONNECTOR_ACCESS: 'all' }), /one of/);
   assert.throws(() => loadConfig({ ...base, TOTP_SECRET: '' }), /TOTP_SECRET/);
+  assert.throws(() => loadConfig({ ...base, PUBLIC_URL: 'http://127.0.0.1:1' }), /https/);
+  for (const [name, value] of [['ACCESS_TOKEN_TTL_SECONDS', 'soon'], ['ACCESS_TOKEN_TTL_SECONDS', 'Infinity'], ['REFRESH_TOKEN_TTL_SECONDS', '-1'], ['PORT', '0']]) {
+    assert.throws(() => loadConfig({ ...base, [name]: value }), new RegExp(name), `${name}=${value}`);
+  }
 });
 
 test('password hashes and authenticator codes', () => {
@@ -100,4 +105,27 @@ test('a path cannot point the client at another host', async (t) => {
   const { host, seen } = await fixture(t, (_req, res) => json(res, 200, {}));
   await assert.rejects(host.get('//example.com/x'), /refusing to leave/);
   assert.equal(seen.length, 0);
+});
+
+test('an answer over the size cap is refused and the connection is dropped', async (t) => {
+  let closed;
+  const dropped = new Promise((resolve) => (closed = resolve));
+  const { host } = await fixture(t, (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    const chunk = Buffer.alloc(64 * 1024, 'x');
+    const pump = () => {
+      while (!res.destroyed && res.write(chunk));
+    };
+    res.on('drain', pump);
+    res.on('close', closed);
+    pump();
+  });
+  await assert.rejects(host.get('/skills'), /too large/);
+  await dropped;
+});
+
+test('the password hash survives being sourced by a shell', () => {
+  const stored = hashPassword('pw');
+  const read = execFileSync('sh', ['-c', `HASH=${stored}; printf %s "$HASH"`], { encoding: 'utf8' });
+  assert.equal(read, stored);
 });

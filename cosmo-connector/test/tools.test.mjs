@@ -139,3 +139,20 @@ test('only one test gate runs at a time', async (t) => {
   release();
   assert.ok(!(await first).body.result.isError);
 });
+
+test('the receipts limit applies to a correlation too', async (t) => {
+  const rows = [{ receipt_id: 'c' }, { receipt_id: 'b' }, { receipt_id: 'a' }];
+  const s = await session(t, { answers: { 'GET /harness/receipts': { ok: true, result: rows } } });
+  const got = JSON.parse((await s.call('continuum_receipts', { correlation: 'g/n', limit: 2 })).text);
+  assert.deepEqual(got.result, rows.slice(0, 2));
+});
+
+test('tools that change things say so', async (t) => {
+  const c = await startConnector(t, { env: { COSMO_CONNECTOR_ACCESS: 'work' } });
+  const { tokens } = await c.signIn();
+  const { tools } = (await c.rpc(tokens.access_token, 'tools/list')).body.result;
+  const hints = Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]));
+  assert.equal(hints.continuum_transition.destructiveHint, true);
+  assert.equal(hints.cosmo_gates_run.destructiveHint, true);
+  assert.equal(hints.continuum_node.readOnlyHint, true);
+});

@@ -7,13 +7,14 @@ const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 export const randomToken = (bytes = 32) => crypto.randomBytes(bytes).toString('base64url');
 export const sha256 = (value) => crypto.createHash('sha256').update(value).digest('base64url');
 
+// ':' separates the parts so a shell that sources the env file keeps it intact.
 export function hashPassword(password, salt = crypto.randomBytes(16)) {
   const key = crypto.scryptSync(password, salt, 32, SCRYPT);
-  return `scrypt$${salt.toString('base64url')}$${key.toString('base64url')}`;
+  return `scrypt:${salt.toString('base64url')}:${key.toString('base64url')}`;
 }
 
 export function verifyPassword(password, stored) {
-  const [scheme, salt, key] = String(stored).split('$');
+  const [scheme, salt, key] = String(stored).split(':');
   if (scheme !== 'scrypt' || !salt || !key) return false;
   const expected = Buffer.from(key, 'base64url');
   const actual = crypto.scryptSync(password, Buffer.from(salt, 'base64url'), 32, SCRYPT);

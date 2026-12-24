@@ -39,6 +39,11 @@ gate question is unanswered; the host alone would allow hold then repropose.
   sign-ins for an hour. Each sign-in code gets one exchange attempt.
 - Never approve a sign-in page you did not open yourself from Claude just now,
   even if the address is right.
+- It answers only to its own name or a loopback address, and takes at most 120
+  MCP requests a minute.
+- In `work` mode, text Claude reads from Cosmo (skills, node titles, receipts)
+  could try to steer it into moving nodes or running the test gate. Leave it on
+  `read` unless you need changes, and let Claude ask before each write.
 - Codes are only sent to `https://claude.ai/api/mcp/auth_callback`.
 - Access tokens last an hour. Refresh tokens rotate; using one twice ends the
   session. Only hashes are stored. Changing the password ends every session.

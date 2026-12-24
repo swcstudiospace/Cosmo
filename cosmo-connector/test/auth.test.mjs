@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { createAuth } from '../src/auth.mjs';
@@ -205,4 +206,23 @@ test('guessing the authenticator code from many addresses is capped', async (t) 
     });
   for (let i = 0; i < 10; i += 1) assert.equal((await from(`203.0.113.${i}`, 'nope')).status, 200);
   assert.equal((await from('198.51.100.9', c.code())).status, 429);
+});
+
+const withHost = (base, host) =>
+  new Promise((resolve, reject) => {
+    http.get(`${base}/health`, { headers: { host } }, (res) => resolve((res.resume(), res.statusCode))).on('error', reject);
+  });
+
+test('requests under another name are turned away', async (t) => {
+  const c = await startConnector(t);
+  assert.equal(await withHost(c.base, 'rebind.attacker.example'), 421);
+  assert.equal(await withHost(c.base, '127.0.0.1.attacker.example'), 421);
+  assert.equal(await withHost(c.base, 'localhost:8790'), 200);
+});
+
+test('a runaway caller is slowed down', async (t) => {
+  const c = await startConnector(t);
+  const { tokens } = await c.signIn();
+  for (let i = 0; i < 120; i += 1) assert.equal((await c.rpc(tokens.access_token, 'tools/list')).status, 200);
+  assert.equal((await c.rpc(tokens.access_token, 'tools/list')).status, 429);
 });

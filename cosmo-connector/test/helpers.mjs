@@ -21,6 +21,7 @@ export function testConfig(env = {}) {
   fs.writeFileSync(soul, '# Cosmo\n\ntest soul\n');
   return loadConfig({
     PUBLIC_URL: 'http://127.0.0.1:8790',
+    ALLOW_HTTP_FOR_TESTING: '1',
     STATE_DIR: path.join(dir, 'state'),
     OWNER_PASSWORD_HASH: PASSWORD_HASH,
     TOTP_SECRET,
