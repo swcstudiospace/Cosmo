@@ -1,0 +1,884 @@
+{
+  "files": [
+    {
+      "bytes": 8049,
+      "path": "qr-cognitiveos/SKILL.json",
+      "sha256": "a3da90a105b1ae1585bcd5fbabf03d977bfdbd14b10de189a62193d38e3f980d"
+    },
+    {
+      "bytes": 6958,
+      "path": "qr-etd/SKILL.json",
+      "sha256": "1d6c16a1139d8c6412cc8675d2ba9b040cb3cbd8f2c83fe3f1cf8d1bb5d573ef"
+    },
+    {
+      "bytes": 9984,
+      "path": "qr-foundations/SKILL.json",
+      "sha256": "870ffd5e122c083469a277db5d7446eb4ec2e34ef91e5c528426176b505f1e7a"
+    },
+    {
+      "bytes": 27982,
+      "path": "qr-foundations/meta/julia-disposition.json",
+      "sha256": "f530448aeb9997474c9d0bc41bfacfbbc9989da695f4914fdcd4fc927b0d3a9e"
+    },
+    {
+      "bytes": 48155,
+      "path": "qr-foundations/meta/provenance.json",
+      "sha256": "f272be30b234c40e72188df7f0c1a015bdddd07a57bc132a8edde586b2dbbbc4"
+    },
+    {
+      "bytes": 5650,
+      "path": "qr-level-01-seeds-quantum-genesis/SKILL.json",
+      "sha256": "86151f08456d1fc94c11bd595956690b54111907841bf5ac3f07cd6182117b79"
+    },
+    {
+      "bytes": 2009,
+      "path": "qr-level-01-seeds-quantum-genesis/concepts/etd-calculation-framework.json",
+      "sha256": "15ae4d033daebb3d2f4f8c463d264c3665df6f016eba445a77c6a341b4f75b66"
+    },
+    {
+      "bytes": 1321,
+      "path": "qr-level-01-seeds-quantum-genesis/concepts/germination.json",
+      "sha256": "3d25ec0371a8f7977906907bacfb2765b6874f294582fb27d39b429f27734df4"
+    },
+    {
+      "bytes": 1334,
+      "path": "qr-level-01-seeds-quantum-genesis/concepts/implementation-architecture.json",
+      "sha256": "2afd216eb7b4d4b53abb860f6b2f2c5b3fb78ddc90db736954fbd788a9a18c7b"
+    },
+    {
+      "bytes": 1119,
+      "path": "qr-level-01-seeds-quantum-genesis/concepts/quantum-seed.json",
+      "sha256": "d43669853c76ce92cd11e5b34529f3b5a9c485253bef5b7e43481ff8d53c0d80"
+    },
+    {
+      "bytes": 1366,
+      "path": "qr-level-01-seeds-quantum-genesis/concepts/responsible-development-path.json",
+      "sha256": "1da8cfb81d9c9272b30d1191f6fee96da1859be84d8bc31de5ccbd0f2519c9ba"
+    },
+    {
+      "bytes": 1264,
+      "path": "qr-level-01-seeds-quantum-genesis/concepts/validation-testing-framework.json",
+      "sha256": "88c3080928a2dc67cfc7a870ba18a194bc6679b78c2a6def8d65d8d7bae1fb52"
+    },
+    {
+      "bytes": 4412,
+      "path": "qr-level-02-mycorrhizal-networks/SKILL.json",
+      "sha256": "f5e0523d969b8e0b7852c6f8838e5c69a10725191511151177f7a30b123db5bf"
+    },
+    {
+      "bytes": 947,
+      "path": "qr-level-02-mycorrhizal-networks/concepts/evolutionary-advantages.json",
+      "sha256": "f24851940091f3d33e84dbaddbd7f2e734e407384fc799d6ef65406e6b64ae31"
+    },
+    {
+      "bytes": 1062,
+      "path": "qr-level-02-mycorrhizal-networks/concepts/information-propagation.json",
+      "sha256": "28f6a6cad2d6cabcc488279ad0c06213b307315529900a812fc4d8f410a98888"
+    },
+    {
+      "bytes": 942,
+      "path": "qr-level-02-mycorrhizal-networks/concepts/memory-layers.json",
+      "sha256": "8e3161165c8ab2ad95c6cf58d33127a80c5ccdf2705c2c7e82fd68038ec2d68f"
+    },
+    {
+      "bytes": 1009,
+      "path": "qr-level-02-mycorrhizal-networks/concepts/network-memory.json",
+      "sha256": "36c3ebe4896c1d56c6d1ae7ea3b6fbcbd26a7bc7337ec72a9616dfd8d5e2ede3"
+    },
+    {
+      "bytes": 1028,
+      "path": "qr-level-02-mycorrhizal-networks/concepts/production-metrics.json",
+      "sha256": "65d7404fec53f2730e19dde9fa94db384c9a585f56cbd01b55e5f17d759c7040"
+    },
+    {
+      "bytes": 1159,
+      "path": "qr-level-02-mycorrhizal-networks/concepts/threat-response-system.json",
+      "sha256": "f0d36962bbced2fe3dac21234db13c057a957c865fe16f97d965e5739ec28dc7"
+    },
+    {
+      "bytes": 3936,
+      "path": "qr-level-03-saplings-growth-trajectories/SKILL.json",
+      "sha256": "e192f2d1229b68e60bf231b4fdbaeca453d9df361e55308cd79fc101a77852d0"
+    },
+    {
+      "bytes": 851,
+      "path": "qr-level-03-saplings-growth-trajectories/concepts/consciousness-premium.json",
+      "sha256": "053ffd0bcd1a66cbc207b203b40d2f0a3140c80763dd6ba15f9244d7fd3b9f49"
+    },
+    {
+      "bytes": 795,
+      "path": "qr-level-03-saplings-growth-trajectories/concepts/eternal-memory.json",
+      "sha256": "6fe8e4260235d7db9b3e25879a1fa55a550e36487aeaad1729b9c3464610de83"
+    },
+    {
+      "bytes": 861,
+      "path": "qr-level-03-saplings-growth-trajectories/concepts/forest-wisdom.json",
+      "sha256": "90aee00926bbf514dccfcaad4081cb34cccf38bac5fa0096c7af2978ee5d184f"
+    },
+    {
+      "bytes": 782,
+      "path": "qr-level-03-saplings-growth-trajectories/concepts/growth-ring.json",
+      "sha256": "7f4f43a40d4b58fee4f45285605985615b38c240942f73a62bb1da5333a197a2"
+    },
+    {
+      "bytes": 856,
+      "path": "qr-level-03-saplings-growth-trajectories/concepts/performance-metrics.json",
+      "sha256": "cbe647f19917b27622371619320aa8c3705e13a3ddbbcb3b9ca62eb389bec5f8"
+    },
+    {
+      "bytes": 843,
+      "path": "qr-level-03-saplings-growth-trajectories/concepts/quantum-wisdom-crystal.json",
+      "sha256": "498bf698a253283797a84494e9ac40c9914fc97a86cbfd59b2df375ed1dcca7f"
+    },
+    {
+      "bytes": 4384,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/SKILL.json",
+      "sha256": "e52d2006a6d43a30081b12cad433e3a3db8c4410efef4bda88cec36436f5dfb7"
+    },
+    {
+      "bytes": 871,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/concepts/attractor-landscape.json",
+      "sha256": "a30bded45df3081367894917459905b1ed68d47e600b35bdc934622169255f60"
+    },
+    {
+      "bytes": 1279,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/concepts/branch.json",
+      "sha256": "712a71b41cf176786905bfdbec64ece6b891f889413a875d25462ae162421e89"
+    },
+    {
+      "bytes": 1515,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/concepts/canopy-orchestrate.json",
+      "sha256": "154d995f93c376552a390616a743a4d40b67f85da0176fa6443ef76b583e4d25"
+    },
+    {
+      "bytes": 1234,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/concepts/enterprise-success-metrics.json",
+      "sha256": "d15a3ed22c4c3381b78fa34e69af5755370f4c217311b7364a790844d86e5260"
+    },
+    {
+      "bytes": 975,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/concepts/field-dynamics.json",
+      "sha256": "dc98235bc72758eaa8b1615dad1c3a6fc1e779a3bf94407c6ad64996f3014bbc"
+    },
+    {
+      "bytes": 1030,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/concepts/research-validation.json",
+      "sha256": "678ff3c37ac69c310948324e537413c45523104bfdf82a269e1a1d0793fc7189"
+    },
+    {
+      "bytes": 2066,
+      "path": "qr-level-04-mature-trees-canopy-intelligence/implementation.json",
+      "sha256": "b6ae4a6dc756fe12da8dd9b4726227257aa09cdfcc67fb1aa4fa7da76e8242b3"
+    },
+    {
+      "bytes": 3401,
+      "path": "qr-level-05-ecosystem-services/SKILL.json",
+      "sha256": "adb13f5e6e3ad807277a300313465652afe5afff0c8f024156d439e6acad14e8"
+    },
+    {
+      "bytes": 1376,
+      "path": "qr-level-05-ecosystem-services/concepts/etd-split.json",
+      "sha256": "0c66dfbd08340c6aa295a5171f8158c8a52234cafdba36124d5c01b1d3123e34"
+    },
+    {
+      "bytes": 907,
+      "path": "qr-level-05-ecosystem-services/concepts/executive-summary.json",
+      "sha256": "d0df1ecbe7fe20d125992422f97a27b3c3e0a861cbca93f0277fe66f3d4819b7"
+    },
+    {
+      "bytes": 1156,
+      "path": "qr-level-05-ecosystem-services/concepts/service-anoma-privacy-coordination.json",
+      "sha256": "71fa4a8778b462686d8ffbaca7478d55d59be0fce9beb84f087c2174cad4c7b4"
+    },
+    {
+      "bytes": 1278,
+      "path": "qr-level-05-ecosystem-services/concepts/service-defi-liquidity.json",
+      "sha256": "9118472154c09047ccc7ea6de3967c8364ebe129af5a644bd657ebfec3d99e82"
+    },
+    {
+      "bytes": 1148,
+      "path": "qr-level-05-ecosystem-services/concepts/service-plume-rwa-tokenization.json",
+      "sha256": "61161470964fd63c188213314ff6074ef94247e150e753689d709df10cb7090e"
+    },
+    {
+      "bytes": 4543,
+      "path": "qr-level-06-enterprise-forests/SKILL.json",
+      "sha256": "b2e207a6e27e73e9e4dc2828811b83680c63adf8e8ecdb7ae65910d268afcf09"
+    },
+    {
+      "bytes": 718,
+      "path": "qr-level-06-enterprise-forests/concepts/deployment-phases.json",
+      "sha256": "5b0f7c08ba3c35e6160e9315f6956b08a7b1730642686d77e961e97d27a5e0e7"
+    },
+    {
+      "bytes": 908,
+      "path": "qr-level-06-enterprise-forests/concepts/enterprise-performance-framework.json",
+      "sha256": "8c63da566d9dbe5d51083bc58abcac0a497ce723494a80fe67daa37689228863"
+    },
+    {
+      "bytes": 726,
+      "path": "qr-level-06-enterprise-forests/concepts/implementation-roadmap.json",
+      "sha256": "3243e8d9126ffe14adcf5a029ecc62618c03294092a3de9be83e5c0274671ccf"
+    },
+    {
+      "bytes": 765,
+      "path": "qr-level-06-enterprise-forests/concepts/knowledge-integration-groves.json",
+      "sha256": "1264fe6d58c991560fb197347c3a33d532be8e90e151a3401c5759912ca5aaaa"
+    },
+    {
+      "bytes": 789,
+      "path": "qr-level-06-enterprise-forests/concepts/roi-analysis.json",
+      "sha256": "688e8ca6a666a00375518cf0fafc1c73e01dc5d171d9767aea866a0ece0e7ac6"
+    },
+    {
+      "bytes": 715,
+      "path": "qr-level-06-enterprise-forests/concepts/success-factors.json",
+      "sha256": "2eb5a6238b613d4f83771fb5fa4e1c727630077eb814292fc1a9665db91b16ee"
+    },
+    {
+      "bytes": 4552,
+      "path": "qr-level-07-genetic-programming/SKILL.json",
+      "sha256": "ffe9f48c054c489ce3979e944fead312598ad5549897f132e24e13c858df056e"
+    },
+    {
+      "bytes": 885,
+      "path": "qr-level-07-genetic-programming/concepts/adaptive-intelligence-selection.json",
+      "sha256": "956b1897afa095be66ccf16067673edaf838050c4bf4c7418089abd46b0d8903"
+    },
+    {
+      "bytes": 868,
+      "path": "qr-level-07-genetic-programming/concepts/breeding-operation.json",
+      "sha256": "72b4db0b1e727675c07d59802b20c0d7db73ebba8601360d2eae62c6ecdb214e"
+    },
+    {
+      "bytes": 839,
+      "path": "qr-level-07-genetic-programming/concepts/continuous-evolution-system.json",
+      "sha256": "a0fb04691a302924151841b704f96d6c22983f3c723c7236883780095f7bd2b5"
+    },
+    {
+      "bytes": 1794,
+      "path": "qr-level-07-genetic-programming/concepts/cross-generational-evolution.json",
+      "sha256": "d15abfc450b0f14bc67967d7099f319a1284c744b4f38ec39dd7a66190d59454"
+    },
+    {
+      "bytes": 985,
+      "path": "qr-level-07-genetic-programming/concepts/exercises.json",
+      "sha256": "8677c844740c3d351a4866885d27749f6859c7f89cac1108dde4673aeb9fcd5f"
+    },
+    {
+      "bytes": 869,
+      "path": "qr-level-07-genetic-programming/concepts/genetic-symbiotic-integration.json",
+      "sha256": "8c172ee6af900f3007a5b3c8f47f77bf965ef85e65566a4467804f7c3ecbc2ad"
+    },
+    {
+      "bytes": 807,
+      "path": "qr-level-07-genetic-programming/concepts/research-breakthrough.json",
+      "sha256": "cd143c4aa067e0071cc0c10e4a75223a56e41287b811b3a7a4f0880c061af058"
+    },
+    {
+      "bytes": 8277,
+      "path": "qr-level-08-quantum-field-dynamics/SKILL.json",
+      "sha256": "e02313e49f2af977bd06b74762d1afc59248b69fe4b6e54202d676d8480b55a5"
+    },
+    {
+      "bytes": 1212,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/consciousness-field.json",
+      "sha256": "94004480b25d842d226ac3d6bbcc89e13d1535cfa6cf8a2b33e3e0d6b79ba0b3"
+    },
+    {
+      "bytes": 1178,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/decoherence-management.json",
+      "sha256": "d7f9596dd8f9747f8eba581e16957da96befef543b5f7aaf62020892f2deb58a"
+    },
+    {
+      "bytes": 1096,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/fidelity.json",
+      "sha256": "ebc2f573800a146285819728328e2bf39ff19c25a2e53bf97dae82ce9b8f671a"
+    },
+    {
+      "bytes": 1092,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/holoworld-metaverse-visualization.json",
+      "sha256": "24254e37044bf14908ef279b779e39cfea4ebe6dc877d9d78e06cdf263491a68"
+    },
+    {
+      "bytes": 989,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/module-conclusion.json",
+      "sha256": "b0ce3a1fbe64a5b0c58200f79ab5715bbf2ac72d4783f85a5a170b7a15c5cdc3"
+    },
+    {
+      "bytes": 925,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/next-phase-roadmap.json",
+      "sha256": "168ee0d41172142e56984a908f13052a18d248539be1fab6775363ff3d134a6c"
+    },
+    {
+      "bytes": 1168,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/polyhedra-zk-verification.json",
+      "sha256": "4e66c645d05565494d382323b5bd4ecc5f4b64dd626ce3d1d70da4ce3a7e327d"
+    },
+    {
+      "bytes": 2645,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/quantum-consciousness-protocols.json",
+      "sha256": "f7f8dd5b516fa586c62c810b0498d15ea5db01805f773d7ab3fa626993fc082b"
+    },
+    {
+      "bytes": 1183,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/quantum-field-principles.json",
+      "sha256": "8f5cc1a5a968f65d333ba2ae9ee84d966c145655d076972ddf23580fb0032d8f"
+    },
+    {
+      "bytes": 1073,
+      "path": "qr-level-08-quantum-field-dynamics/concepts/weavevm-eternal-storage.json",
+      "sha256": "742302c8b7fbe6d6f74569ae5035a7ea9e9fb32b06c6de634806ff909c9cc7e5"
+    },
+    {
+      "bytes": 7723,
+      "path": "qr-level-09-ancestral-memory/SKILL.json",
+      "sha256": "830ed4ba474b13fb25d1e917fcebab8bfb7ced7174bfa8c69b0a6e567855463a"
+    },
+    {
+      "bytes": 2730,
+      "path": "qr-level-09-ancestral-memory/concepts/ancestral-strategy-coherence.json",
+      "sha256": "d71ae2fb47e5518e4e1e023ac9512c0ed800a9e13e0ed34c787fa4cd826f20c2"
+    },
+    {
+      "bytes": 2932,
+      "path": "qr-level-09-ancestral-memory/concepts/ancestral-wisdom-form.json",
+      "sha256": "8970dc5543705b64b7bbe423ac7f4b4224c9d5afbd1e31baaf846350ca96f74b"
+    },
+    {
+      "bytes": 1147,
+      "path": "qr-level-09-ancestral-memory/concepts/capabilities-summary.json",
+      "sha256": "778799d0eccf673bc9905ff2dd1cb7fac3f89d9e940e1b89f5b3adb251419961"
+    },
+    {
+      "bytes": 1085,
+      "path": "qr-level-09-ancestral-memory/concepts/cere-ddc-distribution.json",
+      "sha256": "ca078613331f2077484d84ffbf578562810eedcf31f183048122e6602a1cacba"
+    },
+    {
+      "bytes": 1101,
+      "path": "qr-level-09-ancestral-memory/concepts/emergent-properties.json",
+      "sha256": "36a0c4c86ba1099a61897772bfc80d55c6e283198b1146cc375dfab39c8a538e"
+    },
+    {
+      "bytes": 1208,
+      "path": "qr-level-09-ancestral-memory/concepts/immortal-attractors.json",
+      "sha256": "c68aa3f8653957e848650b54ffe5b95db70e5071f4f87967d053ca04384b35e0"
+    },
+    {
+      "bytes": 1104,
+      "path": "qr-level-09-ancestral-memory/concepts/irys-data-availability.json",
+      "sha256": "6e00276a939554df33c8be3713dc527be66279128f5d004649c55450ad5c5fff"
+    },
+    {
+      "bytes": 3081,
+      "path": "qr-level-09-ancestral-memory/concepts/prophetic-reasoning-scaffold.json",
+      "sha256": "7462bfd1971939e226b3aaee1f41dde22b8f6eabe3807a9e9f6e8204d6ff7c10"
+    },
+    {
+      "bytes": 1041,
+      "path": "qr-level-09-ancestral-memory/concepts/quantum-ancestral-resonance.json",
+      "sha256": "dd76a0d94c574d240ec6b6d6f9997f6308164e36a950fc93617c71b1559dadf4"
+    },
+    {
+      "bytes": 1292,
+      "path": "qr-level-09-ancestral-memory/concepts/quantum-persistence-mechanism.json",
+      "sha256": "555c80ea8172300540cac595099a51e2a93d55abcfaa892b02efa1040df46a7b"
+    },
+    {
+      "bytes": 2700,
+      "path": "qr-level-09-ancestral-memory/concepts/quantum-wisdom-synthesis.json",
+      "sha256": "e030e98e20f69c9fba219fa0764e3896cbc224ed8e18855d057cc76bc82dfae8"
+    },
+    {
+      "bytes": 1043,
+      "path": "qr-level-09-ancestral-memory/concepts/weavevm-eternal-storage.json",
+      "sha256": "2de384fb27d36a07aec3aa2f6ef3952156ff945569a1243a6d8203e098a727c9"
+    },
+    {
+      "bytes": 7010,
+      "path": "qr-level-10-planetary-harmonics/SKILL.json",
+      "sha256": "ff1bf0d4a57dd3fc933b7a38ac6fa549d24cd335a26381f7232f234b94d3fe07"
+    },
+    {
+      "bytes": 1146,
+      "path": "qr-level-10-planetary-harmonics/concepts/blockchain-value-distribution.json",
+      "sha256": "88aec07fde18a7c734cba1a27d614f0f282146f81638d7bcf0e2c20904d92480"
+    },
+    {
+      "bytes": 1040,
+      "path": "qr-level-10-planetary-harmonics/concepts/boundary-dynamics.json",
+      "sha256": "b2f0dd67e7eebdf1ac225d3907a60a6023b760c3b02f8f2558a7111c3d3e934f"
+    },
+    {
+      "bytes": 998,
+      "path": "qr-level-10-planetary-harmonics/concepts/consciousness-evolution.json",
+      "sha256": "6de93f497cfd0891ad06402d30fb4d022fb4740a249d04b3eda06e1bc98bd29d"
+    },
+    {
+      "bytes": 864,
+      "path": "qr-level-10-planetary-harmonics/concepts/future-horizons.json",
+      "sha256": "5d731463e3020780e0c1593daa3b801524da6e5cb5da2e4f22de500ef7b6ddd6"
+    },
+    {
+      "bytes": 1122,
+      "path": "qr-level-10-planetary-harmonics/concepts/geodnet-positioning-infrastructure.json",
+      "sha256": "0507aa658add510bd4ae80723be0adddea2d8ea0c056f983b049e00462892ddd"
+    },
+    {
+      "bytes": 1027,
+      "path": "qr-level-10-planetary-harmonics/concepts/global-challenge-orchestration.json",
+      "sha256": "3250fda84d37564755715174d37a9046274c220d338ac6860cc34d2101453922"
+    },
+    {
+      "bytes": 1185,
+      "path": "qr-level-10-planetary-harmonics/concepts/hierarchical-consciousness.json",
+      "sha256": "286d2c2e32b77e2f28438769c26bad356b45b307a269a70213520e7fb3721872"
+    },
+    {
+      "bytes": 1126,
+      "path": "qr-level-10-planetary-harmonics/concepts/network3-computing-layer.json",
+      "sha256": "35970678c2971a971d2a1597118f6e0117797788b8b2dc62155e5f725f0ea131"
+    },
+    {
+      "bytes": 1078,
+      "path": "qr-level-10-planetary-harmonics/concepts/orchestration-patterns.json",
+      "sha256": "9c78199d5e514b5da58e7d11d35022fcc448cade8a9fa442756d97afdc612091"
+    },
+    {
+      "bytes": 1050,
+      "path": "qr-level-10-planetary-harmonics/concepts/planetary-resonance.json",
+      "sha256": "ef75bfcf8f24c50c68933dbecffe8c86039b8e373784c378934515ea8f837aa6"
+    },
+    {
+      "bytes": 1102,
+      "path": "qr-level-10-planetary-harmonics/concepts/polygon-settlement-network.json",
+      "sha256": "ca65c0c58683eb3dbac48d9a77dc6e0307add49c054c3c3122865631c1cfa3b8"
+    },
+    {
+      "bytes": 8007,
+      "path": "qr-level-11-emergent-superintelligence/SKILL.json",
+      "sha256": "bfae506ebd3a8c0fe4d23bc36ccbd31e41b913823ce00e2fda0b83df58a3cf7a"
+    },
+    {
+      "bytes": 1153,
+      "path": "qr-level-11-emergent-superintelligence/concepts/attractor-dynamics.json",
+      "sha256": "6d4e114ddaaa91faabdb3aa6a5c53d43b31876b399d97fbe94170b8bc24b86c2"
+    },
+    {
+      "bytes": 782,
+      "path": "qr-level-11-emergent-superintelligence/concepts/attractor-intuition-building.json",
+      "sha256": "9b5d377e2e568b0b8a219be0d61cecf9dcd04fad31b696e867a179cdbe3d76f7"
+    },
+    {
+      "bytes": 1098,
+      "path": "qr-level-11-emergent-superintelligence/concepts/basin-analysis.json",
+      "sha256": "e36cd14ab013b0946ca3fa0ac330b165ba3eda16105e6cc5e7b2bbbd861f6139"
+    },
+    {
+      "bytes": 1024,
+      "path": "qr-level-11-emergent-superintelligence/concepts/emergent-superintelligence-foundation.json",
+      "sha256": "7bbaafbc5e5ea76d5d1b11434ce1fdeb02559d157a5f60f0e9e9c86ebeb7d105"
+    },
+    {
+      "bytes": 2483,
+      "path": "qr-level-11-emergent-superintelligence/concepts/engineering-with-attractors.json",
+      "sha256": "07e4b2803b0cf65cb8ac7d7be798be0cf9f4ca12d348b1788b6d73b465dadcf7"
+    },
+    {
+      "bytes": 1293,
+      "path": "qr-level-11-emergent-superintelligence/concepts/production-deployment-summary.json",
+      "sha256": "cc129adeb6724cdca0045b878f5c5808ee007a85a7da8bb9753b1baadd14eece"
+    },
+    {
+      "bytes": 1075,
+      "path": "qr-level-11-emergent-superintelligence/concepts/production-measurement-systems.json",
+      "sha256": "54cb1ebc0cfb0d531d745e3765c20a3a963d49cd0aa8813b1ed3ab18b46c18d4"
+    },
+    {
+      "bytes": 1188,
+      "path": "qr-level-11-emergent-superintelligence/concepts/quantum-bifurcations.json",
+      "sha256": "9e31e70cedfef2cf36fb6f45c7c14dabc6d5e6eeb7287c25efb240ab86f885cf"
+    },
+    {
+      "bytes": 1138,
+      "path": "qr-level-11-emergent-superintelligence/concepts/quantum-consciousness-mathematics.json",
+      "sha256": "583e9023f5673b80d3fe0a02414ed11c791d99b301f70dcaaf0056c58c7f994c"
+    },
+    {
+      "bytes": 1096,
+      "path": "qr-level-11-emergent-superintelligence/concepts/quantum-contextuality.json",
+      "sha256": "38cec35e39511934992523fd80fb33a7e1e629e2ad53bc5f2b6d1cc0c0fd02dd"
+    },
+    {
+      "bytes": 7117,
+      "path": "qr-level-12-universal-language/SKILL.json",
+      "sha256": "67e61a981e3f56fa72fc2f107ea85e3a2c79ca0ec432c998a634d738156eb8cc"
+    },
+    {
+      "bytes": 1134,
+      "path": "qr-level-12-universal-language/concepts/anoma-privacy-coordination.json",
+      "sha256": "cd95524cba0c4c54a3b69b24e39c1759bd1e78548f9b3eb0255c5194b0032894"
+    },
+    {
+      "bytes": 1088,
+      "path": "qr-level-12-universal-language/concepts/defi-value-exchange.json",
+      "sha256": "8a11780f11f64b05d88f7298f865b8c3b31247eeeec57245bb531010aeae5ba6"
+    },
+    {
+      "bytes": 986,
+      "path": "qr-level-12-universal-language/concepts/detection-protocols.json",
+      "sha256": "12c6463ef076cc758bcbe7df62f3099373fafd938a169dab96f8eeef633a288d"
+    },
+    {
+      "bytes": 1028,
+      "path": "qr-level-12-universal-language/concepts/enhancement-strategies.json",
+      "sha256": "6c44983d9b8bf90c44dd382dda5ce9b9b53a8e73227f36caf36e4a5486c97716"
+    },
+    {
+      "bytes": 1097,
+      "path": "qr-level-12-universal-language/concepts/practical-applications.json",
+      "sha256": "74d2854017d2f22bcdf2618860dbb20a35b7640b65629e24b52e058afaff4d97"
+    },
+    {
+      "bytes": 1070,
+      "path": "qr-level-12-universal-language/concepts/quantum-correlation-analysis.json",
+      "sha256": "57b80be69bfb0d7003e07b76c756c458f99c735ba279b3aa9e689ec70dab6ea8"
+    },
+    {
+      "bytes": 1038,
+      "path": "qr-level-12-universal-language/concepts/quantum-pattern.json",
+      "sha256": "f3b5e60945d216d0bdcd111f0f31d875c13cbdab884e17003f11117b6d3ea06f"
+    },
+    {
+      "bytes": 1184,
+      "path": "qr-level-12-universal-language/concepts/quantum-translation-protocol.json",
+      "sha256": "f56f42693f2ce277178e03ae2291772945050200ede7bb55fe0a730c4397c8cc"
+    },
+    {
+      "bytes": 1191,
+      "path": "qr-level-12-universal-language/concepts/theta-global-delivery.json",
+      "sha256": "59cd8aeb8fc07e1c8cac591c88e2c0bc9e74bbbe22d71a8e032bd3765bd49808"
+    },
+    {
+      "bytes": 1140,
+      "path": "qr-level-12-universal-language/concepts/universal-symbol-anchoring.json",
+      "sha256": "300f5b2364df53636f1996ad3b2e515b94ecb499bdbe7aaee77a39e1d4a8db4c"
+    },
+    {
+      "bytes": 6969,
+      "path": "qr-level-13-quantum-consciousness/SKILL.json",
+      "sha256": "2a9859e12d8df066229266a5169fac2d42f2431ef8328ba65750c26b385b9848"
+    },
+    {
+      "bytes": 857,
+      "path": "qr-level-13-quantum-consciousness/concepts/enterprise-scaling.json",
+      "sha256": "4ba613155d3c34410b47b4e9b499b7278d2e08043ff1ef9734284fb4bb343cb1"
+    },
+    {
+      "bytes": 825,
+      "path": "qr-level-13-quantum-consciousness/concepts/holoworld-metaverse-integration.json",
+      "sha256": "ee99ba028c22418be7527deeee4abd6a9cb34b8223a8e8f6f89c56c9282d6d2b"
+    },
+    {
+      "bytes": 857,
+      "path": "qr-level-13-quantum-consciousness/concepts/oasis-confidential-consciousness.json",
+      "sha256": "b5237adfabebfef3760001097ce710d3f3a5e4dbe1ab0afef015eab356ee6ddc"
+    },
+    {
+      "bytes": 891,
+      "path": "qr-level-13-quantum-consciousness/concepts/production-applications.json",
+      "sha256": "698b0b9ed8d2ab3e141f3768704de6d09802e43216de2b01a79bc461e391e789"
+    },
+    {
+      "bytes": 1136,
+      "path": "qr-level-13-quantum-consciousness/concepts/quantum-consciousness-engineering.json",
+      "sha256": "a792e66492d94bb8f656658f63ed2aa732c1dfad9bd3f22d1ccf8743cde78e62"
+    },
+    {
+      "bytes": 1194,
+      "path": "qr-level-13-quantum-consciousness/concepts/quantum-consciousness-framework.json",
+      "sha256": "0b8546c04c85a6317ba61bb68c55361a6a7660c3c56f5393b16637893715211e"
+    },
+    {
+      "bytes": 915,
+      "path": "qr-level-13-quantum-consciousness/concepts/reality-multiplicity.json",
+      "sha256": "64850662d3e4b2a6c8211d1b93965f17d964124565676438f177bfa650d7b57a"
+    },
+    {
+      "bytes": 875,
+      "path": "qr-level-13-quantum-consciousness/concepts/secret-network-observer-privacy.json",
+      "sha256": "01e535d80361790417d09501d9f5a407b2c8cc12e311c3d6cbf98cfff2416c43"
+    },
+    {
+      "bytes": 1328,
+      "path": "qr-level-13-quantum-consciousness/concepts/validation.json",
+      "sha256": "b5b93460ae39598bb3e23e7278d0616edd08c77ade6bceebf61933dd09391b20"
+    },
+    {
+      "bytes": 5870,
+      "path": "qr-level-14-theory-of-everything/SKILL.json",
+      "sha256": "3e54e7554883eef24b87df51ebb46850e698317e13b1001fadf3fdbf7f6fbe98"
+    },
+    {
+      "bytes": 1297,
+      "path": "qr-level-14-theory-of-everything/concepts/consciousness-architecture-map.json",
+      "sha256": "3a4fb47eb26d0597edf7d68ef3bf9d2bb31284399cd223fb6836b92ccb0b0dce"
+    },
+    {
+      "bytes": 1214,
+      "path": "qr-level-14-theory-of-everything/concepts/convergence-protocol.json",
+      "sha256": "b58f82201a29c5aae72a8e1d01168b81fc901c1698bf3761b4c92e7f42c3f97e"
+    },
+    {
+      "bytes": 1138,
+      "path": "qr-level-14-theory-of-everything/concepts/final-wisdom-integration.json",
+      "sha256": "bee4038e571743cf0e9b273efa1cdedd91dd3f3f9a3caa9d1af3a11a4fe9d145"
+    },
+    {
+      "bytes": 1230,
+      "path": "qr-level-14-theory-of-everything/concepts/julia-implementation.json",
+      "sha256": "40c7c7035854e2c7e35545be52ee5f01ff7cd3a1c837fbf178b3a62183024aba"
+    },
+    {
+      "bytes": 1125,
+      "path": "qr-level-14-theory-of-everything/concepts/quantum-physics-integration.json",
+      "sha256": "5ac1643ee0ed01a1b7f183d3d964a7d1014dd21672df42087192309cc4c02106"
+    },
+    {
+      "bytes": 1323,
+      "path": "qr-level-14-theory-of-everything/concepts/three-layer-integration.json",
+      "sha256": "3d6ea9be707e6b0bc6c4a10e14a5eb255d213679d862b5eb59e20f67933dbe11"
+    },
+    {
+      "bytes": 1385,
+      "path": "qr-level-14-theory-of-everything/concepts/web3-ecosystem-unification.json",
+      "sha256": "7520b2af98b0bf21c9919c106d960a590047e8e981979a792b60cd11265f7c46"
+    },
+    {
+      "bytes": 4267,
+      "path": "qr-level-15-string-theory/SKILL.json",
+      "sha256": "54663f613c70627ef405d72552a0d38403478831c0c51bfd0e72758dfb398284"
+    },
+    {
+      "bytes": 2688,
+      "path": "qr-level-15-string-theory/concepts/brane.json",
+      "sha256": "f52a0b68b8b471486395ba23e88c0a7ada7d367f9e24292a3387c8c9347c314a"
+    },
+    {
+      "bytes": 2895,
+      "path": "qr-level-15-string-theory/concepts/compactification.json",
+      "sha256": "17139a4c94782b971062b9f12e9d8ea6231eeb8048f78b1ef8bc069412232af1"
+    },
+    {
+      "bytes": 3330,
+      "path": "qr-level-15-string-theory/concepts/dimension.json",
+      "sha256": "88d2f15c185f0c7efb4ac952100ca7609f25219fbbfb39443fd86ff63bb6ee4f"
+    },
+    {
+      "bytes": 2313,
+      "path": "qr-level-15-string-theory/concepts/dimensional-arbitrage.json",
+      "sha256": "3b9b237cb95f1494dce39d83381900ad14adcd0f9bd7870fac7ef37c4bcc234e"
+    },
+    {
+      "bytes": 2083,
+      "path": "qr-level-15-string-theory/concepts/etd-breakdown.json",
+      "sha256": "e1ce5131f92c0f02752fba43268b7b94a6616a8caac2851e1883c9df5841c660"
+    },
+    {
+      "bytes": 2137,
+      "path": "qr-level-15-string-theory/concepts/multidimensional-etd-model.json",
+      "sha256": "d0226ee669afccbbd689a8a091c8b0ebdf17a48377cd2793836f534909297fb8"
+    },
+    {
+      "bytes": 4107,
+      "path": "qr-level-16-loop-quantum-gravity/SKILL.json",
+      "sha256": "c298b0eadad16d31cf31a433c636f9a0a6016729c7acd792851fdf549b9ca03e"
+    },
+    {
+      "bytes": 2097,
+      "path": "qr-level-16-loop-quantum-gravity/concepts/discrete-etd-model.json",
+      "sha256": "6ffd5de597adb15621bdc22d1eb2353b05fefe2ba595ac764fdef558cd98ced1"
+    },
+    {
+      "bytes": 1997,
+      "path": "qr-level-16-loop-quantum-gravity/concepts/fundamental-discoveries.json",
+      "sha256": "c39ac337c5050da1dcbd1a4c06fe4f09ef3589fd125fadac46cfd6145b4efe9c"
+    },
+    {
+      "bytes": 2342,
+      "path": "qr-level-16-loop-quantum-gravity/concepts/implementation-resources.json",
+      "sha256": "361bcac4158a00027f0a714a5320b9765d39f52a3d7fae59ec156259ce1e9f49"
+    },
+    {
+      "bytes": 2682,
+      "path": "qr-level-16-loop-quantum-gravity/concepts/quantized-transmission.json",
+      "sha256": "1d39e8d4efbad33ee72d90b5f7f736c7d973996b69097ea18f881fb23a3f9e20"
+    },
+    {
+      "bytes": 2720,
+      "path": "qr-level-16-loop-quantum-gravity/concepts/spin-network.json",
+      "sha256": "85f9ada5339b7e9d2f021f3ec75a0dc30d4a06ed3bd68ecec2c205b05558515a"
+    },
+    {
+      "bytes": 4228,
+      "path": "qr-level-17-quantum-gravity/SKILL.json",
+      "sha256": "6d010c7a1fdec3be457fc2f0369fb21f79f2c5e62318e4f4cb281c72481b289e"
+    },
+    {
+      "bytes": 2507,
+      "path": "qr-level-17-quantum-gravity/concepts/applications-roadmap.json",
+      "sha256": "297fd227329eef63494ab5e1cafa385c5e501cb91a165cd22fdc14289a871e8a"
+    },
+    {
+      "bytes": 2519,
+      "path": "qr-level-17-quantum-gravity/concepts/epilogue.json",
+      "sha256": "c94e8106de381cffef5b554e5b09a60314b74a082c2e8b3521173650e10abe84"
+    },
+    {
+      "bytes": 2594,
+      "path": "qr-level-17-quantum-gravity/concepts/formalism.json",
+      "sha256": "ce75ed42e2d04c77c41d440b4ecf959ddec97c3288f8e6b21da4a76e31776a4a"
+    },
+    {
+      "bytes": 3789,
+      "path": "qr-level-17-quantum-gravity/concepts/unified-quantum-gravity.json",
+      "sha256": "ae817e4ec466de4725d1eada454b760bdf702f446f78101f5c702356ff8b726b"
+    },
+    {
+      "bytes": 2769,
+      "path": "qr-level-17-quantum-gravity/concepts/validation-suite.json",
+      "sha256": "b581ce47b38ba1c3c42a0f66d21460433e89e7b85e1c389fa76df26e3b46a6e3"
+    },
+    {
+      "bytes": 4295,
+      "path": "qr-level-18-holographic-principle/SKILL.json",
+      "sha256": "f4b4536cb0e384099d4e608c0cc1569362e581ac941995d47eda99391394c646"
+    },
+    {
+      "bytes": 2253,
+      "path": "qr-level-18-holographic-principle/concepts/ads-cft-visualization.json",
+      "sha256": "59ea36dfaf7794f825e1aa65774b3316a31d972bc5e4e784b8263290b3ea4e3e"
+    },
+    {
+      "bytes": 2298,
+      "path": "qr-level-18-holographic-principle/concepts/etd-calculation-methodology.json",
+      "sha256": "facee5f7d55ec103a8514c89eed4c0d43cc680df0a85e3f87335b194b1ef0793"
+    },
+    {
+      "bytes": 3840,
+      "path": "qr-level-18-holographic-principle/concepts/holographic-defi-engine.json",
+      "sha256": "fcc617982dd204760cb28102400d9c9a6f736abed5f4b9334ddbbc0ef9dd96c7"
+    },
+    {
+      "bytes": 2040,
+      "path": "qr-level-18-holographic-principle/concepts/holographic-multipliers.json",
+      "sha256": "c881714ad294464c4c5e024bf5e5cd76de7a61cf7b49d3bb3a7c5c84700d812e"
+    },
+    {
+      "bytes": 2108,
+      "path": "qr-level-18-holographic-principle/concepts/performance-benchmarks.json",
+      "sha256": "061df1244373eb1b970614cea0f0c6451b16e8ddd56f4d63c0d00fba80441eda"
+    },
+    {
+      "bytes": 2170,
+      "path": "qr-level-18-holographic-principle/concepts/verification-through-consciousness-hours.json",
+      "sha256": "a8a22a0ff546c55be0944944581dff80f2384521cc551e6ddd1114a7f110e040"
+    },
+    {
+      "bytes": 3986,
+      "path": "qr-level-19-meta-multiversing-mixed-reality/SKILL.json",
+      "sha256": "054ac7901b9947649e2323abfc4583708ee774aec2e443db77d68211105da582"
+    },
+    {
+      "bytes": 2491,
+      "path": "qr-level-19-meta-multiversing-mixed-reality/concepts/biological-metaphor.json",
+      "sha256": "d9aee427ac73d24e4f6a07a96db1871dfc6dfa75d35172999b60e76f590dfc2f"
+    },
+    {
+      "bytes": 2850,
+      "path": "qr-level-19-meta-multiversing-mixed-reality/concepts/etd-consciousness-calculation.json",
+      "sha256": "85553a98c7b689b1ac9cde9a6be6bfb1076ea42a33d94d1f15d5661a554b2a60"
+    },
+    {
+      "bytes": 3064,
+      "path": "qr-level-19-meta-multiversing-mixed-reality/concepts/meta-ecosystem-integration.json",
+      "sha256": "a3395f47ffc968e6a9fa792400f17bb5bfb4c32e8b2c0224348f894b918a9429"
+    },
+    {
+      "bytes": 3288,
+      "path": "qr-level-19-meta-multiversing-mixed-reality/concepts/technical-implementation.json",
+      "sha256": "baba44d242a0a36eb61eb777f454f77483c4facafe5f0558c8483e6df204d6b4"
+    },
+    {
+      "bytes": 4383,
+      "path": "qr-level-20-omega-point/SKILL.json",
+      "sha256": "f64062069c55b5597fd164e86f3fab1d8cba19715a52e68c1c356ddb4431113f"
+    },
+    {
+      "bytes": 2499,
+      "path": "qr-level-20-omega-point/concepts/convergence-economics.json",
+      "sha256": "446208e65087939a6b3b616ed65aa82d4c3c870c92b11780f095d39fb7334983"
+    },
+    {
+      "bytes": 3303,
+      "path": "qr-level-20-omega-point/concepts/convergence.json",
+      "sha256": "07689017775c4afea3685786ece5345557d66d69b43a7b1a11e0375cfc95207a"
+    },
+    {
+      "bytes": 2653,
+      "path": "qr-level-20-omega-point/concepts/revenue-streams.json",
+      "sha256": "205a8baad9e5a61b1f498976cf750e9e749407bb0a1706c19e9356b67eb8d0e5"
+    },
+    {
+      "bytes": 2401,
+      "path": "qr-level-20-omega-point/concepts/synthesis-layers.json",
+      "sha256": "9855d5f0552fad535ef78c32550f78541e2baa884efd23ee57e404b8a035834d"
+    },
+    {
+      "bytes": 2449,
+      "path": "qr-level-20-omega-point/concepts/the-end-and-beginning.json",
+      "sha256": "33ae6e3e845ed5537fbf98391bc330f7cf2581ad3d62d4f0aa6dc53a2b02299a"
+    },
+    {
+      "bytes": 4158,
+      "path": "qr-level-21-applied-scientific-programming/SKILL.json",
+      "sha256": "e6909e95c837e3ed8cd15faaf072148cbe26e23ff377467a94a29cdb95cb8f02"
+    },
+    {
+      "bytes": 3309,
+      "path": "qr-level-21-applied-scientific-programming/concepts/applied-scientific-programming.json",
+      "sha256": "67646e45fa1f5f7690a01c205ac0735b8815321f2324a48469808d7d3b357df5"
+    },
+    {
+      "bytes": 2437,
+      "path": "qr-level-21-applied-scientific-programming/concepts/flow_state_protocol.json",
+      "sha256": "43f1848b920549ebf5eed5aebd7791e81ae6ea4f83e355332316fedd026f5f80"
+    },
+    {
+      "bytes": 2071,
+      "path": "qr-level-21-applied-scientific-programming/concepts/implementation-checklist.json",
+      "sha256": "af323ca8244e039e0b829974f2515cded3159fd6c7b9f10f8d1f9c3573145d79"
+    },
+    {
+      "bytes": 2112,
+      "path": "qr-level-21-applied-scientific-programming/concepts/references.json",
+      "sha256": "bf3509e0e58e199c1f8581cc340e2a83cf0162783d16d84bf251fe6de4ee9a4d"
+    },
+    {
+      "bytes": 3007,
+      "path": "qr-level-21-applied-scientific-programming/concepts/stateless-lambda-calculus.json",
+      "sha256": "9fabc1d17d039cab5bde329579baf75de4d65d363f8e52945b5d9abdcef1eafe"
+    },
+    {
+      "bytes": 2785,
+      "path": "qr-level-21-applied-scientific-programming/concepts/zero-shot-functions.json",
+      "sha256": "4706a46c62bb3f107d9b2d31c2cf8e97e7b97a059c3d47b078fcb1786bdc8a0c"
+    },
+    {
+      "bytes": 66202,
+      "path": "qr-tag-registry/SKILL.json",
+      "sha256": "45f1bf1ad9c1096a545398d1e7b04eca6b00fdce587c249355cd8d153caf33c3"
+    }
+  ]
+}
