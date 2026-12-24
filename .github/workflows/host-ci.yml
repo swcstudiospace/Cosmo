@@ -108,10 +108,13 @@ jobs:
       - name: cargo test (kernel twin)
         working-directory: cosmo_host/native/cosmo_kernel
         run: cargo test
+      - name: cargo test (trading core)
+        working-directory: cosmo_host/native/trading_core
+        run: cargo test
       - name: clippy
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup component add clippy
-          for crate in cosmo_native cosmo_kernel; do
+          for crate in cosmo_native cosmo_kernel trading_core; do
             (cd "native/$crate" && cargo clippy --all-targets -- -D warnings)
           done
