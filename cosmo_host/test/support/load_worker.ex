@@ -3,16 +3,19 @@ defmodule CosmoHost.LoadWorker do
   A supervised worker under continuous light load (a 10 ms tick loop plus
   synchronous `ticks/0` callers). It exists so W2's supervision proof has
   something real to kill: the supervisor must raise it, under load, and
-  service must continue.
+  service must continue. The test and the proof script start it themselves.
   """
 
   use GenServer
 
+  @doc "Start the worker under its module name."
+  @spec start_link(term()) :: GenServer.on_start()
   def start_link(_arg) do
     GenServer.start_link(__MODULE__, 0, name: __MODULE__)
   end
 
   @doc "Current tick count — proof the worker is alive and serving."
+  @spec ticks() :: non_neg_integer()
   def ticks, do: GenServer.call(__MODULE__, :ticks)
 
   @impl true

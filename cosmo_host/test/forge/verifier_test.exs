@@ -81,6 +81,31 @@ defmodule CosmoHost.Forge.VerifierTest do
     assert unit["status"] == "pass"
   end
 
+  # A host file outside the candidate dir; following a link to it would
+  # trip the secret scan and put its marker in the hash.
+  defp outside_secret(dir) do
+    path = dir <> "-outside"
+    File.write!(path, "api_key = \"sk-OUTSIDE1234567890abcdef\"\n")
+    on_exit(fn -> File.rm(path) end)
+    path
+  end
+
+  test "a symlink out of the candidate dir is rejected and never followed", %{dir: dir} do
+    File.write!(Path.join(dir, "ping_tool.ex"), @module)
+    File.mkdir_p!(Path.join(dir, ".hidden"))
+    File.ln_s!(outside_secret(dir), Path.join(dir, ".hidden/leak.ex"))
+
+    report = Verifier.verify_candidate(@tool_job, dir)
+
+    assert report["verdict"] == "fail"
+    assert [%{"name" => "candidate_tree", "status" => "fail"} = check] = report["checks"]
+    assert check["detail"] =~ "\".hidden/leak.ex\" is a symlink"
+    assert report["candidate_ref"] == nil
+    refute inspect(report) =~ "OUTSIDE1234567890"
+    assert {:error, _} = Verifier.staged_files(dir)
+    assert {:error, _} = Verifier.candidate_tests(dir)
+  end
+
   test "a candidate declaring a dependency fails the supply-chain leg", %{dir: dir} do
     File.write!(Path.join(dir, "ping_tool.ex"), @module)
     File.write!(Path.join(dir, "forge.json"), ~s({"deps": ["evil_package"]}))
