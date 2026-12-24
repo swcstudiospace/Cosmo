@@ -143,3 +143,67 @@ binds content and candidate completeness), but a determined in-process
 caller can still mint a self-consistent lesson. Closing F-10 needs a
 keyed id / gate-side verification decision beyond this fix round; it is
 carried openly to the gate re-drive.
+
+## Gate-fix addendum 4 — verdict on bff9b504 answered in-branch (2026-12-25)
+
+The re-driven verdict on the addendum-3 head (reviewer 2/5, driver 0/5;
+host + Bazel green) closed F-10, F-11, F-12 and raised five new findings
+(F-13..F-17) against the fix round itself. Disposition of everything
+still open, in this head:
+
+**Fixed in code, with regression tests (`fix2_*`):**
+- F-14 (major): verify now requires exact-source reproduction — at
+  least one cited halt receipt must deterministically reproduce the
+  lesson in full via the capture path (every field, not only
+  observation/timestamp). A lesson with a rewritten hypothesis, action
+  or confidence now fails verification even with a genuine id.
+- F-15 (major): `capture_into` applies effects in receipt order — a
+  halt followed by its clearing in the same run ends superseded; a
+  halt recurring after its clear revives (same-id) or re-blocks.
+- F-17 (minor): `capture_into` is atomic — all batch lessons are
+  validated before any ledger effect; an invalid batch changes
+  nothing (no supersessions, no inserts).
+- F-2 (verify side): `verify_lesson` now refuses a lesson citing no
+  `halt_receipt:` ref outright; verify is no longer weaker than
+  record for ref-less or event-only lessons.
+- F-4: the live-window boundary convention [recorded_ts, expires_ts)
+  is pinned by test at both ends.
+- F-7: within-batch dedup in `record_all` is pinned by test.
+
+**Already fixed by the addendum-3 head; the ledger entries restate the
+pre-fix code and are answered by the code as it stands:**
+- F-1: the gate tie-break no longer uses `enumerate()` over filtered
+  results — it iterates in ledger order and replaces only on a
+  strictly better (confidence, recorded_ts) pair; pinned by
+  `fix_f1_*` in both insertion orders.
+- F-3: `validate_lesson` enforces the canonical regime vocabulary,
+  well-formed refs, and at least one halt ref (addendum 3). The
+  run_id / data_hash values are opaque run identifiers with no
+  canonical format to check against; they are bound by exact
+  reproduction (F-14) instead.
+- F-5: strategy kills scope to `strategy:<id>` via the shared
+  `effective_instrument`; pinned by `fix_f5_*`.
+- F-9: counts corrected in addendum 3 and again below.
+
+**Carried openly (not fixed here):**
+- F-13 / F-16 (majors, ai-security class): the lesson gate trusts
+  self-consistent ledger entries and lesson ids are unkeyed content
+  hashes; the live path does not verify against an evidence source.
+  This is F-10's architectural core. The in-crate ledger has no
+  evidence source to verify against at gate time and no key
+  management exists in the crate; closing it is a design decision
+  (keyed ids / gate-side evidence plumbing), not a patch. The
+  record/verify boundary is now as tight as the unkeyed design
+  allows: full deterministic reproduction at verify, canonical
+  validation at record.
+- F-6 (minor): the fail-closed ambiguity rule (every same-seq
+  receipt must bind) is the behaviour the round-2 gate repair
+  demanded; kept deliberately.
+- F-8 (nit): the id hash mixes length-prefixed and fixed-size
+  encodings; the encoding is unambiguous, and changing it would
+  churn every lesson id again for no safety gain.
+
+**Corrected counts:** `cargo test` (trading_core, this worktree, this
+head): **136 lib + 3 bin = 139 passed, 0 failed** (addendum 3's 130
+lib + the 6 `fix2_*` tests). `cargo clippy --all-targets -- -D
+warnings`: clean. `learning.rs` rustfmt-clean.
