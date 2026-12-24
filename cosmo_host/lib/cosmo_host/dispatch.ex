@@ -971,7 +971,6 @@ defmodule CosmoHost.Dispatch do
   defp encoding_name({family, _endian}), do: encoding_name(family)
   defp encoding_name(:utf16), do: "UTF-16"
   defp encoding_name(:utf32), do: "UTF-32"
-  defp encoding_name(other), do: inspect(other)
 
   defp rewrite_declared_encoding(doc) do
     trimmed = String.trim_leading(doc)
@@ -2328,7 +2327,6 @@ defmodule CosmoHost.Dispatch do
   # Top-level only: nested "xml" fields are payload, not the
   # envelope's own twin (pre-W4 deleted only the top-level key).
   defp strip_top_xml_keys(%{} = value), do: value |> Map.delete("xml") |> Map.delete(:xml)
-  defp strip_top_xml_keys(value), do: value
 
   # Temporals render in ISO8601, matching KeptTools.jsonable/1's
   # twin (String.Chars would give the space-separated form, so the
