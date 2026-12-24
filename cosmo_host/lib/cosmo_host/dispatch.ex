@@ -292,7 +292,7 @@ defmodule CosmoHost.Dispatch do
       "DELETE FROM dispatches WHERE dispatch_id = '#{sql_escape(d["dispatch_id"])}'"
 
     insert =
-      "INSERT INTO dispatches VALUES (" <>
+      "INSERT INTO dispatches (dispatch_id,correlation_id,idempotency_key,caller,title,tier,reason,board_ref,status,stage,claimed_by,version,created_at,updated_at,completed_at,summary) VALUES (" <>
         Enum.join(
           [
             lit(d["dispatch_id"]),
