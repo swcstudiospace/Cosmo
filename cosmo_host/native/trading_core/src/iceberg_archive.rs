@@ -236,6 +236,53 @@ fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
     }
 }
 
+/// Upper bound for `max_events` (F-6): `usize::MAX` would make the
+/// remaining-cap `saturating_sub` pre-check unreachable and let a
+/// hostile/broken warehouse grow the in-memory set without bound.
+/// 10,000,000 is 10x the default cap.
+pub const MAX_MAX_EVENTS: usize = 10_000_000;
+
+/// Percent-decode `s` repeatedly until stable (bounded), so encoded
+/// traversal (`%2e%2e`, `.%2e`, `%2e.`, double-encoded `%252e%252e`)
+/// is seen in the form a downstream decoder would produce.
+fn percent_decode_fully(s: &str) -> String {
+    let mut cur = s.to_string();
+    for _ in 0..8 {
+        if !cur.contains('%') {
+            break;
+        }
+        let bytes = cur.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        let mut changed = false;
+        while i < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if bytes[i] == b'%' && i + 2 < bytes.len() && hex(bytes[i + 1]).is_some() && hex(bytes[i + 2]).is_some() {
+                let v = hex(bytes[i + 1]).unwrap() * 16 + hex(bytes[i + 2]).unwrap();
+                out.push(v as u8);
+                i += 3;
+                changed = true;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        match String::from_utf8(out) {
+            Ok(decoded) if changed && decoded != cur => cur = decoded,
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// True if decoding `raw` (repeatedly, F-7) yields a `.`/`..` segment,
+/// splitting decoded `/`/`\\` too (e.g. `%2e%2e%2f`).
+fn is_dot_segment(raw: &str) -> bool {
+    percent_decode_fully(raw)
+        .split(['/', '\\'])
+        .any(|s| s == "." || s == "..")
+}
+
 /// Validate the warehouse location (F-5): only `s3://bucket[/prefix]`
 /// is accepted — the configured S3 endpoint serves it. `file://`,
 /// `http(s)://`, relative, or userinfo/query/fragment/traversal forms
@@ -270,16 +317,18 @@ fn validate_warehouse(value: &str) -> Result<(), String> {
     let Some(host) = url.host_str() else {
         return Err(bad());
     };
-    if host.is_empty() || host == "." || host == ".." {
+    if host.is_empty() || host == "." || host == ".." || is_dot_segment(host) {
         return Err(bad());
     }
     // Check the raw value too: the URL parser may normalise dot
     // segments away, but the original string is what catalog props carry.
-    if value.split('/').any(|s| s == ".." || s == ".") {
+    // Percent-encoded dots are decoded first (F-7): `%2e%2e`, `.%2e`
+    // and `%2e.` are `..` segments under WHATWG/downstream decoding.
+    if value.split('/').any(is_dot_segment) {
         return Err("ICEBERG_WAREHOUSE must not contain . or .. path segments".to_string());
     }
     if let Some(segments) = url.path_segments() {
-        if segments.clone().any(|s| s == ".." || s == ".") {
+        if segments.clone().any(is_dot_segment) {
             return Err("ICEBERG_WAREHOUSE must not contain . or .. path segments".to_string());
         }
     }
@@ -292,6 +341,11 @@ fn parse_max_events(raw: &str) -> Result<usize, String> {
     })?;
     if v == 0 {
         return Err("ICEBERG_REPLAY_MAX_EVENTS must be > 0".to_string());
+    }
+    if v > MAX_MAX_EVENTS {
+        return Err(format!(
+            "ICEBERG_REPLAY_MAX_EVENTS must be <= {MAX_MAX_EVENTS}, got {v}"
+        ));
     }
     Ok(v)
 }
@@ -335,12 +389,35 @@ fn parse_operation_timeout_secs(raw: &str) -> Result<Duration, String> {
 /// `ICEBERG_REPLAY_TIMEOUT_SECS` (positive integer seconds).
 pub const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 120;
 
+/// Resolve a bound env var: unset is `None`, but present-but-empty
+/// or non-Unicode is an explicit error, never a silent default (F-5).
+fn resolve_bound_env(
+    name: &str,
+    result: Result<String, std::env::VarError>,
+) -> Result<Option<String>, String> {
+    match result {
+        Ok(v) if v.is_empty() => Err(format!(
+            "{name} is set but empty; set it to a positive integer or unset it"
+        )),
+        Ok(v) => Ok(Some(v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{name} is not valid Unicode; set it to a positive integer or unset it"
+        )),
+    }
+}
+
+fn bound_env(name: &str) -> Result<Option<String>, String> {
+    resolve_bound_env(name, std::env::var(name))
+}
+
 fn operation_timeout() -> Result<Duration, String> {
-    match std::env::var("ICEBERG_REPLAY_TIMEOUT_SECS") {
-        // Invalid/zero values are an explicit error, never a silent
-        // fallback to the default (F-3).
-        Ok(v) => parse_operation_timeout_secs(&v),
-        Err(_) => Ok(Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS)),
+    // Invalid/zero/empty/non-Unicode values are an explicit error,
+    // never a silent fallback to the default (F-3/F-5); only a
+    // genuinely unset variable takes the default.
+    match bound_env("ICEBERG_REPLAY_TIMEOUT_SECS")? {
+        Some(v) => parse_operation_timeout_secs(&v),
+        None => Ok(Duration::from_secs(DEFAULT_OPERATION_TIMEOUT_SECS)),
     }
 }
 
@@ -367,11 +444,11 @@ impl IcebergReplayConfig {
         let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         // Invalid or zero bound env vars are explicit errors here,
         // never a silent fallback to the default (F-3).
-        let max_events = match get("ICEBERG_REPLAY_MAX_EVENTS") {
+        let max_events = match bound_env("ICEBERG_REPLAY_MAX_EVENTS")? {
             Some(v) => parse_max_events(&v)?,
             None => DEFAULT_MAX_EVENTS,
         };
-        let deadline_secs = match get("ICEBERG_REPLAY_DEADLINE_SECS") {
+        let deadline_secs = match bound_env("ICEBERG_REPLAY_DEADLINE_SECS")? {
             Some(v) => parse_deadline_secs(&v)?,
             None => DEFAULT_DEADLINE_SECS,
         };
@@ -400,8 +477,20 @@ impl IcebergReplayConfig {
     /// entry point, so directly-constructed configs are held to the
     /// same rules.
     fn validate(&self) -> Result<(), String> {
+        if self.s3_access_key_id.is_empty() {
+            return Err("s3_access_key_id must be non-empty".to_string());
+        }
+        if self.s3_secret_access_key.is_empty() {
+            return Err("s3_secret_access_key must be non-empty".to_string());
+        }
         if self.max_events == 0 {
             return Err("max_events must be > 0".to_string());
+        }
+        if self.max_events > MAX_MAX_EVENTS {
+            return Err(format!(
+                "max_events must be <= {MAX_MAX_EVENTS}, got {}",
+                self.max_events
+            ));
         }
         if self.deadline_secs == 0 {
             return Err("deadline_secs must be > 0".to_string());
@@ -450,6 +539,12 @@ impl IcebergReplayConfig {
 /// scan order. Callers wanting archive order apply
 /// [`crate::archive::canonical_order`] — [`replay_bytes_at_snapshot`]
 /// already does.
+///
+/// This blocking entry point builds its own Tokio runtime and calls
+/// `block_on`, so it must be called from outside any Tokio runtime
+/// (e.g. not directly in a `#[tokio::main]` future; offload via
+/// `tokio::task::spawn_blocking` from async code). Inside a runtime
+/// it returns an `Err` rather than panicking in `block_on`.
 pub fn load_events_at_snapshot(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
@@ -459,6 +554,15 @@ pub fn load_events_at_snapshot(
         return Err(format!(
             "snapshot_id must be non-negative, got {snapshot_id}"
         ));
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err(
+            "load_events_at_snapshot must be called from outside a Tokio runtime: \
+             it builds its own runtime and cannot block_on from within an existing \
+             runtime (e.g. #[tokio::main]); call it from a blocking/non-async \
+             context or via spawn_blocking"
+                .to_string(),
+        );
     }
     let deadline = Duration::from_secs(config.deadline_secs);
     // Multi-thread runtime + the load on a spawned task (F-5): the
@@ -1262,6 +1366,54 @@ mod tests {
         assert!(test_config(0).validate().is_err());
         assert!(test_config(MAX_REPLAY_TIMEOUT_SECS + 1).validate().is_err());
         assert!(test_config(u64::MAX).validate().is_err());
+    }
+
+    #[test]
+    fn round2_regressions() {
+        // F-3: empty credentials fail validation.
+        let mut cfg = test_config(300);
+        cfg.s3_access_key_id = String::new();
+        assert!(cfg.validate().is_err());
+        cfg = test_config(300);
+        cfg.s3_secret_access_key = String::new();
+        assert!(cfg.validate().is_err());
+        // F-6: max_events upper bound in parse and validate.
+        assert_eq!(parse_max_events(&MAX_MAX_EVENTS.to_string()), Ok(MAX_MAX_EVENTS));
+        assert!(parse_max_events(&(MAX_MAX_EVENTS + 1).to_string()).is_err());
+        assert!(parse_max_events(&usize::MAX.to_string()).is_err());
+        let mut cfg = test_config(300);
+        cfg.max_events = MAX_MAX_EVENTS + 1;
+        assert!(cfg.validate().is_err());
+        cfg.max_events = usize::MAX;
+        assert!(cfg.validate().is_err());
+        // F-5: empty/non-Unicode bound env vars are errors, unset is None.
+        assert_eq!(resolve_bound_env("X", Err(std::env::VarError::NotPresent)), Ok(None));
+        assert_eq!(resolve_bound_env("X", Ok("42".to_string())), Ok(Some("42".to_string())));
+        assert!(resolve_bound_env("X", Ok(String::new())).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let bad = std::ffi::OsString::from_vec(vec![0xff]);
+            assert!(resolve_bound_env("X", Err(std::env::VarError::NotUnicode(bad))).is_err());
+        }
+        // F-7: percent-encoded dot segments are rejected.
+        for bad in [
+            "s3://warehouse/%2e%2e/etc",
+            "s3://warehouse/.%2e",
+            "s3://warehouse/%2e.",
+            "s3://warehouse/a/%2E%2E/b",
+            "s3://warehouse/%252e%252e",
+            "s3://warehouse/%2e",
+        ] {
+            assert!(validate_warehouse(bad).is_err(), "expected err: {bad}");
+        }
+        assert!(validate_warehouse("s3://warehouse/a%20b").is_ok());
+    }
+
+    #[tokio::test]
+    async fn load_inside_runtime_returns_err_not_panic() {
+        let e = load_events_at_snapshot(&test_config(300), 1).unwrap_err();
+        assert!(e.contains("outside a Tokio runtime"), "{e}");
     }
 
     #[test]
