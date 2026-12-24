@@ -612,7 +612,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # be passed back into seed_evidence/4 as caller credentials — live
   # paths resolve it only here, inside this module.
   defp configured_observer_fun do
-    case @trusted_observer do
+    # Read through a call, as in trusted_observer?/1.
+    case Function.identity(@trusted_observer) do
       fun when is_function(fun) ->
         fun
 
@@ -1412,7 +1413,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
     valid? =
       is_map(row) and row["outcome_id"] == receipt_id and
-        (is_nil(node_id) or row["node_id"] == node_id) and
+        row["node_id"] == node_id and
         row["episode_id"] == row["node_id"] and row["verdict"] == "pass" and
         row["scorer_kind"] in ["verifier", "gate"] and
         (is_nil(expected_ref) or expected_ref in (row["evidence_refs"] || []))

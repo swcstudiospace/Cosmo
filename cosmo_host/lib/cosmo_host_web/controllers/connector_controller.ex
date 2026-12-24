@@ -107,18 +107,10 @@ defmodule CosmoHostWeb.ConnectorController do
     end
   end
 
-  # No {:ok, value} compat shim: a non-envelope success falls
-  # through to the unexpected-shape 500 below — enveloped or
-  # errored, never unshaped (the W4 invariant).
-  defp respond(conn, {:refused, why}) do
-    conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(why)})
-  end
-
+  # A plain-binary refusal (unknown/archived/shadow tool).
   defp respond(conn, {:error, reason}) do
     conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(reason)})
   end
-
-  defp respond(conn, other), do: unexpected_shape(conn, other)
 
   defp envelope_shaped?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
        when is_binary(tool) and is_binary(xml) and is_map(result) do

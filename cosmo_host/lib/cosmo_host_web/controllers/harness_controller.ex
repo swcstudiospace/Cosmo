@@ -218,18 +218,6 @@ defmodule CosmoHostWeb.HarnessController do
 
       {:error, reason} ->
         conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(reason)})
-
-      {:refused, why} ->
-        conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(why)})
-
-      other ->
-        Logger.warning(
-          "harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}"
-        )
-
-        conn
-        |> put_status(500)
-        |> json(%{ok: false, error: "tool error: unexpected result shape"})
     end
   end
 
@@ -373,12 +361,6 @@ defmodule CosmoHostWeb.HarnessController do
 
   defp respond(conn, {:error, reason}) do
     conn |> put_status(422) |> json(%{ok: false, error: safe_error(reason)})
-  end
-
-  # Bare :ok from harness operations is a success (mirrors
-  # KeptTools.envelope/2's success shapes).
-  defp respond(conn, :ok) do
-    json(conn, %{ok: true, result: present(:ok)})
   end
 
   # Pre-W4 compat for non-tool harness callers: any other result
