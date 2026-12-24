@@ -88,7 +88,6 @@ jobs:
         with:
           path: cosmo_host/priv/plts
           key: plt-${{ runner.os }}-otp29-elixir1.20.5-${{ hashFiles('cosmo_host/mix.lock') }}
-          restore-keys: plt-${{ runner.os }}-otp29-elixir1.20.5-
       - name: dialyzer
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
