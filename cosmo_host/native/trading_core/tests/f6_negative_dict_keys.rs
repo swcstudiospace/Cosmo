@@ -1,0 +1,98 @@
+//! F-6 regression (PR #248 review round 1): a dictionary-encoded
+//! column whose keys are negative must be an explicit error from
+//! `events_from_batch`, never a wrap-around index or a panic.
+//!
+//! This lives in an integration test because constructing a
+//! malicious dictionary array requires `DictionaryArray::new_unchecked`
+//! (the safe constructors validate keys), and the `trading_core` lib
+//! crate is `#![forbid(unsafe_code)]`. Malformed arrays like this can
+//! still arrive at runtime: Arrow readers build arrays through
+//! unchecked paths, so a crafted Parquet file in the warehouse could
+//! present one to the replay scan.
+
+#![cfg(feature = "iceberg-replay")]
+
+use std::sync::Arc;
+
+use arrow_array::{
+    ArrayRef, DictionaryArray, Int32Array, RecordBatch, StringArray, TimestampMicrosecondArray,
+};
+use arrow_schema::TimeUnit;
+use arrow_schema::{DataType, Field, Schema as ArrowSchema};
+use trading_core::iceberg_archive::events_from_batch;
+
+fn batch_from_cols(cols: Vec<ArrayRef>) -> RecordBatch {
+    let names = [
+        "schema_version",
+        "event_id",
+        "kind",
+        "source",
+        "instrument",
+        "chain",
+        "event_ts",
+        "ingest_ts",
+        "confidence_bps",
+        "payload_json",
+    ];
+    let schema = ArrowSchema::new(
+        names
+            .iter()
+            .zip(&cols)
+            .map(|(n, c)| Field::new(*n, c.data_type().clone(), true))
+            .collect::<Vec<_>>(),
+    );
+    RecordBatch::try_new(Arc::new(schema), cols).expect("batch")
+}
+
+fn base_cols() -> Vec<ArrayRef> {
+    vec![
+        Arc::new(Int32Array::from(vec![1])),
+        Arc::new(StringArray::from(vec!["e1"])),
+        Arc::new(StringArray::from(vec!["price_tick"])),
+        Arc::new(StringArray::from(vec!["dia"])),
+        Arc::new(StringArray::from(vec!["PLUME"])),
+        Arc::new(StringArray::from(vec!["ethereum"])),
+        Arc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
+        Arc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
+        Arc::new(Int32Array::from(vec![10_000])),
+        Arc::new(StringArray::from(vec![
+            r#"{"price":"0.0088","quote":"USD"}"#,
+        ])),
+    ]
+}
+
+fn neg_dict<T: arrow_array::Array + 'static>(values: Arc<T>) -> ArrayRef {
+    // SAFETY: deliberately constructing an out-of-contract dictionary
+    // (key -1 with a 1-entry values array) to mimic a crafted-Parquet
+    // input. The array is only read by `events_from_batch`, which must
+    // reject the negative key before indexing.
+    Arc::new(unsafe {
+        DictionaryArray::<arrow_array::types::Int32Type>::new_unchecked(
+            Int32Array::from(vec![-1]),
+            values,
+        )
+    })
+}
+
+#[test]
+fn negative_dictionary_key_in_string_column_is_an_error() {
+    let mut cols = base_cols();
+    cols[1] = neg_dict(Arc::new(StringArray::from(vec!["e1"])));
+    let batch = batch_from_cols(cols);
+    let e = events_from_batch(&batch).unwrap_err();
+    assert!(e.contains("dictionary key -1 is negative"), "{e}");
+}
+
+#[test]
+fn negative_dictionary_key_in_int_column_is_an_error() {
+    let mut cols = base_cols();
+    cols[8] = neg_dict(Arc::new(Int32Array::from(vec![10_000])));
+    // The int columns also need a dictionary data type in the schema;
+    // batch_from_cols derives field types from the arrays, so this is
+    // consistent.
+    let _ = DataType::Int32;
+    let _ = TimeUnit::Microsecond;
+    let batch = batch_from_cols(cols);
+    let e = events_from_batch(&batch).unwrap_err();
+    assert!(e.contains("dictionary key -1 is negative"), "{e}");
+}

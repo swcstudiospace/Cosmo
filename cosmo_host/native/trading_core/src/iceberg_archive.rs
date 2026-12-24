@@ -257,7 +257,11 @@ fn percent_decode_fully(s: &str) -> String {
         let mut changed = false;
         while i < bytes.len() {
             let hex = |b: u8| (b as char).to_digit(16);
-            if bytes[i] == b'%' && i + 2 < bytes.len() && hex(bytes[i + 1]).is_some() && hex(bytes[i + 2]).is_some() {
+            if bytes[i] == b'%'
+                && i + 2 < bytes.len()
+                && hex(bytes[i + 1]).is_some()
+                && hex(bytes[i + 2]).is_some()
+            {
                 let v = hex(bytes[i + 1]).unwrap() * 16 + hex(bytes[i + 2]).unwrap();
                 out.push(v as u8);
                 i += 3;
@@ -290,9 +294,7 @@ fn is_dot_segment(raw: &str) -> bool {
 /// misconfiguration, so they are rejected here rather than passed
 /// unchecked into the catalog properties.
 fn validate_warehouse(value: &str) -> Result<(), String> {
-    let bad = || {
-        "ICEBERG_WAREHOUSE must be an s3://bucket[/prefix] location".to_string()
-    };
+    let bad = || "ICEBERG_WAREHOUSE must be an s3://bucket[/prefix] location".to_string();
     if value.is_empty()
         || value.contains('\\')
         || value.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -931,9 +933,7 @@ fn string_values<'a>(batch: &'a RecordBatch, name: &str) -> Result<Vec<Option<&'
                         // negative key must not wrap to a huge index.
                         let k = d.keys().value(i);
                         if k < 0 {
-                            return Err(format!(
-                                "column {name}: dictionary key {k} is negative"
-                            ));
+                            return Err(format!("column {name}: dictionary key {k} is negative"));
                         }
                         out.push(vals.get(k as usize).copied().flatten());
                     }
@@ -1001,9 +1001,7 @@ fn int_values_from_array(arr: &dyn Array, name: &str) -> Result<Vec<Option<i64>>
                         // negative key must not wrap to a huge index.
                         let k = d.keys().value(i);
                         if k < 0 {
-                            return Err(format!(
-                                "column {name}: dictionary key {k} is negative"
-                            ));
+                            return Err(format!("column {name}: dictionary key {k} is negative"));
                         }
                         out.push(v.get(k as usize).copied().flatten());
                     }
@@ -1378,7 +1376,10 @@ mod tests {
         cfg.s3_secret_access_key = String::new();
         assert!(cfg.validate().is_err());
         // F-6: max_events upper bound in parse and validate.
-        assert_eq!(parse_max_events(&MAX_MAX_EVENTS.to_string()), Ok(MAX_MAX_EVENTS));
+        assert_eq!(
+            parse_max_events(&MAX_MAX_EVENTS.to_string()),
+            Ok(MAX_MAX_EVENTS)
+        );
         assert!(parse_max_events(&(MAX_MAX_EVENTS + 1).to_string()).is_err());
         assert!(parse_max_events(&usize::MAX.to_string()).is_err());
         let mut cfg = test_config(300);
@@ -1387,8 +1388,14 @@ mod tests {
         cfg.max_events = usize::MAX;
         assert!(cfg.validate().is_err());
         // F-5: empty/non-Unicode bound env vars are errors, unset is None.
-        assert_eq!(resolve_bound_env("X", Err(std::env::VarError::NotPresent)), Ok(None));
-        assert_eq!(resolve_bound_env("X", Ok("42".to_string())), Ok(Some("42".to_string())));
+        assert_eq!(
+            resolve_bound_env("X", Err(std::env::VarError::NotPresent)),
+            Ok(None)
+        );
+        assert_eq!(
+            resolve_bound_env("X", Ok("42".to_string())),
+            Ok(Some("42".to_string()))
+        );
         assert!(resolve_bound_env("X", Ok(String::new())).is_err());
         #[cfg(unix)]
         {
@@ -1628,23 +1635,13 @@ mod tests {
         }
         assert!(test_config(300).validate().is_ok());
         // F-6: negative Int32 dictionary keys are an explicit error in
-        // both string and int dictionary columns.
-        let neg_str = one_row(|c| {
-            c[1] = StdArc::new(DictionaryArray::<Int32Type>::new(
-                Int32Array::from(vec![-1]),
-                StdArc::new(StringArray::from(vec!["e1"])),
-            ));
-        });
-        let e = events_from_batch(&neg_str).unwrap_err();
-        assert!(e.contains("dictionary key -1 is negative"), "{e}");
-        let neg_int = one_row(|c| {
-            c[8] = StdArc::new(DictionaryArray::<Int32Type>::new(
-                Int32Array::from(vec![-1]),
-                StdArc::new(Int32Array::from(vec![10_000])),
-            ));
-        });
-        let e = events_from_batch(&neg_int).unwrap_err();
-        assert!(e.contains("dictionary key -1 is negative"), "{e}");
+        // both string and int dictionary columns. The malicious arrays
+        // cannot be built with the safe DictionaryArray constructors
+        // (they validate keys, and this crate forbids unsafe code), so
+        // those two cases live in the integration test
+        // `tests/f6_negative_dict_keys.rs`, which builds them with
+        // `new_unchecked` exactly as a crafted Parquet file could
+        // present them via a reader's unchecked path.
         // F-7: negative whole-second timestamps are rejected.
         assert!(micros_to_seconds(-1_000_000, "event_ts").is_err());
         let neg_ts = one_row(|c| {
