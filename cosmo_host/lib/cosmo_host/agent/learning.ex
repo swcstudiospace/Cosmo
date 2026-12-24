@@ -23,6 +23,7 @@ defmodule CosmoHost.Agent.Learning do
   alias CosmoHost.Agent.Tools
   alias CosmoHost.Continuum.Ledger
   alias CosmoHost.Learning
+  alias CosmoHost.Telemetry
 
   require Logger
 
@@ -87,6 +88,7 @@ defmodule CosmoHost.Agent.Learning do
 
     transcript = guard("read the transcript", fn -> read(id) end) || []
     episode = guard("record the turn", fn -> record(id, summary, transcript) end)
+    guard("record telemetry", fn -> telemetry(id, summary, transcript) end)
 
     review =
       if due? do
@@ -126,6 +128,16 @@ defmodule CosmoHost.Agent.Learning do
     case Agent.transcript(id) do
       {:ok, entries} -> entries
       {:error, reason} -> raise "no transcript: #{inspect(reason)}"
+    end
+  end
+
+  # One telemetry receipt per turn, beside every other host operation's.
+  defp telemetry(id, %{"turn" => turn, "reason" => reason} = summary, transcript) do
+    if Ledger.enabled?() do
+      tools = Enum.count(transcript, &match?(%{"kind" => "tool_result", "turn" => ^turn}, &1))
+      outcome = if summary["completed"], do: "ok", else: "error"
+      detail = "turn=#{turn} reason=#{reason} tool_calls=#{tools}"
+      Telemetry.record("agent.turn", outcome, detail, "agent/" <> id)
     end
   end
 
