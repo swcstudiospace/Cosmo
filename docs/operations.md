@@ -112,12 +112,12 @@ kill -0 <pid> 2>/dev/null && { echo "production BEAM still alive — abort pull"
 pgrep -af "phx.server"        # no candidate serving /home/administrator/src/repos/Cosmo/cosmo_host remains
 
 # 2. Update the main checkout (only now — never under a live BEAM)
-cd ~/src/repos/Cosmo
+cd ~/src/repos/Cosmo || exit 1
 git pull --ff-only            # or the recorded rollback step, below
 
 # 3. Relaunch from the host directory, on the estate toolchain
 source /data/dev/env.sh
-cd ~/src/repos/Cosmo/cosmo_host
+cd ~/src/repos/Cosmo/cosmo_host || exit 1
 nohup mix phx.server > /tmp/cosmo-prod.log 2>&1 &
 
 # 4. Verify

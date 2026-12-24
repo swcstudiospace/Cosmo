@@ -19,8 +19,13 @@ continuum; the continuum does not move.
 Concretely, in this host:
 
 - Work is a **node in a graph**, not an iteration counter.
-- Progress is a **phase transition** (`proposed → active → gated →
-  held → landed`), not a loop iteration.
+- Progress is a **phase transition** (`proposed → active → landed`
+  on the main path; `gated` is an `active ↔ gated` detour via
+  `GATE`/`GATE_APPROVE`), not a loop iteration. `LAND` is only
+  `active → landed`; `HOLD`/`BLOCK`/`GATE_REJECT` enter `held` off
+  the main path, and a held node exits only by `RESUME` to its
+  recorded origin or `REPROPOSE` to `proposed` — there is no
+  `held → landed` transition.
 - Every transition is **written before it counts**: ledger insert,
   flow publish, snapshot persist, in that order (SPEC §6).
 - A stopped process loses nothing: a node process restarts from the

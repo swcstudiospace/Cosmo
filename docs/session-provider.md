@@ -29,8 +29,9 @@ are the authority:
   the `bridge.py` monolith behind the 12 interfaces named by the
   seam census: ledger and flow adapters (I-1/I-2), event emission
   (I-3), the store (I-4), auth (I-5), the boot-time seat-contract
-  check (I-6), XML hooks (I-7), runtime helpers (I-10), and the
-  dispatch-lifecycle routes (I-11/I-12).
+  check (I-6), XML hooks (I-7), the link/flow status providers
+  (I-8/I-9), runtime helpers (I-10), and the dispatch-lifecycle
+  routes (I-11/I-12).
 - Queue identity is frozen: stream `KANBANOS_BRIDGE`, durable
   consumer `bridge-link-events`, database `kanbanos_bridge`,
   subjects `kb.>`.
