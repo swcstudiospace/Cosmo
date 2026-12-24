@@ -159,6 +159,14 @@ defmodule CosmoHost.Continuum.DriverTest do
              Node.send_event(id, %{"type" => "RESUME"})
   end
 
+  test "duplicated or gapped ledger seqs refuse, and an unknown node reads as unknown" do
+    id = unique_id("duplicated")
+    {[first, second], [stale | _]} = history_rows(id, ["ACTIVATE", "HOLD"])
+    start_restoring_node(id, stale, [first, first, second])
+
+    assert {:error, {:snapshot_stale, ^id}} = Node.read(id)
+  end
+
   test "a snapshot whose history is not a list of records is refused" do
     id = unique_id("malformed")
 

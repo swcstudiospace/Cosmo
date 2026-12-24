@@ -39,6 +39,12 @@ defmodule CosmoHost.Forge.TrialTest do
     refute read =~ "operator-token"
   end
 
+  test "runs nothing unless a module declares the artefact", %{tmp_dir: tmp} do
+    file = candidate(tmp, "def run(_), do: {:ok, %{}}")
+
+    assert {:error, "forged tool" <> _} = Trial.run(file, "another", %{})
+  end
+
   test "fails closed without bubblewrap", %{tmp_dir: tmp} do
     file = candidate(tmp, "def run(_), do: {:ok, %{}}")
 

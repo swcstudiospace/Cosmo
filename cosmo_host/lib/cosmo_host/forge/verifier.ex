@@ -165,11 +165,21 @@ defmodule CosmoHost.Forge.Verifier do
   defp visit(root, path, hidden?, acc) do
     case File.lstat(path) do
       {:ok, %File.Stat{type: :directory}} -> walk(root, path, hidden?, acc)
-      {:ok, %File.Stat{type: :regular}} -> {:ok, if(hidden?, do: acc, else: [path | acc])}
+      {:ok, %File.Stat{type: :regular}} -> keep(root, path, hidden?, acc)
       {:ok, %File.Stat{type: :symlink}} -> unsafe("#{relative(path, root)} is a symlink")
       {:ok, _} -> unsafe("#{relative(path, root)} is not a regular file or directory")
       {:error, reason} -> unsafe("#{relative(path, root)} is unreadable (#{reason})")
     end
+  end
+
+  # Hidden files are not part of the artefact, so hidden source is refused: it
+  # would be run without having been hashed or scanned.
+  defp keep(_root, path, false, acc), do: {:ok, [path | acc]}
+
+  defp keep(root, path, true, acc) do
+    if Path.extname(path) in [".ex", ".exs"],
+      do: unsafe("#{relative(path, root)} is hidden source"),
+      else: {:ok, acc}
   end
 
   # Names are candidate-chosen bytes: inspect them into the reason.
@@ -431,6 +441,9 @@ defmodule CosmoHost.Forge.Verifier do
       File.chmod!(copy, 0o700)
 
       with :ok <- copy_tree(Path.expand(dir), copy), do: run_jailed(copy, mode)
+    rescue
+      error in [File.Error, File.CopyError] ->
+        unsafe("the candidate could not be copied: " <> Exception.message(error))
     after
       remove_copy(copy)
     end

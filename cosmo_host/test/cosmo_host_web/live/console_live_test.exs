@@ -20,6 +20,7 @@ defmodule CosmoHostWeb.ConsoleLiveTest do
       )
 
     File.write!(path, @token <> "\n")
+    File.chmod!(path, 0o600)
     previous = Application.get_env(:cosmo_host, CosmoHost.OperatorSurface, [])
     Application.put_env(:cosmo_host, CosmoHost.OperatorSurface, token_path: path)
 

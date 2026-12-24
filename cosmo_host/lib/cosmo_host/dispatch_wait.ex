@@ -202,11 +202,23 @@ defmodule CosmoHost.DispatchWait do
   # ------------------------------------------------------------------
   # Persistence and rebuild
 
+  # Timers start only once the whole rebuild has succeeded, so a retried one
+  # never leaves a second tick chain behind.
   defp rebuild(state) do
     with true <- state.ledger.enabled?(),
-         {:ok, receipts} <-
-           state.ledger.receipts_for_correlation(@open_correlation, @rebuild_limit) do
-      Enum.reduce(receipts, state, &restore/2)
+         {:ok, open} <-
+           state.ledger.receipts_for_correlation(@open_correlation, @rebuild_limit),
+         {:ok, closed} <-
+           state.ledger.receipts_for_correlation(@closed_correlation, @rebuild_limit) do
+      done = closed |> MapSet.new(&dispatch_of/1) |> MapSet.delete(nil)
+
+      restored =
+        open
+        |> Enum.reject(&MapSet.member?(done, dispatch_of(&1)))
+        |> Enum.reduce(state, &restore/2)
+
+      Enum.each(Map.keys(restored.waits) -- Map.keys(state.waits), &schedule(&1, restored))
+      restored
     else
       false -> state
       {:error, reason} -> retry_rebuild(state, reason)
@@ -219,6 +231,13 @@ defmodule CosmoHost.DispatchWait do
     Logger.warning("dispatch wait rebuild failed, retrying: #{inspect(reason)}")
     Process.send_after(self(), :rebuild, state.tick_ms)
     state
+  end
+
+  defp dispatch_of(%{"detail" => detail}) do
+    case Jason.decode(detail) do
+      {:ok, %{"dispatch_id" => id}} -> id
+      _ -> nil
+    end
   end
 
   defp restore(%{"tool" => @wait_tool, "detail" => detail}, state) do
@@ -248,7 +267,6 @@ defmodule CosmoHost.DispatchWait do
               "refusals" => 0
             })
 
-          schedule(node_id, state)
           put_in(state.waits[node_id], wait)
         end
 
@@ -273,9 +291,24 @@ defmodule CosmoHost.DispatchWait do
         |> Map.take(~w(node_id dispatch_id title submitted_at deadline_at_ms window_ms activated))
         |> Jason.encode!()
 
-      id = "rcpt-wait-" <> wait["dispatch_id"]
+      open_id = "rcpt-wait-" <> wait["dispatch_id"]
 
-      case state.ledger.seed_receipt(id, @wait_tool, outcome, detail, correlation) do
+      # A close is recorded under its own id first: the ledger replaces a row by
+      # delete then insert, and rebuild skips any wait that has a close.
+      ids =
+        if open?(wait),
+          do: [open_id],
+          else: ["rcpt-wait-closed-" <> wait["dispatch_id"], open_id]
+
+      written =
+        Enum.reduce_while(ids, :ok, fn id, :ok ->
+          case state.ledger.seed_receipt(id, @wait_tool, outcome, detail, correlation) do
+            :ok -> {:cont, :ok}
+            {:error, _} = error -> {:halt, error}
+          end
+        end)
+
+      case written do
         :ok ->
           %{wait | "persisted" => true}
 
@@ -318,8 +351,11 @@ defmodule CosmoHost.DispatchWait do
     end
   end
 
+  # A wait restored after a crash may find its node already active.
+  defp activated({:refused, "machine refused ACTIVATE in state active"}), do: :ok
+  defp activated({:refused, _} = refused), do: refused
   defp activated({:error, _} = error), do: error
-  defp activated(_ok_or_refused), do: :ok
+  defp activated(_ok), do: :ok
 
   defp observe(wait, state) do
     case state.provider.fetch(wait["dispatch_id"]) do
@@ -346,7 +382,7 @@ defmodule CosmoHost.DispatchWait do
     detail = "dispatch #{wait["dispatch_id"]} claimed_by=#{claimed_by} status=#{meta["status"]}"
     id = "rcpt-claim-" <> wait["dispatch_id"]
 
-    case state.ledger.seed_receipt(id, "dispatch.claimed", "claimed", detail, node_id) do
+    case seed(state, id, "dispatch.claimed", "claimed", detail, node_id) do
       :ok ->
         record(
           "dispatch_wait.claimed",
@@ -373,14 +409,7 @@ defmodule CosmoHost.DispatchWait do
       "hello dispatch completed: dispatch=#{wait["dispatch_id"]} status=#{meta["status"]} " <>
         "reply=#{String.slice(to_string(reply || ""), 0, 200)}"
 
-    with :ok <-
-           state.ledger.seed_receipt(
-             receipt_id,
-             "session.dispatch",
-             "completed",
-             detail,
-             node_id
-           ),
+    with :ok <- seed(state, receipt_id, "session.dispatch", "completed", detail, node_id),
          {:ok, _landed} <- state.harness.land(node_id, "ledger://receipts/" <> receipt_id) do
       record("dispatch_wait.completed", "ok", "dispatch=#{wait["dispatch_id"]}", node_id)
 
@@ -484,6 +513,13 @@ defmodule CosmoHost.DispatchWait do
 
   defp log_retry(wait, what, reason) do
     Logger.warning("dispatch wait #{wait["node_id"]} #{what}: #{inspect(reason)}")
+  end
+
+  # A disabled ledger holds no receipts; the harness decides what that permits.
+  defp seed(state, id, tool, outcome, detail, correlation) do
+    if state.ledger.enabled?(),
+      do: state.ledger.seed_receipt(id, tool, outcome, detail, correlation),
+      else: :ok
   end
 
   defp schedule(node_id, state), do: Process.send_after(self(), {:tick, node_id}, state.tick_ms)

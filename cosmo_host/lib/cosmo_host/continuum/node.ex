@@ -113,12 +113,21 @@ defmodule CosmoHost.Continuum.Node do
   def transition(node_id, event, commit) when is_function(commit, 2),
     do: GenServer.call(via(node_id), {:transition, event, commit}, @call_timeout)
 
-  @doc "The node's full machine (state + context incl. history)."
-  def machine(node_id), do: GenServer.call(via(node_id), :machine, @call_timeout)
+  @doc """
+  The node's full machine (state + context incl. history), or why it is not
+  known: a node whose ledger could not be restored has no state to report.
+  """
+  @spec read(String.t()) :: {:ok, map()} | {:error, term()}
+  def read(node_id), do: GenServer.call(via(node_id), :read, @call_timeout)
+
+  @doc "`read/1` for a node known to be restorable."
+  def machine(node_id) do
+    {:ok, machine} = read(node_id)
+    machine
+  end
 
   @doc "The node's persisted-snapshot map (the ledger's snapshot shape)."
-  def persisted_snapshot(node_id),
-    do: GenServer.call(via(node_id), :persisted_snapshot, @call_timeout)
+  def persisted_snapshot(node_id), do: Machine.persisted_snapshot(machine(node_id))
 
   # ------------------------------------------------------------------
   # Server
@@ -164,10 +173,11 @@ defmodule CosmoHost.Continuum.Node do
     end
   end
 
-  def handle_call(:machine, _from, data), do: {:reply, data.machine, data}
-
-  def handle_call(:persisted_snapshot, _from, data) do
-    {:reply, Machine.persisted_snapshot(data.machine), data}
+  def handle_call(:read, _from, data) do
+    case restore(data) do
+      {:ok, data} -> {:reply, {:ok, data.machine}, data}
+      {:error, reason} -> {:reply, unrestored(reason), data}
+    end
   end
 
   defp unrestored({:snapshot_stale, _} = reason), do: {:error, reason}
@@ -205,14 +215,17 @@ defmodule CosmoHost.Continuum.Node do
       {:error, _} = error -> error
     end
   rescue
-    # The ledger client raises when its password file cannot be read.
-    error in File.Error -> {:error, Exception.message(error)}
+    # A corrupt record or an unreadable ledger makes the state unknown; it
+    # never crashes the node into a restart loop.
+    error -> {:error, Exception.message(error)}
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
   end
 
   defp snapshot_machine(data, node_id) do
     case data.io.snapshot.(node_id) do
-      {:ok, %{"value" => _, "context" => %{"history" => history}} = snapshot}
-      when is_list(history) ->
+      {:ok, %{"value" => _, "context" => %{"nodeId" => id, "history" => history}} = snapshot}
+      when is_binary(id) and is_list(history) ->
         cond do
           not Enum.all?(history, &match?(%{"from" => _, "to" => _, "event" => _}, &1)) ->
             {:error, :malformed_snapshot}
@@ -240,14 +253,18 @@ defmodule CosmoHost.Continuum.Node do
     if Ledger.enabled?(), do: Ledger.transitions(node_id), else: {:ok, []}
   end
 
-  # Apply the rows the machine has not seen. `:stale` when the rows it has
-  # seen disagree with its history, or the rest do not continue it exactly
-  # (a gap, a repeated seq, or a row the machine would not take).
+  # Apply the rows the machine has not seen. `:stale` when the rows are not
+  # seqs 1..n exactly, disagree with the history they cover, or do not continue
+  # it (a row the machine would not take).
   defp replay(machine, rows) do
     history = Machine.history(machine)
-    {seen, unseen} = Enum.split_while(rows, &(&1["seq"] <= length(history)))
 
-    if agree?(history, seen), do: replay_unseen(machine, unseen), else: :stale
+    if Enum.map(rows, & &1["seq"]) == Enum.to_list(1..length(rows)//1) do
+      {seen, unseen} = Enum.split(rows, length(history))
+      if agree?(history, seen), do: replay_unseen(machine, unseen), else: :stale
+    else
+      :stale
+    end
   end
 
   defp agree?(history, rows) do

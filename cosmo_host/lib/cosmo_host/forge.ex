@@ -894,7 +894,7 @@ defmodule CosmoHost.Forge do
   end
 
   # Only an approved tool promotion copies candidate bytes.
-  defp check_promotable("approve", %{"kind" => "tool"}, dir), do: Verifier.check_tree(dir)
+  defp check_promotable("approve", _job, dir), do: Verifier.check_tree(dir)
   defp check_promotable(_decision, _job, _dir), do: :ok
 
   @doc "Consume the promote gate's answer: approve copies the artefact to the promoted area, flips the registry, and lands the stage on the gate outcome."

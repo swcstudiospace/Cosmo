@@ -42,11 +42,14 @@ defmodule CosmoHost.Forge.Sandbox do
       bwrap ->
         dir = Path.expand(dir)
         jail = jail_args(Keyword.get(opts, :ro_binds, []))
-        argv = jail ++ ["--bind", dir, dir, "--chdir", dir, "--", cmd | args]
+        binds = jail ++ ["--bind", dir, dir, "--chdir", dir]
+        argv = binds ++ ["--", cmd | args]
 
         with {:error, failure} <- exec(bwrap, argv, timeout_s) do
           # Tell a jail that cannot start apart from a command that failed in it.
-          case exec(bwrap, jail ++ ["--", "/usr/bin/true"], min(timeout_s, @probe_timeout_s)) do
+          probe = binds ++ ["--", "/usr/bin/true"]
+
+          case exec(bwrap, probe, min(timeout_s, @probe_timeout_s)) do
             {:ok, _} -> {:error, failure}
             {:error, _} -> {:error, :unavailable}
           end
@@ -80,6 +83,8 @@ defmodule CosmoHost.Forge.Sandbox do
 
     List.flatten([
       ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"],
+      # No namespaces inside the jail: nothing there can rebuild privileges.
+      ["--unshare-user", "--disable-userns"],
       ["--ro-bind", "/usr", "/usr"],
       Enum.map(["/bin", "/lib", "/lib64", "/sbin"], &root_dir_args/1),
       Enum.map(

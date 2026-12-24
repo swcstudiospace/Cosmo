@@ -15,9 +15,9 @@ defmodule CosmoHost.Forge.Trial do
   modules = "candidate.ex" |> Code.compile_file() |> Enum.map(&elem(&1, 0))
 
   tool =
-    Enum.find(modules, List.first(modules), fn module ->
+    Enum.find(modules, fn module ->
       function_exported?(module, :__forge__, 0) and module.__forge__()["name"] == name
-    end)
+    end) || raise "no module declares the forged tool #{name}"
 
   args = "args.etf" |> File.read!() |> :erlang.binary_to_term()
 
@@ -37,7 +37,7 @@ defmodule CosmoHost.Forge.Trial do
 
   @spec run(Path.t(), String.t(), map(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def run(file, artefact_id, args, opts \\ []) do
-    if File.regular?(file) do
+    if match?({:ok, %File.Stat{type: :regular}}, File.lstat(file)) do
       dir = Path.join(System.tmp_dir!(), "cosmo-trial-" <> unique())
       File.mkdir_p!(dir)
 

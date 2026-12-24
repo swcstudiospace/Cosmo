@@ -15,6 +15,7 @@ defmodule CosmoHostWeb.Plugs.OperatorAuthTest do
       )
 
     File.write!(path, @token <> "\n")
+    File.chmod!(path, 0o600)
     previous = Application.get_env(:cosmo_host, CosmoHost.OperatorSurface, [])
     Application.put_env(:cosmo_host, CosmoHost.OperatorSurface, token_path: path)
 
@@ -38,6 +39,11 @@ defmodule CosmoHostWeb.Plugs.OperatorAuthTest do
         not String.starts_with?(path, ["/connector", "/console"]) do
       {verb, String.replace(path, ~r/[:*]\w+/, "x")}
     end
+  end
+
+  test "a token others can read is refused", %{conn: conn, token_path: path} do
+    File.chmod!(path, 0o644)
+    assert conn |> bearer(@token) |> get("/connections") |> json_response(404)
   end
 
   test "health stays open without a token file", %{conn: conn, token_path: path} do

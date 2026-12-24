@@ -28,3 +28,15 @@ answer 404 by design.
 
 ## Deferred to the follow-up PR (depends on #222 merging)
 Dispatch bound check-then-act race; `kept_tools` stubs and twin crate coverage.
+
+## Review round 2 (37 findings)
+Fixed: node reads restore first and never write over an unreadable record;
+corrupt or gapped ledger data is refused without crash loops; dispatch waits
+close safely, never double-tick and end with the ledger disabled; LIKE
+prefixes are literal; the operator token must be a private regular file;
+console cookies carry an HMAC; the jail forbids nested user namespaces; trials
+run only the named module; promotion checks every artefact kind.
+Left as designed: a failed flow count leaves the verdict to the other legs; a
+continuum tree that gave up (`:shutdown`) restarts; staging-dir writers are
+trusted.
+`mix test` 388 passed.

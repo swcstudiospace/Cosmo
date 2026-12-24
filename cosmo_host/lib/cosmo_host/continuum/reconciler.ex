@@ -230,8 +230,15 @@ defmodule CosmoHost.Continuum.Reconciler do
   # other failure means the ledger could not be read.
   defp read_snapshot(node_id, io) do
     case io.snapshot.(node_id) do
-      {:ok, {state, snapshot}} ->
-        {:ok, {triples(snapshot["context"]["history"] || []), state, true}}
+      {:ok, {state, %{"context" => context}}} when is_map(context) ->
+        history = context["history"] || []
+
+        if is_list(history) and Enum.all?(history, &is_map/1),
+          do: {:ok, {triples(history), state, true}},
+          else: {:ok, {[], "", false}}
+
+      {:ok, {_state, _malformed}} ->
+        {:ok, {[], "", false}}
 
       missing when missing in [:none, {:error, :undecodable_snapshot}] ->
         {:ok, {[], "", false}}
@@ -243,8 +250,12 @@ defmodule CosmoHost.Continuum.Reconciler do
 
   defp live_history(node_id) do
     case Node.whereis(node_id) do
-      pid when is_pid(pid) -> {:ok, node_id |> Node.machine() |> Machine.history() |> triples()}
-      nil -> {:ok, nil}
+      pid when is_pid(pid) ->
+        with {:ok, machine} <- Node.read(node_id),
+             do: {:ok, machine |> Machine.history() |> triples()}
+
+      nil ->
+        {:ok, nil}
     end
   catch
     :exit, reason -> {:error, {:node_process, reason}}

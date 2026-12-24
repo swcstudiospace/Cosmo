@@ -118,6 +118,10 @@ defmodule CosmoHost.Continuum.Ledger do
     |> String.replace("'", "\\'")
   end
 
+  # A LIKE pattern matching `prefix` literally, then anything.
+  defp like_prefix(prefix),
+    do: String.replace(prefix, ["\\", "%", "_"], &("\\" <> &1)) <> "%"
+
   # The one path from a value to SQL text.
   defp lit(nil), do: {:ok, "NULL"}
   defp lit(value) when is_integer(value), do: {:ok, Integer.to_string(value)}
@@ -249,6 +253,9 @@ defmodule CosmoHost.Continuum.Ledger do
     end
   end
 
+  def insert_transition(_node_id, _graph_id, _seq, _record, _evidence_ref),
+    do: {:error, :invalid_input}
+
   @doc """
   Persist the node's snapshot (delete + insert, as the reference
   driver): a cache of the machine state, reproducible by replay —
@@ -337,7 +344,7 @@ defmodule CosmoHost.Continuum.Ledger do
   @doc "All node ids under a prefix, from transitions ∪ snapshots (the reconciler's node set)."
   @spec nodes_under_prefix(String.t()) :: {:ok, [String.t()]} | {:error, term()}
   def nodes_under_prefix(prefix) do
-    with {:ok, like} <- lit(prefix <> "%"),
+    with {:ok, like} <- lit(like_prefix(prefix)),
          {:ok, from_transitions} <-
            query(
              "SELECT node_id FROM continuum_transitions WHERE node_id LIKE #{like} GROUP BY node_id"
@@ -357,7 +364,7 @@ defmodule CosmoHost.Continuum.Ledger do
   @doc "Held + gated nodes under a prefix — the board (SPEC §2: both are waits in place)."
   @spec held_gated(String.t()) :: {:ok, [map()]} | {:error, term()}
   def held_gated(prefix) do
-    with {:ok, like} <- lit(prefix <> "%"),
+    with {:ok, like} <- lit(like_prefix(prefix)),
          {:ok, rows} <-
            query(
              "SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots " <>
@@ -436,11 +443,15 @@ defmodule CosmoHost.Continuum.Ledger do
 
   @doc "Receipts under one correlation, newest first."
   @spec receipts_for_correlation(String.t(), integer()) :: {:ok, [map()]} | {:error, term()}
-  def receipts_for_correlation(correlation, limit \\ 100) when is_integer(limit) do
+  def receipts_for_correlation(correlation, limit \\ 100)
+
+  def receipts_for_correlation(correlation, limit) when is_integer(limit) and limit >= 0 do
     with {:ok, [correlation_lit, limit_lit]} <- lits([correlation, limit]) do
       select_receipts("WHERE correlation_id = #{correlation_lit} ORDER BY ts DESC", limit_lit)
     end
   end
+
+  def receipts_for_correlation(_correlation, _limit), do: {:error, :invalid_input}
 
   @doc """
   The newest receipts whose id starts with `prefix` (the K13
@@ -448,19 +459,27 @@ defmodule CosmoHost.Continuum.Ledger do
   """
   @spec recent_receipts_by_prefix(String.Chars.t(), integer()) ::
           {:ok, [map()]} | {:error, term()}
-  def recent_receipts_by_prefix(prefix, limit \\ 50) when is_integer(limit) do
-    with {:ok, [like, limit_lit]} <- lits([to_string(prefix) <> "%", limit]) do
+  def recent_receipts_by_prefix(prefix, limit \\ 50)
+
+  def recent_receipts_by_prefix(prefix, limit) when is_integer(limit) and limit >= 0 do
+    with {:ok, [like, limit_lit]} <- lits([like_prefix(to_string(prefix)), limit]) do
       select_receipts("WHERE receipt_id LIKE #{like} ORDER BY ts DESC", limit_lit)
     end
   end
 
+  def recent_receipts_by_prefix(_prefix, _limit), do: {:error, :invalid_input}
+
   @doc "The newest receipts."
   @spec recent_receipts(integer()) :: {:ok, [map()]} | {:error, term()}
-  def recent_receipts(limit \\ 50) when is_integer(limit) do
+  def recent_receipts(limit \\ 50)
+
+  def recent_receipts(limit) when is_integer(limit) and limit >= 0 do
     with {:ok, limit_lit} <- lit(limit) do
       select_receipts("ORDER BY ts DESC", limit_lit)
     end
   end
+
+  def recent_receipts(_limit), do: {:error, :invalid_input}
 
   # `clause` is a constant or holds only `lit/1` output; `limit_lit` is one.
   defp select_receipts(clause, limit_lit) do

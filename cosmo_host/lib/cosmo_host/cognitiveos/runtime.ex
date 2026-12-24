@@ -163,9 +163,11 @@ defmodule CosmoHost.Cognitiveos.Runtime do
         seq
 
       :error ->
-        case Node.whereis(node_id) do
-          pid when is_pid(pid) -> node_id |> Node.machine() |> Machine.history() |> length()
-          nil -> 0
+        with pid when is_pid(pid) <- Node.whereis(node_id),
+             {:ok, machine} <- Node.read(node_id) do
+          length(Machine.history(machine))
+        else
+          _ -> 0
         end
     end
   end

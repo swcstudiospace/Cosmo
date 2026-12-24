@@ -234,7 +234,12 @@ defmodule CosmoHost.Continuum.Driver do
             drive_event!(node_id, raw_event)
           end)
 
-        machine = Node.machine(node_id)
+        machine =
+          case Node.read(node_id) do
+            {:ok, machine} -> machine
+            {:error, reason} -> raise "node #{node_id} unavailable: #{inspect(reason)}"
+          end
+
         :ok = Ledger.upsert_snapshot(node_id, Continuum.graph_of(node_id), machine)
 
         %{

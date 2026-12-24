@@ -28,6 +28,10 @@ defmodule CosmoHost.ContinuumSupervisor do
   end
 
   @impl true
+  # A deliberate stop stays stopped. A tree that gave up exits `:shutdown`.
+  def handle_info({:EXIT, pid, :normal}, %{tree: pid} = state),
+    do: {:noreply, %{state | tree: nil}}
+
   def handle_info({:EXIT, pid, reason}, %{tree: pid} = state) do
     stable? = System.monotonic_time(:millisecond) - state.started_at > @stable_ms
     backoff_ms = if stable?, do: @min_backoff_ms, else: state.backoff_ms

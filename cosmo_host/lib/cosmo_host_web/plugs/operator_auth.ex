@@ -18,6 +18,8 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
 
   import Plug.Conn
 
+  require Logger
+
   @behaviour Plug
 
   @default_token_path "~/.omega-host/operator-token"
@@ -94,14 +96,28 @@ defmodule CosmoHostWeb.Plugs.OperatorAuth do
     |> halt()
   end
 
-  defp fingerprint(token), do: :crypto.hash(:sha256, token) |> Base.encode16(case: :lower)
+  # Keyed with the endpoint secret, so a cookie says nothing about the token.
+  defp fingerprint(token) do
+    key = CosmoHostWeb.Endpoint.config(:secret_key_base)
+    :crypto.mac(:hmac, :sha256, key, token) |> Base.encode16(case: :lower)
+  end
 
+  # Only a regular file that no one else can read or replace is trusted.
   defp expected_token do
-    with {:ok, contents} <- File.read(token_path()),
+    path = token_path()
+
+    with {:ok, %File.Stat{type: :regular, mode: mode}} <- File.lstat(path),
+         {:private, true} <- {:private, Bitwise.band(mode, 0o077) == 0},
+         {:ok, contents} <- File.read(path),
          token when token != "" <- String.trim(contents) do
       token
     else
-      _ -> nil
+      {:private, false} ->
+        Logger.warning("operator token #{path} is open to other users (chmod 600); refusing it")
+        nil
+
+      _ ->
+        nil
     end
   end
 end
