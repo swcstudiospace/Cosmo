@@ -186,3 +186,158 @@ recorded honestly rather than claimed. The four calls (qua_gates_run,
 qua_secret_scan, qua_supply_chain_check, lead_roster_status) remain owed
 a re-run once the production host compiles again; PR #271's CI runs the
 host + Bazel gates independently.
+
+## Addendum 4 — PR #271 fix rounds 1–2 + gate escalation (2026-12-25)
+
+Owner ruling 2026-12-25 08:46 AEDT (card widget-0c299b13): "Fix round on
+PR #271 — majors first, then re-judge." Two rounds were run under it.
+The PR is **not merged**, no 5/5 is claimed, and W6 is **not ticked**:
+the gate is now pinned by the review-ledger defect (five findings
+fixed and verified, still counted open with their original texts)
+plus eight new findings raised against the fix code itself. An owner
+ruling is required; this addendum is the evidence pack.
+
+### Round 1 — head `5f9c092b` (commits `4d5d7914`, `5f9c092b`)
+
+All seven round-1 findings fixed, each with a pinning test:
+
+- **F-1** major (`4d5d7914`): `iso_to_ms` rejects non-ASCII input
+  before any byte-offset slicing; test
+  `iso_to_ms_multibyte_input_is_none_not_a_panic`.
+- **F-2** major (`5f9c092b`): the confirmation poll runs until
+  `confirmationStatus == "finalized"` (bounded, 90 polls) and the
+  finalized `getTransaction` read is retried up to 10 times; helpers
+  `confirmation_finalized` / `confirmation_error` + unit tests.
+- **F-3** major (`4d5d7914`): known-answer vectors — the published
+  RFC 6962 reference roots and audit paths (Trillian / Certificate
+  Transparency test data, the same vectors the Substrate ledger seam
+  pins in `packages/ledger/src/merkle.test.ts`), seam-generated roots
+  over 32-byte hash leaves, and canonical base58 vectors. Before
+  pinning, every value was reproduced by an independent Python
+  implementation of RFC 6962 and by the seam itself.
+- **F-4** minor (`4d5d7914`, `5f9c092b`): `base58_decode_32`; the
+  blockhash and program id decode through it — a malformed RPC
+  blockhash is an error receipt, not a panic.
+- **F-5** minor (`5f9c092b`): `run()` prints the receipt and returns
+  the verdict as its `Ok` value; `main` prints only hard errors —
+  exactly one JSON object on stdout on every path, pinned by
+  `tests/witness_anchor_cli.rs` subprocess tests.
+- **F-6** minor (`4d5d7914`, `5f9c092b`): genesis pins for the known
+  endpoints (Solana devnet, estate SOON) compared before any send; a
+  mismatch refuses the run.
+- **F-7** minor (`4d5d7914`, `5f9c092b`): `anchor_tx_payer` binds the
+  fetched transaction's fee payer to the witness; `payer_matches` is
+  in the receipt and in the `ok` verdict.
+
+Gates: cargo test 173 lib + 3 bin + 3 CLI green, clippy `-D warnings`
+clean, rustfmt clean. CI on `5f9c092b`: Bazel PASS, host PASS. Live
+with the fixed binary: SOON anchor slot 33027, sig `1mLzKNw1…`;
+devnet anchor slot 536726182, sig `5c3vHdRM…` — both `ok: true`
+(genesis + payer matched, finalized, inclusion proof leaf 4/11). A
+wrong `--expected-genesis` was refused with one error object, exit 1,
+nothing sent.
+
+**Verdict on `5f9c092b`: reviewer 4/5, driver 1/5 — 9 addressed, 12
+outstanding.** F-1/F-4/F-6/F-7 marked addressed. **F-2, F-3, F-5
+carried verbatim** (original texts, pre-fix line numbers). New
+genuine findings raised: F-9, F-11 (a duplicate of F-2), F-15–F-21.
+
+### Round 2 — head `f35bf52c` (commit `f35bf52c`)
+
+- **F-9** minor: `iso_to_ms` numeric fields must be ASCII digits — a
+  signed "-1" hour parsed, slipped the range check and overflowed
+  the millisecond arithmetic; test `iso_to_ms_rejects_signed_fields`.
+- **F-15** minor: pin selection parses scheme/host/port with userinfo
+  stripped before the host is read; lookalike-URL tests.
+- **F-16 / F-21** minor: no unpinned mode — an endpoint with no
+  recorded pin and no `--expected-genesis` is refused before any RPC
+  traffic, and `genesis_matches` is part of the receipt's `ok`.
+- **F-17** minor: `split_point` is overflow-safe (`k < n - k`); a
+  crafted `InclusionProof` with `leaf_count` at `usize::MAX` / 2^63
+  returns false instead of panicking or spinning; pinned by test.
+- **F-18** minor: the receipt echoes only the RPC origin
+  (`rpc_origin` — scheme/host/port), never the caller's full URL.
+- **F-19** minor: a refused `requestAirdrop` is surfaced as the run's
+  error instead of being discarded.
+- **F-20** nit: `--airdrop-lamports` with an unparseable or missing
+  value is an error, not a silent 0.
+
+Gates: cargo test 176 lib + 3 bin + 4 CLI green, clippy clean,
+rustfmt clean. CI on `f35bf52c`: Bazel PASS, host PASS. Live: SOON
+anchor slot 33362, sig `5z8KTbRQ…`; devnet anchor slot 536728994,
+sig `2xak5Ayk…` — both `ok: true`; an unpinned endpoint was refused
+pre-RPC with one error object, exit 1.
+
+**Verdict on `f35bf52c`: reviewer 3/5, driver 0/5 — 16 addressed, 13
+outstanding (4 major, 8 minor, 1 nit).** F-15–F-21 all marked
+addressed. **F-2, F-3, F-5, F-9, F-11 remain outstanding with their
+original texts and pre-fix line numbers** (see the carried set).
+
+### The carried set — fixed, verified, still counted open
+
+| Finding | Fix commit | Pinning evidence in `f35bf52c` |
+| --- | --- | --- |
+| F-2 major | `5f9c092b` | Finalized-only poll at `witness_anchor.rs:301–308`; retried fetch `:317–336`; `confirmation_requires_finalized` test; live finalized receipts on both chains. The finding cites `:254`, which is now `let anchor = Anchor::over(&leaves, now_ms)?;` |
+| F-3 major | `4d5d7914` | Known-answer tests at `witness.rs:812+` (`merkle_roots_match_rfc6962_reference_vectors`, audit-path and seam vectors, base58 KATs), cross-verified against Python + the seam. The finding cites `witness.rs:552`, now a closing brace, and says no such vectors exist |
+| F-5 minor | `5f9c092b` | `main`/`run` restructure; `tests/witness_anchor_cli.rs`. The finding cites `witness_anchor.rs:326`, now `Ok(_) => last_err = "null result".to_string(),` inside the retry loop |
+| F-9 minor | `f35bf52c` | Digit-only field guard directly above the line the finding cites (`witness.rs:296`); `iso_to_ms_rejects_signed_fields` test |
+| F-11 minor | `5f9c092b` | Duplicate of F-2 (same defect, second entry); fixed by the same change. The finding cites `witness_anchor.rs:242`, now the F-19 airdrop error line |
+
+This is the W5 ledger defect at larger scale: the ledger carries
+fixed findings verbatim — original text, original line numbers —
+into the next verdict while marking sibling fixes from the same
+commits as addressed. The question raised with the W5 escalation
+(PR comment 8045885107) remains open.
+
+### New findings on `f35bf52c` — round-3 candidates, assessed
+
+- **F-22** major · security — GENUINE: `rpc()` passes the
+  caller-supplied URL to curl as a bare argument (no `--` separator);
+  a leading-dash URL is parsed as curl options (argument injection).
+- **F-23** major · security — GENUINE: `--expected-genesis` silently
+  overrides the built-in pin for a known endpoint
+  (`arg.or_else(known)`), defeating F-6 for known hosts. Correct
+  precedence: the known pin wins; a conflicting explicit pin is an
+  error.
+- **F-24** minor · correctness — GENUINE: `verify_node` recursion
+  depth is unbounded via a crafted long proof `path` (stack
+  overflow). A real RFC 6962 audit path never exceeds 64 entries.
+- **F-25** minor · runtime — GENUINE at the margins: the airdrop
+  threshold `airdrop_lamports / 2` never fires for a 1-lamport
+  request, and the post-airdrop wait is a blind sleep rather than a
+  balance poll.
+- **F-26** minor · test-quality — GENUINE: the CLI tests share one
+  fixed temp keypair filename; parallel tests race create/remove.
+- **F-27** nit · correctness — GENUINE: missing-value handling is
+  inconsistent across flags (`--expected-genesis`, `--program-id`
+  silently default where `--airdrop-lamports` now errors).
+- **F-28** minor · security — PARTLY GENUINE: pin selection discards
+  the scheme and, for the devnet host, the port. The addressable part
+  is strict scheme/port matching for the devnet pin; the core (one
+  RPC supplies every verification input) is the inherent single-RPC
+  trust already recorded under F-21.
+- **F-29** minor · security — GENUINE (hygiene): the CLI test writes
+  a known-seed keypair to a predictable shared-temp path with a
+  symlink-following `File::create`. Fixed together with F-26.
+
+### State at escalation
+
+PR #271 open at head `f35bf52c`, CI fully green, **not merged**, no
+5/5 claimed, W6 not ticked, W7 not pulled. Owner options: (a)
+commission round 3 — fix F-22–F-29 and re-judge, accepting the
+carried five will likely persist and the ledger question must be
+decided with it; (b) score-skip on green CI with F-22–F-29 carried
+to W7 by name (the W4/W5 pattern); (c) hold. W6-R1 (private-Anvil
+settlement + AltDA, owner's §8-S3 decision) is unchanged.
+
+### Leverage pass — addendum 4 retry (2026-12-25)
+
+Retried once at the fix round's direction: `lead_roster_status` and
+`qua_gates_run` via the connector helper both again returned the
+production host's Phoenix CompileError HTML page — the host still
+compiles from the main checkout, which remains in another
+programme's non-compiling in-flight state. **No leverage receipts
+could be issued** — recorded honestly rather than claimed.
+`qua_secret_scan` and `qua_supply_chain_check` remain owed with the
+other two; PR #271's CI runs the host + Bazel gates independently
+(both PASS on `f35bf52c`).
