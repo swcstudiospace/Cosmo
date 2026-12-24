@@ -199,4 +199,71 @@ defmodule CosmoHost.Trading.ReportsTest do
     assert_envelope(envelope, "trading_lessons_list")
     assert [%{"lesson_id" => "l1", "origin" => "paper_run"}] = envelope["result"]["lessons"]
   end
+
+  test "w7: a provisioned claim needs a provisioned source, not just a fingerprint" do
+    # PR #258 F-25/F-33: is_dev_default false + fingerprint +
+    # dev_default source is an inconsistent trio and renders in
+    # the safe direction.
+    envelope =
+      Reports.component_status(%{
+        status: %{
+          key_source: "dev_default",
+          key_is_dev_default: false,
+          key_fingerprint: "0123456789abcdef"
+        }
+      })
+
+    assert envelope["result"]["key_posture"]["source"] == "dev_default"
+    assert envelope["result"]["key_posture"]["is_dev_default"] == true
+    assert envelope["result"]["key_posture"]["fingerprint"] == ""
+
+    # Corroborated by a provisioned source, the claim stands.
+    envelope =
+      Reports.component_status(%{
+        status: %{
+          key_source: "secret_env",
+          key_is_dev_default: false,
+          key_fingerprint: "0123456789abcdef"
+        }
+      })
+
+    assert envelope["result"]["key_posture"]["source"] == "secret_env"
+    assert envelope["result"]["key_posture"]["is_dev_default"] == false
+    assert envelope["result"]["key_posture"]["fingerprint"] == "0123456789abcdef"
+  end
+
+  test "w7: numeric fields reject out-of-range values" do
+    # PR #258 F-29: negative counts, >100% limits and >10000
+    # confidence bps fall back to the safe defaults.
+    envelope =
+      Reports.component_status(%{status: %{lessons: -3, halts_active: -1}})
+
+    assert envelope["result"]["lessons"] == 0
+    assert envelope["result"]["halts_active"] == 0
+
+    envelope =
+      Reports.risk_report(%{
+        risk: %{max_position_pct: 250, daily_loss_halt_pct: -2, max_drawdown_halt_pct: 55}
+      })
+
+    assert envelope["result"]["limits"]["max_position_pct"] == 2
+    assert envelope["result"]["limits"]["daily_loss_halt_pct"] == 2
+    assert envelope["result"]["limits"]["max_drawdown_halt_pct"] == 55
+
+    envelope =
+      Reports.lessons_list(%{
+        lessons: [
+          %{
+            lesson_id: "l1",
+            instrument: "PLUME",
+            regime: "x",
+            origin: "paper_run",
+            confidence_bps: 99_999,
+            run_id: "run-1"
+          }
+        ]
+      })
+
+    assert [%{"confidence_bps" => 0}] = envelope["result"]["lessons"]
+  end
 end

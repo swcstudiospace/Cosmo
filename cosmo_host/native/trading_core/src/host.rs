@@ -168,14 +168,20 @@ fn receipts_digest(receipts: &[HaltReceipt]) -> String {
         hasher.update(receipt.seq.to_be_bytes());
         hasher.update(receipt.timestamp.to_be_bytes());
         put_field(&mut hasher, &format!("{:?}", receipt.kind));
-        put_field(
-            &mut hasher,
-            receipt.instrument.as_deref().unwrap_or_default(),
-        );
-        put_field(
-            &mut hasher,
-            receipt.strategy_id.as_deref().unwrap_or_default(),
-        );
+        // W7 (PR #258 F-24): Option fields carry a presence tag,
+        // exactly like `lesson_candidate` below — encoding them
+        // via `unwrap_or_default()` made `None` and `Some("")`
+        // digest identically, so the digest did not bind every
+        // receipt field it claims to bind.
+        for opt in [&receipt.instrument, &receipt.strategy_id] {
+            match opt {
+                None => hasher.update([0u8]),
+                Some(value) => {
+                    hasher.update([1u8]);
+                    put_field(&mut hasher, value);
+                }
+            }
+        }
         put_field(&mut hasher, &receipt.detail);
         hasher.update((receipt.triggering_values.len() as u64).to_be_bytes());
         for (key, value) in &receipt.triggering_values {
@@ -426,6 +432,23 @@ pub fn capture_attested(
             ));
         }
     }
+    // W7 (PR #258 F-26/F-32): the lesson candidate's `recorded_ts`
+    // is part of the digested receipt set and becomes the captured
+    // lesson's own timestamp, so it is bounded by the attestation
+    // exactly like the receipt timestamps above — an attestation
+    // may not vouch for a candidate recorded after it was minted.
+    if let Some(latest_candidate) = receipts
+        .iter()
+        .filter_map(|r| r.lesson_candidate.as_ref().map(|c| c.recorded_ts))
+        .max()
+    {
+        if attestation.attested_ts < latest_candidate {
+            return Err(format!(
+                "run attestation at {} predates lesson candidate recorded_ts {} — capture refused",
+                attestation.attested_ts, latest_candidate
+            ));
+        }
+    }
     ledger.capture_into(
         receipts,
         &attestation.run_id,
@@ -504,7 +527,7 @@ pub fn live_gate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::governor::{HaltKind, HaltReceipt};
+    use crate::governor::{HaltKind, HaltReceipt, LessonCandidate};
     use std::collections::BTreeMap;
 
     fn test_keyring() -> LessonKeyring {
@@ -607,6 +630,59 @@ mod tests {
             ledger.lessons()[0].evidence.origin,
             EvidenceOrigin::PaperRun
         );
+    }
+
+    #[test]
+    fn w7_digest_distinguishes_none_from_empty_option_fields() {
+        // PR #258 F-24: `None` and `Some("")` must not digest
+        // identically for instrument / strategy_id.
+        let mut none_receipt = receipt(1, 1_000);
+        none_receipt.instrument = None;
+        none_receipt.strategy_id = None;
+        let mut empty_receipt = none_receipt.clone();
+        empty_receipt.instrument = Some(String::new());
+        empty_receipt.strategy_id = Some(String::new());
+        assert_ne!(
+            receipts_digest(&[none_receipt.clone()]),
+            receipts_digest(&[empty_receipt])
+        );
+        // And a present value differs from both.
+        let mut valued = none_receipt.clone();
+        valued.instrument = Some("PLUME".to_string());
+        assert_ne!(receipts_digest(&[none_receipt]), receipts_digest(&[valued]));
+    }
+
+    #[test]
+    fn w7_attested_capture_bounds_candidate_recorded_ts() {
+        // PR #258 F-26/F-32: an attestation minted before the
+        // lesson candidate's recorded_ts may not vouch for it.
+        let (authority, _verifier) = test_custody();
+        let mut ledger = LessonLedger::with_keyring(test_keyring());
+        let mut with_candidate = receipt(1, 1_000);
+        with_candidate.lesson_candidate = Some(LessonCandidate {
+            instrument: "PLUME".to_string(),
+            detail: "candidate recorded after the attestation".to_string(),
+            event_ids: vec!["evt-1".to_string()],
+            recorded_ts: 2_000,
+        });
+        let receipts = vec![with_candidate];
+        let early = authority.attest_run(
+            "run-1",
+            "hash-1",
+            EvidenceOrigin::PaperRun,
+            1_500,
+            &receipts,
+        );
+        assert!(capture_attested(&mut ledger, &receipts, &early).is_err());
+        assert!(ledger.is_empty());
+        let good = authority.attest_run(
+            "run-1",
+            "hash-1",
+            EvidenceOrigin::PaperRun,
+            2_000,
+            &receipts,
+        );
+        assert!(capture_attested(&mut ledger, &receipts, &good).is_ok());
     }
 
     #[test]
