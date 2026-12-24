@@ -31,6 +31,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -170,45 +171,41 @@ fn check_string_len(s: &str, row: usize, name: &str, max: usize) -> Result<(), S
 }
 
 fn endpoint_host(value: &str) -> Option<String> {
-    let (_, rest) = value.split_once("://")?;
-    let authority = rest.split('/').next().unwrap_or("");
-    let hostport = authority.rsplit('@').next().unwrap_or("");
-    if let Some(bracketed) = hostport.strip_prefix('[') {
-        return bracketed.split(']').next().map(|h| h.to_string());
-    }
-    Some(hostport.split(':').next().unwrap_or("").to_string())
+    url::Url::parse(value).ok().and_then(|u| u.host_str().map(str::to_string))
 }
 
 /// Reject non-http(s) endpoints and plaintext `http` to any host that
 /// is neither loopback nor a tailnet (100.64.0.0/10) address (F-7):
 /// S3 credentials/AWS signing must never cross cleartext to the public
-/// internet because of a misconfigured endpoint.
+/// internet because of a misconfigured endpoint. Parsing uses the real
+/// WHATWG URL parser (the `url` crate, as downstream HTTP stacks do),
+/// so fragment/userinfo/backslash tricks (`http://evil.com#@127.0.0.1/`,
+/// `http://evil.com\@127.0.0.1/`) and non-decimal IPv4 spellings
+/// (`100.064.0.1` == 100.52.0.1) classify by their *parsed* host, and
+/// allowlisting is by parsed IP/host — never string prefixes, so
+/// `127.evil.com` does not pass as loopback.
 fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
-    let scheme = value
-        .split_once("://")
-        .map(|(s, _)| s.to_ascii_lowercase())
-        .ok_or_else(|| format!("{name} must be an http(s) URL"))?;
+    let url = url::Url::parse(value)
+        .map_err(|_| format!("{name} must be an http(s) URL"))?;
+    let scheme = url.scheme();
     if scheme != "http" && scheme != "https" {
         return Err(format!("{name} must use http or https, not {scheme:?}"));
     }
-    let host = endpoint_host(value).unwrap_or_default();
-    if host.is_empty() {
+    let Some(host) = url.host() else {
         return Err(format!("{name} has no host"));
-    }
+    };
     if scheme == "https" {
         return Ok(());
     }
-    let h = host.to_ascii_lowercase();
-    let loopback = h == "localhost" || h == "::1" || h.starts_with("127.");
-    let tailnet = {
-        let parts: Vec<&str> = h.split('.').collect();
-        parts.len() == 4
-            && parts[0] == "100"
-            && parts[1].parse::<u32>().map(|p| (64..=127).contains(&p)).unwrap_or(false)
-            && parts[2].parse::<u32>().is_ok()
-            && parts[3].parse::<u32>().is_ok()
+    let allowed = match host {
+        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(ip) => {
+            ip.is_loopback()
+                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+        }
+        url::Host::Ipv6(ip) => ip.is_loopback(),
     };
-    if loopback || tailnet {
+    if allowed {
         Ok(())
     } else {
         Err(format!(
@@ -229,12 +226,22 @@ fn parse_max_events(raw: &str) -> Result<usize, String> {
     Ok(v)
 }
 
+/// Sane upper bound (24h) for any deadline/timeout value: an absurd
+/// value such as `u64::MAX` is rejected at parse/validation time
+/// instead of overflowing `Instant + Duration` inside tokio.
+pub const MAX_REPLAY_TIMEOUT_SECS: u64 = 86_400;
+
 fn parse_deadline_secs(raw: &str) -> Result<u64, String> {
     let v: u64 = raw.trim().parse().map_err(|_| {
         format!("ICEBERG_REPLAY_DEADLINE_SECS must be a positive integer, got {raw:?}")
     })?;
     if v == 0 {
         return Err("ICEBERG_REPLAY_DEADLINE_SECS must be > 0".to_string());
+    }
+    if v > MAX_REPLAY_TIMEOUT_SECS {
+        return Err(format!(
+            "ICEBERG_REPLAY_DEADLINE_SECS must be <= {MAX_REPLAY_TIMEOUT_SECS}, got {v}"
+        ));
     }
     Ok(v)
 }
@@ -245,6 +252,11 @@ fn parse_operation_timeout_secs(raw: &str) -> Result<Duration, String> {
     })?;
     if v == 0 {
         return Err("ICEBERG_REPLAY_TIMEOUT_SECS must be > 0".to_string());
+    }
+    if v > MAX_REPLAY_TIMEOUT_SECS {
+        return Err(format!(
+            "ICEBERG_REPLAY_TIMEOUT_SECS must be <= {MAX_REPLAY_TIMEOUT_SECS}, got {v}"
+        ));
     }
     Ok(Duration::from_secs(v))
 }
@@ -324,6 +336,12 @@ impl IcebergReplayConfig {
         if self.deadline_secs == 0 {
             return Err("deadline_secs must be > 0".to_string());
         }
+        if self.deadline_secs > MAX_REPLAY_TIMEOUT_SECS {
+            return Err(format!(
+                "deadline_secs must be <= {MAX_REPLAY_TIMEOUT_SECS}, got {}",
+                self.deadline_secs
+            ));
+        }
         validate_endpoint("ICEBERG_REST_URI", &self.rest_uri)?;
         validate_endpoint("ICEBERG_S3_ENDPOINT", &self.s3_endpoint)?;
         Ok(())
@@ -383,13 +401,23 @@ pub fn load_events_at_snapshot(
         .build()
         .map_err(|e| format!("tokio runtime: {e}"))?;
     let cfg = config.clone();
+    // Cooperative cancellation for blocking batch decodes (F-6):
+    // spawn_blocking work cannot be aborted, so the deadline branch
+    // sets this flag and the decode loop stops at the next row.
+    let decode_cancel = Arc::new(AtomicBool::new(false));
+    let decode_cancel_spawn = Arc::clone(&decode_cancel);
     let result = runtime.block_on(async move {
-        let handle = tokio::spawn(load_events_at_snapshot_async_owned(cfg, snapshot_id));
+        let handle = tokio::spawn(load_events_at_snapshot_async_owned(
+            cfg,
+            snapshot_id,
+            decode_cancel_spawn,
+        ));
         let abort = handle.abort_handle();
         match tokio::time::timeout(deadline, handle).await {
             Ok(Ok(result)) => result,
             Ok(Err(e)) => Err(format!("snapshot load task failed: {e}")),
             Err(_) => {
+                decode_cancel.store(true, Ordering::SeqCst);
                 abort.abort();
                 Err(format!(
                     "snapshot load exceeded the total deadline of {}s",
@@ -405,8 +433,9 @@ pub fn load_events_at_snapshot(
 async fn load_events_at_snapshot_async_owned(
     config: IcebergReplayConfig,
     snapshot_id: i64,
+    decode_cancel: Arc<AtomicBool>,
 ) -> Result<Vec<MarketEvent>, String> {
-    load_events_at_snapshot_async(&config, snapshot_id).await
+    load_events_at_snapshot_async(&config, snapshot_id, decode_cancel).await
 }
 
 /// Enforce the replay size cap (PR #248 finding F-1).
@@ -423,6 +452,7 @@ fn check_event_cap(count: usize, max_events: usize) -> Result<(), String> {
 async fn load_events_at_snapshot_async(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
+    decode_cancel: Arc<AtomicBool>,
 ) -> Result<Vec<MarketEvent>, String> {
     // Every network operation is bounded: a hung catalog/S3 endpoint
     // must fail the replay, not hang it indefinitely. Each phase gets
@@ -482,8 +512,9 @@ async fn load_events_at_snapshot_async(
                         config.max_events
                     ));
                 }
+                let cancel = Arc::clone(&decode_cancel);
                 let batch_events = tokio::task::spawn_blocking(move || {
-                    events_from_batch_capped(&batch, remaining)
+                    events_from_batch_inner(&batch, remaining, Some(&cancel))
                 })
                 .await
                 .map_err(|e| err(config, format!("batch decode task failed: {e}")))??;
@@ -559,6 +590,14 @@ pub fn events_from_batch_capped(
     batch: &RecordBatch,
     max_rows: usize,
 ) -> Result<Vec<MarketEvent>, String> {
+    events_from_batch_inner(batch, max_rows, None)
+}
+
+fn events_from_batch_inner(
+    batch: &RecordBatch,
+    max_rows: usize,
+    decode_cancel: Option<&AtomicBool>,
+) -> Result<Vec<MarketEvent>, String> {
     if batch.num_rows() > max_rows {
         return Err(format!(
             "batch has {} rows, exceeds the remaining event cap of {max_rows}",
@@ -591,6 +630,12 @@ pub fn events_from_batch_capped(
     }
     let mut out = Vec::with_capacity(batch.num_rows());
     for row in 0..batch.num_rows() {
+        // Cooperative cancellation (F-6): checked once per row so a
+        // deadline-expired decode stops promptly instead of running
+        // to the end of an already-materialised batch detached.
+        if decode_cancel.map(|c| c.load(Ordering::SeqCst)).unwrap_or(false) {
+            return Err("batch decode cancelled: total deadline exceeded".to_string());
+        }
         let sv = req(schema_version[row], row, "schema_version")?;
         let event_id_s = req(event_id[row], row, "event_id")?;
         let kind_str = req(kind[row], row, "kind")?;
@@ -815,9 +860,20 @@ fn timestamp_micros_values(
         arrow_schema::TimeUnit::Nanosecond => {
             let a = arr.as_any().downcast_ref::<TimestampNanosecondArray>()
                 .ok_or_else(|| format!("column {name} has an unexpected Arrow type"))?;
-            Ok((0..a.len()).map(|i| {
-                if a.is_null(i) { None } else { Some(a.value(i) / 1_000) }
-            }).collect())
+            // Reject any sub-second remainder BEFORE scaling: dividing
+            // by 1_000 first would truncate e.g. 2_000_000_500ns to
+            // exactly 2_000_000µs and let it pass as a whole second.
+            (0..a.len()).map(|i| {
+                if a.is_null(i) { Ok(None) } else {
+                    let v = a.value(i);
+                    if v % 1_000_000_000 != 0 {
+                        Err(format!(
+                            "column {name}: timestamp {v}ns is not a whole second; \
+                             the event schema is second-precision"
+                        ))
+                    } else { Ok(Some(v / 1_000)) }
+                }
+            }).collect()
         }
     }
 }
@@ -989,5 +1045,222 @@ mod tests {
         let good = crate::archive::sha256_hex(bytes);
         assert!(verify_replay_sha256(bytes, &good).is_ok());
         assert!(verify_replay_sha256(bytes, &"0".repeat(64)).is_err());
+    }
+
+    fn test_config(deadline_secs: u64) -> IcebergReplayConfig {
+        IcebergReplayConfig {
+            rest_uri: "http://127.0.0.1:18184".to_string(),
+            warehouse: "s3://warehouse/".to_string(),
+            s3_endpoint: "http://127.0.0.1:19000".to_string(),
+            s3_access_key_id: "AKIDEXAMPLE".to_string(),
+            s3_secret_access_key: "s3cr3t+key/=".to_string(),
+            s3_region: "us-east-1".to_string(),
+            max_events: 100,
+            deadline_secs,
+        }
+    }
+
+    #[test]
+    fn endpoint_validation_uses_parsed_host() {
+        for ok in [
+            "http://127.0.0.1:19000",
+            "http://127.0.0.5/",
+            "http://localhost:18184",
+            "http://[::1]:9000/",
+            "http://100.64.0.1/",
+            "http://100.127.255.254/",
+            "https://evil.com/",
+            "https://s3.amazonaws.com/",
+        ] {
+            assert!(validate_endpoint("TEST", ok).is_ok(), "expected ok: {ok}");
+        }
+        for bad in [
+            "http://evil.com#@127.0.0.1/",
+            "http://evil.com\\@127.0.0.1/",
+            "http://127.evil.com/",
+            "http://localhost.evil.com/",
+            "http://100.128.0.1/",
+            "http://100.63.0.1/",
+            "http://100.064.0.1/",
+            "http://8.8.8.8/",
+            "http://[::2]/",
+            "ftp://127.0.0.1/",
+            "127.0.0.1:19000",
+            "http://",
+        ] {
+            assert!(validate_endpoint("TEST", bad).is_err(), "expected err: {bad}");
+        }
+    }
+
+    #[test]
+    fn deadline_and_timeout_caps_and_env_parsing() {
+        assert_eq!(parse_deadline_secs("300"), Ok(300));
+        assert_eq!(parse_deadline_secs("86400"), Ok(MAX_REPLAY_TIMEOUT_SECS));
+        assert!(parse_deadline_secs("0").is_err());
+        assert!(parse_deadline_secs("86401").is_err());
+        assert!(parse_deadline_secs(&u64::MAX.to_string()).is_err());
+        assert!(parse_deadline_secs("abc").is_err());
+        assert_eq!(parse_operation_timeout_secs("120"), Ok(Duration::from_secs(120)));
+        assert!(parse_operation_timeout_secs("0").is_err());
+        assert!(parse_operation_timeout_secs("86401").is_err());
+        assert!(parse_operation_timeout_secs(&u64::MAX.to_string()).is_err());
+        assert_eq!(parse_max_events("42"), Ok(42));
+        assert!(parse_max_events("0").is_err());
+        assert!(parse_max_events("abc").is_err());
+        assert!(test_config(300).validate().is_ok());
+        assert!(test_config(0).validate().is_err());
+        assert!(test_config(MAX_REPLAY_TIMEOUT_SECS + 1).validate().is_err());
+        assert!(test_config(u64::MAX).validate().is_err());
+    }
+
+    #[test]
+    fn secrets_are_redacted_from_debug_and_errors() {
+        let cfg = test_config(300);
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("s3cr3t+key/="), "{dbg}");
+        assert!(!dbg.contains("AKIDEXAMPLE"), "{dbg}");
+        assert!(dbg.contains("<redacted>"));
+        let scrubbed = redact_secrets(
+            &cfg,
+            "leaked s3cr3t+key/= and s3cr3t%2Bkey%2F%3D and s3cr3t%2bkey%2f%3d AKIDEXAMPLE".to_string(),
+        );
+        assert!(!scrubbed.contains("s3cr3t"), "{scrubbed}");
+        assert!(!scrubbed.contains("AKIDEXAMPLE"), "{scrubbed}");
+    }
+
+    fn batch_from_cols(cols: Vec<ArrayRef>) -> RecordBatch {
+        let names = [
+            "schema_version", "event_id", "kind", "source", "instrument", "chain",
+            "event_ts", "ingest_ts", "confidence_bps", "payload_json",
+        ];
+        let schema = ArrowSchema::new(
+            names
+                .iter()
+                .zip(&cols)
+                .map(|(n, c)| Field::new(*n, c.data_type().clone(), true))
+                .collect(),
+        );
+        RecordBatch::try_new(StdArc::new(schema), cols).expect("batch")
+    }
+
+    fn base_cols() -> Vec<ArrayRef> {
+        vec![
+            StdArc::new(Int32Array::from(vec![1])),
+            StdArc::new(StringArray::from(vec!["e1"])),
+            StdArc::new(StringArray::from(vec!["price_tick"])),
+            StdArc::new(StringArray::from(vec!["dia"])),
+            StdArc::new(StringArray::from(vec!["PLUME"])),
+            StdArc::new(StringArray::from(vec!["ethereum"])),
+            StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
+            StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
+            StdArc::new(Int32Array::from(vec![10_000])),
+            StdArc::new(StringArray::from(vec![r#"{"price":"0.0088","quote":"USD"}"#])),
+        ]
+    }
+
+    fn one_row(mutate: impl FnOnce(&mut Vec<ArrayRef>)) -> RecordBatch {
+        let mut cols = base_cols();
+        mutate(&mut cols);
+        batch_from_cols(cols)
+    }
+
+    fn dict_array(values: ArrayRef) -> ArrayRef {
+        StdArc::new(DictionaryArray::<Int32Type>::new(
+            StdArc::new(Int32Array::from(vec![0])),
+            values,
+        ))
+    }
+
+    #[test]
+    fn compatible_types_reconstruct_and_bad_rows_are_rejected() {
+        // LargeUtf8 strings.
+        let b = one_row(|c| {
+            for i in [1usize, 2, 3, 4, 5, 9] {
+                let s = c[i].as_any().downcast_ref::<StringArray>().unwrap().value(0).to_string();
+                c[i] = StdArc::new(LargeStringArray::from(vec![s]));
+            }
+        });
+        assert_eq!(events_from_batch(&b).expect("large utf8")[0].event_ts, 2);
+        // Dictionary-encoded strings and integers.
+        let b = one_row(|c| {
+            for i in [1usize, 2, 3, 4, 5, 9] {
+                let v = StdArc::new(c[i].as_any().downcast_ref::<StringArray>().unwrap().clone());
+                c[i] = dict_array(v);
+            }
+            c[0] = dict_array(StdArc::new(Int32Array::from(vec![1])));
+            c[8] = dict_array(StdArc::new(Int32Array::from(vec![10_000])));
+        });
+        let ev = events_from_batch(&b).expect("dictionary");
+        assert_eq!(ev[0].confidence_bps, 10_000);
+        assert_eq!(ev[0].price.as_ref().unwrap().price, "0.0088");
+        // Int64 integers.
+        let b = one_row(|c| {
+            c[0] = StdArc::new(Int64Array::from(vec![1]));
+            c[8] = StdArc::new(Int64Array::from(vec![9_000]));
+        });
+        assert_eq!(events_from_batch(&b).expect("int64")[0].confidence_bps, 9_000);
+        // Second/milli/micro/nanosecond whole-second timestamps.
+        for (sec, ms, us, ns) in [(
+            StdArc::new(TimestampSecondArray::from(vec![2])),
+            StdArc::new(TimestampMillisecondArray::from(vec![2_000])),
+            StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])),
+            StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000])),
+        )] {
+            let _ = (sec, ms, us, ns);
+        }
+        let ts_variants: Vec<(ArrayRef, ArrayRef)> = vec![
+            (StdArc::new(TimestampSecondArray::from(vec![2])), StdArc::new(TimestampSecondArray::from(vec![2]))),
+            (StdArc::new(TimestampMillisecondArray::from(vec![2_000])), StdArc::new(TimestampMillisecondArray::from(vec![2_000]))),
+            (StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000])), StdArc::new(TimestampMicrosecondArray::from(vec![2_000_000]))),
+            (StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000])), StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_000]))),
+        ];
+        for (e, g) in ts_variants {
+            let b = one_row(|c| { c[6] = e; c[7] = g; });
+            assert_eq!(events_from_batch(&b).expect("timestamp unit")[0].event_ts, 2);
+        }
+        // Rejections: nanosecond remainders (F-4 regression), sub-second
+        // milli/micro, nulls, negatives, over-range confidence, oversized.
+        let bad_ns = one_row(|c| {
+            c[6] = StdArc::new(TimestampNanosecondArray::from(vec![2_000_000_500]));
+        });
+        assert!(events_from_batch(&bad_ns).is_err());
+        let bad_ns2 = one_row(|c| {
+            c[6] = StdArc::new(TimestampNanosecondArray::from(vec![1_500_000_000]));
+        });
+        assert!(events_from_batch(&bad_ns2).is_err());
+        let bad_ms = one_row(|c| {
+            c[6] = StdArc::new(TimestampMillisecondArray::from(vec![1_500]));
+        });
+        assert!(events_from_batch(&bad_ms).is_err());
+        let bad_us = one_row(|c| {
+            c[6] = StdArc::new(TimestampMicrosecondArray::from(vec![1_500_000]));
+        });
+        assert!(events_from_batch(&bad_us).is_err());
+        assert!(events_from_batch(&one_row(|c| {
+            c[1] = StdArc::new(StringArray::from(vec![None::<&str>]));
+        })).is_err());
+        assert!(events_from_batch(&one_row(|c| {
+            c[8] = StdArc::new(Int32Array::from(vec![None::<i32>]));
+        })).is_err());
+        assert!(events_from_batch(&one_row(|c| {
+            c[8] = StdArc::new(Int32Array::from(vec![-1]));
+        })).is_err());
+        assert!(events_from_batch(&one_row(|c| {
+            c[0] = StdArc::new(Int32Array::from(vec![-1]));
+        })).is_err());
+        assert!(events_from_batch(&one_row(|c| {
+            c[8] = StdArc::new(Int32Array::from(vec![10_001]));
+        })).is_err());
+        assert!(events_from_batch(&one_row(|c| {
+            let p = "x".repeat(MAX_PAYLOAD_JSON_BYTES + 1);
+            c[9] = StdArc::new(StringArray::from(vec![p.as_str()]));
+        })).is_err());
+        assert!(events_from_batch(&one_row(|c| {
+            let p = "x".repeat(MAX_ID_STRING_BYTES + 1);
+            c[1] = StdArc::new(StringArray::from(vec![p.as_str()]));
+        })).is_err());
+        // Cooperative decode cancellation (F-6).
+        let flag = AtomicBool::new(true);
+        assert!(events_from_batch_inner(&sample_batch(), usize::MAX, Some(&flag)).is_err());
     }
 }
