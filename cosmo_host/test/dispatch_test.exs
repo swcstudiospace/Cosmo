@@ -86,6 +86,16 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, _} = Dispatch.canonical_prompt_hash("<prompt><raw>unclosed")
   end
 
+  test "canonicalize refuses external DTD entities instead of fetching them" do
+    xxe = ~s(<!DOCTYPE prompt [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><prompt>&xxe;</prompt>)
+    assert {:error, _why} = Dispatch.canonicalize(xxe)
+  end
+
+  test "canonicalize degrades to an error tuple (never raises) outside the supported subset" do
+    result = Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x" ns:a="1"><ns:raw>x</ns:raw></prompt>))
+    assert match?({:ok, _}, result) or match?({:error, _}, result)
+  end
+
   test "the event envelope renders non-ASCII payloads" do
     assert {:ok, env} =
              Dispatch.xml_event_envelope(

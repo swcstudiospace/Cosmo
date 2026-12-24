@@ -584,9 +584,16 @@ defmodule CosmoHost.Dispatch do
   `{:ok, canonical}` or `{:error, reason}`.
   """
   def canonicalize(xml_text) do
-    case xmerl_scan_safe(xml_text) do
-      {:ok, element} -> {:ok, c14n_element(element)}
-      {:error, _} = error -> error
+    try do
+      case xmerl_scan_safe(xml_text) do
+        {:ok, element} -> {:ok, c14n_element(element)}
+        {:error, _} = error -> error
+      end
+    rescue
+      e -> {:error, "canonicalize failed: #{Exception.message(e)}"}
+    catch
+      kind, reason ->
+        {:error, "canonicalize failed: #{kind} #{inspect(reason) |> String.slice(0, 500)}"}
     end
   end
 
@@ -615,12 +622,18 @@ defmodule CosmoHost.Dispatch do
   defp safe_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp safe_reason(%_{} = reason), do: safe_reason_text(reason)
   defp safe_reason(reason) when is_tuple(reason) or is_list(reason) do
-    if safe_reason_parts?(reason), do: inspect(reason), else: safe_reason_text(reason)
+    if safe_reason_parts?(reason),
+      do: reason |> inspect() |> String.slice(0, 500),
+      else: safe_reason_text(reason)
   end
+
   defp safe_reason(reason), do: safe_reason_text(reason)
 
   defp safe_reason_text(reason) do
-    Logger.warning("dispatch error (sanitized for clients): #{inspect(reason)}")
+    Logger.warning(
+      "dispatch error (sanitized for clients): #{inspect(reason) |> String.slice(0, 500)}"
+    )
+
     "tool error"
   end
 
@@ -662,7 +675,12 @@ defmodule CosmoHost.Dispatch do
         ~s(<?xml version="1.0" encoding="UTF-8"?>) <> xml_text
       end
 
-    {element, _rest} = :xmerl_scan.string(:binary.bin_to_list(doc), quiet: true)
+    {element, _rest} =
+      :xmerl_scan.string(
+        :binary.bin_to_list(doc),
+        quiet: true,
+        fetch_file: fn _ -> {:error, :external_fetch_forbidden} end
+      )
     {:ok, element}
   catch
     :exit, reason -> {:error, "xmerl scan failed: #{inspect(reason)}"}
@@ -713,9 +731,16 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp parse_back_raw(doc) do
-    case xmerl_scan_safe(doc) do
-      {:ok, element} -> {:ok, element |> find_raw() |> raw_text()}
-      {:error, _} = error -> error
+    try do
+      case xmerl_scan_safe(doc) do
+        {:ok, element} -> {:ok, element |> find_raw() |> raw_text()}
+        {:error, _} = error -> error
+      end
+    rescue
+      e -> {:error, Exception.message(e)}
+    catch
+      kind, reason ->
+        {:error, "raw extraction failed: #{kind} #{inspect(reason) |> String.slice(0, 500)}"}
     end
   end
 
@@ -727,6 +752,8 @@ defmodule CosmoHost.Dispatch do
       _ -> nil
     end)
   end
+
+  defp find_raw(_other), do: nil
 
   defp raw_text(nil), do: nil
 

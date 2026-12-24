@@ -165,7 +165,7 @@ defmodule CosmoHost.KeptTools do
   # promoted tool) may return, so an unexpected shape becomes an
   # enveloped error instead of a FunctionClauseError crash.
   defp envelope(tool, {:ok, result}) do
-    result = jsonable(result)
+    result = safe_jsonable(result)
     payload = %{"tool" => tool, "ok" => true, "result" => result}
     # Additive compat with the pre-W4 {:ok, result} contract: a
     # map result's fields are also merged at the top level (without
@@ -200,25 +200,41 @@ defmodule CosmoHost.KeptTools do
   # value XML 1.0 cannot represent), the envelope still ships —
   # carrying a minimal renderable payload that names the failure —
   # rather than the output escaping unshaped or the call crashing.
+  defp safe_jsonable(result) do
+    jsonable(result)
+  rescue
+    e ->
+      Logger.warning("kept tool result not JSON-shaped: #{Exception.message(e)}")
+      result |> inspect() |> String.slice(0, 500)
+  catch
+    kind, reason ->
+      Logger.warning("kept tool result not JSON-shaped: #{kind} #{inspect(reason) |> String.slice(0, 500)}")
+      result |> inspect() |> String.slice(0, 500)
+  end
+
+  defp try_tool_xml(tool, payload) do
+    CosmoHost.Dispatch.xml_tool_envelope(tool, payload)
+  rescue
+    e -> {:error, Exception.message(e)}
+  catch
+    kind, reason -> {:error, "#{kind} #{inspect(reason) |> String.slice(0, 500)}"}
+  end
+
   defp tool_xml(tool, payload) do
-    case CosmoHost.Dispatch.xml_tool_envelope(tool, payload) do
+    case try_tool_xml(tool, payload) do
       {:ok, xml} ->
         xml
 
       {:error, why} ->
-        Logger.warning("kept tool #{inspect(tool)} output not XML-renderable in full: #{inspect(why)}")
+        Logger.warning("kept tool #{inspect(tool)} output not XML-renderable in full: #{inspect(why) |> String.slice(0, 500)}")
         note = "tool output could not be XML-rendered in full"
 
-        case CosmoHost.Dispatch.xml_tool_envelope(tool, %{
-               "tool" => tool,
-               "ok" => payload["ok"],
-               "note" => note
-             }) do
+        case try_tool_xml(tool, %{"tool" => tool, "ok" => payload["ok"], "note" => note}) do
           {:ok, xml} ->
             xml
 
           {:error, fallback_why} ->
-            Logger.warning("kept tool #{inspect(tool)} fallback XML also failed: #{inspect(fallback_why)}")
+            Logger.warning("kept tool #{inspect(tool)} fallback XML also failed: #{inspect(fallback_why) |> String.slice(0, 500)}")
             literal_tool_envelope(tool, payload["ok"], note)
         end
     end
