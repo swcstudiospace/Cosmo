@@ -38,7 +38,11 @@ defmodule CosmoHost.Agent.Compaction do
 
       %{"text" => text, "through" => through, "input" => input} ->
         head = [
-          %{role: "user", content: "Summary of the earlier conversation:\n" <> text, summary: true}
+          %{
+            role: "user",
+            content: "Summary of the earlier conversation:\n" <> text,
+            summary: true
+          }
         ]
 
         kept = if input, do: [%{role: "user", content: input}], else: []

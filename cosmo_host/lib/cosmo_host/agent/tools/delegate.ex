@@ -159,5 +159,4 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   # The child's title is the start of its task, on one line.
   defp one_line(content),
     do: content |> String.replace(~r/[\x00-\x20\x7F]+/, " ") |> String.slice(0, 60)
-
 end

@@ -107,7 +107,12 @@ defmodule CosmoHost.Agent.Provider.Prompt do
 
   defp soul_section(soul) do
     soul = String.replace_invalid(soul)
-    if byte_size(soul) <= @soul_max, do: soul, else: truncate(soul, @soul_max) <> "\n[... system prompt truncated to fit the prompt ceiling; only its head is shown ...]"
+
+    if byte_size(soul) <= @soul_max,
+      do: soul,
+      else:
+        truncate(soul, @soul_max) <>
+          "\n[... system prompt truncated to fit the prompt ceiling; only its head is shown ...]"
   end
 
   defp memory_section(""), do: ""
@@ -231,7 +236,8 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   defp classify(text) do
     with [_, inner] <- Regex.run(~r/\n```json[ \t]*\r?\n(\{.*\})\s*```\z/s, text),
          {:ok, object} <- Jason.decode(inner),
-         true <- is_map(object) and (Map.has_key?(object, "text") or Map.has_key?(object, "calls")) do
+         true <-
+           is_map(object) and (Map.has_key?(object, "text") or Map.has_key?(object, "calls")) do
       {:json, inner}
     else
       _ -> {:prose, text}

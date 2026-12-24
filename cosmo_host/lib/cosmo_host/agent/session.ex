@@ -69,7 +69,7 @@ defmodule CosmoHost.Agent.Session do
 
   # While a stamped persist is stalled, allocating seqs for new entries
   # would let them collide with the held ones when the stall retries.
-  def handle_call({:submit, _content, _lane, _source}, _from, %{stall: %{} } = state) do
+  def handle_call({:submit, _content, _lane, _source}, _from, %{stall: %{}} = state) do
     {:reply, {:error, :journal_unavailable}, state}
   end
 
@@ -346,6 +346,7 @@ defmodule CosmoHost.Agent.Session do
           ended ->
             state = %{state | last_reason: ended["reason"]}
             state = land_or_hold(state, n, node_id, turn_records, ended)
+
             if ended["completed"] or starts_next?(state, ended["reason"]),
               do: push(state, :maybe_start),
               else: state
@@ -513,7 +514,11 @@ defmodule CosmoHost.Agent.Session do
 
       feed(%{state | turn: turn}, "open", body)
     else
-      stall(state, {:open_kernel, unfinished, resume}, "the kernel refused to open: native_unavailable")
+      stall(
+        state,
+        {:open_kernel, unfinished, resume},
+        "the kernel refused to open: native_unavailable"
+      )
     end
   end
 
@@ -863,8 +868,11 @@ defmodule CosmoHost.Agent.Session do
       |> Enum.map_reduce(used, fn {call, at}, used ->
         id = unique_id(Frame.name(call.id, "call-#{at}"), state.seq, used)
 
-        {%{"id" => id, "name" => Frame.name(call.name, "unknown"), "args" => Frame.cap_args(call.args)},
-         MapSet.put(used, id)}
+        {%{
+           "id" => id,
+           "name" => Frame.name(call.name, "unknown"),
+           "args" => Frame.cap_args(call.args)
+         }, MapSet.put(used, id)}
       end)
 
     stop = if response.stop in @stops, do: response.stop, else: "other"

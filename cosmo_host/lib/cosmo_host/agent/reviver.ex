@@ -29,8 +29,13 @@ defmodule CosmoHost.Agent.Reviver do
       |> case do
         opts ->
           case Keyword.get(opts, :tools) do
-            nil -> opts
-            tools -> if match?({:ok, _}, CosmoHost.Agent.Tools.validate(tools)), do: opts, else: Keyword.delete(opts, :tools)
+            nil ->
+              opts
+
+            tools ->
+              if match?({:ok, _}, CosmoHost.Agent.Tools.validate(tools)),
+                do: opts,
+                else: Keyword.delete(opts, :tools)
           end
       end
 
