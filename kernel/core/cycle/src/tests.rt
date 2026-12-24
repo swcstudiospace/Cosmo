@@ -1,0 +1,120 @@
+//! Every transition and refusal of the cycle.
+
+use crate::{Cycle, Event, Stage};
+
+fn score(branch: usize, truth: u32, power_veto: bool) -> Event {
+    Event::Score { branch, truth, beauty: 1000, power: 1000, power_veto }
+}
+
+fn opened() -> Cycle {
+    let mut cycle = Cycle::new();
+    let _ = cycle.step(Event::Open { branches: 3 });
+    cycle
+}
+
+fn veto_all(cycle: &mut Cycle) {
+    let _ = cycle.step(score(0, 0, false));
+    let _ = cycle.step(score(1, 919, false));
+    let _ = cycle.step(score(2, 1000, true));
+}
+
+#[test]
+fn open_takes_three_to_nine_branches_once()
+    panics_only_if { ⊤ }
+{
+    let mut cycle = Cycle::new();
+    assert!(!cycle.step(Event::Open { branches: 2 }));
+    assert!(!cycle.step(Event::Open { branches: 10 }));
+    assert!(cycle.step(Event::Open { branches: 9 }));
+    assert!(matches!(cycle.stage(), Stage::Reflect));
+    assert!(!cycle.step(Event::Open { branches: 3 }));
+}
+
+#[test]
+fn observe_refuses_everything_but_open()
+    panics_only_if { ⊤ }
+{
+    let mut cycle = Cycle::new();
+    assert!(!cycle.step(score(0, 1000, false)));
+    assert!(!cycle.step(Event::CollapseChoice { branch: 0 }));
+    assert!(!cycle.step(Event::CollapseSurge));
+    assert!(!cycle.step(Event::Emit));
+    assert!(!cycle.step(Event::Archive));
+    assert!(matches!(cycle.stage(), Stage::Observe));
+}
+
+#[test]
+fn a_branch_is_scored_once_and_in_range()
+    panics_only_if { ⊤ }
+{
+    let mut cycle = opened();
+    assert!(!cycle.step(score(3, 1000, false)));
+    assert!(!cycle.step(score(0, 1001, false)));
+    assert!(!cycle.step(Event::Score { branch: 0, truth: 1000, beauty: 1001, power: 0, power_veto: false }));
+    assert!(!cycle.step(Event::Score { branch: 0, truth: 1000, beauty: 0, power: 1001, power_veto: false }));
+    assert!(cycle.step(score(0, 920, false)));
+    assert!(!cycle.step(score(0, 1000, false)));
+    assert!(!cycle.step(Event::Emit));
+    assert!(!cycle.step(Event::Archive));
+}
+
+#[test]
+fn only_a_live_branch_is_chosen_then_emitted_and_archived()
+    panics_only_if { ⊤ }
+{
+    let mut cycle = opened();
+    assert!(cycle.step(score(0, 919, false)));
+    assert!(cycle.step(score(1, 920, false)));
+    assert!(!cycle.step(Event::CollapseChoice { branch: 0 }));
+    assert!(!cycle.step(Event::CollapseChoice { branch: 2 }));
+    assert!(!cycle.step(Event::CollapseChoice { branch: 9 }));
+    assert!(cycle.step(Event::CollapseChoice { branch: 1 }));
+    assert!(matches!(cycle.chosen(), Some(1)));
+    assert!(!cycle.step(Event::Open { branches: 3 }));
+    assert!(!cycle.step(score(2, 1000, false)));
+    assert!(!cycle.step(Event::CollapseSurge));
+    assert!(!cycle.step(Event::Archive));
+    assert!(cycle.step(Event::Emit));
+    assert!(!cycle.step(Event::Emit));
+    assert!(cycle.step(Event::Archive));
+    assert!(!cycle.step(Event::Open { branches: 3 }));
+    assert!(!cycle.step(score(2, 1000, false)));
+    assert!(!cycle.step(Event::CollapseChoice { branch: 1 }));
+    assert!(!cycle.step(Event::CollapseSurge));
+    assert!(!cycle.step(Event::Emit));
+    assert!(!cycle.step(Event::Archive));
+}
+
+#[test]
+fn surge_needs_exactly_one_branch_above_the_line()
+    panics_only_if { ⊤ }
+{
+    let mut cycle = opened();
+    assert!(!cycle.step(Event::CollapseSurge));
+    assert!(cycle.step(score(2, 1000, false)));
+    assert!(cycle.step(Event::CollapseSurge));
+    assert!(matches!(cycle.chosen(), Some(2)));
+
+    let mut two = opened();
+    assert!(two.step(score(0, 1000, false)));
+    assert!(two.step(score(1, 1000, false)));
+    assert!(!two.step(Event::CollapseSurge));
+}
+
+#[test]
+fn a_deadlock_reopens_three_times()
+    panics_only_if { ⊤ }
+{
+    let mut cycle = opened();
+    veto_all(&mut cycle);
+    assert!(cycle.deadlocked());
+    assert!(cycle.step(Event::Open { branches: 3 }));
+    veto_all(&mut cycle);
+    assert!(cycle.step(Event::Open { branches: 3 }));
+    veto_all(&mut cycle);
+    assert!(cycle.step(Event::Open { branches: 3 }));
+    veto_all(&mut cycle);
+    assert!(cycle.retries() == 3);
+    assert!(!cycle.step(Event::Open { branches: 3 }));
+    assert!(cycle.deadlocked());
+}

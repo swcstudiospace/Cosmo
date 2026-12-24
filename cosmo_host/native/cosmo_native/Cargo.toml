@@ -9,5 +9,5 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
+cosmo_kernel = { path = "../cosmo_kernel" }
 rustler = "0.37"
-sha2 = "0.10"

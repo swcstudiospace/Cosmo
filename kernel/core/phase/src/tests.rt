@@ -1,0 +1,121 @@
+//! Every state against every event.
+
+use crate::{Event, Origin, State, Step, step};
+
+fn state_code(state: State) -> u8 {
+    match state {
+        State::Proposed => 0,
+        State::Active => 1,
+        State::Gated => 2,
+        State::Held => 3,
+        State::Landed => 4,
+    }
+}
+
+fn origin_code(origin: Origin) -> u8 {
+    match origin {
+        Origin::NoOrigin => 0,
+        Origin::FromActive => 1,
+        Origin::FromGated => 2,
+    }
+}
+
+fn gives(got: Step, state: State, origin: Origin) -> bool {
+    got.accepted && state_code(got.state) == state_code(state)
+        && origin_code(got.origin) == origin_code(origin)
+}
+
+fn refused(state: State, event: Event, origin: Origin, evidence: bool) -> bool {
+    let got = step(state, event, origin, evidence);
+    !got.accepted && state_code(got.state) == state_code(state)
+        && origin_code(got.origin) == origin_code(origin)
+}
+
+#[test]
+fn proposed_only_activates()
+    panics_only_if { ⊤ }
+{
+    let s = State::Proposed;
+    let o = Origin::NoOrigin;
+    assert!(gives(step(s, Event::Activate, o, false), State::Active, o));
+    assert!(refused(s, Event::Gate, o, true));
+    assert!(refused(s, Event::GateApprove, o, true));
+    assert!(refused(s, Event::GateReject, o, true));
+    assert!(refused(s, Event::Hold, o, true));
+    assert!(refused(s, Event::Block, o, true));
+    assert!(refused(s, Event::Resume, o, true));
+    assert!(refused(s, Event::Repropose, o, true));
+    assert!(refused(s, Event::Land, o, true));
+}
+
+#[test]
+fn active_gates_holds_and_lands_with_evidence()
+    panics_only_if { ⊤ }
+{
+    let s = State::Active;
+    let o = Origin::NoOrigin;
+    assert!(gives(step(s, Event::Gate, o, false), State::Gated, o));
+    assert!(gives(step(s, Event::Land, o, true), State::Landed, o));
+    assert!(gives(step(s, Event::Hold, o, false), State::Held, Origin::FromActive));
+    assert!(gives(step(s, Event::Block, o, false), State::Held, Origin::FromActive));
+    assert!(refused(s, Event::Land, o, false));
+    assert!(refused(s, Event::Activate, o, true));
+    assert!(refused(s, Event::GateApprove, o, true));
+    assert!(refused(s, Event::GateReject, o, true));
+    assert!(refused(s, Event::Resume, o, true));
+    assert!(refused(s, Event::Repropose, o, true));
+}
+
+#[test]
+fn gated_is_approved_or_held()
+    panics_only_if { ⊤ }
+{
+    let s = State::Gated;
+    let o = Origin::NoOrigin;
+    assert!(gives(step(s, Event::GateApprove, o, false), State::Active, o));
+    assert!(gives(step(s, Event::GateReject, o, false), State::Held, Origin::FromGated));
+    assert!(gives(step(s, Event::Hold, o, false), State::Held, Origin::FromGated));
+    assert!(gives(step(s, Event::Block, o, false), State::Held, Origin::FromGated));
+    assert!(refused(s, Event::Activate, o, true));
+    assert!(refused(s, Event::Gate, o, true));
+    assert!(refused(s, Event::Resume, o, true));
+    assert!(refused(s, Event::Repropose, o, true));
+    assert!(refused(s, Event::Land, o, true));
+}
+
+#[test]
+fn held_resumes_to_its_origin_or_is_reproposed()
+    panics_only_if { ⊤ }
+{
+    let s = State::Held;
+    let o = Origin::FromGated;
+    let none = Origin::NoOrigin;
+    assert!(gives(step(s, Event::Resume, o, false), State::Gated, none));
+    assert!(gives(step(s, Event::Resume, Origin::FromActive, false), State::Active, none));
+    assert!(gives(step(s, Event::Resume, none, false), State::Active, none));
+    assert!(gives(step(s, Event::Repropose, o, false), State::Proposed, none));
+    assert!(refused(s, Event::Activate, o, true));
+    assert!(refused(s, Event::Gate, o, true));
+    assert!(refused(s, Event::GateApprove, o, true));
+    assert!(refused(s, Event::GateReject, o, true));
+    assert!(refused(s, Event::Hold, o, true));
+    assert!(refused(s, Event::Block, o, true));
+    assert!(refused(s, Event::Land, o, true));
+}
+
+#[test]
+fn landed_is_terminal()
+    panics_only_if { ⊤ }
+{
+    let s = State::Landed;
+    let o = Origin::NoOrigin;
+    assert!(refused(s, Event::Activate, o, true));
+    assert!(refused(s, Event::Gate, o, true));
+    assert!(refused(s, Event::GateApprove, o, true));
+    assert!(refused(s, Event::GateReject, o, true));
+    assert!(refused(s, Event::Hold, o, true));
+    assert!(refused(s, Event::Block, o, true));
+    assert!(refused(s, Event::Resume, o, true));
+    assert!(refused(s, Event::Repropose, o, true));
+    assert!(refused(s, Event::Land, o, true));
+}

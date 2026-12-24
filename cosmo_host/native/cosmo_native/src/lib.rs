@@ -1,82 +1,121 @@
-//! Cosmo native core — the Rust side of the NIF boundary (ADR-001 §1–§2).
+//! Cosmo native core: the NIF boundary over the Rust kernel twin (`cosmo_kernel`).
 //!
-//! Discipline: pure, bounded, fast functions on regular schedulers; slow
-//! bounded compute on a dirty CPU scheduler; panics contained at the
-//! boundary — a panic returns an error term, it never unwinds into the BEAM.
+//! Every function is a pure, bounded step, so it runs on a regular scheduler. Arguments of the
+//! wrong type raise `badarg`, and a panic is contained by Rustler; neither takes the BEAM down.
 
-use rustler::{Atom, Binary, Term};
-use sha2::{Digest, Sha256};
+use cosmo_kernel::cycle::{Cycle, Event};
+use cosmo_kernel::phase;
+use rustler::{Atom, Error, NifResult, NifTaggedEnum, Resource, ResourceArc, Term};
 
 mod atoms {
     rustler::atoms! {
-        ok,
-        error,
+        unknown_state,
+        unknown_event,
+        unknown_origin,
     }
 }
 
-/// Round-trip: returns the term unchanged.
+/// The version of the kernel twin that is loaded.
 #[rustler::nif]
-fn echo(term: Term) -> Term {
-    term
+fn kernel_version() -> &'static str {
+    cosmo_kernel::VERSION
 }
 
-/// SHA-256 of a binary, lowercase hex — identical to the Elixir reference
-/// (`:crypto.hash(:sha256, bin) |> Base.encode16(case: :lower)`).
+/// One step of the phase machine: `(accepted, state, origin)`.
 #[rustler::nif]
-fn hash(binary: Binary) -> String {
-    let digest = Sha256::digest(binary.as_slice());
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        out.push_str(&format!("{:02x}", byte));
+fn phase_step(
+    state: &str,
+    event: &str,
+    origin: &str,
+    evidence: bool,
+) -> Result<(bool, &'static str, &'static str), Atom> {
+    let state = phase::State::from_name(state).ok_or_else(atoms::unknown_state)?;
+    let event = phase::Event::from_name(event).ok_or_else(atoms::unknown_event)?;
+    let origin = phase::Origin::from_name(origin).ok_or_else(atoms::unknown_origin)?;
+    let next = phase::step(state, event, origin, evidence);
+    Ok((next.accepted, next.state.name(), next.origin.name()))
+}
+
+/// A cycle, held immutably: a step gives a new one, so the Elixir side cannot forge a state.
+struct CycleState(Cycle);
+
+#[rustler::resource_impl]
+impl Resource for CycleState {}
+
+#[derive(NifTaggedEnum)]
+enum CycleEvent {
+    Open {
+        branches: usize,
+    },
+    Score {
+        branch: usize,
+        truth: u32,
+        beauty: u32,
+        power: u32,
+        power_veto: bool,
+    },
+    CollapseChoice {
+        branch: usize,
+    },
+    CollapseSurge,
+    Emit,
+    Archive,
+}
+
+impl From<CycleEvent> for Event {
+    fn from(event: CycleEvent) -> Self {
+        match event {
+            CycleEvent::Open { branches } => Event::Open { branches },
+            CycleEvent::Score {
+                branch,
+                truth,
+                beauty,
+                power,
+                power_veto,
+            } => Event::Score {
+                branch,
+                truth,
+                beauty,
+                power,
+                power_veto,
+            },
+            CycleEvent::CollapseChoice { branch } => Event::CollapseChoice { branch },
+            CycleEvent::CollapseSurge => Event::CollapseSurge,
+            CycleEvent::Emit => Event::Emit,
+            CycleEvent::Archive => Event::Archive,
+        }
     }
-    out
 }
 
-/// Naive recursive Fibonacci — deliberately slow, strictly bounded
-/// (the Elixir wrapper enforces `0 <= n <= 45`).
-fn fib_naive(n: u64) -> u64 {
-    match n {
-        0 => 0,
-        1 => 1,
-        _ => fib_naive(n - 1) + fib_naive(n - 2),
-    }
-}
-
-/// The NIF itself: `fib_naive` on a dirty CPU scheduler, so a
-/// multi-second call never blocks a regular scheduler.
-#[rustler::nif(schedule = "DirtyCpu")]
-fn slow_fib(n: u64) -> u64 {
-    fib_naive(n)
-}
-
-/// Test-only path: panics on purpose inside a `catch_unwind`. The panic is
-/// contained at the boundary; the caller receives
-/// `{:error, "panic contained at the NIF boundary"}` and the VM stays up.
+/// A cycle that observes.
 #[rustler::nif]
-fn panic_probe() -> (Atom, String) {
-    let contained = std::panic::catch_unwind(|| {
-        panic!("cosmo_native deliberate test panic (W2 containment proof)");
-    });
-    match contained {
-        Ok(_) => (atoms::ok(), "no panic occurred".to_string()),
-        Err(_) => (
-            atoms::error(),
-            "panic contained at the NIF boundary".to_string(),
-        ),
-    }
+fn cycle_new() -> ResourceArc<CycleState> {
+    ResourceArc::new(CycleState(Cycle::new()))
+}
+
+/// What a step gives: `(accepted, cycle, stage, chosen, deadlocked)`.
+type CycleStep = (
+    bool,
+    ResourceArc<CycleState>,
+    &'static str,
+    Option<usize>,
+    bool,
+);
+
+/// One step of the cycle machine.
+#[rustler::nif]
+fn cycle_step(cycle: ResourceArc<CycleState>, event: Term<'_>) -> NifResult<CycleStep> {
+    // A malformed event is a badarg, like any other wrongly typed argument.
+    let event: CycleEvent = event.decode().map_err(|_| Error::BadArg)?;
+    let mut next = cycle.0.clone();
+    let accepted = next.step(event.into());
+    let (stage, chosen, deadlocked) = (next.stage().name(), next.chosen(), next.deadlocked());
+    let cycle = if accepted {
+        ResourceArc::new(CycleState(next))
+    } else {
+        cycle
+    };
+    Ok((accepted, cycle, stage, chosen, deadlocked))
 }
 
 rustler::init!("Elixir.CosmoHost.Native");
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fib_known_values() {
-        assert_eq!(fib_naive(0), 0);
-        assert_eq!(fib_naive(1), 1);
-        assert_eq!(fib_naive(10), 55);
-        assert_eq!(fib_naive(20), 6765);
-    }
-}
