@@ -683,19 +683,28 @@ defmodule CosmoHost.Dispatch do
     # opaque parse_ok failure discovered downstream.
     with {:ok, tool_name} <- tool_name(tool),
          :ok <- check_representable(tool_name, "tool name"),
-         :ok <- check_envelope_budget(payload, "tool payload"),
-         :ok <- check_value(payload, "tool payload") do
+         {:ok, body} <- tool_payload_body(payload),
+         :ok <- check_envelope_budget(body, "tool payload"),
+         :ok <- check_value(body, "tool payload") do
       # dispatch_id is strong-random (64-bit) per invocation — the
       # cross-node dedup key. seq is monotonic within this node
       # (System.unique_integer/1 with :monotonic never goes
       # backwards and never repeats), so node-local consumers may
       # order by it; across nodes/restarts only dispatch_id
-      # identifies an envelope.
+      # identifies an envelope. Render directly (F-31): the checks
+      # above are the only validation pass — re-entering
+      # xml_event_envelope/6 re-ran budget+check_value traversals.
       dispatch_id = safe_tool_dispatch_id()
       seq = System.unique_integer([:positive, :monotonic])
-      xml_event_envelope(dispatch_id, tool_name, "omega-host", seq, now_iso(), payload)
+      render_xml_envelope(dispatch_id, tool_name, "omega-host", seq, now_iso(), body)
     end
   end
+
+  defp tool_payload_body(payload) when is_map(payload),
+    do: {:ok, payload |> top_level_plain() |> strip_top_xml_keys()}
+
+  defp tool_payload_body(payload),
+    do: {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
 
   # Strong-random ids must never crash the envelope door (F-3):
   # fall back to a monotonic hex id if :crypto is unavailable.
@@ -1438,20 +1447,26 @@ defmodule CosmoHost.Dispatch do
          {:ok, seq} <- envelope_seq(seq),
          :ok <- check_envelope_budget(body, "event payload"),
          :ok <- check_value(body, "event payload") do
-      inner =
-        body
-        |> Map.keys()
-        |> Enum.sort_by(&field_name/1)
-        |> Enum.map_join("", fn k -> xml_field(field_name(k), body[k]) end)
+      render_xml_envelope(dispatch_id, class, author, seq, ts, body)
+    end
+  end
 
-      doc =
-        ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
-          inner <> "</event>"
+  # Shared render for both envelope doors: callers have already
+  # run the single budget+representability validation pass (F-31).
+  defp render_xml_envelope(dispatch_id, class, author, seq, ts, body) do
+    inner =
+      body
+      |> Map.keys()
+      |> Enum.sort_by(&field_name/1)
+      |> Enum.map_join("", fn k -> xml_field(field_name(k), body[k]) end)
 
-      case parse_ok(doc) do
-        :ok -> {:ok, doc}
-        {:error, reason} -> {:error, "event envelope does not parse: #{reason}"}
-      end
+    doc =
+      ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
+        inner <> "</event>"
+
+    case parse_ok(doc) do
+      :ok -> {:ok, doc}
+      {:error, reason} -> {:error, "event envelope does not parse: #{reason}"}
     end
   end
 

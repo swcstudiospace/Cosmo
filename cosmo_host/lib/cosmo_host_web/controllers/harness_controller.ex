@@ -112,18 +112,20 @@ defmodule CosmoHostWeb.HarnessController do
       # non-envelope {:ok, value} is NOT wrapped unshaped: it
       # falls through to the unexpected-shape 500 below.
       {:ok, envelope} ->
-        cond do
-          KeptTools.ok_envelope?(envelope) ->
-            json(conn, KeptTools.jsonable(envelope))
-
+        if KeptTools.ok_envelope?(envelope) do
+          json(conn, KeptTools.jsonable(envelope))
+        else
           # Generated near-budget envelopes re-walk bounded (see
           # ConnectorController) instead of 500ing on strict failure.
-          envelope_shaped?(envelope) and KeptTools.ok_envelope?(KeptTools.jsonable(envelope)) ->
-            json(conn, KeptTools.jsonable(envelope))
+          # Walk once (F-30).
+          walked = KeptTools.jsonable(envelope)
 
-          true ->
+          if envelope_shaped?(envelope) and KeptTools.ok_envelope?(walked) do
+            json(conn, walked)
+          else
             Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
             conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+          end
         end
 
       {:error, %{} = envelope} ->
@@ -347,10 +349,20 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   defp present_bounded(value, _depth, nodes, bytes) when is_float(value) do
+    # Charge the exact encoded length (F-32): finite floats use
+    # the same :short cost KeptTools charges (max ~24, not a fixed
+    # 21); non-finite charge their inspect text. Over-budget
+    # floats collapse like integers instead of emitting free.
     <<_sign::1, exp::11, _frac::52>> = <<value::float>>
-    text = if exp == 2047, do: inspect(value), else: value
-    cost = if is_binary(text), do: byte_size(text), else: 21
-    {text, nodes - 1, max(bytes - cost, 0)}
+
+    if exp == 2047 do
+      text = inspect(value)
+      cost = byte_size(text)
+      if cost > bytes, do: {"...", nodes - 1, max(bytes - 3, 0)}, else: {text, nodes - 1, bytes - cost}
+    else
+      cost = byte_size(:erlang.float_to_binary(value, [:short]))
+      if cost > bytes, do: {"...", nodes - 1, max(bytes - 3, 0)}, else: {value, nodes - 1, bytes - cost}
+    end
   end
 
   defp present_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value),

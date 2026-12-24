@@ -35,18 +35,21 @@ defmodule CosmoHostWeb.ConnectorController do
   # through to the unexpected-shape 500 below (enveloped or errored,
   # never unshaped).
   defp respond(conn, {:ok, envelope}) do
-    cond do
-      KeptTools.ok_envelope?(envelope) ->
-        json(conn, KeptTools.jsonable(envelope))
-
+    if KeptTools.ok_envelope?(envelope) do
+      json(conn, KeptTools.jsonable(envelope))
+    else
       # A generated envelope that fails strict accounting (near
       # budget/depth) re-walks bounded instead of 500ing; only a
-      # walked value passing ok_envelope?/1 renders.
-      envelope_shaped?(envelope) and KeptTools.ok_envelope?(KeptTools.jsonable(envelope)) ->
-        json(conn, KeptTools.jsonable(envelope))
+      # walked value passing ok_envelope?/1 renders. Walk once
+      # (F-30): a second jsonable/1 call re-walks and churns the
+      # truncated flag.
+      walked = KeptTools.jsonable(envelope)
 
-      true ->
+      if envelope_shaped?(envelope) and KeptTools.ok_envelope?(walked) do
+        json(conn, walked)
+      else
         unexpected_shape(conn, {:ok, envelope})
+      end
     end
   end
 

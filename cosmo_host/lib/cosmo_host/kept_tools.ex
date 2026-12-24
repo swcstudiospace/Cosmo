@@ -543,27 +543,31 @@ defmodule CosmoHost.KeptTools do
   defp strict_json_list(_improper, _depth, _budget), do: :error
 
   def jsonable(value) do
-    # The flag left set on return must reflect THIS call only
-    # (F-56): a completing call that did not truncate clears any
-    # mark an earlier call in this process left behind, so
-    # envelope/2 cannot stamp truncated=true on an untruncated
-    # result. A raising walk instead clears its own partial mark
-    # and restores the pre-call mark, so an outer caller's flag
-    # (F-39 re-entrant save) is not stolen by the failure.
+    # Depth-aware flag (F-56 top-level / F-30 nested): a top-level
+    # call leaves the flag reflecting only its own walk (a stale
+    # mark is cleared); a nested call restores the outer call's
+    # accumulated mark OR its own truncation, so the exact-envelope
+    # shortcut and raising walks cannot steal an outer mark.
+    depth = Process.get(:cosmo_jsonable_depth, 0)
+    Process.put(:cosmo_jsonable_depth, depth + 1)
+    nested? = depth > 0
     previous_truncated = Process.delete(:cosmo_jsonable_truncated)
 
     try do
       # F-11/F-12: an exact envelope is already JSON-shaped; re-walking
       # result+xml against one shared budget slices the xml sibling.
-      # The shortcut truncates nothing, so the deleted stale mark
-      # stays deleted.
       if ok_envelope?(value) or error_envelope?(value) do
+        if nested? and previous_truncated == true,
+          do: Process.put(:cosmo_jsonable_truncated, true)
+
         value
       else
         {result, _nodes, _bytes} =
           jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
 
-        if Process.delete(:cosmo_jsonable_truncated) == true,
+        this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
+
+        if this_truncated or (nested? and previous_truncated == true),
           do: Process.put(:cosmo_jsonable_truncated, true)
 
         result
@@ -572,14 +576,18 @@ defmodule CosmoHost.KeptTools do
       _ ->
         fallback = SafeText.bounded_inspect(value)
         Process.delete(:cosmo_jsonable_truncated)
-        if previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
+        if nested? and previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
         fallback
     catch
       _, _ ->
         fallback = SafeText.bounded_inspect(value)
         Process.delete(:cosmo_jsonable_truncated)
-        if previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
+        if nested? and previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
         fallback
+    after
+      if depth == 0,
+        do: Process.delete(:cosmo_jsonable_depth),
+        else: Process.put(:cosmo_jsonable_depth, depth)
     end
   end
 

@@ -161,11 +161,21 @@ defmodule CosmoHost.SafeText do
   defp decode_utf8(_other), do: :error
 
   defp bounded_text(value) when is_binary(value) do
+    value |> bounded_prefix() |> String.slice(0, @max_len)
+  end
+
+  # Byte-bounded (<= @max_bytes) but not yet char-sliced: the
+  # sensitive filter runs on this wider text (F-29) so a secret
+  # token straddling the 500-char slice bound is seen whole
+  # instead of evading the filter as a <32-char visible prefix.
+  defp bounded_prefix(value) when is_binary(value) do
     value
     |> binary_part(0, min(byte_size(value), @max_bytes))
     |> sanitize_binary()
-    |> String.slice(0, @max_len)
   end
+
+  defp sensitive_bounded?(value) when is_binary(value),
+    do: sensitive_diagnostic?(bounded_prefix(value))
 
   @doc """
   Bounded, UTF-8-safe rendering of an error `reason`: binaries,
@@ -186,13 +196,12 @@ defmodule CosmoHost.SafeText do
   # (F-49): wrapping a secret/path/stack-bearing text as a bare
   # binary, atom, exception or composite must not bypass it.
   def reason(reason) when is_binary(reason) do
-    text = bounded_text(reason)
-    if sensitive_diagnostic?(text), do: unsafe(reason), else: text
+    if sensitive_bounded?(reason), do: unsafe(reason), else: bounded_text(reason)
   end
 
   def reason(reason) when is_atom(reason) do
-    text = reason |> Atom.to_string() |> bounded_text()
-    if sensitive_diagnostic?(text), do: unsafe(reason), else: text
+    source = Atom.to_string(reason)
+    if sensitive_bounded?(source), do: unsafe(reason), else: bounded_text(source)
   end
 
   def reason(%_{} = reason) do
@@ -208,8 +217,7 @@ defmodule CosmoHost.SafeText do
       match?(%{__exception__: true}, reason) ->
       case exception_message(reason) do
         {:ok, message} ->
-          text = bounded_text(message)
-          if sensitive_diagnostic?(text), do: unsafe(reason), else: text
+          if sensitive_bounded?(message), do: unsafe(reason), else: bounded_text(message)
 
         :error ->
           unsafe(reason)
@@ -288,16 +296,18 @@ defmodule CosmoHost.SafeText do
   # final rendered text, map fields via bounded_diagnostic/1.
 
   defp bounded_diagnostic(value) when is_atom(value) and not is_nil(value) and not is_boolean(value) do
-    case value |> Atom.to_string() |> bounded_text() do
+    source = Atom.to_string(value)
+
+    case bounded_text(source) do
       "" -> :unsafe
-      text -> if sensitive_diagnostic?(text), do: :unsafe, else: {:ok, text}
+      text -> if sensitive_bounded?(source), do: :unsafe, else: {:ok, text}
     end
   end
 
   defp bounded_diagnostic(value) when is_binary(value) do
     case bounded_text(value) do
       "" -> :unsafe
-      text -> if sensitive_diagnostic?(text), do: :unsafe, else: {:ok, text}
+      text -> if sensitive_bounded?(value), do: :unsafe, else: {:ok, text}
     end
   end
 
@@ -358,10 +368,11 @@ defmodule CosmoHost.SafeText do
   # materialising up to per-level/per-leaf maxima multiplied
   # together (e.g. 100 x 100 x 100 leaves of 500 chars).
   defp render_safe(_term, depth, _budget) when depth > 3, do: :unsafe
-  defp render_safe(term, _depth, budget) when is_binary(term), do: bounded_leaf(bounded_text(term), budget)
+  defp render_safe(term, _depth, budget) when is_binary(term),
+    do: bounded_leaf_from_source(term, budget)
 
   defp render_safe(term, _depth, budget) when is_atom(term),
-    do: bounded_leaf(term |> Atom.to_string() |> bounded_text(), budget)
+    do: bounded_leaf_from_source(Atom.to_string(term), budget)
 
   # Reject by magnitude (digits > budget) before converting:
   # Integer.to_string/1 on a huge bigint materialises megabytes
@@ -388,7 +399,7 @@ defmodule CosmoHost.SafeText do
     else
     if match?(%{__exception__: true}, term) do
       case exception_message(term) do
-        {:ok, message} -> bounded_leaf(bounded_text(message), budget)
+        {:ok, message} -> bounded_leaf_from_source(message, budget)
         :error -> :unsafe
       end
     else
@@ -435,6 +446,15 @@ defmodule CosmoHost.SafeText do
   defp bounded_leaf(text, budget) do
     size = byte_size(text)
     if size > budget or sensitive_diagnostic?(text), do: :unsafe, else: {:ok, text, budget - size}
+  end
+
+  # Like bounded_leaf/2 but the sensitive filter sees the wider
+  # byte-bounded prefix, not only the 500-char slice (F-29).
+  defp bounded_leaf_from_source(source, budget) do
+    prefix = bounded_prefix(source)
+    text = String.slice(prefix, 0, @max_len)
+    size = byte_size(text)
+    if size > budget or sensitive_diagnostic?(prefix), do: :unsafe, else: {:ok, text, budget - size}
   end
 
   # Decimal digits are ~bits * log10(2): reject by that estimate

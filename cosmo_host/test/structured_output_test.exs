@@ -564,6 +564,33 @@ defmodule CosmoHost.StructuredOutputTest do
     Process.delete(:cosmo_jsonable_truncated)
   end
 
+  test "nested jsonable preserves the outer truncation mark (F-30)" do
+    Process.delete(:cosmo_jsonable_truncated)
+    Process.delete(:cosmo_jsonable_depth)
+    # Top-level shortcut: truncates nothing, stale mark cleared.
+    Process.put(:cosmo_jsonable_truncated, true)
+    _ = KeptTools.jsonable(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>"})
+    refute Process.get(:cosmo_jsonable_truncated) == true
+    # Nested (depth preset as an outer walk would leave it): an
+    # untruncating inner walk/shortcut must not steal the mark.
+    Process.put(:cosmo_jsonable_depth, 1)
+    Process.put(:cosmo_jsonable_truncated, true)
+    _ = KeptTools.jsonable(%{"v" => "small"})
+    assert Process.get(:cosmo_jsonable_truncated) == true
+    _ = KeptTools.jsonable(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>"})
+    assert Process.get(:cosmo_jsonable_truncated) == true
+    Process.delete(:cosmo_jsonable_truncated)
+    Process.delete(:cosmo_jsonable_depth)
+  end
+
+  test "secret token straddling the 500-char bound collapses (F-29)" do
+    token = String.duplicate("a1b2c3d4", 5)
+    text = String.duplicate("x ", 245) <> token
+    assert CosmoHost.SafeText.reason(text) == "tool error"
+    assert CosmoHost.SafeText.reason({:error, text}) == "tool error"
+    assert String.length(CosmoHost.SafeText.reason(String.duplicate("hello world ", 100))) <= 500
+  end
+
   test "run/2 with a non-text tool name refuses without raising" do
     assert {:error, why} = KeptTools.run({:not, :a, :tool}, %{})
     assert is_binary(why)
