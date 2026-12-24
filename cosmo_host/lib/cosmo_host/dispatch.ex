@@ -935,10 +935,13 @@ defmodule CosmoHost.Dispatch do
     declarations = prolog_declarations(doc)
 
     # Refuse only dangerous declarations: any ENTITY, a DOCTYPE
-    # naming an external DTD (SYSTEM/PUBLIC), or ANY DOCTYPE with
-    # an internal subset ("[") — unconditionally, since xmerl
-    # processes the subset (parameter entities, defaults) with no
-    # fetch_fun backstop for internal expansion. A plain
+    # naming an external DTD (SYSTEM/PUBLIC), or a DOCTYPE whose
+    # internal subset carries anything beyond inert ELEMENT/
+    # ATTLIST/NOTATION declarations (F-6: entity-free subsets are
+    # legitimate DTD content and xmerl expands nothing in them —
+    # no ENTITY can be declared, and the whole-declaration scans
+    # below still catch ENTITY, SYSTEM/PUBLIC and parameter-entity
+    # references anywhere inside the subset). A plain
     # "<!DOCTYPE prompt>" with no subset/external DTD is the
     # harmless pre-W4 canonicalize/1 contract and passes — xmerl
     # canonicalised it before W4. Whitespace-split keywords
@@ -958,15 +961,60 @@ defmodule CosmoHost.Dispatch do
 
     Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
-      # Any internal subset is refused unconditionally (F-2):
-      # xmerl processes it without a fetch backstop, and
-      # regex-over-stripped-text can miss ENTITY/parameter-entity
-      # forms (split keywords, comments, quoted literals). A "["
-      # inside a quoted literal was removed by strip_quoted_literals/1,
-      # so it cannot false-positive here.
-      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, stripped) or
+      # An internal subset is refused when its content is anything
+      # beyond inert ELEMENT/ATTLIST/NOTATION declarations (F-6).
+      # The whole-declaration scans above and below still run over
+      # the subset text, so ENTITY, SYSTEM/PUBLIC, parameter-entity
+      # references and conditional sections inside a subset are
+      # refused regardless; subset_dangerous?/1 adds a whitelist
+      # over the inner declarations themselves (fail closed on
+      # anything unrecognised, comments included). A "[" inside a
+      # quoted literal was removed by strip_quoted_literals/1, so
+      # it cannot false-positive here.
+      subset_dangerous?(stripped) or
       Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, stripped) or
       Regex.match?(~r/<\!\[[\s]*(?:INCLUDE|IGNORE)\b/is, stripped)
+  end
+
+  defp subset_dangerous?(stripped) do
+    if Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, stripped) do
+      case :binary.split(stripped, "[") do
+        [_before, subset] -> inner_declarations_dangerous?(subset)
+        _ -> true
+      end
+    else
+      false
+    end
+  end
+
+  defp inner_declarations_dangerous?(text) do
+    case :binary.match(text, "<!") do
+      :nomatch ->
+        false
+
+      {idx, _len} ->
+        tail = binary_part(text, idx, byte_size(text) - idx)
+
+        case declaration_end(tail) do
+          # Unterminated inner declaration: fail closed.
+          nil ->
+            true
+
+          len ->
+            decl = binary_part(tail, 0, len)
+            rest = binary_part(text, idx + len, byte_size(text) - idx - len)
+
+            if inner_declaration_safe?(decl),
+              do: inner_declarations_dangerous?(rest),
+              else: true
+        end
+    end
+  end
+
+  defp inner_declaration_safe?(decl) do
+    Regex.match?(~r/^<!\s*(?:ELEMENT|ATTLIST|NOTATION)\b/i, decl) and
+      not Regex.match?(~r/\b(?:SYSTEM|PUBLIC)\b/i, decl) and
+      not Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, decl)
   end
 
   defp strip_quoted_literals(binary), do: strip_quoted_literals(binary, nil, [])
