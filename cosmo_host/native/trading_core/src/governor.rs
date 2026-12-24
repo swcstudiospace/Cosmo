@@ -70,7 +70,7 @@ impl GovernorToken {
 /// as signed basis-point-free integers exactly as the config states
 /// them (percent of book / percent from peak); all comparisons convert
 /// through `Decimal::mul_bps`, never floats.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RiskLimits {
     /// Fixed paper book, paper USD.
     paper_book: Decimal,
@@ -90,6 +90,78 @@ pub struct RiskLimits {
     /// Window, seconds, within which two ticks count as simultaneous
     /// for the disagreement check.
     disagreement_window_secs: i64,
+}
+
+/// Hand-written validating `Deserialize` (F-7): construction stays
+/// behind the validated parsers only, so serde cannot bypass the
+/// sign/range/positivity rules in `from_json`. Both the flat
+/// serialized shape and the `risk_limits.json` config shape route
+/// through those same rules.
+impl<'de> Deserialize<'de> for RiskLimits {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Helper {
+            paper_book: Decimal,
+            max_position_pct_of_book: u32,
+            daily_loss_threshold_pct: u32,
+            max_drawdown_threshold_pct: u32,
+            disagreement_tolerance_bps: u32,
+            disagreement_window_secs: i64,
+        }
+        let value = serde_json::Value::deserialize(deserializer)
+            .map_err(<D::Error as serde::de::Error>::custom)?;
+        if matches!(value.get("paper_book"), Some(serde_json::Value::Object(_))) {
+            return RiskLimits::from_json(&value.to_string())
+                .map_err(<D::Error as serde::de::Error>::custom);
+        }
+        let helper: Helper =
+            serde_json::from_value(value).map_err(<D::Error as serde::de::Error>::custom)?;
+        let invalid = |msg: String| <D::Error as serde::de::Error>::custom(msg);
+        if !helper.paper_book.is_positive() {
+            return Err(invalid(format!(
+                "risk_limits paper_book must be positive, got {}",
+                helper.paper_book
+            )));
+        }
+        for (name, pct) in [
+            ("max_position_pct_of_book", helper.max_position_pct_of_book),
+            ("daily_loss_threshold_pct", helper.daily_loss_threshold_pct),
+            (
+                "max_drawdown_threshold_pct",
+                helper.max_drawdown_threshold_pct,
+            ),
+        ] {
+            if pct == 0 || pct > 100 {
+                return Err(invalid(format!(
+                    "risk_limits {name} must be a percent in 1..=100, got {pct}"
+                )));
+            }
+        }
+        if helper.disagreement_tolerance_bps > 10_000 {
+            return Err(invalid(format!(
+                "risk_limits disagreement_tolerance_bps must be in 0..=10000, got {}",
+                helper.disagreement_tolerance_bps
+            )));
+        }
+        if helper.disagreement_window_secs <= 0 {
+            return Err(invalid(format!(
+                "risk_limits disagreement_window_secs must be positive, got {}",
+                helper.disagreement_window_secs
+            )));
+        }
+        Ok(RiskLimits {
+            paper_book: helper.paper_book,
+            max_position_pct_of_book: helper.max_position_pct_of_book,
+            daily_loss_threshold_pct: helper.daily_loss_threshold_pct,
+            max_drawdown_threshold_pct: helper.max_drawdown_threshold_pct,
+            disagreement_tolerance_bps: helper.disagreement_tolerance_bps,
+            disagreement_window_secs: helper.disagreement_window_secs,
+        })
+    }
 }
 
 /// Expand JSON exponent notation (`123.45e-2`) into the plain decimal
@@ -610,12 +682,20 @@ impl Governor {
         self.last_equity = Some(equity);
 
         // Daily-loss halt: book down threshold% from the day's start.
+        // A failed threshold/subtraction computation fails closed
+        // (F-8): halt + receipt, never a silent pass.
         if !self.daily_halted {
-            if let (Some(start), Ok(threshold)) =
-                (self.day_start_equity, self.limits.daily_loss_threshold())
-            {
-                if let Ok(loss) = start.checked_sub(equity) {
-                    if loss.is_positive() && loss >= threshold {
+            if let Some(start) = self.day_start_equity {
+                let computed = match (
+                    self.limits.daily_loss_threshold(),
+                    start.checked_sub(equity),
+                ) {
+                    (Ok(threshold), Ok(loss)) => Ok((threshold, loss)),
+                    (Err(e), _) => Err(e),
+                    (_, Err(e)) => Err(e),
+                };
+                match computed {
+                    Ok((threshold, loss)) if loss.is_positive() && loss >= threshold => {
                         self.daily_halted = true;
                         let mut values = BTreeMap::new();
                         values.insert("day_start_equity".to_string(), start.to_string());
@@ -627,10 +707,26 @@ impl Governor {
                             None,
                             None,
                             format!(
-                                "daily loss {loss} reached the {} threshold (day start {start}, equity {equity}); all strategies halted until next-day reset",
-                                self.limits.daily_loss_threshold()
-                                    .map(|d| d.to_string())
-                                    .unwrap_or_default()
+                                "daily loss {loss} reached the {threshold} threshold (day start {start}, equity {equity}); all strategies halted until next-day reset"
+                            ),
+                            values,
+                            ts,
+                            None,
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.daily_halted = true;
+                        let mut values = BTreeMap::new();
+                        values.insert("day_start_equity".to_string(), start.to_string());
+                        values.insert("equity".to_string(), equity.to_string());
+                        values.insert("error".to_string(), e.clone());
+                        fired.push(self.record(
+                            HaltKind::DailyLoss,
+                            None,
+                            None,
+                            format!(
+                                "daily-loss limit computation failed ({e}); failing closed: all strategies halted until next-day reset (day start {start}, equity {equity})"
                             ),
                             values,
                             ts,
@@ -642,29 +738,57 @@ impl Governor {
         }
 
         // Max-drawdown halt: down threshold% from peak. Latches.
+        // As above, arithmetic failure fails closed (F-8).
         if !self.drawdown_latched {
             if let Some(peak) = self.peak_equity {
-                if let Ok(threshold) = self.limits.drawdown_threshold_for(peak) {
-                    if let Ok(drawdown) = peak.checked_sub(equity) {
-                        if drawdown.is_positive() && drawdown >= threshold {
-                            self.drawdown_latched = true;
-                            let mut values = BTreeMap::new();
-                            values.insert("peak_equity".to_string(), peak.to_string());
-                            values.insert("equity".to_string(), equity.to_string());
-                            values.insert("drawdown".to_string(), drawdown.to_string());
-                            values.insert("threshold".to_string(), threshold.to_string());
-                            fired.push(self.record(
-                                HaltKind::MaxDrawdown,
-                                None,
-                                None,
-                                format!(
-                                    "drawdown {drawdown} from peak {peak} reached the threshold; component halted, latched pending an explicit owner reset"
-                                ),
-                                values,
-                                ts,
-                                None,
-                            ));
-                        }
+                let computed = match (
+                    self.limits.drawdown_threshold_for(peak),
+                    peak.checked_sub(equity),
+                ) {
+                    (Ok(threshold), Ok(drawdown)) => Ok((threshold, drawdown)),
+                    (Err(e), _) => Err(e),
+                    (_, Err(e)) => Err(e),
+                };
+                match computed {
+                    Ok((threshold, drawdown))
+                        if drawdown.is_positive() && drawdown >= threshold =>
+                    {
+                        self.drawdown_latched = true;
+                        let mut values = BTreeMap::new();
+                        values.insert("peak_equity".to_string(), peak.to_string());
+                        values.insert("equity".to_string(), equity.to_string());
+                        values.insert("drawdown".to_string(), drawdown.to_string());
+                        values.insert("threshold".to_string(), threshold.to_string());
+                        fired.push(self.record(
+                            HaltKind::MaxDrawdown,
+                            None,
+                            None,
+                            format!(
+                                "drawdown {drawdown} from peak {peak} reached the threshold; component halted, latched pending an explicit owner reset"
+                            ),
+                            values,
+                            ts,
+                            None,
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.drawdown_latched = true;
+                        let mut values = BTreeMap::new();
+                        values.insert("peak_equity".to_string(), peak.to_string());
+                        values.insert("equity".to_string(), equity.to_string());
+                        values.insert("error".to_string(), e.clone());
+                        fired.push(self.record(
+                            HaltKind::MaxDrawdown,
+                            None,
+                            None,
+                            format!(
+                                "max-drawdown limit computation failed ({e}); failing closed: component halted, latched pending an explicit owner reset (peak {peak}, equity {equity})"
+                            ),
+                            values,
+                            ts,
+                            None,
+                        ));
                     }
                 }
             }
@@ -791,12 +915,14 @@ impl Governor {
                 // candidate; re-checking the identical disagreement
                 // appends nothing.
                 self.halted_instruments.insert(instrument.clone());
-                let fault_key = format!(
-                    "{:?}|{}|{}",
-                    HaltKind::SourceDisagreement,
-                    instrument,
-                    flag.event_ids.join(",")
-                );
+                // One receipt per halt episode (F-6): keyed by
+                // (kind, instrument) only, not event ids — the
+                // backtest re-checks every tick over the latest tick
+                // per source, so each new tick would otherwise mint a
+                // fresh event-id pair and receipt the same sustained
+                // disagreement again. `clear_instrument_halt` drops
+                // the key, so a later episode receipts anew.
+                let fault_key = format!("{:?}|{}", HaltKind::SourceDisagreement, instrument);
                 if self.halted_faults.insert(fault_key) {
                     // Detection completes at the later tick of the
                     // disagreeing pair, so the receipt (and lesson)
@@ -1658,5 +1784,84 @@ mod tests {
             Some("true")
         );
         assert!(reset.detail.contains("daily-loss halt untouched"), "got: {}", reset.detail);
+    }
+
+    #[test]
+    fn r1_disagreement_receipts_once_per_halt_episode() {
+        let mut gov = governor(5);
+        let first = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW),
+            tick("pyth_hermes", "PLUME", "11", NOW + 5),
+        ];
+        assert_eq!(gov.check_disagreement(&first).len(), 1);
+        let sustained = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW + 10),
+            tick("pyth_hermes", "PLUME", "11", NOW + 15),
+        ];
+        assert!(gov.check_disagreement(&sustained).is_empty());
+        let sustained2 = vec![
+            tick("coinmarketcap", "PLUME", "10", NOW + 20),
+            tick("pyth_hermes", "PLUME", "12", NOW + 25),
+        ];
+        assert!(gov.check_disagreement(&sustained2).is_empty());
+        assert_eq!(gov.receipts().len(), 1);
+        assert!(gov.clear_instrument_halt("PLUME", NOW + 30).is_some());
+        assert_eq!(gov.check_disagreement(&sustained2).len(), 1);
+        assert_eq!(
+            gov.receipts()
+                .iter()
+                .filter(|r| r.kind == HaltKind::SourceDisagreement)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn r1_deserialize_cannot_bypass_limit_validation() {
+        for bad in [
+            r#"{"paper_book":"-100000","max_position_pct_of_book":2,"daily_loss_threshold_pct":2,"max_drawdown_threshold_pct":10,"disagreement_tolerance_bps":500,"disagreement_window_secs":300}"#,
+            r#"{"paper_book":"100000","max_position_pct_of_book":101,"daily_loss_threshold_pct":2,"max_drawdown_threshold_pct":10,"disagreement_tolerance_bps":500,"disagreement_window_secs":300}"#,
+            r#"{"paper_book":"100000","max_position_pct_of_book":0,"daily_loss_threshold_pct":2,"max_drawdown_threshold_pct":10,"disagreement_tolerance_bps":500,"disagreement_window_secs":300}"#,
+            r#"{"paper_book":"100000","max_position_pct_of_book":2,"daily_loss_threshold_pct":2,"max_drawdown_threshold_pct":10,"disagreement_tolerance_bps":10001,"disagreement_window_secs":300}"#,
+            r#"{"paper_book":"100000","max_position_pct_of_book":2,"daily_loss_threshold_pct":2,"max_drawdown_threshold_pct":10,"disagreement_tolerance_bps":500,"disagreement_window_secs":0}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<RiskLimits>(bad).is_err(),
+                "expected rejection: {bad}"
+            );
+        }
+        let limits = RiskLimits::embedded().unwrap();
+        let round_tripped: RiskLimits =
+            serde_json::from_str(&serde_json::to_string(&limits).unwrap()).unwrap();
+        assert_eq!(round_tripped, limits);
+        let from_config: RiskLimits = serde_json::from_str(RISK_LIMITS_JSON).unwrap();
+        assert_eq!(from_config, limits);
+        let bad_config = RISK_LIMITS_JSON.replace(
+            "\"max_position_pct_of_book\":2",
+            "\"max_position_pct_of_book\":101",
+        );
+        assert!(serde_json::from_str::<RiskLimits>(&bad_config).is_err());
+    }
+
+    #[test]
+    fn r1_tick_limit_arithmetic_failure_halts_and_receipts() {
+        let mut gov = governor(5);
+        let huge = dec("100000000000000000000");
+        assert!(gov.on_tick(NOW, huge).is_empty());
+        let fired = gov.on_tick(NOW + 60, dec("-100000000000000000000"));
+        assert_eq!(fired.len(), 2);
+        assert_eq!(fired[0].kind, HaltKind::DailyLoss);
+        assert_eq!(fired[1].kind, HaltKind::MaxDrawdown);
+        assert!(fired[0].detail.contains("failing closed"));
+        assert!(fired[1].detail.contains("failing closed"));
+        assert!(gov.is_daily_halted() && gov.is_drawdown_latched());
+        let exec = tick("dia", "PLUME", "10", NOW + 70);
+        let err = expect_reject(gov.pre_trade(
+            &intent("s1", Side::Buy, "10"),
+            &exec,
+            Decimal::ZERO,
+            100,
+        ));
+        assert_eq!(err.code, "governor_drawdown_halt");
     }
 }
