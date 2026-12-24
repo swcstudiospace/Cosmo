@@ -508,4 +508,11 @@ jobs:
           # Set only when the executing caller's pin differed from the
           # base branch's: the driver prints it on the verdict.
           MUSE_REVIEW_CONFIG_DRIFT: ${{ steps.reviewer.outputs.drift }}
-        run: bun ./.muse-reviewer/src/ship/muse-ci.ts
+        run: |
+          set -euo pipefail
+          # cwd is the PR tree. Without these flags Bun takes that tree's config into this step:
+          # bunfig.toml (a `preload` entry would run with every secret above), .env files and
+          # tsconfig.json (whose `paths` could redirect the driver's imports).
+          : > "$RUNNER_TEMP/bunfig.toml"
+          bun --config="$RUNNER_TEMP/bunfig.toml" --env-file=/dev/null --no-install \
+            --tsconfig-override="$GITHUB_WORKSPACE/.muse-reviewer/tsconfig.json" ./.muse-reviewer/src/ship/muse-ci.ts
