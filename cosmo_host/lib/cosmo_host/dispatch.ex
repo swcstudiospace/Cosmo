@@ -55,6 +55,7 @@ defmodule CosmoHost.Dispatch do
   """
 
   alias CosmoHost.Continuum.{Flow, Ledger}
+  alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
 
   @max_in_flight 3
@@ -199,7 +200,7 @@ defmodule CosmoHost.Dispatch do
     }
 
     with {:ok, prompt_xml} <- structure_prompt("dispatch", task, meta),
-         hash <- canonical_prompt_hash(prompt_xml),
+         {:ok, hash} <- canonical_prompt_hash_result(prompt_xml),
          record <- %{
            "dispatch_id" => dispatch_id,
            "correlation_id" => correlation,
@@ -261,8 +262,7 @@ defmodule CosmoHost.Dispatch do
            "async store-and-forward: the work order is recorded in the plane ledger (kanbanos_bridge.dispatches) and its events are on JetStream stream KANBANOS_BRIDGE (kb.event.>); the production bridge claims it asynchronously — dispatch does not wait for completion"
        }}
     else
-      {:error, reason} when is_binary(reason) -> {:error, "dispatch: " <> reason}
-      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
     end
   end
 
@@ -574,25 +574,939 @@ defmodule CosmoHost.Dispatch do
 
   @doc """
   Port of `canonical_prompt_hash`: SHA-256 over the C14N
-  canonical form of the structured prompt.
+  canonical form of the structured prompt. Returns
+  `{:ok, hash}` or `{:error, reason}` — a prompt that cannot be
+  canonicalised degrades to an error tuple, never a crash.
+
+  Tuple form alongside the pre-W4 bare `canonical_prompt_hash/1`,
+  which is unchanged: it still returns the bare hash binary and
+  raises `ArgumentError` on failure (`canonical_prompt_hash!/1`
+  aliases it). The hash *value* for a given prompt is unchanged
+  from the provider; new callers should prefer this tuple form
+  so a canonicalisation failure is an error tuple, not a raise.
+  `persist_and_publish/3` matches `{:ok, hash}`.
   """
-  def canonical_prompt_hash(xml_text) do
-    xml_text
-    |> canonicalize()
-    |> then(&:crypto.hash(:sha256, &1))
-    |> Base.encode16(case: :lower)
+  def canonical_prompt_hash_result(xml_text) do
+    case canonicalize_result(xml_text) do
+      {:ok, canonical} ->
+        {:ok, canonical |> then(&:crypto.hash(:sha256, &1)) |> Base.encode16(case: :lower)}
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   @doc """
   Canonical XML (C14N 1.0, without comments) for the hook
-  documents' subset: no namespaces, no DTD. Attributes sorted by
+  documents' subset: no namespaces, no DTD. Namespaced input is
+  outside that subset: the scanner runs without namespace
+  conformance, so qualified names render in their written
+  `prefix:local` form and xmlns declarations render as ordinary
+  attributes — a namespaced element therefore never collapses
+  onto its no-namespace namesake, but the result is not
+  provider-compatible C14N and its hash must not be expected to
+  match a real C14N implementation. Attributes sorted by
   name, empty elements expanded, CDATA rendered as escaped text,
-  text/attribute escaping per the C14N spec.
+  text/attribute escaping per the C14N spec. Returns
+  `{:ok, canonical}` or `{:error, reason}`.
+
+  Tuple form alongside the pre-W4 bare `canonicalize/1`, which
+  is unchanged: it still returns the bare canonical string and
+  raises `ArgumentError` on failure (`canonicalize!/1` aliases
+  it); see `canonical_prompt_hash_result/1` for the same note.
+  """
+  def canonicalize_result(xml_text) do
+    try do
+      case xmerl_scan_safe(xml_text) do
+        {:ok, element} -> {:ok, c14n_element(element)}
+        {:error, _} = error -> error
+      end
+    rescue
+      e ->
+        {:error,
+         "canonicalize failed: " <>
+           (Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500))}
+    catch
+      kind, reason ->
+        {:error, "canonicalize failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
+    end
+  end
+
+  # Pre-W4 bare-return contract restored: canonicalize/1 and
+  # canonical_prompt_hash/1 return the bare binary again, but
+  # failures now raise ArgumentError where pre-W4 xmerl failures
+  # escaped as exits (breaking for :exit-only catchers — see the
+  # @doc above). Tuple-returning callers use the new
+  # canonicalize_result/1 / canonical_prompt_hash_result/1.
+  @doc """
+  Bare canonical string (pre-W4 contract); raises ArgumentError on
+  failure. See `canonicalize_result/1` for the tuple form.
+
+  Breaking vs the pre-W4 behaviour: xmerl failures previously
+  escaped as Erlang `exit`s; they now raise `ArgumentError`.
+  Callers catching only `:exit` must rescue instead (new callers
+  should use `canonicalize_result/1` and avoid the raise).
   """
   def canonicalize(xml_text) do
-    {element, _rest} = :xmerl_scan.string(String.to_charlist(xml_text), quiet: true)
-    c14n_element(element)
+    case canonicalize_result(xml_text) do
+      {:ok, canonical} ->
+        canonical
+
+      {:error, reason} ->
+        detail =
+          reason
+          |> SafeText.reason()
+          |> String.replace_prefix("canonicalize failed: ", "")
+
+        raise ArgumentError, "canonicalize failed: #{detail}"
+    end
   end
+
+  @doc "Bare hash binary (pre-W4 contract); raises ArgumentError on failure. See `canonical_prompt_hash_result/1` for the tuple form."
+  def canonical_prompt_hash(xml_text) do
+    case canonical_prompt_hash_result(xml_text) do
+      {:ok, hash} ->
+        hash
+
+      {:error, reason} ->
+        detail =
+          reason
+          |> SafeText.reason()
+          |> String.replace_prefix("canonicalize failed: ", "")
+          |> String.replace_prefix("canonical_prompt_hash failed: ", "")
+
+        raise ArgumentError, "canonical_prompt_hash failed: #{detail}"
+    end
+  end
+
+  # Migration shims aliasing the bare contract above.
+  @doc "Bare-hash shim for `canonical_prompt_hash/1`: returns the hash, raises on failure."
+  def canonical_prompt_hash!(xml_text), do: canonical_prompt_hash(xml_text)
+
+  @doc "Bare-string shim for `canonicalize/1`: returns the canonical form, raises on failure."
+  def canonicalize!(xml_text), do: canonicalize(xml_text)
+
+  # Error reasons are sanitized/bounded by the shared
+  # CosmoHost.SafeText.reason/1 (binary reasons included).
+
+  @doc """
+  The tool-output envelope (superlean-deepening W4, design D4):
+  the same XML event envelope as dispatch events, rendered for a
+  kept tool's structured output — one envelope format for event
+  payloads and tool outputs alike. `payload` is the tool's
+  JSON-shaped result (or error) map. Returns `{:ok, xml}` or
+  `{:error, reason}`.
+  """
+  def xml_tool_envelope(tool, payload) do
+    # Validate representability explicitly BEFORE allocating an
+    # id/seq, so an unrepresentable tool/payload is a named
+    # refusal ({:error, _} naming the field/character), not an
+    # opaque parse_ok failure discovered downstream.
+    with {:ok, tool_name} <- tool_name(tool),
+         {:ok, tool_name} <- envelope_text(tool_name, "tool name"),
+         :ok <- check_tool_name_budget(tool_name),
+         {:ok, body} <- tool_payload_body(payload),
+         :ok <- check_envelope_budget(body, "tool payload"),
+         :ok <- check_value(body, "tool payload") do
+      # dispatch_id is strong-random (64-bit) per invocation — the
+      # cross-node dedup key. seq is monotonic within this node
+      # (System.unique_integer/1 with :monotonic never goes
+      # backwards and never repeats), so node-local consumers may
+      # order by it; across nodes/restarts only dispatch_id
+      # identifies an envelope. Render directly (F-31): the checks
+      # above are the only validation pass — re-entering
+      # xml_event_envelope/6 re-ran budget+check_value traversals.
+      dispatch_id = safe_tool_dispatch_id()
+      seq = System.unique_integer([:positive, :monotonic])
+      render_xml_envelope(dispatch_id, tool_name, "omega-host", seq, now_iso(), body)
+    end
+  end
+
+  @doc "True only when `xml` is exactly the document `xml_tool_envelope/2` renders for `payload` (or its documented note-fallback), opening tag included (F-9)."
+  def tool_envelope_xml?(xml, tool, payload)
+      when is_binary(xml) and is_binary(tool) and is_map(payload) do
+    try do
+      case event_inner(xml, tool) do
+        {:ok, inner} -> full_render?(inner, payload) or fallback_note_inner?(inner, payload)
+        :error -> false
+      end
+    rescue
+      _ -> false
+    catch
+      _, _ -> false
+    end
+  end
+
+  def tool_envelope_xml?(_xml, _tool, _payload), do: false
+
+  defp full_render?(inner, payload) do
+    case tool_payload_body(payload) do
+      {:ok, body} ->
+        check_envelope_budget(body, "tool payload") == :ok and
+          check_value(body, "tool payload") == :ok and inner == rendered_inner(body)
+
+      _ ->
+        false
+    end
+  end
+
+  defp rendered_inner(body) do
+    body
+    |> xml_fields()
+    |> Enum.map_join("", fn {name, v} -> xml_field(name, v) end)
+  end
+
+  defp event_inner(xml, tool) do
+    # Accept the envelope coordinates of both genuine renderers —
+    # xml_tool_envelope/2 (tool-…/omega-host) and xml_event_envelope/6
+    # (arbitrary dispatch_id/author/seq/ts, incl. empty nil-rendered
+    # text and zero/negative seq) — F-5: one format, two doors, so a
+    # genuine envelope from either is not rejected here. The class
+    # pin plus the exact inner-document pin in full_render?/1 and
+    # fallback_note_inner?/2 still reject forged markup: a header
+    # alone proves nothing, the whole body must match the render.
+    re =
+      ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="[^"]+" seq="-?[0-9]+" author="[^"]*" ts="[^"]*">/
+
+    suffix = "</event>"
+
+    case Regex.run(re, xml) do
+      [prefix] ->
+        if String.ends_with?(xml, suffix) and
+             byte_size(xml) >= byte_size(prefix) + byte_size(suffix) do
+          {:ok,
+           binary_part(
+             xml,
+             byte_size(prefix),
+             byte_size(xml) - byte_size(prefix) - byte_size(suffix)
+           )}
+        else
+          :error
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp fallback_note_inner?(inner, payload) do
+    case Regex.run(~r/<field name="note" type="string">(.*?)<\/field>/s, inner) do
+      [_, esc] ->
+        # Single-pass decode: sequential replaces can double-decode
+        # a forged "&amp;lt;" sequence (F-14).
+        entities = %{"lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'", "amp" => "&"}
+        note = Regex.replace(~r/&(lt|gt|quot|apos|amp);/, esc, fn _, e -> entities[e] end)
+
+        if String.starts_with?(note, "tool output could not be XML-rendered in full: ") and
+             is_boolean(payload["ok"]) and is_binary(payload["tool"]) do
+          # Exact renders only (F-14/F-5): the sorted tool/ok/note
+          # fallback from xml_tool_envelope/2, and the literal
+          # fallback KeptTools ships when even that fails (e.g. a
+          # control-char tool name envelope_text/2 refuses) — which
+          # omits the tool field and renders ok then note (the
+          # sorted note/ok order is also accepted as rendered).
+          inner ==
+            rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note}) or
+            inner == rendered_inner(%{"note" => note, "ok" => payload["ok"]}) or
+            inner == xml_field("ok", payload["ok"]) <> xml_field("note", note)
+        else
+          false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp tool_payload_body(payload) when is_map(payload) do
+    case top_level_plain(payload) do
+      {:ok, plain} -> {:ok, strip_top_xml_keys(plain)}
+      error -> error
+    end
+  end
+
+  defp tool_payload_body(payload),
+    do:
+      {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
+
+  # Strong-random ids must never crash the envelope door (F-3):
+  # fall back to a monotonic hex id if :crypto is unavailable.
+  defp safe_tool_dispatch_id do
+    "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+  rescue
+    _ -> "tool-" <> monotonic_hex()
+  catch
+    _, _ -> "tool-" <> monotonic_hex()
+  end
+
+  defp monotonic_hex do
+    System.unique_integer([:positive, :monotonic])
+    |> Integer.to_string(16)
+    |> String.downcase()
+    |> String.pad_leading(16, "0")
+  end
+
+  # to_string/1 raises Protocol.UndefinedError for terms without a
+  # String.Chars implementation (tuples, pids, ...); direct callers
+  # get the documented {:error, reason} instead of a raise.
+  defp tool_name(tool) when is_integer(tool) do
+    if integer_over_budget?(tool, 2000) do
+      {:error, "tool name is not representable as text: #{SafeText.bounded_inspect(tool)}"}
+    else
+      {:ok, Integer.to_string(tool)}
+    end
+  end
+
+  defp tool_name(tool) do
+    {:ok, to_string(tool)}
+  rescue
+    _ -> {:error, "tool name is not representable as text: #{SafeText.bounded_inspect(tool)}"}
+  end
+
+  # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
+  #
+  # Two defects met here: (1) xmerl_scan given Unicode codepoints
+  # (String.to_charlist/1) rejects every codepoint > 127 with a
+  # fatal wfc_Legal_Character error — the scanner must be fed
+  # UTF-8 *bytes* under an XML encoding declaration, which it then
+  # decodes itself; (2) xmerl failures are Erlang *exits*, which
+  # `rescue` does not catch — every call site goes through this
+  # wrapper's try/catch and degrades to `{:error, reason}`.
+  defp xmerl_scan_safe(xml_text), do: xmerl_scan_safe(xml_text, false)
+
+  # `allow_internal` (parse_ok/1 only, on internally generated,
+  # escaped documents): harmless internal entities are accepted as
+  # pre-W4, while external entities/DTDs stay refused and the
+  # fetch_fun backstop below still aborts any external fetch.
+  defp xmerl_scan_safe(xml_text, _allow_internal) when not is_binary(xml_text),
+    do: {:error, "xmerl scan failed: document is not text"}
+
+  defp xmerl_scan_safe(xml_text, allow_internal) when is_binary(xml_text) do
+    try do
+      with {:ok, transcoded, was_transcoded} <- transcode_to_utf8(xml_text),
+           stripped = String.replace_prefix(transcoded, <<0xEF, 0xBB, 0xBF>>, ""),
+           doc0 = if(was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped),
+           # Normalize FIRST (F-8): the exact bytes fed to
+           # :xmerl_scan are the bytes that pass both checks.
+           doc = normalize_xml_declaration(doc0),
+           :ok <- check_utf8_only(doc),
+           :ok <- check_no_external_entities(doc, allow_internal) do
+        # fetch_fun backstop: :xmerl_scan calls it for any external
+        # entity/DTD fetch. It must fail the scan, not degrade to
+        # an empty expansion (whose hash would silently differ
+        # from the provider's), so it exits — caught by the
+        # catch below as {:error, _}. The prolog check above
+        # refuses external entities before this point; this is
+        # the backstop for anything it misses. (The option is
+        # fetch_fun/2-arity — a fetch_file option does not exist
+        # in xmerl and makes initial_state/2 fail on every scan.)
+        {element, _rest} =
+          :xmerl_scan.string(
+            :binary.bin_to_list(doc),
+            quiet: true,
+            fetch_fun: fn uri, _state -> exit({:external_entity_forbidden, uri}) end
+          )
+
+        {:ok, element}
+      end
+    rescue
+      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
+    catch
+      :exit, reason -> {:error, "xmerl scan failed: #{SafeText.bounded_inspect(reason)}"}
+      kind, reason -> {:error, "xmerl scan failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
+    end
+  end
+
+  # Transcode UTF-16/32 documents to UTF-8 so valid non-UTF-8
+  # XML (previously accepted via the charlist path for its ASCII
+  # subset) canonicalises instead of being refused for its NUL
+  # bytes; the declared encoding is then rewritten to UTF-8 by
+  # rewrite_declared_encoding/1. Detection is by BOM, or — for
+  # BOM-less documents — by the XML spec's initial-markup pattern
+  # (00 3C is "<" in UTF-16BE, 3C 00 in UTF-16LE, and the 4-byte
+  # forms for UTF-32); Erlang's :utf16/:utf32 defaults are
+  # BOM-less big-endian, which is what the test vectors use.
+  # Anything else passes through (XML default encoding is UTF-8).
+  # BOM forms: strip the BOM bytes and decode with the BOM's own
+  # endianness. Passing the whole BOM'd binary to :utf32/:utf16
+  # (big-endian defaults) can leave a leading U+FEFF (or mis-decode
+  # the LE BOM), which String.trim_leading/1 does not strip, so
+  # normalize_xml_declaration/1 would treat the doc as
+  # declaration-less and prepend a declaration before the BOM char.
+  defp transcode_to_utf8(<<0x00, 0x00, 0xFE, 0xFF, rest::binary>>),
+    do: decode_unicode(rest, {:utf32, :big})
+
+  defp transcode_to_utf8(<<0xFF, 0xFE, 0x00, 0x00, rest::binary>>),
+    do: decode_unicode(rest, {:utf32, :little})
+
+  defp transcode_to_utf8(<<0xFE, 0xFF, rest::binary>>), do: decode_unicode(rest, {:utf16, :big})
+
+  defp transcode_to_utf8(<<0xFF, 0xFE, rest::binary>>),
+    do: decode_unicode(rest, {:utf16, :little})
+
+  defp transcode_to_utf8(<<0x00, 0x00, 0x00, 0x3C, _::binary>> = bin),
+    do: decode_unicode(bin, {:utf32, :big})
+
+  defp transcode_to_utf8(<<0x3C, 0x00, 0x00, 0x00, _::binary>> = bin),
+    do: decode_unicode(bin, {:utf32, :little})
+
+  defp transcode_to_utf8(<<0x00, 0x3C, _::binary>> = bin), do: decode_unicode(bin, {:utf16, :big})
+
+  defp transcode_to_utf8(<<0x3C, 0x00, _::binary>> = bin),
+    do: decode_unicode(bin, {:utf16, :little})
+
+  defp transcode_to_utf8(bin), do: {:ok, bin, false}
+
+  defp decode_unicode(bin, encoding) do
+    case :unicode.characters_to_binary(bin, encoding, :utf8) do
+      # Belt-and-braces: never hand downstream a leading U+FEFF.
+      utf8 when is_binary(utf8) ->
+        {:ok, String.replace_prefix(utf8, <<0xEF, 0xBB, 0xBF>>, ""), true}
+
+      _ ->
+        {:error, "xmerl scan failed: document is not valid #{encoding_name(encoding)}, forbidden"}
+    end
+  end
+
+  defp encoding_name({family, _endian}), do: encoding_name(family)
+  defp encoding_name(:utf16), do: "UTF-16"
+  defp encoding_name(:utf32), do: "UTF-32"
+
+  defp rewrite_declared_encoding(doc) do
+    trimmed = String.trim_leading(doc)
+
+    if xml_declaration?(trimmed) do
+      case xml_decl_split(trimmed) do
+        {decl, rest} ->
+          decl = ensure_xml_version(decl)
+
+          decl =
+            if Regex.match?(~r/encoding\s*=/i, decl) do
+              Regex.replace(~r/(encoding\s*=\s*["'])[^"']*(["'])/i, decl, "\\1UTF-8\\2")
+            else
+              # Insert before standalone (version, encoding, standalone
+              # order), mirroring normalize_xml_declaration/1 (F-37).
+              case standalone_insert_index(decl) do
+                nil ->
+                  decl <> ~s( encoding="UTF-8")
+
+                idx ->
+                  binary_part(decl, 0, idx) <>
+                    ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
+              end
+            end
+
+          decl <> "?>" <> rest
+
+        _ ->
+          doc
+      end
+    else
+      doc
+    end
+  end
+
+  # Strip a UTF-8 BOM, then make the declaration carry UTF-8: a
+  # declaration without encoding gains encoding="UTF-8", one with an
+  # explicit encoding is respected as-is, and a declaration-less doc
+  # gains a declaration. Leading whitespace before a declaration is
+  # dropped (a declaration is only valid at the very start).
+  # True only for a real XML declaration: `<?xml` followed by
+  # whitespace or `?>`. PIs such as `<?xml-stylesheet …?>` start
+  # with `<?xml` but are not declarations and must pass through
+  # untouched (a declaration is prepended before them instead).
+  defp xml_declaration?(text) do
+    case text do
+      "<?xml?>" <> _rest -> true
+      "<?xml" <> <<c, _rest::binary>> when c in [?\s, ?\t, ?\n, ?\r] -> true
+      _ -> false
+    end
+  end
+
+  # Split a declaration at the first "?>" outside quoted literals:
+  # a "?>" inside an encoding="..." value must not truncate the
+  # declaration (that desync let check_utf8_only see a shorter,
+  # different encoding than xmerl later decoded the prolog with).
+  defp xml_decl_split(text), do: decl_split_scan(text, text, 0, nil)
+
+  defp decl_split_scan(<<>>, _orig, _idx, _quote), do: nil
+
+  defp decl_split_scan(rest, orig, idx, nil) do
+    if binary_prefix?(rest, "?>") do
+      {binary_part(orig, 0, idx), binary_part(orig, idx + 2, byte_size(orig) - idx - 2)}
+    else
+      <<c, tail::binary>> = rest
+      decl_split_scan(tail, orig, idx + 1, if(c in [?', ?"], do: c, else: nil))
+    end
+  end
+
+  defp decl_split_scan(<<c, tail::binary>>, orig, idx, quote),
+    do: decl_split_scan(tail, orig, idx + 1, if(c == quote, do: nil, else: quote))
+
+  # Index of the whitespace before a standalone pseudo-attribute
+  # outside quoted literals, or nil (F-7).
+  defp standalone_insert_index(decl), do: standalone_scan(decl, decl, 0, nil)
+  defp standalone_scan(<<>>, _o, _i, _q), do: nil
+
+  defp standalone_scan(rest, orig, idx, nil) do
+    cond do
+      Regex.match?(~r/\A\s+standalone\b/i, rest) ->
+        idx
+
+      binary_prefix?(rest, "\"") ->
+        standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?")
+
+      binary_prefix?(rest, "'") ->
+        standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?')
+
+      true ->
+        standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, nil)
+    end
+  end
+
+  defp standalone_scan(<<c, tail::binary>>, orig, idx, q),
+    do: standalone_scan(tail, orig, idx + 1, if(c == q, do: nil, else: q))
+
+  # A bare <?xml?> declaration has no version pseudo-attribute:
+  # appending encoding alone (<?xml encoding="UTF-8"?>) is invalid
+  # XML xmerl rejects. Insert version="1.0" right after <?xml so
+  # the canonicalised declaration is valid (F-32).
+  defp ensure_xml_version(decl) do
+    if Regex.match?(~r/\sversion\s*=/i, decl) do
+      decl
+    else
+      binary_part(decl, 0, 5) <>
+        ~s( version="1.0") <> binary_part(decl, 5, byte_size(decl) - 5)
+    end
+  end
+
+  defp normalize_xml_declaration(doc) do
+    trimmed = String.trim_leading(doc)
+
+    if xml_declaration?(trimmed) do
+      case xml_decl_split(trimmed) do
+        {decl, rest} ->
+          decl = ensure_xml_version(decl)
+
+          if Regex.match?(~r/encoding\s*=/i, decl) do
+            # xmerl only recognises "utf-8"; a declared "utf8" is
+            # accepted by check_utf8_only/1 but would otherwise be
+            # mis-decoded (latin1/default) downstream, changing the
+            # canonical form/hash. Normalise it before scanning.
+            decl =
+              Regex.replace(
+                ~r/(encoding\s*=\s*)(["'])\s*(?:utf-8|utf8)\s*\2/i,
+                decl,
+                "\\1\\2UTF-8\\2"
+              )
+
+            decl <> "?>" <> rest
+          else
+            # XML declaration order is version, encoding, standalone:
+            # insert before standalone when present, not after it.
+            # Only a standalone keyword OUTSIDE quoted literals counts
+            # (F-7): one inside a quoted value must not corrupt the decl.
+            decl =
+              case standalone_insert_index(decl) do
+                nil ->
+                  decl <> ~s( encoding="UTF-8")
+
+                idx ->
+                  binary_part(decl, 0, idx) <>
+                    ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
+              end
+
+            decl <> "?>" <> rest
+          end
+
+        _ ->
+          trimmed
+      end
+    else
+      ~s(<?xml version="1.0" encoding="UTF-8"?>) <> trimmed
+    end
+  end
+
+  # Refuse entities/DTD in the prolog (before the root element, so
+  # CDATA/comment text in the body cannot false-positive). Walk the
+  # prolog token by token — skipping comments/PIs wholesale so
+  # markup-like text inside them cannot hide a following DOCTYPE —
+  # and collect only declaration markup for the check. Any ENTITY
+  # declaration is refused (internal ones expand under :xmerl_scan
+  # with no fetch_fun backstop: billion-laughs), as is a DOCTYPE
+  # naming an external DTD.
+  # Only UTF-8 (ASCII-compatible) inputs: a UTF-16/32 document has
+  # no ASCII "<!ENTITY" bytes for the prolog check to see, yet
+  # xmerl would decode it under its declared encoding and expand
+  # entities. Reject NUL bytes (UTF-16/32 encodings of ASCII),
+  # invalid UTF-8, and any non-UTF-8 declared encoding.
+  defp check_utf8_only(doc) do
+    cond do
+      String.contains?(doc, <<0>>) ->
+        {:error,
+         "xmerl scan failed: document contains NUL byte (possible non-UTF-8 encoding), forbidden"}
+
+      # String.valid?/1 accepts CESU-8 lone surrogates; they are not
+      # Unicode scalars, not XML 1.0 chars, and not JSON-encodable,
+      # so refuse them here (before any Regex/string surgery on the
+      # declaration) under the same UTF-8 refusal.
+      not String.valid?(doc) or contains_surrogate?(doc) ->
+        {:error, "xmerl scan failed: document is not valid UTF-8, forbidden"}
+
+      true ->
+        encoding =
+          doc
+          |> String.trim_leading()
+          |> then(fn trimmed ->
+            if xml_declaration?(trimmed) do
+              # Only the declaration itself (up to "?>"): an
+              # encoding="..." later in the body is not a declaration.
+              case xml_decl_split(trimmed) do
+                {decl, _rest} ->
+                  case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, decl) do
+                    [_, enc] -> enc |> String.trim() |> String.downcase()
+                    _ -> nil
+                  end
+
+                nil ->
+                  nil
+              end
+            end
+          end)
+
+        if encoding in [nil, "utf-8", "utf8"] do
+          :ok
+        else
+          # The encoding capture is attacker-controlled text from
+          # the declaration: bound and sanitize it before it is
+          # interpolated into the error (F-4), like every other
+          # error this module returns.
+          shown = encoding |> SafeText.sanitize_binary() |> String.slice(0, 64)
+          {:error, "xmerl scan failed: declared encoding #{shown} is not UTF-8, forbidden"}
+        end
+    end
+  end
+
+  # No regex-stripping of the collected declarations: stripping
+  # comment/PI-like spans without respecting quoted literals lets
+  # an ATTLIST default containing "<!--" hide following ENTITY
+  # declarations (billion-laughs). Strict mode refuses any DOCTYPE
+  # or ENTITY; allow_internal refuses only external ones.
+  # Strict for every caller, including parse_ok/1: internal
+  # entities have no fetch_fun backstop (billion-laughs would
+  # expand inside xmerl), so allow_internal no longer relaxes
+  # anything. Internally generated envelopes carry no DOCTYPE.
+  defp check_no_external_entities(doc, _allow_internal) do
+    declarations = prolog_declarations(doc)
+
+    # Refuse only dangerous declarations: any ENTITY, a DOCTYPE
+    # naming an external DTD (SYSTEM/PUBLIC), or a DOCTYPE whose
+    # internal subset carries anything beyond inert ELEMENT/
+    # ATTLIST/NOTATION declarations (F-6: entity-free subsets are
+    # legitimate DTD content and xmerl expands nothing in them —
+    # no ENTITY can be declared, and the whole-declaration scans
+    # below still catch ENTITY, SYSTEM/PUBLIC and parameter-entity
+    # references anywhere inside the subset). A plain
+    # "<!DOCTYPE prompt>" with no subset/external DTD is the
+    # harmless pre-W4 canonicalize/1 contract and passes — xmerl
+    # canonicalised it before W4. Whitespace-split keywords
+    # ("<!\nENTITY …>") are collected whole and matched with \s*.
+    forbidden =
+      Enum.any?(declarations, &dangerous_declaration?/1) or epilog_declaration?(doc)
+
+    if forbidden, do: {:error, "xmerl scan failed: external entity forbidden"}, else: :ok
+  end
+
+  defp dangerous_declaration?(decl) do
+    # Match on the declaration with quoted literals removed: a
+    # ">" (or "[") inside quotes must not stop the SYSTEM/PUBLIC
+    # or subset scan short (`[^>]`/`[^>\[]` were quote-fragile),
+    # and a SYSTEM/"[" inside a quoted literal is not a keyword.
+    stripped = strip_quoted_literals(decl)
+
+    # Raw-declaration checks first (F-9): a quote-stripping mismatch
+    # with xmerl tokenisation (unterminated/apostrophe quotes) must
+    # not hide ENTITY/SYSTEM/"[" from the stripped scan. Any such
+    # keyword in the raw declaration refuses, fail-closed.
+    # Any internal subset is refused (F-17): even entity-free
+    # ATTLIST defaults let xmerl inject attributes absent from
+    # the document, changing the canonical form/hash without
+    # visible content change. A "[" inside a quoted literal was
+    # removed by strip_quoted_literals/1, so it cannot
+    # false-positive here.
+    Regex.match?(~r/<!\s*ENTITY\b/is, decl) or
+      Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, decl) or
+      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, decl) or
+      Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
+      Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
+      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, stripped) or
+      Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, stripped) or
+      Regex.match?(~r/<\!\[[\s]*(?:INCLUDE|IGNORE)\b/is, stripped)
+  end
+
+  defp strip_quoted_literals(binary), do: strip_quoted_literals(binary, nil, [])
+
+  defp strip_quoted_literals(<<>>, _quote, acc),
+    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp strip_quoted_literals(<<c, tail::binary>>, nil, acc) when c in [?', ?"],
+    do: strip_quoted_literals(tail, c, [c | acc])
+
+  defp strip_quoted_literals(<<c, tail::binary>>, quote, acc) when not is_nil(quote) do
+    if c == quote,
+      do: strip_quoted_literals(tail, nil, [c | acc]),
+      else: strip_quoted_literals(tail, quote, acc)
+  end
+
+  defp strip_quoted_literals(<<c, tail::binary>>, nil, acc),
+    do: strip_quoted_literals(tail, nil, [c | acc])
+
+  # The prolog walk stops at the root element, but :xmerl_scan
+  # tolerates trailing markup after the root (it returns the root
+  # and the rest), so a DOCTYPE/ENTITY in the epilog would slip a
+  # prolog-only check. Scan the whole document with CDATA sections
+  # and comments removed (their text is data, not declarations —
+  # a CDATA lookalike must pass); a raw "<" cannot appear in text
+  # or attribute values in well-formed XML, so any remaining
+  # DOCTYPE/ENTITY opener is a real declaration.
+  defp epilog_declaration?(doc), do: epilog_scan(doc)
+
+  # Left-to-right token walk: skip whichever of comment / CDATA /
+  # PI opens first to its own close, so an opener inside another
+  # construct is text, not a token (regex stripping CDATA-first
+  # let a CDATA opener inside a comment swallow a real DOCTYPE
+  # up to a later CDATA close). Fail closed on unterminated tokens.
+  defp epilog_scan(rest) do
+    case :binary.match(rest, "<") do
+      :nomatch ->
+        false
+
+      {idx, _len} ->
+        tail = binary_part(rest, idx, byte_size(rest) - idx)
+
+        cond do
+          binary_prefix?(tail, "<!--") ->
+            skip_epilog(tail, "-->")
+
+          binary_prefix?(tail, "<![CDATA[") ->
+            skip_epilog(tail, "]]>")
+
+          binary_prefix?(tail, "<?") ->
+            skip_epilog(tail, "?>")
+
+          binary_prefix?(tail, "<!") ->
+            case declaration_end(tail) do
+              nil ->
+                true
+
+              len ->
+                decl = binary_part(tail, 0, len)
+
+                dangerous_declaration?(decl) or
+                  epilog_scan(binary_part(tail, len, byte_size(tail) - len))
+            end
+
+          true ->
+            # A tag: skip to its ">" outside quoted attribute
+            # values, so a "<?" (or "<!") inside an attribute
+            # value cannot swallow a following real declaration
+            # into a PI skip.
+            case tag_end(tail) do
+              # Unterminated tag is malformed XML, not a hidden
+              # declaration (F-35): let xmerl refuse it as a parse
+              # error instead of mislabelling it external-entity.
+              nil -> false
+              len -> epilog_scan(binary_part(tail, len, byte_size(tail) - len))
+            end
+        end
+    end
+  end
+
+  defp skip_epilog(tail, close) do
+    case skip_to(tail, close) do
+      {:ok, next} -> epilog_scan(next)
+      # Unterminated comment/CDATA/PI is malformed XML (F-35), not a
+      # hidden declaration: xmerl refuses it as a parse error.
+      :unterminated -> false
+    end
+  end
+
+  defp tag_end(binary), do: tag_end(binary, 0, nil)
+  defp tag_end(<<>>, _idx, _quote), do: nil
+
+  defp tag_end(<<c, tail::binary>>, idx, nil) when c in [?', ?"],
+    do: tag_end(tail, idx + 1, c)
+
+  defp tag_end(<<c, tail::binary>>, idx, quote) when not is_nil(quote) do
+    if c == quote, do: tag_end(tail, idx + 1, nil), else: tag_end(tail, idx + 1, quote)
+  end
+
+  defp tag_end(<<c, _tail::binary>>, idx, nil) when c == ?>, do: idx + 1
+  defp tag_end(<<_c, tail::binary>>, idx, nil), do: tag_end(tail, idx + 1, nil)
+
+  defp prolog_declarations(doc), do: prolog_declarations(doc, [])
+
+  defp prolog_declarations(rest, acc) do
+    trimmed = String.trim_leading(rest)
+
+    cond do
+      trimmed == "" ->
+        Enum.reverse(acc)
+
+      binary_prefix?(trimmed, "<?") ->
+        case skip_to(trimmed, "?>") do
+          {:ok, tail} -> prolog_declarations(tail, acc)
+          # Fail closed: an unterminated prolog token must not
+          # stop collection and let the check pass. The sentinel
+          # reuses the ENTITY refusal in check_no_external_entities/1.
+          :unterminated -> Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
+        end
+
+      binary_prefix?(trimmed, "<!--") ->
+        case skip_to(trimmed, "-->") do
+          {:ok, tail} -> prolog_declarations(tail, acc)
+          :unterminated -> Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
+        end
+
+      binary_prefix_ci?(trimmed, "<!DOCTYPE") or binary_prefix?(trimmed, "<!") ->
+        case declaration_end(trimmed) do
+          nil ->
+            Enum.reverse(["<!ENTITY unterminated-prolog>" | acc])
+
+          len ->
+            prolog_declarations(binary_part(trimmed, len, byte_size(trimmed) - len), [
+              binary_part(trimmed, 0, len) | acc
+            ])
+        end
+
+      binary_prefix?(trimmed, "<") ->
+        Enum.reverse(acc)
+
+      true ->
+        case :binary.match(trimmed, "<") do
+          :nomatch ->
+            Enum.reverse(acc)
+
+          {idx, _len} ->
+            prolog_declarations(binary_part(trimmed, idx, byte_size(trimmed) - idx), acc)
+        end
+    end
+  end
+
+  defp binary_prefix?(binary, prefix) do
+    byte_size(binary) >= byte_size(prefix) and binary_part(binary, 0, byte_size(prefix)) == prefix
+  end
+
+  # ASCII-only case-insensitive prefix compare: slicing 9 bytes and
+  # downcasing can cut a multi-byte codepoint (e.g. "<!é…") in half
+  # and String.downcase/1 raises on the invalid UTF-8 slice.
+  defp binary_prefix_ci?(binary, prefix) do
+    byte_size(binary) >= byte_size(prefix) and
+      ascii_prefix_ci?(binary_part(binary, 0, byte_size(prefix)), prefix)
+  end
+
+  defp ascii_prefix_ci?(<<>>, <<>>), do: true
+
+  defp ascii_prefix_ci?(<<a, rest_a::binary>>, <<b, rest_b::binary>>),
+    do: ascii_downcase_byte(a) == ascii_downcase_byte(b) and ascii_prefix_ci?(rest_a, rest_b)
+
+  defp ascii_downcase_byte(c) when c in ?A..?Z, do: c + 32
+  defp ascii_downcase_byte(c), do: c
+
+  defp skip_to(binary, delimiter) do
+    case :binary.match(binary, delimiter) do
+      :nomatch ->
+        :unterminated
+
+      {idx, _len} ->
+        {:ok,
+         binary_part(
+           binary,
+           idx + byte_size(delimiter),
+           byte_size(binary) - idx - byte_size(delimiter)
+         )}
+    end
+  end
+
+  # Length (bytes) of a `<!...>` declaration, honouring quoted
+  # strings and a bracketed internal subset (comments/PIs inside
+  # the subset are skipped so `>`/`]` in them cannot end it early).
+  defp declaration_end(binary), do: declaration_end(binary, 0, 0, nil)
+
+  defp declaration_end(<<>>, _idx, _depth, _quote), do: nil
+
+  defp declaration_end(rest, idx, depth, quote) do
+    cond do
+      is_nil(quote) and binary_prefix?(rest, "<!--") ->
+        case skip_to(rest, "-->") do
+          {:ok, tail} ->
+            declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
+
+          :unterminated ->
+            nil
+        end
+
+      is_nil(quote) and binary_prefix?(rest, "<?") ->
+        case skip_to(rest, "?>") do
+          {:ok, tail} ->
+            declaration_end(tail, idx + byte_size(rest) - byte_size(tail), depth, nil)
+
+          :unterminated ->
+            nil
+        end
+
+      true ->
+        <<c, tail::binary>> = rest
+
+        cond do
+          not is_nil(quote) and c == quote -> declaration_end(tail, idx + 1, depth, nil)
+          not is_nil(quote) -> declaration_end(tail, idx + 1, depth, quote)
+          c in [?', ?"] -> declaration_end(tail, idx + 1, depth, c)
+          c == ?[ -> declaration_end(tail, idx + 1, depth + 1, nil)
+          c == ?] -> declaration_end(tail, idx + 1, max(depth - 1, 0), nil)
+          c == ?> and depth == 0 -> idx + 1
+          true -> declaration_end(tail, idx + 1, depth, nil)
+        end
+    end
+  end
+
+  # Qualified name for C14N: retain namespace distinction so
+  # ns:a vs a / ns1:a vs ns2:a never collapse to same canonical form.
+  defp qualified_name(name) when is_atom(name), do: Atom.to_string(name)
+  defp qualified_name(name) when is_binary(name), do: SafeText.sanitize_binary(name)
+
+  defp qualified_name(name) when is_list(name),
+    do: name |> to_string() |> SafeText.sanitize_binary()
+
+  defp qualified_name({uri, local}) do
+    uri_s = qname_component(uri)
+    local_s = qname_component(local)
+    if uri_s == "", do: local_s, else: if(local_s == "", do: uri_s, else: "{#{uri_s}}#{local_s}")
+  end
+
+  defp qualified_name({uri, local, prefix}) do
+    uri_s = qname_component(uri)
+    p = qname_component(prefix)
+    l = qname_component(local)
+
+    cond do
+      p == "" -> qualified_name({uri, local})
+      uri_s == "" -> "#{p}:#{l}"
+      true -> "{#{uri_s}}#{p}:#{l}"
+    end
+  end
+
+  defp qualified_name(name) when is_tuple(name),
+    do: name |> Tuple.to_list() |> Enum.map(&qualified_name/1) |> Enum.join(":")
+
+  defp qualified_name(name), do: SafeText.bounded_inspect(name)
+
+  defp qname_component(nil), do: ""
+  defp qname_component(c) when is_atom(c), do: Atom.to_string(c)
+  defp qname_component(c) when is_binary(c), do: SafeText.sanitize_binary(c)
+  defp qname_component(c) when is_list(c), do: c |> to_string() |> SafeText.sanitize_binary()
+  defp qname_component(c) when is_integer(c), do: Integer.to_string(c)
+  defp qname_component(c), do: SafeText.bounded_inspect(c)
 
   defp c14n_element(
          {:xmlElement, name, _exp, _nsinfo, _ns, _parents, _pos, attrs, content, _lang, _base,
@@ -601,13 +1515,14 @@ defmodule CosmoHost.Dispatch do
     attr_s =
       attrs
       |> Enum.map(fn {:xmlAttribute, aname, _e, _nsi, _ns, _p, _pos, _vs, value, _norm} ->
-        {Atom.to_string(aname), value |> to_string()}
+        {qualified_name(aname), value |> to_string()}
       end)
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map_join("", fn {k, v} -> ~s( #{k}="#{c14n_attr(v)}") end)
 
     inner = Enum.map_join(content, "", &c14n_node/1)
-    "<#{name}#{attr_s}>#{inner}</#{name}>"
+    lname = qualified_name(name)
+    "<#{lname}#{attr_s}>#{inner}</#{lname}>"
   end
 
   defp c14n_node({:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el), do: c14n_element(el)
@@ -637,22 +1552,41 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp parse_back_raw(doc) do
-    {element, _rest} = :xmerl_scan.string(String.to_charlist(doc), quiet: true)
-    {:ok, element |> find_raw() |> raw_text()}
-  rescue
-    e -> {:error, Exception.message(e)}
+    try do
+      case xmerl_scan_safe(doc) do
+        {:ok, element} ->
+          case find_raw(element) do
+            # Pre-W4 contract: no <raw> is {:ok, nil}. build_dispatch_prompt/3
+            # still rejects it via its {:ok, ^raw} match.
+            nil -> {:ok, nil}
+            content -> {:ok, raw_text(content)}
+          end
+
+        {:error, _} = error ->
+          error
+      end
+    rescue
+      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
+    catch
+      kind, reason ->
+        {:error, "raw extraction failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
+    end
   end
 
-  defp find_raw({:xmlElement, :raw, _, _, _, _, _, _, content, _, _, _}), do: content
-
-  defp find_raw({:xmlElement, _, _, _, _, _, _, _, content, _, _, _}) do
-    Enum.find_value(content, fn
-      {:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el -> find_raw(el)
-      _ -> nil
-    end)
+  defp find_raw({:xmlElement, name, _, _, _, _, _, _, content, _, _, _}) do
+    # Same canonical form as c14n_element/1 (F-3): only a bare,
+    # un-namespaced <raw> counts — <ns:raw> is a distinct element.
+    if qualified_name(name) == "raw" do
+      content
+    else
+      Enum.find_value(content, fn
+        {:xmlElement, _, _, _, _, _, _, _, _, _, _, _} = el -> find_raw(el)
+        _ -> nil
+      end)
+    end
   end
 
-  defp raw_text(nil), do: nil
+  defp find_raw(_other), do: nil
 
   defp raw_text(content) when is_list(content) do
     Enum.map_join(content, "", fn
@@ -661,44 +1595,180 @@ defmodule CosmoHost.Dispatch do
     end)
   end
 
+  # Depth/node budget for envelope validation and rendering,
+  # mirroring KeptTools.jsonable/1: a direct caller passing a
+  # shared-DAG payload (%{"a" => x, "b" => x} nested repeatedly)
+  # must hit this cap in check_value/2 instead of expanding
+  # exponentially in traversal and rendering.
+  # 101, not 100: xml_tool_envelope/2 wraps the result under a
+  # "result" key, so a result nested 100 levels deep (the maximum
+  # KeptTools.jsonable/1 produces, leaf at depth 100) is charged at
+  # depth 101 — the same bound strict_json_node/3 allows (F-6).
+  @xml_max_depth 101
+  @xml_max_nodes 100_000
+  # Cumulative rendered-byte ceiling (F-3): binaries charge their
+  # byte_size (not 1 node), so a payload of huge binaries is
+  # refused here instead of being materialised in full into the
+  # XML twin (and, via KeptTools, the JSON body).
+  @xml_max_bytes 16_000_000
+
   @doc """
   Port of `xml_event_envelope`: the mechanical XML rendering of
   one event payload — keys sorted, values typed, objects nested,
   arrays as items. Parse-verified before return.
   """
-  def xml_event_envelope(dispatch_id, class, author, seq, ts, payload) do
-    body = Map.delete(payload, "xml")
+  def xml_event_envelope(dispatch_id, class, author, seq, ts, payload)
+      when is_map(payload) do
+    # Top-level structs convert like nested ones (F-28): temporals
+    # render as their string form, other structs as plain fields
+    # (forged non-atom __struct__ dropped by struct_plain_map/1).
+    # Only the top-level "xml" is dropped (pre-W4): the strip is a
+    # shallow Map.delete/2, so it is safe before the budget check,
+    # and nested "xml" fields render in both twins. No deep
+    # pre-walk runs ahead of check_envelope_budget/2.
+    with {:ok, body} <- top_level_plain(payload) do
+      body = strip_top_xml_keys(body)
 
-    with :ok <- check_value(body, "event payload") do
-      inner =
-        body
-        |> Map.keys()
-        |> Enum.sort_by(&to_string/1)
-        |> Enum.map_join("", fn k -> xml_field(to_string(k), body[k]) end)
-
-      doc =
-        ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
-          inner <> "</event>"
-
-      case parse_ok(doc) do
-        :ok -> {:ok, doc}
-        {:error, reason} -> {:error, "event envelope does not parse: #{reason}"}
+      with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
+           {:ok, class} <- envelope_text(class, "event class"),
+           {:ok, author} <- envelope_text(author, "event author"),
+           {:ok, ts} <- envelope_text(ts, "event ts"),
+           {:ok, seq} <- envelope_seq(seq),
+           :ok <- check_envelope_budget(body, "event payload"),
+           :ok <- check_value(body, "event payload") do
+        render_xml_envelope(dispatch_id, class, author, seq, ts, body)
       end
     end
   end
 
+  def xml_event_envelope(_dispatch_id, _class, _author, _seq, _ts, payload) do
+    {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
+  end
+
+  # Shared render for both envelope doors: callers have already
+  # run the single budget+representability validation pass (F-31).
+  defp render_xml_envelope(dispatch_id, class, author, seq, ts, body) do
+    inner =
+      body
+      |> xml_fields()
+      |> Enum.map_join("", fn {name, v} -> xml_field(name, v) end)
+
+    doc =
+      ~s(<event class="#{xattr(class)}" dispatch_id="#{xattr(dispatch_id)}" seq="#{seq}" author="#{xattr(author)}" ts="#{xattr(ts)}">) <>
+        inner <> "</event>"
+
+    # Post-render cap (F-5/F-6): never feed an over-budget document
+    # to :xmerl_scan, and never return one — an accepted envelope's
+    # rendered xml must itself fit @xml_max_bytes (the cap
+    # KeptTools.ok_envelope?/1 applies), markup overhead included.
+    if byte_size(doc) > @xml_max_bytes do
+      {:error, "event envelope exceeds the XML envelope byte budget (#{@xml_max_bytes} bytes)"}
+    else
+      parse_rendered(doc)
+    end
+  end
+
+  defp parse_rendered(doc) do
+    case parse_ok(doc) do
+      :ok -> {:ok, doc}
+      {:error, reason} -> {:error, "event envelope does not parse: #{reason}"}
+    end
+  end
+
+  defp envelope_text(value, what) when is_binary(value) do
+    cond do
+      attr_escaped_byte_size(value) > @xml_max_bytes ->
+        {:error, "#{what} exceeds the XML envelope byte budget (#{@xml_max_bytes} bytes)"}
+
+      true ->
+        case check_representable(value, what) do
+          :ok -> {:ok, value}
+          error -> error
+        end
+    end
+  end
+
+  # nil renders empty (pre-W4 to_string(nil) == ""), not "nil".
+  defp envelope_text(nil, what), do: envelope_text("", what)
+
+  defp envelope_text(value, what) when is_atom(value),
+    do: envelope_text(Atom.to_string(value), what)
+
+  defp envelope_text(value, what) when is_integer(value) do
+    if integer_over_budget?(value, 2000) do
+      {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+    else
+      envelope_text(Integer.to_string(value), what)
+    end
+  end
+
+  defp envelope_text(%_{} = value, what) do
+    case safe_chars_text(value) do
+      nil -> {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+      text -> envelope_text(text, what)
+    end
+  end
+
+  defp envelope_text(value, what),
+    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
+  defp envelope_seq(seq) when is_integer(seq) do
+    if integer_over_budget?(seq, 2000) do
+      {:error, "event seq is not representable as text: #{SafeText.bounded_inspect(seq)}"}
+    else
+      {:ok, Integer.to_string(seq)}
+    end
+  end
+
+  defp envelope_seq(seq),
+    do: {:error, "event seq is not representable as text: #{SafeText.bounded_inspect(seq)}"}
+
+  # Only called on internally generated, escaped documents
+  # (xml_event_envelope/6), which carry no DOCTYPE/ENTITY. Strict
+  # mode still applies: a future caller passing attacker text
+  # here must not get internal-entity expansion (no fetch backstop).
   defp parse_ok(doc) do
-    :xmerl_scan.string(String.to_charlist(doc), quiet: true)
-    :ok
+    try do
+      case xmerl_scan_safe(doc, false) do
+        {:ok, _element} -> :ok
+        {:error, _} = error -> error
+      end
+    rescue
+      e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
+    catch
+      kind, reason -> {:error, "xmerl scan failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
+    end
+  end
+
+  # to_string/1 raises for terms without String.Chars (tuples,
+  # pids, a raising implementation): the render fallback must
+  # never crash the envelope door (F-13).
+  defp fallback_text(value) do
+    to_string(value)
   rescue
-    e -> {:error, Exception.message(e)}
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
   end
 
   defp xml_field(name, value) when is_boolean(value),
     do: ~s(<field name="#{xattr(name)}" type="boolean">#{value}</field>)
 
-  defp xml_field(name, value) when is_integer(value),
-    do: ~s(<field name="#{xattr(name)}" type="number">#{value}</field>)
+  defp xml_field(name, %_{} = value) do
+    if temporal_struct?(value) do
+      ~s(<field name="#{xattr(name)}" type="string">#{xesc(safe_chars_text(value) || "")}</field>)
+    else
+      xml_field(name, struct_plain_map(value))
+    end
+  end
+
+  defp xml_field(name, value) when is_integer(value) do
+    if integer_over_budget?(value, @xml_max_bytes) do
+      ~s(<field name="#{xattr(name)}" type="string">...</field>)
+    else
+      ~s(<field name="#{xattr(name)}" type="number">#{Integer.to_string(value)}</field>)
+    end
+  end
 
   defp xml_field(name, value) when is_float(value),
     do: ~s(<field name="#{xattr(name)}" type="number">#{float_repr(value)}</field>)
@@ -708,9 +1778,8 @@ defmodule CosmoHost.Dispatch do
   defp xml_field(name, value) when is_map(value) do
     inner =
       value
-      |> Map.keys()
-      |> Enum.sort_by(&to_string/1)
-      |> Enum.map_join("", fn k -> xml_field(to_string(k), value[k]) end)
+      |> xml_fields()
+      |> Enum.map_join("", fn {n, v} -> xml_field(n, v) end)
 
     ~s(<field name="#{xattr(name)}" type="object">#{inner}</field>)
   end
@@ -721,10 +1790,25 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp xml_field(name, value),
-    do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(to_string(value))}</field>)
+    do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(fallback_text(value))}</field>)
+
+  defp xml_item(%_{} = value) do
+    if temporal_struct?(value) do
+      ~s(<item type="string">#{xesc(safe_chars_text(value) || "")}</item>)
+    else
+      xml_item(struct_plain_map(value))
+    end
+  end
 
   defp xml_item(value) when is_boolean(value), do: ~s(<item type="boolean">#{value}</item>)
-  defp xml_item(value) when is_integer(value), do: ~s(<item type="number">#{value}</item>)
+
+  defp xml_item(value) when is_integer(value) do
+    if integer_over_budget?(value, @xml_max_bytes) do
+      ~s(<item type="string">...</item>)
+    else
+      ~s(<item type="number">#{Integer.to_string(value)}</item>)
+    end
+  end
 
   defp xml_item(value) when is_float(value),
     do: ~s(<item type="number">#{float_repr(value)}</item>)
@@ -734,9 +1818,8 @@ defmodule CosmoHost.Dispatch do
   defp xml_item(value) when is_map(value) do
     inner =
       value
-      |> Map.keys()
-      |> Enum.sort_by(&to_string/1)
-      |> Enum.map_join("", fn k -> xml_field(to_string(k), value[k]) end)
+      |> xml_fields()
+      |> Enum.map_join("", fn {n, v} -> xml_field(n, v) end)
 
     ~s(<item type="object">#{inner}</item>)
   end
@@ -746,7 +1829,62 @@ defmodule CosmoHost.Dispatch do
     ~s(<item type="array">#{inner}</item>)
   end
 
-  defp xml_item(value), do: ~s(<item type="string">#{xesc(to_string(value))}</item>)
+  defp xml_item(value), do: ~s(<item type="string">#{xesc(fallback_text(value))}</item>)
+
+  # Sorted {unique_name, value} entries (F-7): colliding canonical
+  # names (0.0/-0.0, :a/"a", 1/"1") suffix #2… like KeptTools, so
+  # the XML twin stays unambiguous and matches the JSON twin.
+  defp xml_fields(value) do
+    keys = Map.keys(value)
+    reserved = MapSet.new(keys, &field_name/1)
+
+    {entries, _seen} =
+      keys
+      |> Enum.sort_by(&field_name/1)
+      |> Enum.reduce({[], MapSet.new()}, fn k, {acc, seen} ->
+        name = unique_field_name(field_name(k), seen, reserved)
+        {[{name, value[k]} | acc], MapSet.put(seen, name)}
+      end)
+
+    Enum.reverse(entries)
+  end
+
+  defp unique_field_name(name, seen, reserved) do
+    if MapSet.member?(seen, name),
+      do: unique_field_name(name, seen, reserved, 2),
+      else: name
+  end
+
+  defp unique_field_name(name, seen, reserved, n) do
+    candidate = name <> "#" <> Integer.to_string(n)
+
+    if MapSet.member?(seen, candidate) or MapSet.member?(reserved, candidate),
+      do: unique_field_name(name, seen, reserved, n + 1),
+      else: candidate
+  end
+
+  defp field_name(k) when is_binary(k), do: k
+  defp field_name(k) when is_atom(k), do: Atom.to_string(k)
+
+  defp field_name(k) when is_integer(k),
+    do: if(integer_over_budget?(k, 2000), do: "...", else: Integer.to_string(k))
+
+  # Mirror KeptTools.jsonable_key/1: -0.0 canonicalises to "0.0"
+  # so the XML and JSON twins render the same key identically.
+  defp field_name(k) when is_float(k) do
+    <<_s::1, exp::11, _f::52>> = <<k::float>>
+
+    cond do
+      exp == 2047 -> inspect(k)
+      k == 0.0 -> "0.0"
+      true -> to_string(k)
+    end
+  end
+
+  defp field_name(k) when is_list(k),
+    do: if(charlist_string?(k), do: List.to_string(k), else: SafeText.bounded_inspect(k))
+
+  defp field_name(k), do: SafeText.bounded_inspect(k)
 
   # Python repr() of a float: shortest round-trip decimal.
   defp float_repr(value) do
@@ -808,43 +1946,559 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp check_representable(text, what) do
-    text
-    |> String.codepoints()
-    |> Enum.with_index()
-    |> Enum.reduce_while(:ok, fn {ch, i}, :ok ->
-      <<o::utf8>> = ch
+    cond do
+      not is_binary(text) ->
+        {:error, "#{what} is not text, which XML 1.0 cannot represent"}
 
-      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF] do
-        {:halt,
-         {:error,
-          "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}}
-      else
-        {:cont, :ok}
+      not String.valid?(text) ->
+        {:error, "#{what} is not valid UTF-8, which XML 1.0 cannot represent"}
+
+      true ->
+        check_representable_chars(text, what)
+    end
+  end
+
+  # Byte-wise decode by arithmetic, never `String.codepoints/1` +
+  # `<<o::utf8>> = ch`: that match raises MatchError on CESU-8 lone
+  # surrogates (String.valid?/1 accepts <<0xED, 0xA0, 0x80>> but the
+  # utf8 segment refuses surrogates) and on multi-codepoint grapheme
+  # clusters. Surrogates are XML-unrepresentable, so they must come
+  # back as {:error, _}, upholding xml_event_envelope/6's
+  # never-raise contract. Position is the codepoint index.
+  defp check_representable_chars(text, what),
+    do: check_representable_chars(text, what, 0)
+
+  defp check_representable_chars(<<>>, _what, _i), do: :ok
+
+  defp check_representable_chars(rest, what, i) do
+    case decode_utf8(rest) do
+      {:ok, o, _len, tail} ->
+        if (o < 0x20 and o not in [0x9, 0xA, 0xD]) or o in [0xFFFE, 0xFFFF] or
+             (o >= 0xD800 and o <= 0xDFFF) or o > 0x10FFFF do
+          {:error,
+           "#{what} contains character U+#{Integer.to_string(o, 16) |> String.pad_leading(4, "0")} at position #{i}, which XML 1.0 cannot represent"}
+        else
+          check_representable_chars(tail, what, i + 1)
+        end
+
+      {:invalid, _len, _tail} ->
+        {:error, "#{what} is not valid UTF-8, which XML 1.0 cannot represent"}
+
+      :error ->
+        {:error, "#{what} is not valid UTF-8, which XML 1.0 cannot represent"}
+    end
+  end
+
+  # Strict UTF-8 decode by arithmetic (see SafeText.decode_utf8/1):
+  # lead-byte ranges, continuations, overlongs rejected; surrogates
+  # decode (as their codepoint) so the caller can refuse them by
+  # name instead of crashing on a utf8-segment match.
+  defp decode_utf8(<<c, rest::binary>>) when c < 0x80, do: {:ok, c, 1, rest}
+
+  defp decode_utf8(<<c1, c2, rest::binary>>)
+       when c1 in 0xC2..0xDF and c2 in 0x80..0xBF,
+       do: {:ok, Bitwise.bsl(c1 - 0xC0, 6) + (c2 - 0x80), 2, rest}
+
+  defp decode_utf8(<<c1, c2, c3, rest::binary>>)
+       when c1 in 0xE0..0xEF and c2 in 0x80..0xBF and c3 in 0x80..0xBF do
+    cp = Bitwise.bsl(c1 - 0xE0, 12) + Bitwise.bsl(c2 - 0x80, 6) + (c3 - 0x80)
+    if cp < 0x800, do: {:invalid, 3, rest}, else: {:ok, cp, 3, rest}
+  end
+
+  defp decode_utf8(<<c1, c2, c3, c4, rest::binary>>)
+       when c1 in 0xF0..0xF4 and c2 in 0x80..0xBF and c3 in 0x80..0xBF and c4 in 0x80..0xBF do
+    cp =
+      Bitwise.bsl(c1 - 0xF0, 18) + Bitwise.bsl(c2 - 0x80, 12) + Bitwise.bsl(c3 - 0x80, 6) +
+        (c4 - 0x80)
+
+    if cp < 0x10000 or cp > 0x10FFFF, do: {:invalid, 4, rest}, else: {:ok, cp, 4, rest}
+  end
+
+  defp decode_utf8(_other), do: :error
+
+  defp contains_surrogate?(<<>>), do: false
+
+  defp contains_surrogate?(rest) do
+    case decode_utf8(rest) do
+      {:ok, cp, _len, _tail} when cp >= 0xD800 and cp <= 0xDFFF -> true
+      {:ok, _cp, _len, tail} -> contains_surrogate?(tail)
+      {:invalid, _len, tail} -> contains_surrogate?(tail)
+      :error -> contains_surrogate?(binary_part(rest, 1, byte_size(rest) - 1))
+    end
+  end
+
+  # Pre-pass budget run before check_value/2 and rendering at both
+  # public envelope doors: every map/list node visit (shared-DAG
+  # subterms counted per visit) charges one node, so a repeatedly
+  # nested shared payload is refused after @xml_max_nodes visits
+  # instead of expanding exponentially in check_value/2 and in
+  # xml_field/xml_item rendering, which only run on bounded terms.
+  # Rendered (escaped) size of a text about to be XML-escaped.
+  # Text content (xesc/1) expands & -> &amp; (+4) and < / > ->
+  # &lt; / &gt; (+3 each); it does not expand ". Attribute values
+  # (xattr/1 = xesc/1 plus " -> &quot;, +5) expand all four.
+  # Charging exactly what each context expands pre-render (F-5,
+  # F-31) refuses a payload whose escaped form blows the budget
+  # before the large document materialises, with no direction of
+  # mismatch: every expanded character is charged, and no
+  # unexpanded character is charged. Escapable chars are ASCII,
+  # so byte-wise matching is UTF-8 safe.
+  defp escaped_byte_size(text) when is_binary(text) do
+    byte_size(text) + 4 * length(:binary.matches(text, "&")) +
+      3 * length(:binary.matches(text, "<")) + 3 * length(:binary.matches(text, ">"))
+  end
+
+  defp attr_escaped_byte_size(text) when is_binary(text) do
+    escaped_byte_size(text) + 5 * length(:binary.matches(text, "\""))
+  end
+
+  # The tool name ships twice in the served pair — raw as the
+  # JSON "tool" field and attribute-escaped as the XML class —
+  # so both forms are charged against the envelope byte budget
+  # pre-render (F-38): a name of escapable characters can be
+  # several times its raw size once escaped.
+  defp check_tool_name_budget(tool_name) do
+    if attr_escaped_byte_size(tool_name) + byte_size(tool_name) > @xml_max_bytes do
+      byte_budget_error("tool name")
+    else
+      :ok
+    end
+  end
+
+  defp check_envelope_budget(value, what) do
+    # Reserve the <event …></event> wrapper (open tag incl.
+    # class/dispatch_id/seq/author/ts, plus the close tag) once, so
+    # per-field/item markup reserves plus this overhead bound the
+    # rendered document (F-14); the post-render cap in
+    # render_xml_envelope/6 remains the backstop.
+    case count_envelope_nodes(value, what, 0, {@xml_max_nodes, @xml_max_bytes - 256}) do
+      {:ok, _remaining} -> :ok
+      {:error, _} = error -> error
+    end
+  end
+
+  defp byte_budget_error(what),
+    do: {:error, "#{what} exceeds the XML envelope byte budget (#{@xml_max_bytes} bytes)"}
+
+  defp node_budget_error(what),
+    do: {:error, "#{what} exceeds the XML envelope node budget (#{@xml_max_nodes} nodes)"}
+
+  defp count_envelope_nodes(_value, what, depth, _remaining) when depth > @xml_max_depth,
+    do:
+      {:error,
+       "#{what} is too deeply nested for the XML envelope (over #{@xml_max_depth} levels)"}
+
+  defp count_envelope_nodes(_value, what, _depth, {nodes, _bytes}) when nodes <= 0,
+    do: node_budget_error(what)
+
+  defp count_envelope_nodes(%_{} = value, what, depth, {nodes, bytes}) do
+    if temporal_struct?(value) do
+      text = safe_chars_text(value) || ""
+      cost = escaped_byte_size(text)
+      if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+    else
+      count_envelope_nodes(struct_plain_map(value), what, depth, {nodes - 1, bytes})
+    end
+  end
+
+  # F-8: integers charge their decimal digit estimate (not 0 bytes).
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_integer(value) do
+    cost = integer_digit_estimate(value)
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  # F-3: a binary charges its full byte_size against the shared
+  # byte budget (keys included via the map clause), not 1 node.
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_binary(value) do
+    cost = escaped_byte_size(value)
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_atom(value) do
+    cost = escaped_byte_size(Atom.to_string(value))
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  defp count_envelope_nodes(value, what, depth, {nodes, bytes}) when is_map(value) do
+    Enum.reduce_while(value, {:ok, {nodes - 1, bytes}}, fn {k, v},
+                                                           {:ok, {rem_nodes, rem_bytes}} ->
+      key_cost = envelope_key_byte_cost(k)
+
+      cond do
+        rem_nodes <= 0 ->
+          {:halt, node_budget_error(what)}
+
+        # +48 reserves the <field name="…" type="…">…</field> markup
+        # (F-6: 39 fixed + key_cost already charged + longest type
+        # name) so an accepted payload's rendered xml fits the cap;
+        # the <event …></event> overhead is reserved once in
+        # check_envelope_budget/2 (F-14).
+        key_cost + 48 > rem_bytes ->
+          {:halt, byte_budget_error(what)}
+
+        true ->
+          case count_envelope_nodes(
+                 v,
+                 what,
+                 depth + 1,
+                 {rem_nodes - 1, rem_bytes - key_cost - 48}
+               ) do
+            {:ok, rem} -> {:cont, {:ok, rem}}
+            {:error, _} = error -> {:halt, error}
+          end
       end
     end)
   end
+
+  defp count_envelope_nodes(value, what, depth, {nodes, bytes}) when is_list(value),
+    do: count_envelope_list(value, what, depth, {nodes - 1, bytes})
+
+  # F-31: floats render via float_repr/1 (up to ~24 bytes);
+  # charging 0 let the pre-render budget under-charge, so only
+  # the post-render cap in render_xml_envelope/6 caught an
+  # over-budget document after it had materialised.
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_float(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+    cost = if exp == 2047, do: byte_size(inspect(value)), else: byte_size(float_repr(value))
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  # Remaining leaves (pid/port/reference/function/tuple) are
+  # refused by check_value/2 before rendering; charge a
+  # conservative bounded fallback (mirroring
+  # envelope_key_byte_cost/1) rather than 0 so no fallback text
+  # escapes accounting (F-31).
+  defp count_envelope_nodes(_value, what, _depth, {nodes, bytes}) do
+    if 2_500 > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - 2_500}}
+  end
+
+  defp count_envelope_list([], what, _depth, {_nodes, bytes} = remaining) do
+    # An exhausted/negative byte remainder is a refusal, not ok:
+    # unchecked -32 reserves below could otherwise return ok with
+    # a negative remainder out of an empty container.
+    if bytes < 0, do: byte_budget_error(what), else: {:ok, remaining}
+  end
+
+  defp count_envelope_list([head | tail], what, depth, {nodes, bytes}) when is_list(tail) do
+    cond do
+      nodes <= 0 ->
+        node_budget_error(what)
+
+      # The -32 <item> markup reserve must fit before it is charged.
+      bytes < 32 ->
+        byte_budget_error(what)
+
+      true ->
+        # -32 reserves the <item type="…">…</item> markup (F-6).
+        case count_envelope_nodes(head, what, depth + 1, {nodes - 1, bytes - 32}) do
+          {:ok, rem} -> count_envelope_list(tail, what, depth, rem)
+          {:error, _} = error -> error
+        end
+    end
+  end
+
+  # An improper tail is refused here (check_value/2 also refuses
+  # it): returning ok charged nothing for the tail, so a
+  # shared-DAG payload built from improper tails escaped the
+  # budget pre-pass that claims to bound traversal (F-7).
+  defp count_envelope_list(_improper, what, _depth, _remaining), do: byte_budget_error(what)
+
+  # Keys render inside name="…" attributes via xattr/1, so they
+  # charge the attribute escaping (including "), not text escaping.
+  defp envelope_key_byte_cost(key) when is_binary(key), do: attr_escaped_byte_size(key)
+
+  defp envelope_key_byte_cost(key) when is_atom(key),
+    do: key |> Atom.to_string() |> attr_escaped_byte_size()
+
+  defp envelope_key_byte_cost(key) when is_list(key) do
+    # Charge up to 6 bytes per codepoint (F-31/F-5): length/1
+    # undercounts multibyte charlist keys, and the widest
+    # attribute expansion (&quot;) is 6 bytes per codepoint.
+    if charlist_string?(key), do: length(key) * 6, else: 2_500
+  end
+
+  defp envelope_key_byte_cost(key) when is_float(key) do
+    <<_sign::1, exp::11, _frac::52>> = <<key::float>>
+    if exp == 2047, do: byte_size(inspect(key)), else: byte_size(float_repr(key))
+  end
+
+  defp envelope_key_byte_cost(key) when is_integer(key), do: integer_digit_estimate(key)
+  defp envelope_key_byte_cost(_key), do: 2_500
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
 
+  defp check_value(value, what) when is_float(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+
+    if exp == 2047 do
+      {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+    else
+      :ok
+    end
+  end
+
+  # Structs mirror KeptTools.jsonable/1 exactly: temporals render
+  # as ISO strings; every other struct (URI/Decimal-like included,
+  # String.Chars or not) renders as its plain fields, checked
+  # field-wise so unrepresentable leaves fail closed by name.
+  defp check_value(%_{} = value, what) do
+    if temporal_struct?(value) do
+      check_representable(safe_chars_text(value), what)
+    else
+      check_value(struct_plain_map(value), what)
+    end
+  end
+
   defp check_value(value, what) when is_map(value) do
     Enum.reduce_while(value, :ok, fn {k, v}, :ok ->
-      case check_value(v, "#{what}.#{k}") do
-        :ok -> {:cont, :ok}
+      with :ok <- check_key(k, what),
+           :ok <- check_value(v, "#{what}.#{path_key(k)}") do
+        {:cont, :ok}
+      else
         error -> {:halt, error}
       end
     end)
   end
 
-  defp check_value(value, what) when is_list(value) do
-    value
-    |> Enum.with_index()
-    |> Enum.reduce_while(:ok, fn {v, i}, :ok ->
-      case check_value(v, "#{what}[#{i}]") do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
+  defp check_value(value, what)
+       when is_atom(value) and not is_nil(value) and not is_boolean(value),
+       do: check_representable(Atom.to_string(value), what)
+
+  # Integers render faithfully as numbers within the shared byte
+  # budget (preserving the JSON twin's numeric type, F-8); beyond
+  # it the envelope is refused by name instead of silently
+  # corrupting the value to a "..." string.
+  defp check_value(value, what) when is_integer(value) do
+    if integer_over_budget?(value, @xml_max_bytes) do
+      {:error,
+       "#{what} is not representable as text: integer exceeds the XML envelope byte budget"}
+    else
+      :ok
+    end
   end
 
-  defp check_value(_value, _what), do: :ok
+  defp check_value(value, what) when is_list(value), do: check_list_value(value, what, 0)
+
+  # Values with no String.Chars rendering (pid/port/reference/
+  # function/tuple) would crash xml_field/xml_item's to_string/1
+  # fallback; refuse them by name so callers get {:error, _}.
+  defp check_value(value, what)
+       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value) or
+              is_tuple(value),
+       do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
+  defp check_value(value, _what) when is_nil(value) or is_boolean(value), do: :ok
+
+  defp check_value(value, what),
+    do: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
+  # Struct twins mirror KeptTools.jsonable/1 (F-3): temporals render
+  # as ISO strings; every other struct renders as its plain fields.
+  defp temporal_struct?(%DateTime{}), do: true
+  defp temporal_struct?(%NaiveDateTime{}), do: true
+  defp temporal_struct?(%Date{}), do: true
+  defp temporal_struct?(%Time{}), do: true
+  defp temporal_struct?(_other), do: false
+
+  defp struct_plain_map(value) do
+    if is_atom(value.__struct__), do: Map.from_struct(value), else: Map.delete(value, :__struct__)
+  end
+
+  # Returns {:ok, plain} | {:error, _}: a forged temporal top-level
+  # payload (safe_chars_text/1 nil on raise) refuses with {:error, _}
+  # like nested forged temporals (F-8), never fabricates %{"value" => ""}.
+  defp top_level_plain(%_{} = value) do
+    if temporal_struct?(value) do
+      case safe_chars_text(value) do
+        nil ->
+          {:error,
+           "event payload is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
+        text ->
+          {:ok, %{"value" => text}}
+      end
+    else
+      {:ok, struct_plain_map(value)}
+    end
+  end
+
+  defp top_level_plain(payload), do: {:ok, payload}
+
+  # Top-level only: nested "xml" fields are payload, not the
+  # envelope's own twin (pre-W4 deleted only the top-level key).
+  defp strip_top_xml_keys(%{} = value), do: value |> Map.delete("xml") |> Map.delete(:xml)
+
+  # Temporals render in ISO8601, matching KeptTools.jsonable/1's
+  # twin (String.Chars would give the space-separated form, so the
+  # JSON and XML twins would disagree on the same value).
+  # Forged temporals (e.g. %Date{year: "x"}) make to_iso8601/1 raise
+  # FunctionClauseError; degrade to nil like the generic clause so
+  # callers refuse with {:error, _} instead of raising (F-36).
+  defp safe_chars_text(%DateTime{} = value) do
+    DateTime.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp safe_chars_text(%NaiveDateTime{} = value) do
+    NaiveDateTime.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp safe_chars_text(%Date{} = value) do
+    Date.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp safe_chars_text(%Time{} = value) do
+    Time.to_iso8601(value)
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  defp safe_chars_text(value) do
+    case String.Chars.impl_for(value) do
+      nil -> nil
+      _ -> to_string(value)
+    end
+  rescue
+    _ -> nil
+  catch
+    _, _ -> nil
+  end
+
+  # Bounded key rendering for error paths: interpolating the raw
+  # key copies a huge binary key at every nesting level (quadratic
+  # in key size) and materialises a huge integer key's full decimal
+  # text (check_key/2 passes integers unconditionally). Truncate
+  # binary-ish keys and refuse oversized integers by magnitude,
+  # mirroring field_name/1's bounded rendering.
+  @path_key_max 100
+
+  defp path_key(k) when is_binary(k), do: truncate_path_key(k)
+  defp path_key(k) when is_atom(k), do: k |> to_string() |> truncate_path_key()
+
+  defp path_key(k) when is_integer(k),
+    do: if(integer_over_budget?(k, @path_key_max), do: "...", else: Integer.to_string(k))
+
+  defp path_key(k) when is_float(k) do
+    <<_s::1, exp::11, _f::52>> = <<k::float>>
+    if exp == 2047, do: inspect(k), else: to_string(k)
+  end
+
+  defp path_key(k) when is_list(k),
+    do:
+      if(charlist_string?(k),
+        do: k |> List.to_string() |> truncate_path_key(),
+        else: SafeText.bounded_inspect(k)
+      )
+
+  defp path_key(k), do: SafeText.bounded_inspect(k)
+
+  defp truncate_path_key(text) when byte_size(text) <= @path_key_max, do: text
+
+  defp truncate_path_key(text) do
+    text
+    |> binary_part(0, @path_key_max)
+    |> SafeText.sanitize_binary()
+    |> String.slice(0, @path_key_max)
+  end
+
+  # Keys become XML attribute names via xattr/1, which escapes
+  # only &<>" — an unrepresentable key must be refused here by
+  # name, not discovered as an opaque parse_ok failure.
+  defp check_key(k, what) when is_binary(k), do: check_representable(k, "#{what} key")
+  defp check_key(k, what) when is_atom(k), do: check_representable(to_string(k), "#{what} key")
+
+  defp check_key(k, what) when is_float(k) do
+    <<_s::1, exp::11, _f::52>> = <<k::float>>
+
+    if exp == 2047,
+      do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"},
+      else: check_representable(to_string(k), "#{what} key")
+  end
+
+  # Huge int keys are refused (F-29): rendering them as "..." would
+  # collide duplicate fields in the XML twin while the JSON twin
+  # suffixes them uniquely, diverging the twins.
+  defp check_key(k, what) when is_integer(k) do
+    if integer_over_budget?(k, 2000) do
+      {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
+    else
+      :ok
+    end
+  end
+
+  defp check_key(k, what) when is_list(k) do
+    if charlist_string?(k),
+      do: check_representable(List.to_string(k), "#{what} key"),
+      else: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
+  end
+
+  defp check_key(k, what),
+    do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
+
+  # Lists validate element-wise and render as numeric arrays on
+  # both twins (see CosmoHost.KeptTools.jsonable/1), including
+  # printable charlists: charlist-as-string applies to keys
+  # only (check_key/2, field_name/1), never to values.
+  defp charlist_string?([]), do: false
+  defp charlist_string?(value) when is_list(value), do: charlist_string?(value, 0)
+  defp charlist_string?([], _n), do: true
+
+  defp charlist_string?([c | tail], n)
+       when is_integer(c) and n < 5000 and is_list(tail),
+       do: xml_printable_char?(c) and charlist_string?(tail, n + 1)
+
+  defp charlist_string?(_other, _n), do: false
+
+  defp xml_printable_char?(c) do
+    c in [0x9, 0xA, 0xD] or (c >= 0x20 and c <= 0xD7FF) or
+      (c >= 0xE000 and c <= 0xFFFD) or (c >= 0x10000 and c <= 0x10FFFF)
+  end
+
+  defp check_list_value([], _what, _i), do: :ok
+
+  defp check_list_value([v | tail], what, i) when is_list(tail) do
+    case check_value(v, "#{what}[#{i}]") do
+      :ok -> check_list_value(tail, what, i + 1)
+      error -> error
+    end
+  end
+
+  defp check_list_value(_improper, what, _i),
+    do: {:error, "#{what} is not representable as text: improper list"}
+
+  # Reject by bit-length digit estimate instead of computing
+  # Integer.pow(10, budget) (mirrors CosmoHost.SafeText).
+  defp integer_digit_estimate(term), do: div(integer_bit_length(abs(term)) * 30103, 100_000) + 1
+
+  defp integer_over_budget?(term, budget) do
+    budget <= 0 or integer_digit_estimate(term) > budget
+  end
+
+  # O(size): one C-level binary_encode_unsigned pass, then the
+  # leading byte — never repeated 20-bit bsr copies of a huge bignum.
+  defp integer_bit_length(0), do: 1
+
+  defp integer_bit_length(n) do
+    bin = :binary.encode_unsigned(n)
+    <<first::8, _rest::binary>> = bin
+    (byte_size(bin) - 1) * 8 + small_bit_length(first)
+  end
+
+  defp small_bit_length(0), do: 1
+  defp small_bit_length(n), do: small_bit_length(n, 0)
+  defp small_bit_length(0, acc), do: acc
+  defp small_bit_length(n, acc), do: small_bit_length(Bitwise.bsr(n, 1), acc + 1)
 end

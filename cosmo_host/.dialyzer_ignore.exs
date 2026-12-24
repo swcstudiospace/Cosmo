@@ -12,6 +12,10 @@
   {"lib/cosmo_host/learning/lessons.ex", :call_without_opaque},
   {"lib/cosmo_host/learning/lessons.ex", :call_with_opaque},
   {"lib/cosmo_host/workpool.ex", :pattern_match},
+  {"lib/cosmo_host_web/controllers/connector_controller.ex", :pattern_match},
+  {"lib/cosmo_host_web/controllers/connector_controller.ex", :pattern_match_cov},
+  {"lib/cosmo_host_web/controllers/harness_controller.ex", :pattern_match},
+  {"lib/cosmo_host_web/controllers/harness_controller.ex", :pattern_match_cov},
   {"lib/cosmo_host_web/controllers/health_controller.ex", :pattern_match},
   {"lib/cosmo_host_web/live/continuum_live.ex", :pattern_match}
 ]
