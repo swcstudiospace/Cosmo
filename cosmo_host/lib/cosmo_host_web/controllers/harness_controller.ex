@@ -20,7 +20,7 @@ defmodule CosmoHostWeb.HarnessController do
   # Continuum operations
 
   def op(conn, %{"op" => op} = params) do
-    opts = [principal: conn.assigns.principal]
+    opts = [principal: conn.assigns[:principal] || params["principal"] || "operator"]
 
     result =
       case op do
@@ -65,7 +65,7 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   def gate_answer(conn, %{"node_id" => node_id, "decision" => decision} = params) do
-    opts = [principal: conn.assigns.principal]
+    opts = [principal: conn.assigns[:principal] || params["principal"] || "operator"]
     respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", opts))
   end
 

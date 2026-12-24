@@ -199,8 +199,8 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         args = args |> clamp_deadline() |> Map.put("correlation", "agent:" <> ctx.session_id)
 
         case KeptTools.run(name, args) do
-          {:ok, value} -> {:ok, output(value)}
-          {:error, reason} -> {:error, output(reason)}
+          {:ok, value} -> {:ok, output(unwrap_ok(value))}
+          {:error, reason} -> {:error, output(unwrap_error(reason))}
         end
     end
   end
@@ -229,6 +229,23 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     do: %{args | "deadline_ms" => ms |> max(1) |> min(@max_deadline_ms)}
 
   defp clamp_deadline(args), do: args
+
+  # KeptTools.run/2 answers the W4 structured-output envelope
+  # (superlean-deepening W4, design D4): the envelope is the
+  # connector/harness wire shape, while the agent surface consumes
+  # the carried result/error itself, so unwrap it here. A value
+  # that is not an exact envelope passes through unchanged.
+  defp unwrap_ok(%{"ok" => true, "result" => result} = envelope) do
+    if KeptTools.ok_envelope?(envelope), do: result, else: envelope
+  end
+
+  defp unwrap_ok(other), do: other
+
+  defp unwrap_error(%{"ok" => false, "error" => error} = envelope) do
+    if KeptTools.error_envelope?(envelope), do: error, else: envelope
+  end
+
+  defp unwrap_error(other), do: other
 
   defp output(value) when is_binary(value),
     do: value |> String.replace_invalid() |> Prompt.truncate(@max_output)
