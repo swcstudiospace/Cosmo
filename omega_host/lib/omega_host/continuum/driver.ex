@@ -83,6 +83,10 @@ defmodule OmegaHost.Continuum.Driver do
     ref = event["evidenceRef"] || event["evidence_ref"]
 
     cond do
+      # F-97: missing/empty ref refused here for every node kind —
+      # never reach resolve_evidence(nil)/checkpoint_bound_status(nil).
+      not is_binary(ref) or ref == "" ->
+        {:refused, "empty evidence ref"}
       currents_non_epoch_land?(node_id) ->
         {:refused, "only epoch nodes LAND in event currents (#{node_id})"}
 
@@ -232,7 +236,10 @@ defmodule OmegaHost.Continuum.Driver do
     # F-85: probe with the same fresh-read predicate transition/2
     # uses — a status-only probe would hide an unconfigured observer
     # and then LAND a node expected to be refused.
-    case land_precheck(event, node_id, []) do
+    # F-97: conformance probe is status-only (fresh_read: false) so a
+    # missing observer does not fabricate a refusal and mask a real
+    # violation the send_event leg below would otherwise raise.
+    case land_precheck(event, node_id, fresh_read: false) do
       {:refused, why} ->
         %{"event" => event["type"], "refused" => true, "why" => why}
 

@@ -272,7 +272,7 @@ defmodule OmegaHost.EventCurrentsTest do
     assert {:refused, seed_why} =
              EventCurrents.verify_and_land_epoch(
                @epoch,
-               %{"claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}, "window_start" => 0, "window_end" => 1},
+               %{"stream_subject" => "orders.events", "claimed" => %{"stream_seq" => 1, "consumer_seq" => 1}, "window_start" => 0, "window_end" => 1},
                observe_fun: fn _ -> %{"stream_seq" => 1, "consumer_seq" => 1} end
              )
 

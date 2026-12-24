@@ -227,7 +227,9 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert why =~ "PROPOSED checkpoint monotonicity"
     assert {:refused, _} = Checkpoint.monotonicity_check(previous, 100, 90)
     assert :ok = Checkpoint.monotonicity_check(previous, 100, 140)
-    assert :ok = Checkpoint.monotonicity_check(nil, 0, 0)
+    # F-98: zero-progress genesis is refused, progress passes.
+    assert {:refused, _} = Checkpoint.monotonicity_check(nil, 0, 0)
+    assert :ok = Checkpoint.monotonicity_check(nil, 0, 1)
   end
 
   test "[PROPOSED] monotonicity: a window that does not start at the predecessor's proven end is a silent gap, refused" do
@@ -487,6 +489,20 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     m = active_machine()
     raising = [resolve_fun: fn _ -> {:ok, "x"} end, policy_fun: fn _ -> raise "down" end, outcome_fun: fn _ -> :none end]
     assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/x", raising)
+  end
+
+  test "F-98/F-99/F-100: zero genesis fails verify; trailing-dot subject fails; integral-float detail reverifies" do
+    zero = Checkpoint.verify(input(%{"window_end" => 0, "claimed" => %{"stream_seq" => 0, "consumer_seq" => 0}, "observed" => %{"stream_seq" => 0, "consumer_seq" => 0}}))
+    assert zero["verdict"] == "fail"
+    assert "checkpoint-monotonicity" in zero["failing"]
+
+    dotted = Checkpoint.verify(input(%{"stream_subject" => "orders."}))
+    assert dotted["verdict"] == "fail"
+    assert "target-binding" in dotted["failing"]
+
+    v = Checkpoint.verify(input(%{"receipt_id" => "r-float"}))
+    floated = %{v | "detail" => Map.new(v["detail"], fn {k, val} -> {k, if(is_integer(val), do: val * 1.0, else: val)} end)}
+    assert :ok = Checkpoint.reverify_evidence(floated, "r-float", nil)
   end
 
   test "round-2 F-4/F-5: raising resolve/checkpoint seams refuse closed; non-encodable detail rejected pre-write" do

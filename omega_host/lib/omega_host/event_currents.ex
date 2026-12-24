@@ -343,7 +343,7 @@ defmodule OmegaHost.EventCurrents do
       {:ok, rows} ->
         case Enum.find(rows, &(&1["graph_id"] == row["graph_id"])) do
           nil -> :ok
-          graph -> if graph["owner"] == owner_hash(row["owner"] || "") or owner_authorized?(graph["owner"], row["owner"] || ""), do: :ok, else: {:error, :stream_graph_owner_mismatch}
+          graph -> if owner_authorized?(graph["owner"], row["owner"] || ""), do: :ok, else: {:error, :stream_graph_owner_mismatch}
         end
 
       _ ->
@@ -557,7 +557,7 @@ defmodule OmegaHost.EventCurrents do
                         require Logger
 
                         warning =
-                          "checkpoint evidence lost/unbound during LAND for #{node_id}: #{inspect(other)}; " <>
+                          "checkpoint evidence lost/unbound during LAND for #{node_id}: #{inspect(redact_capability(other))}; " <>
                             "node is landed — restore the evidence, do not retry as unlanded"
 
                         Logger.warning(warning)
@@ -881,7 +881,7 @@ defmodule OmegaHost.EventCurrents do
                     {:ok, record} ->
                       # F-89: a BLOCK retains its fail evidence, so the
                       # seed capability must not survive to delete it.
-                      case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
+                      case Checkpoint.consume_seed_capability(receipt_id, node_id, seed_capability) do
                         :ok -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
                         consume_error -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
                       end
@@ -908,11 +908,28 @@ defmodule OmegaHost.EventCurrents do
   # {:refused,_} — normalize every failure (including rollback
   # failures) to {:refused, why} naming the original refusal.
   # F-38/F-39: never inspect a seed capability into a refusal string.
+  # F-104: recurse every container shape (any-arity tuples, maps,
+  # lists) and bare 64-hex capability strings — a seed cap must
+  # never survive into an inspected refusal/log string.
   defp redact_capability({:compensation_failed, reason, compensation, _cap}),
-    do: {:compensation_failed, redact_capability(reason), compensation, :redacted}
+    do: {:compensation_failed, redact_capability(reason), redact_capability(compensation), :redacted}
 
-  defp redact_capability({a, b}), do: {redact_capability(a), redact_capability(b)}
+  defp redact_capability(term) when is_tuple(term),
+    do: term |> Tuple.to_list() |> Enum.map(&redact_capability/1) |> List.to_tuple()
+
+  defp redact_capability(map) when is_map(map) do
+    Map.new(map, fn {k, v} ->
+      key = k |> to_string() |> String.downcase()
+      if String.contains?(key, "cap"), do: {k, :redacted}, else: {k, redact_capability(v)}
+    end)
+  end
+
   defp redact_capability(list) when is_list(list), do: Enum.map(list, &redact_capability/1)
+
+  defp redact_capability(value) when is_binary(value) do
+    if Regex.match?(~r/^[0-9a-f]{64}$/, value), do: :redacted, else: value
+  end
+
   defp redact_capability(other), do: other
 
   defp surface_rollback(receipt_id, node_id, other, seed_capability) do
@@ -945,9 +962,9 @@ defmodule OmegaHost.EventCurrents do
         end
       end
 
-    # F-83: an omitted subject derives to a concrete sub-subject so
-    # `>`-terminated patterns match instead of always refusing.
-    derived_subject = subject || stream <> ".events"
+    # F-99: never fabricate a subject — evidence must bind to the
+    # subject the caller (and observer) actually claimed/observed.
+    derived_subject = subject
 
     pattern_ok =
       is_nil(stream_row) or is_nil(stream_row["subject_pattern"]) or stream_row["subject_pattern"] == "" or
@@ -964,7 +981,11 @@ defmodule OmegaHost.EventCurrents do
       input["subscription"] not in [nil, subscription, "sub-" <> consumer] ->
         {:refused, "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id}"}
 
-      not (is_nil(subject) or (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
+      is_nil(subject) ->
+        {:refused, "checkpoint stream_subject is required for node #{node_id} (never fabricated)"}
+
+      not (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")) and
+             Enum.all?(String.split(subject, "."), &(&1 != ""))) ->
         {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
 
       not pattern_ok ->
@@ -1083,20 +1104,16 @@ defmodule OmegaHost.EventCurrents do
   # exactly (disabled once the stored value is a sha256 hex digest,
   # so the hash itself cannot be replayed as the owner).
   defp owner_authorized?(stored, supplied) do
-    # F-27/F-28: only the sha256(owner) form authorizes — plaintext
-    # stored values (now hashed on read) never authorize by equality.
+    # F-94: normalize stored once (plaintext legacy -> sha256, exactly
+    # as owner_on_read/1 does), then require sha256(supplied) to
+    # match it. Supplying the exposed stored hash itself hashes to
+    # sha256(hash) != stored and never authorizes; plaintext equality
+    # alone never authorizes; ownerless ("")/missing stored never
+    # authorizes (fail closed — token check in do_undefine too).
     cond do
-      # F-86: an ownerless legacy row (stored "") is authorizable by an
-      # explicitly empty supplied owner; a missing row (nil) never is.
-      stored == "" -> supplied in [nil, ""]
-      is_nil(stored) -> false
-      supplied == "" -> false
-      stored == owner_hash(supplied) -> true
-      # F-70: legacy graphs store plaintext owners (never hashed on
-      # read, unlike stream rows) — exact plaintext match authorizes;
-      # a stored sha256 digest is never accepted as the plaintext.
-      not Regex.match?(~r/^[0-9a-f]{64}$/, to_string(stored)) and stored == supplied -> true
-      true -> false
+      not is_binary(stored) or stored == "" -> false
+      not is_binary(supplied) or supplied == "" -> false
+      true -> Registry.secure_equal?(owner_hash(stored), owner_hash(supplied))
     end
   end
 
@@ -1175,10 +1192,10 @@ defmodule OmegaHost.EventCurrents do
       is_nil(stream_row) and is_nil(graph_owner) -> {:error, :stream_not_defined}
       in_use? -> {:error, :stream_in_use}
       not stored_ok? -> {:error, :stream_owner_mismatch}
-      # F-86: ownerless legacy streams (stored "") have no credential to
-      # present — the empty-owner remediation path replaces the token check.
-      not owner_token_ok?(owner, stream_id, opts) and
-          not (owner == "" and (graph_owner == "" or (stream_row && stream_row["owner"] == ""))) ->
+      # F-94: no ownerless bypass — deletion always requires the
+      # separate owner_token credential (ownerless legacy rows fail
+      # closed here and in owner_authorized?/2 above).
+      not owner_token_ok?(owner, stream_id, opts) ->
         {:error, :stream_owner_unauthenticated}
       true ->
         # F-4: no multi-statement transaction exists over the ledger's

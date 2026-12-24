@@ -353,8 +353,16 @@ defmodule OmegaHost.EventCurrents.Registry do
         {:error, :subject_pattern_stream_mismatch}
 
       row["schema_ref"] != "" and
-          not Regex.match?(~r/^\S+ sha256:[0-9a-f]{64}$/, row["schema_ref"]) ->
+          not Regex.match?(~r/^[^\s'\\]+ sha256:[0-9a-f]{64}$/, row["schema_ref"]) ->
         {:error, :invalid_schema_ref}
+
+      # F-95: never rely on Ledger.esc alone — reject quote/backslash/
+      # control chars in any field interpolated into SQL literals.
+      not Enum.all?(~w(subject_pattern schema_ref retention graph_id defined_at owner), fn f ->
+            v = row[f]
+            is_binary(v) and not Regex.match?(~r/['\\\x00-\x1f\x7f]/, v)
+          end) ->
+        {:error, :invalid_stream_row}
 
       true ->
         :ok
@@ -416,15 +424,14 @@ defmodule OmegaHost.EventCurrents.Registry do
     window_guard =
       case row["window_start"] do
         ws when is_integer(ws) and ws >= 0 ->
-          " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq} AND consumer_seq > #{ws})" <>
-            # F-72: predecessor must be proven/landed in-SQL at insert
-            # time (LAND transition + verifier/gate pass outcome +
-            # checkpoint receipt), closing the verifier_bound? TOCTOU.
+          # F-103: whole window guard is one parenthesized AND group
+          # (the ws==0 OR binds only inside the predecessor EXISTS).
+          " AND (NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq} AND consumer_seq > #{ws})" <>
             " AND (EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq = #{ws}" <>
             " AND EXISTS (SELECT 1 FROM continuum_transitions t72 WHERE t72.node_id = continuum_current_checkpoints.epoch_node_id AND t72.event = 'LAND')" <>
             " AND EXISTS (SELECT 1 FROM continuum_outcomes o72 WHERE o72.outcome_id = continuum_current_checkpoints.receipt_id AND o72.node_id = continuum_current_checkpoints.epoch_node_id AND o72.episode_id = continuum_current_checkpoints.epoch_node_id AND o72.verdict = 'pass' AND o72.scorer_kind IN ('verifier', 'gate'))" <>
             " AND EXISTS (SELECT 1 FROM continuum_receipts r72 WHERE r72.receipt_id = continuum_current_checkpoints.receipt_id AND r72.tool = 'event-currents.checkpoint' AND r72.outcome = 'pass' AND r72.correlation_id = continuum_current_checkpoints.epoch_node_id))" <>
-            if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope})", else: "") <> ")"
+            if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope})", else: "") <> "))"
 
         _ ->
           # F-3: no/invalid window_start fails closed — the guarded
@@ -480,7 +487,10 @@ defmodule OmegaHost.EventCurrents.Registry do
     cond do
       is_nil(expected) -> {:error, :invalid_epoch_node_id}
       row["subscription"] not in Tuple.to_list(expected) -> {:error, :subscription_mismatch}
-      not (is_binary(row["receipt_id"]) and row["receipt_id"] != "") -> {:error, :invalid_receipt_id}
+      # F-95: receipt/checkpoint_at are lit()-interpolated — reject
+      # quote/backslash/control chars outright, not esc()-only.
+      not (is_binary(row["receipt_id"]) and row["receipt_id"] != "" and not Regex.match?(~r/['\\\s\x00-\x1f\x7f]/, row["receipt_id"])) -> {:error, :invalid_receipt_id}
+      not (is_nil(row["checkpoint_at"]) or (is_binary(row["checkpoint_at"]) and not Regex.match?(~r/['\\\x00-\x1f\x7f]/, row["checkpoint_at"]))) -> {:error, :invalid_checkpoint_at}
       true -> :ok
     end
   end
@@ -679,9 +689,16 @@ defmodule OmegaHost.EventCurrents.Registry do
   an already-seeded checkpoint at LAND time): `:ok, row | :none | {:error, _}`.
   """
   def predecessor_for(subscription, consumer_seq, exclude_epoch_node_id) do
-    if scoped_corrupt?(subscription, exclude_epoch_node_id),
-      do: {:error, :predecessor_unreadable},
-      else: do_predecessor_for(subscription, consumer_seq, exclude_epoch_node_id)
+    # F-101: an invalid/absent scope is unreadable, never genesis :none
+    # (scoped_subscription_sql matching nothing must not downgrade).
+    hint_invalid? = is_binary(exclude_epoch_node_id) and exclude_epoch_node_id != "" and is_nil(stream_hint(exclude_epoch_node_id))
+    scope_missing? = is_nil(stream_hint(exclude_epoch_node_id)) and is_nil(stream_hint(subscription))
+
+    cond do
+      hint_invalid? or scope_missing? -> {:error, :predecessor_unreadable}
+      scoped_corrupt?(subscription, exclude_epoch_node_id) -> {:error, :predecessor_unreadable}
+      true -> do_predecessor_for(subscription, consumer_seq, exclude_epoch_node_id)
+    end
   end
 
   defp do_predecessor_for(subscription, consumer_seq, exclude_epoch_node_id) do
@@ -725,7 +742,8 @@ defmodule OmegaHost.EventCurrents.Registry do
 
     sub_sql = "(" <> Enum.map_join(forms, " OR ", &"subscription = #{lit(&1)}") <> ")"
 
-    case Ledger.query("SELECT epoch_node_id FROM continuum_current_checkpoints WHERE #{sub_sql} LIMIT 500") do
+    # F-101: no LIMIT — corruption beyond 500 rows must still surface.
+    case Ledger.query("SELECT epoch_node_id FROM continuum_current_checkpoints WHERE #{sub_sql}") do
       {:ok, rows} -> Enum.any?(rows, fn [epoch] -> is_nil(stream_hint(to_string(epoch))) end)
       _ -> false
     end

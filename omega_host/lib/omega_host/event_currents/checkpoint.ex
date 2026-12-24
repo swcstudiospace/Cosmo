@@ -94,6 +94,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       window_start != 0 ->
         {:refused, "[PROPOSED checkpoint monotonicity] genesis window start must be 0, got #{inspect(window_start)}"}
 
+      # F-98: zero-progress genesis (0/0) is not a proven checkpoint.
+      consumer_seq <= window_start ->
+        {:refused, "[PROPOSED checkpoint monotonicity] genesis consumer_seq must exceed window_start 0, got #{inspect(consumer_seq)}"}
+
       true ->
         :ok
     end
@@ -300,6 +304,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
       {stream, consumer} ->
         subject_ok =
           is_binary(input["stream_subject"]) and
+            Enum.all?(String.split(input["stream_subject"], "."), &(&1 != "")) and
             (input["stream_subject"] == stream or
                String.starts_with?(input["stream_subject"], stream <> ".")) and
             subject_pattern_ok?(input)
@@ -678,11 +683,25 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   defp stringify(map), do: Map.new(map, fn {k, v} -> {to_string(k), v} end)
 
   # F-38/F-39: never inspect a seed capability into a refusal/log string.
+  # F-104: recurse any-arity tuples/maps/lists and bare 64-hex caps.
   defp redact_capability({:compensation_failed, reason, compensation, _cap}),
-    do: {:compensation_failed, redact_capability(reason), compensation, :redacted}
+    do: {:compensation_failed, redact_capability(reason), redact_capability(compensation), :redacted}
 
-  defp redact_capability({a, b}), do: {redact_capability(a), redact_capability(b)}
+  defp redact_capability(term) when is_tuple(term),
+    do: term |> Tuple.to_list() |> Enum.map(&redact_capability/1) |> List.to_tuple()
+
+  defp redact_capability(map) when is_map(map) do
+    Map.new(map, fn {k, v} ->
+      if k |> to_string() |> String.downcase() |> String.contains?("cap"), do: {k, :redacted}, else: {k, redact_capability(v)}
+    end)
+  end
+
   defp redact_capability(list) when is_list(list), do: Enum.map(list, &redact_capability/1)
+
+  defp redact_capability(value) when is_binary(value) do
+    if Regex.match?(~r/^[0-9a-f]{64}$/, value), do: :redacted, else: value
+  end
+
   defp redact_capability(other), do: other
 
   @doc false
@@ -927,29 +946,15 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     end
   end
 
+  # F-96: read-only preflight — never rollback inside seed preflight
+  # (a concurrent LANDer's evidence could be deleted). Recovery of
+  # orphaned unlanded evidence is only via the capability-gated
+  # recover_orphaned_evidence/3, outside this preflight.
   defp checkpoint_writable?(node_id) do
     case Registry.fetch_checkpoint(node_id) do
-      {:ok, existing} ->
-        # F-3 recovery: a seeded-but-unlanded row whose capability
-        # was lost (caller crashed between seed_evidence/4 and
-        # LAND/BLOCK/rollback) must not wedge the epoch forever.
-        # This seeding attempt has already passed the fresh trusted
-        # read and re-verification above, so it may supersede the
-        # orphaned unlanded evidence for this same node: roll it
-        # back (guarded deletes, checkpoint last) and drop its seed
-        # cap before writing the new evidence. A landed row is
-        # never touched.
-        if Ledger.enabled?() and not Registry.landed?(node_id) and not_landed?(node_id) do
-          recover_unlanded_evidence(existing, node_id)
-        else
-          {:error, :checkpoint_already_recorded}
-        end
-
-      :none ->
-        :ok
-
-      {:error, _} ->
-        {:error, :checkpoint_unreadable}
+      {:ok, _existing} -> {:error, :checkpoint_already_recorded}
+      :none -> :ok
+      {:error, _} -> {:error, :checkpoint_unreadable}
     end
   end
 
@@ -984,7 +989,31 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   """
   def reverify_evidence(verification, receipt_id, previous, opts \\ [])
 
+  # F-100: integral floats (JSON 100.0 from other writers) normalize
+  # to integers before recomputation/comparison — never truncated.
+  defp norm_int(v) when is_float(v) do
+    t = trunc(v)
+    if t == v, do: t, else: v
+  end
+
+  defp norm_int(v), do: v
+
+  defp norm_detail(detail) do
+    Enum.reduce(~w(window_start window_end claimed_stream_seq claimed_consumer_seq observed_stream_seq observed_consumer_seq gap), detail, fn k, d ->
+      Map.update(d, k, nil, &norm_int/1)
+    end)
+  end
+
   def reverify_evidence(verification, receipt_id, previous, opts) when is_map(verification) do
+    # F-100: compare normalized copies on both sides.
+    verification =
+      verification
+      |> Map.update("detail", nil, fn d -> if is_map(d), do: norm_detail(d), else: d end)
+      |> Map.update("gap", nil, &norm_int/1)
+      |> Map.update("checkpoint", nil, fn c ->
+        if is_map(c), do: c |> Map.update("stream_seq", nil, &norm_int/1) |> Map.update("consumer_seq", nil, &norm_int/1) |> Map.update("window_start", nil, &norm_int/1), else: c
+      end)
+
     detail = verification["detail"]
 
     if is_map(detail) do
@@ -1089,22 +1118,34 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
   # without deleting the evidence it seeded — used when a BLOCK
   # intentionally retains the fail evidence. Requires the capability.
   @doc false
-  def consume_seed_capability(receipt_id, capability) do
+  # F-105: node-bound consume — the expected node is supplied by the
+  # caller, never taken from a (possibly squatted) cap row.
+  def consume_seed_capability(receipt_id, node_id, capability) do
     cond do
       not Ledger.enabled?() ->
         :ok
 
-      Registry.seed_cap_registered?(receipt_id, capability_node(receipt_id)) and
-          Registry.seed_cap_valid?(receipt_id, capability_node(receipt_id), capability) ->
-        Registry.delete_seed_cap(receipt_id, capability_node(receipt_id), capability)
+      Registry.seed_cap_valid?(receipt_id, node_id, capability) ->
+        Registry.delete_seed_cap(receipt_id, node_id, capability)
 
-      Registry.seed_cap_registered?(receipt_id, capability_node(receipt_id)) ->
+      Registry.seed_cap_registered?(receipt_id, node_id) ->
         {:refused, "cannot consume seed capability for #{receipt_id} without its capability"}
 
       true ->
-        # F-31: a missing live cap is surfaced, not masked as consumed.
         {:error, :seed_capability_missing}
     end
+  end
+
+  def consume_seed_capability(receipt_id, capability) do
+    # Legacy arity: derive expected node from the bound outcome row
+    # (not the cap row); fall back to cap row only when no outcome.
+    node_id =
+      case Store.fetch_outcome(receipt_id) do
+        {:ok, outcome} -> outcome["node_id"]
+        _ -> capability_node(receipt_id)
+      end
+
+    if is_binary(node_id), do: consume_seed_capability(receipt_id, node_id, capability), else: {:error, :seed_capability_missing}
   end
 
   def consume_seed_capability(receipt_id), do: consume_seed_capability(receipt_id, nil)
@@ -2101,7 +2142,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                       # error. Landed — never roll back landed evidence.
                       base = %{"record" => record, "evidence_ref" => ref, "verification" => verification}
 
-                      case consume_seed_capability(receipt_id, seed_cap) do
+                      case consume_seed_capability(receipt_id, node_id, seed_cap) do
                         :ok -> {:ok, landed, base}
                         {:error, :seed_capability_missing} -> {:ok, landed, base}
                         consume_error -> {:ok, landed, Map.put(base, "seed_capability_error", inspect(consume_error))}
@@ -2121,7 +2162,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                     {:ok, held, record} ->
                       # F-89: a BLOCK retains its fail evidence, so the
                       # seed capability must not survive to delete it.
-                      case consume_seed_capability(receipt_id, seed_cap) do
+                      case consume_seed_capability(receipt_id, node_id, seed_cap) do
                         :ok ->
                           {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
 
@@ -2182,7 +2223,10 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                 {:refused,
                  "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id} (expected #{subscription})"}
 
-              not (is_nil(subject) or (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
+              is_nil(subject) ->
+                {:refused, "checkpoint stream_subject is required for node #{node_id}"}
+
+              not (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")) and Enum.all?(String.split(subject, "."), &(&1 != ""))) ->
                 {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
 
               true ->
@@ -2190,7 +2234,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
                  input
                  |> Map.put("epoch_node_id", node_id)
                  |> Map.put("subscription", subscription)
-                 |> Map.put("stream_subject", subject || stream)}
+                 |> Map.put("stream_subject", subject)}
             end
         end
     end
