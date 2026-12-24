@@ -119,7 +119,7 @@ defmodule CosmoHost.Dispatch do
   # one at a time on this node, so concurrent callers cannot both pass them.
   defp do_originate(seat, task, idem) do
     :global.trans(
-      {__MODULE__, self()},
+      __MODULE__,
       fn -> originate_exclusively(seat, task, idem) end,
       [node()]
     )
