@@ -62,6 +62,10 @@ defmodule CosmoHost.Agent.Provider.Muse do
 
       {:DOWN, ^monitor, :process, ^pid, _reason} ->
         {:error, :provider_start_failed}
+    after
+      5_000 ->
+        _ = Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, pid)
+        {:error, :provider_start_failed}
     end
   end
 
@@ -74,14 +78,23 @@ defmodule CosmoHost.Agent.Provider.Muse do
         send(caller, {handshake, :reserved})
         owner = Process.monitor(job.reply_to)
 
-        case attempt(job, owner) do
-          :owner_down ->
-            :ok
+        result =
+          try do
+            attempt(job, owner)
+          rescue
+            _ -> {:error, {:provider_crash, :error}}
+          catch
+            kind, _ -> {:error, {:provider_crash, kind}}
+          end
 
-          result ->
-            # Free the slot before the owner can ask for the next turn.
-            Process.unregister(slot)
-            send(job.reply_to, {:agent_model, job.ref, result})
+        try do
+          Process.unregister(slot)
+        rescue
+          ArgumentError -> :ok
+        end
+
+        unless result == :owner_down do
+          send(job.reply_to, {:agent_model, job.ref, result})
         end
     end
   end

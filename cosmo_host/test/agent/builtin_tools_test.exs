@@ -33,6 +33,14 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
     end
   end
 
+  test "non-operator and non-primary sensitive calls are refused" do
+    skill_read = Enum.find(Builtin.tools(), &(&1.name == "skill_read"))
+    assert {:error, _} = skill_read.run.(%{"id" => "commands/audit"}, %{@ctx | principal: "model"})
+
+    lead = Enum.find(Builtin.tools(), &(&1.name == "lead_doctor"))
+    assert {:error, _} = lead.run.(%{}, Map.put(@ctx, :kind, "child"))
+  end
+
   test "skill_read returns the carried skill as a string" do
     skill_read = Enum.find(Builtin.tools(), &(&1.name == "skill_read"))
 

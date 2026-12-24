@@ -66,19 +66,50 @@ defmodule CosmoHost.Agent.Tools do
   @spec run(tool(), map(), context(), pid()) :: {boolean(), binary()}
   def run(tool, args, context, owner) do
     owner_ref = Process.monitor(owner)
-    %Task{ref: ref} = task = Task.async(fn -> tool.run.(args, context) end)
+    parent = self()
+    ref = make_ref()
+
+    {pid, mon_ref} =
+      spawn_monitor(fn ->
+        result =
+          try do
+            tool.run.(args, context)
+          rescue
+            e -> {:error, "tool crashed: #{inspect(e.__struct__)}"}
+          catch
+            kind, reason -> {:error, "tool crashed: #{inspect(kind)} #{inspect(reason, limit: 5)}"}
+          end
+
+        send(parent, {ref, result})
+      end)
 
     receive do
       {^ref, result} ->
+        Process.demonitor(mon_ref, [:flush])
+        flush_down(mon_ref)
         outcome(result)
 
       {:DOWN, ^owner_ref, :process, _pid, _reason} ->
-        Task.shutdown(task, :brutal_kill)
+        Process.exit(pid, :kill)
+        Process.demonitor(mon_ref, [:flush])
         {false, "the session stopped"}
+
+      {:DOWN, ^mon_ref, :process, ^pid, reason} ->
+        {false, "tool crashed: #{inspect(reason, limit: 20)}"}
     after
       tool.timeout_ms ->
-        Task.shutdown(task, :brutal_kill)
+        Process.exit(pid, :kill)
+        Process.demonitor(mon_ref, [:flush])
+        flush_down(mon_ref)
         {false, "tool timed out after #{tool.timeout_ms} ms"}
+    end
+  end
+
+  defp flush_down(mon_ref) do
+    receive do
+      {:DOWN, ^mon_ref, :process, _pid, _reason} -> :ok
+    after
+      0 -> :ok
     end
   end
 

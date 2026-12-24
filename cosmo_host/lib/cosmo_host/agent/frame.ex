@@ -56,20 +56,39 @@ defmodule CosmoHost.Agent.Frame do
     end
   end
 
-  @doc "Decodes one effect frame into its type and body."
+  @doc "Decodes one effect frame into its type and body. Malformed frames decode to an error effect."
   @spec decode(binary()) :: {String.t(), map()}
-  def decode(frame) do
-    %{"type" => type, "body" => body} = Jason.decode!(frame)
-    {type, body}
+  def decode(frame) when is_binary(frame) do
+    case Jason.decode(frame) do
+      {:ok, %{"type" => type, "body" => body}} when is_binary(type) and is_map(body) ->
+        {type, body}
+
+      _ ->
+        {"error", %{"reason" => "malformed_frame"}}
+    end
+  rescue
+    _ -> {"error", %{"reason" => "malformed_frame"}}
   end
+
+  def decode(_frame), do: {"error", %{"reason" => "malformed_frame"}}
 
   defp payload(seq, type, run_id, body) do
     Jason.encode!(%{v: 1, seq: seq, type: type, run_id: run_id, body: body})
   end
 
-  defp replace(body, key, value) do
-    if Map.has_key?(body, key), do: Map.put(body, key, value), else: body
+  defp replace(body, key, value) when is_map(body) do
+    body
+    |> Enum.map(fn
+      {^key, _} -> {key, value}
+      {k, v} -> {k, replace(v, key, value)}
+    end)
+    |> Map.new()
   end
+
+  defp replace(list, key, value) when is_list(list),
+    do: Enum.map(list, &replace(&1, key, value))
+
+  defp replace(other, _key, _value), do: other
 
   defp cap(content, max) do
     content = String.replace_invalid(content)

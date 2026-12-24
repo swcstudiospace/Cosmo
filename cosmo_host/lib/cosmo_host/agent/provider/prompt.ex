@@ -39,8 +39,11 @@ defmodule CosmoHost.Agent.Provider.Prompt do
     nudge = if request[:nudge], do: "\n\n" <> @nudge, else: ""
 
     budget =
-      @max_bytes - @framing - byte_size(soul) - byte_size(catalog) - byte_size(@contract) -
-        byte_size(nudge)
+      max(
+        @max_bytes - @framing - byte_size(soul) - byte_size(catalog) - byte_size(@contract) -
+          byte_size(nudge),
+        0
+      )
 
     IO.iodata_to_binary([
       "SYSTEM:\n",
@@ -70,8 +73,10 @@ defmodule CosmoHost.Agent.Provider.Prompt do
 
   @doc "Cut `text` to at most `limit` bytes without splitting a UTF-8 character."
   @spec truncate(binary(), non_neg_integer()) :: binary()
-  def truncate(text, limit) when byte_size(text) <= limit, do: text
-  def truncate(text, limit), do: binary_part(text, 0, boundary(text, limit))
+  def truncate(text, limit) do
+    text = String.replace_invalid(text)
+    if byte_size(text) <= limit, do: text, else: binary_part(text, 0, boundary(text, limit))
+  end
 
   # ------------------------------------------------------------------
   # Rendering
@@ -92,11 +97,9 @@ defmodule CosmoHost.Agent.Provider.Prompt do
     truncate(text, max(limit - byte_size(note), 0)) <> note
   end
 
-  defp soul_section(soul) when byte_size(soul) <= @soul_max, do: soul
-
   defp soul_section(soul) do
-    truncate(soul, @soul_max) <>
-      "\n[... system prompt truncated to fit the prompt ceiling; only its head is shown ...]"
+    soul = String.replace_invalid(soul)
+    if byte_size(soul) <= @soul_max, do: soul, else: truncate(soul, @soul_max) <> "\n[... system prompt truncated to fit the prompt ceiling; only its head is shown ...]"
   end
 
   defp catalog_section([]), do: "(no tools available)"
@@ -210,7 +213,8 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   # A preamble followed by a closing JSON block that calls tools.
   defp classify(text) do
     with [_, inner] <- Regex.run(~r/\n```json[ \t]*\r?\n(\{.*\})\s*```\z/s, text),
-         {:ok, %{"calls" => [_ | _]}} <- Jason.decode(inner) do
+         {:ok, object} <- Jason.decode(inner),
+         true <- is_map(object) and (Map.has_key?(object, "text") or Map.has_key?(object, "calls")) do
       {:json, inner}
     else
       _ -> {:prose, text}

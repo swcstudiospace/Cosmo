@@ -107,7 +107,7 @@ defmodule CosmoHostWeb.AgentLive do
   # ------------------------------------------------------------------
 
   defp select(socket, id) do
-    id = if is_binary(id), do: id
+    id = if is_binary(id) and Regex.match?(~r/\Aagt-[0-9a-f]{16}\z/, id), do: id
     previous = socket.assigns.selected
 
     if connected?(socket) and id != previous do

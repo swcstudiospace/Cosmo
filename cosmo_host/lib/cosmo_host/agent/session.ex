@@ -39,7 +39,7 @@ defmodule CosmoHost.Agent.Session do
   def init({id, opts}) do
     CosmoHost.Agent.Reviver.watch(id, opts)
 
-    case Keyword.fetch!(opts, :journal).load(id) do
+    case safe_journal_load(Keyword.fetch!(opts, :journal), id) do
       {:ok, records} ->
         case register(new_state(id, opts, records), records, opts[:new]) do
           {:ok, state} -> {:ok, state, {:continue, :recover}}
@@ -83,6 +83,10 @@ defmodule CosmoHost.Agent.Session do
       {:error, _} = error ->
         {:reply, error, state}
     end
+  end
+
+  def handle_call({:answer_approval, _call_id, _approved}, _from, %{turn: nil} = state) do
+    {:reply, {:error, :unknown_call}, state}
   end
 
   def handle_call({:answer_approval, call_id, approved}, _from, state) do
@@ -181,7 +185,7 @@ defmodule CosmoHost.Agent.Session do
       max_model_calls:
         stored["max_model_calls"] || opts[:max_model_calls] || @default_max_model_calls,
       provider: Keyword.fetch!(opts, :provider),
-      tools: Keyword.fetch!(opts, :tools),
+      tools: grant_filter(stored, Keyword.fetch!(opts, :tools)),
       journal: Keyword.fetch!(opts, :journal),
       graph: Keyword.fetch!(opts, :graph),
       backoff:
@@ -198,6 +202,20 @@ defmodule CosmoHost.Agent.Session do
       actions: :queue.new(),
       stall: nil
     }
+  end
+
+  defp grant_filter(%{"tools" => names}, tools) when is_list(names),
+    do: Enum.filter(tools, &(&1.name in names))
+
+  defp grant_filter(%{} = stored, tools) when stored != %{}, do: []
+  defp grant_filter(_stored, tools), do: tools
+
+  defp safe_journal_load(journal, id) do
+    journal.load(id)
+  rescue
+    _ -> {:error, :corrupt_journal}
+  catch
+    _, _ -> {:error, :corrupt_journal}
   end
 
   defp register(state, [], true) do
@@ -278,7 +296,7 @@ defmodule CosmoHost.Agent.Session do
       {_, []} ->
         {state, []}
 
-      {since, [%{"calls" => calls} | _]} ->
+      {since, [%{"calls" => calls} | _]} when is_list(calls) ->
         done = for %{"kind" => "tool_result", "id" => id} <- since, into: MapSet.new(), do: id
         started = for %{"kind" => "started", "id" => id} <- since, into: MapSet.new(), do: id
         asked = for %{"kind" => "approval", "id" => id} <- since, into: MapSet.new(), do: id
@@ -307,6 +325,9 @@ defmodule CosmoHost.Agent.Session do
 
         contents = Map.new(outcomes, fn {id, o} -> {id, o["content"]} end)
         {%{state | outcomes: contents}, unfinished}
+
+      {_, _} ->
+        {state, []}
     end
   end
 
@@ -377,8 +398,22 @@ defmodule CosmoHost.Agent.Session do
       "resume" => resume
     }
 
-    turn = %{state.turn | kernel: Native.turn_new(), sent: MapSet.new(queued, & &1["id"])}
-    feed(%{state | turn: turn}, "open", body)
+    kernel =
+      try do
+        Native.turn_new()
+      rescue
+        _ -> nil
+      catch
+        _, _ -> nil
+      end
+
+    if kernel do
+      turn = %{state.turn | kernel: kernel, sent: MapSet.new(queued, & &1["id"])}
+      feed(%{state | turn: turn}, "open", body)
+    else
+      state = %{state | turn: %{state.turn | error: "the kernel refused to open: native_unavailable"}}
+      end_turn(state, "kernel_refused", false)
+    end
   end
 
   defp act({:input, input_id}, %{turn: %{kernel: kernel, sent: sent}} = state)
@@ -437,23 +472,44 @@ defmodule CosmoHost.Agent.Session do
   defp feed(%{turn: turn} = state, type, body) do
     case Frame.encode(turn.seq, type, turn.run_id, body) do
       {:ok, payload} ->
-        {_tag, frames} = Native.turn_frame(turn.kernel, payload)
-        effects = Enum.map(frames, &Frame.decode/1)
         state = %{state | turn: %{turn | seq: turn.seq + 1}}
 
-        case Enum.find(effects, &match?({"error", _}, &1)) do
-          nil ->
-            Enum.reduce(effects, state, fn {kind, effect}, acc ->
-              push(acc, {:effect, kind, effect})
-            end)
+        case native_frame(turn.kernel, payload) do
+          {:fatal, frames} when is_list(frames) ->
+            refused(state, type, "kernel_fatal")
 
-          {"error", %{"reason" => reason}} ->
-            refused(state, type, reason)
+          {:ok, frames} when is_list(frames) ->
+            effects = Enum.map(frames, &Frame.decode/1)
+
+            case Enum.find(effects, &match?({"error", _}, &1)) do
+              nil ->
+                Enum.reduce(effects, state, fn {kind, effect}, acc ->
+                  push(acc, {:effect, kind, effect})
+                end)
+
+              {"error", %{"reason" => reason}} ->
+                refused(state, type, reason)
+            end
+
+          _tag ->
+            refused(state, type, "kernel_error")
         end
 
       {:error, :frame_too_large} ->
         refused(state, type, "frame_too_large")
     end
+  end
+
+  defp native_frame(kernel, payload) do
+    case Native.turn_frame(kernel, payload) do
+      {:fatal, frames} -> {:fatal, frames}
+      {_tag, frames} -> {:ok, frames}
+      other -> other
+    end
+  rescue
+    _ -> {:error, :native_unavailable}
+  catch
+    _, _ -> {:error, :native_unavailable}
   end
 
   defp refused(state, "model.done", reason) do
@@ -609,19 +665,30 @@ defmodule CosmoHost.Agent.Session do
 
     state = %{state | turn: %{state.turn | model_ref: ref, nudge: nudge}}
 
-    case state.provider.request(request, self(), ref) do
+    result =
+      try do
+        state.provider.request(request, self(), ref)
+      rescue
+        _ -> {:error, :provider_crash}
+      catch
+        _, _ -> {:error, :provider_crash}
+      end
+
+    case result do
       :ok -> state
       {:started, pid} -> %{state | turn: %{state.turn | model_pid: pid}}
       {:error, reason} -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, reason)
+      _other -> model_failed(%{state | turn: %{state.turn | model_ref: nil}}, :provider_crash)
     end
   end
 
   defp message(%{"kind" => "input", "content" => content}),
     do: [%{role: "user", content: content}]
 
-  defp message(%{"kind" => "assistant", "text" => text, "calls" => calls}) do
-    calls = Enum.map(calls, &%{id: &1["id"], name: &1["name"], args: &1["args"]})
-    [%{role: "assistant", content: text, calls: calls}]
+  defp message(%{"kind" => "assistant"} = entry) do
+    calls = entry["calls"] || []
+    calls = if is_list(calls), do: Enum.map(calls, &%{id: &1["id"], name: &1["name"], args: &1["args"]}), else: []
+    [%{role: "assistant", content: entry["text"], calls: calls}]
   end
 
   defp message(%{"kind" => "tool_result"} = entry) do
@@ -764,6 +831,8 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp gate_next(state), do: state
+
+  defp ungate(%{turn: nil} = state), do: state
 
   defp ungate(%{turn: %{gated: true}} = state) do
     on_node(state, :answer_gate, ["reject"])

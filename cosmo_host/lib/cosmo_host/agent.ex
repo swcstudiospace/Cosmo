@@ -75,9 +75,15 @@ defmodule CosmoHost.Agent do
     journal = Journal.default()
 
     journalled =
-      case journal.sessions() do
-        {:ok, ids} -> ids
-        {:error, _} -> []
+      try do
+        case journal.sessions() do
+          {:ok, ids} -> ids
+          {:error, _} -> []
+        end
+      rescue
+        _ -> []
+      catch
+        _, _ -> []
       end
 
     running = Registry.select(CosmoHost.Agent.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
@@ -88,7 +94,7 @@ defmodule CosmoHost.Agent do
     |> Enum.flat_map(fn id ->
       case whereis(id) do
         nil -> stopped_status(journal, id)
-        pid -> live_status(pid)
+        pid -> live_status(journal, id, pid)
       end
     end)
   end
@@ -133,17 +139,33 @@ defmodule CosmoHost.Agent do
     :exit, _reason -> {:error, :unavailable}
   end
 
-  defp live_status(pid) do
-    case call_pid(pid, :status) do
+  defp live_status(journal, id, pid) do
+    result =
+      try do
+        GenServer.call(pid, :status, 250)
+      catch
+        :exit, _ -> :timeout
+      end
+
+    case result do
       {:ok, status} -> [status]
-      _ -> []
+      _ -> stopped_status(journal, id)
     end
   end
 
   # The same shape Session.status/1 reports, derived from the journal
   # alone so that listing never starts a process.
   defp stopped_status(journal, id) do
-    case journal.load(id) do
+    loaded =
+      try do
+        journal.load(id)
+      rescue
+        _ -> {:error, :corrupt_journal}
+      catch
+        _, _ -> {:error, :corrupt_journal}
+      end
+
+    case loaded do
       {:ok, [_ | _] = records} -> [stopped(id, records)]
       _other -> []
     end
@@ -194,7 +216,16 @@ defmodule CosmoHost.Agent do
   end
 
   defp start_from_journal(session_id, opts) do
-    case Keyword.fetch!(opts, :journal).load(session_id) do
+    loaded =
+      try do
+        Keyword.fetch!(opts, :journal).load(session_id)
+      rescue
+        _ -> {:error, :corrupt_journal}
+      catch
+        _, _ -> {:error, :corrupt_journal}
+      end
+
+    case loaded do
       {:ok, []} ->
         {:error, :not_found}
 
@@ -213,8 +244,11 @@ defmodule CosmoHost.Agent do
   # A revived session gets the tools it was opened with, never more.
   defp granted(records) do
     case Enum.find(records, &(&1["kind"] == "session")) do
-      %{"tools" => names} -> Enum.filter(Tools.default(), &(&1.name in names))
-      _ -> Tools.default()
+      %{"tools" => names} when is_list(names) ->
+        Enum.filter(Tools.default(), &(&1.name in names))
+
+      _ ->
+        []
     end
   end
 

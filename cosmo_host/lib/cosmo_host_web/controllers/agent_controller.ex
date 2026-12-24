@@ -27,7 +27,7 @@ defmodule CosmoHostWeb.AgentController do
 
       {:ok, title} ->
         if text?(title, @max_title) do
-          open(conn, title: title)
+          open(conn, title: String.trim(title))
         else
           bad_request(
             conn,
@@ -102,7 +102,9 @@ defmodule CosmoHostWeb.AgentController do
   # ------------------------------------------------------------------
 
   defp open(conn, opts) do
-    case Agent.open_session([owner: conn.assigns.principal] ++ opts) do
+    principal = conn.assigns[:principal] || "operator"
+
+    case Agent.open_session([owner: principal] ++ opts) do
       {:ok, id} -> conn |> put_status(201) |> json(%{ok: true, session_id: id})
       {:error, reason} -> refuse(conn, reason)
     end

@@ -22,8 +22,20 @@ defmodule CosmoHost.Agent.Reviver do
 
   @doc "Watch the calling session process, keeping the options that revive it."
   @spec watch(String.t(), keyword()) :: :ok
-  def watch(session_id, opts),
-    do: GenServer.cast(__MODULE__, {:watch, session_id, self(), opts})
+  def watch(session_id, opts) do
+    opts =
+      opts
+      |> Keyword.take([:provider, :journal, :graph, :tools, :backoff_ms])
+      |> case do
+        opts ->
+          case Keyword.get(opts, :tools) do
+            nil -> opts
+            tools -> if match?({:ok, _}, CosmoHost.Agent.Tools.validate(tools)), do: opts, else: Keyword.delete(opts, :tools)
+          end
+      end
+
+    GenServer.cast(__MODULE__, {:watch, session_id, self(), opts})
+  end
 
   @doc "Whether a journal leaves work behind."
   @spec unfinished?([map()]) :: boolean()
@@ -79,7 +91,16 @@ defmodule CosmoHost.Agent.Reviver do
   end
 
   def handle_info({:resume, id}, state) do
-    with {:ok, records} <- Journal.default().load(id),
+    loaded =
+      try do
+        Journal.default().load(id)
+      rescue
+        _ -> {:error, :corrupt_journal}
+      catch
+        _, _ -> {:error, :corrupt_journal}
+      end
+
+    with {:ok, records} <- loaded,
          true <- unfinished?(records) do
       revive(id, [])
     end
