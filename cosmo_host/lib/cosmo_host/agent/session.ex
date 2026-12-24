@@ -22,6 +22,10 @@ defmodule CosmoHost.Agent.Session do
   @default_max_model_calls 32
   # The kernel's queue and list limit.
   @max_queued 256
+  # In-memory records are a bounded window; the journal keeps the full history
+  # and the model only ever sees a capped prompt.
+  @max_records 1_000
+  @max_calls_bytes 524_288
   @public ["input", "assistant", "tool_result", "note", "turn_end", "event"]
   @history ["input", "assistant", "tool_result", "note"]
   @stops ["end", "tool_use", "length", "other"]
@@ -41,9 +45,13 @@ defmodule CosmoHost.Agent.Session do
 
     case safe_journal_load(Keyword.fetch!(opts, :journal), id) do
       {:ok, records} ->
-        case register(new_state(id, opts, records), records, opts[:new]) do
-          {:ok, state} -> {:ok, state, {:continue, :recover}}
-          {:error, reason} -> {:stop, reason}
+        if Enum.all?(records, &is_integer(&1["seq"])) do
+          case register(new_state(id, opts, records), records, opts[:new]) do
+            {:ok, state} -> {:ok, state, {:continue, :recover}}
+            {:error, reason} -> {:stop, reason}
+          end
+        else
+          {:stop, :corrupt_journal}
         end
 
       {:error, reason} ->
@@ -97,6 +105,10 @@ defmodule CosmoHost.Agent.Session do
     {:reply, {:error, :unknown_call}, state}
   end
 
+  def handle_call({:answer_approval, _call_id, _approved}, _from, %{stall: %{}} = state) do
+    {:reply, {:error, :journal_unavailable}, state}
+  end
+
   def handle_call({:answer_approval, call_id, approved}, _from, state) do
     pending = if state.turn, do: state.turn.pending, else: []
 
@@ -105,14 +117,26 @@ defmodule CosmoHost.Agent.Session do
     case pending do
       [%{"id" => ^call_id} | rest] ->
         decision = if approved, do: "approve", else: "reject"
-        on_node(state, :answer_gate, [decision])
+        # Durable before the gate is consumed or re-armed, so a death in
+        # between re-asks the approval instead of silently losing it.
+        entry = %{"kind" => "approval_answer", "id" => call_id, "approved" => approved}
+        {stamped, state} = stamp(state, [entry])
 
-        state =
-          %{state | turn: %{state.turn | pending: rest, gated: false}}
-          |> gate_next()
-          |> push({:event, "approval.answer", %{"id" => call_id, "approved" => approved}})
+        case state.journal.append(state.id, stamped) do
+          :ok ->
+            state = commit(state, stamped)
+            on_node(state, :answer_gate, [decision])
 
-        {:reply, :ok, state, {:continue, :drain}}
+            state =
+              %{state | turn: %{state.turn | pending: rest, gated: false}}
+              |> gate_next()
+              |> push({:event, "approval.answer", %{"id" => call_id, "approved" => approved}})
+
+            {:reply, :ok, state, {:continue, :drain}}
+
+          {:error, reason} ->
+            {:reply, {:error, reason}, state}
+        end
 
       _other ->
         {:reply, {:error, :unknown_call}, state}
@@ -122,20 +146,33 @@ defmodule CosmoHost.Agent.Session do
   def handle_call(:cancel, _from, %{turn: nil} = state),
     do: {:reply, {:error, :not_running}, state}
 
+  def handle_call(:cancel, _from, %{stall: %{}} = state) do
+    {:reply, {:error, :journal_unavailable}, state}
+  end
+
   def handle_call(:cancel, _from, state) do
     # Journalled before it is acknowledged, so a restart cannot resume the turn.
     {stamped, state} = stamp(state, [%{"kind" => "cancel"}])
 
-    {reply, state} =
-      case state.journal.append(state.id, stamped) do
-        :ok -> {:ok, commit(state, stamped)}
-        {:error, reason} -> {{:error, {:cancel_not_recorded, reason}}, state}
-      end
+    case state.journal.append(state.id, stamped) do
+      :ok ->
+        state =
+          state
+          |> commit(stamped)
+          |> stop_tasks()
+          |> stop_model_task()
+          |> stop_capacity_hold()
+          |> ungate()
 
-    state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
-    turn = %{state.turn | cancelled: true, model_ref: nil}
-    state = push(%{state | turn: turn}, {:event, "cancel", %{}})
-    {:reply, reply, state, {:continue, :drain}}
+        turn = %{state.turn | cancelled: true, model_ref: nil}
+        state = push(%{state | turn: turn}, {:event, "cancel", %{}})
+        {:reply, :ok, state, {:continue, :drain}}
+
+      # Not recorded: change nothing. Killing tasks or rejecting the gate
+      # here would diverge live state from a journal that never saw a cancel.
+      {:error, reason} ->
+        {:reply, {:error, {:cancel_not_recorded, reason}}, state}
+    end
   end
 
   def handle_call(:status, _from, state), do: {:reply, {:ok, status(state)}, state}
@@ -193,16 +230,36 @@ defmodule CosmoHost.Agent.Session do
 
   defp new_state(id, opts, records) do
     stored = Enum.find(records, %{}, &(&1["kind"] == "session"))
+    revive? = records != []
+
+    # On revive the journalled values are the session's identity: caller opts
+    # must never widen owner/kind/depth/parent/max_model_calls past them.
+    # Map.has_key?/2 keeps a stored false instead of falling back.
+    pick = fn key, opt, default ->
+      cond do
+        Map.has_key?(stored, key) ->
+          stored[key]
+
+        revive? ->
+          default
+
+        true ->
+          case Keyword.fetch(opts, opt) do
+            {:ok, nil} -> default
+            {:ok, value} -> value
+            :error -> default
+          end
+      end
+    end
 
     %{
       id: id,
-      title: stored["title"] || opts[:title] || "session " <> id,
-      owner: stored["owner"] || opts[:owner] || "operator",
-      kind: stored["kind_of"] || opts[:kind] || "primary",
-      depth: stored["depth"] || opts[:depth] || 0,
-      parent: stored["parent"] || opts[:parent],
-      max_model_calls:
-        stored["max_model_calls"] || opts[:max_model_calls] || @default_max_model_calls,
+      title: pick.("title", :title, "session " <> id),
+      owner: pick.("owner", :owner, "operator"),
+      kind: pick.("kind_of", :kind, "primary"),
+      depth: pick.("depth", :depth, 0),
+      parent: pick.("parent", :parent, nil),
+      max_model_calls: pick.("max_model_calls", :max_model_calls, @default_max_model_calls),
       provider: Keyword.fetch!(opts, :provider),
       tools: grant_filter(stored, Keyword.fetch!(opts, :tools)),
       journal: Keyword.fetch!(opts, :journal),
@@ -211,6 +268,7 @@ defmodule CosmoHost.Agent.Session do
         opts[:backoff_ms] ||
           Application.get_env(:cosmo_host, :agent_backoff_ms, {500, 30_000}),
       records: Enum.reverse(records),
+      call_ids: call_ids(records),
       seq: Enum.reduce(records, 0, &max(&1["seq"], &2)) + 1,
       queue: [],
       outcomes: %{},
@@ -754,37 +812,106 @@ defmodule CosmoHost.Agent.Session do
 
   defp message(_record), do: []
 
+  # The asynchronous reply is a trust boundary: validate its shape before
+  # touching any field, so a malformed reply is a model error, not a crash.
   defp model_replied(state, response) do
-    text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
+    case valid_response(response) do
+      {:ok, raw_text, raw_calls, stop, usage} ->
+        text = if is_binary(raw_text), do: Frame.cap_input(raw_text), else: ""
 
-    used =
-      for %{"kind" => "assistant", "calls" => earlier} <- state.records,
-          call <- earlier,
-          into: MapSet.new(),
-          do: call["id"]
+        used =
+          Enum.reduce(state.records, state.call_ids, fn
+            %{"kind" => "assistant", "calls" => earlier}, acc when is_list(earlier) ->
+              Enum.reduce(earlier, acc, fn call, acc2 ->
+                if is_map(call), do: MapSet.put(acc2, call["id"]), else: acc2
+              end)
 
-    {calls, _used} =
-      response.calls
-      |> Enum.with_index(1)
-      |> Enum.map_reduce(used, fn {call, at}, used ->
-        id = unique_id(Frame.name(call.id, "call-#{at}"), state.seq, used)
+            _record, acc ->
+              acc
+          end)
 
-        {%{"id" => id, "name" => Frame.name(call.name, "unknown"), "args" => Frame.cap_args(call.args)},
-         MapSet.put(used, id)}
+        {calls, used} =
+          raw_calls
+          |> Enum.with_index(1)
+          |> Enum.map_reduce(used, fn {call, at}, used ->
+            id = unique_id(Frame.name(response_field(call, :id), "call-#{at}"), state.seq, used)
+
+            {%{
+               "id" => id,
+               "name" => Frame.name(response_field(call, :name), "unknown"),
+               "args" => Frame.cap_args(response_field(call, :args))
+             }, MapSet.put(used, id)}
+          end)
+
+        # The aggregate reply, not each call, is what the frame limit enforces.
+        calls = cap_call_count(calls)
+        body = %{"stop" => stop, "calls" => calls}
+        body = if text == "", do: body, else: Map.put(body, "text", text)
+        body = if is_map(usage), do: Map.put(body, "usage", usage), else: body
+
+        state = %{
+          state
+          | call_ids: used,
+            turn: %{state.turn | reply_text: text, attempt: 0}
+        }
+
+        push(state, {:event, "model.done", body})
+
+      :error ->
+        model_failed(state, :invalid_model_response)
+    end
+  end
+
+  defp valid_response(response) when is_map(response) do
+    text = response_field(response, :text)
+    calls = response_field(response, :calls)
+    stop = response_field(response, :stop)
+
+    cond do
+      not (is_binary(text) or is_nil(text)) -> :error
+      not is_list(calls) -> :error
+      not Enum.all?(calls, &valid_call?/1) -> :error
+      true -> {:ok, text, calls, if(stop in @stops, do: stop, else: "other"), response_field(response, :usage)}
+    end
+  end
+
+  defp valid_response(_response), do: :error
+
+  defp valid_call?(call) when is_map(call) do
+    name = response_field(call, :name)
+    id = response_field(call, :id)
+    args = response_field(call, :args)
+
+    (is_binary(name) or is_nil(name)) and (is_binary(id) or is_nil(id)) and
+      (is_map(args) or is_nil(args))
+  end
+
+  defp valid_call?(_call), do: false
+
+  defp response_field(map, key) when is_map(map) do
+    Map.get(map, key, Map.get(map, Atom.to_string(key)))
+  end
+
+  defp cap_call_count(calls) do
+    {kept, _size} =
+      Enum.reduce_while(calls, {[], 0}, fn call, {acc, size} ->
+        n = byte_size(Jason.encode!(call))
+
+        if size + n <= @max_calls_bytes,
+          do: {:cont, {[call | acc], size + n}},
+          else: {:halt, {acc, size}}
       end)
 
-    stop = if response.stop in @stops, do: response.stop, else: "other"
-    body = %{"stop" => stop, "calls" => calls}
-    body = if text == "", do: body, else: Map.put(body, "text", text)
+    Enum.reverse(kept)
+  end
 
-    body =
-      case Map.get(response, :usage) do
-        usage when is_map(usage) -> Map.put(body, "usage", usage)
-        _ -> body
-      end
-
-    state = %{state | turn: %{state.turn | reply_text: text, attempt: 0}}
-    push(state, {:event, "model.done", body})
+  defp call_ids(records) do
+    for %{"kind" => "assistant", "calls" => calls} <- records,
+        is_list(calls),
+        call <- calls,
+        is_map(call),
+        into: MapSet.new(),
+        do: call["id"]
   end
 
   # Call ids are unique in the session: a provider may reuse them on a later
@@ -1000,7 +1127,7 @@ defmodule CosmoHost.Agent.Session do
   defp commit(state, entries) do
     Enum.reduce(entries, state, fn %{"kind" => kind} = entry, acc ->
       if kind in @public, do: broadcast(acc, entry)
-      apply_entry(%{acc | records: [entry | acc.records]}, entry)
+      apply_entry(%{acc | records: Enum.take([entry | acc.records], @max_records)}, entry)
     end)
   end
 

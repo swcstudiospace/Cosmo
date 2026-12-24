@@ -430,6 +430,32 @@ defmodule CosmoHost.Agent.SessionTest do
     assert {:error, :not_found} = Agent.submit("agt-0000000000000000", "go")
   end
 
+  test "a malformed model reply fails the turn instead of crashing the session" do
+    id = start([{:ok, %{}}, reply("after")])
+    pid = Agent.whereis(id)
+
+    assert %{"reason" => "provider_failed", "completed" => false} = turn_end(id)
+    assert Agent.whereis(id) == pid
+  end
+
+  test "whitespace-only submit is refused" do
+    id = start([reply("hi")])
+    assert %{"completed" => true} = turn_end(id)
+    assert {:error, :invalid_content} = Agent.submit(id, "   ")
+  end
+
+  test "a journal record without an integer seq is corrupt, not a crash loop" do
+    id = "agt-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    :ok =
+      Journal.Memory.append(id, [
+        %{"kind" => "session", "seq" => "one", "title" => "t", "owner" => "operator", "tools" => []}
+      ])
+
+    assert {:error, :corrupt_journal} =
+             Agent.revive(id, provider: Scripted, journal: Journal.Memory, graph: Graph.Memory)
+  end
+
   test "unfinished?/1 finds turns without an end and unadmitted inputs" do
     alias CosmoHost.Agent.Reviver
 

@@ -156,7 +156,7 @@ defmodule CosmoHostWeb.AgentApiTest do
     end
 
     test "rejects invalid parameters with 400", %{api: api} do
-      for body <- [%{"title" => 5}, %{"title" => "  "}] do
+      for body <- [%{"title" => 5}, %{"title" => "  "}, %{"title" => "a\0b"}] do
         assert json_response(post(api, "/agent/sessions", body), 400)["ok"] == false
       end
 

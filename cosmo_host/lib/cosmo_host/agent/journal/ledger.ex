@@ -59,11 +59,37 @@ defmodule CosmoHost.Agent.Journal.Ledger do
     end
   end
 
+  # First receipt (the session record) plus the most recent page: listing a
+  # stopped session must not page through its entire history. Falls back to
+  # a streaming scan when either read is unavailable.
+  @impl true
+  def summary(session_id) do
+    correlation = @correlation_prefix <> session_id
+    prefix = @id_prefix <> session_id <> "-"
+
+    with {:ok, [first]} <- Ledger.receipts_after(correlation, "", 1),
+         {:ok, recent} <- Ledger.recent_receipts_by_prefix(prefix, 1_000),
+         {:ok, entries} <- decode_all([first | recent]) do
+      {:ok, CosmoHost.Agent.Journal.summarize(session_id, entries)}
+    else
+      _ -> streaming_summary(session_id, correlation)
+    end
+  end
+
+  defp streaming_summary(session_id, correlation) do
+    with {:ok, receipts} <-
+           pages(&Ledger.receipts_after(correlation, &1, @page), & &1["receipt_id"]),
+         {:ok, entries} <- decode_all(receipts) do
+      {:ok, CosmoHost.Agent.Journal.summarize(session_id, entries)}
+    end
+  end
+
   defp decode_all(receipts) do
     Enum.reduce_while(receipts, {:ok, []}, fn
       %{"tool" => @tool, "detail" => detail}, {:ok, acc} ->
         case Jason.decode(detail) do
-          {:ok, entry} when is_map(entry) -> {:cont, {:ok, [entry | acc]}}
+          {:ok, entry} when is_map(entry) and is_integer(entry["seq"]) ->
+            {:cont, {:ok, [entry | acc]}}
           _ -> {:halt, {:error, :corrupt_journal}}
         end
 

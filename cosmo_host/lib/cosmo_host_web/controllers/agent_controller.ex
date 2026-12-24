@@ -26,7 +26,7 @@ defmodule CosmoHostWeb.AgentController do
         open(conn, [])
 
       {:ok, title} ->
-        if text?(title, @max_title) do
+        if title?(title) do
           open(conn, title: String.trim(title))
         else
           bad_request(
@@ -131,6 +131,12 @@ defmodule CosmoHostWeb.AgentController do
   defp text?(value, max) do
     is_binary(value) and String.valid?(value) and String.length(value) <= max and
       String.trim(value) != ""
+  end
+
+  # Titles also reject control characters, matching the engine's check, so a
+  # bad title is a 400 here rather than a 422 from below.
+  defp title?(value) do
+    text?(value, @max_title) and not Regex.match?(~r/[\x00-\x1F\x7F]/, value)
   end
 
   defp bad_request(conn, message), do: error(conn, 400, message)
