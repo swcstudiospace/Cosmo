@@ -72,8 +72,8 @@ defmodule CosmoHost.Forge.Registry do
   # the registered hash.
   defp promoted_source(tool, dir) do
     case Store.registry_for(tool) do
-      {:ok, %{"content_sha256" => sha}} when is_binary(sha) ->
-        verified_source(tool, dir, sha)
+      {:ok, %{"content_sha256" => sha, "graph_id" => graph_id}} when is_binary(sha) ->
+        verified_source(tool, dir, graph_id, sha)
 
       {:error, reason} ->
         {:error, "forged tool #{tool}: registry unreadable: #{inspect(reason)}"}
@@ -83,10 +83,10 @@ defmodule CosmoHost.Forge.Registry do
     end
   end
 
-  defp verified_source(tool, dir, sha) do
+  defp verified_source(tool, dir, graph_id, sha) do
     with {:ok, entries} <- Verifier.read_tree(dir),
-         true <- Verifier.content_ref(entries) == sha,
-         {_, source} <- List.keyfind(entries, tool <> ".ex", 0) do
+         {_, source} <- List.keyfind(entries, tool <> ".ex", 0),
+         true <- Verifier.content_ref(entries) == sha or module_only?(entries, graph_id, sha) do
       {:ok, source}
     else
       nil ->
@@ -97,6 +97,20 @@ defmodule CosmoHost.Forge.Registry do
          "forged tool #{tool}: promoted files do not match the registered content_sha256; not loaded"}
     end
   end
+
+  # Earlier promotions installed the module file alone, while the registered
+  # hash covers the whole staged tree: that file must be the one in that tree.
+  defp module_only?([{file, _} = module], graph_id, sha) do
+    case Verifier.read_tree(CosmoHost.Forge.staging_dir(graph_id)) do
+      {:ok, staged} ->
+        Verifier.content_ref(staged) == sha and List.keyfind(staged, file, 0) == module
+
+      {:error, _} ->
+        false
+    end
+  end
+
+  defp module_only?(_entries, _graph_id, _sha), do: false
 
   @doc """
   Load (or re-load, when the bytes changed) the module of `source`,

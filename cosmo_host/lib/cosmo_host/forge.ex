@@ -1039,6 +1039,10 @@ defmodule CosmoHost.Forge do
   defp promotion_copy("approve", graph_id, job, row) do
     with {:ok, entries} <- Verifier.read_tree(staging_dir(graph_id)) do
       cond do
+        # A retirement answered since the gate opened stands.
+        row["state"] != "shadow" ->
+          {:error, {:not_in_shadow, row["state"]}}
+
         Verifier.content_ref(entries) != row["content_sha256"] ->
           {:error, "the staged candidate does not match the registered content_sha256"}
 
@@ -1187,6 +1191,10 @@ defmodule CosmoHost.Forge do
 
   @doc "Consume the retire gate's answer: approve archives the artefact (restorable) and lands the stage; the gate outcome is asserted retirable under the contract."
   def retire_answer(graph_id, decision, note \\ "") do
+    locked(graph_id, fn -> do_retire_answer(graph_id, decision, note) end)
+  end
+
+  defp do_retire_answer(graph_id, decision, note) do
     with {:ok, job} <- job_for(graph_id),
          {:ok, row} <- registry_row(graph_id, job) do
       node = stage_node(graph_id, "retire")

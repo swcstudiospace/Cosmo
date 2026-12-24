@@ -322,6 +322,28 @@ defmodule CosmoHost.Forge.IntegrityTest do
     assert message =~ "content_sha256"
   end
 
+  test "a stale promote approval does not bring back a retired tool", ctx do
+    ledger(ctx.tmp_dir, ctx.verified, @verified_states, registry: "archived")
+
+    assert {:error, {:not_in_shadow, "archived"}} = Forge.promote_answer(@graph, "approve")
+    refute File.exists?(Path.join(Forge.promoted_root(), @name))
+  end
+
+  test "a tool promoted as its module file alone still loads", ctx do
+    File.write!(Path.join(Forge.staging_dir(@graph), "notes.md"), "staged beside the module")
+    sha = Verifier.candidate_ref(Forge.staging_dir(@graph))
+    dir = Path.join(Forge.promoted_root(), @name)
+    File.mkdir_p!(dir)
+    File.cp!(staged(), Path.join(dir, @file_name))
+    ledger(ctx.tmp_dir, sha, %{}, registry: "promoted")
+
+    assert {:ok, %{"marker" => "verified"}} = Registry.invoke(@name, %{})
+
+    File.write!(Path.join(dir, @file_name), module_source("swapped"))
+    assert {:error, message} = Registry.invoke(@name, %{})
+    assert message =~ "content_sha256"
+  end
+
   test "an unreadable verify history does not reset the attempt cap", ctx do
     ledger(ctx.tmp_dir, ctx.verified, @writing_states, fail: "tool = 'learning.forge.verify'")
 
