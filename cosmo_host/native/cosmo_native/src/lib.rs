@@ -1,17 +1,66 @@
 //! Cosmo native core: the NIF boundary over the Rust kernel twin (`cosmo_kernel`).
 //!
-//! Every function is a pure, bounded step, so it runs on a regular scheduler. Arguments of the
-//! wrong type raise `badarg`, and a panic is contained by Rustler; neither takes the BEAM down.
+//! Every function is a bounded step. All run on a regular scheduler except `turn_frame`, which
+//! parses up to a whole frame and so runs on a dirty CPU scheduler. Arguments of the wrong type
+//! raise `badarg`, and a panic is contained by Rustler; neither takes the BEAM down.
+
+use std::sync::{Mutex, PoisonError};
 
 use cosmo_kernel::cycle::{Cycle, Event};
 use cosmo_kernel::phase;
-use rustler::{Atom, Error, NifResult, NifTaggedEnum, Resource, ResourceArc, Term};
+use cosmo_kernel::protocol::{Answer, Session};
+use rustler::{
+    Atom, Binary, Env, Error, NewBinary, NifResult, NifTaggedEnum, Resource, ResourceArc, Term,
+};
 
 mod atoms {
     rustler::atoms! {
         unknown_state,
         unknown_event,
         unknown_origin,
+        reply,
+        echo,
+        fatal,
+    }
+}
+
+/// One turn of the proved kernel. It changes with every frame, so it sits behind a lock.
+struct TurnState(Mutex<Session>);
+
+#[rustler::resource_impl]
+impl Resource for TurnState {}
+
+/// A turn that is not open yet.
+#[rustler::nif]
+fn turn_new() -> ResourceArc<TurnState> {
+    ResourceArc::new(TurnState(Mutex::new(Session::new())))
+}
+
+fn binary<'a>(env: Env<'a>, bytes: &[u8]) -> Binary<'a> {
+    let mut out = NewBinary::new(env, bytes.len());
+    out.as_mut_slice().copy_from_slice(bytes);
+    out.into()
+}
+
+/// Answers one frame's payload: `{:reply, frames}`, `{:echo, [payload]}` or `{:fatal, [frame]}`.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn turn_frame<'a>(
+    env: Env<'a>,
+    turn: ResourceArc<TurnState>,
+    payload: Binary<'a>,
+) -> (Atom, Vec<Binary<'a>>) {
+    let answer = turn
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .handle(payload.as_slice());
+    match answer {
+        Answer::Reply(frames) => (
+            atoms::reply(),
+            frames.iter().map(|frame| binary(env, frame)).collect(),
+        ),
+        Answer::Echo => (atoms::echo(), vec![payload]),
+        Answer::Fatal(frame) => (atoms::fatal(), vec![binary(env, &frame)]),
     }
 }
 

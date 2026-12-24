@@ -133,7 +133,9 @@ defmodule CosmoHost.Console do
               answerable: false
             }
 
-            case Relay.pending(row["node_id"]) do
+            # Agent turns are answered through their session, not from here.
+            case not String.starts_with?(row["node_id"], "agent-") &&
+                   Relay.pending(row["node_id"]) do
               {:ok, question} ->
                 %{
                   base

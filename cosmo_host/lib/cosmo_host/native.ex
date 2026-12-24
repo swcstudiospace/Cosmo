@@ -53,4 +53,19 @@ defmodule CosmoHost.Native do
   @spec cycle_step(cycle(), cycle_event()) ::
           {boolean(), cycle(), String.t(), non_neg_integer() | nil, boolean()}
   def cycle_step(_cycle, _event), do: :erlang.nif_error(:nif_not_loaded)
+
+  @typedoc "One turn of the proved turn kernel, held and locked by the native side."
+  @opaque turn :: reference()
+
+  @doc "A turn that is not open yet."
+  @spec turn_new() :: turn()
+  def turn_new, do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Answers one protocol frame's payload (`kernel/docs/PROTOCOL.md`). `:reply`
+  carries the core's frames in order, `:echo` the payload itself, `:fatal` the
+  one error frame after which the turn cannot go on.
+  """
+  @spec turn_frame(turn(), binary()) :: {:reply | :echo | :fatal, [binary()]}
+  def turn_frame(_turn, _payload), do: :erlang.nif_error(:nif_not_loaded)
 end
