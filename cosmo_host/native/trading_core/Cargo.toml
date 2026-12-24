@@ -8,7 +8,37 @@ publish = false
 name = "trading_core"
 path = "src/lib.rs"
 
+[features]
+default = []
+# Iceberg archive-tier replay read path (Iceberg Archive Tier W2).
+# Non-default so the crate's default build - and the host build that
+# consumes it - carries none of the Iceberg/Arrow/Tokio weight.
+iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storage-opendal", "dep:arrow-array", "dep:arrow-schema", "dep:futures", "dep:tokio", "dep:url", "dep:async-trait", "dep:bytes", "dep:typetag"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
+# These use their crates' default feature sets: iceberg-catalog-rest
+# and iceberg-storage-opendal require their reqwest/hyper/opendal
+# stacks transitively, so Cargo.lock does include them (no
+# default-features=false pruning is claimed or applied - F-10). What
+# keeps that weight out of the default/host build is the non-default
+# `iceberg-replay` feature above.
+iceberg = { version = "0.11", optional = true }
+iceberg-catalog-rest = { version = "0.11", optional = true }
+iceberg-storage-opendal = { version = "0.11", optional = true }
+arrow-array = { version = "58", optional = true }
+arrow-schema = { version = "58", optional = true }
+futures = { version = "0.3", optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "io-util"], optional = true }
+url = { version = "2", optional = true }
+# Needed to implement iceberg's `Storage`/`StorageFactory` traits.
+async-trait = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
+typetag = { version = "0.2", optional = true }
+
+[[bin]]
+name = "iceberg_replay"
+path = "src/bin/iceberg_replay.rs"
+required-features = ["iceberg-replay"]

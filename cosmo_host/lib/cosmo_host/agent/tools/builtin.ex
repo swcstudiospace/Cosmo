@@ -201,8 +201,8 @@ defmodule CosmoHost.Agent.Tools.Builtin do
         args = args |> clamp_deadline() |> Map.put("correlation", "agent:" <> ctx.session_id)
 
         case KeptTools.run(name, args) do
-          {:ok, value} -> {:ok, output(value)}
-          {:error, reason} -> {:error, output(reason)}
+          {:ok, value} -> {:ok, output(unwrap_ok(value))}
+          {:error, reason} -> {:error, output(unwrap_error(reason))}
         end
     end
   end
@@ -232,6 +232,61 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     do: %{args | "deadline_ms" => ms |> max(1) |> min(@max_deadline_ms)}
 
   defp clamp_deadline(args), do: args
+
+  # KeptTools.run/2 answers the W4 structured-output envelope
+  # (superlean-deepening W4, design D4): the envelope is the
+  # connector/harness wire shape, while the agent surface consumes
+  # the carried result/error itself, so unwrap it here. A value
+  # that is not an exact envelope passes through unchanged.
+  # F-5: a genuine near-budget envelope (result walked and xml
+  # rendered under separate 16M budgets) can fail strict
+  # ok_envelope?/1 combined accounting while still being a real
+  # Dispatch render — mirror the controllers' walked fallback
+  # and unwrap the walked result instead of shipping the whole
+  # envelope (xml twin included) to the agent surface.
+  defp unwrap_ok(%{"ok" => true, "result" => result} = envelope) do
+    cond do
+      KeptTools.ok_envelope?(envelope) ->
+        result
+
+      genuine_envelope?(envelope) ->
+        case KeptTools.jsonable(envelope) do
+          %{"ok" => true, "result" => walked} when is_map(walked) -> walked
+          _ -> envelope
+        end
+
+      true ->
+        envelope
+    end
+  end
+
+  defp unwrap_ok(other), do: other
+
+  defp unwrap_error(%{"ok" => false, "error" => error} = envelope) do
+    cond do
+      KeptTools.error_envelope?(envelope) ->
+        error
+
+      genuine_envelope?(envelope) ->
+        case KeptTools.jsonable(envelope) do
+          %{"ok" => false, "error" => walked} when is_binary(walked) -> walked
+          _ -> envelope
+        end
+
+      true ->
+        envelope
+    end
+  end
+
+  defp unwrap_error(other), do: other
+
+  defp genuine_envelope?(%{"tool" => tool, "xml" => xml} = envelope)
+       when is_binary(tool) and is_binary(xml) do
+    map_size(envelope) == 4 and
+      CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, Map.delete(envelope, "xml"))
+  end
+
+  defp genuine_envelope?(_other), do: false
 
   defp output(value) when is_binary(value),
     do: value |> String.replace_invalid() |> Prompt.truncate(@max_output)

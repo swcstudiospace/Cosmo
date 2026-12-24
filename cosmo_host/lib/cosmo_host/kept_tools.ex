@@ -35,12 +35,28 @@ defmodule CosmoHost.KeptTools do
 
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
+
+  Every served invocation returns through the structured-output
+  hook (superlean-deepening W4, design D4): `run/2` wraps the
+  outcome in an envelope — structured JSON carrying its
+  XML-tagged form, rendered by the same
+  `CosmoHost.Dispatch.xml_event_envelope/6` that stamps dispatch
+  event payloads, so a tool output and a dispatch event share one
+  envelope format. Success: `{:ok, %{"tool" => t, "ok" => true,
+  "result" => result, "xml" => xml}}`; a served tool's error:
+  `{:error, %{"tool" => t, "ok" => false, "error" => reason,
+  "xml" => xml}}`. Refusals of names outside the served surface
+  (unknown/archived/shadow) keep the plain `{:error, binary}`
+  refusal contract — they are not tool outputs.
   """
 
   alias CosmoHost.Connections
   alias CosmoHost.Connections.{Exec, Ultrathink}
   alias CosmoHost.Continuum.{Ledger, Reconciler}
+  alias CosmoHost.SafeText
   alias CosmoHost.Telemetry
+
+  require Logger
 
   @gate_trio ["qua_gates_run", "qua_secret_scan", "qua_supply_chain_check"]
   @desk_reads [
@@ -59,6 +75,75 @@ defmodule CosmoHost.KeptTools do
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
 
+  # Cumulative byte budget for jsonable/1 (F-57): the exact-envelope
+  # shortcut must not bypass it, so the predicates below charge
+  # every binary (tool/result leaves and keys/error/xml) against it.
+  @jsonable_max_bytes 16_000_000
+  # Absolute per-integer digit cap (F-28): beyond it an integer
+  # collapses by magnitude even when the shared byte budget would
+  # allow it — materialising tens of thousands of digits into both
+  # twins is never a faithful rendering. Above the F-8 pin (a
+  # 2_501-digit integer keeps its numeric type), below the F-28
+  # pin (a 20_001-digit integer collapses).
+  @jsonable_max_integer_digits 10_000
+
+  @doc "True only for the exact success envelope `%{\"tool\", \"ok\" => true, \"result\", \"xml\"}`."
+  def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = envelope)
+      when is_binary(tool) and is_binary(xml) and is_map(result) do
+    map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
+      SafeText.json_safe_binary?(xml) and
+      envelope_xml?(xml, tool, %{"tool" => tool, "ok" => true, "result" => result}) and
+      ok_result_within_bytes?(tool, xml, result)
+  end
+
+  def ok_envelope?(_other), do: false
+
+  # The xml twin must be element markup this host could have
+  # produced: every generated envelope (Dispatch.xml_tool_envelope/2
+  # and literal_tool_envelope/3) opens with `<event class="…">`
+  # naming its tool, so only that shape is recognised (F-35).
+  # Any other xml — <script> (F-37), <e/>, <svg>, <html>, a
+  # wrong-class <event>, … — is not recognised, so a forged
+  # envelope falls through to the bounded walker instead of
+  # shipping verbatim via the shortcut.
+  # F-9: the opening class alone proves nothing — the whole
+  # document must be the envelope Dispatch renders from this
+  # exact payload, so a forged <event class="tool"> twin carrying
+  # arbitrary script/markup falls through to the bounded walker.
+  defp envelope_xml?(xml, tool, payload),
+    do: CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, payload)
+
+  # Cumulative cap (F-23): tool + result walk + xml together must
+  # fit the one byte budget — a 16M result plus a 16M xml twin is
+  # a 32M response, double the intended cap. An over-budget
+  # envelope falls through to the bounded walker, which slices
+  # the later siblings (xml) against the shared budget.
+  defp ok_result_within_bytes?(tool, xml, result) do
+    case strict_json_value?(result, 0) do
+      {:ok, bytes_left} ->
+        # F-8: charge the envelope keys ("tool"+"ok"+"result"+"xml"
+        # = 15) and the boolean (4) too — leaf content alone at the
+        # cap plus keys must not pass as within-budget.
+        byte_size(tool) + byte_size(xml) + 19 <= bytes_left
+
+      :error ->
+        false
+    end
+  end
+
+  @doc "True only for the exact error envelope `%{\"tool\", \"ok\" => false, \"error\", \"xml\"}`."
+  def error_envelope?(%{"tool" => tool, "ok" => false, "error" => error, "xml" => xml} = envelope)
+      when is_binary(tool) and is_binary(error) and is_binary(xml),
+      # F-8: keys ("tool"+"ok"+"error"+"xml" = 14) + false (5).
+      do:
+        map_size(envelope) == 4 and SafeText.json_safe_binary?(tool) and
+          SafeText.json_safe_binary?(error) and
+          SafeText.json_safe_binary?(xml) and
+          envelope_xml?(xml, tool, %{"tool" => tool, "ok" => false, "error" => error}) and
+          byte_size(tool) + byte_size(error) + byte_size(xml) + 19 <= @jsonable_max_bytes
+
+  def error_envelope?(_other), do: false
+
   @doc """
   Invoke one kept tool by name. Returns `{:ok, summary}` or
   `{:error, reason}`; an unknown name is refused — the kept surface
@@ -68,24 +153,54 @@ defmodule CosmoHost.KeptTools do
   def run(tool, args \\ %{})
 
   def run(tool, args) when tool in @tools do
-    started = System.monotonic_time(:millisecond)
-    result = dispatch(tool, args)
-    elapsed = System.monotonic_time(:millisecond) - started
+    # Non-map args are a caller bug: refuse explicitly (enveloped)
+    # instead of silently coercing to %{} (F-5).
+    original_args = args
 
-    outcome =
-      case result do
-        {:ok, _} -> "ok"
-        {:error, _} -> "error"
+    {result0, args} =
+      if is_map(args) do
+        {nil, args}
+      else
+        {{:error, "tool arguments must be a map"}, %{}}
       end
 
+    started = System.monotonic_time(:millisecond)
+    result = result0 || safe_invoke(fn -> dispatch(tool, args) end)
+    elapsed = System.monotonic_time(:millisecond) - started
+
+    outcome = outcome_name(result)
+
+    # Correlation from the caller's original args (F-16), not the
+    # coerced %{} used for a non-map refusal short-circuit.
+    correlation = safe_correlation(original_args)
+
     if Ledger.enabled?() do
-      Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", args["correlation"] || "")
+      Telemetry.record(safe_tool_text(tool), outcome, "elapsed_ms=#{elapsed}", correlation)
     end
 
-    result
+    envelope(tool, result)
+  end
+
+  # Non-binary tool names never reach the registry (F-16): a
+  # pid/tuple tool is refused here, before any production_state/1 lookup.
+  def run(tool, args) when not is_binary(tool) do
+    correlation = safe_correlation(args)
+
+    if Ledger.enabled?() do
+      Telemetry.record(
+        safe_tool_text(tool),
+        "refused",
+        "unknown or archived tool — the kept surface is closed",
+        correlation
+      )
+    end
+
+    {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
   end
 
   def run(tool, args) do
+    # Do not coerce before the promoted branch: is_map(args) must
+    # still see the original so non-map args refuse enveloped.
     # Forged artefacts (Learning Continuum W4, design §5.1): a
     # promoted forged tool is invocable on this production path; a
     # shadow one is refused here — the forge trial path is its only
@@ -93,58 +208,828 @@ defmodule CosmoHost.KeptTools do
     case CosmoHost.Forge.Registry.production_state(tool) do
       :promoted ->
         started = System.monotonic_time(:millisecond)
-        result = CosmoHost.Forge.Registry.invoke(tool, args)
+        # Non-map args refuse enveloped (F-23), never silently coerced.
+        result =
+          if is_map(args),
+            do: safe_invoke(fn -> CosmoHost.Forge.Registry.invoke(tool, args) end),
+            else: {:error, "tool arguments must be a map"}
+
         elapsed = System.monotonic_time(:millisecond) - started
 
+        correlation = safe_correlation(args)
+
         if Ledger.enabled?() do
-          outcome =
-            case result do
-              {:ok, _} -> "ok"
-              {:error, _} -> "error"
-            end
+          outcome = outcome_name(result)
 
           Telemetry.record(
-            tool,
+            safe_tool_text(tool),
             outcome,
             "forged tool (promoted), elapsed_ms=#{elapsed}",
-            args["correlation"] || ""
+            correlation
           )
         end
 
-        result
+        envelope(tool, result)
 
       :shadow ->
+        correlation = safe_correlation(args)
+
         if Ledger.enabled?() do
           Telemetry.record(
-            tool,
+            safe_tool_text(tool),
             "refused",
             "forged tool in shadow — trial path only (design §5.1)",
-            args["correlation"] || ""
+            correlation
           )
         end
 
         {:error,
-         "forged tool in shadow: #{tool} — invocable only through the forge trial path until promoted"}
+         "forged tool in shadow: #{safe_tool_text(tool)} — invocable only through the forge trial path until promoted"}
 
       _ ->
         # A refusal is an invocation too (K13): the Python gate ledgered
         # every GATE_REFUSAL, and a closed surface that refuses silently
         # would repeat the census defect. Record it, then refuse.
+        correlation = safe_correlation(args)
+
         if Ledger.enabled?() do
           Telemetry.record(
-            tool,
+            safe_tool_text(tool),
             "refused",
             "unknown or archived tool — the kept surface is closed",
-            args["correlation"] || ""
+            correlation
           )
         end
 
-        {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
+        {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
     end
   end
 
   # ------------------------------------------------------------------
+  # The structured-output hook (W4, design D4 — Option A)
+
+  # Wrap one served invocation's outcome in the envelope. The
+  # result is walked into JSON shape first (string keys, atoms and
+  # tuples stringified/listed) so the JSON body and its XML twin
+  # are rendered from exactly the same value.
+  # A raise/exit/throw from a served or promoted tool becomes an
+  # enveloped error (via envelope/2) instead of escaping run/2 and
+  # crashing the HTTP caller.
+  defp safe_invoke(fun) do
+    fun.()
+  rescue
+    e -> {:error, SafeText.reason(e)}
+  catch
+    # Every exit from a served tool — including a downstream
+    # GenServer.call :timeout/:noproc — is enveloped as an error
+    # instead of escaping run/2 and crashing the HTTP caller.
+    :exit, {:error, reason} -> {:error, SafeText.reason(reason)}
+    :exit, reason -> {:error, "exit: " <> SafeText.bounded_inspect(reason)}
+    kind, reason -> {:error, "#{kind}: #{SafeText.bounded_inspect(reason)}"}
+  end
+
+  # Mirrors envelope/2's success shapes: {:ok, _}, bare :ok and
+  # bare maps are successes, not telemetry "error"s.
+  defp outcome_name({:ok, _}), do: "ok"
+  defp outcome_name(:ok), do: "ok"
+  defp outcome_name(%{}), do: "ok"
+  defp outcome_name({:refused, _}), do: "error"
+  defp outcome_name(_other), do: "error"
+
+  # Exhaustive over every shape a served clause (or a forged
+  # promoted tool) may return, so an unexpected shape becomes an
+  # enveloped error instead of a FunctionClauseError crash.
+  defp envelope(tool, {:ok, result}) do
+    tool = safe_tool_text(tool)
+    # Envelope contract: `result` is always a map (the shape
+    # ok_envelope?/1 and the conformance helper both pin). A
+    # served/promoted tool returning a bare scalar/list has it
+    # wrapped under "value" rather than shipping a scalar result
+    # controllers would reject as a non-envelope.
+    {walked, truncated?} = safe_jsonable(result)
+    result = wrap_non_map_result(walked)
+    result = if truncated?, do: Map.put(result, "truncated", true), else: result
+    # Envelope contract is exactly %{"tool","ok","result","xml"}:
+    # result fields are never merged to the top level (they would
+    # collide with envelope keys, leak inconsistently, and bloat
+    # the XML twin rendered from this payload).
+    payload = %{"tool" => tool, "ok" => true, "result" => result}
+    {:ok, Map.put(payload, "xml", tool_xml(tool, payload))}
+  end
+
+  defp envelope(tool, {:error, reason}), do: error_envelope(tool, reason)
+  defp envelope(tool, {:refused, reason}), do: error_envelope(tool, reason)
+  defp envelope(tool, :ok), do: envelope(tool, {:ok, %{}})
+  defp envelope(tool, %{} = result), do: envelope(tool, {:ok, result})
+
+  defp envelope(tool, other) do
+    Logger.warning(
+      "kept tool #{inspect(tool)} returned unexpected shape (enveloped as error): #{SafeText.bounded_inspect(other)}"
+    )
+
+    error_envelope(tool, "tool returned unexpected shape: " <> SafeText.reason(other))
+  end
+
+  defp error_envelope(tool, reason) do
+    tool = safe_tool_text(tool)
+    reason = SafeText.reason(reason)
+    payload = %{"tool" => tool, "ok" => false, "error" => reason}
+    {:error, Map.put(payload, "xml", tool_xml(tool, payload))}
+  end
+
+  # Render the payload's XML-tagged form through the dispatch
+  # event envelope. If the full payload cannot be rendered (a
+  # value XML 1.0 cannot represent), the envelope still ships —
+  # carrying a minimal renderable payload that names the failure —
+  # rather than the output escaping unshaped or the call crashing.
+  defp safe_jsonable(result) do
+    jsonable_with_flag(result)
+  rescue
+    e ->
+      Logger.warning(
+        "kept tool result not JSON-shaped: #{SafeText.bounded_inspect(Exception.message(e))}"
+      )
+
+      {SafeText.bounded_inspect(result), true}
+  catch
+    kind, reason ->
+      Logger.warning(
+        "kept tool result not JSON-shaped: #{kind} #{SafeText.bounded_inspect(reason)}"
+      )
+
+      {SafeText.bounded_inspect(result), true}
+  end
+
+  defp try_tool_xml(tool, payload) do
+    CosmoHost.Dispatch.xml_tool_envelope(tool, payload)
+  rescue
+    e -> {:error, Exception.message(e)}
+  catch
+    kind, reason -> {:error, "#{kind} #{SafeText.bounded_inspect(reason)}"}
+  end
+
+  defp tool_xml(tool, payload) do
+    case try_tool_xml(tool, payload) do
+      {:ok, xml} ->
+        xml
+
+      {:error, why} ->
+        Logger.warning(
+          "kept tool #{inspect(tool)} output not XML-renderable in full: #{SafeText.bounded_inspect(why)}"
+        )
+
+        # Name the refusal in the fallback note (XML-sanitized so
+        # the fallback itself renders) instead of silently
+        # truncating to a generic note.
+        note =
+          "tool output could not be XML-rendered in full: " <> xml_safe_text(SafeText.reason(why))
+
+        case try_tool_xml(tool, %{"tool" => tool, "ok" => payload["ok"], "note" => note}) do
+          {:ok, xml} ->
+            xml
+
+          {:error, fallback_why} ->
+            Logger.warning(
+              "kept tool #{inspect(tool)} fallback XML also failed: #{SafeText.bounded_inspect(fallback_why)}"
+            )
+
+            literal_tool_envelope(tool, payload["ok"], note)
+        end
+    end
+  end
+
+  # Drop/replace every codepoint outside the XML 1.0 Char
+  # production so a fallback note/attribute is itself renderable.
+  # Delegates to SafeText.xml_safe_text/1 — the one shared decode,
+  # so this twin cannot diverge from sanitize_binary/1 per-byte
+  # (e.g. "????" for a 4-byte sequence above U+10FFFF).
+  defp xml_safe_text(s), do: SafeText.xml_safe_text(safe_to_string(s))
+
+  # to_string/1 raises Protocol.UndefinedError for tuples/pids/etc.;
+  # the never-crash envelope guarantee requires a bounded fallback.
+  defp safe_to_string(value) do
+    to_string(value)
+  rescue
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
+  end
+
+  # Identifiers (tool names) render bounded-sanitized only:
+  # SafeText.reason/1's secret/path filter is for error text and
+  # would collapse a long (>=32-char) tool name carrying digits
+  # and letters to "tool error", breaking tool identity.
+  defp safe_tool_text(tool) when is_binary(tool), do: SafeText.bounded_binary(tool)
+  defp safe_tool_text(tool), do: SafeText.bounded_inspect(tool)
+
+  # Only a binary correlation may reach Telemetry/Ledger (whose
+  # lit/1 calls to_string/1 and raises on pids/tuples/maps/lists
+  # of non-charlist JSON values); anything else collapses to "".
+  # Computed unconditionally, before the ledger-enabled branch,
+  # so the sanitization runs on every path regardless of env.
+  # Binary correlations are bounded-sanitized only, not run
+  # through SafeText.reason/1: UUID/hex correlation ids match
+  # its long-opaque-token filter and would collapse to
+  # "tool error" with a false sanitized-error warning.
+  # Struct args are maps, but Access raises on structs without an
+  # Access implementation; they carry no plain-map "correlation".
+  defp safe_correlation(%_{}), do: ""
+
+  defp safe_correlation(args) when is_map(args) do
+    case args["correlation"] do
+      value when is_binary(value) -> SafeText.bounded_binary(value)
+      _other -> ""
+    end
+  end
+
+  defp safe_correlation(_args), do: ""
+
+  # Walk a value into JSON shape: the controllers' presentation
+  # rule, applied here so the envelope is JSON-shaped at the
+  # choke point itself.
+  # Error sanitization is the shared CosmoHost.SafeText.reason/1.
+
+  defp wrap_non_map_result(result) when is_map(result), do: result
+  defp wrap_non_map_result(result), do: %{"value" => result}
+
+  # `ok` is always a boolean here: envelope/2 builds payload
+  # with "ok" => true/false, and tool_xml/2 is its only caller.
+  defp literal_tool_envelope(tool, ok, note) when is_boolean(ok) do
+    ok_type = "boolean"
+    ok_str = if ok, do: "true", else: "false"
+
+    # Strong-random dispatch_id (the dedup key); seq is
+    # node-monotonic (see Dispatch.xml_tool_envelope/2).
+    dispatch_id = literal_dispatch_id()
+    seq = System.unique_integer([:positive, :monotonic])
+
+    ~s(<event class="#{xml_attr(tool)}" dispatch_id="#{dispatch_id}" seq="#{seq}" author="omega-host" ts="#{xml_attr(CosmoHost.Dispatch.now_iso())}">) <>
+      ~s(<field name="ok" type="#{ok_type}">#{ok_str}</field>) <>
+      ~s(<field name="note" type="string">#{xml_text(note)}</field></event>)
+  end
+
+  # Last-resort id allocation must never crash the caller: if
+  # :crypto is unavailable/raises, fall back to a monotonic hex id.
+  defp literal_dispatch_id do
+    "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+  rescue
+    _ ->
+      "tool-" <>
+        (System.unique_integer([:positive, :monotonic])
+         |> Integer.to_string(16)
+         |> String.downcase()
+         |> String.pad_leading(16, "0"))
+  catch
+    _, _ ->
+      "tool-" <>
+        (System.unique_integer([:positive, :monotonic])
+         |> Integer.to_string(16)
+         |> String.downcase()
+         |> String.pad_leading(16, "0"))
+  end
+
+  defp xml_attr(s) do
+    s
+    |> safe_to_string()
+    |> xml_safe_text()
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+    |> String.replace("\"", "&quot;")
+  end
+
+  defp xml_text(s) do
+    s
+    |> xml_safe_text()
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+  end
+
+  # Depth/node budget (F-1): a forged/promoted tool can return a
+  # deeply nested or shared-DAG term (x=[x,x] repeated); unbounded
+  # recursion here expands it exponentially before Dispatch's
+  # check_value/2 ever runs. Every visit charges one node; at the
+  # cap the subtree collapses to "..." without descending.
+  @jsonable_max_depth 100
+  @jsonable_max_nodes 100_000
+  # Cumulative byte budget (F-3): node counts alone charge a binary
+  # 1 node regardless of size, so a list of huge binaries could
+  # materialise unbounded bytes into both twins. Binaries/keys are
+  # truncated against this shared budget before sanitizing copies
+  # them, bounding total output bytes, not just node count.
+  # (@jsonable_max_bytes is defined with the envelope predicates.)
+
+  # Strict JSON-shape check for the envelope shortcut (F-37/F-38):
+  # only already-encoded leaves pass; pid/tuple/struct/atom-keyed
+  # leaves fall through to the walking jsonable/1 sanitizer.
+  # Node budget alongside depth (F-51): a shared-DAG result would
+  # otherwise expand exponentially before jsonable_bounded/4 runs.
+  # Budget exhaustion returns false so callers fall through to the
+  # bounded walker. Lists are walked cons-by-cons: Enum.all?/2 on
+  # an improper list raises ArgumentError instead of failing closed.
+  @strict_json_max_nodes 100_000
+
+  # Returns {:ok, bytes_left} or :error. Binaries (values and map
+  # keys) charge their byte_size, integers an estimated digit
+  # count, against @jsonable_max_bytes alongside the node budget
+  # (F-57): an oversized envelope-shaped result must fall through
+  # to the bounded walker instead of shipping verbatim.
+  defp strict_json_value?(value, depth) do
+    case strict_json_node(value, depth, {@strict_json_max_nodes, @jsonable_max_bytes}) do
+      {:ok, {_nodes, bytes_left}} -> {:ok, bytes_left}
+      :error -> :error
+    end
+  end
+
+  # jsonable_bounded collapses depth>100 nodes to "..." leaves at
+  # depth 101, so generated envelopes legitimately reach 101.
+  defp strict_json_node(_value, depth, _budget) when depth > 101, do: :error
+  defp strict_json_node(_value, _depth, {nodes, _bytes}) when nodes <= 0, do: :error
+  defp strict_json_node(_value, _depth, {_nodes, bytes}) when bytes < 0, do: :error
+
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_binary(value) do
+    cost = byte_size(value)
+
+    if SafeText.json_safe_binary?(value) and cost <= bytes,
+      do: {:ok, {nodes - 1, bytes - cost}},
+      else: :error
+  end
+
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_integer(value) do
+    cost = div(integer_bit_length(abs(value)) * 30103, 100_000) + 1
+
+    if cost <= bytes and cost <= @jsonable_max_integer_digits,
+      do: {:ok, {nodes - 1, bytes - cost}},
+      else: :error
+  end
+
+  # Charge the actual encoded lengths jsonable_bounded charges, so
+  # a generated envelope accounts identically under both walks.
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_float(value) do
+    cost = float_cost(value)
+
+    if non_finite_float?(value) or cost > bytes,
+      do: :error,
+      else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  defp strict_json_node(value, _d, {nodes, bytes}) when is_boolean(value) or is_nil(value) do
+    cost = if value == false, do: 5, else: 4
+    if cost > bytes, do: :error, else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  defp strict_json_node(%_{}, _d, _budget), do: :error
+
+  defp strict_json_node(value, depth, {nodes, bytes}) when is_map(value) do
+    Enum.reduce_while(value, {:ok, {nodes - 1, bytes}}, fn {k, v}, {:ok, {rn, rb}} ->
+      if is_binary(k) and SafeText.json_safe_binary?(k) and byte_size(k) <= rb do
+        case strict_json_node(v, depth + 1, {rn, rb - byte_size(k)}) do
+          {:ok, left} -> {:cont, {:ok, left}}
+          :error -> {:halt, :error}
+        end
+      else
+        {:halt, :error}
+      end
+    end)
+  end
+
+  defp strict_json_node(value, depth, {nodes, bytes}) when is_list(value),
+    do: strict_json_list(value, depth, {nodes - 1, bytes})
+
+  defp strict_json_node(_value, _d, _budget), do: :error
+
+  defp strict_json_list([], _depth, budget), do: {:ok, budget}
+
+  defp strict_json_list([head | tail], depth, budget) when is_list(tail) do
+    case strict_json_node(head, depth + 1, budget) do
+      {:ok, left} -> strict_json_list(tail, depth, left)
+      :error -> :error
+    end
+  end
+
+  defp strict_json_list(_improper, _depth, _budget), do: :error
+
+  @doc """
+  Walk a value into JSON shape (public for conformance tests, like
+  `run_legs/2`/`scan_content/1`): unrepresentable leaves (pids,
+  ports, references, functions, non-finite floats) are stringified
+  so `Jason.encode!/1` never raises on an enveloped result.
+  """
+  # Request-scoped truncation (F-10): returns {value, truncated?}
+  # captured from this call's own walk in this process — callers
+  # must use this return value, never a later process-dict read
+  # (controllers/GenServer hops may run in another process).
+  def jsonable_with_flag(value) do
+    Process.delete(:cosmo_jsonable_truncated)
+    result = jsonable(value)
+    {result, Process.delete(:cosmo_jsonable_truncated) == true}
+  end
+
+  def jsonable(value) do
+    # Depth-aware flag (F-56 top-level / F-30 nested): a top-level
+    # call leaves the flag reflecting only its own walk (a stale
+    # mark is cleared); a nested call restores the outer call's
+    # accumulated mark OR its own truncation, so the exact-envelope
+    # shortcut and raising walks cannot steal an outer mark.
+    depth = Process.get(:cosmo_jsonable_depth, 0)
+    Process.put(:cosmo_jsonable_depth, depth + 1)
+    nested? = depth > 0
+    previous_truncated = Process.delete(:cosmo_jsonable_truncated)
+
+    try do
+      # F-11/F-12: an exact envelope is already JSON-shaped; re-walking
+      # result+xml against one shared budget slices the xml sibling.
+      if ok_envelope?(value) or error_envelope?(value) do
+        if nested? and previous_truncated == true,
+          do: Process.put(:cosmo_jsonable_truncated, true)
+
+        value
+      else
+        {result, _nodes, _bytes} =
+          jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
+
+        this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
+
+        if this_truncated or (nested? and previous_truncated == true),
+          do: Process.put(:cosmo_jsonable_truncated, true)
+
+        result
+      end
+    rescue
+      _ ->
+        fallback = SafeText.bounded_inspect(value)
+        this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
+
+        if this_truncated or (nested? and previous_truncated == true),
+          do: Process.put(:cosmo_jsonable_truncated, true)
+
+        fallback
+    catch
+      _, _ ->
+        fallback = SafeText.bounded_inspect(value)
+        this_truncated = Process.delete(:cosmo_jsonable_truncated) == true
+
+        if this_truncated or (nested? and previous_truncated == true),
+          do: Process.put(:cosmo_jsonable_truncated, true)
+
+        fallback
+    after
+      if depth == 0,
+        do: Process.delete(:cosmo_jsonable_depth),
+        else: Process.put(:cosmo_jsonable_depth, depth)
+    end
+  end
+
+  # Caller-visible truncation signal (F-10): jsonable/1 records
+  # when it sliced/collapsed a value; envelope/2 stamps
+  # "truncated" => true into the result so a truncated success
+  # never masquerades as a full one.
+  defp mark_truncated, do: Process.put(:cosmo_jsonable_truncated, true)
+
+  # Truncation reaches callers only via jsonable_with_flag/1's
+  # return value (F-10); no process-dict read crosses a call.
+
+  defp non_finite_float?(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+    exp == 2047
+  end
+
+  # Shared by strict_json_node/3 and jsonable_bounded/4 so a
+  # generated envelope accounts identically under both walks.
+  defp float_cost(value), do: byte_size(:erlang.float_to_binary(value, [:short]))
+
+  defp integer_cost(value), do: div(integer_bit_length(abs(value)) * 30103, 100_000) + 1
+
+  # A "..." collapse only while it fits the remaining budget;
+  # otherwise "" — a marker beyond budget re-breaks strict accounting.
+  defp collapse_leaf(bytes) when bytes >= 3, do: {"...", bytes - 3}
+  defp collapse_leaf(bytes), do: {"", max(bytes, 0)}
+
+  defp collapsed(nodes, bytes) do
+    mark_truncated()
+    {text, left} = collapse_leaf(bytes)
+    {text, nodes - 1, left}
+  end
+
+  # Slice before sanitize; reserve 3 bytes for the "..." marker so
+  # the emitted text never exceeds the remaining budget.
+  defp bounded_binary_leaf(value, bytes) when is_binary(value) do
+    cond do
+      byte_size(value) <= bytes ->
+        text = SafeText.sanitize_binary(value)
+        {text, max(bytes - byte_size(text), 0)}
+
+      bytes >= 3 ->
+        mark_truncated()
+        kept = value |> binary_part(0, bytes - 3) |> SafeText.sanitize_binary()
+        text = kept <> "..."
+        {text, max(bytes - byte_size(text), 0)}
+
+      true ->
+        mark_truncated()
+        {"", max(bytes, 0)}
+    end
+  end
+
+  defp jsonable_bounded(_value, depth, nodes, bytes)
+       when depth > @jsonable_max_depth,
+       do: collapsed(nodes, bytes)
+
+  defp jsonable_bounded(_value, _depth, nodes, bytes) when nodes <= 0,
+    do: collapsed(nodes, bytes)
+
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_float(value) do
+    cond do
+      non_finite_float?(value) ->
+        {text, left} = bounded_binary_leaf(inspect(value), bytes)
+        {text, nodes - 1, left}
+
+      float_cost(value) > bytes ->
+        collapsed(nodes, bytes)
+
+      true ->
+        {value, nodes - 1, bytes - float_cost(value)}
+    end
+  end
+
+  defp jsonable_bounded(value, _depth, nodes, bytes)
+       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value) do
+    # Slice to the remaining byte budget like the binary/atom clauses
+    # (F-7 twin): inspect/1 alone emits per leaf even after exhaustion.
+    {text, left} = bounded_binary_leaf(inspect(value), bytes)
+    {text, nodes - 1, left}
+  end
+
+  defp jsonable_bounded(%DateTime{} = value, _depth, nodes, bytes),
+    do:
+      temporal_leaf(
+        safe_temporal_iso8601(value, fn -> DateTime.to_iso8601(value) end),
+        nodes,
+        bytes
+      )
+
+  defp jsonable_bounded(%NaiveDateTime{} = value, _depth, nodes, bytes),
+    do:
+      temporal_leaf(
+        safe_temporal_iso8601(value, fn -> NaiveDateTime.to_iso8601(value) end),
+        nodes,
+        bytes
+      )
+
+  defp jsonable_bounded(%Date{} = value, _depth, nodes, bytes),
+    do:
+      temporal_leaf(safe_temporal_iso8601(value, fn -> Date.to_iso8601(value) end), nodes, bytes)
+
+  defp jsonable_bounded(%Time{} = value, _depth, nodes, bytes),
+    do:
+      temporal_leaf(safe_temporal_iso8601(value, fn -> Time.to_iso8601(value) end), nodes, bytes)
+
+  # Forged temporals (e.g. %Date{year: "x"}) raise in to_iso8601/1
+  # F-1: %_{} only matches an atom-valued __struct__, so
+  # Map.from_struct/1 cannot raise here; a forged non-atom
+  # __struct__ lands in the plain-map clause below, which drops
+  # the key. The public jsonable/1 rescue above backstops any
+  # other raise so controllers re-running jsonable on an envelope
+  # never 500 here.
+  defp jsonable_bounded(%_{} = value, depth, nodes, bytes) do
+    jsonable_bounded(Map.from_struct(value), depth + 1, nodes - 1, bytes)
+  end
+
+  defp jsonable_bounded(value, depth, nodes, bytes) when is_map(value) do
+    # F-1 (plain-map side): %_{} only matches an atom-valued
+    # __struct__, so a forged non-atom __struct__ lands here —
+    # drop the key rather than stringifying it into the output.
+    value =
+      if Map.has_key?(value, :__struct__) and not is_atom(value[:__struct__]),
+        do: Map.delete(value, :__struct__),
+        else: value
+
+    {entries, nodes, bytes} =
+      Enum.reduce(value, {[], nodes - 1, bytes}, fn {k, v}, {acc, nodes, bytes} ->
+        if nodes <= 0 do
+          mark_truncated()
+          {acc, nodes, bytes}
+        else
+          {key, bytes} = bounded_jsonable_key(k, bytes)
+          {[{key, v} | acc], nodes - 1, bytes}
+        end
+      end)
+
+    entries = Enum.reverse(entries)
+    reserved = MapSet.new(entries, fn {k, _v} -> k end)
+
+    Enum.reduce(entries, {%{}, nodes, bytes}, fn {k, v}, {acc, nodes, bytes} ->
+      {bv, nodes, bytes} =
+        if nodes <= 0 do
+          mark_truncated()
+          {"...", nodes, bytes}
+        else
+          jsonable_bounded(v, depth + 1, nodes, bytes)
+        end
+
+      {Map.put(acc, unique_jsonable_key(acc, reserved, k), bv), nodes, bytes}
+    end)
+  end
+
+  defp jsonable_bounded(value, depth, nodes, bytes) when is_list(value) do
+    jsonable_list_bounded(value, depth, nodes - 1, bytes)
+  end
+
+  defp jsonable_bounded(value, depth, nodes, bytes) when is_tuple(value) do
+    jsonable_list_bounded(Tuple.to_list(value), depth + 1, nodes - 1, bytes)
+  end
+
+  defp jsonable_bounded(value, _depth, nodes, bytes)
+       when is_atom(value) and not is_nil(value) and not is_boolean(value) do
+    # F-3: slice to the remaining byte budget like the binary
+    # clause — charging the budget without slicing let a long
+    # atom name emit more bytes than the budget allows.
+    {text, left} = bounded_binary_leaf(Atom.to_string(value), bytes)
+    {text, nodes - 1, left}
+  end
+
+  # F-3: slice to the remaining byte budget BEFORE sanitize copies
+  # the binary; a truncated binary gains a "..." marker and drains
+  # the shared budget so later siblings collapse too.
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_binary(value) do
+    {text, left} = bounded_binary_leaf(value, bytes)
+    {text, nodes - 1, left}
+  end
+
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_integer(value) do
+    # Preserve numeric type within the shared byte budget (F-8):
+    # refuse-by-magnitude only beyond it, matching Dispatch.
+    if integer_cost(value) > bytes or integer_cost(value) > @jsonable_max_integer_digits do
+      collapsed(nodes, bytes)
+    else
+      {value, nodes - 1, bytes - integer_cost(value)}
+    end
+  end
+
+  defp jsonable_bounded(value, _depth, nodes, bytes) when is_boolean(value) or is_nil(value) do
+    cost = if value == false, do: 5, else: 4
+    if cost > bytes, do: collapsed(nodes, bytes), else: {value, nodes - 1, bytes - cost}
+  end
+
+  defp jsonable_bounded(value, _depth, nodes, bytes) do
+    {text, left} = bounded_binary_leaf(SafeText.bounded_inspect(value), bytes)
+    {text, nodes - 1, left}
+  end
+
+  # (F-6): degrade only this leaf to bounded_inspect, mirroring
+  # Dispatch.safe_chars_text/1, instead of the public rescue
+  # discarding every structured sibling.
+  defp safe_temporal_iso8601(value, fun) do
+    fun.()
+  rescue
+    _ -> SafeText.bounded_inspect(value)
+  catch
+    _, _ -> SafeText.bounded_inspect(value)
+  end
+
+  defp temporal_leaf(text, nodes, bytes) do
+    if byte_size(text) > bytes,
+      do: collapsed(nodes, bytes),
+      else: {text, nodes - 1, bytes - byte_size(text)}
+  end
+
+  # Keys charge the shared byte budget too, and binary keys are
+  # sliced before sanitize/1 copies them (F-3).
+  defp bounded_jsonable_key(key, bytes) when is_binary(key),
+    do: bounded_binary_leaf(key, bytes)
+
+  defp bounded_jsonable_key(key, bytes),
+    do: bounded_binary_leaf(jsonable_key(key), bytes)
+
+  defp jsonable_list_bounded([], _depth, nodes, bytes), do: {[], nodes, bytes}
+
+  defp jsonable_list_bounded(_rest, _depth, nodes, bytes) when nodes <= 0 do
+    mark_truncated()
+    {text, left} = collapse_leaf(bytes)
+    {[text], nodes, left}
+  end
+
+  defp jsonable_list_bounded([head | tail], depth, nodes, bytes) when is_list(tail) do
+    {bv, nodes, bytes} = jsonable_bounded(head, depth + 1, nodes, bytes)
+    {rest, nodes, bytes} = jsonable_list_bounded(tail, depth, nodes, bytes)
+    {[bv | rest], nodes, bytes}
+  end
+
+  defp jsonable_list_bounded([head | _tail], depth, nodes, bytes) do
+    mark_truncated()
+    {bv, nodes, bytes} = jsonable_bounded(head, depth + 1, nodes, bytes)
+    {[bv, "..."], nodes, bytes}
+  end
+
+  # Sanitized binary keys can collide ("?" replacements for
+  # distinct invalid bytes): suffix rather than silently
+  # dropping an entry in Map.new/2. Suffixed candidates must
+  # also skip every reserved original key, so a legitimate
+  # "?#1" key is never shadowed/renamed by an earlier suffix.
+  defp unique_jsonable_key(acc, reserved, key), do: unique_jsonable_key(acc, reserved, key, 1)
+
+  defp unique_jsonable_key(acc, reserved, key, 1) do
+    if Map.has_key?(acc, key),
+      do: unique_jsonable_key(acc, reserved, key, 2),
+      else: key
+  end
+
+  defp unique_jsonable_key(acc, reserved, key, n) do
+    candidate = key <> "#" <> Integer.to_string(n)
+
+    if Map.has_key?(acc, candidate) or MapSet.member?(reserved, candidate),
+      do: unique_jsonable_key(acc, reserved, key, n + 1),
+      else: candidate
+  end
+
+  # Values: lists stay numeric arrays on both twins (pre-W4),
+  # including printable charlists — handled by jsonable_bounded/3
+  # above (Dispatch.check_value/2 likewise validates lists
+  # elementwise; its charlist_string?/1 applies to keys only).
+
+  defp jsonable_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
+  # Atom.to_string/1 (not to_string/1): to_string(nil) == "" would
+  # collapse a nil key onto an empty-string key.
+  defp jsonable_key(key) when is_atom(key),
+    do: key |> Atom.to_string() |> SafeText.sanitize_binary()
+
+  defp jsonable_key(key) when is_integer(key) do
+    if integer_over_budget?(key, 2000),
+      do:
+        (
+          mark_truncated()
+          "..."
+        ),
+      else: Integer.to_string(key)
+  end
+
+  # Non-finite floats (exp == 2047) have no to_string/1 short form;
+  # render by magnitude-inspect instead. -0.0 canonicalises to "0.0"
+  # so the zero sign does not fork the key; distinct 0.0/-0.0 map
+  # keys then collide-suffix via unique_jsonable_key/3, never drop.
+  defp jsonable_key(key) when is_float(key) do
+    cond do
+      non_finite_float?(key) -> inspect(key)
+      key == 0.0 -> "0.0"
+      true -> to_string(key)
+    end
+  end
+
+  # Charlist keys take the string form their values take; other
+  # lists (e.g. [:a]) fall through to bounded_inspect/1 below.
+  defp jsonable_key(key) when is_list(key) do
+    if charlist_string?(key) do
+      key |> List.to_string() |> SafeText.sanitize_binary()
+    else
+      SafeText.bounded_inspect(key)
+    end
+  end
+
+  # Tuples/pids/etc.: bounded_inspect/1 slices binaries and
+  # refuses huge integers by magnitude before rendering, so no
+  # unbounded text is materialised (unlike to_string/inspect).
+  defp jsonable_key(key), do: SafeText.bounded_inspect(key)
+
+  defp charlist_string?([]), do: false
+  defp charlist_string?(value) when is_list(value), do: charlist_string?(value, 0)
+  defp charlist_string?([], _n), do: true
+
+  defp charlist_string?([c | tail], n)
+       when is_integer(c) and n < 5000 and is_list(tail),
+       do: xml_printable_char?(c) and charlist_string?(tail, n + 1)
+
+  defp charlist_string?(_other, _n), do: false
+
+  defp xml_printable_char?(c) do
+    c in [0x9, 0xA, 0xD] or (c >= 0x20 and c <= 0xD7FF) or
+      (c >= 0xE000 and c <= 0xFFFD) or (c >= 0x10000 and c <= 0x10FFFF)
+  end
+
+  defp integer_over_budget?(term, budget) do
+    budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
+  end
+
+  # O(size): one C-level binary_encode_unsigned pass, then the
+  # leading byte — never repeated 20-bit bsr copies of a huge bignum.
+  defp integer_bit_length(0), do: 1
+
+  defp integer_bit_length(n) do
+    bin = :binary.encode_unsigned(n)
+    <<first::8, _rest::binary>> = bin
+    (byte_size(bin) - 1) * 8 + small_bit_length(first)
+  end
+
+  defp small_bit_length(0), do: 1
+  defp small_bit_length(n), do: small_bit_length(n, 0)
+  defp small_bit_length(0, acc), do: acc
+  defp small_bit_length(n, acc), do: small_bit_length(Bitwise.bsr(n, 1), acc + 1)
+
+  # ------------------------------------------------------------------
   # The gate trio (K6)
+
+  # Every Rust crate the host builds or ships.
+  @crates ["cosmo_native", "cosmo_kernel", "trading_core"]
 
   defp dispatch("qua_gates_run", _args) do
     root = app_root()
@@ -155,31 +1040,8 @@ defmodule CosmoHost.KeptTools do
         {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
       end
 
-    cargo =
-      case Exec.cmd("cargo", ["test", "--release"], 240,
-             cd: Path.join(root, "native/cosmo_native"),
-             env: [
-               {"PATH",
-                System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
-             ]
-           ) do
-        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
-        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
-      end
-
-    cargo_trading =
-      case Exec.cmd("cargo", ["test", "--release"], 240,
-             cd: Path.join(root, "native/trading_core"),
-             env: [
-               {"PATH",
-                System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
-             ]
-           ) do
-        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
-        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
-      end
-
-    ok = mix["exit"] == 0 and cargo["exit"] == 0 and cargo_trading["exit"] == 0
+    [cargo, cargo_kernel, cargo_trading] = Enum.map(@crates, &cargo_test(root, &1))
+    ok = Enum.all?([mix, cargo, cargo_kernel, cargo_trading], &(&1["exit"] == 0))
 
     {:ok,
      %{
@@ -187,6 +1049,7 @@ defmodule CosmoHost.KeptTools do
        "ok" => ok,
        "mix_test" => mix,
        "cargo_test" => cargo,
+       "cargo_test_kernel" => cargo_kernel,
        "cargo_test_trading" => cargo_trading
      }}
   end
@@ -194,11 +1057,10 @@ defmodule CosmoHost.KeptTools do
   defp dispatch("qua_secret_scan", _args) do
     root = app_root()
 
-    scan_roots = [
-      Path.join(root, "lib"),
-      Path.join(root, "native/cosmo_native/src"),
-      Path.join(root, "scripts")
-    ]
+    scan_roots =
+      [Path.join(root, "lib")] ++
+        Enum.map(@crates, &Path.join(crate_dir(root, &1), "src")) ++
+        [Path.join(root, "scripts")]
 
     findings =
       Enum.flat_map(scan_roots, fn dir ->
@@ -225,23 +1087,20 @@ defmodule CosmoHost.KeptTools do
 
   defp dispatch("qua_supply_chain_check", _args) do
     root = app_root()
-    mix_lock = Path.join(root, "mix.lock")
-    cargo_lock = Path.join(root, "native/cosmo_native/Cargo.lock")
-    cargo_toml = Path.join(root, "native/cosmo_native/Cargo.toml")
+    mix_lock = File.exists?(Path.join(root, "mix.lock"))
+    cargo_lock = Enum.all?(@crates, &File.exists?(Path.join(crate_dir(root, &1), "Cargo.lock")))
 
     unpinned =
-      []
-      |> Kernel.++(if(File.exists?(mix_lock), do: [], else: ["mix.lock missing"]))
-      |> Kernel.++(if(File.exists?(cargo_lock), do: [], else: ["Cargo.lock missing"]))
-      |> Kernel.++(cargo_unpinned(cargo_toml))
+      if(mix_lock, do: [], else: ["mix.lock missing"]) ++
+        Enum.flat_map(@crates, &crate_unpinned(root, &1))
 
     {:ok,
      %{
        "tool" => "qua_supply_chain_check",
        "verdict" => if(unpinned == [], do: "ok", else: "review"),
        "unpinned" => unpinned,
-       "mix_lock" => File.exists?(mix_lock),
-       "cargo_lock" => File.exists?(cargo_lock)
+       "mix_lock" => mix_lock,
+       "cargo_lock" => cargo_lock
      }}
   end
 
@@ -304,6 +1163,8 @@ defmodule CosmoHost.KeptTools do
         chatgpt: false
       )
 
+    allowlisted = for {id, true} <- plans, do: Atom.to_string(id)
+
     {:ok,
      %{
        "tool" => "omega_capacity",
@@ -311,8 +1172,9 @@ defmodule CosmoHost.KeptTools do
          Enum.map(plans, fn {id, allowlisted} ->
            %{"id" => Atom.to_string(id), "allowlisted" => allowlisted}
          end),
-       "selected" => nil,
-       "select_error" => "no coding plan is on the allowlist",
+       # The configured order is the preference order.
+       "selected" => List.first(allowlisted),
+       "select_error" => if(allowlisted == [], do: "no coding plan is on the allowlist"),
        "note" =>
          "mirrors the estate truth (harness prerequisite P-1): allowlisting a plan is the owner's act, by card."
      }}
@@ -329,18 +1191,17 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp dispatch("cron_jobs_list", _args) do
+    reconciler = %{
+      "name" => "continuum-reconciler",
+      "schedule" => "every 5 minutes",
+      "source" => "CosmoHost.Continuum.Reconciler (supervised, in-host)"
+    }
+
     {:ok,
      %{
        "tool" => "cron_jobs_list",
-       "jobs" => [
-         %{
-           "name" => "continuum-reconciler",
-           "schedule" => "every 5 minutes",
-           "source" => "CosmoHost.Continuum.Reconciler (supervised, in-host)"
-         }
-       ],
-       "note" =>
-         "the host's only scheduled job is its own reconciler; no external cron is claimed."
+       "jobs" => [reconciler | curator_jobs() ++ schedule_jobs()],
+       "note" => "the host's own timers; no external cron is claimed."
      }}
   end
 
@@ -464,7 +1325,7 @@ defmodule CosmoHost.KeptTools do
     case CosmoHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"]) do
       {:ok, receipt} -> {:ok, receipt}
       {:error, reason} when is_binary(reason) -> {:error, reason}
-      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+      {:error, reason} -> {:error, "dispatch: " <> SafeText.reason(reason)}
     end
   end
 
@@ -516,7 +1377,7 @@ defmodule CosmoHost.KeptTools do
         {:error, "forge_run: malformed spec: " <> Enum.join(errors, "; ")}
 
       {:error, reason} ->
-        {:error, "forge_run: #{inspect(reason)}"}
+        {:error, "forge_run: " <> SafeText.reason(reason)}
     end
   end
 
@@ -533,11 +1394,11 @@ defmodule CosmoHost.KeptTools do
             {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
 
           {:error, reason} ->
-            {:error, "forge_run: verify failed to run: #{inspect(reason)}"}
+            {:error, "forge_run: verify failed to run: " <> SafeText.reason(reason)}
         end
 
       {:error, reason} ->
-        {:error, "forge_run: candidate write refused: #{inspect(reason)}"}
+        {:error, "forge_run: candidate write refused: " <> SafeText.reason(reason)}
     end
   end
 
@@ -683,6 +1544,30 @@ defmodule CosmoHost.KeptTools do
     end)
   end
 
+  @doc """
+  Dependencies in a `cargo metadata` document that can change under a build:
+  git sources without a `rev`, and `*` versions. Path crates live in this
+  repository, and registry versions are held by `Cargo.lock`.
+  """
+  def unpinned_deps(%{"packages" => packages}) do
+    for %{"name" => package, "dependencies" => dependencies} <- packages,
+        %{"name" => name} = dependency <- dependencies,
+        why = unpinned(dependency),
+        why != nil do
+      "#{package}: #{name} #{why}"
+    end
+  end
+
+  # A path dependency has no source, and its version reads `*`.
+  defp unpinned(%{"source" => nil}), do: nil
+
+  defp unpinned(%{"source" => "git+" <> url}) do
+    if not String.contains?(url, ["?rev=", "&rev="]), do: "is a git dependency without a rev"
+  end
+
+  defp unpinned(%{"req" => "*"}), do: "accepts any version (*)"
+  defp unpinned(_dependency), do: nil
+
   defp source_files(dir) do
     if File.dir?(dir) do
       dir
@@ -694,19 +1579,70 @@ defmodule CosmoHost.KeptTools do
     end
   end
 
-  defp cargo_unpinned(cargo_toml) do
-    if File.exists?(cargo_toml) do
-      content = File.read!(cargo_toml)
+  defp crate_dir(root, crate), do: Path.join([root, "native", crate])
 
-      if String.contains?(content, "path =") or String.contains?(content, "git =") do
-        []
-      else
-        []
-      end
-    else
-      ["Cargo.toml missing"]
+  defp cargo_env,
+    do: [{"PATH", System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}]
+
+  defp cargo_test(root, crate) do
+    opts = [cd: crate_dir(root, crate), env: cargo_env()]
+
+    case Exec.cmd("cargo", ["test", "--release"], 240, opts) do
+      {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
+      {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
     end
   end
+
+  defp crate_unpinned(root, crate) do
+    dir = crate_dir(root, crate)
+    args = ["metadata", "--no-deps", "--offline", "--format-version", "1"]
+
+    lock =
+      if File.exists?(Path.join(dir, "Cargo.lock")),
+        do: [],
+        else: ["#{crate}: Cargo.lock missing"]
+
+    case Exec.cmd("cargo", args, 60, cd: dir, env: cargo_env()) do
+      {:ok, out} -> lock ++ unpinned_deps(Jason.decode!(out))
+      {:error, e} -> lock ++ ["#{crate}: cargo metadata failed (exit #{e.exit})"]
+    end
+  end
+
+  defp curator_jobs do
+    if Process.whereis(CosmoHost.Agent.Curator) do
+      [
+        %{
+          "name" => "agent-curator",
+          "schedule" => "weekly",
+          "source" => "CosmoHost.Agent.Curator (supervised, in-host)"
+        }
+      ]
+    else
+      []
+    end
+  end
+
+  # What the agent scheduler holds, without the prompts.
+  defp schedule_jobs do
+    case CosmoHost.Agent.Scheduler.list() do
+      {:ok, schedules} ->
+        for %{"state" => "active"} = schedule <- schedules do
+          %{
+            "name" => "agent-schedule " <> schedule["id"],
+            "schedule" => cadence(schedule),
+            "source" => "agent session " <> schedule["session_id"]
+          }
+        end
+
+      _ ->
+        []
+    end
+  catch
+    :exit, _reason -> []
+  end
+
+  defp cadence(%{"every_seconds" => every}) when is_integer(every), do: "every #{every} s"
+  defp cadence(%{"next_at" => at}), do: "once at #{at}"
 
   defp last_lines(out, n) do
     out
