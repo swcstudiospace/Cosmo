@@ -84,7 +84,8 @@ export function createHost({ baseUrl, tokenPath, timeoutMs = 60_000, fetchImpl =
     }
     if (!response.ok || data?.ok === false) {
       const detail = data?.refused ? `refused: ${data.refused}` : JSON.stringify(data?.error ?? data);
-      throw new HostError(redact(`Cosmo host ${response.status}: ${detail.slice(0, 2000)}`), response.status);
+      // Redact before cutting, so a cut can never leave part of the token behind.
+      throw new HostError(`Cosmo host ${response.status}: ${redact(detail).slice(0, 2000)}`, response.status);
     }
     return data;
   }

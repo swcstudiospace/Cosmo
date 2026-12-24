@@ -132,3 +132,11 @@ test('the password hash survives being sourced by a shell', () => {
   const read = execFileSync('sh', ['-c', `HASH=${stored}; printf %s "$HASH"`], { encoding: 'utf8' });
   assert.equal(read, stored);
 });
+
+test('a token that straddles the cut is still removed', async (t) => {
+  const { host } = await fixture(t, (_req, res) => json(res, 422, { ok: false, refused: `${'x'.repeat(1985)}op-token-123` }));
+  await assert.rejects(host.post('/harness/op', {}), (error) => {
+    assert.ok(!error.message.includes('op-tok'), error.message.slice(-60));
+    return true;
+  });
+});

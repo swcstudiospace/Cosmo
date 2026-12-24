@@ -130,7 +130,7 @@ test('a new password ends sessions, and sessions survive a restart', async (t) =
 test('a damaged state file stops the start', () => {
   const config = testConfig();
   fs.mkdirSync(config.stateDir, { recursive: true });
-  for (const bad of ['null', '[]', '{"access": 3}', '{']) {
+  for (const bad of ['null', '[]', '{"access": 3}', '{"lastTotpStep": "9"}', '{"access": {"k": 1}}', '{"used": {"k": {}}}', '{']) {
     fs.writeFileSync(path.join(config.stateDir, 'oauth-state.json'), bad);
     assert.throws(() => createAuth(config), /state file|cannot read/, bad);
   }

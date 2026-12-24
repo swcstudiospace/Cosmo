@@ -36,7 +36,12 @@ function loadState(file, passwordHash) {
   }
   const isTable = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
   const state = isTable(saved) ? { ...empty, ...saved } : null;
-  if (!state || !['access', 'refresh', 'used'].every((key) => isTable(state[key]))) {
+  const isRecord = (record) => isTable(record) && Number.isFinite(record.expiresAt) && typeof record.clientId === 'string';
+  const sound =
+    state &&
+    Number.isInteger(state.lastTotpStep) &&
+    ['access', 'refresh', 'used'].every((key) => isTable(state[key]) && Object.values(state[key]).every(isRecord));
+  if (!sound) {
     throw new Error(`${file} is not a sign-in state file; move it away to start clean`);
   }
   // A new password ends every session signed in under the old one. Used
