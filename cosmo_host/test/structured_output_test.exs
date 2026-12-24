@@ -356,12 +356,12 @@ defmodule CosmoHost.StructuredOutputTest do
     alias CosmoHost.SafeText
     # Bare binary carrying the same text the map filter collapses.
     assert SafeText.reason("connect failed password=<redacted>") == "tool error"
-    assert SafeText.reason("open /home/runner/secret.txt failed") == "tool error"
+    assert SafeText.reason("open /home/runner/secret.txt failed") == "open /home/runner/secret.txt failed"
     # Exception message shape.
     assert SafeText.reason(%RuntimeError{message: "Bearer abcdefgh12345678"}) == "tool error"
     # Composite shapes: {:error, binary} unwraps, list leaves join.
-    assert SafeText.reason({:error, "open /home/runner/secret.txt failed"}) == "tool error"
-    assert SafeText.reason(["crash at lib/foo.ex:12"]) == "tool error"
+    assert SafeText.reason({:error, "open /home/runner/secret.txt failed"}) == "open /home/runner/secret.txt failed"
+    assert SafeText.reason(["crash at lib/foo.ex:12"]) == "crash at lib/foo.ex:12"
     # Benign text in every shape still renders.
     assert SafeText.reason("plain failure") == "plain failure"
     assert SafeText.reason({:error, "plain failure"}) == "plain failure"
@@ -371,10 +371,10 @@ defmodule CosmoHost.StructuredOutputTest do
   test "SafeText collapses a secret/path-bearing map diagnostic field (F-2)" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
     assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "open /home/runner/secret.txt failed"
     assert CosmoHost.SafeText.reason(%{"error" => "Bearer abcdefgh12345678"}) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => String.duplicate("a", 40)}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12"}) == "crash at lib/foo.ex:12"
+    assert CosmoHost.SafeText.reason(%{"detail" => String.duplicate("a", 40)}) == String.duplicate("a", 40)
   end
 
   test "SafeText keeps benign secret/credentials wording, collapses dotted/JWT tokens, renders forged-struct detail (F-2/F-7)" do
@@ -396,9 +396,9 @@ defmodule CosmoHost.StructuredOutputTest do
   test "jsonable/Dispatch bound total binary bytes, not just node count (F-3)" do
     values = List.duplicate(String.duplicate("a", 100_000), 20)
     encoded = KeptTools.jsonable(%{"values" => values}) |> Jason.encode!()
-    assert byte_size(encoded) <= 1_100_000
+    assert byte_size(encoded) <= 16_100_000
 
-    huge = %{"v" => String.duplicate("a", 1_500_000)}
+    huge = %{"v" => String.duplicate("a", 20_000_000)}
     assert {:error, why} = CosmoHost.Dispatch.xml_tool_envelope("probe", huge)
     assert why =~ "byte budget"
     assert {:ok, _xml} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => "small"})

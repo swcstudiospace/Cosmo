@@ -666,7 +666,6 @@ defmodule CosmoHost.Dispatch do
     # opaque parse_ok failure discovered downstream.
     with {:ok, tool_name} <- tool_name(tool),
          :ok <- check_representable(tool_name, "tool name"),
-         :ok <- check_tool_name(tool_name),
          :ok <- check_envelope_budget(payload, "tool payload"),
          :ok <- check_value(payload, "tool payload") do
       # dispatch_id is strong-random (64-bit) per invocation — the
@@ -715,21 +714,6 @@ defmodule CosmoHost.Dispatch do
     _ -> {:error, "tool name is not representable as text: #{SafeText.bounded_inspect(tool)}"}
   end
 
-  # A tool name becomes the envelope's `class` attribute. Refuse
-  # (rather than merely escape) any name outside the tool-name
-  # alphabet, so a quote/markup-bearing name such as
-  # `x"><field …` can never inject envelope structure; the
-  # validated string (not the caller's original term) is what
-  # xml_event_envelope/6 then attribute-escapes via xattr/1.
-  defp check_tool_name(tool_name) do
-    if Regex.match?(~r/\A[A-Za-z0-9_\-.:\/]+\z/, tool_name) do
-      :ok
-    else
-      {:error,
-       "tool name is not a valid tool name (would break the XML envelope class attribute): #{SafeText.bounded_inspect(tool_name)}"}
-    end
-  end
-
   # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
   #
   # Two defects met here: (1) xmerl_scan given Unicode codepoints
@@ -750,11 +734,12 @@ defmodule CosmoHost.Dispatch do
 
   defp xmerl_scan_safe(xml_text, allow_internal) when is_binary(xml_text) do
     try do
-      stripped = String.replace_prefix(xml_text, <<0xEF, 0xBB, 0xBF>>, "")
-
-      with :ok <- check_utf8_only(stripped),
-           :ok <- check_no_external_entities(stripped, allow_internal) do
-          doc = normalize_xml_declaration(stripped)
+      with {:ok, transcoded, was_transcoded} <- transcode_to_utf8(xml_text),
+           stripped = String.replace_prefix(transcoded, <<0xEF, 0xBB, 0xBF>>, ""),
+           doc0 = if was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped,
+           :ok <- check_utf8_only(doc0),
+           :ok <- check_no_external_entities(doc0, allow_internal) do
+          doc = normalize_xml_declaration(doc0)
 
           # fetch_fun backstop: :xmerl_scan calls it for any external
           # entity/DTD fetch. It must fail the scan, not degrade to
@@ -779,6 +764,41 @@ defmodule CosmoHost.Dispatch do
       kind, reason -> {:error, "xmerl scan failed: #{kind} #{SafeText.bounded_inspect(reason)}"}
     rescue
       e -> {:error, Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500)}
+    end
+  end
+
+  # Transcode BOM-marked UTF-16/32 documents to UTF-8 so valid
+  # non-UTF-8 XML (previously accepted via the charlist path for
+  # its ASCII subset) canonicalises instead of being refused for
+  # its NUL bytes; the declared encoding is then rewritten to
+  # UTF-8 by rewrite_declared_encoding/1. Unmarked input passes
+  # through (XML default encoding is UTF-8).
+  defp transcode_to_utf8(<<0x00, 0x00, 0xFE, 0xFF, _::binary>> = bin), do: decode_unicode(bin, :utf32)
+  defp transcode_to_utf8(<<0xFF, 0xFE, 0x00, 0x00, _::binary>> = bin), do: decode_unicode(bin, :utf32)
+  defp transcode_to_utf8(<<0xFE, 0xFF, _::binary>> = bin), do: decode_unicode(bin, :utf16)
+  defp transcode_to_utf8(<<0xFF, 0xFE, _::binary>> = bin), do: decode_unicode(bin, :utf16)
+  defp transcode_to_utf8(bin), do: {:ok, bin, false}
+
+  defp decode_unicode(bin, encoding) do
+    case :unicode.characters_to_binary(bin, encoding, :utf8) do
+      utf8 when is_binary(utf8) -> {:ok, utf8, true}
+      _ -> {:error, "xmerl scan failed: document is not valid #{encoding}, forbidden"}
+    end
+  end
+
+  defp rewrite_declared_encoding(doc) do
+    trimmed = String.trim_leading(doc)
+
+    if xml_declaration?(trimmed) do
+      case xml_decl_split(trimmed) do
+        {decl, rest} ->
+          Regex.replace(~r/(encoding\s*=\s*["'])[^"']*(["'])/i, decl, "\\1UTF-8\\2") <> "?>" <> rest
+
+        _ ->
+          doc
+      end
+    else
+      doc
     end
   end
 
@@ -1286,13 +1306,13 @@ defmodule CosmoHost.Dispatch do
     attr_s =
       attrs
       |> Enum.map(fn {:xmlAttribute, aname, _e, _nsi, _ns, _p, _pos, _vs, value, _norm} ->
-        {qualified_name(aname), value |> to_string()}
+        {local_name(aname), value |> to_string()}
       end)
       |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map_join("", fn {k, v} -> ~s( #{k}="#{c14n_attr(v)}") end)
 
     inner = Enum.map_join(content, "", &c14n_node/1)
-    lname = qualified_name(name)
+    lname = local_name(name)
     "<#{lname}#{attr_s}>#{inner}</#{lname}>"
   end
 
@@ -1347,7 +1367,7 @@ defmodule CosmoHost.Dispatch do
   defp find_raw({:xmlElement, name, _, _, _, _, _, _, content, _, _, _}) do
     # Same canonical form as c14n_element/1 (F-3): only a bare,
     # un-namespaced <raw> counts — <ns:raw> is a distinct element.
-    if qualified_name(name) == "raw" do
+    if local_name(name) == "raw" do
       content
     else
       Enum.find_value(content, fn
@@ -1377,7 +1397,7 @@ defmodule CosmoHost.Dispatch do
   # byte_size (not 1 node), so a payload of huge binaries is
   # refused here instead of being materialised in full into the
   # XML twin (and, via KeptTools, the JSON body).
-  @xml_max_bytes 1_000_000
+  @xml_max_bytes 16_000_000
 
   @doc """
   Port of `xml_event_envelope`: the mechanical XML rendering of

@@ -220,6 +220,7 @@ defmodule CosmoHost.KeptTools do
     # wrapped under "value" rather than shipping a scalar result
     # controllers would reject as a non-envelope.
     result = result |> safe_jsonable() |> wrap_non_map_result()
+    result = if take_truncated_flag(), do: Map.put(result, "truncated", true), else: result
     # Envelope contract is exactly %{"tool","ok","result","xml"}:
     # result fields are never merged to the top level (they would
     # collide with envelope keys, leak inconsistently, and bloat
@@ -471,9 +472,11 @@ defmodule CosmoHost.KeptTools do
   # materialise unbounded bytes into both twins. Binaries/keys are
   # truncated against this shared budget before sanitizing copies
   # them, bounding total output bytes, not just node count.
-  @jsonable_max_bytes 1_000_000
+  @jsonable_max_bytes 16_000_000
 
   def jsonable(value) do
+    Process.delete(:cosmo_jsonable_truncated)
+
     {result, _nodes, _bytes} =
       jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
 
@@ -484,17 +487,33 @@ defmodule CosmoHost.KeptTools do
     _, _ -> SafeText.bounded_inspect(value)
   end
 
+  # Caller-visible truncation signal (F-10): jsonable/1 records
+  # when it sliced/collapsed a value; envelope/2 stamps
+  # "truncated" => true into the result so a truncated success
+  # never masquerades as a full one.
+  defp mark_truncated, do: Process.put(:cosmo_jsonable_truncated, true)
+
+  defp take_truncated_flag do
+    truncated = Process.get(:cosmo_jsonable_truncated, false)
+    Process.delete(:cosmo_jsonable_truncated)
+    truncated
+  end
+
   defp non_finite_float?(value) do
     <<_sign::1, exp::11, _frac::52>> = <<value::float>>
     exp == 2047
   end
 
   defp jsonable_bounded(_value, depth, nodes, bytes)
-       when depth > @jsonable_max_depth,
-       do: {"...", nodes, bytes}
+       when depth > @jsonable_max_depth do
+    mark_truncated()
+    {"...", nodes, bytes}
+  end
 
-  defp jsonable_bounded(_value, _depth, nodes, bytes) when nodes <= 0,
-    do: {"...", nodes, bytes}
+  defp jsonable_bounded(_value, _depth, nodes, bytes) when nodes <= 0 do
+    mark_truncated()
+    {"...", nodes, bytes}
+  end
 
   defp jsonable_bounded(value, _depth, nodes, bytes) when is_float(value) do
     {if(non_finite_float?(value), do: inspect(value), else: value), nodes - 1, bytes}
@@ -582,7 +601,7 @@ defmodule CosmoHost.KeptTools do
     raw = Atom.to_string(value)
     take = min(byte_size(raw), max(bytes, 0))
     kept = raw |> binary_part(0, take) |> SafeText.sanitize_binary()
-    text = if byte_size(raw) > take, do: kept <> "...", else: kept
+    text = if byte_size(raw) > take, do: (mark_truncated(); kept <> "..."), else: kept
     {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
@@ -592,7 +611,7 @@ defmodule CosmoHost.KeptTools do
   defp jsonable_bounded(value, _depth, nodes, bytes) when is_binary(value) do
     take = min(byte_size(value), max(bytes, 0))
     kept = value |> binary_part(0, take) |> SafeText.sanitize_binary()
-    text = if byte_size(value) > take, do: kept <> "...", else: kept
+    text = if byte_size(value) > take, do: (mark_truncated(); kept <> "..."), else: kept
     {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
@@ -600,6 +619,7 @@ defmodule CosmoHost.KeptTools do
     # Preserve numeric type within the shared byte budget (F-8):
     # refuse-by-magnitude only beyond it, matching Dispatch.
     if integer_over_budget?(value, bytes) do
+      mark_truncated()
       {"...", nodes - 1, max(bytes - 3, 0)}
     else
       digits = Integer.to_string(value)
