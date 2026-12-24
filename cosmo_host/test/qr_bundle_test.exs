@@ -154,12 +154,24 @@ defmodule Mix.Tasks.Qr.BundleTest do
     File.rmdir!(out <> ".lock")
 
     # A stale lock (mtime backdated past the stale threshold) is
-    # reclaimed instead of blocking forever (F-4).
+    # reclaimed instead of blocking forever (F-4). Backdate in
+    # local time: lstat mtimes are local NaiveDateTimes.
     File.mkdir!(out <> ".lock")
-    old = NaiveDateTime.add(NaiveDateTime.utc_now(), -3600, :second)
+    old = NaiveDateTime.add(NaiveDateTime.local_now(), -3600, :second)
     :file.change_time!(out <> ".lock", old)
     run(source, out)
     refute File.exists?(out <> ".lock")
+
+    # A lock whose owner is alive is never reclaimed however old
+    # its mtime is: age alone must not break mutual exclusion for
+    # a long-running first run.
+    File.mkdir!(out <> ".lock")
+    pid = :erlang.system_info(:os_pid)
+    File.write!(Path.join(out <> ".lock", "owner"), "#{pid} #{System.os_time(:second)} other-token\n")
+    :file.change_time!(out <> ".lock", old)
+    assert_raise Mix.Error, ~r/cannot lock/, fn -> run(source, out) end
+    assert File.exists?(Path.join(out <> ".lock", "owner"))
+    File.rm_rf!(out <> ".lock")
 
     # A symlink planted inside the old pack is unlinked, not followed,
     # when the backup is removed on regeneration (F-6).

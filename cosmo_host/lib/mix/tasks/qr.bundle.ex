@@ -459,7 +459,7 @@ defmodule Mix.Tasks.Qr.Bundle do
     # <out>, so one run's backup can never be another's staging or
     # be deleted by the other's cleanup.
     File.mkdir_p!(Path.dirname(out))
-    acquire_lock(lock)
+    token = acquire_lock(lock)
 
     try do
       refuse_symlink!(out)
@@ -508,7 +508,7 @@ defmodule Mix.Tasks.Qr.Bundle do
 
         reraise e, __STACKTRACE__
     after
-      release_lock(lock)
+      release_lock(lock, token)
     end
   end
 
@@ -519,8 +519,12 @@ defmodule Mix.Tasks.Qr.Bundle do
   defp acquire_lock(lock, attempts_left) do
     case File.mkdir(lock) do
       :ok ->
-        File.write!(Path.join(lock, "owner"), "#{os_pid_string()} #{System.os_time(:second)}\n")
-        :ok
+        # Per-run token in the owner file: release_lock/2 removes
+        # only a lock still carrying this run's token, so a run
+        # whose lock was reclaimed can never delete another's.
+        token = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+        File.write!(Path.join(lock, "owner"), "#{os_pid_string()} #{System.os_time(:second)} #{token}\n")
+        token
 
       {:error, reason} ->
         if attempts_left > 0 and reclaim_stale_lock(lock) do
@@ -533,16 +537,23 @@ defmodule Mix.Tasks.Qr.Bundle do
     end
   end
 
-  # Reclaim only provably-stale locks: owner pid recorded at acquire
-  # time is dead on this host, or the lock is older than the stale
-  # threshold (crash before the owner file was written). Reclaim by
-  # atomically renaming the lock dir aside so only one reclaimer wins.
+  # Reclaim only provably-stale locks: the owner pid recorded at
+  # acquire time is dead on this host, or the owner is absent/
+  # unparseable (crash before the owner file was written) and the
+  # lock is older than the stale threshold. A live owner is never
+  # stale however long its run lasts — age alone must not break
+  # the mutual exclusion protecting the staging/backup swap.
+  # Reclaim by atomically renaming the lock dir aside so only one
+  # reclaimer wins.
   defp reclaim_stale_lock(lock) do
     stale? =
       case File.lstat(lock) do
         {:ok, %{type: :directory} = stat} ->
-          owner_dead?(Path.join(lock, "owner")) or
-            mtime_age_seconds(stat.mtime) > @lock_stale_seconds
+          case owner_state(Path.join(lock, "owner")) do
+            :dead -> true
+            :alive -> false
+            :unknown -> mtime_age_seconds(stat.mtime) > @lock_stale_seconds
+          end
 
         _ ->
           false
@@ -564,11 +575,11 @@ defmodule Mix.Tasks.Qr.Bundle do
     end
   end
 
-  defp mtime_to_naive(mtime), do: mtime
-
+  # File.lstat/1 mtime is a local-time NaiveDateTime, so age is
+  # measured against local now: both sides carry the same UTC
+  # offset and it cancels, unlike diffing against the UTC epoch.
   defp mtime_age_seconds(mtime) do
-    epoch = NaiveDateTime.from_iso8601!("1970-01-01T00:00:00")
-    System.os_time(:second) - Calendar.NaiveDateTime.diff(mtime, epoch)
+    NaiveDateTime.diff(NaiveDateTime.local_now(), mtime)
   rescue
     _ -> 0
   end
@@ -618,30 +629,44 @@ defmodule Mix.Tasks.Qr.Bundle do
     end
   end
 
-  defp owner_dead?(owner_path) do
+  # :alive/:dead only from a parseable pid probed on this host;
+  # absent or unparseable owner files are :unknown (handled by
+  # the mtime arm in reclaim_stale_lock/1, never assumed dead).
+  defp owner_state(owner_path) do
     case File.read(owner_path) do
       {:ok, contents} ->
         case owner_pid(contents) do
           pid when is_integer(pid) and pid > 0 ->
             case System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true) do
-              {_, 0} -> false
-              _ -> true
+              {_, 0} -> :alive
+              _ -> :dead
             end
 
           _ ->
-            false
+            :unknown
         end
 
       _ ->
-        false
+        :unknown
     end
   rescue
-    _ -> false
+    _ -> :unknown
   end
 
-  defp release_lock(lock) do
-    File.rm(Path.join(lock, "owner"))
-    File.rmdir(lock)
+  # Remove only this run's own lock: if the lock dir now carries
+  # another run's owner token (ours was reclaimed), leave it —
+  # deleting it would break that run's mutual exclusion.
+  defp release_lock(lock, token) do
+    case File.read(Path.join(lock, "owner")) do
+      {:ok, contents} ->
+        if token in String.split(contents) do
+          File.rm(Path.join(lock, "owner"))
+          File.rmdir(lock)
+        end
+
+      _ ->
+        :ok
+    end
   rescue
     _ -> :ok
   end

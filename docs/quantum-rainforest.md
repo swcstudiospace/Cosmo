@@ -29,7 +29,7 @@ mix skills.build --force
 
 ## Reading it
 
-`skill_read` serves each skill by name, sha256-verified against the manifest.
+`skill_read` serves each skill by name, sha256-verified against the manifest — for this pack only when the host was booted with `COSMO_SEAT_BOT_ID=bot-00-prime` set host-side (`cosmo_host/config/runtime.exs` reads it at boot; it is never taken from a tool/request argument). The whole `quantum-rainforest` pack is bot-gated fail-closed in `CosmoHost.Skills.read/3`: without that env var every one of the 25 QR skills reads as not-found, including the modules `SOUL.md` tells the agent to load.
 
 ## The system prompt
 

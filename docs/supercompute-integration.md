@@ -23,7 +23,7 @@ mix qr.bundle --source <supercompute>/000_foundations --commit <sha>
 mix skills.build --force
 ```
 
-The first command writes `cosmo_host/priv/skills/quantum-rainforest/` (skills `qr-foundations`, `qr-cognitiveos`, `qr-etd`, `qr-tag-registry`, `qr-level-01` … `qr-level-21`). The second regenerates the manifest. `skill_read` then serves each skill, sha256-verified against it.
+The first command writes `cosmo_host/priv/skills/quantum-rainforest/` (skills `qr-foundations`, `qr-cognitiveos`, `qr-etd`, `qr-tag-registry`, `qr-level-01` … `qr-level-21`). The second regenerates the manifest. `skill_read` then serves each skill, sha256-verified against it — provided the host is booted with `COSMO_SEAT_BOT_ID=bot-00-prime` set host-side (`cosmo_host/config/runtime.exs`); the pack is bot-gated fail-closed in `CosmoHost.Skills.read/3`, so without that env var all 25 QR skills read as not-found.
 
 `--commit` records which supercompute commit was consumed. To change content, change supercompute and regenerate; Cosmo holds no second encoding.
 
