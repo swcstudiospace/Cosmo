@@ -106,9 +106,9 @@ defmodule CosmoHost.Continuum.Ledger do
 
     request = {String.to_charlist(url() <> "/v1/query"), headers, ~c"application/json", body}
 
-    case :httpc.request(:post, request, [timeout: 60_000], []) do
+    case :httpc.request(:post, request, [timeout: 60_000], body_format: :binary) do
       {:ok, {{_v, 200, _}, _resp_headers, resp_body}} ->
-        case Jason.decode(to_string(resp_body)) do
+        case Jason.decode(resp_body) do
           {:ok, %{"state" => "Succeeded", "data" => rows}} ->
             {:ok, rows}
 

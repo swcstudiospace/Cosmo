@@ -32,8 +32,8 @@ defmodule CosmoHost.Connections.Substrate do
     url = Connections.cfg(:substrate_url, "http://127.0.0.1:7410/mcp")
     request = {String.to_charlist(url), headers, ~c"application/json", body}
 
-    case :httpc.request(:post, request, [timeout: 120_000], []) do
-      {:ok, {{_v, 200, _}, _h, resp_body}} -> parse_planning(to_string(resp_body))
+    case :httpc.request(:post, request, [timeout: 120_000], body_format: :binary) do
+      {:ok, {{_v, 200, _}, _h, resp_body}} -> parse_planning(resp_body)
       {:ok, {{_v, status, _}, _h, _b}} -> {:error, "planning_status: HTTP #{status}"}
       {:error, reason} -> {:error, "planning_status: transport #{inspect(reason)}"}
     end
