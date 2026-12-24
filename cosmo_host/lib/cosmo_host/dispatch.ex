@@ -819,6 +819,20 @@ defmodule CosmoHost.Dispatch do
   defp decl_split_scan(<<c, tail::binary>>, orig, idx, quote),
     do: decl_split_scan(tail, orig, idx + 1, if(c == quote, do: nil, else: quote))
 
+  # Index of the whitespace before a standalone pseudo-attribute
+  # outside quoted literals, or nil (F-7).
+  defp standalone_insert_index(decl), do: standalone_scan(decl, decl, 0, nil)
+  defp standalone_scan(<<>>, _o, _i, _q), do: nil
+  defp standalone_scan(rest, orig, idx, nil) do
+    cond do
+      Regex.match?(~r/\A\s+standalone\b/i, rest) -> idx
+      binary_prefix?(rest, "\"") -> standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?")
+      binary_prefix?(rest, "'") -> standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, ?')
+      true -> standalone_scan(binary_part(rest, 1, byte_size(rest) - 1), orig, idx + 1, nil)
+    end
+  end
+  defp standalone_scan(<<c, tail::binary>>, orig, idx, q), do: standalone_scan(tail, orig, idx + 1, if(c == q, do: nil, else: q))
+
   defp normalize_xml_declaration(doc) do
     trimmed = String.trim_leading(doc)
 
@@ -835,10 +849,12 @@ defmodule CosmoHost.Dispatch do
           else
             # XML declaration order is version, encoding, standalone:
             # insert before standalone when present, not after it.
+            # Only a standalone keyword OUTSIDE quoted literals counts
+            # (F-7): one inside a quoted value must not corrupt the decl.
             decl =
-              case Regex.run(~r/^(.*?)(\s+standalone\b.*)$/is, decl) do
-                [_, before, standalone] -> before <> ~s( encoding="UTF-8") <> standalone
-                _ -> decl <> ~s( encoding="UTF-8")
+              case standalone_insert_index(decl) do
+                nil -> decl <> ~s( encoding="UTF-8")
+                idx -> binary_part(decl, 0, idx) <> ~s( encoding="UTF-8") <> binary_part(decl, idx, byte_size(decl) - idx)
               end
 
             decl <> "?>" <> rest
@@ -919,8 +935,10 @@ defmodule CosmoHost.Dispatch do
     declarations = prolog_declarations(doc)
 
     # Refuse only dangerous declarations: any ENTITY, a DOCTYPE
-    # naming an external DTD (SYSTEM/PUBLIC), or a DOCTYPE with an
-    # internal subset (which can define entities). A plain
+    # naming an external DTD (SYSTEM/PUBLIC), or ANY DOCTYPE with
+    # an internal subset ("[") — unconditionally, since xmerl
+    # processes the subset (parameter entities, defaults) with no
+    # fetch_fun backstop for internal expansion. A plain
     # "<!DOCTYPE prompt>" with no subset/external DTD is the
     # harmless pre-W4 canonicalize/1 contract and passes — xmerl
     # canonicalised it before W4. Whitespace-split keywords
@@ -940,10 +958,13 @@ defmodule CosmoHost.Dispatch do
 
     Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
-      # Internal subsets without entities (ATTLIST/ELEMENT/NOTATION)
-      # are the pre-W4 canonicalize contract and pass (F-6); only
-      # parameter-entity references / conditional sections, which
-      # can smuggle declarations past the ENTITY scan, are refused.
+      # Any internal subset is refused unconditionally (F-2):
+      # xmerl processes it without a fetch backstop, and
+      # regex-over-stripped-text can miss ENTITY/parameter-entity
+      # forms (split keywords, comments, quoted literals). A "["
+      # inside a quoted literal was removed by strip_quoted_literals/1,
+      # so it cannot false-positive here.
+      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, stripped) or
       Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, stripped) or
       Regex.match?(~r/<\!\[[\s]*(?:INCLUDE|IGNORE)\b/is, stripped)
   end
@@ -1271,7 +1292,9 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp find_raw({:xmlElement, name, _, _, _, _, _, _, content, _, _, _}) do
-    if local_name(name) == "raw" do
+    # Same canonical form as c14n_element/1 (F-3): only a bare,
+    # un-namespaced <raw> counts — <ns:raw> is a distinct element.
+    if qualified_name(name) == "raw" do
       content
     else
       Enum.find_value(content, fn
@@ -1640,7 +1663,20 @@ defmodule CosmoHost.Dispatch do
   defp count_envelope_nodes(_value, what, _depth, {nodes, _bytes}) when nodes <= 0,
     do: node_budget_error(what)
 
-  defp count_envelope_nodes(%_{}, _what, _depth, {nodes, bytes}), do: {:ok, {nodes - 1, bytes}}
+  defp count_envelope_nodes(%_{} = value, what, depth, {nodes, bytes}) do
+    if temporal_struct?(value) do
+      text = safe_chars_text(value) || ""
+      if byte_size(text) > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - byte_size(text)}}
+    else
+      count_envelope_nodes(struct_plain_map(value), what, depth, {nodes - 1, bytes})
+    end
+  end
+
+  # F-8: integers charge their decimal digit estimate (not 0 bytes).
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_integer(value) do
+    cost = integer_digit_estimate(value)
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+  end
 
   # F-3: a binary charges its full byte_size against the shared
   # byte budget (keys included via the map clause), not 1 node.
@@ -1693,6 +1729,7 @@ defmodule CosmoHost.Dispatch do
   defp envelope_key_byte_cost(key) when is_list(key) do
     if charlist_string?(key), do: length(key), else: 500
   end
+  defp envelope_key_byte_cost(key) when is_integer(key), do: integer_digit_estimate(key)
   defp envelope_key_byte_cost(_key), do: 500
 
   defp check_value(value, what) when is_binary(value), do: check_representable(value, what)
@@ -1713,6 +1750,18 @@ defmodule CosmoHost.Dispatch do
   defp check_value(%_{} = value, what) do
     string = safe_chars_text(value)
     if string, do: check_representable(string, what), else: {:error, "#{what} is not representable as text: #{SafeText.bounded_inspect(value)}"}
+  end
+
+  # Struct twins mirror KeptTools.jsonable/1 (F-3): temporals render
+  # as ISO strings; every other struct renders as its plain fields.
+  defp temporal_struct?(%DateTime{}), do: true
+  defp temporal_struct?(%NaiveDateTime{}), do: true
+  defp temporal_struct?(%Date{}), do: true
+  defp temporal_struct?(%Time{}), do: true
+  defp temporal_struct?(_other), do: false
+
+  defp struct_plain_map(value) do
+    if is_atom(value.__struct__), do: Map.from_struct(value), else: Map.delete(value, :__struct__)
   end
 
   defp safe_chars_text(value) do
@@ -1846,8 +1895,10 @@ defmodule CosmoHost.Dispatch do
 
   # Reject by bit-length digit estimate instead of computing
   # Integer.pow(10, budget) (mirrors CosmoHost.SafeText).
+  defp integer_digit_estimate(term), do: div(integer_bit_length(abs(term)) * 30103, 100_000) + 1
+
   defp integer_over_budget?(term, budget) do
-    budget <= 0 or div(integer_bit_length(abs(term)) * 30103, 100_000) > budget
+    budget <= 0 or integer_digit_estimate(term) > budget
   end
 
   defp integer_bit_length(n), do: integer_bit_length(n, 0)
