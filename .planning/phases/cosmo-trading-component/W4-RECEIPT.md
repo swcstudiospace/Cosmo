@@ -207,3 +207,55 @@ pre-fix code and are answered by the code as it stands:**
 head): **136 lib + 3 bin = 139 passed, 0 failed** (addendum 3's 130
 lib + the 6 `fix2_*` tests). `cargo clippy --all-targets -- -D
 warnings`: clean. `learning.rs` rustfmt-clean.
+
+## Gate-fix addendum 5 — verdict on 75b9d17c; escalation to the main seat (2026-12-25)
+
+Third re-driven verdict (reviewer 3/5, driver 0/5; host PASS, Bazel
+PASS): **all five round-2 findings (F-13..F-17) are marked addressed**,
+including the two F-10-class items as then written. The wave's local
+verification at this head: `cargo test` **136 lib + 3 bin = 139
+passed, 0 failed**; clippy clean; rustfmt clean.
+
+What still pins the driver score, and why this seat is escalating
+rather than patching further:
+
+1. **F-18 / F-20 (majors, round 3)** restate the F-10 theme — the gate
+   does not call `verify_lesson`; lesson ids are unkeyed content
+   hashes, so a self-consistent forged lesson can be constructed by
+   any in-process caller. This is the same architectural item the
+   ledger marked **addressed** as F-10 (round 1) and again as F-13 /
+   F-16 (round 2), re-raised under new ids in the same verdict that
+   closed its predecessors. No in-crate patch closes it: the ledger
+   has no evidence source at gate time and the crate has no key
+   management. It is a design decision (keyed ids, or gate-side
+   evidence plumbing from the W5 host integration), and per the
+   programme's gate law it goes to the main seat / owner as an
+   evidence pack — this seat does not self-approve a skip.
+2. **F-1..F-9 (round 1)** remain open with texts describing the
+   pre-fix code. Each is dispositioned in addendum 4 with the fixing
+   commit and a named regression test (F-1, F-3, F-5 fixed in the
+   addendum-3 head; F-2, F-4, F-7 closed or pinned in the addendum-4
+   head; F-6 is the deliberate fail-closed rule the round-2 repair
+   demanded; F-8 is a hash-encoding nit; F-9's counts are corrected
+   in addenda 3–5). The reviewer has not re-marked them across two
+   re-drives, including for code that no longer exists (F-1's
+   `enumerate()` tie-break was removed in a4708fc0).
+3. **F-21 (major, round 3)** questions the wave's own §7 design:
+   backtest/archive receipts teaching the live gate is the build
+   plan's examination design (the apply exam is exactly that
+   composition), not an implementation defect. Accepting or
+   rescoping it is a plan-level decision.
+4. **F-19 / F-22 (minors)** — revival-replay semantics in
+   `capture_into` (revival requires the identical lesson id: same
+   run, same evidence, same receipt — an exact log replay) and
+   recorded_ts provenance (the F-11 window fix bounds activation to
+   [recorded_ts, expires_ts); the timestamps remain archive-supplied
+   by design, as the module documents).
+
+State at escalation: PR open at 75b9d17c, CI fully green, every
+code-level finding raised across three rounds fixed at the root and
+test-pinned (14 `fix_*` / `fix2_*` tests). The remaining pin is the
+F-10-class architectural item plus ledger items whose texts no
+longer describe the code. **Escalated to the main seat with this
+addendum as the evidence pack; no merge, no score-skip, no W4 tick
+by this seat.**
