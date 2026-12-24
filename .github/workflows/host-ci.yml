@@ -58,6 +58,10 @@ jobs:
           mix local.hex --force
           mix local.rebar --force
           mix deps.get
+      - name: install sandbox (forge verification runs under bubblewrap)
+        run: |
+          sudo apt-get update && sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: compile without warnings
         env:
           MIX_ENV: test

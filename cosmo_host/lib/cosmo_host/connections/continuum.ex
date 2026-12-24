@@ -127,7 +127,10 @@ defmodule CosmoHost.Connections.Continuum do
   defp current_state(node_id) do
     case Node.whereis(node_id) do
       pid when is_pid(pid) ->
-        Continuum.Machine.state(Node.machine(node_id))
+        case Node.read(node_id) do
+          {:ok, machine} -> Continuum.Machine.state(machine)
+          {:error, _} -> nil
+        end
 
       nil ->
         case Ledger.fetch_snapshot_row(node_id) do

@@ -10,10 +10,11 @@ config :cosmo_host, CosmoHostWeb.Endpoint,
   # Binding to loopback ipv4 address prevents access from other machines.
   # Change to `ip: {0, 0, 0, 0}` to allow access from other machines.
   http: [ip: {127, 0, 0, 1}],
-  check_origin: false,
+  # Loopback origins only; PHX_CHECK_ORIGIN overrides (config/runtime.exs),
+  # which also sets secret_key_base.
+  check_origin: ["//localhost", "//127.0.0.1"],
   code_reloader: true,
   debug_errors: true,
-  secret_key_base: "B9TEion54M7jtbVkEyXOfQzDtJup+OQDORNWpMpNfiX44+M3ABBR4+LbLSUfcGMG",
   watchers: []
 
 # ## SSL Support

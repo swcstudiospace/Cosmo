@@ -18,7 +18,7 @@ defmodule CosmoHostWeb.HarnessController do
   # Continuum operations
 
   def op(conn, %{"op" => op} = params) do
-    opts = [principal: params["principal"] || "operator"]
+    opts = [principal: conn.assigns.principal]
 
     result =
       case op do
@@ -63,7 +63,7 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   def gate_answer(conn, %{"node_id" => node_id, "decision" => decision} = params) do
-    opts = [principal: params["principal"] || "operator"]
+    opts = [principal: conn.assigns.principal]
     respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", opts))
   end
 
@@ -76,11 +76,17 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   def receipts(conn, %{"prefix" => prefix} = params) do
-    limit = String.to_integer(params["limit"] || "50")
+    with {:ok, limit} <- parse_limit(Map.get(params, "limit", "50")),
+         {:ok, rows} <- CosmoHost.Continuum.Ledger.recent_receipts_by_prefix(prefix, limit) do
+      json(conn, %{"ok" => true, "result" => rows})
+    else
+      :invalid_limit ->
+        conn
+        |> put_status(400)
+        |> json(%{"ok" => false, "error" => "limit must be an integer from 1 to 500"})
 
-    case CosmoHost.Continuum.Ledger.recent_receipts_by_prefix(prefix, limit) do
-      {:ok, rows} -> json(conn, %{"ok" => true, "result" => rows})
-      {:error, reason} -> json(conn, %{"ok" => false, "error" => reason})
+      {:error, reason} ->
+        json(conn, %{"ok" => false, "error" => reason})
     end
   end
 
@@ -180,6 +186,15 @@ defmodule CosmoHostWeb.HarnessController do
       wait -> json(conn, wait)
     end
   end
+
+  defp parse_limit(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {limit, ""} when limit in 1..500 -> {:ok, limit}
+      _ -> :invalid_limit
+    end
+  end
+
+  defp parse_limit(_), do: :invalid_limit
 
   # ------------------------------------------------------------------
   # Result presentation: harness results are {:ok, map} |

@@ -1,7 +1,89 @@
 defmodule CosmoHost.DispatchWaitTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias CosmoHost.DispatchWait
+
+  @moduletag :capture_log
+  @server :dispatch_wait_under_test
+
+  defmodule World do
+    def start_link(_) do
+      Agent.start_link(
+        fn -> %{receipts: %{}, ledger: :ok, harness: :ok, meta: %{"status" => "QUEUED"}} end,
+        name: __MODULE__
+      )
+    end
+
+    def child_spec(arg), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [arg]}}
+    def get(key), do: Agent.get(__MODULE__, &Map.fetch!(&1, key))
+    def put(key, value), do: Agent.update(__MODULE__, &Map.put(&1, key, value))
+  end
+
+  defmodule FakeLedger do
+    def enabled?, do: true
+
+    def seed_receipt(id, tool, outcome, detail, correlation) do
+      with :ok <- World.get(:ledger) do
+        receipt = %{
+          "tool" => tool,
+          "outcome" => outcome,
+          "detail" => detail,
+          "correlation_id" => correlation
+        }
+
+        World.put(:receipts, Map.put(World.get(:receipts), id, receipt))
+      end
+    end
+
+    def receipts_for_correlation(correlation, _limit) do
+      with :ok <- World.get(:ledger) do
+        {:ok, for({_, r} <- World.get(:receipts), r["correlation_id"] == correlation, do: r)}
+      end
+    end
+  end
+
+  defmodule FakeHarness do
+    def propose(_graph, _node, _title, _owner), do: answer()
+    def activate(_node_id), do: answer()
+    def hold(_node_id, _reason), do: answer()
+    def land(_node_id, _ref), do: answer()
+
+    defp answer do
+      case World.get(:harness) do
+        :ok -> {:ok, %{}}
+        :raise -> raise "harness down"
+        {:error, _} = error -> error
+      end
+    end
+  end
+
+  defmodule FakeProvider do
+    def submit(_prompt, _opts), do: {:ok, "dsp-test"}
+    def fetch(_id), do: {:ok, World.get(:meta)}
+    def fetch_events(_id), do: []
+    def extract_reply(_meta, _events), do: "hello"
+  end
+
+  setup do
+    start_supervised!(World)
+    :ok
+  end
+
+  defp start_watcher do
+    start_supervised!(
+      {DispatchWait,
+       name: @server,
+       tick_ms: 60_000,
+       provider: FakeProvider,
+       harness: FakeHarness,
+       ledger: FakeLedger}
+    )
+  end
+
+  defp tick(node_id) do
+    send(@server, {:tick, node_id})
+    DispatchWait.status(node_id, @server)
+  end
 
   test "classify: the bridge's dispatch states map to the wait's phases" do
     assert DispatchWait.classify(%{"status" => "QUEUED", "claimed_by" => ""}) == :queued
@@ -14,5 +96,58 @@ defmodule CosmoHost.DispatchWaitTest do
     assert DispatchWait.classify(%{"status" => "failed"}) == :failed
     assert DispatchWait.classify(%{"status" => "cancelled"}) == :failed
     assert DispatchWait.classify(%{}) == :queued
+  end
+
+  test "a ledger error keeps the wait open and the next tick finishes it" do
+    pid = start_watcher()
+
+    assert {:ok, %{"node_id" => node_id}} =
+             DispatchWait.start_wait("hi", server: @server)
+
+    World.put(:meta, %{"status" => "completed"})
+    World.put(:ledger, {:error, :unavailable})
+
+    assert %{"phase" => "queued"} = tick(node_id)
+    assert Process.whereis(@server) == pid
+
+    World.put(:ledger, :ok)
+    assert %{"phase" => "landed", "reply" => "hello"} = tick(node_id)
+  end
+
+  test "a harness error or raise does not crash the watcher" do
+    World.put(:harness, {:error, :unavailable})
+    pid = start_watcher()
+
+    assert {:ok, %{"node_id" => node_id}} =
+             DispatchWait.start_wait("hi", server: @server)
+
+    World.put(:harness, :raise)
+    assert %{"phase" => "queued"} = tick(node_id)
+    assert Process.whereis(@server) == pid
+
+    World.put(:harness, :ok)
+    World.put(:meta, %{"status" => "failed"})
+    # One tick activates the node, the next observes the dispatch.
+    tick(node_id)
+    assert %{"phase" => "held"} = tick(node_id)
+  end
+
+  test "open waits are rebuilt after a restart, closed ones are not" do
+    start_watcher()
+
+    assert {:ok, %{"node_id" => node_id}} =
+             DispatchWait.start_wait("hi", server: @server)
+
+    :ok = stop_supervised(DispatchWait)
+    start_watcher()
+
+    assert [%{"node_id" => ^node_id, "phase" => "queued"}] = DispatchWait.waits(@server)
+
+    World.put(:meta, %{"status" => "completed"})
+    assert %{"phase" => "landed"} = tick(node_id)
+
+    :ok = stop_supervised(DispatchWait)
+    start_watcher()
+    assert DispatchWait.waits(@server) == []
   end
 end
