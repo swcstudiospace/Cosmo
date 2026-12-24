@@ -44,6 +44,7 @@ defmodule CosmoHostWeb.AgentApiTest do
       )
 
     File.write!(path, @token <> "\n")
+    File.chmod!(path, 0o600)
 
     probe = %{
       name: "probe",
