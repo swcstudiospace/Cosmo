@@ -8,7 +8,7 @@ on 2026-12-23 and are recalled from the archive — see
 
 ## Live docs
 
-- [The omp-sandbox engine](omp-sandbox-engine.md) and
+- [The omp-sandbox engine](../omp-sandbox/README.md) and
   [omp CLI agent in a Herdr pane](omp-cli-agent-herdr.md) — the
   sandbox engine in `omp-sandbox/`.
 - [Substrate leverage](substrate-leverage/) — the estate Substrate
@@ -77,3 +77,8 @@ documentation uses the new names.
 One external file contract also kept its name on purpose: the
 connector token path `~/.omega-host/connector-token` is read by
 tooling outside this repo, so the path is unchanged by the rename.
+Verified post-rename in-tree: `cosmo_host/config/config.exs` sets
+`CosmoHost.ConnectorSurface` `token_path` to that path, and
+`CosmoHostWeb.Plugs.ConnectorAuth` reads it (same path as its
+default) at call time; no `~/.cosmo-host/` token path exists in
+the tree — do not look for the token there.

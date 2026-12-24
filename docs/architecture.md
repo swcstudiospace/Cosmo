@@ -155,6 +155,6 @@ Operations: [Operations runbook](operations.md).
 | `cosmo_host/` | The host (Phoenix/Elixir + Rust NIF) and the data it carries |
 | `session-provider/` | The Session Provider component (Python — the transparency exception; see [Session Provider](session-provider.md)) |
 | `console/` | The Cosmo Space app — a separate surface |
-| `omp-sandbox/` | The sandbox engine, with its own docs ([omp-sandbox engine](omp-sandbox-engine.md)) |
+| `omp-sandbox/` | The sandbox engine, with its own docs ([omp-sandbox engine](../omp-sandbox/README.md)) |
 | `docs/` | System and estate docs — index: [README](README.md) |
 | `.planning/`, `.receipts/` | The programme record and the receipt record — history, kept as provenance |

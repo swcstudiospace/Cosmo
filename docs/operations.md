@@ -73,8 +73,23 @@ No exceptions for "small" pulls.
 
 ```bash
 # 1. Stop the running host (find it first; there is no unit to stop)
-pgrep -af "phx.server"        # identify the production BEAM
-kill <pid>                    # graceful first; verify it is gone
+pgrep -af "phx.server"        # candidates only — do not kill from this alone
+# For each candidate BEAM (beam.smp) PID, prove it is production before signalling:
+ps -o pid,ppid,lstart,cmd -p <pid>
+tr '\0' ' ' < /proc/<pid>/cmdline; echo
+readlink /proc/<pid>/cwd      # must be ~/src/repos/Cosmo/cosmo_host (main checkout)
+# Its cmdline must be the cosmo_host phx.server BEAM and its cwd must be
+# exactly that directory — not a .wt/ worktree or any other server.
+# If there is no such PID, more than one, or any mismatch: STOP; do not
+# kill anything and do not pull. Resolve the owner first.
+kill -TERM <pid>              # graceful first
+for i in $(seq 1 30); do kill -0 <pid> 2>/dev/null || break; sleep 1; done
+# Only if the same PID still exists after the 30s timeout: re-run the
+# ps/cmdline/cwd checks above (PID+identity must still match), then escalate:
+if kill -0 <pid> 2>/dev/null; then kill -KILL <pid>; fi
+kill -0 <pid> 2>/dev/null && { echo "production BEAM still alive — abort pull"; exit 1; }
+# Verify gone before step 2: no production BEAM left for that cwd, e.g.
+pgrep -af "phx.server"        # no candidate serving ~/src/repos/Cosmo/cosmo_host remains
 
 # 2. Update the main checkout (only now — never under a live BEAM)
 cd ~/src/repos/Cosmo
@@ -113,7 +128,13 @@ token lives at:
 
 **The name is intentionally kept.** It is an external file contract
 surviving the omega→cosmo rename: the token stays at that path, and
-no rename wave moves it. The token's value never leaves the server
+no rename wave moves it. Verified post-rename in-tree:
+`cosmo_host/config/config.exs` sets `CosmoHost.ConnectorSurface`
+`token_path: "~/.omega-host/connector-token"`, and
+`CosmoHostWeb.Plugs.ConnectorAuth` reads that path (its default,
+if unconfigured) at call time. No `~/.cosmo-host/` token path
+exists — operators check the `~/.omega-host/` file above, not a
+renamed one. The token's value never leaves the server
 and is never logged, echoed, or committed.
 
 ## Realm pre-flight — before coding, every resumption
