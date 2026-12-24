@@ -53,7 +53,7 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
   setup do
     [superpose] = Superpose.tools()
     [delegate] = Delegate.tools()
-    echo = %{delegate | name: "echo"}
+    echo = %{delegate | name: "echo", class: "read"}
 
     put_env(:agent_tools, [echo, delegate, superpose])
     put_env(:agent_journal, Journal.Memory)
@@ -70,7 +70,7 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
       tools: [echo, delegate, superpose]
     }
 
-    %{superpose: superpose, context: context}
+    %{superpose: superpose, delegate: delegate, context: context}
   end
 
   test "returns the judge's winner, the scores and the other candidates", %{
@@ -96,8 +96,9 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
     assert judge.tools == []
     assert List.last(judge.messages).content =~ "answer by contrarian"
 
+    # The parent's execute tools, delegate and superpose among them, are withheld.
     for candidate <- candidates do
-      assert Enum.map(candidate.tools, & &1.name) == ["echo", "delegate", "superpose"]
+      assert Enum.map(candidate.tools, & &1.name) == ["echo"]
     end
   end
 
@@ -142,7 +143,7 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
   end
 
   test "refuses bad counts and depth two", %{superpose: superpose, context: context} do
-    for count <- [2, 10, "3"] do
+    for count <- [2, 10, "3", false] do
       assert {:error, message} =
                superpose.run.(%{"task" => "go", "candidates" => count}, context)
 
@@ -154,17 +155,16 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
     assert requests() == []
   end
 
-  test "children at the deepest level cannot open more", %{
-    superpose: superpose,
+  test "a delegated child at the deepest level cannot superpose", %{
+    delegate: delegate,
     context: context
   } do
-    verdict("SCORE 1 truth=8 beauty=8 power=8 veto=no\nWINNER 1")
+    verdict("done")
 
-    assert {:ok, _} = superpose.run.(%{"task" => "go"}, %{context | depth: 1})
+    assert {:ok, "done"} = delegate.run.(%{"task" => "go"}, %{context | depth: 1})
 
-    for request <- Enum.take(requests(), 3) do
-      assert Enum.map(request.tools, & &1.name) == ["echo"]
-    end
+    assert [request] = requests()
+    assert Enum.map(request.tools, & &1.name) == ["echo"]
   end
 
   test "runs four candidates at a time and cancels them with the caller", %{
@@ -189,6 +189,9 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
     for child <- children do
       assert_receive {:agent_turn, ^child, %{"reason" => "interrupted"}}, 2_000
     end
+
+    # The two candidates still queued die with the caller instead of starting.
+    refute_receive {:hanging, _}, 200
   end
 
   defp verdict(text), do: put_env(:superpose_test_verdict, text)

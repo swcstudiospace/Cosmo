@@ -49,6 +49,25 @@ defmodule CosmoHostWeb.OpsControllerTest do
     refute conn.resp_body =~ "nonexistent"
   end
 
+  test "a flood of requests is answered from one recent set of checks", %{conn: conn} do
+    previous = Application.get_env(:cosmo_host, :readiness_ttl_ms)
+    on_exit(fn -> Application.put_env(:cosmo_host, :readiness_ttl_ms, previous) end)
+
+    assert conn |> get("/ready") |> json_response(200)
+
+    Application.put_env(:cosmo_host, :readiness_ttl_ms, 60_000)
+
+    Application.put_env(:cosmo_host, CosmoHost.Continuum.Ledger,
+      enabled: true,
+      password_path: "/nonexistent/cosmo-ledger-password"
+    )
+
+    assert conn |> get("/ready") |> json_response(200)
+
+    Application.put_env(:cosmo_host, :readiness_ttl_ms, 0)
+    assert conn |> get("/ready") |> json_response(503)
+  end
+
   test "metrics need the operator token", %{conn: conn} do
     assert conn |> get("/metrics") |> response(401)
   end
@@ -75,6 +94,7 @@ defmodule CosmoHostWeb.OpsControllerTest do
     assert body =~ ~r/^cosmo_agent_tool_calls_total\{outcome="error"\} \d+$/m
     assert body =~ ~r/^cosmo_agent_model_requests_total\{outcome="timeout"\} \d+$/m
     assert body =~ ~r/^cosmo_agent_model_requests_total\{outcome="other"\} \d+$/m
+    refute body =~ ~s(a"b)
     assert body =~ ~r/^cosmo_agent_sessions_running \d+$/m
     assert body =~ ~r/^cosmo_beam_memory_bytes \d+$/m
     assert body =~ ~r/^cosmo_beam_processes \d+$/m

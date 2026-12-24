@@ -3,13 +3,19 @@ defmodule CosmoHost.Readiness do
   Whether the host can serve: one status word per dependency. A dependency
   disabled by configuration reports `"disabled"` and does not fail readiness.
   No check calls a model or probes an estate system, and each is bounded.
+
+  `GET /ready` is public, so the report is made by this one process and kept for
+  a second (`:readiness_ttl_ms`): any number of requests costs one set of checks.
   """
+
+  use GenServer
 
   alias CosmoHost.Connections
   alias CosmoHost.Connections.Client
   alias CosmoHost.Continuum.{Flow, Ledger}
 
   @timeout_ms 2_000
+  @ttl_ms 1_000
   @agent_processes [
     CosmoHost.Agent.Supervisor,
     CosmoHost.Agent.Registry,
@@ -17,18 +23,50 @@ defmodule CosmoHost.Readiness do
     CosmoHost.Agent.SessionSupervisor
   ]
 
+  @spec start_link(term()) :: GenServer.on_start()
+  def start_link(arg), do: GenServer.start_link(__MODULE__, arg, name: __MODULE__)
+
   @doc "`%{ready: boolean, checks: %{name => \"ok\" | \"down\" | \"disabled\"}}`."
   @spec report() :: %{ready: boolean(), checks: %{String.t() => String.t()}}
-  def report do
-    checks = %{
-      "agent_supervisor" => check(&agent/0),
-      "ledger" => check(&ledger/0),
-      "nats_flow" => check(&flow/0),
-      "connections" => check(&connections/0)
-    }
+  def report, do: GenServer.call(__MODULE__, :report)
+
+  @impl true
+  def init(_arg), do: {:ok, nil}
+
+  @impl true
+  def handle_call(:report, _from, cached) do
+    ttl = Application.get_env(:cosmo_host, :readiness_ttl_ms, @ttl_ms)
+
+    case cached do
+      {at, report} ->
+        if now() - at < ttl, do: {:reply, report, cached}, else: refresh()
+
+      nil ->
+        refresh()
+    end
+  end
+
+  defp refresh do
+    report = checks()
+    {:reply, report, {now(), report}}
+  end
+
+  # The checks run side by side, so one deadline bounds them all.
+  defp checks do
+    checks =
+      [
+        {"agent_supervisor", &agent/0},
+        {"ledger", &ledger/0},
+        {"nats_flow", &flow/0},
+        {"connections", &connections/0}
+      ]
+      |> Enum.map(fn {name, fun} -> {name, Task.async(fn -> bounded(fun, "down") end)} end)
+      |> Map.new(fn {name, task} -> {name, Task.await(task, :infinity)} end)
 
     %{ready: Enum.all?(Map.values(checks), &(&1 != "down")), checks: checks}
   end
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   @doc """
   Run `fun` in its own process for at most two seconds, giving `default` when
@@ -52,8 +90,6 @@ defmodule CosmoHost.Readiness do
       _ -> default
     end
   end
-
-  defp check(fun), do: bounded(fun, "down")
 
   defp agent, do: word(Enum.all?(@agent_processes, &Process.whereis/1))
 

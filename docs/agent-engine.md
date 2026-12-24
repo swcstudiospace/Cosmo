@@ -73,14 +73,16 @@ user, adversarial), and a judge child with no tools scores each on Truth, Beauty
 and Power from 0 to 10. A candidate that fails Truth, scores below 5 on it, or
 is not scored cannot win. The result is the winner's answer, the scores and a
 shortened archive of the others; if none survives it says there is no winner.
-Children run under `delegate`'s limits: two levels deep, at most four running,
-never more tools than the parent. Each may run for 30 minutes.
+Children run under `delegate`'s limits: two levels deep and at most four
+running. A candidate gets only the parent's `read` tools, so it cannot change
+anything or open children of its own. Each may run for 30 minutes.
 
 ## Readiness and metrics
 
 `GET /ready` needs no token and returns `{ready, checks}` for
 `agent_supervisor`, `ledger`, `nats_flow` and `connections`, each `ok`, `down` or
-`disabled`; it answers 503 while any is `down`.
+`disabled`; it answers 503 while any is `down`. The checks run side by side, at
+most two seconds each, and the report is reused for one second.
 
 `GET /metrics` needs the operator token (`Authorization: Bearer`) and returns
 Prometheus text: `cosmo_agent_sessions_running`, `cosmo_agent_turns_total{reason}`,
