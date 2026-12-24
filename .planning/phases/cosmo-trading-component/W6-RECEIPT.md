@@ -341,3 +341,131 @@ could be issued** — recorded honestly rather than claimed.
 `qua_secret_scan` and `qua_supply_chain_check` remain owed with the
 other two; PR #271's CI runs the host + Bazel gates independently
 (both PASS on `f35bf52c`).
+
+## Addendum 5 — PR #271 round 3 + gate escalation II (2026-12-25)
+
+Owner ruling 2026-12-25 09:14 AEDT (HITL card, main chat): "Round 3 —
+fix F-22–F-29, re-judge, and raise the ledger defect with its
+evidence." Round 3 was run under it. The PR is **not merged**, no 5/5
+is claimed, and W6 is **not ticked**: the re-judged verdict again
+counts verifiably-fixed findings as outstanding — now 14 of 18,
+including the round-3 fixes themselves, two of them re-minted under
+new numbers at equal or higher severity — and one genuinely new
+major (F-41) was raised. Escalated to the owner; this addendum is
+the evidence pack.
+
+### Round 3 — head `19615b10` (commit `19615b10`)
+
+All eight round-2 findings fixed, each with a pinning test:
+
+- **F-22** major (`19615b10`): `curl_args` puts the URL last, behind
+  a `--` separator, and `rpc()` refuses any endpoint that is not
+  http(s) before curl runs. Tests: `curl_args_put_the_url_behind_double_dash`
+  (incl. hostile `-o…`, `--config…`, `-K…` "URLs") and CLI test
+  `hostile_dash_url_is_never_a_curl_option` (single error object; no
+  output file written).
+- **F-23** major (`19615b10`): `resolve_genesis_pin` — a recorded pin
+  governs its endpoint; an explicit pin that agrees is redundant, one
+  that conflicts is an error. Tests: `known_pin_wins_and_conflict_is_an_error`
+  + CLI `conflicting_explicit_pin_on_a_known_endpoint_is_an_error`
+  (refused before any RPC traffic).
+- **F-24** minor: `verify_inclusion` rejects audit paths longer than
+  `MAX_AUDIT_PATH_LEN` (64) before `verify_node` recurses. Test:
+  `verify_inclusion_rejects_overlong_audit_path` (100,000-element
+  crafted path refused; a genuine proof still verifies).
+- **F-25** minor: `airdrop_needed` uses the ceiling half
+  (`div_ceil(2)`), so a 1-lamport request fires on an empty account;
+  the blind 5 s sleep is now a bounded balance poll (30 × 1 s) that
+  errors with the observed balance if the airdrop never lands. Test:
+  `airdrop_threshold_rounds_up`.
+- **F-26 / F-29** minor: CLI keypair files are unique per test (tag +
+  pid + nanosecond stamp) and created with `create_new` (O_EXCL —
+  never follows a symlink at a known-seed path).
+- **F-27** nit: every value-taking flag (`--rpc-url`, `--keypair`,
+  `--program-id`, `--expected-genesis`, `--airdrop-lamports`) errors
+  on a missing value. Test: CLI
+  `missing_flag_values_are_errors_not_silent_defaults`.
+- **F-28** minor (addressable part): the devnet pin now binds the
+  canonical endpoint shape only — https on port 443; the same host
+  over http or on a side port earns no pin. The single-RPC trust core
+  remains the recorded F-21 inherent limitation, unfixed by design.
+  Tests extended in `genesis_pins_cover_the_known_endpoints`.
+
+Gates: cargo test **177 lib + bin + 7 CLI green**, clippy
+`-D warnings` clean, rustfmt clean on the touched files. CI on
+`19615b10`: Bazel PASS, host PASS. Live with the fixed binary: SOON
+slot 34036, sig `2aWSswzM…`; devnet slot 536734640, sig `3SmsTSF9…`
+— both `ok: true` (genesis + payer matched, finalized, inclusion
+proof leaf 4/11, root `b2b33f90…366cab0`).
+
+### The ledger defect, raised with evidence (Part B of the ruling)
+
+PR comment **8048182253** lays out the carried five finding-by-finding
+— cited (pre-fix) line, what that line holds now, fix commit, pinning
+test — notes the internal inconsistency (sibling fixes from the same
+commits marked addressed), and asks the review leg to re-verify
+carried findings against the judged head.
+
+### Verdict on `19615b10` — reviewer 3/5, driver 0/5
+
+25 addressed, **18 outstanding (1 blocker, 5 major, 10 minor,
+2 nit)**. Of the 18, **14 describe defects that do not exist in the
+judged head**, each disproven by a pinning test that passes in CI on
+that head:
+
+| Outstanding | Reality in `19615b10` |
+| --- | --- |
+| F-2, F-3, F-5, F-9, F-11 | The carried five — fixed in rounds 1–2 (`5f9c092b`, `4d5d7914`, `f35bf52c`); carried verbatim a third time, pre-fix texts and line numbers |
+| F-24 | Fixed in round 3 (path bound, test above); carried verbatim |
+| F-25 | Fixed in round 3 (ceiling threshold + balance poll); carried verbatim |
+| F-27 | Fixed in round 3 (missing-value errors); carried verbatim |
+| F-30 **blocker** | F-22 re-minted under a new number at higher severity, citing the pre-fix `rpc()` at :48; the fix is in the judged head |
+| F-31 major | F-23 re-minted under a new number, citing the pre-fix `or_else` at :185; the fix is in the judged head |
+| F-32 major | F-24 duplicated under a new number; same fix |
+| F-33 minor | F-28 re-raised; the strict devnet shape is in the judged head |
+| F-34 minor | F-26/F-29 re-raised, citing the old shared keypair path at tests :29; unique `create_new` files are in the judged head |
+| F-36 nit | F-27 family re-raised; the fix is in the judged head |
+
+The remaining four:
+
+- **F-41 major — GENUINE, new, open.** `rpc_scheme_host_port` ends
+  the authority only on `/ ? #`, but curl also treats `\` as an
+  authority delimiter for http(s): `https://evil.example\@api.devnet.solana.com`
+  parses here as userinfo on the devnet host (earns the pin) while
+  curl dials `evil.example`. Assessed genuine on code reading; NOT
+  fixed in round 3 — a new major is reported before further work,
+  per the standing gate discipline.
+- **F-40 / F-43 minor (ai-security, shadow)** — the SOON carrier
+  program is permissionless and the memo format unauthenticated.
+  This is the deliberate W6 design surface (SOON genesis has no SPL
+  Memo; the minimal carrier emits log data and authenticity is bound
+  at verification by `payer_matches`, F-7); recorded here for the
+  owner's disposition, not silently accepted.
+- **F-42 minor (ai-security, shadow)** — a malicious RPC can
+  fabricate a receipt. This is the single-RPC trust core already
+  recorded as the inherent F-21 limitation, re-raised under a new
+  number.
+
+### State at escalation
+
+PR #271 open at head `19615b10`, CI fully green, **not merged**, no
+5/5 claimed, W6 not ticked, W7 not pulled. Owner options: (a) rule
+on the ledger defect itself (the question first raised in the W5
+escalation, comment 8045885107, now with three rounds of evidence);
+(b) commission round 4 scoped to F-41 alone, accepting the carried
+fourteen will likely persist; (c) score-skip on green CI with F-41
+carried to W7 by name (the W4/W5 pattern) — noting F-41 is a genuine
+major, unlike the carried set; (d) hold. W6-R1 (private-Anvil
+settlement + AltDA, owner's §8-S3 decision) is unchanged.
+
+### Leverage pass — addendum 5 retry (2026-12-25)
+
+Retried once at this round's direction: `lead_roster_status` and
+`qua_gates_run` via the connector helper both again returned the
+production host's Phoenix CompileError HTML page — the host still
+compiles from the main checkout, which remains in another
+programme's non-compiling in-flight state. **No leverage receipts
+could be issued** — recorded honestly rather than claimed. All four
+calls (with `qua_secret_scan` and `qua_supply_chain_check`) remain
+owed; PR #271's CI runs the host + Bazel gates independently (both
+PASS on `19615b10`).
