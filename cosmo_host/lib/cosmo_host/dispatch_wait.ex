@@ -39,7 +39,8 @@ defmodule CosmoHost.DispatchWait do
   the wait closes as `refused`.
 
   Only the newest closed waits (100) stay in memory, and a kept reply
-  is cut to 16 000 characters.
+  is cut to 16 000 characters (`"reply_truncated"` says whether it
+  was).
 
   Each wait is persisted as a `dispatch.wait` receipt under an
   "open" correlation and moved to a "closed" one when it ends. When
@@ -432,7 +433,7 @@ defmodule CosmoHost.DispatchWait do
       record("dispatch_wait.completed", "ok", "dispatch=#{wait["dispatch_id"]}", node_id)
 
       wait
-      |> Map.put("reply", bounded_reply(reply))
+      |> put_reply(reply)
       |> close("landed", state)
     else
       {:refused, why} ->
@@ -535,8 +536,13 @@ defmodule CosmoHost.DispatchWait do
 
   # Replies are decoded JSON strings, so they are valid UTF-8; the limit counts
   # graphemes, the same unit as String.length/1.
-  defp bounded_reply(reply) when is_binary(reply), do: String.slice(reply, 0, @max_reply_chars)
-  defp bounded_reply(reply), do: reply
+  defp put_reply(wait, reply) when is_binary(reply) do
+    kept = String.slice(reply, 0, @max_reply_chars)
+
+    Map.merge(wait, %{"reply" => kept, "reply_truncated" => byte_size(kept) < byte_size(reply)})
+  end
+
+  defp put_reply(wait, reply), do: Map.put(wait, "reply", reply)
 
   defp check_window(ms) when is_integer(ms) and ms > 0 and ms <= @max_window_ms, do: :ok
 

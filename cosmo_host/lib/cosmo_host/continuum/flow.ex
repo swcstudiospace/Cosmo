@@ -65,11 +65,13 @@ defmodule CosmoHost.Continuum.Flow do
   space (`KANBANOS_BRIDGE`) on the same plane connection, waiting
   for the JetStream ack for THAT stream (Cosmo Tool Manipulation
   W3: the `dispatch` tool's flow copy — the production bridge
-  consumes origination events from this stream). Returns
-  `{:ok, stream_seq}` or `{:error, reason}`.
+  consumes origination events from this stream). `msg_id` is sent
+  as `Nats-Msg-Id`, so JetStream drops a repeat of it inside its
+  duplicate window. Returns `{:ok, stream_seq}` or
+  `{:error, reason}`.
   """
-  def publish_bridge_event(subject, payload) do
-    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload}, 30_000)
+  def publish_bridge_event(subject, payload, msg_id) do
+    GenServer.call(__MODULE__, {:publish_bridge_event, subject, payload, msg_id}, 30_000)
   end
 
   @doc "Publish a graph-level announcement (taxonomy: `continuum.graph.<graph_id>`)."
@@ -142,12 +144,17 @@ defmodule CosmoHost.Continuum.Flow do
     {:reply, encoded(payload, &js_publish(conn, subject, &1)), state}
   end
 
-  def handle_call({:publish_bridge_event, _subject, _payload}, _from, %{conn: nil} = state) do
+  def handle_call({:publish_bridge_event, _, _, _}, _from, %{conn: nil} = state) do
     {:reply, {:error, :flow_unavailable}, state}
   end
 
-  def handle_call({:publish_bridge_event, subject, payload}, _from, %{conn: conn} = state) do
-    {:reply, encoded(payload, &js_publish(conn, subject, &1, "KANBANOS_BRIDGE")), state}
+  def handle_call(
+        {:publish_bridge_event, subject, payload, msg_id},
+        _from,
+        %{conn: conn} = state
+      ) do
+    opts = [headers: [{"Nats-Msg-Id", msg_id}]]
+    {:reply, encoded(payload, &js_publish(conn, subject, &1, "KANBANOS_BRIDGE", opts)), state}
   end
 
   def handle_call({:announce, _subject, _payload}, _from, %{conn: nil} = state) do
@@ -212,8 +219,8 @@ defmodule CosmoHost.Continuum.Flow do
     end
   end
 
-  defp js_publish(conn, subject, body, stream \\ @stream) do
-    case Gnat.request(conn, subject, body, receive_timeout: 10_000) do
+  defp js_publish(conn, subject, body, stream \\ @stream, opts \\ []) do
+    case Gnat.request(conn, subject, body, [receive_timeout: 10_000] ++ opts) do
       {:ok, %{body: ack}} ->
         case Jason.decode(ack) do
           {:ok, %{"stream" => ^stream, "seq" => seq}} -> {:ok, seq}
