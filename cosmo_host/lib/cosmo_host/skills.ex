@@ -61,12 +61,13 @@ defmodule CosmoHost.Skills do
   # Bare names de-prefixing collided between core and commands; these
   # (and only these) resolve bare/legacy-omega forms to the core entry.
   @twin_names ~w(desk-bootstrap desk-doctor desk-gateway lead-pack security-secrets-handling security-supply-chain verification-receipts)
-  # quantum-rainforest is deliberately NOT invocable: it is served
-  # read-only reference material (see SOUL.md), its generated skills
-  # carry no `bots` restriction, and counting speculative modules as
-  # skill invocations would pollute efficacy telemetry. Revisit only
-  # together with a bot gate on the generated pack.
+  # quantum-rainforest is deliberately NOT invocable (counting
+  # speculative modules as skill invocations would pollute efficacy
+  # telemetry), and it is bot-gated: read/3 refuses it unless the
+  # caller presents the seat bot id, so the speculative ETD figures
+  # are not served to any authenticated caller via read/1 or read/2.
   @invocable_packs ["core", "redteam", "prime-agent", "commands"]
+  @bot_gated_packs %{"quantum-rainforest" => ["bot-00-prime"]}
 
   @doc "All carried entries (manifest order)."
   def list do
@@ -116,7 +117,9 @@ defmodule CosmoHost.Skills do
   (§2) has real load data instead of a function nobody called.
   The recording is telemetry — it never fails the load.
   """
-  def read(name, correlation \\ "") do
+  def read(name, correlation \\ "", bot \\ nil)
+
+  def read(name, correlation, bot) when is_binary(correlation) or is_nil(bot) do
     case list() do
       {:ok, entries} ->
         case find_entry(entries, name) do
@@ -145,6 +148,11 @@ defmodule CosmoHost.Skills do
           entry ->
             path = Path.join(root(), entry["path"])
 
+            if gated?(entry, bot) do
+              {:error,
+               "carried skill #{inspect(name)} is gated to bot(s) #{inspect(@bot_gated_packs[entry["pack"]])}; present the bot id via read/3"}
+            else
+
             if String.starts_with?(path, root()) and File.regular?(path) do
               case File.read(path) do
                 {:ok, content} ->
@@ -157,10 +165,18 @@ defmodule CosmoHost.Skills do
             else
               {:error, "carried path escapes the skills root"}
             end
+            end
         end
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  defp gated?(%{"pack" => pack}, bot) do
+    case @bot_gated_packs[pack] do
+      nil -> false
+      allowed -> bot not in allowed
     end
   end
 

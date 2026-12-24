@@ -3,30 +3,26 @@ defmodule CosmoHost.Soul do
   Cosmo's system prompt: the repository-root `SOUL.md`, compiled into the
   release.
 
-  The file is read at compile time and declared as an external resource,
-  so editing it recompiles this module. Nothing is read at runtime. If
-  `SOUL.md` is not reachable from this source file (e.g. a release/archive
-  build that packages `lib/` without the repo root), compilation falls
-  back to a minimal embedded prompt instead of crashing; in a checkout
-  the full `SOUL.md` is always the one compiled in.
+  The file is resolved only relative to this source file (never
+  `File.cwd!/0`, so the compiled prompt cannot depend on the build
+  directory or pick up an unrelated `SOUL.md`), is read at compile
+  time and declared as an external resource, so editing it recompiles
+  this module. Nothing is read at runtime. If `SOUL.md` is not
+  reachable from this source file, compilation fails instead of
+  silently serving a degraded fallback prompt.
   """
 
-  @candidates [
-    Path.expand("../../../SOUL.md", __DIR__),
-    Path.expand("../../../../SOUL.md", __DIR__),
-    Path.join(File.cwd!(), "SOUL.md"),
-    Path.join(File.cwd!(), "../../SOUL.md") |> Path.expand()
-  ]
+  @path Path.expand("../../../SOUL.md", __DIR__)
+  @external_resource @path
 
-  @path Enum.find(@candidates, &File.exists?/1)
-  @external_resource @path || hd(@candidates)
+  unless File.exists?(@path) do
+    raise "CosmoHost.Soul: SOUL.md not found at #{@path}; refusing to compile a fallback system prompt"
+  end
 
-  @fallback "# Cosmo\n\nYou are Cosmo, an engineering intelligence running on the Cosmo host.\n"
-
-  @text if @path, do: File.read!(@path), else: @fallback
+  @text File.read!(@path)
   @sha256 :sha256 |> :crypto.hash(@text) |> Base.encode16(case: :lower)
 
-  @doc "The full text of `SOUL.md` (or the minimal fallback when it is not packaged)."
+  @doc "The full text of `SOUL.md`."
   @spec text() :: String.t()
   def text, do: @text
 

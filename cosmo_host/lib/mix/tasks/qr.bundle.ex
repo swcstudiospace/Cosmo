@@ -105,9 +105,13 @@ defmodule Mix.Tasks.Qr.Bundle do
     dirs =
       levels_dir
       |> list_dir!("levels")
-      |> Enum.filter(fn name ->
+      |> Enum.map(fn name ->
         rel = "levels/" <> name
-        lstat!(Path.join(source, rel), rel).type == :directory
+
+        case lstat!(Path.join(source, rel), rel).type do
+          :directory -> name
+          type -> Mix.raise("qr.bundle: stray non-directory entry #{rel} (#{type}) under levels/; refusing")
+        end
       end)
 
     levels =
@@ -147,7 +151,7 @@ defmodule Mix.Tasks.Qr.Bundle do
       cond do
         stat.type == :directory -> json_files(source, rel, visited)
         stat.type == :regular and String.ends_with?(name, ".json") -> [rel]
-        true -> []
+        true -> Mix.raise("qr.bundle: refusing non-JSON/non-regular entry #{rel} (#{stat.type}) in level directory")
       end
     end)
   end
@@ -190,7 +194,24 @@ defmodule Mix.Tasks.Qr.Bundle do
     ]
   end
 
+  # Refuse a symlinked intermediate component too: lstat on the
+  # final component and a lexical containment check miss a
+  # symlinked source/meta or levels/NN dir that Path.join would
+  # follow out of the tree.
+  defp assert_no_symlink_components!(source, rel) do
+    expanded = Path.expand(source)
+
+    Enum.reduce(String.split(rel, "/"), expanded, fn part, acc ->
+      next = Path.join(acc, part)
+      lstat!(next, Path.relative_to(next, expanded))
+      next
+    end)
+
+    :ok
+  end
+
   defp read_source!(source, rel) do
+    assert_no_symlink_components!(source, rel)
     path = Path.join(source, rel)
     stat = lstat!(path, rel)
 
@@ -253,15 +274,19 @@ defmodule Mix.Tasks.Qr.Bundle do
         _ -> Mix.raise("qr.bundle: #{source_rel} has no content for body sections")
       end
 
+    tags = Enum.map(Map.keys(sections), &tag_name/1)
+
+    if length(tags) != length(Enum.uniq(tags)) do
+      Mix.raise(
+        "qr.bundle: #{source_rel} has keys #{inspect(Map.keys(sections))} that collide as XML tag names #{inspect(tags)}"
+      )
+    end
+
     body =
       Map.new(sections, fn {key, value} ->
         tag = tag_name(key)
         {tag, wrap(tag, section_text(value, companions))}
       end)
-
-    if map_size(body) != map_size(sections) do
-      Mix.raise("qr.bundle: #{source_rel} has keys that collide as XML tag names")
-    end
 
     body
   end
@@ -280,9 +305,19 @@ defmodule Mix.Tasks.Qr.Bundle do
     open = "<" <> tag <> ">"
     close = "</" <> tag <> ">"
 
-    if String.starts_with?(text, open) and String.ends_with?(text, close),
-      do: text,
-      else: open <> "\n" <> text <> "\n" <> close
+    cond do
+      String.starts_with?(text, open) and String.ends_with?(text, close) ->
+        text
+
+      # Already wrapped with attributes ("<tag attr=...>"): re-wrap
+      # the inner text in the plain tag skills.build requires,
+      # instead of double-wrapping.
+      true ->
+        case Regex.run(~r/\A<#{Regex.escape(tag)}(?:\s[^>]*)?>(.*)<\/#{Regex.escape(tag)}>\z/s, text) do
+          [_, inner] -> open <> inner <> close
+          nil -> open <> "\n" <> text <> "\n" <> close
+        end
+    end
   end
 
   # `mix skills.build` refuses body links that do not resolve on disk.
@@ -307,7 +342,13 @@ defmodule Mix.Tasks.Qr.Bundle do
   defp bare(target), do: target
 
   defp dangling?(target, companions) do
-    decoded = target |> bare() |> String.replace("\\", "/") |> percent_decode_all()
+    raw = bare(target)
+    # External only when the *raw* target is a scheme URL. Checking
+    # after decoding would treat "%3A%2F%2F" as external and keep a
+    # disguised local traversal; decoding (3 passes, mirroring
+    # skills.build) then catches %252e%252e%252f forms.
+    external? = Regex.match?(~r/\A[A-Za-z][A-Za-z0-9+.-]*:/, raw)
+    decoded = raw |> String.replace("\\", "/") |> percent_decode_all()
 
     path =
       decoded
@@ -316,7 +357,8 @@ defmodule Mix.Tasks.Qr.Bundle do
       |> normalize_path()
 
     cond do
-      String.contains?(decoded, "://") -> false
+      external? -> false
+      String.starts_with?(decoded, "/") -> String.ends_with?(String.downcase(path), [".md", ".json"])
       not String.ends_with?(String.downcase(path), [".md", ".json"]) -> false
       true -> not MapSet.member?(companions, path)
     end
@@ -377,19 +419,39 @@ defmodule Mix.Tasks.Qr.Bundle do
           File.rename!(staging, out)
         rescue
           e ->
-            File.rename!(backup, out)
+            safe_rename(backup, out)
             reraise e, __STACKTRACE__
         end
 
-        File.rm_rf!(backup)
+        safe_rm_rf!(backup)
       else
         File.rename!(staging, out)
       end
     rescue
       e ->
-        File.rm_rf!(staging)
+        safe_rm_rf(staging)
+        # If the swap was interrupted after out -> backup, restore
+        # the previous pack; never mask the original error.
+        if File.exists?(backup) and not File.exists?(out), do: safe_rename(backup, out)
+        if File.exists?(backup) and File.exists?(out), do: safe_rm_rf(backup)
         reraise e, __STACKTRACE__
     end
+  end
+
+  defp safe_rename(from, to) do
+    File.rename(from, to)
+  rescue
+    _ -> :error
+  end
+
+  defp safe_rm_rf(path), do: File.rm_rf(path)
+  defp safe_rm_rf!(path) do
+    case File.rm_rf(path) do
+      {:ok, _} -> :ok
+      {:error, reason, _} -> Mix.raise("qr.bundle: cannot remove #{path}: #{:file.format_error(reason)}")
+    end
+  rescue
+    e in Mix.Error -> reraise e, __STACKTRACE__
   end
 
   defp encode(term), do: Jason.encode!(ordered(term), pretty: true) <> "\n"

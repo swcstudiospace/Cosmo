@@ -13,7 +13,12 @@ Milestone v23 (Cosmo Super Intelligence). No issue tracking, by owner ruling.
 - `docs/continuum-map.md` (where the continuum logic is), rainforest and
   supercompute docs rewritten for the landed pack.
 - Product prose "Omega Prime" → "Cosmo" in 18 skill files (remainder R-TF-2);
-  identifiers, env vars and paths unchanged.
+  identifiers, env vars and paths unchanged. Remaining `omega_*` /
+  `omega-prime` strings are literal legacy module, tool, server and
+  file-path names kept verbatim (e.g. `python -m omega_prime.mcp_server`,
+  `contracts/tool-rosters/omega-prime.yaml`, the `omega_command` tool and
+  roster `seat`/`short`), not Cosmo product names; prose now labels them
+  as legacy identifiers where they are operator-facing.
 
 ## Verified
 `mix test`: 346 passed (baseline 339).

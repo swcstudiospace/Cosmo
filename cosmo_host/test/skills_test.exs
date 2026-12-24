@@ -437,12 +437,19 @@ defmodule CosmoHost.SkillsTest do
   end
 
   test "quantum-rainforest skills serve read-only and are not recorded as invocations" do
+    # Bot-gated: read/1 and read/2 (no bot id) refuse; the seat bot succeeds.
+    assert {:error, gated} = Skills.read("quantum-rainforest/qr-foundations")
+    assert gated =~ "gated"
+    assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "corr")
+
     for id <- [
           "quantum-rainforest/qr-level-01-seeds-quantum-genesis",
           "qr-level-01-seeds-quantum-genesis",
           "quantum-rainforest/qr-foundations"
         ] do
-      assert {:ok, %{"entry" => entry, "content" => content}} = Skills.read(id)
+      assert {:ok, %{"entry" => entry, "content" => content}} =
+               Skills.read(id, "", "bot-00-prime")
+
       assert entry["pack"] == "quantum-rainforest"
       assert Skills.sha256(content) == entry["sha256"]
     end
@@ -457,7 +464,7 @@ defmodule CosmoHost.SkillsTest do
                "principal" => "test"
              })
 
-    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations", id)
+    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations", id, "bot-00-prime")
     assert {:ok, result} = CosmoHost.Learning.close_episode(id)
     tools = Enum.map(result["episode"]["invocations"], & &1["tool"])
     refute Enum.any?(tools, &String.starts_with?(&1, "skill:qr-"))

@@ -105,7 +105,7 @@ defmodule Mix.Tasks.Qr.BundleTest do
 
   test "delinks every dangling link form but keeps companion forms", %{source: source, out: out} do
     body =
-      ~s|{"body": {"overview": "[a](gone.md \\"t\\") [b](./concepts/a.json) [c](../qr-level-02-level/concepts/x.json) [d](/abs/x.json) [e](%63oncepts/a.json) [f](https://example.com/x.md) `../gone.md` `gone.md`"}}|
+      ~s|{"body": {"overview": "[a](gone.md \\"t\\") [b](./concepts/a.json) [c](../qr-level-02-level/concepts/x.json) [d](/abs/x.json) [e](%63oncepts/a.json) [f](https://example.com/x.md) [g](%252e%252e%252fgone.md) [h](%3A%2F%2Fexample.com/x.md) `../gone.md` `gone.md`"}}|
 
     put(source, "levels/01-level/LEVEL.json", body)
     run(source, out)
@@ -113,7 +113,13 @@ defmodule Mix.Tasks.Qr.BundleTest do
     text = doc["body"]["overview"]
     refute text =~ "](gone.md"
     refute text =~ "](/abs/x.json)"
+    refute text =~ "](../qr-level-02-level/concepts/x.json)"
+    refute text =~ "](%252e%252e%252fgone.md)"
+    refute text =~ "](%3A%2F%2Fexample.com/x.md)"
     refute text =~ "`../gone.md`"
+    refute text =~ "`gone.md`"
+    assert text =~ "'../gone.md'"
+    assert text =~ "'gone.md'"
     assert text =~ "](./concepts/a.json)"
     assert text =~ "](%63oncepts/a.json)"
     assert text =~ "](https://example.com/x.md)"
@@ -131,6 +137,28 @@ defmodule Mix.Tasks.Qr.BundleTest do
     File.mkdir_p!(Path.join(source, "levels/99-BAD"))
     assert_raise Mix.Error, ~r/not NN-slug/, fn -> run(source, out) end
     File.rm_rf!(Path.join(source, "levels/99-BAD"))
+
+    # Attributed already-wrapped sections are normalised, not
+    # double-wrapped; stray/non-JSON entries and symlinked
+    # intermediate dirs refuse.
+    put(source, "levels/01-level/LEVEL.json", ~s|{"body": {"overview": "<overview lang=\\"en\\">hi</overview>"}}|)
+    run(source, out)
+    doc2 = Jason.decode!(File.read!(Path.join(out, "qr-level-01-level/SKILL.json")))
+    assert doc2["body"]["overview"] == "<overview>hi</overview>"
+
+    put(source, "levels/stray.txt", "x")
+    assert_raise Mix.Error, ~r/stray/, fn -> run(source, out) end
+    File.rm!(Path.join(source, "levels/stray.txt"))
+
+    put(source, "levels/01-level/notes.md", "x")
+    assert_raise Mix.Error, ~r/non-JSON/, fn -> run(source, out) end
+    File.rm!(Path.join(source, "levels/01-level/notes.md"))
+
+    File.rename!(Path.join(source, "meta"), Path.join(source, "meta-real"))
+    File.ln_s!(Path.join(source, "meta-real"), Path.join(source, "meta"))
+    assert_raise Mix.Error, ~r/symlink/, fn -> run(source, out) end
+    File.rm!(Path.join(source, "meta"))
+    File.rename!(Path.join(source, "meta-real"), Path.join(source, "meta"))
 
     # Already-wrapped sections and list docs are accepted.
     put(source, "levels/01-level/LEVEL.json", ~s|{"body": {"overview": "<overview>hi</overview>"}}|)
