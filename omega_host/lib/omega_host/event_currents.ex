@@ -561,12 +561,15 @@ defmodule OmegaHost.EventCurrents do
                             "node is landed — restore the evidence, do not retry as unlanded"
 
                         Logger.warning(warning)
-                        # F-62/F-74: landed-but-unproven inside the
-                        # documented {:error, reason} shape (never a
-                        # new top-level tag callers must exhaustively
-                        # match, and never {:refused,_} retry guidance).
-                        {:error, {:landed_evidence_lost, record, warning}}
+                        # F-81: stay in the documented {:refused,_} contract
+                        # (the warning text carries the landed record and
+                        # "do not retry as unlanded" guidance).
+                        {:refused, {:landed_evidence_lost, record, warning}}
                     end
+
+                  # F-80: an unreadable-evidence Driver error is a refusal.
+                  {:error, {:evidence_unreadable, _nl}} ->
+                    {:refused, "evidence unreadable for #{node_id} (cannot prove LAND)"}
 
                   other ->
                     other
@@ -866,8 +869,9 @@ defmodule OmegaHost.EventCurrents do
                       # back; nothing further to consume.
                       {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
 
-                    {:error, {:landed_evidence_lost, record, lost}} ->
-                      {:error, {:evidence_lost_after_land, record, %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => lost}}}
+                    # F-81: {:refused,_} contract — never a new {:error,_} tag.
+                    {:refused, {:landed_evidence_lost, record, lost}} ->
+                      {:refused, "evidence lost after LAND for #{node_id} (ref=#{ref}): #{lost}; record=#{inspect(record)}; node is landed — restore evidence, do not retry as unlanded"}
 
                     other ->
                       surface_rollback(receipt_id, node_id, other, seed_capability)
@@ -941,10 +945,14 @@ defmodule OmegaHost.EventCurrents do
         end
       end
 
+    # F-83: an omitted subject derives to a concrete sub-subject so
+    # `>`-terminated patterns match instead of always refusing.
+    derived_subject = subject || stream <> ".events"
+
     pattern_ok =
       is_nil(stream_row) or is_nil(stream_row["subject_pattern"]) or stream_row["subject_pattern"] == "" or
         (Registry.valid_subject_pattern?(stream_row["subject_pattern"]) and
-           Checkpoint.subject_matches_pattern?(subject || stream, stream_row["subject_pattern"]))
+           Checkpoint.subject_matches_pattern?(derived_subject, stream_row["subject_pattern"]))
 
     cond do
       Ledger.enabled?() and is_nil(stream_row) ->
@@ -967,7 +975,7 @@ defmodule OmegaHost.EventCurrents do
          input
          |> Map.put("epoch_node_id", node_id)
          |> Map.put("subscription", subscription)
-         |> Map.put("stream_subject", subject || stream)
+         |> Map.put("stream_subject", derived_subject)
          |> Map.put("subject_pattern", stream_row && stream_row["subject_pattern"])
          # F-35: normalise seq-map keys once at this bind boundary.
          |> Map.update("claimed", %{}, fn
@@ -1078,7 +1086,10 @@ defmodule OmegaHost.EventCurrents do
     # F-27/F-28: only the sha256(owner) form authorizes — plaintext
     # stored values (now hashed on read) never authorize by equality.
     cond do
-      stored in [nil, ""] -> false
+      # F-86: an ownerless legacy row (stored "") is authorizable by an
+      # explicitly empty supplied owner; a missing row (nil) never is.
+      stored == "" -> supplied in [nil, ""]
+      is_nil(stored) -> false
       supplied == "" -> false
       stored == owner_hash(supplied) -> true
       # F-70: legacy graphs store plaintext owners (never hashed on
@@ -1164,7 +1175,11 @@ defmodule OmegaHost.EventCurrents do
       is_nil(stream_row) and is_nil(graph_owner) -> {:error, :stream_not_defined}
       in_use? -> {:error, :stream_in_use}
       not stored_ok? -> {:error, :stream_owner_mismatch}
-      not owner_token_ok?(owner, stream_id, opts) -> {:error, :stream_owner_unauthenticated}
+      # F-86: ownerless legacy streams (stored "") have no credential to
+      # present — the empty-owner remediation path replaces the token check.
+      not owner_token_ok?(owner, stream_id, opts) and
+          not (owner == "" and (graph_owner == "" or (stream_row && stream_row["owner"] == ""))) ->
+        {:error, :stream_owner_unauthenticated}
       true ->
         # F-4: no multi-statement transaction exists over the ledger's
         # per-request HTTP surface, so halt on the FIRST failure rather

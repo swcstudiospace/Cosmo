@@ -1439,8 +1439,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     end
   end
 
-  defp restore_outcome(nil, _written, _receipt_id), do: :ok
-
+  # F-87: no arity-mismatched nil clause — the general clause's
+  # is_nil(row) branch handles nil at every called arity (3–5).
   defp restore_outcome(row, _written, receipt_id, node_id \\ nil, captured_checkpoint \\ nil) do
     # F-47/F-56: re-validate binding/verdict/evidence before resurrecting proof.
     expected_ref =
@@ -1467,8 +1467,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
 
   defp hole_node(row), do: row["node_id"]
 
-  defp restore_receipt(nil, _written, _node_id), do: :ok
-
+  # F-87: no arity-mismatched nil clause — see restore_outcome/5.
   defp restore_receipt(row, _written, node_id, captured_checkpoint \\ nil) do
     # F-56: only resurrect a receipt bound exactly like seed requires.
     detail =
@@ -1635,7 +1634,7 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
     # pure_checkpoint_bound?/3's explicit-seam requirement.)
     opts =
       if Ledger.enabled?() do
-        Keyword.drop(opts, [:resolve_fun, :policy_fun, :outcome_fun, :checkpoint_fun, :receipt_fun])
+        Keyword.drop(opts, [:resolve_fun, :policy_fun, :outcome_fun, :checkpoint_fun, :receipt_fun, :seed_fun, :cleanup_fun, :rollback_fun])
       else
         opts
       end
@@ -2032,6 +2031,14 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         ref = evidence_ref(receipt_id)
         # Forward opts (incl. :observe_fun, and its aliases) so the
         # default seeding path can satisfy seed_evidence/4 live (F-26).
+        # F-79: live, a caller-injected :seed_fun must never write (or
+        # skip writing) verifier evidence — drop it and always seed
+        # through seed_evidence/4's trusted checks.
+        opts =
+          if Ledger.enabled?(),
+            do: Keyword.drop(opts, [:seed_fun, :cleanup_fun, :rollback_fun]),
+            else: opts
+
         seed_fun =
           Keyword.get(opts, :seed_fun, fn id, v ->
             observe_fun =
@@ -2082,7 +2089,8 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
             case seeded do
               {:ok, seed_cap} ->
                 if verification["verdict"] == "pass" do
-                  case land(machine, ref, opts) do
+                  # F-89: land at the verification timestamp, as preflighted.
+                  case land(machine, ref, Keyword.put(opts, :at, verification["at"])) do
                     {:ok, landed, record} ->
                       # F-52/F-78: land/3 revokes the seed cap on the
                       # pure landing proof (land_on_machine/3), and the
@@ -2196,6 +2204,9 @@ defmodule OmegaHost.EventCurrents.Checkpoint do
         is_function(fun, 2) -> fun.(receipt_id, verification)
         is_function(fun, 1) -> fun.(receipt_id)
         not injected_seed -> rollback_evidence(receipt_id, node_id, cap)
+        # F-79/F-89: an injected seed that returned a real capability
+        # still rolls back — never a no-op leaving orphaned evidence.
+        is_binary(cap) and cap != "" -> rollback_evidence(receipt_id, node_id, cap)
         true -> :ok
       end
     rescue

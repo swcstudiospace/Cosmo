@@ -255,7 +255,9 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "True for a single id segment: non-empty binary with no `/`, whitespace, `.`, NATS wildcards `*`/`>`, or SQL `LIKE` wildcards `%`/`_` handled by escaping — `%` and `\\` are forbidden outright (F-59/F-60)."
   def valid_segment?(value) when is_binary(value) do
-    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>%\\=@]/, value)
+    # F-88: quotes are forbidden outright — segments are interpolated
+    # into SQL literals, node ids and evidence refs.
+    value != "" and value not in [".", ".."] and not Regex.match?(~r/[\s\/\.\*\>%\\=@'\"]/, value)
   end
 
   def valid_segment?(_value), do: false
@@ -647,11 +649,17 @@ defmodule OmegaHost.EventCurrents.Registry do
 
   @doc "The proven predecessor for a subscription: highest consumer_seq (not caller checkpoint_at, not first-500 tail)."
   def latest_checkpoint_for(subscription) do
+    # F-82: a bare sub-<consumer> carries no stream scope live — surface
+    # it (as checkpoints_for/2 does) instead of silently returning :none.
+    if Ledger.enabled?() and is_nil(stream_hint(subscription)) do
+      {:error, :subscription_scope_required}
+    else
     # F-71: a malformed-epoch row in scope is corrupt evidence, never
     # silently invisible (which would downgrade it to genesis :none).
     if scoped_corrupt?(subscription, nil),
       do: {:error, :predecessor_unreadable},
       else: do_latest_checkpoint_for(subscription)
+    end
   end
 
   defp do_latest_checkpoint_for(subscription) do

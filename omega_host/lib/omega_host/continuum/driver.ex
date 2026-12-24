@@ -97,7 +97,9 @@ defmodule OmegaHost.Continuum.Driver do
           :observer_unconfigured ->
             {:refused, "no trusted checkpoint observer configured for #{node_id}; LAND fails closed"}
 
-          :unreadable -> {:error, {:evidence_unreadable, node_id}}
+          # F-80: unreadable evidence is a refusal in the documented
+          # {:refused,_}/{:ok,_} contract, never a new {:error,_} shape.
+          :unreadable -> {:refused, "evidence unreadable for #{node_id} (cannot prove LAND)"}
           _ -> {:refused, "no proven checkpoint bound to #{node_id} under this evidence ref"}
         end
 
@@ -227,9 +229,10 @@ defmodule OmegaHost.Continuum.Driver do
     # applies — instead of re-querying bound?/status (a second
     # observer read that could disagree) and fabricating refusals.
     # F-23: unreadable evidence is a refused record, never a raise.
-    # F-75: status-only precheck — never invoke the trusted observer
-    # (side-effecting/state-consuming) on an expected-refusal probe.
-    case land_precheck(event, node_id, fresh_read: false) do
+    # F-85: probe with the same fresh-read predicate transition/2
+    # uses — a status-only probe would hide an unconfigured observer
+    # and then LAND a node expected to be refused.
+    case land_precheck(event, node_id, []) do
       {:refused, why} ->
         %{"event" => event["type"], "refused" => true, "why" => why}
 
