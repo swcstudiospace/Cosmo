@@ -603,7 +603,10 @@ defmodule CosmoHost.Dispatch do
         {:error, _} = error -> error
       end
     rescue
-      e -> {:error, "canonicalize failed: #{Exception.message(e)}"}
+      e ->
+        {:error,
+         "canonicalize failed: " <>
+           (Exception.message(e) |> SafeText.sanitize_binary() |> String.slice(0, 500))}
     catch
       kind, reason ->
         {:error, "canonicalize failed: #{kind} #{SafeText.bounded_inspect(reason)}"}

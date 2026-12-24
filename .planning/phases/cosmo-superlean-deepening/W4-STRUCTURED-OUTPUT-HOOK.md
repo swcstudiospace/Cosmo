@@ -17,14 +17,14 @@ Fix, at the root — one safe door, `xmerl_scan_safe/1` in `CosmoHost.Dispatch`:
 
 - the document is fed to the scanner as **UTF-8 bytes** (`:binary.bin_to_list/1`) under an XML encoding declaration (`<?xml version="1.0" encoding="UTF-8"?>`, prepended only when the document does not already carry one), so xmerl decodes UTF-8 itself;
 - the call is wrapped in `try/catch :exit` (+ `rescue` for completeness) and degrades to `{:error, reason}` — no xmerl failure can terminate a caller again;
-- all three sites route through it: `canonicalize/1`, `parse_back_raw/1`, `parse_ok/1`. `canonicalize/1` and `canonical_prompt_hash/1` now return `{:ok, _} | {:error, _}`; `persist_and_publish/3` takes `{:ok, hash} <- canonical_prompt_hash(...)` in its `with`, so an un-canonicalisable prompt becomes a clean `{:error, "dispatch: …"}` refusal. The provider-pinned C14N hash for the ASCII reference vector is unchanged (`30c44fe7…`, now asserted as `{:ok, hash}`).
+- all three sites route through it: `canonicalize/1`, `parse_back_raw/1`, `parse_ok/1`. `canonicalize/1` and `canonical_prompt_hash/1` keep the pre-W4 bare contract (bare binary, raising `ArgumentError` on failure); the tuple forms are `canonicalize_result/1` and `canonical_prompt_hash_result/1`, returning `{:ok, _} | {:error, _}`. `persist_and_publish/3` takes `{:ok, hash} <- canonical_prompt_hash_result(...)` in its `with`, so an un-canonicalisable prompt becomes a clean `{:error, "dispatch: …"}` refusal. The provider-pinned C14N hash for the ASCII reference vector is unchanged (`30c44fe7…`, now asserted as `{:ok, hash}` via `canonical_prompt_hash_result/1`).
 
 Test vectors added (`test/dispatch_test.exs`, all passing) — the suite previously pinned ASCII only:
 
 - em dash U+2014 + right single quote U+2019 + é U+00E9 in task text: `structure_prompt` → `{:ok, xml}`, canonical hash `{:ok, 64-hex}`, deterministic;
 - non-ASCII title in meta (`l’étape — café`): structures + hashes;
 - the self-generated case: a pure-ASCII task whose >200-char first line is truncated by `first_line/2`, injecting U+2026 into `<intent truncated="true">` — structures + hashes;
-- `canonicalize/1` renders `café — …` and returns `{:error, _}` (no exit) on malformed XML; `canonical_prompt_hash/1` likewise;
+- `canonicalize/1` renders `café — …`; `canonicalize_result/1` returns `{:error, _}` (no exit) on malformed XML; `canonical_prompt_hash_result/1` likewise;
 - `xml_event_envelope/6` renders a non-ASCII payload (`café — l’étape …`) verbatim.
 
 ## 2. The hook (D4, Option A) — envelope inside `KeptTools.run/2`
@@ -34,7 +34,7 @@ Test vectors added (`test/dispatch_test.exs`, all passing) — the suite previou
 - success: `{:ok, %{"tool" => tool, "ok" => true, "result" => result, "xml" => xml}}`
 - served error: `{:error, %{"tool" => tool, "ok" => false, "error" => reason, "xml" => xml}}`
 
-The result is first walked into JSON shape (`jsonable/1`: string keys, atoms stringified, tuples listed — the controllers' old presentation rule, moved to the choke point), so the JSON body and its XML twin are rendered from exactly the same value. The XML twin is rendered by the **existing** `CosmoHost.Dispatch.xml_event_envelope/6` — via the new thin `Dispatch.xml_tool_envelope/2` (envelope coordinates `dispatch_id="tool-output"`, class = tool name, author `omega-host`, seq 0) — so the tool-output envelope and the dispatch-event envelope are literally one format: an `<event>` document of typed `<field>` elements. If a full payload ever contains a value XML 1.0 cannot represent, the envelope still ships with a minimal renderable payload naming the failure — output never escapes unshaped and the call never crashes (fallback covered by construction; no served tool needed it in the conformance run).
+The result is first walked into JSON shape (`jsonable/1`: string keys, atoms stringified, tuples listed — the controllers' old presentation rule, moved to the choke point), so the JSON body and its XML twin are rendered from exactly the same value. The XML twin is rendered by the **existing** `CosmoHost.Dispatch.xml_event_envelope/6` — via the new thin `Dispatch.xml_tool_envelope/2` (envelope coordinates: random `dispatch_id="tool-<16 lowercase hex>"` per invocation, class = tool name, author `omega-host`, node-monotonic `System.unique_integer([:positive, :monotonic])` seq) — so the tool-output envelope and the dispatch-event envelope are literally one format: an `<event>` document of typed `<field>` elements. If a full payload ever contains a value XML 1.0 cannot represent, the envelope still ships with a minimal renderable payload naming the failure — output never escapes unshaped and the call never crashes (fallback covered by construction; no served tool needed it in the conformance run).
 
 Promoted forged tools (the `run/2` fall-through clause) are enveloped through the same path. Refusals of names **outside** the served surface (unknown / archived / shadow forged) keep the plain `{:error, binary}` refusal contract — they are not tool outputs, and the existing refusal tests pin that shape.
 
@@ -44,7 +44,7 @@ Controllers: both HTTP surfaces already funnelled through `KeptTools.run/2`; the
 
 New `test/structured_output_test.exs` (4 tests, all passing):
 
-- **All 17 served tools** are invoked through `KeptTools.run/2` with benign args; every outcome must be an envelope: `tool` matches, `ok` is boolean, success carries a `result` map, errors carry an `error` string, `xml` is an `<event class="<tool>" dispatch_id="tool-output" …>` document, and `Jason.encode!(envelope)` does not raise. `qua_gates_run` runs against a throwaway fixture Mix + Cargo project (via the `:app_root` override) so the contract run executes its real legs without recursively running this suite.
+- **All 17 served tools** are invoked through `KeptTools.run/2` with benign args; every outcome must be an envelope: `tool` matches, `ok` is boolean, success carries a `result` map, errors carry an `error` string, `xml` is an `<event class="<tool>" dispatch_id="tool-<16 lowercase hex>" …>` document with a monotonic seq, and `Jason.encode!(envelope)` does not raise. `qua_gates_run` runs against a throwaway fixture Mix + Cargo project (via the `:app_root` override) so the contract run executes its real legs without recursively running this suite.
 - **Non-ASCII payload:** `skill_read` of `roster/prime` (carried content contains U+2014) — envelope carries the content and its XML twin contains `—`; nothing crashes, nothing escapes unshaped.
 - **Symmetric error shape:** `dispatch` with a non-ASCII task in the ledger-disabled test env returns the enveloped error.
 - Refusals outside the served surface keep the plain contract (pinned so the boundary is explicit, not accidental).

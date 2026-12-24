@@ -82,6 +82,13 @@ defmodule CosmoHost.KeptToolsTest do
     assert Enum.all?(summary["result"]["plans"], &(&1["allowlisted"] == false))
   end
 
+  test "non-map args are normalized before telemetry/envelope handling (F-1)" do
+    assert {:error, envelope} = KeptTools.run("skill_read", "bogus")
+    assert KeptTools.error_envelope?(envelope)
+    assert {:error, why} = KeptTools.run("mob_device_list", ["bogus"])
+    assert why =~ "archived"
+  end
+
   test "cron_jobs_list names only the host's own scheduled job" do
     {:ok, summary} = KeptTools.run("cron_jobs_list")
     assert [%{"name" => "continuum-reconciler"}] = summary["result"]["jobs"]

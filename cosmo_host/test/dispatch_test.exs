@@ -98,6 +98,13 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, _} = Dispatch.canonical_prompt_hash_result("<prompt><raw>unclosed")
   end
 
+  test "canonicalize_result error strings are bounded (F-2)" do
+    assert {:error, why} = Dispatch.canonicalize_result("<prompt>" <> String.duplicate("x", 5_000))
+    assert String.length(why) <= 520
+    assert {:error, why2} = Dispatch.canonical_prompt_hash_result("<prompt>" <> String.duplicate("x", 5_000))
+    assert String.length(why2) <= 520
+  end
+
   test "canonicalize refuses external DTD entities instead of fetching them" do
     xxe = ~s(<!DOCTYPE prompt [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><prompt>&xxe;</prompt>)
     assert {:error, why} = Dispatch.canonicalize_result(xxe)

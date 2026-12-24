@@ -98,6 +98,7 @@ defmodule CosmoHost.KeptTools do
   def run(tool, args \\ %{})
 
   def run(tool, args) when tool in @tools do
+    args = if is_map(args), do: args, else: %{}
     started = System.monotonic_time(:millisecond)
     result = safe_invoke(fn -> dispatch(tool, args) end)
     elapsed = System.monotonic_time(:millisecond) - started
@@ -112,6 +113,7 @@ defmodule CosmoHost.KeptTools do
   end
 
   def run(tool, args) do
+    args = if is_map(args), do: args, else: %{}
     # Forged artefacts (Learning Continuum W4, design §5.1): a
     # promoted forged tool is invocable on this production path; a
     # shadow one is refused here — the forge trial path is its only
