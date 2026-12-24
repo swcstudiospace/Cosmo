@@ -38,9 +38,7 @@ defmodule CosmoHostWeb.ConnectorController do
     if KeptTools.ok_envelope?(envelope) do
       json(conn, KeptTools.jsonable(envelope))
     else
-      # Pre-W4 compat (F-27): a bypass/mock {:ok, value} renders as
-      # ok:true/result (jsonable/1-sanitized), never unshaped.
-      json(conn, %{"ok" => true, "result" => KeptTools.jsonable(envelope)})
+      unexpected_shape(conn, {:ok, envelope})
     end
   end
 

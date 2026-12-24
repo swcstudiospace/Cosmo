@@ -628,16 +628,33 @@ defmodule CosmoHost.Dispatch do
   @doc "Bare canonical string (pre-W4 contract); raises ArgumentError on failure. See `canonicalize_result/1` for the tuple form."
   def canonicalize(xml_text) do
     case canonicalize_result(xml_text) do
-      {:ok, canonical} -> canonical
-      {:error, reason} -> raise ArgumentError, "canonicalize failed: #{SafeText.reason(reason)}"
+      {:ok, canonical} ->
+        canonical
+
+      {:error, reason} ->
+        detail =
+          reason
+          |> SafeText.reason()
+          |> String.replace_prefix("canonicalize failed: ", "")
+
+        raise ArgumentError, "canonicalize failed: #{detail}"
     end
   end
 
   @doc "Bare hash binary (pre-W4 contract); raises ArgumentError on failure. See `canonical_prompt_hash_result/1` for the tuple form."
   def canonical_prompt_hash(xml_text) do
     case canonical_prompt_hash_result(xml_text) do
-      {:ok, hash} -> hash
-      {:error, reason} -> raise ArgumentError, "canonical_prompt_hash failed: #{SafeText.reason(reason)}"
+      {:ok, hash} ->
+        hash
+
+      {:error, reason} ->
+        detail =
+          reason
+          |> SafeText.reason()
+          |> String.replace_prefix("canonicalize failed: ", "")
+          |> String.replace_prefix("canonical_prompt_hash failed: ", "")
+
+        raise ArgumentError, "canonical_prompt_hash failed: #{detail}"
     end
   end
 
@@ -738,6 +755,7 @@ defmodule CosmoHost.Dispatch do
            stripped = String.replace_prefix(transcoded, <<0xEF, 0xBB, 0xBF>>, ""),
            doc0 = (if was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped),
            :ok <- check_utf8_only(doc0),
+           :ok <- check_no_external_entities(stripped, allow_internal),
            :ok <- check_no_external_entities(doc0, allow_internal) do
           doc = normalize_xml_declaration(doc0)
 
@@ -998,6 +1016,7 @@ defmodule CosmoHost.Dispatch do
     stripped = strip_quoted_literals(decl)
 
     Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
+      Regex.match?(~r/<!\s*DOCTYPE\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
       # An internal subset is refused when its content is anything
       # beyond inert ELEMENT/ATTLIST/NOTATION declarations (F-6).
@@ -1407,8 +1426,7 @@ defmodule CosmoHost.Dispatch do
     body =
       payload
       |> top_level_plain()
-      |> Map.delete("xml")
-      |> Map.delete(:xml)
+      |> deep_strip_xml_keys()
 
     with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
          {:ok, class} <- envelope_text(class, "event class"),
@@ -1850,6 +1868,26 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp top_level_plain(payload), do: payload
+
+  defp deep_strip_xml_keys(%_{} = value) do
+    if temporal_struct?(value) do
+      value
+    else
+      value |> struct_plain_map() |> deep_strip_xml_keys()
+    end
+  end
+
+  defp deep_strip_xml_keys(%{} = value) do
+    value
+    |> Map.delete("xml")
+    |> Map.delete(:xml)
+    |> Map.new(fn {k, v} -> {k, deep_strip_xml_keys(v)} end)
+  end
+
+  defp deep_strip_xml_keys(value) when is_list(value),
+    do: Enum.map(value, &deep_strip_xml_keys/1)
+
+  defp deep_strip_xml_keys(value), do: value
 
   # Temporals render in ISO8601, matching KeptTools.jsonable/1's
   # twin (String.Chars would give the space-separated form, so the

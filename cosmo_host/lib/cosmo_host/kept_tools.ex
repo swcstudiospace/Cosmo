@@ -107,8 +107,8 @@ defmodule CosmoHost.KeptTools do
   # the budget LEFT after the result walk conflated the two.
   defp ok_result_within_bytes?(tool, xml, result) do
     case strict_json_value?(result, 0) do
-      {:ok, _bytes_left} ->
-        byte_size(tool) <= @jsonable_max_bytes and byte_size(xml) <= @jsonable_max_bytes
+      {:ok, bytes_left} ->
+        byte_size(tool) + byte_size(xml) <= bytes_left
 
       :error ->
         false
@@ -120,8 +120,8 @@ defmodule CosmoHost.KeptTools do
       when is_binary(tool) and is_binary(error) and is_binary(xml),
       do:
         map_size(envelope) == 4 and String.valid?(tool) and String.valid?(error) and
-          String.valid?(xml) and envelope_xml?(xml) and byte_size(tool) <= @jsonable_max_bytes and
-          byte_size(error) <= @jsonable_max_bytes and byte_size(xml) <= @jsonable_max_bytes
+          String.valid?(xml) and envelope_xml?(xml) and
+          byte_size(tool) + byte_size(error) + byte_size(xml) <= @jsonable_max_bytes
 
   def error_envelope?(_other), do: false
 

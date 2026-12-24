@@ -115,8 +115,8 @@ defmodule CosmoHostWeb.HarnessController do
         if KeptTools.ok_envelope?(envelope) do
           json(conn, KeptTools.jsonable(envelope))
         else
-          # Pre-W4 compat (F-27): bare {:ok, value} renders ok/result.
-          json(conn, %{ok: true, result: present(envelope)})
+          Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
+          conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
         end
 
       {:error, %{} = envelope} ->
