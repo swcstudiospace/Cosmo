@@ -141,3 +141,48 @@ the worktree: `cargo test` 164+3 green, clippy clean (above). The four
 calls (qua_gates_run, qua_secret_scan, qua_supply_chain_check,
 lead_roster_status) should be re-run once the production host compiles
 again; CI on PR #271 runs the host + Bazel gates independently.
+
+## Addendum 2 — W6-R2 CLOSED: Solana devnet anchor verified (2026-12-25)
+
+The owner completed the prepared faucet switch himself (web faucet at
+faucet.solana.com, devnet, 2026-12-25 ~08:37 AEDT). The devnet leg then
+ran with the exact command recorded in the S2 section above:
+
+- Payer balance before the run: **10,000,000,000 lamports (10 SOL)** at
+  finalized commitment (RPC `getBalance`, slot 536722565) — above the
+  ≥ 0.1 SOL threshold.
+- Command: `./target/debug/witness_anchor --rpc-url
+  https://api.devnet.solana.com --keypair
+  ~/.cosmo-trading-witness/witness.json`, from
+  `cosmo_host/native/trading_core` in this worktree.
+- Binary receipt: `ok: true`; signature
+  `4A8CR6xmZc1x5mC4APwNRKSpPJfgzynWLzfQgxmrzjzNxqL1w99gx9E1QcaT2KxAGVhR7H4487iN6vLkBxULAhrL`;
+  anchor slot **536722584**, confirmation **finalized**; anchor program
+  SPL Memo `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`; genesis
+  `EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG`.
+- Same batch as the SOON leg: root
+  `b2b33f901ab32ada313aef1036db0363c13e6a0b0a309ad428aec2854366cab0`,
+  11 leaves; on-chain memo == sent memo (`memo_matches: true`,
+  `root_matches: true`); inclusion proof for leaf 4/11 verified
+  (`verified: true`).
+- Independently re-fetched via `getTransaction` (finalized): status Ok,
+  `err: null`; the Memo program log carries the identical memo; payer
+  post-balance 9,999,995,000 lamports (5,000 lamport fee).
+- **Dual-chain witness complete:** the same RFC 6962 root is anchored and
+  inclusion-proven on both chains — SOON slot 32129 and Solana devnet
+  slot 536722584. Remainder **W6-R2 is CLOSED**. W6-R1 (public-testnet
+  settlement + AltDA) remains open as the owner's §8-S3 decision.
+
+## Addendum 3 — leverage pass retry (2026-12-25, devnet-leg completion)
+
+Retried once via the connector helper at the main seat's direction:
+`lead_roster_status` and `qua_gates_run` both again returned the host's
+Phoenix **CompileError HTML page** instead of JSON — the production host
+still compiles from the main checkout, which remains in the
+non-compiling in-flight state recorded in Addendum 1 (another
+programme's work; not this branch, which changes no Elixir and does not
+touch the main checkout). **No leverage receipts could be issued** —
+recorded honestly rather than claimed. The four calls (qua_gates_run,
+qua_secret_scan, qua_supply_chain_check, lead_roster_status) remain owed
+a re-run once the production host compiles again; PR #271's CI runs the
+host + Bazel gates independently.
