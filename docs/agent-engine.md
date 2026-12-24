@@ -47,7 +47,10 @@ call it was asked about. A denied call's result reads
 - Budget: a turn stops before a model request once `max_turn_tokens`,
   `max_session_tokens` or `max_turn_ms` is exceeded (session options, else
   `:agent_budgets`; unset is unlimited). The turn's detail names the budget.
-  Tokens are the provider's count, else estimated at four bytes each.
+  Tokens are the provider's count, else estimated at four bytes each. Planning
+  an input counts toward the session's total and stops asking the model at
+  `max_turn_tokens` or at what is left of `max_session_tokens`. A child session
+  gets its parent's own limits.
 - Verify: a primary session about to stop after a change it has not looked at
   since is sent back once (`:agent_verify`, default on).
 - Open plan: a session about to stop with open plan steps is sent back once.

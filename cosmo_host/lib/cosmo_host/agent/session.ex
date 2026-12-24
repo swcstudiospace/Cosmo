@@ -19,7 +19,7 @@ defmodule CosmoHost.Agent.Session do
 
   use GenServer, restart: :temporary
 
-  alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Tools}
+  alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Provider, Tools, Words}
   alias CosmoHost.Native
 
   require Logger
@@ -27,6 +27,7 @@ defmodule CosmoHost.Agent.Session do
   @default_max_model_calls 32
   # The kernel's queue and list limit.
   @max_queued 256
+  @max_questions 50
   @public ["input", "assistant", "tool_result", "note", "turn_end", "event"]
   @history ["input", "assistant", "tool_result", "note"]
   @stops ["end", "tool_use", "length", "other"]
@@ -118,6 +119,10 @@ defmodule CosmoHost.Agent.Session do
   def handle_call({:write_plan, items}, _from, state),
     do: reply_recorded(state, %{"kind" => "plan", "items" => items})
 
+  def handle_call({:ask_question, _question, _choices}, _from, %{questions: open} = state)
+      when length(open) >= @max_questions,
+      do: {:reply, {:error, :too_many_questions}, state}
+
   def handle_call({:ask_question, question, choices}, _from, state) do
     id = new_id("q-")
     entry = %{"kind" => "question", "id" => id, "question" => question, "choices" => choices}
@@ -139,10 +144,17 @@ defmodule CosmoHost.Agent.Session do
 
       %{"question" => question} ->
         input_id = new_id("in-")
-        content = "Answer to your question \"#{question}\": #{answer}"
-        input = queued(input_id, "follow_up", "operator", content)
+        # The question is the model's text: encoded, it cannot pass for the operator's.
+        content =
+          "Answer to a question the model asked (quoted model text): " <>
+            Jason.encode!(question) <> "\nThe operator's answer: " <> answer
 
-        # Only the operator's words are planned, never the quoted question.
+        # Only the operator's words are classified and planned.
+        input =
+          input_id
+          |> queued("follow_up", "operator", content)
+          |> Map.put("original", Frame.cap_input(answer))
+
         input =
           if state.preparation.needed?(answer),
             do: Map.put(input, "prepare", true),
@@ -227,6 +239,10 @@ defmodule CosmoHost.Agent.Session do
     stop_task(ref, prep)
     {:noreply, state |> prepared(nil, "planning timed out") |> drain()}
   end
+
+  # Marked, so that it counts for the session and not for a running turn.
+  def handle_info({:planning_usage, used}, state),
+    do: {:noreply, state |> push({:persist, [Map.put(used, "planning", true)]}) |> drain()}
 
   def handle_info({:agent_model, ref, result}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
@@ -435,7 +451,7 @@ defmodule CosmoHost.Agent.Session do
       "parent" => state.parent,
       "max_model_calls" => state.max_model_calls,
       "fixed_calls" => state.fixed_calls,
-      "budgets" => state.budgets,
+      "budgets" => Map.new(state.budgets, fn {key, limit} -> {Atom.to_string(key), limit} end),
       "tools" => Enum.map(state.tools, & &1.name),
       "decisions" => Map.new(state.tools, &{&1.name, &1.decision})
     }
@@ -683,9 +699,17 @@ defmodule CosmoHost.Agent.Session do
       nil ->
         state
 
-      %{"id" => id, "content" => content} ->
+      %{"id" => id, "content" => content, "original" => original} ->
         turn = if state.turn, do: state.turn_no, else: state.turn_no + 1
-        opts = [session_id: state.id, turn: turn]
+        session = self()
+
+        opts = [
+          session_id: state.id,
+          turn: turn,
+          subject: original,
+          max_tokens: planning_tokens(state),
+          on_usage: &send(session, {:planning_usage, &1})
+        ]
 
         task =
           Task.Supervisor.async_nolink(
@@ -1103,7 +1127,6 @@ defmodule CosmoHost.Agent.Session do
   defp context(state) do
     n = state.turn.n
     turn_records = state.records |> Enum.take_while(&(&1["turn"] == n)) |> Enum.reverse()
-    configured = Map.new(Application.get_env(:cosmo_host, :agent_budgets) || [])
 
     %{
       session_id: state.id,
@@ -1116,9 +1139,29 @@ defmodule CosmoHost.Agent.Session do
       plan: state.plan,
       nudged: for(%{"guard" => guard} <- turn_records, into: MapSet.new(), do: guard),
       tools: state.tools,
-      budgets: Map.merge(configured, state.budgets),
+      budgets: budgets(state),
       elapsed_ms: elapsed_ms(turn_records)
     }
+  end
+
+  defp budgets(state) do
+    configured = Map.new(Application.get_env(:cosmo_host, :agent_budgets) || [])
+    Map.merge(configured, state.budgets)
+  end
+
+  # What planning one input may spend: a turn's limit, within what is left of
+  # the session's; nil when neither is set.
+  defp planning_tokens(state) do
+    budgets = budgets(state)
+    spent = state.usage["input"] + state.usage["output"]
+
+    left =
+      if limit = budgets[:max_session_tokens],
+        do: max(limit - spent, 0)
+
+    [budgets[:max_turn_tokens], left]
+    |> Enum.filter(&is_integer/1)
+    |> Enum.min(fn -> nil end)
   end
 
   defp elapsed_ms(turn_records) do
@@ -1215,7 +1258,8 @@ defmodule CosmoHost.Agent.Session do
     |> push(:prepare)
   end
 
-  defp without_plan(content, note), do: content <> "\n\n[no plan: " <> note <> "]"
+  defp without_plan(content, note),
+    do: content <> "\n\n[no plan: " <> Words.fence(note) <> "]"
 
   defp max_model_calls(%{fixed_calls: false, turn: %{effort: effort}}) when effort != nil,
     do: Effort.budget(Map.fetch!(@efforts, effort))
@@ -1322,7 +1366,7 @@ defmodule CosmoHost.Agent.Session do
   # A lost summary costs nothing but the next attempt; it never holds the session.
   defp compacted(state, plan, {:ok, %{text: text} = response})
        when is_binary(text) and text != "" do
-    usage = usage_record(response, byte_size(plan.prompt), byte_size(text))
+    usage = Provider.usage_record(response, byte_size(plan.prompt), byte_size(text))
 
     case record(state, [Compaction.record(plan, text), usage]) do
       {:ok, state} ->
@@ -1376,7 +1420,7 @@ defmodule CosmoHost.Agent.Session do
       end
 
     usage =
-      usage_record(
+      Provider.usage_record(
         response,
         state.turn.request_bytes,
         byte_size(text) + byte_size(Jason.encode!(calls))
@@ -1393,26 +1437,10 @@ defmodule CosmoHost.Agent.Session do
   defp call_ids(%{"kind" => "approval", "id" => id}), do: [id]
   defp call_ids(_record), do: []
 
-  # The provider's count, else about a token for every four bytes.
-  defp usage_record(response, request_bytes, reply_bytes) do
-    usage = Map.get(response, :usage) || %{}
-    input = usage[:input_tokens] || usage["input_tokens"]
-    output = usage[:output_tokens] || usage["output_tokens"]
-
-    if is_integer(input) and is_integer(output) do
-      %{"kind" => "usage", "input" => input, "output" => output, "estimated" => false}
-    else
-      %{
-        "kind" => "usage",
-        "input" => div(request_bytes, 4),
-        "output" => div(reply_bytes, 4),
-        "estimated" => true
-      }
-    end
-  end
-
   defp turn_usage(records, turn) do
-    for %{"kind" => "usage", "turn" => ^turn} = used <- records, reduce: @no_tokens do
+    for %{"kind" => "usage", "turn" => ^turn} = used <- records,
+        not Map.get(used, "planning", false),
+        reduce: @no_tokens do
       total -> add_tokens(total, used)
     end
   end
@@ -1507,7 +1535,8 @@ defmodule CosmoHost.Agent.Session do
       principal: state.owner,
       kind: state.kind,
       depth: state.depth,
-      tools: state.tools
+      tools: state.tools,
+      budgets: state.budgets
     }
 
     span = span_start(:tool, Map.put(span_meta(state, state.turn.n), :name, name))
@@ -1799,7 +1828,10 @@ defmodule CosmoHost.Agent.Session do
   defp queue_item(entry) do
     entry
     |> Map.take(["id", "lane", "source", "content"])
-    |> Map.merge(%{"original" => entry["content"], "prepare" => entry["prepare"] == true})
+    |> Map.merge(%{
+      "original" => entry["original"] || entry["content"],
+      "prepare" => entry["prepare"] == true
+    })
   end
 
   defp status(state) do

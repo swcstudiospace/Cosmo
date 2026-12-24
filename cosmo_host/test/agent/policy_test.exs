@@ -24,6 +24,11 @@ defmodule CosmoHost.Agent.PolicyTest do
           "sudo rm -fr /*",
           "cd /tmp && rm -r --no-preserve-root /",
           "find / -delete",
+          "rm -rf /*/",
+          "rm -rf /tmp/../*",
+          "rm -rf /tmp/..",
+          "find /tmp/.. -delete",
+          "find /srv / -delete",
           "mkfs.ext4 /dev/sda1",
           "dd if=/dev/zero of=/dev/nvme0n1",
           "echo x > /dev/sda",
@@ -38,6 +43,8 @@ defmodule CosmoHost.Agent.PolicyTest do
     for command <- [
           "rm -rf /tmp/build",
           "rm -rf _build",
+          "rm -rf /tmp/build/../*",
+          "find /tmp/ -name '*.log' -delete",
           "ls / ",
           "dd if=a of=b",
           "echo hi > /dev/null"

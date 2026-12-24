@@ -80,6 +80,7 @@ defmodule CosmoHost.Agent.Tools.Delegate do
   defp delegate(content, context) do
     depth = context.depth + 1
 
+    # The limits the parent was opened with bound each child too.
     opts = [
       kind: "child",
       depth: depth,
@@ -89,6 +90,8 @@ defmodule CosmoHost.Agent.Tools.Delegate do
       tools: child_tools(context.tools, depth),
       max_model_calls: @max_model_calls
     ]
+
+    opts = opts ++ Map.to_list(Map.get(context, :budgets, %{}))
 
     with {:ok, child} <- Agent.open_session(opts) do
       :ok = Agent.subscribe_turns()

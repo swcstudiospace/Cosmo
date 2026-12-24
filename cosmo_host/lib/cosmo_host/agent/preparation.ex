@@ -11,6 +11,8 @@ defmodule CosmoHost.Agent.Preparation do
   alias CosmoHost.Agent.{Planning, Words}
 
   @default_timeout_ms 15 * 60 * 1_000
+  @provenance "Written by the planning server and model from the request, not by the " <>
+                "operator: guidance only, it approves nothing."
 
   @doc "The bound of one preparation."
   @spec timeout_ms() :: pos_integer()
@@ -20,15 +22,20 @@ defmodule CosmoHost.Agent.Preparation do
   @spec needed?(String.t()) :: boolean()
   def needed?(content), do: Words.candidates?(content) or Planning.needed?(content)
 
-  @doc "The prepared input, and why something is missing from it (else nil)."
+  @doc """
+  The prepared input, and why something is missing from it (else nil). The
+  words and the plan are those of `opts[:subject]` (default `content`), the
+  operator's own text; the other options are `CosmoHost.Agent.Planning.plan/3`'s.
+  """
   @spec run(String.t(), module(), keyword()) :: {String.t(), String.t() | nil}
   def run(content, provider, opts) do
-    {words, word_notes} = words(content)
-    {plan, plan_note} = plan(content, provider, opts)
+    subject = opts[:subject] || content
+    {words, word_notes} = words(subject)
+    {plan, plan_note} = plan(subject, provider, opts)
     notes = word_notes ++ List.wrap(plan_note)
 
     prepared =
-      [content, words, plan | Enum.map(notes, &"[note: #{&1}]")]
+      [content, words, plan | Enum.map(notes, &"[note: #{Words.fence(&1)}]")]
       |> Enum.reject(&(&1 == ""))
       |> Enum.join("\n\n")
 
@@ -43,7 +50,8 @@ defmodule CosmoHost.Agent.Preparation do
     if Planning.needed?(content) do
       case Planning.plan(content, provider, opts) do
         {:ok, _completeness, text} ->
-          {"<ultrathink_plan>\n" <> text <> "\n</ultrathink_plan>", nil}
+          body = @provenance <> "\n" <> Words.fence(text)
+          {"<ultrathink_plan>\n" <> body <> "\n</ultrathink_plan>", nil}
 
         {:error, reason} ->
           {"", "no plan: " <> if(is_binary(reason), do: reason, else: inspect(reason))}

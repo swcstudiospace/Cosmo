@@ -92,6 +92,23 @@ defmodule CosmoHost.Agent.PlanningTest do
     refute text =~ "THE PLAN"
   end
 
+  test "the token budget ends planning and every reply's usage is reported" do
+    test = self()
+    opts = [max_tokens: 5, on_usage: &send(test, {:used, &1})]
+
+    assert {:ok, :partial, text} = plan([reply("UPLIFT"), reply("bad")], opts)
+    assert text =~ "token budget"
+    assert length(Scripted.requests()) == 2
+    assert_received {:used, %{"kind" => "usage", "estimated" => true}}
+    assert_received {:used, %{"kind" => "usage"}}
+  end
+
+  test "a spent budget makes no model request" do
+    assert {:error, reason} = plan([], max_tokens: 0)
+    assert reason =~ "token budget"
+    assert Scripted.requests() == []
+  end
+
   test "the time limit keeps the accepted uplift when the model stops answering" do
     assert {:ok, :partial, text} = plan([reply("UPLIFT"), :hang], timeout_ms: 300)
     assert text =~ "time limit"

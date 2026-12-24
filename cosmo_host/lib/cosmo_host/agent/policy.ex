@@ -107,8 +107,16 @@ defmodule CosmoHost.Agent.Policy do
 
       [] ->
         case Enum.drop_while(words, &(Path.basename(&1) != "find")) do
-          [_find, start | rest] -> root?(start) and "-delete" in rest
-          _ -> false
+          [_find | rest] ->
+            {starts, expression} =
+              rest
+              |> Enum.drop_while(&(&1 in ["-H", "-L", "-P"]))
+              |> Enum.split_while(&(not String.starts_with?(&1, "-")))
+
+            "-delete" in expression and Enum.any?(starts, &root?/1)
+
+          [] ->
+            false
         end
     end
   end
@@ -116,7 +124,14 @@ defmodule CosmoHost.Agent.Policy do
   defp recursive?(flag),
     do: flag == "--recursive" or Regex.match?(~r/\A-[a-zA-Z]*[rR]/, flag)
 
-  defp root?(word), do: Regex.match?(~r"\A/+(?:\.{1,2}/+)*(?:\*|\.\*?|\.\.)?\z", word)
+  # The operand names the root or only globs under it, once `.`, `..` and
+  # extra slashes are resolved.
+  defp root?("/" <> _ = path) do
+    [_root | parts] = path |> Path.expand() |> Path.split()
+    Enum.all?(parts, &Regex.match?(~r/\A\.?[*?]+\z/, &1))
+  end
+
+  defp root?(_word), do: false
 
   # ------------------------------------------------------------------
   # Configured

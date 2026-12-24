@@ -45,19 +45,25 @@ defmodule CosmoHost.Agent.Words do
     kind, _ -> skipped(Atom.to_string(kind))
   end
 
+  @doc "Text to splice into a section, unable to close it or to open another."
+  @spec fence(String.t()) :: String.t()
+  def fence(text),
+    do: String.replace(text, ~r{<(?=\s*/?\s*(?:loaded_word|ultrathink_plan))}i, "&lt;")
+
   defp skipped(why), do: {"", ["magic words not loaded: " <> why]}
 
   defp section(trigger, skills) do
     capability = trigger["capability"] || %{}
 
     lines = [
-      "<loaded_word spelling=\"#{trigger["spelling"]}\">",
       "capability: #{capability["kind"]} #{capability["ref"]}",
       "#{capability["description"]}",
       "clause: #{trigger["clause"]}"
     ]
 
-    Enum.join(lines ++ skill_lines(capability, skills) ++ ["</loaded_word>"], "\n")
+    body = Enum.join(lines ++ skill_lines(capability, skills), "\n")
+
+    "<loaded_word spelling=\"#{trigger["spelling"]}\">\n" <> fence(body) <> "\n</loaded_word>"
   end
 
   # A capability names a carried skill by its `skill` key, or in its ref by the

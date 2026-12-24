@@ -54,4 +54,26 @@ defmodule CosmoHost.Agent.Provider do
   @spec default() :: module()
   def default,
     do: Application.get_env(:cosmo_host, :agent_provider, CosmoHost.Agent.Provider.Muse)
+
+  @doc """
+  The `usage` record of one reply: the provider's count, else about a token for
+  every four bytes.
+  """
+  @spec usage_record(map(), non_neg_integer(), non_neg_integer()) :: map()
+  def usage_record(response, request_bytes, reply_bytes) do
+    usage = Map.get(response, :usage) || %{}
+    input = usage[:input_tokens] || usage["input_tokens"]
+    output = usage[:output_tokens] || usage["output_tokens"]
+
+    if is_integer(input) and is_integer(output) do
+      %{"kind" => "usage", "input" => input, "output" => output, "estimated" => false}
+    else
+      %{
+        "kind" => "usage",
+        "input" => div(request_bytes, 4),
+        "output" => div(reply_bytes, 4),
+        "estimated" => true
+      }
+    end
+  end
 end

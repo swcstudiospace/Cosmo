@@ -15,9 +15,10 @@ defmodule CosmoHost.Agent.Planning do
   process of its own. It is bounded by `:agent_planning_timeout_ms` (default 15
   minutes) and `:agent_planning_max_prompts` (default 60 model requests); when a
   bound ends it, an accepted uplift is returned as `:partial`, labelled as
-  incomplete planning.
+  incomplete planning. `:max_tokens` bounds it the same way.
   """
 
+  alias CosmoHost.Agent.Provider
   alias CosmoHost.Connections.Ultrathink
 
   @timeout_ms 15 * 60 * 1_000
@@ -38,8 +39,9 @@ defmodule CosmoHost.Agent.Planning do
 
   @doc """
   Plan `content`. Options: `:session_id` and `:turn` (they label the model
-  requests), `:timeout_ms`, `:max_prompts`, `:retry_ms` and `:ultrathink` (the
-  connection module).
+  requests), `:timeout_ms`, `:max_prompts`, `:max_tokens` (no request is made
+  once the replies have used that many), `:on_usage` (given the usage record of
+  every reply), `:retry_ms` and `:ultrathink` (the connection module).
   """
   @spec plan(String.t(), module(), keyword()) ::
           {:ok, :planned | :partial, String.t()} | {:error, term()}
@@ -59,10 +61,12 @@ defmodule CosmoHost.Agent.Planning do
       max_prompts:
         opts[:max_prompts] ||
           Application.get_env(:cosmo_host, :agent_planning_max_prompts, @max_prompts),
+      max_tokens: opts[:max_tokens],
+      on_usage: opts[:on_usage] || fn _used -> :ok end,
       plan_id: nil
     }
 
-    acc = %{used: 0, accepted: 0, idle: 0, uplift: nil}
+    acc = %{used: 0, tokens: 0, accepted: 0, idle: 0, uplift: nil}
 
     case call(config, "ultrathink_plan", %{"prompt" => content}) do
       {:ok, %{"sessionId" => id} = reply} when is_binary(id) ->
@@ -149,16 +153,21 @@ defmodule CosmoHost.Agent.Planning do
         stop(flight)
         {:bounded, :timeout, acc}
 
-      queue != [] and map_size(flight) < @concurrency and acc.used < config.max_prompts ->
+      queue != [] and map_size(flight) < @concurrency and acc.used < config.max_prompts and
+          affordable?(config, acc) ->
         ask(config, queue, flight, acc)
 
       map_size(flight) == 0 ->
-        {:bounded, :max_prompts, acc}
+        why = if affordable?(config, acc), do: :max_prompts, else: :max_tokens
+        {:bounded, why, acc}
 
       true ->
         await(config, queue, flight, acc)
     end
   end
+
+  defp affordable?(%{max_tokens: nil}, _acc), do: true
+  defp affordable?(%{max_tokens: max}, acc), do: acc.tokens < max
 
   defp ask(config, [key | queue], flight, acc) do
     arguments = %{"sessionId" => config.plan_id, "key" => key}
@@ -192,7 +201,8 @@ defmodule CosmoHost.Agent.Planning do
       nudge: false
     }
 
-    entry = %{key: key, stage: shown["stage"], pid: nil, monitor: nil}
+    bytes = byte_size(system) + byte_size(user)
+    entry = %{key: key, stage: shown["stage"], bytes: bytes, pid: nil, monitor: nil}
 
     case config.provider.request(request, self(), ref) do
       :ok ->
@@ -222,7 +232,7 @@ defmodule CosmoHost.Agent.Planning do
       {:agent_model, ref, result} when is_map_key(flight, ref) ->
         {entry, flight} = Map.pop(flight, ref)
         if entry.monitor, do: Process.demonitor(entry.monitor, [:flush])
-        replied(config, entry, result, queue, flight, acc)
+        replied(config, entry, result, queue, flight, spend(config, entry, result, acc))
 
       {:DOWN, monitor, :process, pid, _reason} ->
         case Enum.find(flight, fn {_ref, entry} -> entry.monitor == monitor end) do
@@ -235,6 +245,16 @@ defmodule CosmoHost.Agent.Planning do
         {:bounded, :timeout, acc}
     end
   end
+
+  defp spend(config, entry, {:ok, response}, acc) do
+    text = response[:text]
+    reply_bytes = if is_binary(text), do: byte_size(text), else: 0
+    used = Provider.usage_record(response, entry.bytes, reply_bytes)
+    config.on_usage.(used)
+    %{acc | tokens: acc.tokens + used["input"] + used["output"]}
+  end
+
+  defp spend(_config, _entry, _failed, acc), do: acc
 
   defp replied(config, entry, {:ok, %{text: text}}, queue, flight, acc)
        when is_binary(text) and text != "" do
@@ -286,6 +306,7 @@ defmodule CosmoHost.Agent.Planning do
 
   defp describe(:timeout), do: "the time limit was reached"
   defp describe(:max_prompts), do: "the model request limit was reached"
+  defp describe(:max_tokens), do: "the token budget was reached"
   defp describe(:no_accepted_answer), do: "no model answer was accepted"
 
   # A connection call runs beside the caller, so the deadline holds during it.
