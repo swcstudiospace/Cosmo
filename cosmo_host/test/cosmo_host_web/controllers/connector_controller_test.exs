@@ -74,6 +74,35 @@ defmodule CosmoHostWeb.ConnectorControllerTest do
     assert body["result"]["tool"] == "qua_secret_scan"
   end
 
+  test "dispatch with em-dash task text answers enveloped JSON, never the crash page", %{conn: conn} do
+    # Live-surface regression (plane-tracking-system W4 finisher,
+    # 2026-12-24 ~15:23 AEDT, receipts/w4/run-004-finisher.md):
+    # before the W4 xmerl root fix, this exact shape — a dispatch
+    # whose task text carries em dashes — returned the connector
+    # endpoint's HTML "unhandled exit at POST /connector/tools/run"
+    # crash page, while the ASCII retry originated dsp-076e3a6a5ea4
+    # successfully. In the test env the ledger is disabled, so the
+    # expected answer is the enveloped 422 — JSON, enveloped, and
+    # above all not a crash.
+    conn =
+      conn
+      |> put_req_header("authorization", "Bearer " <> @token)
+      |> post("/connector/tools/run", %{
+        "tool" => "dispatch",
+        "args" => %{
+          "seat" => "ember",
+          "task" => "live-surface probe — café, l’étape …",
+          "idempotency_key" => "w4-live-repro"
+        }
+      })
+
+    body = json_response(conn, 422)
+    assert body["ok"] == false
+    assert body["tool"] == "dispatch"
+    assert body["error"] =~ "ledger disabled"
+    assert body["xml"] =~ ~s(<event class="dispatch")
+  end
+
   test "an archived tool is refused by the surface, not served", %{conn: conn} do
     conn =
       conn
