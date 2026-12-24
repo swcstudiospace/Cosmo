@@ -422,6 +422,10 @@ defmodule CosmoHost.DispatchTest do
     forged = %Date{year: "x", month: 1, day: 1}
     assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => forged})
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "c", "a", 1, "t", %{"x" => forged})
+    # Top-level forged temporals refuse the same way (F-8), never
+    # fabricate an empty "value".
+    assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", forged)
+    assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "c", "a", 1, "t", forged)
     assert {:error, why} = Dispatch.xml_tool_envelope(String.duplicate("&", 3_000_000), %{"x" => "y"})
     assert why =~ "tool name"
     assert why =~ "byte budget"

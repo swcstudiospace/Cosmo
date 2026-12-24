@@ -722,8 +722,10 @@ defmodule CosmoHost.KeptTools do
 
   defp jsonable_bounded(value, _depth, nodes, bytes)
        when is_pid(value) or is_port(value) or is_reference(value) or is_function(value) do
-    text = inspect(value)
-    {text, nodes - 1, max(bytes - byte_size(text), 0)}
+    # Slice to the remaining byte budget like the binary/atom clauses
+    # (F-7 twin): inspect/1 alone emits per leaf even after exhaustion.
+    {text, left} = bounded_binary_leaf(inspect(value), bytes)
+    {text, nodes - 1, left}
   end
 
   defp jsonable_bounded(%DateTime{} = value, _depth, nodes, bytes),

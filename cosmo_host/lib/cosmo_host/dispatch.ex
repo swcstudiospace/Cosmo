@@ -710,8 +710,12 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  defp tool_payload_body(payload) when is_map(payload),
-    do: {:ok, payload |> top_level_plain() |> strip_top_xml_keys()}
+  defp tool_payload_body(payload) when is_map(payload) do
+    case top_level_plain(payload) do
+      {:ok, plain} -> {:ok, strip_top_xml_keys(plain)}
+      error -> error
+    end
+  end
 
   defp tool_payload_body(payload),
     do: {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(payload)}"}
@@ -1427,19 +1431,18 @@ defmodule CosmoHost.Dispatch do
     # shallow Map.delete/2, so it is safe before the budget check,
     # and nested "xml" fields render in both twins. No deep
     # pre-walk runs ahead of check_envelope_budget/2.
-    body =
-      payload
-      |> top_level_plain()
-      |> strip_top_xml_keys()
+    with {:ok, body} <- top_level_plain(payload) do
+      body = strip_top_xml_keys(body)
 
-    with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
+      with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
          {:ok, class} <- envelope_text(class, "event class"),
          {:ok, author} <- envelope_text(author, "event author"),
          {:ok, ts} <- envelope_text(ts, "event ts"),
          {:ok, seq} <- envelope_seq(seq),
          :ok <- check_envelope_budget(body, "event payload"),
-         :ok <- check_value(body, "event payload") do
-      render_xml_envelope(dispatch_id, class, author, seq, ts, body)
+           :ok <- check_value(body, "event payload") do
+        render_xml_envelope(dispatch_id, class, author, seq, ts, body)
+      end
     end
   end
 
@@ -2004,15 +2007,24 @@ defmodule CosmoHost.Dispatch do
     if is_atom(value.__struct__), do: Map.from_struct(value), else: Map.delete(value, :__struct__)
   end
 
+  # Returns {:ok, plain} | {:error, _}: a forged temporal top-level
+  # payload (safe_chars_text/1 nil on raise) refuses with {:error, _}
+  # like nested forged temporals (F-8), never fabricates %{"value" => ""}.
   defp top_level_plain(%_{} = value) do
     if temporal_struct?(value) do
-      %{"value" => safe_chars_text(value) || ""}
+      case safe_chars_text(value) do
+        nil ->
+          {:error, "event payload is not representable as text: #{SafeText.bounded_inspect(value)}"}
+
+        text ->
+          {:ok, %{"value" => text}}
+      end
     else
-      struct_plain_map(value)
+      {:ok, struct_plain_map(value)}
     end
   end
 
-  defp top_level_plain(payload), do: payload
+  defp top_level_plain(payload), do: {:ok, payload}
 
   # Top-level only: nested "xml" fields are payload, not the
   # envelope's own twin (pre-W4 deleted only the top-level key).

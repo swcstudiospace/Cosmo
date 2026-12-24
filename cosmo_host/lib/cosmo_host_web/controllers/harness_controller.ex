@@ -20,8 +20,15 @@ defmodule CosmoHostWeb.HarnessController do
   # Continuum operations
 
   def op(conn, %{"op" => op} = params) do
-    opts = [principal: conn.assigns[:principal] || params["principal"] || "operator"]
+    # Principal comes only from the authenticated assign (F-5/F-6):
+    # never params, never a default operator. Missing assign refuses.
+    case authenticated_principal(conn) do
+      {:ok, principal} -> do_op(conn, op, params, principal: principal)
+      :error -> unauthorized(conn)
+    end
+  end
 
+  defp do_op(conn, op, params, opts) do
     result =
       case op do
         "propose" ->
@@ -65,8 +72,26 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   def gate_answer(conn, %{"node_id" => node_id, "decision" => decision} = params) do
-    opts = [principal: conn.assigns[:principal] || params["principal"] || "operator"]
-    respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", opts))
+    # Principal comes only from the authenticated assign (F-6):
+    # never params, never a default operator. Missing assign refuses.
+    case authenticated_principal(conn) do
+      {:ok, principal} ->
+        respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", principal: principal))
+
+      :error ->
+        unauthorized(conn)
+    end
+  end
+
+  defp authenticated_principal(conn) do
+    case conn.assigns[:principal] do
+      principal when is_binary(principal) and principal != "" -> {:ok, principal}
+      _other -> :error
+    end
+  end
+
+  defp unauthorized(conn) do
+    conn |> put_status(401) |> json(%{ok: false, error: "unauthorized"})
   end
 
   def graphs(conn, _params) do
@@ -175,9 +200,27 @@ defmodule CosmoHostWeb.HarnessController do
   defp walked_envelope?(_other), do: false
 
   defp event_xml_for_tool?(xml, tool) do
-    case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, xml) do
-      [_, klass] -> klass == xml_attr_escape(tool)
-      _other -> false
+    # Match only the opening tag, mirroring KeptTools.event_xml_for_tool?/2
+    # (F-9): running the regex over a whole near-budget xml raises
+    # SystemLimitError instead of returning false.
+    case opening_tag(xml) do
+      nil ->
+        false
+
+      opening ->
+        case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, opening) do
+          [_, klass] -> klass == xml_attr_escape(tool)
+          _other -> false
+        end
+    end
+  end
+
+  defp opening_tag(xml) do
+    head = binary_part(xml, 0, min(byte_size(xml), 4096))
+
+    case :binary.match(head, ">") do
+      {idx, 1} -> binary_part(xml, 0, idx + 1)
+      :nomatch -> nil
     end
   end
 
@@ -414,7 +457,12 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   defp present_bounded(value, _depth, nodes, bytes) do
-    text = SafeText.bounded_inspect(value)
+    # Slice to the remaining byte budget like the binary/atom clauses
+    # above (F-7): bounded_inspect/1 alone emits up to its cap per leaf
+    # even after the budget is exhausted. Sanitize after slicing.
+    raw = SafeText.bounded_inspect(value)
+    take = min(byte_size(raw), max(bytes, 0))
+    text = raw |> binary_part(0, take) |> SafeText.sanitize_binary()
     {text, nodes - 1, max(bytes - byte_size(text), 0)}
   end
 
