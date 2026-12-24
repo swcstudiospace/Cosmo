@@ -147,7 +147,11 @@ defmodule CosmoHost.Agent.Tools.Builtin do
     %{
       name: name,
       class: class,
-      decision: if(read?, do: "allow", else: "ask"),
+      decision:
+        if(read? and
+             name not in ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status),
+           do: "allow",
+           else: "ask"),
       interruptible: read?,
       ends_turn: false,
       required: required,
@@ -163,7 +167,22 @@ defmodule CosmoHost.Agent.Tools.Builtin do
   defp object(description), do: %{"type" => "object", "description" => description}
 
   # Only declared arguments reach the kept tool, each of its declared type.
+  @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status)
+
   defp invoke(name, properties, required, args, ctx) do
+    cond do
+      Map.get(ctx, :principal) != "operator" ->
+        {:error, "#{name}: operator_only"}
+
+      name in @sensitive and Map.get(ctx, :kind) not in [nil, "primary"] ->
+        {:error, "#{name}: primary_only"}
+
+      true ->
+        invoke_checked(name, properties, required, args, ctx)
+    end
+  end
+
+  defp invoke_checked(name, properties, required, args, ctx) do
     args = args |> Map.take(Map.keys(properties)) |> Map.reject(fn {_k, v} -> is_nil(v) end)
     missing = Enum.find(required, &(Map.get(args, &1) in [nil, ""]))
     wrong = Enum.find(args, fn {k, v} -> not type?(properties[k]["type"], v) end)
@@ -188,7 +207,15 @@ defmodule CosmoHost.Agent.Tools.Builtin do
 
   defp type?("string", value), do: is_binary(value)
   defp type?("integer", value), do: is_integer(value)
-  defp type?("object", value), do: is_map(value)
+  defp type?("object", value) when is_map(value) do
+    Enum.all?(value, fn {k, v} ->
+      is_binary(k) and
+        (is_binary(v) or is_number(v) or is_boolean(v) or
+           (is_map(v) and Enum.all?(v, fn {kk, vv} -> is_binary(kk) and is_binary(vv) end)))
+    end)
+  end
+
+  defp type?("object", _value), do: false
 
   defp clamp_deadline(%{"deadline_ms" => ms} = args),
     do: %{args | "deadline_ms" => ms |> max(1) |> min(@max_deadline_ms)}

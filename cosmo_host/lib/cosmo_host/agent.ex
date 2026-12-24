@@ -53,7 +53,7 @@ defmodule CosmoHost.Agent do
   @doc "Answer a pending approval. Only the operator may (`:principal`)."
   @spec answer_approval(String.t(), String.t(), boolean(), keyword()) :: :ok | {:error, term()}
   def answer_approval(session_id, call_id, approved, opts \\ []) when is_boolean(approved) do
-    case Keyword.get(opts, :principal, "operator") do
+    case Keyword.get(opts, :principal) do
       "operator" -> call(session_id, {:answer_approval, call_id, approved})
       _other -> {:error, :operator_only}
     end
@@ -76,9 +76,15 @@ defmodule CosmoHost.Agent do
     journal = Journal.default()
 
     journalled =
-      case journal.sessions() do
-        {:ok, ids} -> ids
-        {:error, _} -> []
+      try do
+        case journal.sessions() do
+          {:ok, ids} -> ids
+          {:error, _} -> []
+        end
+      rescue
+        _ -> []
+      catch
+        _, _ -> []
       end
 
     running = Registry.select(CosmoHost.Agent.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
@@ -89,7 +95,7 @@ defmodule CosmoHost.Agent do
     |> Enum.flat_map(fn id ->
       case whereis(id) do
         nil -> stopped_status(journal, id)
-        pid -> live_status(pid)
+        pid -> live_status(journal, id, pid)
       end
     end)
   end
@@ -144,17 +150,33 @@ defmodule CosmoHost.Agent do
     :exit, _reason -> {:error, :unavailable}
   end
 
-  defp live_status(pid) do
-    case call_pid(pid, :status) do
+  defp live_status(journal, id, pid) do
+    result =
+      try do
+        GenServer.call(pid, :status, 250)
+      catch
+        :exit, _ -> :timeout
+      end
+
+    case result do
       {:ok, status} -> [status]
-      _ -> []
+      _ -> stopped_status(journal, id)
     end
   end
 
   # The same shape Session.status/1 reports, derived from the journal
   # alone so that listing never starts a process.
   defp stopped_status(journal, id) do
-    case journal.load(id) do
+    loaded =
+      try do
+        journal.load(id)
+      rescue
+        _ -> {:error, :corrupt_journal}
+      catch
+        _, _ -> {:error, :corrupt_journal}
+      end
+
+    case loaded do
       {:ok, [_ | _] = records} -> [stopped(id, records)]
       _other -> []
     end
@@ -205,7 +227,16 @@ defmodule CosmoHost.Agent do
   end
 
   defp start_from_journal(session_id, opts) do
-    case Keyword.fetch!(opts, :journal).load(session_id) do
+    loaded =
+      try do
+        Keyword.fetch!(opts, :journal).load(session_id)
+      rescue
+        _ -> {:error, :corrupt_journal}
+      catch
+        _, _ -> {:error, :corrupt_journal}
+      end
+
+    case loaded do
       {:ok, []} ->
         {:error, :not_found}
 
@@ -225,14 +256,14 @@ defmodule CosmoHost.Agent do
   # was opened with, never more. Without that record it gets none.
   defp granted(records) do
     case Enum.find(records, &(&1["kind"] == "session")) do
-      %{"tools" => names} = session ->
+      %{"tools" => names} = session when is_list(names) ->
         decisions = session["decisions"] || %{}
 
         for tool <- Tools.default(), tool.name in names do
           %{tool | decision: Map.get(decisions, tool.name, tool.decision)}
         end
 
-      nil ->
+      _ ->
         []
     end
   end

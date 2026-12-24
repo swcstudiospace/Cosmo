@@ -161,20 +161,62 @@ defmodule CosmoHost.Agent.SessionTest do
              Agent.status(id)
 
     assert {:error, :operator_only} = Agent.answer_approval(id, "c1", true, principal: "model")
+    assert {:error, :operator_only} = Agent.answer_approval(id, "c1", true)
     refute_received :deployed
 
-    assert :ok = Agent.answer_approval(id, "c1", true)
+    assert :ok = Agent.answer_approval(id, "c1", true, principal: "operator")
     assert %{"completed" => true} = turn_end(id)
     assert_received :deployed
     assert [%{"status" => "ok", "content" => "deployed"}] = entries(id, "tool_result")
     assert graph_ops(id) == [:open_turn, :gate, :answer_gate, :land]
   end
 
+  test "answering a call that is not yet asked about leaves the gate alone" do
+    two = %{
+      id: "c1",
+      name: "deploy",
+      args: %{}
+    }
+
+    script = [
+      {:ok,
+       %{
+         stop: "tool_use",
+         text: nil,
+         calls: [two, %{two | id: "c2"}],
+         usage: nil
+       }},
+      reply("done")
+    ]
+
+    id = start(script)
+    await_approval(id)
+    ops_before = graph_ops(id)
+
+    assert {:error, :unknown_call} = Agent.answer_approval(id, "c2", true, principal: "operator")
+    assert {:ok, %{"pending_approvals" => [%{"id" => "c1"}]}} = Agent.status(id)
+    assert graph_ops(id) == ops_before
+
+    assert :ok = Agent.answer_approval(id, "c1", true, principal: "operator")
+    assert_receive :deployed, 2_000
+    await_approval(id)
+    assert :ok = Agent.answer_approval(id, "c2", false, principal: "operator")
+    assert %{"completed" => true} = turn_end(id)
+  end
+
+  test "oversized call args are capped before journalling" do
+    id = start([use_tool("echo", %{"text" => String.duplicate("x", 300_000)}), reply("done")])
+
+    assert %{"completed" => true} = turn_end(id)
+    assert [%{"calls" => [%{"args" => args}]} | _] = entries(id, "assistant")
+    assert byte_size(Jason.encode!(args)) <= 65_536
+  end
+
   test "a denied call is not executed" do
     id = start([use_tool("deploy"), reply("fine")])
     await_approval(id)
 
-    assert :ok = Agent.answer_approval(id, "c1", false)
+    assert :ok = Agent.answer_approval(id, "c1", false, principal: "operator")
     assert %{"completed" => true} = turn_end(id)
     refute_received :deployed
 
@@ -259,14 +301,17 @@ defmodule CosmoHost.Agent.SessionTest do
     id = start([use_tool("deploy"), use_tool("deploy"), reply("done")])
     await_approval(id)
     assert {:ok, %{"pending_approvals" => [%{"id" => first}]}} = Agent.status(id)
-    assert :ok = Agent.answer_approval(id, first, false)
+    assert :ok = Agent.answer_approval(id, first, false, principal: "operator")
 
     await_approval(id)
     assert {:ok, %{"pending_approvals" => [%{"id" => second}]}} = Agent.status(id)
-    assert {:error, :unknown_call} = Agent.answer_approval(id, first, true)
+
+    assert {:error, :unknown_call} =
+             Agent.answer_approval(id, first, true, principal: "operator")
+
     refute_received :deployed
 
-    assert :ok = Agent.answer_approval(id, second, true)
+    assert :ok = Agent.answer_approval(id, second, true, principal: "operator")
     assert_receive :deployed, 2_000
     assert %{"completed" => true} = turn_end(id)
   end

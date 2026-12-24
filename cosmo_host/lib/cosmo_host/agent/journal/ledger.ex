@@ -18,19 +18,25 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   @impl true
   def append(session_id, entries) do
     Enum.reduce_while(entries, :ok, fn entry, :ok ->
-      seq = entry["seq"] |> Integer.to_string() |> String.pad_leading(10, "0")
+      if is_integer(entry["seq"]) do
+        seq = entry["seq"] |> Integer.to_string() |> String.pad_leading(10, "0")
 
-      case Ledger.seed_receipt(
-             @id_prefix <> session_id <> "-" <> seq,
-             @tool,
-             "OK",
-             Jason.encode!(entry),
-             @correlation_prefix <> session_id
-           ) do
-        :ok -> {:cont, :ok}
-        {:error, _} = error -> {:halt, error}
+        case Ledger.seed_receipt(
+               @id_prefix <> session_id <> "-" <> seq,
+               @tool,
+               "OK",
+               Jason.encode!(entry),
+               @correlation_prefix <> session_id
+             ) do
+          :ok -> {:cont, :ok}
+          {:error, _} = error -> {:halt, error}
+        end
+      else
+        {:halt, {:error, :invalid_entry}}
       end
     end)
+  rescue
+    _ -> {:error, :invalid_entry}
   end
 
   @impl true
@@ -39,12 +45,9 @@ defmodule CosmoHost.Agent.Journal.Ledger do
 
     with {:ok, receipts} <-
            pages(&Ledger.receipts_after(correlation, &1, @page), & &1["receipt_id"]) do
-      entries =
-        for %{"tool" => @tool, "detail" => detail} <- receipts do
-          Jason.decode!(detail)
-        end
-
-      {:ok, Enum.sort_by(entries, & &1["seq"])}
+      with {:ok, entries} <- decode_all(receipts) do
+        {:ok, Enum.sort_by(entries, & &1["seq"])}
+      end
     end
   end
 
@@ -54,6 +57,21 @@ defmodule CosmoHost.Agent.Journal.Ledger do
            pages(&Ledger.correlations_after(@id_prefix <> "agt-", &1, @page), & &1) do
       {:ok, for(@correlation_prefix <> session_id <- correlations, do: session_id)}
     end
+  end
+
+  defp decode_all(receipts) do
+    Enum.reduce_while(receipts, {:ok, []}, fn
+      %{"tool" => @tool, "detail" => detail}, {:ok, acc} ->
+        case Jason.decode(detail) do
+          {:ok, entry} when is_map(entry) -> {:cont, {:ok, [entry | acc]}}
+          _ -> {:halt, {:error, :corrupt_journal}}
+        end
+
+      _other, {:ok, acc} ->
+        {:cont, {:ok, acc}}
+    end)
+  rescue
+    _ -> {:error, :corrupt_journal}
   end
 
   # Keyset pages: a ledger answer holds one page only, so a larger LIMIT would

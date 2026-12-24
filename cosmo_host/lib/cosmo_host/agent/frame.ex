@@ -11,6 +11,8 @@ defmodule CosmoHost.Agent.Frame do
   @max_input 262_144
   @max_result 65_536
   @max_name 128
+  @max_args 65_536
+  @max_arg_depth 16
 
   @doc "The largest input content or model text the host keeps."
   @spec cap_input(binary()) :: String.t()
@@ -46,8 +48,10 @@ defmodule CosmoHost.Agent.Frame do
       {:ok, payload}
     else
       # Escaping can grow content sixfold. The host holds the real text; the
-      # kernel only needs to know that there is some.
-      body = body |> replace("content", "") |> replace("text", ".")
+      # kernel only needs to know that there is some. Only the frame's own
+      # prose fields are scrubbed: nested call args must reach the kernel
+      # (and the tool) exactly as the model sent them.
+      body = body |> scrub_top("content", "") |> scrub_top("text", ".")
       payload = payload(seq, type, run_id, body)
 
       if byte_size(payload) <= @max_frame,
@@ -56,20 +60,119 @@ defmodule CosmoHost.Agent.Frame do
     end
   end
 
-  @doc "Decodes one effect frame into its type and body."
+  @doc "Decodes one effect frame into its type and body. Malformed frames decode to an error effect."
   @spec decode(binary()) :: {String.t(), map()}
-  def decode(frame) do
-    %{"type" => type, "body" => body} = Jason.decode!(frame)
-    {type, body}
+  def decode(frame) when is_binary(frame) do
+    case Jason.decode(frame) do
+      {:ok, %{"type" => type, "body" => body}} when is_binary(type) and is_map(body) ->
+        {type, body}
+
+      _ ->
+        {"error", %{"reason" => "malformed_frame"}}
+    end
+  rescue
+    _ -> {"error", %{"reason" => "malformed_frame"}}
   end
+
+  def decode(_frame), do: {"error", %{"reason" => "malformed_frame"}}
 
   defp payload(seq, type, run_id, body) do
     Jason.encode!(%{v: 1, seq: seq, type: type, run_id: run_id, body: body})
   end
 
-  defp replace(body, key, value) do
+  defp scrub_top(body, key, value) when is_map(body) do
     if Map.has_key?(body, key), do: Map.put(body, key, value), else: body
   end
+
+  defp scrub_top(other, _key, _value), do: other
+
+  @doc """
+  Bounds model call args for journalling, broadcasting and tool execution:
+  at most `#{65_536}` encoded bytes per call. String values and keys are
+  truncated whole (never split mid-character), excess map entries and list
+  elements are dropped, and non-JSON values become strings.
+  """
+  @spec cap_args(term()) :: map()
+  def cap_args(args), do: cap_args(args, @max_args)
+
+  defp cap_args(_args, budget) when budget < 1024, do: %{}
+
+  defp cap_args(args, budget) do
+    {capped, _left} = cap_value(args, budget, 0)
+    capped = if is_map(capped), do: capped, else: %{}
+
+    case Jason.encode(capped) do
+      {:ok, json} when byte_size(json) <= @max_args -> capped
+      _ -> cap_args(args, div(budget, 2))
+    end
+  end
+
+  defp cap_value(_value, budget, _depth) when budget <= 0, do: {nil, 0}
+
+  defp cap_value(value, budget, _depth) when is_binary(value) do
+    clean = String.replace_invalid(value)
+    kept = if byte_size(clean) <= budget, do: clean, else: whole(binary_part(clean, 0, budget))
+    {kept, budget - byte_size(kept)}
+  end
+
+  defp cap_value(value, budget, _depth) when is_number(value) or is_boolean(value) or is_nil(value) do
+    cost = byte_size(inspect(value))
+    if budget >= cost, do: {value, budget - cost}, else: {nil, 0}
+  end
+
+  defp cap_value(value, budget, _depth) when is_atom(value),
+    do: cap_value(Atom.to_string(value), budget, 0)
+
+  defp cap_value(map, budget, depth) when is_map(map) do
+    if depth > @max_arg_depth do
+      {%{}, max(budget - 2, 0)}
+    else
+      entries =
+        map
+        |> Enum.map(fn {k, v} -> {cap_key(k), v} end)
+        |> Enum.sort_by(&elem(&1, 0))
+
+      Enum.reduce(entries, {%{}, budget}, fn {k, v}, {acc, remaining} ->
+        key_cost = byte_size(k) + 6
+
+        cond do
+          remaining <= key_cost ->
+            {acc, 0}
+
+          true ->
+            {capped, left} = cap_value(v, remaining - key_cost, depth + 1)
+            {Map.put(acc, k, capped), left}
+        end
+      end)
+    end
+  end
+
+  defp cap_value(list, budget, depth) when is_list(list) do
+    if depth > @max_arg_depth do
+      {[], max(budget - 2, 0)}
+    else
+      {rev, left} =
+        Enum.reduce(list, {[], budget}, fn item, {acc, remaining} ->
+          cond do
+            remaining <= 1 ->
+              {acc, 0}
+
+            true ->
+              {capped, left} = cap_value(item, remaining - 2, depth + 1)
+              {[capped | acc], left}
+          end
+        end)
+
+      {Enum.reverse(rev), left}
+    end
+  end
+
+  defp cap_value(value, budget, _depth),
+    do: cap_value(value |> inspect(limit: 20, printable_limit: 500) |> String.slice(0, 1_000), budget, 0)
+
+  defp cap_key(key) when is_binary(key), do: cap(String.replace_invalid(key), @max_name)
+  defp cap_key(key) when is_atom(key), do: cap_key(Atom.to_string(key))
+  defp cap_key(key), do: cap_key(inspect(key, limit: 5, printable_limit: 200))
 
   defp cap(content, max) do
     content = String.replace_invalid(content)

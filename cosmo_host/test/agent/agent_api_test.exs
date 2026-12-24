@@ -96,6 +96,13 @@ defmodule CosmoHostWeb.AgentApiTest do
       end
     end
 
+    test "create fails closed without a principal", %{conn: conn} do
+      response = CosmoHostWeb.AgentController.create(conn, %{})
+
+      assert response.status == 422
+      assert response.resp_body =~ "operator_only"
+    end
+
     test "the console page rejects a request without credentials", %{conn: conn} do
       assert get(conn, "/console/agents").status == 401
     end

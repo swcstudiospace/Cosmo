@@ -14,7 +14,14 @@ defmodule CosmoHost.Agent.MuseProviderTest do
       end
     end
 
-    def fetch_events(_id), do: []
+    def fetch_events(_id) do
+      if Application.get_env(:cosmo_host, :fake_muse_raise_once) do
+        Application.delete_env(:cosmo_host, :fake_muse_raise_once)
+        raise "bridge read exploded"
+      end
+
+      []
+    end
   end
 
   setup do
@@ -53,6 +60,14 @@ defmodule CosmoHost.Agent.MuseProviderTest do
     assert {{:started, _pid}, ref} = submit()
     assert_receive {:agent_model, ^ref, {:ok, %{stop: "end", text: "done", calls: []}}}, 1_000
     refute_receive {:agent_model, ^ref, _}, 50
+  end
+
+  test "a raised bridge read is retried on the next tick, not a crash" do
+    mode(:complete)
+    Application.put_env(:cosmo_host, :fake_muse_raise_once, true)
+    on_exit(fn -> Application.delete_env(:cosmo_host, :fake_muse_raise_once) end)
+    assert {{:started, _pid}, ref} = submit()
+    assert_receive {:agent_model, ^ref, {:ok, %{stop: "end", text: "done", calls: []}}}, 2_000
   end
 
   test "a failed dispatch is an error" do

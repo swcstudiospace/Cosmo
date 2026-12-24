@@ -51,8 +51,9 @@ defmodule CosmoHost.Agent.Graph.Harness do
         last_seq: entries |> Enum.map(& &1["seq"]) |> Enum.max(fn -> 0 end)
       })
 
-    with :ok <- Ledger.seed_receipt(receipt_id, "agent.turn", "OK", detail, node_id) do
-      result(Harness.land(node_id, "ledger://receipts/" <> receipt_id))
+    case Ledger.seed_receipt(receipt_id, "agent.turn", "OK", detail, node_id) do
+      :ok -> result(Harness.land(node_id, "ledger://receipts/" <> receipt_id))
+      {:error, _} = error -> error
     end
   end
 

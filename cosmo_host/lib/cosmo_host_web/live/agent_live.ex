@@ -109,7 +109,7 @@ defmodule CosmoHostWeb.AgentLive do
   # ------------------------------------------------------------------
 
   defp select(socket, id) do
-    id = if is_binary(id), do: id
+    id = if is_binary(id) and Regex.match?(~r/\Aagt-[0-9a-f]{16}\z/, id), do: id
     previous = socket.assigns.selected
 
     if connected?(socket) and id != previous do
@@ -218,10 +218,10 @@ defmodule CosmoHostWeb.AgentLive do
 
         <div :if={@status["pending_approvals"] != []} class="cx-gates">
           <h3>Pending approvals</h3>
-          <div :for={call <- @status["pending_approvals"]} class="cx-gate">
+          <div :for={{call, idx} <- Enum.with_index(@status["pending_approvals"])} class="cx-gate">
             <div class="cx-gate-node">{call["name"]}</div>
             <.text_block text={encode_args(call["args"])} />
-            <div class="cx-gate-form">
+            <div :if={idx == 0} class="cx-gate-form">
               <button
                 type="button"
                 phx-click="answer"
