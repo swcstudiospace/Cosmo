@@ -23,11 +23,19 @@ describe("redactSecrets", () => {
     ["send Bearer eyJhbGciOi.eyJzdWIi.sig", "eyJ", "sig"],
     ["Authorization: Basic dXNlcjpwdw==", "dXNlcjpwdw"],
     ["password is SuperSecret", "SuperSecret"],
+    ['"secret key": abc123', "abc123"],
+    ['"access token": abc123', "abc123"],
+    ["token value = abc123", "abc123"],
+    ["api key value: abc123", "abc123"],
+    ["the secret key is abc123", "abc123"],
+    ["Bearer abcdefghij", "abcdefghij"],
     ["passwd abc123", "abc123"],
     ["the token is abc123.", "abc123"],
     ["secret is abc123", "abc123"],
     ["api key is abc123", "abc123"],
     ['password is "two words"', "two", "words"],
+    ["the db password hunter", "hunter"],
+    ["Password swordfish.", "swordfish"],
   ])("hides the secret in %p", (input, ...secrets) => {
     const out = redactSecrets(input);
     expect(out).toContain("[redacted]");

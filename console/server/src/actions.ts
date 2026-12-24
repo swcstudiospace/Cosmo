@@ -2576,60 +2576,13 @@ async function appendEntryLocked(
     .select()
     .from(schema.tasks)
     .where(eq(schema.tasks.id, values.taskId));
+  const chainActive =
+    task !== undefined && task.chainGenesisEntryId !== null && task.chainHeadHash !== null;
   const [entry] = await db.insert(schema.threadEntries).values(values).returning();
   if (!entry) throw new Error("appendEntry: insert returned no rows");
-  await sealAppendedEntry(ctx, task, entry);
-  return entry.id;
-}
-
-// Writes one consumer-rule note and moves the rule's cursor to its event in
-// one batch (one transaction): both land or neither does. Returns null, with
-// nothing written, when the cursor is no longer `from` — another run owns it.
-async function appendRuleNote(
-  ctx: Ctx,
-  ruleId: number,
-  from: number,
-  to: number,
-  values: typeof schema.threadEntries.$inferInsert,
-): Promise<number | null> {
-  return withChainLock(values.taskId, async () => {
-    const db = ctx.db<typeof schema>();
-    const [task] = await db
-      .select()
-      .from(schema.tasks)
-      .where(eq(schema.tasks.id, values.taskId));
-    const atCursor = and(eq(schema.consumerRules.id, ruleId), eq(schema.consumerRules.cursor, from));
-    // INSERT … SELECT names every column and applies no schema defaults.
-    const row: Record<string, unknown> = { ...values, createdAt: new Date() };
-    const fields = Object.entries(getTableColumns(schema.threadEntries)).map(([key, column]) =>
-      sql`${sql.param(row[key] ?? null, column)}`,
-    );
-    const [[entry]] = await db.batch([
-      db
-        .insert(schema.threadEntries)
-        .select(
-          sql`select ${sql.join(fields, sql`, `)} from ${schema.consumerRules} where ${atCursor}`,
-        )
-        .returning(),
-      db.update(schema.consumerRules).set({ cursor: to }).where(atCursor),
-    ]);
-    if (!entry) return null;
-    await sealAppendedEntry(ctx, task, entry);
+  if (!chainActive || !task) {
+    await touchTask(ctx, values.taskId);
     return entry.id;
-  });
-}
-
-// Chains a stored entry onto its task's audit chain, when one is active.
-// Callers hold the task's chain lock and read `task` before the insert.
-async function sealAppendedEntry(
-  ctx: Ctx,
-  task: TaskRow | undefined,
-  entry: EntryRow,
-): Promise<void> {
-  const db = ctx.db<typeof schema>();
-  if (!task || task.chainGenesisEntryId === null || task.chainHeadHash === null) {
-    await touchTask(ctx, entry.taskId);
-    return;
   }
   // Chain the new entry onto the stored head, then advance the head — the
   // hash stamp and the head update land in one batch.
@@ -2649,7 +2602,7 @@ async function sealAppendedEntry(
       .update(schema.tasks)
       .set({ chainHeadHash: entryHash, chainHeadEntryId: entry.id, updatedAt: new Date() })
       .where(
-        and(eq(schema.tasks.id, entry.taskId), eq(schema.tasks.chainHeadHash, prevHash)),
+        and(eq(schema.tasks.id, values.taskId), eq(schema.tasks.chainHeadHash, prevHash)),
       ),
   ]);
   // Verify the head actually advanced to this entry. If another
@@ -2660,13 +2613,13 @@ async function sealAppendedEntry(
   const [after] = await db
     .select()
     .from(schema.tasks)
-    .where(eq(schema.tasks.id, entry.taskId));
+    .where(eq(schema.tasks.id, values.taskId));
   if (after && after.chainHeadEntryId !== entry.id) {
-    await resealFromEntryLocked(ctx, entry.taskId, after.chainGenesisEntryId ?? entry.id);
+    await resealFromEntryLocked(ctx, values.taskId, after.chainGenesisEntryId ?? entry.id);
     const [repaired] = await db
       .select()
       .from(schema.tasks)
-      .where(eq(schema.tasks.id, entry.taskId));
+      .where(eq(schema.tasks.id, values.taskId));
     if (repaired && repaired.chainHeadEntryId !== entry.id) {
       // Another writer may have legitimately chained AFTER this entry
       // (its entry is a descendant); accept only if this entry is in
@@ -2674,7 +2627,7 @@ async function sealAppendedEntry(
       const rowsNow = await db
         .select()
         .from(schema.threadEntries)
-        .where(eq(schema.threadEntries.taskId, entry.taskId))
+        .where(eq(schema.threadEntries.taskId, values.taskId))
         .orderBy(asc(schema.threadEntries.id));
       const verification = await computeVerification(repaired, rowsNow);
       if (!verification.ok) {
@@ -2684,6 +2637,95 @@ async function sealAppendedEntry(
       }
     }
   }
+  return entry.id;
+}
+
+// The id the next thread entry will take (AUTOINCREMENT never reuses one).
+const nextEntryId = sql<number>`(coalesce((select seq from sqlite_sequence where name = 'thread_entries'), 0) + 1)`;
+
+// Writes one consumer-rule note, chains it onto the task's audit chain when
+// one is active, and moves the rule's cursor to its event, all in one batch
+// (one transaction): everything lands or nothing does. The id is chosen up
+// front because the entry hash covers it. Returns null, with nothing written,
+// when the cursor is no longer `from` (another run owns it) or the task is gone.
+async function appendRuleNote(
+  ctx: Ctx,
+  ruleId: number,
+  from: number,
+  to: number,
+  values: typeof schema.threadEntries.$inferInsert,
+): Promise<number | null> {
+  return withChainLock(values.taskId, async () => {
+    const db = ctx.db<typeof schema>();
+    const atCursor = and(eq(schema.consumerRules.id, ruleId), eq(schema.consumerRules.cursor, from));
+    // A writer outside this task's lock can take the id or move the chain head
+    // first; the batch then writes nothing and both are read again.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const [next] = await db
+        .select({ id: nextEntryId })
+        .from(schema.consumerRules)
+        .where(atCursor);
+      const [task] = await db
+        .select()
+        .from(schema.tasks)
+        .where(eq(schema.tasks.id, values.taskId));
+      if (!next || !task) return null;
+      const prevHash = task.chainGenesisEntryId === null ? null : task.chainHeadHash;
+      const createdAt = new Date();
+      const entryHash =
+        prevHash === null
+          ? null
+          : await computeEntryHash({
+              prevHash,
+              id: next.id,
+              kind: values.kind,
+              author: values.author,
+              createdAt,
+              body: values.body,
+              toolName: values.toolName ?? null,
+              toolStatus: values.toolStatus ?? null,
+            });
+      // INSERT … SELECT names every column and applies no schema defaults.
+      const row: Record<string, unknown> = {
+        ...values,
+        id: next.id,
+        createdAt,
+        prevHash: entryHash === null ? null : prevHash,
+        entryHash,
+      };
+      const fields = Object.entries(getTableColumns(schema.threadEntries)).map(([key, column]) =>
+        sql`${sql.param(row[key] ?? null, column)}`,
+      );
+      const headUnmoved = sql`exists (select 1 from ${schema.tasks} where ${schema.tasks.id} = ${values.taskId} and ${schema.tasks.chainHeadHash} is ${task.chainHeadHash})`;
+      // True only when this batch's insert landed.
+      const written = sql`exists (select 1 from ${schema.threadEntries} where ${and(
+        eq(schema.threadEntries.id, next.id),
+        eq(schema.threadEntries.taskId, values.taskId),
+        eq(schema.threadEntries.createdAt, createdAt),
+        eq(schema.threadEntries.body, values.body),
+      )})`;
+      const [[entry]] = await db.batch([
+        db
+          .insert(schema.threadEntries)
+          .select(
+            sql`select ${sql.join(fields, sql`, `)} from ${schema.consumerRules} where ${and(atCursor, eq(nextEntryId, next.id), headUnmoved)}`,
+          )
+          .returning(),
+        db
+          .update(schema.tasks)
+          .set({
+            updatedAt: createdAt,
+            ...(entryHash === null ? {} : { chainHeadHash: entryHash, chainHeadEntryId: next.id }),
+          })
+          .where(and(eq(schema.tasks.id, values.taskId), written)),
+        db.update(schema.consumerRules).set({ cursor: to }).where(and(atCursor, written)),
+      ]);
+      if (entry) return entry.id;
+    }
+    throw new Error(
+      `runConsumers: task #${values.taskId} kept changing while a rule note was written — nothing was written for this event. Retry the action.`,
+    );
+  });
 }
 
 // — Telemetry (Wave 6) ————————————————————————————————————————————————————
@@ -11522,7 +11564,11 @@ export const Actions = ownerOnlyByDefault({
         });
       }
       return {
-        subscription: toSubscriptionOut(sub, task ? task.title : `Task #${sub.taskId}`),
+        // Peer-readable: the stored label and title are caller text too.
+        subscription: toSubscriptionOut(
+          { ...sub, subscriber: redactSecrets(sub.subscriber) },
+          task ? redactSecrets(task.title) : `Task #${sub.taskId}`,
+        ),
         events,
       };
     },

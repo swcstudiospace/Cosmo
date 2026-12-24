@@ -125,6 +125,21 @@ describe("redaction on peer-readable views", () => {
     expect(page).not.toContain("pw-7ggg");
   });
 
+  test("redacts the subscription's label and task title", async () => {
+    const { as } = space();
+    const { id } = await newTask(as(owner), "password=hunter2");
+    const { subscription } = await call<{ subscription: { id: number } }>("subscribe", as(owner), {
+      taskId: id,
+      subscriber: "token=tok-sub",
+      events: ["blocks"],
+    });
+    const feed = JSON.stringify(
+      await call("getSubscriptionFeed", as(peer), { subscriptionId: subscription.id }),
+    );
+    expect(feed).not.toContain("hunter2");
+    expect(feed).not.toContain("tok-sub");
+  });
+
   test("redacts a block note before truncating it", async () => {
     const { as } = space();
     const { id } = await newTask(as(owner));
@@ -186,6 +201,24 @@ describe("write safety", () => {
     const { id } = await newTask(as(owner));
     await call("initChain", as(owner), { taskId: id });
     await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    await call("runConsumers", as(owner));
+    expect(count("notes")).toBe(1);
+    expect(await call("verifyChain", as(owner), { taskId: id })).toMatchObject({ ok: true });
+  });
+
+  test("a rule note that cannot be chained is not written and is retried", async () => {
+    const { as, sqlite, count } = space();
+    const { id } = await newTask(as(owner));
+    await call("initChain", as(owner), { taskId: id });
+    await call("createConsumerRule", as(owner), { name: "r", eventTypePattern: "task.created" });
+    sqlite.exec(
+      "CREATE TRIGGER boom BEFORE UPDATE OF chain_head_hash ON tasks BEGIN SELECT RAISE(ABORT, 'boom'); END",
+    );
+    await expect(call("runConsumers", as(owner))).rejects.toThrow();
+    expect(count("notes")).toBe(0);
+    expect(sqlite.query("SELECT cursor FROM consumer_rules").get()).toEqual({ cursor: 0 });
+
+    sqlite.exec("DROP TRIGGER boom");
     await call("runConsumers", as(owner));
     expect(count("notes")).toBe(1);
     expect(await call("verifyChain", as(owner), { taskId: id })).toMatchObject({ ok: true });

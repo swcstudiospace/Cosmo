@@ -4,10 +4,13 @@
 
 const KEYWORD = "(?:token|secret|password|passwd|passphrase|api[-_]?key)";
 
+// Words that extend a keyword into a longer name: "secret key", "token value".
+const TAIL = "(?:key|value|code|phrase)";
+
 // A key name carrying a keyword as a whole part: DB_PASSWORD, client_secret,
 // OPENAI_API_KEY, secretKey — not "secretary" or "tokens". The lookahead is
 // atomic, so the scan stays linear; "api key" is the one name with a space.
-const NAME = `(?:(?<![A-Za-z0-9])api key|(?<![\\w-])(?=[\\w-]*?${KEYWORD}(?:[_-]|(?:key|value|\\d+)?(?![\\w-])))[\\w-]+)`;
+const NAME = `(?:(?<![A-Za-z0-9])api key|(?<![\\w-])(?=[\\w-]*?${KEYWORD}(?:[_-]|(?:key|value|\\d+)?(?![\\w-])))[\\w-]+)(?: ${TAIL}(?![\\w-])){0,2}`;
 
 // Quoted values may hold spaces; an unterminated quote redacts to line end.
 const VALUE = `(?:\\\\"[^"\\\\\\n]*(?:\\\\")?|"(?:[^"\\\\\\n]|\\\\.)*"?|'(?:[^'\\\\\\n]|\\\\.)*'?|\\S+)`;
@@ -25,11 +28,27 @@ function redactProseValue(value: string): string {
     : value;
 }
 
-// "Bearer" is followed by a token far more often than by prose, so anything
-// that is not a short plain word goes.
+// "password <word>" names the password, so the word goes unless it only continues
+// a sentence about passwords.
+const PASSWORD_WORD = /(?<=\bpassword[ \t]+)[^\s"']+/gi;
+const PASSWORD_PROSE =
+  /^(?:is|was|are|were|reset|resets|required|field|manager|policy|protected|protection|change|changed|expired|expiry|for|to|of|and|or|in|on|the|a|an|must|should|can|will|has|file|hash|hashing|prompt|auth|authentication|login|strength|length|rules?|rotation|storage|flow|page|form|check|validation)$/i;
+
+function redactPasswordWord(value: string): string {
+  if (value.startsWith("[redacted]")) return value;
+  const word = value.replace(/[.,;:!?)\]}]+$/, "");
+  return word === "" || PASSWORD_PROSE.test(word)
+    ? value
+    : `[redacted]${value.slice(word.length)}`;
+}
+
+// "Bearer" is followed by a token far more often than by prose, so only the
+// words that follow it in prose, and words too short to be a credential, stay.
+const BEARER_PROSE = /^(?:tokens?|authentication|authorization|header|scheme)$/i;
+
 function redactBearerValue(value: string): string {
   const word = value.replace(/[.,;:!?)\]}"']+$/, "");
-  const plain = /^[A-Za-z]?[a-z]*$/.test(word) && word.length < 16;
+  const plain = BEARER_PROSE.test(word) || /^[A-Za-z]?[a-z]{0,4}$/.test(word);
   return plain ? value : `[redacted]${value.slice(word.length)}`;
 }
 
@@ -55,7 +74,7 @@ const BEARER = /(?=\S)(?<=\bbearer\s+["']?)[^\s"']+/gi;
 const ASSIGNMENT = new RegExp(`${NAME}(?:\\\\?["'])?\\s*[:=]\\s*${VALUE}`, "gi");
 // "password hunter2", "token is abc123".
 const PROSE = new RegExp(
-  `(?=\\S)(?<=${KEYWORD.replace("[-_]?", "[-_ ]?")}\\s+(?:(?:is|was)\\s+)?)(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`,
+  `(?=\\S)(?<=${KEYWORD.replace("[-_]?", "[-_ ]?")}(?:\\s+${TAIL})?\\s+(?:(?:is|was)\\s+)?)(?:"[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`,
   "gi",
 );
 
@@ -65,5 +84,6 @@ export function redactSecrets(text: string): string {
   return out
     .replace(BEARER, redactBearerValue)
     .replace(ASSIGNMENT, "[redacted]")
-    .replace(PROSE, redactProseValue);
+    .replace(PROSE, redactProseValue)
+    .replace(PASSWORD_WORD, redactPasswordWord);
 }

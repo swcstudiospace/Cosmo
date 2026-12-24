@@ -47,6 +47,22 @@ describe("planePublish", () => {
     expect((await planePublish("harness.events.x", {})).plane).toBe("down");
   });
 
+  test.each<[string, (reply: string) => string]>([
+    ["another subject", () => "MSG other.subject 1"],
+    ["another subscription", (reply) => `MSG ${reply} 2`],
+  ])("is down on a PubAck for %s", async (_name, head) => {
+    const body = '{"stream":"HARNESS","seq":1}';
+    await fakeNats((socket, reply) => {
+      socket.write(`${head(reply)} ${body.length}\r\n${body}\r\n`);
+    });
+    expect((await planePublish("harness.events.x", {})).plane).toBe("down");
+  });
+
+  test("is down when another stream acknowledges", async () => {
+    await fakeNats(answer('{"stream":"OTHER","seq":1}'));
+    expect((await planePublish("harness.events.x", {})).plane).toBe("down");
+  });
+
   test("settles as down when the server closes without acknowledging", async () => {
     await fakeNats((socket) => socket.end());
     expect((await planePublish("harness.events.x", {})).plane).toBe("down");

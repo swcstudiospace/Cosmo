@@ -111,11 +111,14 @@ export async function planeSaveShellPrefs(
   return { plane: "live", value: true };
 }
 
+// Bounds what a PubAck exchange may make us buffer.
+const MAX_NATS_BYTES = 64 * 1024;
+
 // Minimal JetStream publish over the core NATS protocol (no new runtime
 // dependency): the message is published with a reply inbox and counts as
-// live only when JetStream answers with a PubAck naming the stream that
-// stored it. Fails closed: a socket or protocol error, a close, a missing
-// stream or no ack within the deadline is plane "down".
+// live only when JetStream answers on that inbox with a PubAck naming the
+// HARNESS stream and a sequence. Fails closed: a socket or protocol error, a
+// close, any other reply or no ack within the deadline is plane "down".
 export async function planePublish(subject: string, payload: unknown): Promise<PlaneResult<true>> {
   const { connect } = await import("net");
   const url = new URL(process.env.NATS_URL ?? "nats://127.0.0.1:4222");
@@ -146,8 +149,8 @@ export async function planePublish(subject: string, payload: unknown): Promise<P
           if (buf.length < replyBytes + 2) return;
           const reply = buf.subarray(0, replyBytes).toString();
           try {
-            const ack = JSON.parse(reply) as { stream?: string; error?: unknown };
-            if (ack.stream && !ack.error) finish({ plane: "live", value: true });
+            const ack = JSON.parse(reply) as { stream?: string; seq?: number; error?: unknown };
+            if (ack.stream === "HARNESS" && Number.isInteger(ack.seq) && !ack.error) finish({ plane: "live", value: true });
             else fail(`jetstream refused the publish: ${reply}`);
           } catch {
             fail("jetstream sent an unreadable publish ack");
@@ -155,7 +158,10 @@ export async function planePublish(subject: string, payload: unknown): Promise<P
           return;
         }
         const idx = buf.indexOf("\r\n");
-        if (idx < 0) return;
+        if (idx < 0) {
+          if (buf.length > MAX_NATS_BYTES) fail("nats protocol error: unterminated line");
+          return;
+        }
         const line = buf.subarray(0, idx).toString();
         buf = buf.subarray(idx + 2);
         if (line.startsWith("INFO")) {
@@ -170,9 +176,15 @@ export async function planePublish(subject: string, payload: unknown): Promise<P
         } else if (line === "PING") {
           socket.write("PONG\r\n");
         } else if (line.startsWith("MSG ")) {
-          replyBytes = Number(line.slice(line.lastIndexOf(" ") + 1));
-        } else if (line.startsWith("-ERR")) {
-          fail(line);
+          // MSG <subject> <sid> <bytes>
+          const [, to, sid, size = ""] = line.split(" ");
+          if (to !== inbox || sid !== "1" || !/^\d+$/.test(size) || Number(size) > MAX_NATS_BYTES) {
+            fail(`nats protocol error: unexpected ${line}`);
+            return;
+          }
+          replyBytes = Number(size);
+        } else if (line !== "PONG" && line !== "+OK") {
+          fail(line.startsWith("-ERR") ? line : `nats protocol error: unexpected ${line}`);
           return;
         }
       }
