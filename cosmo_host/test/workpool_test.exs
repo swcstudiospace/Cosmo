@@ -69,6 +69,80 @@ defmodule CosmoHost.WorkpoolTest do
     assert {:error, _} = Workpool.validate_manifest("not a manifest")
   end
 
+  test "manifest validation refuses ids that break flow subjects" do
+    for bad <- ["a b", "a\tb", "a\n", "a.b", "a/b", "a*"] do
+      assert {:error, _} =
+               Workpool.validate_manifest(%{manifest([unit()]) | "pool_id" => bad}),
+             "pool_id #{inspect(bad)}"
+
+      assert {:error, _} =
+               Workpool.validate_manifest(manifest([%{unit() | "suffix" => bad}])),
+             "suffix #{inspect(bad)}"
+    end
+  end
+
+  test "manifest validation refuses an unknown ceiling and repeated suffixes" do
+    assert {:error, why} = Workpool.validate_manifest(manifest([unit("high")], "lowest"))
+    assert why =~ "risk_ceiling"
+    assert {:error, _} = Workpool.validate_manifest(manifest([unit(), unit()]))
+  end
+
+  defmodule Deps do
+    # Harness, Swarm, Driver and Ledger in one. The test process holds the
+    # receipts; a unit titled "fail" cannot be dispatched.
+    def propose(_graph, _node, _title, _owner), do: {:ok, %{}}
+
+    def dispatch(%{"title" => "fail"}, _correlation, _prefix),
+      do: {:error, {:exec_failed, "boom"}}
+
+    def dispatch(unit, _correlation, prefix) do
+      send(self(), {:dispatched, unit["suffix"]})
+      {:ok, %{"task_id" => prefix <> "-" <> unit["suffix"]}}
+    end
+
+    def seed_receipt(_id, tool, _outcome, detail, correlation) do
+      receipt = %{"tool" => tool, "detail" => detail, "correlation_id" => correlation}
+      Process.put(:receipts, [receipt | Process.get(:receipts, [])])
+      {:ok, %{}}
+    end
+
+    def receipts_for_correlation(correlation, _limit),
+      do: {:ok, Enum.filter(Process.get(:receipts, []), &(&1["correlation_id"] == correlation))}
+
+    def task_status(_correlation, _task), do: :none
+  end
+
+  @deps [harness: Deps, swarm: Deps, driver: Deps, ledger: Deps]
+
+  test "a partly failed open names the failed units and a retry dispatches only those" do
+    units = [unit(), %{unit() | "suffix" => "docs", "title" => "fail"}]
+
+    assert {:ok, %{"failed" => ["docs"]}} = Workpool.open_pool(manifest(units), @deps)
+    assert_received {:dispatched, "impl"}
+
+    units = [unit(), %{unit() | "suffix" => "docs"}]
+
+    assert {:ok, %{"failed" => [], "bindings" => bindings}} =
+             Workpool.open_pool(manifest(units), @deps)
+
+    assert_received {:dispatched, "docs"}
+    refute_received {:dispatched, "impl"}
+    assert [%{"task_id" => "TEST-impl", "already_dispatched" => true}, _] = bindings
+  end
+
+  test "an open in which every unit failed is an error" do
+    assert {:error, why} = Workpool.open_pool(manifest([%{unit() | "title" => "fail"}]), @deps)
+
+    assert why =~ "no unit was opened"
+  end
+
+  test "releasing an unknown task is an error" do
+    binding = %{"task_id" => "TEST-nope", "node_id" => "pool/nope", "unit" => "nope"}
+
+    assert {:error, why} = Workpool.release(manifest([unit()]), binding, "retry", @deps)
+    assert why =~ "not found"
+  end
+
   test "node and task ids follow the design's naming" do
     m = manifest([unit()])
     assert Workpool.node_id(m, unit()) == "muse-harness-test-20261223/impl"

@@ -324,7 +324,7 @@ defmodule CosmoHostWeb.HarnessController do
 
   def dispatch_wait(conn, %{"prompt" => prompt} = params) do
     opts = [
-      window_ms: params["window_ms"] || 600_000,
+      window_ms: parse_window(params["window_ms"]),
       title: params["title"] || "omega-host W5 dispatch-wait hello"
     ]
 
@@ -337,6 +337,19 @@ defmodule CosmoHostWeb.HarnessController do
       wait -> json(conn, wait)
     end
   end
+
+  # A form-encoded request sends digits as a string; anything else is left for
+  # DispatchWait to refuse.
+  defp parse_window(nil), do: 600_000
+
+  defp parse_window(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {ms, ""} -> ms
+      _ -> value
+    end
+  end
+
+  defp parse_window(value), do: value
 
   defp parse_limit(value) when is_binary(value) do
     case Integer.parse(value) do

@@ -72,7 +72,16 @@ defmodule CosmoHost.Agent do
   revived (revival happens on first direct use instead).
   """
   @spec list() :: [status()]
-  def list do
+  def list, do: %{} |> list_cached() |> elem(0)
+
+  @doc """
+  `list/0` for a caller that lists repeatedly: also returns the statuses of
+  the stopped sessions, to pass to the next call so that their journals are
+  not loaded again. A stopped session's journal only changes once it runs
+  again, so drop its entry when one of its turns ends (`subscribe_turns/0`).
+  """
+  @spec list_cached(%{String.t() => status()}) :: {[status()], %{String.t() => status()}}
+  def list_cached(cache) do
     journal = Journal.default()
 
     journalled =
@@ -89,18 +98,27 @@ defmodule CosmoHost.Agent do
 
     running = Registry.select(CosmoHost.Agent.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
 
-    (journalled ++ running)
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.flat_map(&current(&1, journal))
+    {statuses, stopped} =
+      (journalled ++ running)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.map_reduce(%{}, &current(&1, &2, journal, cache))
+
+    {Enum.reject(statuses, &is_nil/1), stopped}
   end
 
   # A running session answers for itself; a stopped one is reported from its
   # journal, so that listing never starts a process.
-  defp current(id, journal) do
+  defp current(id, stopped, journal, cache) do
     case whereis(id) do
-      nil -> stopped_status(journal, id)
-      pid -> live_status(journal, id, pid)
+      nil ->
+        case Map.get(cache, id) || stopped_status(journal, id) do
+          nil -> {nil, stopped}
+          status -> {status, Map.put(stopped, id, status)}
+        end
+
+      pid ->
+        {live_status(journal, id, pid), stopped}
     end
   end
 
@@ -163,7 +181,7 @@ defmodule CosmoHost.Agent do
       end
 
     case result do
-      {:ok, status} -> [status]
+      {:ok, status} -> status
       _ -> stopped_status(journal, id)
     end
   end
@@ -179,8 +197,8 @@ defmodule CosmoHost.Agent do
       end
 
     case loaded do
-      {:ok, [_ | _] = records} -> [Session.summary(id, records)]
-      _other -> []
+      {:ok, [_ | _] = records} -> Session.summary(id, records)
+      _other -> nil
     end
   end
 
