@@ -258,3 +258,63 @@ files).
 Remainders: none for the true-form visual set — with W5, every
 asset on the W1 docs-gap visual list that the landed docs call
 for has been produced. No production relaunch (docs/assets only).
+
+
+## W6 — Verification & production safety (2026-12-24)
+
+Final-tree production gate executed: code delta 98200e2c..6ccf56e9
+inside `cosmo_host/` is one README line only (no host-code changes).
+Production stopped before pull (beam + wrapper killed, port 4000
+closed, curl exit 7), main checkout fast-forwarded to 6ccf56e9
+(tracked tree clean; untracked `.gsd/`/`.swarm/`/`.wt/` and the
+`omega_host/` build-residue dir — zero tracked files — as expected),
+`mix deps.get` exit 0, `mix compile` exit 0, relaunched via
+`nohup mix phx.server > /tmp/cosmo-prod.log 2>&1 &`. Verified:
+`GET /health` 200 `{"app":"cosmo_host","native":"loaded",
+"status":"ok","version":"0.1.0"}`; beam cwd
+`/home/administrator/src/repos/Cosmo/cosmo_host`; log shows
+continuum flow connected (JetStream CONTINUUM_MACHINES) and
+CosmoHostWeb.Endpoint at 127.0.0.1:4000. No rollback needed.
+Production is NOT relaunched for this PR (docs/config only).
+
+Gates on the final tree (this worktree): `mix test` exit 0,
+339 passed; `cargo test` exit 0, 1 passed; connector
+`qua_gates_run` ok:true (same counts). Leverage sweep post-relaunch:
+lead_doctor all legs ok (reconciler "no report yet this boot" —
+fresh-boot state); lead_brief ok (capacity P-1 standing state:
+all plans allowlisted:false); lead_roster_status 5 connections;
+lead_receipt_check with no ref returns valid:false ("evidence ref
+does not resolve") — its no-arg behaviour, recorded as observed;
+ult_status service_reachable true, pendingCount 1 (baseline).
+Receipts Muse-side at `~/workspace/programmes/cosmo-true-form/w6/`
+— outside this repo, not included in this PR (PD-1).
+
+Docs/asset audit on final main: docs/README.md 19 links, 0 missing;
+16 docs/*.md, 76 embedded/local references, 1 unresolved — the
+legacy `docs/omp-sandbox-engine.md` link to the long-deleted
+`agent-loop.md`, fixed in this PR (link dropped, name kept as code).
+Zero mermaid in docs/. Gated docs still carry their markers and the
+markers are still true: deepening state file read 2026-12-24 shows
+W4 `running`, W5 `pending` — neither has landed; the QR /
+structured-output doc rewrites remain a WZ remainder.
+
+Naming sweep on final main (`git grep` for omega_host / OmegaHost /
+OMEGA_PRIME / omega_native / OmegaHostWeb, excluding .planning and
+.receipts): 58 hits, all on the recorded remainder list — CHANGELOG
+rename entry + history (16), docs/README provenance note (4),
+legacy historical prose incl. OMEGA_PRIME_* env names of the
+archived Python build (docs/omp-sandbox-engine.md 15,
+docs/omp-cli-agent-herdr.md 1, kb/docs 2), skills content (6,
+deepening surface), spike evidence JSONs (3), session-provider
+provenance/external-root set (7), skills.ex historical comment (1).
+One new finding: root `.gitignore` still carried the stale
+`omega_host/native/**/target/` pattern — fixed in this PR
+(`cosmo_host/.gitignore` already covers the live path; the root
+pattern is updated to match). Root README tool-surface line fixed
+in this PR: "closed surface of fourteen tools" -> the verified
+framing, 77 tools presented / 17 served.
+
+Remainders carried to WZ: console stored-record keys migration
+(actions.ts/schema.ts "omega-prime" keys); 18 priv/skills omega-era
+files (deepening surface); QR/structured-output doc rewrites owed
+when deepening W5/W4 land.
