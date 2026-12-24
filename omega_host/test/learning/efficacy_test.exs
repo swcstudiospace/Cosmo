@@ -1,7 +1,7 @@
-defmodule OmegaHost.Learning.EfficacyTest do
+defmodule CosmoHost.Learning.EfficacyTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Learning.Efficacy
+  alias CosmoHost.Learning.Efficacy
 
   @now "2026-12-23T10:00:00.000Z"
 

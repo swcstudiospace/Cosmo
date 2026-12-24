@@ -1,8 +1,8 @@
-defmodule OmegaHost.Learning.MomentsTest do
+defmodule CosmoHost.Learning.MomentsTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Learning.Moments
-  alias OmegaHost.Learning.Moments.RealmPull
+  alias CosmoHost.Learning.Moments
+  alias CosmoHost.Learning.Moments.RealmPull
 
   @lesson %{
     "trigger" => "when a forged candidate trial reports missing keys in its output",

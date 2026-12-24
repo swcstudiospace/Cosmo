@@ -1,8 +1,8 @@
-defmodule OmegaHost.Learning.WordsTest do
+defmodule CosmoHost.Learning.WordsTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Learning.Words
-  alias OmegaHost.Learning.Words.Parser
+  alias CosmoHost.Learning.Words
+  alias CosmoHost.Learning.Words.Parser
 
   defp word(overrides \\ %{}) do
     Map.merge(

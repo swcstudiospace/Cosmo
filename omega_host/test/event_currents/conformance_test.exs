@@ -1,4 +1,4 @@
-defmodule OmegaHost.EventCurrents.ConformanceTest do
+defmodule CosmoHost.EventCurrents.ConformanceTest do
   @moduledoc """
   Kernel conformance K1–K8 + K10, scoped to the `event-currents/`
   graph prefix (design §6; census §7.2 — production-wide parity is
@@ -18,9 +18,9 @@ defmodule OmegaHost.EventCurrents.ConformanceTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Continuum.Machine
-  alias OmegaHost.EventCurrents
-  alias OmegaHost.EventCurrents.Checkpoint
+  alias CosmoHost.Continuum.Machine
+  alias CosmoHost.EventCurrents
+  alias CosmoHost.EventCurrents.Checkpoint
 
   @node "event-currents/orders/epoch-billing-1"
   @at "2026-12-24T00:00:00.000Z"

@@ -11,7 +11,7 @@ prompt =
     "Session Provider hello proof). Reply with one short sentence beginning " <>
     "with the word HELLO confirming that you received this message. Do not use any tools."
 
-case OmegaHost.SessionProvider.hello(prompt, timeout_ms: 600_000) do
+case CosmoHost.SessionProvider.hello(prompt, timeout_ms: 600_000) do
   {:ok, result} ->
     events = result.events |> List.wrap()
 

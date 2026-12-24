@@ -1,9 +1,9 @@
-defmodule OmegaHost.Cognitiveos.RuntimeIntegrationTest do
+defmodule CosmoHost.Cognitiveos.RuntimeIntegrationTest do
   @moduledoc """
   W5 end-to-end proof: a real phase node is driven through the
-  host's actual phase machine (`OmegaHost.Continuum.Machine`,
-  running in its real `OmegaHost.Continuum.Node` process) by a
-  driver wrapper (`OmegaHost.Cognitiveos.Runtime`) whose plane legs
+  host's actual phase machine (`CosmoHost.Continuum.Machine`,
+  running in its real `CosmoHost.Continuum.Node` process) by a
+  driver wrapper (`CosmoHost.Cognitiveos.Runtime`) whose plane legs
   are injected — the estate test env disables the ledger and flow
   (config/test.exs), so the injected driver mirrors
   `Driver.transition/2`'s discipline (LAND evidence precheck →
@@ -16,8 +16,8 @@ defmodule OmegaHost.Cognitiveos.RuntimeIntegrationTest do
   """
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Cognitiveos.{Canonical, Runtime, Store}
-  alias OmegaHost.Continuum.{Machine, Node}
+  alias CosmoHost.Cognitiveos.{Canonical, Runtime, Store}
+  alias CosmoHost.Continuum.{Machine, Node}
 
   @graph "w5e2e"
 

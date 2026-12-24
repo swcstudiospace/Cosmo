@@ -66,7 +66,7 @@ fn panic_probe() -> (Atom, String) {
     }
 }
 
-rustler::init!("Elixir.OmegaHost.Native");
+rustler::init!("Elixir.CosmoHost.Native");
 
 #[cfg(test)]
 mod tests {

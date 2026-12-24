@@ -1,8 +1,8 @@
-defmodule OmegaHost.ForgeTest do
+defmodule CosmoHost.ForgeTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Forge
-  alias OmegaHost.Forge.Registry
+  alias CosmoHost.Forge
+  alias CosmoHost.Forge.Registry
 
   @valid_job %{
     "kind" => "tool",

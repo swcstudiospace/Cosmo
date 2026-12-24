@@ -1,4 +1,4 @@
-defmodule OmegaHost.Connections.TransportTest do
+defmodule CosmoHost.Connections.TransportTest do
   @moduledoc """
   Parser tests for the five transports (Wave 4), against fixtures
   captured from the systems' real outputs on the estate host on
@@ -10,7 +10,7 @@ defmodule OmegaHost.Connections.TransportTest do
 
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Connections.{Core, Realm, Substrate, Swarm, Ultrathink}
+  alias CosmoHost.Connections.{Core, Realm, Substrate, Swarm, Ultrathink}
 
   test "core: parses the registry validation verdict" do
     out = """

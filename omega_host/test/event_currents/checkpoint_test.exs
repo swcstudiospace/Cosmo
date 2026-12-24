@@ -1,4 +1,4 @@
-defmodule OmegaHost.EventCurrents.CheckpointTest do
+defmodule CosmoHost.EventCurrents.CheckpointTest do
   @moduledoc """
   The checkpoint verifier's pure core and the three-layer LAND guard
   it feeds (design §4): the verifier — not the consumer — writes the
@@ -12,9 +12,9 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Continuum.Machine
-  alias OmegaHost.EventCurrents.Checkpoint
-  alias OmegaHost.Learning.LandGuard
+  alias CosmoHost.Continuum.Machine
+  alias CosmoHost.EventCurrents.Checkpoint
+  alias CosmoHost.Learning.LandGuard
 
   @node "event-currents/orders/epoch-billing-1"
   @at "2026-12-24T00:00:00.000Z"
@@ -179,7 +179,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
     assert attrs["scorer_kind"] == "verifier"
     assert attrs["scorer_id"] == "event-currents.checkpoint-verifier"
     assert attrs["verdict"] == "pass"
-    assert {:ok, validated} = OmegaHost.Learning.Outcome.validate(attrs)
+    assert {:ok, validated} = CosmoHost.Learning.Outcome.validate(attrs)
     assert validated["score"] == 1.0
   end
 
@@ -495,12 +495,12 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   end
 
   test "round-3 F-8/F-9: '@'/'=' segments rejected; binary sequences rejected at registry insert like verify" do
-    refute OmegaHost.EventCurrents.Registry.valid_segment?("x@consumer_seq=9")
-    refute OmegaHost.EventCurrents.Registry.valid_segment?("a=b")
-    assert OmegaHost.EventCurrents.Registry.valid_segment?("billing-1")
+    refute CosmoHost.EventCurrents.Registry.valid_segment?("x@consumer_seq=9")
+    refute CosmoHost.EventCurrents.Registry.valid_segment?("a=b")
+    assert CosmoHost.EventCurrents.Registry.valid_segment?("billing-1")
 
     row =
-      OmegaHost.EventCurrents.Registry.checkpoint_row(%{
+      CosmoHost.EventCurrents.Registry.checkpoint_row(%{
         "epoch_node_id" => @node,
         "subscription" => "sub-billing",
         "stream_seq" => "100",
@@ -508,15 +508,15 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
         "receipt_id" => "r-bin"
       })
 
-    assert {:error, {:invalid_integer, :stream_seq}} = OmegaHost.EventCurrents.Registry.insert_checkpoint(row)
+    assert {:error, {:invalid_integer, :stream_seq}} = CosmoHost.EventCurrents.Registry.insert_checkpoint(row)
     assert {:error, {:invalid_integer, :consumer_seq}} =
-             OmegaHost.EventCurrents.Registry.insert_checkpoint(%{row | "stream_seq" => 500, "consumer_seq" => "100"})
+             CosmoHost.EventCurrents.Registry.insert_checkpoint(%{row | "stream_seq" => 500, "consumer_seq" => "100"})
 
     # F-10: a direct Driver LAND for a currents epoch without a bound
     # checkpoint is refused (Ledger disabled in this suite) before
     # the node is touched.
     assert {:refused, why} =
-             OmegaHost.Continuum.Driver.transition(@node, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/r-bin"})
+             CosmoHost.Continuum.Driver.transition(@node, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/r-bin"})
 
     assert why =~ "no proven checkpoint bound"
     assert Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => "100", "consumer_seq" => 100}}))["verdict"] == "fail"
@@ -539,7 +539,7 @@ defmodule OmegaHost.EventCurrents.CheckpointTest do
   end
 
   test "round-1 F-1/F-3: a seeded-but-unlanded row is never a proven predecessor; caller funs are not live credentials" do
-    alias OmegaHost.EventCurrents.Registry
+    alias CosmoHost.EventCurrents.Registry
 
     row = %{
       "epoch_node_id" => "event-currents/orders-r1f1/epoch-consumerx-1",

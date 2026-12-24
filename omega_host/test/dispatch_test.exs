@@ -1,4 +1,4 @@
-defmodule OmegaHost.DispatchTest do
+defmodule CosmoHost.DispatchTest do
   @moduledoc """
   The Session Provider origination seam (W3): the XML hooks port
   is pinned against reference vectors produced by the provider's
@@ -8,7 +8,7 @@ defmodule OmegaHost.DispatchTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Dispatch
+  alias CosmoHost.Dispatch
 
   @meta %{
     "dispatch_id" => "dsp-0123456789ab",

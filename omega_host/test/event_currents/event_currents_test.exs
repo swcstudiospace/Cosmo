@@ -1,4 +1,4 @@
-defmodule OmegaHost.EventCurrentsTest do
+defmodule CosmoHost.EventCurrentsTest do
   @moduledoc """
   The Event Currents facade + registry (design §1.1, §3, §5):
   graph-per-stream identity, node constructors, the only-epochs-land
@@ -8,9 +8,9 @@ defmodule OmegaHost.EventCurrentsTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Continuum.Machine
-  alias OmegaHost.EventCurrents
-  alias OmegaHost.EventCurrents.{Checkpoint, Registry}
+  alias CosmoHost.Continuum.Machine
+  alias CosmoHost.EventCurrents
+  alias CosmoHost.EventCurrents.{Checkpoint, Registry}
 
   @stream "orders"
   @epoch "event-currents/orders/epoch-billing-1"

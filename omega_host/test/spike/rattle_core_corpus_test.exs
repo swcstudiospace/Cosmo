@@ -1,4 +1,4 @@
-defmodule OmegaHost.Spike.RattleCoreCorpusTest do
+defmodule CosmoHost.Spike.RattleCoreCorpusTest do
   @moduledoc """
   SPIKE — Learning Continuum Wave 7 (Rattle verified core, gated
   spike). NOT a production path: nothing in `lib/` calls this.
@@ -22,9 +22,9 @@ defmodule OmegaHost.Spike.RattleCoreCorpusTest do
 
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Continuum.Machine
-  alias OmegaHost.Forge.Verifier
-  alias OmegaHost.Learning.{LandGuard, Outcome}
+  alias CosmoHost.Continuum.Machine
+  alias CosmoHost.Forge.Verifier
+  alias CosmoHost.Learning.{LandGuard, Outcome}
 
   defp corpus(name) do
     :omega_host

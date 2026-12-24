@@ -1,7 +1,7 @@
-defmodule OmegaHost.Continuum.MachineTest do
+defmodule CosmoHost.Continuum.MachineTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Continuum.Machine
+  alias CosmoHost.Continuum.Machine
 
   @node "test-graph/node-1"
   @ref "ledger://receipts/rcpt-test-1"

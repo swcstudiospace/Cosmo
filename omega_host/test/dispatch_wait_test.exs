@@ -1,7 +1,7 @@
-defmodule OmegaHost.DispatchWaitTest do
+defmodule CosmoHost.DispatchWaitTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.DispatchWait
+  alias CosmoHost.DispatchWait
 
   test "classify: the bridge's dispatch states map to the wait's phases" do
     assert DispatchWait.classify(%{"status" => "QUEUED", "claimed_by" => ""}) == :queued

@@ -1,4 +1,4 @@
-defmodule OmegaHost.Connections.UltrathinkKeyTest do
+defmodule CosmoHost.Connections.UltrathinkKeyTest do
   @moduledoc """
   The connector key must reach curl without ever being a command-line
   argument: `sudo` logs arguments to the system journal and `/proc`
@@ -10,8 +10,8 @@ defmodule OmegaHost.Connections.UltrathinkKeyTest do
   # Rewrites PATH and application env, both global.
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Connections
-  alias OmegaHost.Connections.Ultrathink
+  alias CosmoHost.Connections
+  alias CosmoHost.Connections.Ultrathink
 
   @key "test-only-connector-key-0123456789abcdef"
 

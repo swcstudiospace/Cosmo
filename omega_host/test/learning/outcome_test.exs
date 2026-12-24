@@ -1,7 +1,7 @@
-defmodule OmegaHost.Learning.OutcomeTest do
+defmodule CosmoHost.Learning.OutcomeTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Learning.Outcome
+  alias CosmoHost.Learning.Outcome
 
   defp outcome(overrides) do
     Map.merge(

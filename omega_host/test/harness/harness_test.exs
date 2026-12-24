@@ -1,7 +1,7 @@
-defmodule OmegaHost.HarnessTest do
+defmodule CosmoHost.HarnessTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Harness
+  alias CosmoHost.Harness
 
   # The ledger is disabled in the test env (config/test.exs): these
   # tests pin the harness's refusal logic that must hold before any

@@ -1,4 +1,4 @@
-defmodule OmegaHost.Connections.ExecTest do
+defmodule CosmoHost.Connections.ExecTest do
   @moduledoc """
   Pins the positional-parameter contract of `Exec.shell/3`: `:args`
   values arrive as `"$1"`, `"$2"`, ... and nothing shifts for callers
@@ -9,7 +9,7 @@ defmodule OmegaHost.Connections.ExecTest do
 
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Connections.Exec
+  alias CosmoHost.Connections.Exec
 
   test "without :args, $0 is sh and $1 is empty, as for any sh -c call" do
     assert {:ok, "sh||\n"} =

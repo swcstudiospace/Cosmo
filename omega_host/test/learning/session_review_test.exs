@@ -1,7 +1,7 @@
-defmodule OmegaHost.Learning.SessionReviewTest do
+defmodule CosmoHost.Learning.SessionReviewTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Learning.{ContentPolicy, SessionReview}
+  alias CosmoHost.Learning.{ContentPolicy, SessionReview}
 
   defp episode(overrides \\ %{}) do
     Map.merge(
@@ -40,7 +40,7 @@ defmodule OmegaHost.Learning.SessionReviewTest do
     assert job["kind"] == "skill"
     assert job["name"] == "omega-python"
     assert job["answers_gap"] == "session-review:lc-test-episode"
-    assert {:ok, _} = OmegaHost.Forge.Spec.validate_job(job)
+    assert {:ok, _} = CosmoHost.Forge.Spec.validate_job(job)
   end
 
   test "decide: a failed episode with no skill loaded proposes no skill — the failure is tool-side" do
@@ -71,7 +71,7 @@ defmodule OmegaHost.Learning.SessionReviewTest do
     assert job["name"] == "forge-trial-procedure"
     outline = job["contract"]["body_outline"]
     assert Enum.any?(outline, &String.contains?(&1, "runner.sanity_check"))
-    assert {:ok, _} = OmegaHost.Forge.Spec.validate_job(job)
+    assert {:ok, _} = CosmoHost.Forge.Spec.validate_job(job)
   end
 
   test "decide: a passing episode that loaded a skill proposes nothing — efficacy data only" do

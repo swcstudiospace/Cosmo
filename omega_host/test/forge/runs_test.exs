@@ -1,7 +1,7 @@
-defmodule OmegaHost.Forge.RunsTest do
+defmodule CosmoHost.Forge.RunsTest do
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Forge.Runs
+  alias CosmoHost.Forge.Runs
 
   defp run(verdict, value) do
     {:ok, run} =

@@ -1,7 +1,7 @@
-defmodule OmegaHost.SkillsTest do
+defmodule CosmoHost.SkillsTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Skills
+  alias CosmoHost.Skills
 
   # Skills are carried as data (keep-list D1–D6): the manifest must
   # exist, every pack must be present, and a load must return bytes
@@ -379,7 +379,7 @@ defmodule OmegaHost.SkillsTest do
     id = "lc-skills-twin-#{:os.system_time(:millisecond)}"
 
     assert {:ok, _ep} =
-             OmegaHost.Learning.open_episode(%{
+             CosmoHost.Learning.open_episode(%{
                "episode_id" => id,
                "task_class" => "other",
                "surface" => "test",
@@ -396,7 +396,7 @@ defmodule OmegaHost.SkillsTest do
              Skills.read("commands/commands", id)
 
     assert {:ok, %{"entry" => %{"id" => "core/rust"}}} = Skills.read("core/rust", id)
-    assert {:ok, result} = OmegaHost.Learning.close_episode(id)
+    assert {:ok, result} = CosmoHost.Learning.close_episode(id)
     tools = Enum.map(result["episode"]["invocations"], & &1["tool"])
 
     assert "skill:core/verification-receipts" in tools

@@ -188,3 +188,7 @@ Phase 103 (Ultrathink integration and cleanup) is integrated in wiring order (PR
 ## Agent Tasks Harness wave-phases (Phases 123–202) — recorded 2026-12-18
 
 Additive registration under the owner's ruling of 2026-12-18: the literal ~80 wave-phases of the Agent Tasks Harness programme (Agent Tasks Space task 14) now have phase directories under `.planning/phases/`: Waves 1–75 → Phases 123–197, Wave 222 → Phase 198, and the four owner-named gaps from the original SOTA commission → Phases 199–202. Each directory carries its wave's recorded prompt (PLAN) and its status at recording (SUMMARY). Status at recording: 74 of 76 legacy waves landed; Waves 74–75 at gate (console train PRs #135/#138/#141). This section is appended only — the v21 frontmatter and history above are unchanged.
+
+## Cosmo True Form (2026-12-24)
+
+Full-depth Cosmo-native rename programme commissioned by the owner. W1 (census + priced rename map R1–R11, Muse-side at `~/workspace/programmes/cosmo-true-form/w1/`: census.md, rename-map.md, docs-gap.md, supercompute-explainer.md) complete @ `4fd7e876`. W2 in progress: PR1 modules-only rename (`OmegaHost`→`CosmoHost`, `OmegaHostWeb`→`CosmoHostWeb`; directory and OTP app unchanged), PR2 NIF rename (`omega_native`→`cosmo_native`), PR3 app+directory rename prepared as a held draft — production relaunch from `cosmo_host/` is coordinator-gated and has NOT been executed. Record: `.planning/phases/cosmo-true-form/SUMMARY.md`.

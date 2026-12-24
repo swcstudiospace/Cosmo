@@ -1,15 +1,15 @@
 # W2 supervision proof — run against the booted application:
 #   mix run scripts/supervision_proof.exs
 #
-# Kills OmegaHost.LoadWorker while 50 concurrent callers hammer it, then
+# Kills CosmoHost.LoadWorker while 50 concurrent callers hammer it, then
 # verifies: the supervisor raised it (new pid), a post-restart hammer
 # succeeds in full, and the endpoint still answers /health through the
 # real router. Calls inside the restart window itself may fail (the name
 # is briefly unregistered) — that count is reported, not asserted.
 
-worker = OmegaHost.LoadWorker
+worker = CosmoHost.LoadWorker
 pid1 = Process.whereis(worker)
-ticks1 = OmegaHost.LoadWorker.ticks()
+ticks1 = CosmoHost.LoadWorker.ticks()
 
 hammer = fn callers, calls_each ->
   1..callers
@@ -17,7 +17,7 @@ hammer = fn callers, calls_each ->
     Task.async(fn ->
       Enum.count(1..calls_each, fn _ ->
         try do
-          OmegaHost.LoadWorker.ticks()
+          CosmoHost.LoadWorker.ticks()
           true
         catch
           :exit, _ -> false
@@ -50,11 +50,11 @@ end
 pid2 = wait.(wait, System.monotonic_time(:millisecond) + 5_000)
 post_restart_successes = hammer.(25, 40)
 Process.sleep(120)
-ticks2 = OmegaHost.LoadWorker.ticks()
+ticks2 = CosmoHost.LoadWorker.ticks()
 
 conn =
   Plug.Test.conn(:get, "/health")
-  |> OmegaHostWeb.Endpoint.call(OmegaHostWeb.Endpoint.init([]))
+  |> CosmoHostWeb.Endpoint.call(CosmoHostWeb.Endpoint.init([]))
 
 IO.puts(
   Jason.encode!(%{

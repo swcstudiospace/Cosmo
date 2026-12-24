@@ -1,4 +1,4 @@
-defmodule OmegaHost.Cognitiveos.C8C9C10Test do
+defmodule CosmoHost.Cognitiveos.C8C9C10Test do
   @moduledoc """
   C8 [PROPOSED] — measure correctness: recomputation of C, H_micro
   and Neff_micro from a recorded snapshot's weights under §6.1
@@ -12,7 +12,7 @@ defmodule OmegaHost.Cognitiveos.C8C9C10Test do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Cognitiveos.{Canonical, Kernel, Store}
+  alias CosmoHost.Cognitiveos.{Canonical, Kernel, Store}
 
   defp prov(id), do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => "receipt"}
 

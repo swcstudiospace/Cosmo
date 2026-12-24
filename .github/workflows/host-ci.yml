@@ -4,7 +4,7 @@ name: host-ci
 #
 # This is exactly how the host is verified on the estate server:
 # `mix test` and `cargo test` run in the host tree, nothing else
-# (see OmegaHost.KeptTools qua_gates_run). It exists because, until the
+# (see CosmoHost.KeptTools qua_gates_run). It exists because, until the
 # Python shelving (2026-12-23), every CI gate on this repo served the
 # Python build and no job ran the host suite at all.
 #

@@ -1,4 +1,4 @@
-defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
+defmodule CosmoHost.Cognitiveos.C1C2DeterminismTest do
   @moduledoc """
   C1 [PROPOSED] — update determinism: replaying snapshot 0 and every
   accrual batch in recorded order through §4.1 reproduces every
@@ -11,7 +11,7 @@ defmodule OmegaHost.Cognitiveos.C1C2DeterminismTest do
   """
   use ExUnit.Case, async: true
 
-  alias OmegaHost.Cognitiveos.{Canonical, Kernel, Store}
+  alias CosmoHost.Cognitiveos.{Canonical, Kernel, Store}
 
   defp prov(id), do: %{"hash" => Canonical.hash_raw(id), "id" => id, "kind" => "receipt"}
 

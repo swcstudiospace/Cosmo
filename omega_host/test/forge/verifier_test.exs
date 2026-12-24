@@ -1,7 +1,7 @@
-defmodule OmegaHost.Forge.VerifierTest do
+defmodule CosmoHost.Forge.VerifierTest do
   use ExUnit.Case, async: false
 
-  alias OmegaHost.Forge.Verifier
+  alias CosmoHost.Forge.Verifier
 
   @tool_job %{
     "kind" => "tool",
