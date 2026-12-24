@@ -92,6 +92,69 @@ defmodule Mix.Tasks.Qr.BundleTest do
     refute File.exists?(Path.join(out, "qr-level-01-level/concepts/a.json"))
   end
 
+  test "attributed/pre-wrapped sections are kept and variant companion spellings survive delink",
+       %{source: source, out: out} do
+    level =
+      ~s|<level ordinal="1">See [a](./concepts/a.json) [b](concepts/../concepts/a.json) [c](../qr-level-01-level/concepts/a.json) [d](gone.md)</level>|
+
+    put(
+      source,
+      "levels/01-level/LEVEL.json",
+      Jason.encode!(%{
+        "body" => %{"level" => level, "overview" => ~s|<overview stage="seed">hi</overview>|}
+      })
+    )
+
+    run(source, out)
+    doc = Jason.decode!(File.read!(Path.join(out, "qr-level-01-level/SKILL.json")))
+
+    assert doc["body"]["level"] == level
+    assert doc["body"]["overview"] == ~s|<overview stage="seed">hi</overview>|
+    assert doc["body"]["level"] =~ "](./concepts/a.json)"
+    assert doc["body"]["level"] =~ "](concepts/../concepts/a.json)"
+    assert doc["body"]["level"] =~ "](../qr-level-01-level/concepts/a.json)"
+    refute doc["body"]["level"] =~ "](gone.md)"
+    assert doc["body"]["level"] =~ "] (gone.md)"
+  end
+
+  test "a stale path escaping out through a symlink is refused before anything is touched",
+       %{source: source, out: out} do
+    run(source, out)
+    tmp = Path.dirname(out)
+    outside = Path.join(tmp, "outside")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "stale.json"), "secret")
+    File.ln_s!(outside, Path.join(out, "linkdir"))
+
+    manifest_path = Path.join(out, "BUNDLE-MANIFEST.json")
+    manifest = Jason.decode!(File.read!(manifest_path))
+
+    tampered =
+      Map.put(manifest, "files", manifest["files"] ++ [%{"path" => "linkdir/stale.json"}])
+
+    File.write!(manifest_path, Jason.encode!(tampered))
+    manifest_before = File.read!(manifest_path)
+    File.rm!(Path.join(source, "levels/01-level/concepts/a.json"))
+
+    assert_raise Mix.Error, ~r/escapes output dir/, fn -> run(source, out) end
+    assert File.read!(Path.join(outside, "stale.json")) == "secret"
+    assert File.read!(manifest_path) == manifest_before
+    assert File.exists?(Path.join(out, "qr-level-01-level/concepts/a.json"))
+  end
+
+  test "a stale path that is now a directory refuses before anything is written",
+       %{source: source, out: out} do
+    run(source, out)
+    manifest_before = File.read!(Path.join(out, "BUNDLE-MANIFEST.json"))
+    stale = Path.join(out, "qr-level-01-level/concepts/a.json")
+    File.rm!(stale)
+    File.mkdir_p!(stale)
+    File.rm!(Path.join(source, "levels/01-level/concepts/a.json"))
+
+    assert_raise Mix.Error, ~r/is a directory/, fn -> run(source, out) end
+    assert File.read!(Path.join(out, "BUNDLE-MANIFEST.json")) == manifest_before
+  end
+
   test "a missing source file or level refuses without writing", %{source: source, out: out} do
     File.rm!(Path.join(source, "meta/provenance.json"))
     assert_raise Mix.Error, ~r/meta\/provenance\.json/, fn -> run(source, out) end

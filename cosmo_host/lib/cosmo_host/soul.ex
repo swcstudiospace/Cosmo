@@ -5,12 +5,34 @@ defmodule CosmoHost.Soul do
 
   The file is read at compile time and declared as an external resource,
   so editing it recompiles this module. Nothing is read at runtime.
+
+  Build-context guard: compilation requires the repository-root layout
+  (`../../../SOUL.md` from this file). A build that copies only
+  `cosmo_host/` — or finds a stray file at that relative path — fails
+  here with an explicit error instead of silently compiling the wrong
+  (or no) text; copy the whole repository, not just `cosmo_host/`.
   """
 
   @path Path.expand("../../../SOUL.md", __DIR__)
   @external_resource @path
 
-  @text File.read!(@path)
+  @text (case File.read(@path) do
+           {:ok, text} ->
+             unless String.starts_with?(text, "# Cosmo\n") and
+                      String.contains?(text, "## The 21 foundation modules") do
+               raise "CosmoHost.Soul: #{@path} does not look like the repo-root SOUL.md " <>
+                       "(missing '# Cosmo' heading / foundation-modules section); " <>
+                       "refusing to compile a stray file — build from the full repository checkout"
+             end
+
+             text
+
+           {:error, reason} ->
+             raise "CosmoHost.Soul: cannot read repo-root SOUL.md at #{@path} " <>
+                     "(#{:file.format_error(reason)}); compilation requires the full " <>
+                     "repository checkout, not only cosmo_host/"
+         end)
+
   @sha256 :sha256 |> :crypto.hash(@text) |> Base.encode16(case: :lower)
 
   @doc "The full text of `SOUL.md`."

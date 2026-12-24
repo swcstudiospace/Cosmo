@@ -27,6 +27,11 @@ defmodule CosmoHost.SoulTest do
     21-applied-scientific-programming
   )
 
+  test "compiled text is exactly the repo-root SOUL.md, not a stray file" do
+    repo_soul = Path.expand("../../SOUL.md", __DIR__)
+    assert File.read!(repo_soul) == Soul.text()
+  end
+
   test "is non-empty and under 24 KB" do
     assert String.trim(Soul.text()) != ""
     assert byte_size(Soul.text()) < 24 * 1024

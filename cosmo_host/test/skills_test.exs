@@ -406,6 +406,26 @@ defmodule CosmoHost.SkillsTest do
     refute "skill:verification-receipts" in tools
   end
 
+  test "quantum-rainforest skills load as data but record no invocation" do
+    id = "qr-noninvocable-#{:os.system_time(:millisecond)}"
+
+    assert {:ok, _ep} =
+             CosmoHost.Learning.open_episode(%{
+               "episode_id" => id,
+               "task_class" => "other",
+               "surface" => "test",
+               "principal" => "test"
+             })
+
+    assert {:ok, %{"entry" => %{"pack" => "quantum-rainforest"}}} =
+             Skills.read("quantum-rainforest/qr-foundations", id)
+
+    {:ok, result} = CosmoHost.Learning.close_episode(id)
+    tools = Enum.map(result["episode"]["invocations"], & &1["tool"])
+    refute Enum.any?(tools, &String.starts_with?(&1, "skill:qr-"))
+    refute "skill:quantum-rainforest/qr-foundations" in tools
+  end
+
   test "skills.build refuses a symlinked SKILL.json escaping the skills root" do
     tmp = Path.join(System.tmp_dir!(), "omega-host-skills-build-#{:erlang.unique_integer([:positive])}")
     skill_dir = Path.join(tmp, "priv/skills/core/widget")
