@@ -160,7 +160,7 @@ defmodule Mix.Tasks.Qr.BundleTest do
     # local time: lstat mtimes are local NaiveDateTimes.
     File.mkdir!(out <> ".lock")
     old = NaiveDateTime.add(NaiveDateTime.local_now(), -3600, :second)
-    :file.change_time!(out <> ".lock", old)
+    File.change_time!(out <> ".lock", old)
     run(source, out)
     refute File.exists?(out <> ".lock")
 
@@ -170,7 +170,7 @@ defmodule Mix.Tasks.Qr.BundleTest do
     File.mkdir!(out <> ".lock")
     pid = :erlang.system_info(:os_pid)
     File.write!(Path.join(out <> ".lock", "owner"), "#{pid} #{System.os_time(:second)} other-token\n")
-    :file.change_time!(out <> ".lock", old)
+    File.change_time!(out <> ".lock", old)
     assert_raise Mix.Error, ~r/cannot lock/, fn -> run(source, out) end
     assert File.exists?(Path.join(out <> ".lock", "owner"))
     File.rm_rf!(out <> ".lock")

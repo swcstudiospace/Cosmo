@@ -350,7 +350,7 @@ defmodule Mix.Tasks.Qr.Bundle do
     # verbatim: skills.build resolves only markdown and backticked
     # link forms, so quoting them would diverge from the committed
     # pack on every regeneration.
-    Regex.replace(~r/`(\.\.?\/[^`\s]+|\/[^`\s]+)`/, text, fn quoted, target ->
+    Regex.replace(~r/`([^`\s]+)`/, text, fn quoted, target ->
       if dangling?(target, normalized), do: "'" <> target <> "'", else: quoted
     end)
   end
