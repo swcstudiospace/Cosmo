@@ -31,7 +31,7 @@ defmodule CosmoHost.SafeText do
     do: reason |> Atom.to_string() |> sanitize_binary() |> String.slice(0, @max_len)
 
   def reason(%_{} = reason) do
-    if is_struct(reason, Exception) do
+    if match?(%{__exception__: true}, reason) do
       reason |> Exception.message() |> sanitize_binary() |> String.slice(0, @max_len)
     else
       unsafe(reason)

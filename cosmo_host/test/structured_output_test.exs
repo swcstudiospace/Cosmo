@@ -271,6 +271,12 @@ defmodule CosmoHost.StructuredOutputTest do
     assert is_binary(Jason.encode!(%{"error" => reason}))
   end
 
+  test "SafeText keeps exception text and collapses non-exception structs" do
+    assert CosmoHost.SafeText.reason(%RuntimeError{message: "boom"}) == "boom"
+    assert CosmoHost.SafeText.reason(%ArgumentError{message: "bad arg"}) == "bad arg"
+    assert CosmoHost.SafeText.reason(%Date{year: 2024, month: 1, day: 1}) == "tool error"
+  end
+
   test "SafeText keeps safe map error detail and collapses unsafe maps" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) =~ "boom"
     assert CosmoHost.SafeText.reason(%{"pid" => self()}) == "tool error"
