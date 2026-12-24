@@ -7,7 +7,13 @@ defmodule CosmoHost.Agent.Tools do
   alias CosmoHost.Agent.Frame
   alias CosmoHost.Agent.Tools.Builtin
 
-  @type context :: %{session_id: String.t(), turn: pos_integer(), principal: String.t()}
+  @type context :: %{
+          session_id: String.t(),
+          turn: pos_integer(),
+          principal: String.t(),
+          kind: String.t(),
+          depth: non_neg_integer()
+        }
 
   @type tool :: %{
           name: String.t(),
