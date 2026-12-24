@@ -421,3 +421,27 @@ suite **742 passed**. If the stuck set survives this round
 unchanged, the gate is pinned by the ledger defect and the
 disposition belongs to the owner — this seat does not
 self-approve a score-skip.
+
+## ADDENDUM 4 — owner score-skip ruling + merge (2026-12-25)
+
+**Owner ruling (Ove, 2026-12-25 07:47 AEDT, HITL card
+widget-8f55bcaa): score-skip on fully green CI — merge PR #258.
+No 5/5 is claimed anywhere for this PR.**
+
+- Gate state at ruling: four review rounds shepherded; every
+  round's findings fixed with pinning tests; CI host + Bazel
+  fully green on every head (final head 88e16968: cargo 157 lib
+  + 3 bin passed, clippy clean; mix Reports 11 passed, full
+  host suite 742 passed). The score leg stayed pinned at
+  reviewer 3/5 / driver 0/5 because the review ledger carried
+  fixed findings verbatim into the next verdict while raising
+  fresh sets — the ledger defect evidenced in the escalation
+  pack (PR comment 8045885107, w5-gate-escalation.md). The
+  merge proceeds under the owner's ruling, the W1/W2/W4
+  pattern; it is not a 5/5 pass and is not recorded as one.
+- Ruling recorded on the PR: comment 8045935008.
+- **Carried to W7 by name** (genuinely-open minors, hardening
+  class, no blockers): **F-24, F-25, F-26/F-32, F-29, F-33**.
+- The paper_only live-gate ruling (2026-12-25 06:59 AEDT) is
+  wired in this PR and stands as the live default.
+- Paper-first throughout: no live trading, no real funds.
