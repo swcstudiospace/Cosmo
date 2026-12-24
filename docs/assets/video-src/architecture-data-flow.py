@@ -3,6 +3,10 @@
 # CosmoHost dispatch -> kept tool executes -> result returns; in parallel the
 # write path: ledger record to Databend + flow event on JetStream.
 # Palette/layout reuse docs/assets/architecture-system-context.svg + assets/banner.svg.
+# Fonts (not committed — required to reproduce the committed MP4): Inter-Regular.otf,
+# Inter-Bold.otf, Inter-ExtraBold.otf in fonts/ beside this script, or set
+# INTER_FONT_DIR. Download from https://rsms.me/inter/ (or
+# https://github.com/rsms/inter/releases). The script fails loudly if missing.
 import bpy, math, os
 
 FPS = 24
@@ -12,6 +16,17 @@ FONT_DIR = os.environ.get("INTER_FONT_DIR", os.path.join(SCRIPT_DIR, "fonts"))
 FONT = os.path.join(FONT_DIR, "Inter-Regular.otf")
 FONTB = os.path.join(FONT_DIR, "Inter-Bold.otf")
 FONTEB = os.path.join(FONT_DIR, "Inter-ExtraBold.otf")
+
+def _require_fonts():
+    missing = [p for p in (FONT, FONTB, FONTEB) if not os.path.isfile(p)]
+    if missing:
+        raise FileNotFoundError(
+            "Inter fonts not found: " + ", ".join(missing) +
+            ". Download Inter-Regular.otf, Inter-Bold.otf and Inter-ExtraBold.otf "
+            "from https://rsms.me/inter/ (or https://github.com/rsms/inter/releases), "
+            "place them in " + FONT_DIR + " or set INTER_FONT_DIR to their directory.")
+
+_require_fonts()
 
 
 def _lin(r, g, b):
@@ -76,10 +91,10 @@ def text(name, body, x, y, size, color, fontpath=FONT, z=0.25, align='CENTER'):
     o.data.body = body
     o.data.align_x = align; o.data.align_y = 'CENTER'
     o.data.size = size
-    try:
-        o.data.font = bpy.data.fonts.load(fontpath)
-    except Exception:
-        pass
+    if not os.path.isfile(fontpath):
+        raise FileNotFoundError("Inter font not found: " + fontpath +
+            " (see header for download; or set INTER_FONT_DIR)")
+    o.data.font = bpy.data.fonts.load(fontpath)
     o.data.materials.append(mat(name+"_m", color, 1.0))
     return o
 
@@ -151,7 +166,7 @@ text("flow_t", "NATS JetStream — the flow", 2.95, -1.83, 0.30, WHITE, FONTB)
 text("flow_s", "flow event · CONTINUUM_MACHINES", 2.95, -2.43, 0.20, MUTED)
 line("w1", -0.95, ROW-0.8, -0.95, -1.35, TEAL, 0.05)
 line("w2", 0.6, ROW-0.8, 2.2, -1.35, VIOLET, 0.05)
-text("wlabel", "write path — in parallel: ledger insert, then flow publish", 1.0, -3.35, 0.26, WHITE, FONTB)
+text("wlabel", "write path — ledger insert, then flow publish", 1.0, -3.35, 0.26, WHITE, FONTB)
 text("caption", "Databend is the ledger; JetStream is the flow — the plane is never a synchronous row-store", 0, -4.15, 0.24, MUTED)
 text("footer", "COSMO · Spectrum Web Co", 8.1, -4.95, 0.22, MUTED, FONTB)
 
@@ -176,10 +191,11 @@ move(p1, [(1, (-7.55, ROW, 0.6)), (95, (-7.55, ROW, 0.6)), (144, (-4.35, ROW, 0.
           (300, (2.95, ROW, 0.6)), (330, (6.9, ROW, 0.6)),
           (395, (6.9, ROW, 0.6)), (420, (6.9, 1.05, 0.6)), (480, (-7.55, 1.05, 0.6)),
           (505, (-7.55, ROW, 0.6)), (600, (-7.55, ROW, 0.6))])
+# Sequential per SPEC §6: ledger lands (360) before flow departs (360-385).
 p2 = packet("ledger_packet", TEAL, 0.15)
-move(p2, [(1, (-0.95, ROW, 0.6)), (335, (-0.95, ROW, 0.6)), (384, (-0.95, -2.15, 0.6)), (600, (-0.95, -2.15, 0.6))])
+move(p2, [(1, (-0.95, ROW, 0.6)), (335, (-0.95, ROW, 0.6)), (360, (-0.95, -2.15, 0.6)), (600, (-0.95, -2.15, 0.6))])
 p3 = packet("flow_packet", VIOLET, 0.15)
-move(p3, [(1, (-0.95, ROW, 0.6)), (335, (-0.95, ROW, 0.6)), (384, (2.95, -2.15, 0.6)), (600, (2.95, -2.15, 0.6))])
+move(p3, [(1, (-0.95, ROW, 0.6)), (360, (-0.95, ROW, 0.6)), (385, (2.95, -2.15, 0.6)), (600, (2.95, -2.15, 0.6))])
 
 # intro title card (slides up, frames 60-84)
 intro = []

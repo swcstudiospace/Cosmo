@@ -4,6 +4,10 @@
 # proposed -ACTIVATE-> active -GATE-> gated -GATE_APPROVE-> active -HOLD-> held
 # -RESUME-> active (recorded origin) -LAND-> landed (evidence-guarded).
 # Palette/layout reuse docs/assets/graph-phase-continuum-phase-graph.svg.
+# Fonts (not committed — required to reproduce the committed MP4): Inter-Regular.otf,
+# Inter-Bold.otf, Inter-ExtraBold.otf in fonts/ beside this script, or set
+# INTER_FONT_DIR. Download from https://rsms.me/inter/ (or
+# https://github.com/rsms/inter/releases). The script fails loudly if missing.
 import bpy, math, os
 
 FPS = 24
@@ -13,6 +17,17 @@ FONT_DIR = os.environ.get("INTER_FONT_DIR", os.path.join(SCRIPT_DIR, "fonts"))
 FONT = os.path.join(FONT_DIR, "Inter-Regular.otf")
 FONTB = os.path.join(FONT_DIR, "Inter-Bold.otf")
 FONTEB = os.path.join(FONT_DIR, "Inter-ExtraBold.otf")
+
+def _require_fonts():
+    missing = [p for p in (FONT, FONTB, FONTEB) if not os.path.isfile(p)]
+    if missing:
+        raise FileNotFoundError(
+            "Inter fonts not found: " + ", ".join(missing) +
+            ". Download Inter-Regular.otf, Inter-Bold.otf and Inter-ExtraBold.otf "
+            "from https://rsms.me/inter/ (or https://github.com/rsms/inter/releases), "
+            "place them in " + FONT_DIR + " or set INTER_FONT_DIR to their directory.")
+
+_require_fonts()
 
 
 def _lin(r, g, b):
@@ -77,10 +92,10 @@ def text(name, body, x, y, size, color, fontpath=FONT, z=0.25):
     o.data.body = body
     o.data.align_x = 'CENTER'; o.data.align_y = 'CENTER'
     o.data.size = size
-    try:
-        o.data.font = bpy.data.fonts.load(fontpath)
-    except Exception:
-        pass
+    if not os.path.isfile(fontpath):
+        raise FileNotFoundError("Inter font not found: " + fontpath +
+            " (see header for download; or set INTER_FONT_DIR)")
+    o.data.font = bpy.data.fonts.load(fontpath)
     o.data.materials.append(mat(name+"_m", color, 1.0))
     return o
 
