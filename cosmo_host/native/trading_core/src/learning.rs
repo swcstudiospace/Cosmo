@@ -530,23 +530,42 @@ impl LessonLedger {
         newly
     }
 
-    /// Capture one run into this ledger: clearing receipts in the
-    /// run supersede earlier lessons first, then the run's halt
-    /// lessons are recorded atomically. This is the composition a
-    /// session driver should use — `capture_from_receipts` alone
-    /// is the pure conversion, without ledger effects.
+    /// Capture one run into this ledger, in receipt order. The
+    /// batch is atomic: every lesson it would record is validated
+    /// before any ledger effect, so an invalid batch changes
+    /// nothing — no supersessions, no inserts. Effects then apply
+    /// in the order the receipts occurred: a clearing receipt
+    /// supersedes lessons recorded before it (in earlier runs or
+    /// earlier in this batch); a halt recorded after its clearing
+    /// is live, and a halt whose lesson was superseded earlier
+    /// REVIVES — the fault recurred after the clear. This is the
+    /// composition a session driver should use —
+    /// `capture_from_receipts` alone is the pure conversion,
+    /// without ledger effects.
     pub fn capture_into(
         &mut self,
         receipts: &[HaltReceipt],
         run_id: &str,
         data_hash: &str,
     ) -> Result<usize, String> {
-        for receipt in receipts {
-            self.apply_clearing(receipt);
-        }
         let lessons = capture_from_receipts(receipts, run_id, data_hash);
+        for lesson in &lessons {
+            validate_lesson(lesson)?;
+        }
         let count = lessons.len();
-        self.record_all(lessons)?;
+        for receipt in receipts {
+            if is_clearing_receipt(receipt.kind) {
+                self.apply_clearing(receipt);
+                continue;
+            }
+            for lesson in capture_from_receipts(std::slice::from_ref(receipt), run_id, data_hash) {
+                if self.superseded.remove(&lesson.lesson_id) {
+                    // Revived: this halt recurred after its clear.
+                } else if !self.lessons.iter().any(|l| l.lesson_id == lesson.lesson_id) {
+                    self.lessons.push(lesson);
+                }
+            }
+        }
         Ok(count)
     }
 
@@ -599,6 +618,21 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
     if !lesson.id_is_intact() {
         return Err(format!(
             "lesson {}: id does not match its content",
+            lesson.lesson_id
+        ));
+    }
+    // Verify is not weaker than record: a lesson citing no halt
+    // receipt has no halt to bind to, whatever else it cites.
+    // (With empty refs every loop below would no-op and the
+    // lesson would verify against nothing.)
+    if !lesson
+        .evidence
+        .receipt_refs
+        .iter()
+        .any(|r| r.starts_with("halt_receipt:"))
+    {
+        return Err(format!(
+            "lesson {}: cites no halt_receipt ref — nothing to verify against",
             lesson.lesson_id
         ));
     }
@@ -702,6 +736,29 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
                 }
             }
         }
+    }
+    // Exact-source reproduction: at least one cited receipt must
+    // deterministically reproduce this lesson in full — every
+    // field, via the same capture path that minted it. The checks
+    // above bind regime, instrument, observation and timestamp;
+    // this binds the remaining fields (hypothesis, action,
+    // outcome, confidence, expiry, evidence) to the receipt's
+    // deterministic lesson shape, so no field can be rewritten
+    // while riding on a real receipt's identity.
+    let reproduced = cited.iter().any(|receipt| {
+        capture_from_receipts(
+            std::slice::from_ref(*receipt),
+            source.run_id,
+            source.data_hash,
+        )
+        .first()
+            == Some(lesson)
+    });
+    if !reproduced {
+        return Err(format!(
+            "lesson {}: no cited halt receipt reproduces this lesson exactly (full content binding)",
+            lesson.lesson_id
+        ));
     }
     // Event refs must belong to a cited receipt's own lesson
     // candidate — not merely to some candidate in the run.
@@ -1559,5 +1616,199 @@ mod tests {
         other[0].detail = "different detail".to_string();
         let c = capture_from_receipts(&other, "run-x", "hash-x");
         assert_ne!(a[0].lesson_id, c[0].lesson_id);
+    }
+
+    #[test]
+    fn fix2_f2_verify_rejects_lesson_citing_no_halt_receipt() {
+        let (trained, receipts) = trained_ledger();
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        // No refs at all: every binding loop would no-op, so verify
+        // must refuse outright (record refuses this too).
+        let mut no_refs = trained.lessons()[0].clone();
+        no_refs.evidence.receipt_refs = vec![];
+        reid(&mut no_refs);
+        assert!(verify_lesson(&no_refs, &source).is_err());
+        // Event refs only — even genuine candidate event ids: with
+        // no cited halt receipt there is no candidate to belong to.
+        let mut event_only = trained.lessons()[0].clone();
+        let real_event = event_only
+            .evidence
+            .receipt_refs
+            .iter()
+            .find(|r| r.starts_with("event:"))
+            .expect("training lesson cites candidate events")
+            .clone();
+        event_only.evidence.receipt_refs = vec![real_event];
+        reid(&mut event_only);
+        assert!(verify_lesson(&event_only, &source).is_err());
+    }
+
+    #[test]
+    fn fix2_f14_verify_requires_exact_source_reproduction() {
+        let (trained, receipts) = trained_ledger();
+        let source = EvidenceSource {
+            run_id: "run-training-1",
+            data_hash: "datahash-training",
+            receipts: &receipts,
+        };
+        let genuine = trained.lessons()[0].clone();
+        assert!(verify_lesson(&genuine, &source).is_ok());
+        // Observation and recorded_ts (the fields the first binding
+        // round checked) stay genuine; the DETERMINISTIC fields are
+        // rewritten. Only exact-source reproduction can catch these.
+        let mut fab = genuine.clone();
+        fab.hypothesis = "rewritten hypothesis".to_string();
+        reid(&mut fab);
+        assert!(verify_lesson(&fab, &source).is_err());
+        let mut fab = genuine.clone();
+        fab.confidence_bps = 9_999;
+        reid(&mut fab);
+        assert!(verify_lesson(&fab, &source).is_err());
+        let mut fab = genuine.clone();
+        fab.action = "rewritten action".to_string();
+        reid(&mut fab);
+        assert!(verify_lesson(&fab, &source).is_err());
+    }
+
+    #[test]
+    fn fix2_f15_capture_into_respects_receipt_order() {
+        // Halt followed by its clearing in the same run: the lesson
+        // is captured, then superseded — the gate must allow.
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[
+                    w4_receipt(1, HaltKind::MaxDrawdown, None, NOW),
+                    w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 50),
+                ],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(
+            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            GateDecision::Allow
+        );
+        // Clearing followed by the same halt again (identical
+        // receipt content, later in the run's order): the fault
+        // recurred after the clear, so the lesson revives and the
+        // gate blocks again.
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        ledger
+            .capture_into(
+                &[
+                    w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 50),
+                    w4_receipt(1, HaltKind::MaxDrawdown, None, NOW),
+                ],
+                "run-2",
+                "hash-2",
+            )
+            .unwrap();
+        assert!(matches!(
+            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            GateDecision::Block { .. }
+        ));
+        // Same-run revival: halt, clear, then the identical halt
+        // again within ONE batch — the third receipt's lesson is
+        // the first's exact id (same run, same evidence), and it
+        // must come back live, not stay superseded.
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[
+                    w4_receipt(1, HaltKind::MaxDrawdown, None, NOW),
+                    w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 50),
+                    w4_receipt(1, HaltKind::MaxDrawdown, None, NOW),
+                ],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        assert!(matches!(
+            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 60),
+            GateDecision::Block { .. }
+        ));
+    }
+
+    #[test]
+    fn fix2_f17_capture_into_is_atomic_on_an_invalid_batch() {
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW)],
+                "run-1",
+                "hash-1",
+            )
+            .unwrap();
+        // The batch carries a clearing receipt AND a halt whose
+        // lesson is invalid (empty detail -> empty observation).
+        // The whole batch must fail with NO ledger effect: the
+        // existing drawdown lesson must still block.
+        let bad = w4_receipt(9, HaltKind::DailyLoss, None, NOW + 110);
+        let mut bad = bad;
+        bad.detail = String::new();
+        let result = ledger.capture_into(
+            &[w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 100), bad],
+            "run-2",
+            "hash-2",
+        );
+        assert!(result.is_err());
+        assert_eq!(ledger.len(), 1);
+        assert!(matches!(
+            lesson_gate(&ledger, "PLUME", "drawdown", NOW + 200),
+            GateDecision::Block { .. }
+        ));
+    }
+
+    #[test]
+    fn fix2_f4_live_window_boundaries_are_pinned() {
+        let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let mut ledger = LessonLedger::new();
+        ledger
+            .record_all(capture_from_receipts(&book, "run-x", "hash-x"))
+            .unwrap();
+        let lesson = ledger.lessons()[0].clone();
+        // Live at its own recorded instant…
+        assert_eq!(
+            ledger
+                .query("PLUME", Some("daily_loss"), lesson.recorded_ts)
+                .len(),
+            1
+        );
+        // …and expired AT its expiry instant: the window is
+        // [recorded_ts, expires_ts), pinned here so the boundary
+        // convention cannot drift silently.
+        let expires = lesson.expires_ts.expect("captured lessons carry an expiry");
+        assert!(ledger
+            .query("PLUME", Some("daily_loss"), expires)
+            .is_empty());
+        assert_eq!(
+            lesson_gate(&ledger, "PLUME", "daily_loss", expires),
+            GateDecision::Allow
+        );
+    }
+
+    #[test]
+    fn fix2_f7_record_all_deduplicates_within_the_batch() {
+        let book = vec![w4_receipt(1, HaltKind::DailyLoss, None, NOW)];
+        let lesson = capture_from_receipts(&book, "run-x", "hash-x")
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut ledger = LessonLedger::new();
+        ledger.record_all(vec![lesson.clone(), lesson]).unwrap();
+        assert_eq!(ledger.len(), 1);
     }
 }
