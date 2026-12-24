@@ -239,8 +239,13 @@ defmodule CosmoHost.StructuredOutputTest do
     refute Map.has_key?(envelope, "jobs")
   end
 
-  test "SafeText and jsonable sanitize atoms with invalid UTF-8 (values and keys)" do
-    atom = String.to_atom("bad" <> <<0xFF, 0xFE>> <> String.duplicate("t", 600))
+  test "SafeText and jsonable sanitize atoms (values and keys)" do
+    # An atom carrying invalid UTF-8 cannot exist: binary_to_atom/2
+    # rejects invalid UTF-8 (and names over 255 codepoints), so the
+    # atom leg is exercised with a valid long atom instead — the
+    # invalid-UTF-8 legs are covered for binaries in the tests
+    # above and below.
+    atom = String.to_atom("bad" <> String.duplicate("t", 200))
     reason = CosmoHost.SafeText.reason(atom)
     assert String.valid?(reason)
     assert String.length(reason) <= 500
