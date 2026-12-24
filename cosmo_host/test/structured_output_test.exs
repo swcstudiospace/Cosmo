@@ -381,8 +381,8 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason("secret_scan failed") == "secret_scan failed"
     assert CosmoHost.SafeText.reason("credentials expired") == "credentials expired"
     assert CosmoHost.SafeText.reason(%{"detail" => "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart"}) == "tool error"
-    assert CosmoHost.SafeText.reason(%{__struct__: 123, "detail" => "boom"}) == "boom"
-    assert CosmoHost.SafeText.reason([%{__struct__: "nope", "detail" => "boom"}]) == "boom"
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom", __struct__: 123}) == "boom"
+    assert CosmoHost.SafeText.reason([%{"detail" => "boom", __struct__: "nope"}]) == "boom"
   end
 
   test "huge integers keep numeric type in both twins within budget (F-8)" do
