@@ -190,7 +190,7 @@ defmodule CosmoHost.StructuredOutputTest do
     id = fn xml -> Regex.run(~r/dispatch_id="([^"]+)" seq="(\d+)"/, xml) end
     assert id.(a["xml"]) != id.(b["xml"])
     # seq is node-monotonic, not random (F-2).
-    seq = fn xml -> xml |> Regex.run(~r/seq="(\d+)"/) |> List.last() |> String.to_integer() end
+    seq = fn xml -> Regex.run(~r/seq="(\d+)"/, xml) |> List.last() |> String.to_integer() end
     assert seq.(b["xml"]) > seq.(a["xml"])
     refute a["xml"] == b["xml"]
   end
