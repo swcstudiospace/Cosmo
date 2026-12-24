@@ -65,7 +65,10 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   defp non_neg_int?(v), do: is_integer(v) and v >= 0
 
   defp previous_seqs_ok?(nil), do: true
-  defp previous_seqs_ok?(%{} = p), do: non_neg_int?(p["consumer_seq"]) and non_neg_int?(p["stream_seq"])
+
+  defp previous_seqs_ok?(%{} = p),
+    do: non_neg_int?(p["consumer_seq"]) and non_neg_int?(p["stream_seq"])
+
   defp previous_seqs_ok?(_), do: false
 
   # F-35: string keys only at this layer — atom-key maps are
@@ -92,7 +95,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
         {:refused, "[PROPOSED checkpoint monotonicity] sequences must be non-negative integers"}
 
       window_start != 0 ->
-        {:refused, "[PROPOSED checkpoint monotonicity] genesis window start must be 0, got #{inspect(window_start)}"}
+        {:refused,
+         "[PROPOSED checkpoint monotonicity] genesis window start must be 0, got #{inspect(window_start)}"}
 
       true ->
         :ok
@@ -110,11 +114,10 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     cond do
       not (is_integer(window_start) and window_start >= 0 and is_integer(consumer_seq) and
              consumer_seq >= 0 and is_integer(prev_seq) and prev_seq >= 0 and
-             non_neg_int?(previous["stream_seq"])) ->
+               non_neg_int?(previous["stream_seq"])) ->
         {:refused,
          "[PROPOSED checkpoint monotonicity] sequences must be non-negative integers: " <>
            "window_start=#{inspect(window_start)} consumer_seq=#{inspect(consumer_seq)} previous=#{inspect(prev_seq)}"}
-
 
       window_start != prev_seq ->
         {:refused,
@@ -182,10 +185,13 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     observed = if is_map(input["observed"]), do: input["observed"], else: %{}
     window_start = input["window_start"]
     window_end = input["window_end"]
-    gap = if is_integer(window_end) and is_integer(observed["consumer_seq"]), do: window_end - observed["consumer_seq"]
 
+    gap =
+      if is_integer(window_end) and is_integer(observed["consumer_seq"]),
+        do: window_end - observed["consumer_seq"]
+
+    # F-35: monotonicity_check/3 already refuses genesis ws != 0.
     mono =
-      # F-35: monotonicity_check/3 already refuses genesis ws != 0.
       case monotonicity_check(input["previous"], window_start, observed["consumer_seq"]) do
         :ok -> "pass"
         {:refused, _why} -> "fail"
@@ -195,21 +201,23 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       %{
         "name" => "window-bounds",
         "result" =>
-          if(is_integer(window_start) and window_start >= 0 and is_integer(window_end) and
-               window_end >= 0 and window_end >= window_start,
-             do: "pass",
-             else: "fail"
-           )
+          if(
+            is_integer(window_start) and window_start >= 0 and is_integer(window_end) and
+              window_end >= 0 and window_end >= window_start,
+            do: "pass",
+            else: "fail"
+          )
       },
       %{
         "name" => "integer-sequences",
         "result" =>
-          if(non_neg_int?(claimed["stream_seq"]) and non_neg_int?(claimed["consumer_seq"]) and
-               non_neg_int?(observed["stream_seq"]) and non_neg_int?(observed["consumer_seq"]) and
-               previous_seqs_ok?(input["previous"]),
-             do: "pass",
-             else: "fail"
-           )
+          if(
+            non_neg_int?(claimed["stream_seq"]) and non_neg_int?(claimed["consumer_seq"]) and
+              non_neg_int?(observed["stream_seq"]) and non_neg_int?(observed["consumer_seq"]) and
+              previous_seqs_ok?(input["previous"]),
+            do: "pass",
+            else: "fail"
+          )
       },
       %{
         "name" => "claimed-matches-observed",
@@ -281,8 +289,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       ["event-currents", stream, leaf] when stream != "" ->
         if Registry.valid_segment?(stream) do
           case Regex.run(~r/^epoch-(.+)-(\d+)\z/, leaf) do
-            [_, consumer, _n] -> if Registry.valid_consumer_segment?(consumer), do: {stream, consumer}, else: nil
-            _ -> nil
+            [_, consumer, _n] ->
+              if Registry.valid_consumer_segment?(consumer), do: {stream, consumer}, else: nil
+
+            _ ->
+              nil
           end
         else
           nil
@@ -304,7 +315,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                String.starts_with?(input["stream_subject"], stream <> ".")) and
             subject_pattern_ok?(input)
 
-        input["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"] and subject_ok
+        input["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"] and
+          subject_ok
 
       nil ->
         false
@@ -399,7 +411,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   pure suite injects `:seed_fun` instead. Live, any write failure is
   an error, never a silent pass.
   """
-  def seed_evidence(receipt_id, verification, node_id), do: seed_evidence(receipt_id, verification, node_id, [])
+  def seed_evidence(receipt_id, verification, node_id),
+    do: seed_evidence(receipt_id, verification, node_id, [])
 
   def seed_evidence(receipt_id, verification, node_id, opts) do
     cond do
@@ -430,7 +443,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
              :ok <- seed_cap_absent?(receipt_id),
              :ok <- receipt_id_absent?(receipt_id),
              :ok <- checkpoint_writable?(node_id),
-             {:ok, validated} <- Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
+             {:ok, validated} <-
+               Outcome.validate(outcome_attrs(verification, receipt_id, node_id)),
              :ok <- seed_preflight_ok?(verification, previous) do
           # F-33/F-55/F-4/F-9: mint the unguessable per-evidence
           # capability and persist only its hash BEFORE any evidence
@@ -510,31 +524,39 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     if not json_encodable?(verification["detail"]) do
       {:error, {:error, :evidence_detail_not_encodable}, written}
     else
-    _ = written
+      _ = written
 
-    case Store.insert_outcome(validated) do
-      :ok ->
-        written = %{written | outcome: true}
+      case Store.insert_outcome(validated) do
+        :ok ->
+          written = %{written | outcome: true}
 
-        case Driver.seed_receipt(receipt_id, @tool, verification["outcome"], Jason.encode!(verification["detail"]), node_id) do
-          {:ok, _seeded} ->
-            written = %{written | receipt: true}
+          case Driver.seed_receipt(
+                 receipt_id,
+                 @tool,
+                 verification["outcome"],
+                 Jason.encode!(verification["detail"]),
+                 node_id
+               ) do
+            {:ok, _seeded} ->
+              written = %{written | receipt: true}
 
-            case insert_checkpoint_row(verification["checkpoint"], capability) do
-              :ok -> {:ok, %{written | checkpoint: not is_nil(verification["checkpoint"])}}
-              {:error, _} = error ->
-                # F-28: never claim a winner's checkpoint as written;
-                # compensation deletes only rows this call inserted.
-                {:error, error, written}
-            end
+              case insert_checkpoint_row(verification["checkpoint"], capability) do
+                :ok ->
+                  {:ok, %{written | checkpoint: not is_nil(verification["checkpoint"])}}
 
-          {:error, _} = error ->
-            {:error, error, written}
-        end
+                {:error, _} = error ->
+                  # F-28: never claim a winner's checkpoint as written;
+                  # compensation deletes only rows this call inserted.
+                  {:error, error, written}
+              end
 
-      {:error, _} = error ->
-        {:error, error, written}
-    end
+            {:error, _} = error ->
+              {:error, error, written}
+          end
+
+        {:error, _} = error ->
+          {:error, error, written}
+      end
     end
   end
 
@@ -555,8 +577,12 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       # independence — only the internally resolved configured
       # observer (configured_observer_fun/0, never handed out) is
       # invoked. Equality/MFA identity of a presented fun is copyable.
-      Ledger.enabled?() -> false
-      is_function(trusted) -> trusted == fun
+      Ledger.enabled?() ->
+        false
+
+      is_function(trusted) ->
+        trusted == fun
+
       is_tuple(trusted) ->
         # F-2: a 2-tuple is not trusted (arity must be explicit), and
         # only a bare external MFA fun with no captured environment
@@ -572,7 +598,9 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
           _ ->
             false
         end
-      true -> false
+
+      true ->
+        false
     end
   end
 
@@ -585,10 +613,20 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # paths resolve it only here, inside this module.
   defp configured_observer_fun do
     case @trusted_observer do
-      fun when is_function(fun) -> fun
+      fun when is_function(fun) ->
+        fun
+
       {mod, fname, arity} when is_atom(mod) and is_atom(fname) and arity in [1, 2] ->
-        try do :erlang.make_fun(mod, fname, arity) rescue _ -> nil catch _, _ -> nil end
-      _ -> nil
+        try do
+          :erlang.make_fun(mod, fname, arity)
+        rescue
+          _ -> nil
+        catch
+          _, _ -> nil
+        end
+
+      _ ->
+        nil
     end
   end
 
@@ -659,8 +697,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       # detail; and refuse detail that disagrees with the derivation.
       derived =
         case epoch_parts(node_id) do
-          {stream, consumer} -> {stream, "event-currents/#{stream}/sub-#{consumer}", "sub-" <> consumer}
-          _ -> nil
+          {stream, consumer} ->
+            {stream, "event-currents/#{stream}/sub-#{consumer}", "sub-" <> consumer}
+
+          _ ->
+            nil
         end
 
       input =
@@ -679,7 +720,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
           {stream, full_sub, bare} ->
             detail["epoch_node_id"] == node_id and detail["subscription"] in [full_sub, bare] and
               is_binary(detail["stream_subject"]) and
-              (detail["stream_subject"] == stream or String.starts_with?(detail["stream_subject"], stream <> "."))
+              (detail["stream_subject"] == stream or
+                 String.starts_with?(detail["stream_subject"], stream <> "."))
 
           _ ->
             false
@@ -688,50 +730,49 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       if not detail_bound? do
         {:error, :evidence_not_bound_to_target}
       else
-
-      # F-2: never shortcut to a caller-supplied cached position
-      # (:observed_position) — the trusted observer is always invoked
-      # for this seed and its fresh read is authoritative.
-      result =
-        try do
-          case Function.info(fun, :arity) do
-            {:arity, 2} -> fun.(node_id, input)
-            {:arity, 1} -> fun.(input)
-            {:arity, 0} -> fun.()
-            {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+        # F-2: never shortcut to a caller-supplied cached position
+        # (:observed_position) — the trusted observer is always invoked
+        # for this seed and its fresh read is authoritative.
+        result =
+          try do
+            case Function.info(fun, :arity) do
+              {:arity, 2} -> fun.(node_id, input)
+              {:arity, 1} -> fun.(input)
+              {:arity, 0} -> fun.()
+              {:arity, arity} -> {:error, {:unsupported_observer_arity, arity}}
+            end
+          rescue
+            e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
+          catch
+            kind, term -> {:error, {:observer_caught, kind, term}}
           end
-        rescue
-          e -> {:error, {:observer_raised, e.__struct__, Exception.message(e)}}
-        catch
-          kind, term -> {:error, {:observer_caught, kind, term}}
+
+        # F-75: accept the same contract as independent_observed/3 —
+        # a bare map or {:ok, map} from the trusted observer.
+        observed =
+          case result do
+            {:ok, %{} = observed} -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
+            %{} = observed -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
+            _ -> nil
+          end
+
+        # F-2: a caller-supplied :observed_position is never
+        # authoritative over this fresh read — the fresh trusted-observer
+        # result must equal the verification detail.
+        cond do
+          is_nil(observed) ->
+            {:error, :independent_position_unreadable}
+
+          not (non_neg_int?(observed["stream_seq"]) and non_neg_int?(observed["consumer_seq"])) ->
+            {:error, :observed_position_mismatch}
+
+          observed["stream_seq"] != detail["observed_stream_seq"] or
+              observed["consumer_seq"] != detail["observed_consumer_seq"] ->
+            {:error, :observed_position_mismatch}
+
+          true ->
+            :ok
         end
-
-      # F-75: accept the same contract as independent_observed/3 —
-      # a bare map or {:ok, map} from the trusted observer.
-      observed =
-        case result do
-          {:ok, %{} = observed} -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
-          %{} = observed -> Map.new(observed, fn {k, v} -> {to_string(k), v} end)
-          _ -> nil
-        end
-
-      # F-2: a caller-supplied :observed_position is never
-      # authoritative over this fresh read — the fresh trusted-observer
-      # result must equal the verification detail.
-      cond do
-        is_nil(observed) ->
-          {:error, :independent_position_unreadable}
-
-        not (non_neg_int?(observed["stream_seq"]) and non_neg_int?(observed["consumer_seq"])) ->
-          {:error, :observed_position_mismatch}
-
-        observed["stream_seq"] != detail["observed_stream_seq"] or
-            observed["consumer_seq"] != detail["observed_consumer_seq"] ->
-          {:error, :observed_position_mismatch}
-
-        true ->
-          :ok
-      end
       end
     else
       if is_function(fun),
@@ -762,7 +803,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
               case Registry.predecessor_for(sub, row["consumer_seq"], node_id) do
                 {:ok, previous} ->
                   cond do
-                    not (non_neg_int?(previous["consumer_seq"]) and non_neg_int?(previous["stream_seq"])) ->
+                    not (non_neg_int?(previous["consumer_seq"]) and
+                             non_neg_int?(previous["stream_seq"])) ->
                       {:error, :predecessor_unreadable}
 
                     Ledger.enabled?() and not Registry.proven_predecessor?(previous) ->
@@ -784,12 +826,21 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
           {:ok, row} ->
             cond do
-              not (non_neg_int?(row["consumer_seq"]) and non_neg_int?(row["stream_seq"])) -> {:error, :predecessor_unreadable}
-              Ledger.enabled?() and not Registry.proven_predecessor?(row) -> {:error, :predecessor_unproven}
-              true -> {:ok, row}
+              not (non_neg_int?(row["consumer_seq"]) and non_neg_int?(row["stream_seq"])) ->
+                {:error, :predecessor_unreadable}
+
+              Ledger.enabled?() and not Registry.proven_predecessor?(row) ->
+                {:error, :predecessor_unproven}
+
+              true ->
+                {:ok, row}
             end
-          :none -> {:ok, nil}
-          {:error, _} -> {:error, :predecessor_unreadable}
+
+          :none ->
+            {:ok, nil}
+
+          {:error, _} ->
+            {:error, :predecessor_unreadable}
         end
 
       nil ->
@@ -858,7 +909,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   defp recover_unlanded_evidence(existing, node_id) do
     receipt_id = existing["receipt_id"]
 
-    case do_rollback_evidence(receipt_id, node_id, %{checkpoint: true, outcome: true, receipt: true}) do
+    case do_rollback_evidence(receipt_id, node_id, %{
+           checkpoint: true,
+           outcome: true,
+           receipt: true
+         }) do
       :ok ->
         _ =
           Ledger.exec(
@@ -913,7 +968,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
       pass_int_ok =
         verification["verdict"] != "pass" or
-          (is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and
+          (is_integer(detail["observed_stream_seq"]) and
+             is_integer(detail["observed_consumer_seq"]) and
              is_integer(detail["window_start"]) and is_integer(detail["window_end"]))
 
       if pass_int_ok and
@@ -954,7 +1010,7 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       not is_nil(row) and not is_nil(previous) and
           not (non_neg_int?(previous["consumer_seq"]) and
                  row["consumer_seq"] > previous["consumer_seq"] and
-                 detail["window_start"] == previous["consumer_seq"]) ->
+                   detail["window_start"] == previous["consumer_seq"]) ->
         {:error, :checkpoint_not_monotonic}
 
       true ->
@@ -967,9 +1023,15 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
     checkpoint_ok =
       case verification["checkpoint"] do
-        nil -> verification["verdict"] != "pass"
-        %{} = row -> row["epoch_node_id"] == node_id and non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"])
-        _ -> false
+        nil ->
+          verification["verdict"] != "pass"
+
+        %{} = row ->
+          row["epoch_node_id"] == node_id and non_neg_int?(row["stream_seq"]) and
+            non_neg_int?(row["consumer_seq"])
+
+        _ ->
+          false
       end
 
     if detail["epoch_node_id"] == node_id and checkpoint_ok do
@@ -1091,14 +1153,21 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       case Ledger.query(
              "SELECT cap_hash FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)}"
            ) do
-        {:ok, [[stored]]} -> if Registry.secure_equal?(to_string(stored), hash), do: :ok, else: {:error, :seed_cap_conflict}
-        _ -> {:error, :seed_cap_conflict}
+        {:ok, [[stored]]} ->
+          if Registry.secure_equal?(to_string(stored), hash),
+            do: :ok,
+            else: {:error, :seed_cap_conflict}
+
+        _ ->
+          {:error, :seed_cap_conflict}
       end
     end
   end
 
   defp capability_node(receipt_id) do
-    case Ledger.query("SELECT node_id FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)}") do
+    case Ledger.query(
+           "SELECT node_id FROM continuum_current_seed_caps WHERE receipt_id = #{lit(receipt_id)}"
+         ) do
       {:ok, [[node_id]]} -> to_string(node_id)
       _ -> nil
     end
@@ -1130,7 +1199,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
       cond do
         not valid? ->
-          {:refused, "cannot rollback evidence for #{node_id} without its per-evidence capability; evidence is append-only"}
+          {:refused,
+           "cannot rollback evidence for #{node_id} without its per-evidence capability; evidence is append-only"}
 
         not not_landed?(node_id) ->
           {:refused, "cannot prove #{node_id} is not landed; evidence is append-only"}
@@ -1139,7 +1209,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
           # F-90: consume the capability only after the DELETEs succeed
           # (and only when the persisted-cap delete succeeds), so a
           # failed rollback keeps a public retry path.
-          case do_rollback_evidence(receipt_id, node_id, %{checkpoint: true, outcome: true, receipt: true}) do
+          case do_rollback_evidence(receipt_id, node_id, %{
+                 checkpoint: true,
+                 outcome: true,
+                 receipt: true
+               }) do
             :ok ->
               case Registry.delete_seed_cap(receipt_id, node_id, capability) do
                 :ok ->
@@ -1191,7 +1265,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # (F-13). Every exec result is checked and failures surfaced (F-14).
   defp do_rollback_evidence(receipt_id, node_id, written) do
     if not_landed?(node_id) do
-      guard = " AND NOT EXISTS (SELECT 1 FROM continuum_transitions WHERE node_id = #{lit(node_id)} AND event = 'LAND')"
+      guard =
+        " AND NOT EXISTS (SELECT 1 FROM continuum_transitions WHERE node_id = #{lit(node_id)} AND event = 'LAND')"
 
       # Capture the proven row before any delete so a LAND landing
       # mid-rollback can be restored (F-24). The checkpoint DELETE
@@ -1228,8 +1303,16 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
       deletes =
         []
-        |> append_delete(written.outcome, "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}" <> guard)
-        |> append_delete(written.receipt, "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <> guard)
+        |> append_delete(
+          written.outcome,
+          "DELETE FROM continuum_outcomes WHERE outcome_id = #{lit(receipt_id)} AND node_id = #{lit(node_id)} AND episode_id = #{lit(node_id)}" <>
+            guard
+        )
+        |> append_delete(
+          written.receipt,
+          "DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)} AND correlation_id = #{lit(node_id)} AND tool = #{lit(@tool)}" <>
+            guard
+        )
         |> append_delete(written.checkpoint, checkpoint_delete_sql(receipt_id, node_id, guard))
 
       # An unlanded epoch may be rolled back even when a successor
@@ -1249,23 +1332,43 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
           end
 
       cond do
-        failures != [] -> {:error, {:rollback_failed, length(failures)}}
+        failures != [] ->
+          {:error, {:rollback_failed, length(failures)}}
+
         checkpoint_blocked? ->
-          case restore_evidence(captured_outcome, captured_receipt, captured, receipt_id, node_id, written) do
+          case restore_evidence(
+                 captured_outcome,
+                 captured_receipt,
+                 captured,
+                 receipt_id,
+                 node_id,
+                 written
+               ) do
             :ok -> {:error, {:rollback_failed, :checkpoint_not_deleted}}
             {:error, _} = error -> error
           end
+
         not not_landed?(node_id) ->
           # F-34: restore outcome + receipt + checkpoint and surface
           # any restoration failure instead of masking it.
-          case restore_evidence(captured_outcome, captured_receipt, captured, receipt_id, node_id, written) do
+          case restore_evidence(
+                 captured_outcome,
+                 captured_receipt,
+                 captured,
+                 receipt_id,
+                 node_id,
+                 written
+               ) do
             :ok -> {:error, :landed_during_rollback}
             {:error, _} = error -> error
           end
-        true -> :ok
+
+        true ->
+          :ok
       end
     else
-      {:refused, "cannot prove #{node_id} is not landed (snapshot landed/unreadable or LAND transition present); evidence is append-only"}
+      {:refused,
+       "cannot prove #{node_id} is not landed (snapshot landed/unreadable or LAND transition present); evidence is append-only"}
     end
   end
 
@@ -1273,9 +1376,19 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   # when it is actually missing); a direct insert, since the
   # outcome/receipt deletes may already have removed the rows
   # Registry.insert_checkpoint/1 requires for its verifier check.
-  defp restore_evidence(captured_outcome, captured_receipt, captured_checkpoint, receipt_id, node_id, written) do
-    outcome_result = restore_outcome(captured_outcome, written.outcome, receipt_id, node_id, captured_checkpoint)
-    receipt_result = restore_receipt(captured_receipt, written.receipt, node_id, captured_checkpoint)
+  defp restore_evidence(
+         captured_outcome,
+         captured_receipt,
+         captured_checkpoint,
+         receipt_id,
+         node_id,
+         written
+       ) do
+    outcome_result =
+      restore_outcome(captured_outcome, written.outcome, receipt_id, node_id, captured_checkpoint)
+
+    receipt_result =
+      restore_receipt(captured_receipt, written.receipt, node_id, captured_checkpoint)
 
     # F-28: never resurrect a checkpoint without its pass outcome+receipt.
     checkpoint_result =
@@ -1294,18 +1407,26 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     # F-47/F-56: re-validate binding/verdict/evidence before resurrecting proof.
     expected_ref =
       if captured_checkpoint,
-        do: "checkpoint:#{captured_checkpoint["epoch_node_id"]}@consumer_seq=#{captured_checkpoint["consumer_seq"]}"
+        do:
+          "checkpoint:#{captured_checkpoint["epoch_node_id"]}@consumer_seq=#{captured_checkpoint["consumer_seq"]}"
 
     valid? =
-      is_map(row) and row["outcome_id"] == receipt_id and (is_nil(node_id) or row["node_id"] == node_id) and
+      is_map(row) and row["outcome_id"] == receipt_id and
+        (is_nil(node_id) or row["node_id"] == node_id) and
         row["episode_id"] == row["node_id"] and row["verdict"] == "pass" and
         row["scorer_kind"] in ["verifier", "gate"] and
         (is_nil(expected_ref) or expected_ref in (row["evidence_refs"] || []))
 
     cond do
-      is_nil(row) -> :ok
-      match?({:ok, _existing}, Store.fetch_outcome(receipt_id)) -> :ok
-      not valid? -> {:error, :outcome_restore_invalid}
+      is_nil(row) ->
+        :ok
+
+      match?({:ok, _existing}, Store.fetch_outcome(receipt_id)) ->
+        :ok
+
+      not valid? ->
+        {:error, :outcome_restore_invalid}
+
       true ->
         case Outcome.validate(row) do
           {:ok, validated} -> Store.insert_outcome(validated)
@@ -1334,11 +1455,23 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
               detail["window_end"] == detail["observed_consumer_seq"]))
 
     cond do
-      is_nil(row) -> :ok
-      match?({:ok, _existing}, Ledger.fetch_receipt(row["receipt_id"])) -> :ok
-      not valid? -> {:error, :receipt_restore_invalid}
+      is_nil(row) ->
+        :ok
+
+      match?({:ok, _existing}, Ledger.fetch_receipt(row["receipt_id"])) ->
+        :ok
+
+      not valid? ->
+        {:error, :receipt_restore_invalid}
+
       true ->
-        case Driver.seed_receipt(row["receipt_id"], row["tool"], row["outcome"], row["detail"], node_id) do
+        case Driver.seed_receipt(
+               row["receipt_id"],
+               row["tool"],
+               row["outcome"],
+               row["detail"],
+               node_id
+             ) do
           {:ok, _seeded} -> :ok
           {:error, _} = error -> error
         end
@@ -1353,13 +1486,21 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     valid? =
       is_map(row) and non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]) and
         row["receipt_id"] == receipt_id and
-        (case epoch_parts(row["epoch_node_id"]) do
-           {stream, consumer} -> row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"]
-           _ -> false
-         end)
+        case epoch_parts(row["epoch_node_id"]) do
+          {stream, consumer} ->
+            row["subscription"] in [
+              "sub-" <> consumer,
+              "event-currents/#{stream}/sub-#{consumer}"
+            ]
+
+          _ ->
+            false
+        end
 
     case Registry.fetch_checkpoint(row["epoch_node_id"]) do
-      {:ok, _existing} -> :ok
+      {:ok, _existing} ->
+        :ok
+
       _ ->
         if valid? do
           case Ledger.exec(
@@ -1416,7 +1557,9 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
   defp lit(value), do: "'#{Ledger.esc(to_string(value))}'"
 
   defp insert_checkpoint_row(nil, _capability), do: :ok
-  defp insert_checkpoint_row(row, capability), do: Registry.insert_checkpoint(row, seed_capability: capability)
+
+  defp insert_checkpoint_row(row, capability),
+    do: Registry.insert_checkpoint(row, seed_capability: capability)
 
   # ------------------------------------------------------------------
   # The LAND guard, composed over a pure machine (the conformance
@@ -1451,7 +1594,13 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
     # pure_checkpoint_bound?/3's explicit-seam requirement.)
     opts =
       if Ledger.enabled?() do
-        Keyword.drop(opts, [:resolve_fun, :policy_fun, :outcome_fun, :checkpoint_fun, :receipt_fun])
+        Keyword.drop(opts, [
+          :resolve_fun,
+          :policy_fun,
+          :outcome_fun,
+          :checkpoint_fun,
+          :receipt_fun
+        ])
       else
         opts
       end
@@ -1464,7 +1613,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
         {:refused, "empty evidence ref", machine}
 
       currents_node?(node_id) and is_nil(epoch_parts(node_id)) ->
-        {:refused, "only epoch nodes LAND in event currents (#{node_id} is not an epoch node)", machine}
+        {:refused, "only epoch nodes LAND in event currents (#{node_id} is not an epoch node)",
+         machine}
 
       safe_resolve(resolve_fun, evidence_ref) == :unresolvable ->
         {:refused, "evidence ref does not resolve", machine}
@@ -1477,7 +1627,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                 {:refused, "evidence outcome is not bound to node #{node_id}", machine}
 
               not live_checkpoint_bound?(node_id, evidence_ref, opts) ->
-                {:refused, "no proven checkpoint row bound to #{node_id} under this evidence ref", machine}
+                {:refused, "no proven checkpoint row bound to #{node_id} under this evidence ref",
+                 machine}
 
               true ->
                 land_on_machine(machine, evidence_ref, at)
@@ -1516,7 +1667,9 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
         # F-6: revoke the seed cap at landing, whoever drove it.
         revoke_seed_capability_after_landing(machine["context"]["nodeId"], evidence_ref)
         {:ok, landed, record}
-      _ -> {:refused, "machine refused LAND in state #{safe_state(machine)}", machine}
+
+      _ ->
+        {:refused, "machine refused LAND in state #{safe_state(machine)}", machine}
     end
   rescue
     _ -> {:refused, "machine refused LAND", machine}
@@ -1611,7 +1764,8 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
             strict =
               outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
-                (is_nil(outcome["artefact_ref"]) or outcome["artefact_ref"] == "" or outcome["artefact_ref"] == node_id) and
+                (is_nil(outcome["artefact_ref"]) or outcome["artefact_ref"] == "" or
+                   outcome["artefact_ref"] == node_id) and
                 bound_ref?
 
             loose =
@@ -1620,9 +1774,9 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                 is_nil(value) or value == "" or value == node_id
               end)
 
-            (if outcome_typed, do: strict, else: loose) and
-              # F-62: an existing outcome row must be a verifier/gate pass
-              # on every policy — existence policy only covers bare refs.
+            # F-62: an existing outcome row must be a verifier/gate pass
+            # on every policy — existence policy only covers bare refs.
+            if(outcome_typed, do: strict, else: loose) and
               outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"]
 
           :none ->
@@ -1653,23 +1807,38 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
            true <- row["receipt_id"] == id,
            true <- non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]),
            {stream, consumer} <- epoch_parts(node_id),
-           true <- row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"],
+           true <-
+             row["subscription"] in [
+               "sub-" <> consumer,
+               "event-currents/#{stream}/sub-#{consumer}"
+             ],
            {:ok, outcome} <- Store.fetch_outcome(id),
            # F-1: exact-seq binding — the outcome must cite THIS
            # node's checkpoint at THIS row's consumer_seq.
-           true <- ("checkpoint:#{node_id}@consumer_seq=#{row["consumer_seq"]}") in (outcome["evidence_refs"] || []) and
-                     outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
-                     outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"],
+           true <-
+             "checkpoint:#{node_id}@consumer_seq=#{row["consumer_seq"]}" in (outcome[
+                                                                               "evidence_refs"
+                                                                             ] || []) and
+               outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
+               outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"],
            {:ok, receipt} <- Ledger.fetch_receipt(id),
-           true <- receipt["tool"] == @tool and receipt["outcome"] == "pass" and
-                     receipt["correlation_id"] == node_id,
+           true <-
+             receipt["tool"] == @tool and receipt["outcome"] == "pass" and
+               receipt["correlation_id"] == node_id,
            {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
-           true <- detail["epoch_node_id"] == node_id and
-                     detail["subscription"] in [row["subscription"], Registry.bare_subscription(row["subscription"])] and
-                     detail["observed_stream_seq"] == row["stream_seq"] and
-                     detail["observed_consumer_seq"] == row["consumer_seq"] and
-                     is_integer(detail["window_start"]) and is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and detail["window_end"] == detail["observed_consumer_seq"] and
-                     is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")),
+           true <-
+             detail["epoch_node_id"] == node_id and
+               detail["subscription"] in [
+                 row["subscription"],
+                 Registry.bare_subscription(row["subscription"])
+               ] and
+               detail["observed_stream_seq"] == row["stream_seq"] and
+               detail["observed_consumer_seq"] == row["consumer_seq"] and
+               is_integer(detail["window_start"]) and is_integer(detail["observed_stream_seq"]) and
+               is_integer(detail["observed_consumer_seq"]) and
+               detail["window_end"] == detail["observed_consumer_seq"] and
+               is_list(detail["checks"]) and
+               Enum.all?(detail["checks"], &(&1["result"] == "pass")),
            {:ok, previous} <-
              (case Registry.predecessor_for(row["subscription"], row["consumer_seq"], node_id) do
                 {:ok, p} -> {:ok, p}
@@ -1680,11 +1849,24 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
            {:ok, pattern} <- seed_pattern_checked(detail),
            :ok <-
              reverify_evidence(
-               %{"tool" => receipt["tool"], "outcome" => receipt["outcome"], "verdict" => receipt["outcome"],
+               %{
+                 "tool" => receipt["tool"],
+                 "outcome" => receipt["outcome"],
+                 "verdict" => receipt["outcome"],
                  "checks" => detail["checks"],
-                 "failing" => for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
-                 "gap" => detail["gap"], "detail" => detail, "checkpoint" => Registry.checkpoint_row(Map.put_new(row, "window_start", detail["window_start"])), "at" => detail["verified_at"]},
-               id, previous, subject_pattern: pattern
+                 "failing" =>
+                   for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
+                 "gap" => detail["gap"],
+                 "detail" => detail,
+                 "checkpoint" =>
+                   Registry.checkpoint_row(
+                     Map.put_new(row, "window_start", detail["window_start"])
+                   ),
+                 "at" => detail["verified_at"]
+               },
+               id,
+               previous,
+               subject_pattern: pattern
              ),
            # F-1: fresh trusted-observer re-read at LAND time — frozen
            # receipt detail alone never lands a live epoch whose
@@ -1730,7 +1912,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                is_map(row) and row["receipt_id"] == id and row["epoch_node_id"] == node_id and
                  non_neg_int?(row["stream_seq"]) and non_neg_int?(row["consumer_seq"]),
              {stream, consumer} <- epoch_parts(node_id),
-             true <- row["subscription"] in ["sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"],
+             true <-
+               row["subscription"] in [
+                 "sub-" <> consumer,
+                 "event-currents/#{stream}/sub-#{consumer}"
+               ],
              {:ok, receipt} <- safe_lookup(receipt_fun, id),
              {:ok, detail} <- receipt_detail(receipt),
              true <-
@@ -1740,11 +1926,13 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                  detail["observed_consumer_seq"] == row["consumer_seq"] and
                  is_integer(detail["window_start"]) and detail["window_start"] >= 0 and
                  detail["window_end"] == detail["observed_consumer_seq"] and
-                 is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")),
+                 is_list(detail["checks"]) and
+                 Enum.all?(detail["checks"], &(&1["result"] == "pass")),
              {:ok, outcome} <- safe_lookup(outcome_fun, id),
              true <-
-               ("checkpoint:#{node_id}@consumer_seq=#{row["consumer_seq"]}") in
-                 (outcome["evidence_refs"] || []) do
+               "checkpoint:#{node_id}@consumer_seq=#{row["consumer_seq"]}" in (outcome[
+                                                                                 "evidence_refs"
+                                                                               ] || []) do
           true
         else
           _ -> false
@@ -1818,7 +2006,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
       {:ok, input} ->
         # F-8: live receipt ids are always freshly generated, never
         # caller-controllable (squattable seed-cap slot).
-        receipt_id = if Ledger.enabled?(), do: receipt_id(), else: Keyword.get(opts, :receipt_id, receipt_id())
+        receipt_id =
+          if Ledger.enabled?(),
+            do: receipt_id(),
+            else: Keyword.get(opts, :receipt_id, receipt_id())
+
         verification = verify(Map.put(input, "receipt_id", receipt_id))
         ref = evidence_ref(receipt_id)
         # Forward opts (incl. :observe_fun, and its aliases) so the
@@ -1830,9 +2022,14 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                 Keyword.get(opts, :observer_fun) || Keyword.get(opts, :position_fun)
 
             # F-42: only forward a real observer fun, never nil.
-            seed_opts = if is_function(observe_fun), do: Keyword.put(opts, :observe_fun, observe_fun), else: Keyword.delete(opts, :observe_fun)
+            seed_opts =
+              if is_function(observe_fun),
+                do: Keyword.put(opts, :observe_fun, observe_fun),
+                else: Keyword.delete(opts, :observe_fun)
+
             seed_evidence(id, v, node_id, seed_opts)
           end)
+
         injected_seed = Keyword.has_key?(opts, :seed_fun)
 
         cleanup = fn cap ->
@@ -1843,7 +2040,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
           if verification["verdict"] == "pass" do
             %{"type" => "LAND", "evidenceRef" => ref, "at" => verification["at"]}
           else
-            %{"type" => "BLOCK", "reason" => block_reason(verification), "at" => verification["at"]}
+            %{
+              "type" => "BLOCK",
+              "reason" => block_reason(verification),
+              "at" => verification["at"]
+            }
           end
 
         # Preflight the pure machine before seeding anything: a
@@ -1879,8 +2080,22 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                       # back landed evidence); surface consume failure
                       # in the result map, keeping {:ok,_,_} truth.
                       case consume_seed_capability(receipt_id, seed_cap) do
-                        :ok -> {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
-                        consume_error -> {:ok, landed, %{"record" => record, "evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
+                        :ok ->
+                          {:ok, landed,
+                           %{
+                             "record" => record,
+                             "evidence_ref" => ref,
+                             "verification" => verification
+                           }}
+
+                        consume_error ->
+                          {:ok, landed,
+                           %{
+                             "record" => record,
+                             "evidence_ref" => ref,
+                             "verification" => verification,
+                             "seed_capability_error" => inspect(consume_error)
+                           }}
                       end
 
                     {:refused, why, unchanged} ->
@@ -1899,7 +2114,12 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                       # seed capability must not survive to delete it.
                       case consume_seed_capability(receipt_id, seed_cap) do
                         :ok ->
-                          {:blocked, held, %{"record" => record, "evidence_ref" => ref, "verification" => verification}}
+                          {:blocked, held,
+                           %{
+                             "record" => record,
+                             "evidence_ref" => ref,
+                             "verification" => verification
+                           }}
 
                         consume_error ->
                           {:blocked, held,
@@ -1913,10 +2133,19 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
 
                     :refused ->
                       case cleanup.(seed_cap) do
-                        :ok -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
-                        {:error, reason} -> {:refused, inspect(reason), machine}
-                        {:refused, cleanup_why} -> {:refused, cleanup_why, machine}
-                        _other -> {:refused, "machine refused BLOCK in state #{Machine.state(machine)}", machine}
+                        :ok ->
+                          {:refused, "machine refused BLOCK in state #{Machine.state(machine)}",
+                           machine}
+
+                        {:error, reason} ->
+                          {:refused, inspect(reason), machine}
+
+                        {:refused, cleanup_why} ->
+                          {:refused, cleanup_why, machine}
+
+                        _other ->
+                          {:refused, "machine refused BLOCK in state #{Machine.state(machine)}",
+                           machine}
                       end
                   end
                 end
@@ -1958,8 +2187,11 @@ defmodule CosmoHost.EventCurrents.Checkpoint do
                 {:refused,
                  "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id} (expected #{subscription})"}
 
-              not (is_nil(subject) or (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
-                {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
+              not (is_nil(subject) or
+                       (is_binary(subject) and
+                          (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
+                {:refused,
+                 "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
 
               true ->
                 {:ok,

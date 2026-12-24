@@ -31,6 +31,7 @@ pub fn error_reply_str(msg: &str, code: &str) -> Value {
 
 /// Map a boxed error from a Core call onto the wire reply, preserving the PathRefused /
 /// StaleAnswerError distinction through the Box (downcast on the Box itself).
+#[allow(clippy::borrowed_box)] // downcast on the Box itself, as documented above
 pub fn error_reply_boxed(e: &Box<dyn std::error::Error>) -> Value {
     error_reply(e.as_ref())
 }
@@ -40,7 +41,7 @@ fn handle(core: &Arc<Mutex<Core>>, req: &Value) -> Result<Value, Box<dyn std::er
     // Set by the Rust Anda layer after it verified the signed envelope (via/caller principal).
     if let Some(access) = req.get("access") {
         let mut g = core.lock().unwrap();
-        g.access = Some(json!({"via": access.get("via").map(|v| string_of(v)), "caller": access.get("caller").map(|v| string_of(v))}));
+        g.access = Some(json!({"via": access.get("via").map(string_of), "caller": access.get("caller").map(string_of)}));
     }
     let op = req.get("op").and_then(|x| x.as_str()).unwrap_or("");
     match op {
@@ -138,7 +139,6 @@ pub fn run_server() {
     }
     write_line(&json!({"event": "ready", "pid": std::process::id()}));
     let stdin = std::io::stdin();
-    let mut shutting_down = false;
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(l) => l,
@@ -160,7 +160,6 @@ pub fn run_server() {
             Ok(result) => {
                 write_line(&json!({"id": id, "ok": true, "result": result}));
                 if is_down {
-                    shutting_down = true;
                     std::thread::sleep(std::time::Duration::from_millis(200));
                     std::process::exit(0);
                 }
@@ -172,7 +171,6 @@ pub fn run_server() {
             }
         }
     }
-    if !shutting_down {
-        let _ = Core::down_core(&core);
-    }
+    // Reached only when stdin closes: a `down` op exits the process itself.
+    let _ = Core::down_core(&core);
 }

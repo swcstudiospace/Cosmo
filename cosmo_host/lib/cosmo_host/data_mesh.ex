@@ -88,15 +88,22 @@ defmodule CosmoHost.DataMesh do
     do: graph_id(product) <> "/dataset-" <> valid_segment!(name, "dataset")
 
   def schema_node(product, dataset, version),
-    do: graph_id(product) <> "/schema-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
+    do:
+      graph_id(product) <>
+        "/schema-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
 
   def contract_node(product, dataset, version),
-    do: graph_id(product) <> "/contract-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
+    do:
+      graph_id(product) <>
+        "/contract-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
 
   def release_node(product, dataset, version),
-    do: graph_id(product) <> "/release-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
+    do:
+      graph_id(product) <>
+        "/release-" <> valid_segment!(dataset, "dataset") <> "-v" <> valid_version!(version)
 
-  defp valid_version!(version) when is_integer(version) and version >= 1, do: Integer.to_string(version)
+  defp valid_version!(version) when is_integer(version) and version >= 1,
+    do: Integer.to_string(version)
 
   defp valid_version!(version) do
     raise ArgumentError, "invalid version #{inspect(version)}: must be a positive integer"
@@ -119,7 +126,8 @@ defmodule CosmoHost.DataMesh do
   end
 
   defp valid_segment!(segment, label) do
-    raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must be a non-empty string"
+    raise ArgumentError,
+          "invalid #{label} segment #{inspect(segment)}: must be a non-empty string"
   end
 
   @doc "The product a mesh node id belongs to (its graph's second segment), or nil."
@@ -265,7 +273,11 @@ defmodule CosmoHost.DataMesh do
   defp secure_compare(a, b) do
     da = :crypto.hash(:sha256, a)
     db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} ->
+      {:erlang.bxor(acc, :erlang.bxor(x, y)), rest}
+    end)
+    |> elem(0) == 0
   rescue
     _ -> false
   end
@@ -284,7 +296,8 @@ defmodule CosmoHost.DataMesh do
   # mirroring Registry.test_seams_allowed?/0), never inferred from a
   # runtime-disabled plane.
   def test_seams_allowed? do
-    not Ledger.enabled?() and Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
+    not Ledger.enabled?() and
+      Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
       Function.identity(@test_build)
   rescue
     _ -> false
@@ -322,7 +335,12 @@ defmodule CosmoHost.DataMesh do
 
   defp default_register_product(row, opts) do
     with :ok <- Registry.ensure_tables(),
-         :ok <- Ledger.register_graph(row["graph_id"], "Data product " <> row["product_id"], row["owner"]),
+         :ok <-
+           Ledger.register_graph(
+             row["graph_id"],
+             "Data product " <> row["product_id"],
+             row["owner"]
+           ),
          :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-data-mesh"),
          :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-data-mesh"),
          :ok <- Registry.insert_product(row, opts) do
@@ -367,10 +385,12 @@ defmodule CosmoHost.DataMesh do
           |> Map.delete("contract_ref")
 
         row = Registry.contract_row(attrs)
+
         persist =
           if Ledger.enabled?(),
             do: fn row -> Registry.insert_contract(row, opts) end,
-            else: Keyword.get(opts, :persist_fun, fn row -> Registry.insert_contract(row, opts) end)
+            else:
+              Keyword.get(opts, :persist_fun, fn row -> Registry.insert_contract(row, opts) end)
 
         case persist.(row) do
           :ok -> {:ok, row}
@@ -424,10 +444,12 @@ defmodule CosmoHost.DataMesh do
 
     cond do
       type == "LAND" ->
-        {:refused, "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
+        {:refused,
+         "only land/3 may LAND a data-mesh release node (land token, content binding and single-use evidence required)"}
 
       not land_authorized?(opts) ->
-        {:refused, "transition authorization required: a land/registrar credential is required for every data-mesh event"}
+        {:refused,
+         "transition authorization required: a land/registrar credential is required for every data-mesh event"}
 
       type == "BLOCK" ->
         # F-3: BLOCK forwards only the reason (block/3 builds a fresh
@@ -501,9 +523,14 @@ defmodule CosmoHost.DataMesh do
 
   defp binding_ok?(opts, exp_key, content_key) do
     cond do
-      Certifier.opt_present?(opts, exp_key) -> Certifier.valid_hash_string?(opts[exp_key])
-      Certifier.opt_present?(opts, content_key) -> is_binary(opts[content_key]) and opts[content_key] != ""
-      true -> false
+      Certifier.opt_present?(opts, exp_key) ->
+        Certifier.valid_hash_string?(opts[exp_key])
+
+      Certifier.opt_present?(opts, content_key) ->
+        is_binary(opts[content_key]) and opts[content_key] != ""
+
+      true ->
+        false
     end
   end
 
@@ -520,7 +547,8 @@ defmodule CosmoHost.DataMesh do
   def land(node_id, evidence_ref, opts) do
     cond do
       not release_node?(node_id) ->
-        {:refused, "only release nodes LAND in the data mesh (#{node_id} is a #{node_type(node_id) || "unknown"} node)"}
+        {:refused,
+         "only release nodes LAND in the data mesh (#{node_id} is a #{node_type(node_id) || "unknown"} node)"}
 
       not is_binary(evidence_ref) or evidence_ref == "" ->
         {:refused, "empty evidence ref"}
@@ -556,7 +584,10 @@ defmodule CosmoHost.DataMesh do
                         if Ledger.resolve_evidence(evidence_ref) == :unresolvable do
                           refuse_consuming_live(evidence_ref, "evidence ref does not resolve")
                         else
-                          case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+                          case Driver.transition(node_id, %{
+                                 "type" => "LAND",
+                                 "evidenceRef" => evidence_ref
+                               }) do
                             {:ok, record} ->
                               case consume_evidence_ref(evidence_ref) do
                                 :ok -> {:ok, record}
@@ -634,8 +665,15 @@ defmodule CosmoHost.DataMesh do
         secure_compare(supplied, expected)
     end
 
-    land_ok = token_ok.(opts[:land_token], Application.get_env(:cosmo_host, :data_mesh_land_token))
-    registrar_ok = token_ok.(opts[:registrar_token], Application.get_env(:cosmo_host, :data_mesh_registrar_token))
+    land_ok =
+      token_ok.(opts[:land_token], Application.get_env(:cosmo_host, :data_mesh_land_token))
+
+    registrar_ok =
+      token_ok.(
+        opts[:registrar_token],
+        Application.get_env(:cosmo_host, :data_mesh_registrar_token)
+      )
+
     land_ok or registrar_ok
   end
 
@@ -647,7 +685,9 @@ defmodule CosmoHost.DataMesh do
 
       case Registry.fetch_product(product) do
         {:ok, _row} ->
-          if land_authorized?(opts), do: nil, else: "land authorization required for data product #{product}"
+          if land_authorized?(opts),
+            do: nil,
+            else: "land authorization required for data product #{product}"
 
         _ ->
           "data product #{inspect(product)} is not registered"
@@ -707,10 +747,16 @@ defmodule CosmoHost.DataMesh do
               detail["node_id"] != node_id ->
                 "evidence receipt is bound to #{inspect(detail["node_id"])}, not #{node_id}"
 
-              mismatch_hash(detail["data_hash"], expected_for(opts, :expected_data_hash, :data_content)) ->
+              mismatch_hash(
+                detail["data_hash"],
+                expected_for(opts, :expected_data_hash, :data_content)
+              ) ->
                 "evidence receipt data_hash does not match the content being released"
 
-              mismatch_hash(detail["schema_sha256"], expected_for(opts, :expected_schema_hash, :schema_content)) ->
+              mismatch_hash(
+                detail["schema_sha256"],
+                expected_for(opts, :expected_schema_hash, :schema_content)
+              ) ->
                 "evidence receipt schema_sha256 does not match the content being released"
 
               true ->
@@ -728,7 +774,9 @@ defmodule CosmoHost.DataMesh do
     end
   end
 
-  defp hash_content(content) when is_binary(content) and content != "", do: Certifier.schema_hash(content)
+  defp hash_content(content) when is_binary(content) and content != "",
+    do: Certifier.schema_hash(content)
+
   defp hash_content(_), do: nil
 
   defp mismatch_hash(cited, expected) when is_binary(expected) do
@@ -740,7 +788,9 @@ defmodule CosmoHost.DataMesh do
   defp mismatch_hash(_, _), do: true
 
   defp expected_for(opts, exp_key, content_key) do
-    if Certifier.opt_present?(opts, exp_key), do: opts[exp_key], else: hash_content(opts[content_key])
+    if Certifier.opt_present?(opts, exp_key),
+      do: opts[exp_key],
+      else: hash_content(opts[content_key])
   end
 
   defp expected_hash_for(opts, key, content_hash) do
@@ -797,12 +847,23 @@ defmodule CosmoHost.DataMesh do
       end
 
     cond do
-      input["node_id"] not in [nil, node_id] -> "input node_id #{inspect(input["node_id"])} does not match #{node_id}"
-      input["product_id"] not in [nil, product] -> "input product_id does not match #{node_id}"
-      is_map(input["contract"]) and input["contract"]["product_id"] not in [nil, product] -> "contract product_id does not match #{node_id}"
-      input["dataset"] not in [nil, dataset] -> "input dataset does not match #{node_id}"
-      is_map(input["contract"]) and input["contract"]["dataset"] not in [nil, dataset] -> "contract dataset does not match #{node_id}"
-      true -> nil
+      input["node_id"] not in [nil, node_id] ->
+        "input node_id #{inspect(input["node_id"])} does not match #{node_id}"
+
+      input["product_id"] not in [nil, product] ->
+        "input product_id does not match #{node_id}"
+
+      is_map(input["contract"]) and input["contract"]["product_id"] not in [nil, product] ->
+        "contract product_id does not match #{node_id}"
+
+      input["dataset"] not in [nil, dataset] ->
+        "input dataset does not match #{node_id}"
+
+      is_map(input["contract"]) and input["contract"]["dataset"] not in [nil, dataset] ->
+        "contract dataset does not match #{node_id}"
+
+      true ->
+        nil
     end
   end
 
@@ -841,8 +902,10 @@ defmodule CosmoHost.DataMesh do
       # keys with no content hash are omitted, not merged as nil.
       hash_opts =
         Keyword.merge(opts,
-          expected_data_hash: expected_hash_for(opts, :expected_data_hash, hash_content(opts[:data_content])),
-          expected_schema_hash: expected_hash_for(opts, :expected_schema_hash, hash_content(opts[:schema_content]))
+          expected_data_hash:
+            expected_hash_for(opts, :expected_data_hash, hash_content(opts[:data_content])),
+          expected_schema_hash:
+            expected_hash_for(opts, :expected_schema_hash, hash_content(opts[:schema_content]))
         )
         |> drop_absent_expected(opts, :expected_data_hash)
         |> drop_absent_expected(opts, :expected_schema_hash)
@@ -859,8 +922,16 @@ defmodule CosmoHost.DataMesh do
                     case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => ref}) do
                       {:ok, record} ->
                         case revoke_checked(receipt_id) do
-                          :ok -> {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
-                          {:error, _} -> {:landed_cleanup_failed, record, %{"evidence_ref" => ref, "certification" => cert, "cleanup_failed" => true}}
+                          :ok ->
+                            {:ok, record, %{"evidence_ref" => ref, "certification" => cert}}
+
+                          {:error, _} ->
+                            {:landed_cleanup_failed, record,
+                             %{
+                               "evidence_ref" => ref,
+                               "certification" => cert,
+                               "cleanup_failed" => true
+                             }}
                         end
 
                       other ->
@@ -875,14 +946,21 @@ defmodule CosmoHost.DataMesh do
                 revoke_or(receipt_id, {:refused, why})
             end
           else
-            case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Certifier.block_reason(cert)}) do
+            case Driver.transition(node_id, %{
+                   "type" => "BLOCK",
+                   "reason" => Certifier.block_reason(cert)
+                 }) do
               {:ok, record} ->
                 # F-23/F-57: fail evidence is consumed, never left
                 # resolvable; a cleanup failure after a successful
                 # BLOCK is surfaced distinctly from the BLOCK outcome.
                 case revoke_checked(receipt_id) do
-                  :ok -> {:blocked, record, %{"certification" => cert}}
-                  {:error, _} -> {:blocked_cleanup_failed, record, %{"certification" => cert, "cleanup_failed" => true}}
+                  :ok ->
+                    {:blocked, record, %{"certification" => cert}}
+
+                  {:error, _} ->
+                    {:blocked_cleanup_failed, record,
+                     %{"certification" => cert, "cleanup_failed" => true}}
                 end
 
               other ->

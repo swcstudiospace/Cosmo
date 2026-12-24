@@ -610,7 +610,6 @@ defmodule CosmoHost.Agent.Session do
     case Native.turn_frame(kernel, payload) do
       {:fatal, frames} -> {:fatal, frames}
       {_tag, frames} -> {:ok, frames}
-      other -> other
     end
   rescue
     _ -> {:error, :native_unavailable}

@@ -1,5 +1,10 @@
 # Milestones
 
+## v23 — Cosmo host: agent engine, kernel and hardening (2026-12-24)
+
+Phases 204–210 merged (PRs #232–#240 and #242). Gate records and open items:
+`milestones/v23-MILESTONE-AUDIT.md`.
+
 ## Three-agent port — programme close-out (2026-12-20)
 
 **Status:** Execution waves complete; programme parent stays open on the Purple remainder (below). Port matrix: 155 rows across Evot (clean-room), oh-my-pi (MIT) and Hermes Agent (MIT).

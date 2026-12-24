@@ -25,7 +25,10 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
 
       assert is_binary(name) and is_binary(description)
       assert class in ["read", "write", "execute", "external"]
-      sensitive = ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status)
+
+      sensitive =
+        ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status lead_roster_status durable_status)
+
       assert decision == if(class == "read" and name not in sensitive, do: "allow", else: "ask")
       assert is_boolean(interruptible) and is_boolean(ends_turn)
       assert Enum.all?(required, &is_binary/1)
@@ -36,7 +39,9 @@ defmodule CosmoHost.Agent.BuiltinToolsTest do
 
   test "non-operator and non-primary sensitive calls are refused" do
     skill_read = Enum.find(Builtin.tools(), &(&1.name == "skill_read"))
-    assert {:error, _} = skill_read.run.(%{"id" => "commands/audit"}, %{@ctx | principal: "model"})
+
+    assert {:error, _} =
+             skill_read.run.(%{"id" => "commands/audit"}, %{@ctx | principal: "model"})
 
     lead = Enum.find(Builtin.tools(), &(&1.name == "lead_doctor"))
     assert {:error, _} = lead.run.(%{}, Map.put(@ctx, :kind, "child"))

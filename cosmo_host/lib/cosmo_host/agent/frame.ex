@@ -115,7 +115,8 @@ defmodule CosmoHost.Agent.Frame do
     {kept, budget - byte_size(kept)}
   end
 
-  defp cap_value(value, budget, _depth) when is_number(value) or is_boolean(value) or is_nil(value) do
+  defp cap_value(value, budget, _depth)
+       when is_number(value) or is_boolean(value) or is_nil(value) do
     cost = byte_size(inspect(value))
     if budget >= cost, do: {value, budget - cost}, else: {nil, 0}
   end
@@ -168,7 +169,12 @@ defmodule CosmoHost.Agent.Frame do
   end
 
   defp cap_value(value, budget, _depth),
-    do: cap_value(value |> inspect(limit: 20, printable_limit: 500) |> String.slice(0, 1_000), budget, 0)
+    do:
+      cap_value(
+        value |> inspect(limit: 20, printable_limit: 500) |> String.slice(0, 1_000),
+        budget,
+        0
+      )
 
   defp cap_key(key) when is_binary(key), do: cap(String.replace_invalid(key), @max_name)
   defp cap_key(key) when is_atom(key), do: cap_key(Atom.to_string(key))

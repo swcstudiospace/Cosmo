@@ -33,7 +33,7 @@ defmodule CosmoHostWeb.BoardLive do
   defp load(socket, nil) do
     case Board.list_tasks() do
       {:ok, tasks} -> assign(socket, :tasks, tasks)
-      {:error, reason} -> assign(socket, :error, reason)
+      {:error, reason} -> assign(socket, :error, explain(reason))
     end
   end
 
@@ -42,10 +42,19 @@ defmodule CosmoHostWeb.BoardLive do
          {:ok, detail} <- Board.get_task(id) do
       assign(socket, :detail, detail)
     else
-      {:error, reason} when reason != :not_found -> assign(socket, :error, reason)
+      {:error, reason} when reason != :not_found -> assign(socket, :error, explain(reason))
       _ -> assign(socket, :error, "no such task")
     end
   end
+
+  # Before the first import the ledger has no board tables.
+  defp explain(reason) when is_binary(reason) do
+    if reason =~ "Unknown table",
+      do: "nothing imported yet: run `mix board.import` (priv/board/parity_check.md)",
+      else: reason
+  end
+
+  defp explain(reason), do: reason
 
   # Display caps (F-7): import bounds rows/fields, and the page never
   # renders an unbounded thread. Chain verification still covers all rows.

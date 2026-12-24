@@ -252,9 +252,13 @@ defmodule Mix.Tasks.Skills.Build do
       # and not placed under a negation.
       stripped =
         case strip_html_comments(body_text) do
-          {:ok, text} -> text
-          {:error, :unterminated_comment} -> raise "skill at #{rel} has an unterminated HTML comment in its body"
+          {:ok, text} ->
+            text
+
+          {:error, :unterminated_comment} ->
+            raise "skill at #{rel} has an unterminated HTML comment in its body"
         end
+
       expected_command = "/omega-" <> doc["name"]
 
       pattern =

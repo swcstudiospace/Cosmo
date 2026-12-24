@@ -105,7 +105,8 @@ defmodule CosmoHost.DataMesh.Registry do
       "domain" => valid_text!(attrs["domain"] || "", "domain"),
       "description" => valid_text!(attrs["description"] || "", "description"),
       "graph_id" => graph_id,
-      "registered_at" => valid_text!(attrs["registered_at"] || Continuum.iso_now(), "registered_at")
+      "registered_at" =>
+        valid_text!(attrs["registered_at"] || Continuum.iso_now(), "registered_at")
     }
   end
 
@@ -125,32 +126,41 @@ defmodule CosmoHost.DataMesh.Registry do
   end
 
   defp valid_segment!(segment, label) do
-    raise ArgumentError, "invalid #{label} segment #{inspect(segment)}: must be a non-empty string"
+    raise ArgumentError,
+          "invalid #{label} segment #{inspect(segment)}: must be a non-empty string"
   end
 
   # F-10: free-text fields (owner/domain/description/paths/timestamps)
   # must never carry SQL metachars or controls into lit() interpolation.
   defp valid_text!(value, label) when is_binary(value) do
     if Regex.match?(~r/['";\\\x00-\x1F\x7F]/, value) do
-      raise ArgumentError, "invalid #{label} #{inspect(value)}: must not contain quotes, semicolons, backslashes or controls"
+      raise ArgumentError,
+            "invalid #{label} #{inspect(value)}: must not contain quotes, semicolons, backslashes or controls"
     end
 
     value
   end
 
-  defp valid_text!(value, label), do: raise(ArgumentError, "invalid #{label} #{inspect(value)}: must be a string")
+  defp valid_text!(value, label),
+    do: raise(ArgumentError, "invalid #{label} #{inspect(value)}: must be a string")
 
-  defp valid_version!(version) when is_integer(version) and version >= 1, do: Integer.to_string(version)
+  defp valid_version!(version) when is_integer(version) and version >= 1,
+    do: Integer.to_string(version)
 
   defp valid_version!(version) when is_binary(version) do
     case Regex.run(~r/\A[1-9][0-9]*\z/, version) do
-      [_] -> version
-      _ -> raise ArgumentError, "invalid contract version #{inspect(version)}: must be a positive integer"
+      [_] ->
+        version
+
+      _ ->
+        raise ArgumentError,
+              "invalid contract version #{inspect(version)}: must be a positive integer"
     end
   end
 
   defp valid_version!(version) do
-    raise ArgumentError, "invalid contract version #{inspect(version)}: must be a positive integer"
+    raise ArgumentError,
+          "invalid contract version #{inspect(version)}: must be a positive integer"
   end
 
   @doc """
@@ -178,7 +188,8 @@ defmodule CosmoHost.DataMesh.Registry do
           end
 
         _ ->
-          raise ArgumentError, "contract_sha256 is required: a contract_ref is never taken on trust"
+          raise ArgumentError,
+                "contract_sha256 is required: a contract_ref is never taken on trust"
       end
 
     # F-10: free-text paths are validated, never lit()-escaped alone.
@@ -233,13 +244,18 @@ defmodule CosmoHost.DataMesh.Registry do
   defp secure_compare(a, b) do
     da = :crypto.hash(:sha256, a)
     db = :crypto.hash(:sha256, b)
-    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} -> {:erlang.bxor(acc, :erlang.bxor(x, y)), rest} end) |> elem(0) == 0
+
+    Enum.reduce(:binary.bin_to_list(da), {0, :binary.bin_to_list(db)}, fn x, {acc, [y | rest]} ->
+      {:erlang.bxor(acc, :erlang.bxor(x, y)), rest}
+    end)
+    |> elem(0) == 0
   rescue
     _ -> false
   end
 
   defp test_seams_allowed? do
-    not Ledger.enabled?() and Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
+    not Ledger.enabled?() and
+      Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
       Function.identity(@test_build)
   rescue
     _ -> false
@@ -303,7 +319,9 @@ defmodule CosmoHost.DataMesh.Registry do
                  "VALUES (#{lit(row["product_id"])}, #{lit(row["owner"])}, #{lit(row["domain"])}, " <>
                  "#{lit(row["description"])}, #{lit(row["graph_id"])}, #{lit(row["registered_at"])})"
              ) do
-          :ok -> :ok
+          :ok ->
+            :ok
+
           {:error, _} = error ->
             case fetch_product(row["product_id"]) do
               {:ok, _existing} -> {:error, "duplicate product_id: #{row["product_id"]}"}
@@ -333,9 +351,11 @@ defmodule CosmoHost.DataMesh.Registry do
           # does), so the first contract insert in a fresh database
           # succeeds instead of failing against a missing table.
           {:ok, rebuilt} ->
-            with :ok <- (if Ledger.enabled?(), do: ensure_tables(), else: :ok),
+            with :ok <- if(Ledger.enabled?(), do: ensure_tables(), else: :ok),
                  do: do_insert_contract(rebuilt)
-          {:error, _} = error -> error
+
+          {:error, _} = error ->
+            error
         end
 
       {:error, _} = error ->
@@ -347,28 +367,29 @@ defmodule CosmoHost.DataMesh.Registry do
     case Regex.run(~r/\A(.+) sha256:([0-9a-fA-F]{64})\z/, ref) do
       [_, path, hex] when not is_nil(path) ->
         if String.contains?(path, " sha256:") or Regex.match?(~r/\s/, path) do
-          {:error, "invalid contract_ref #{inspect(ref)}: path must not contain whitespace or a digest"}
+          {:error,
+           "invalid contract_ref #{inspect(ref)}: path must not contain whitespace or a digest"}
         else
           rebuilt =
-          contract_row(%{
-            "contract_id" => row["contract_id"],
-            "product_id" => row["product_id"],
-            "dataset" => row["dataset"],
-            "version" => row["version"],
-            "contract_path" => path,
-            "contract_sha256" => hex,
-            "declared_at" => row["declared_at"]
-          })
+            contract_row(%{
+              "contract_id" => row["contract_id"],
+              "product_id" => row["product_id"],
+              "dataset" => row["dataset"],
+              "version" => row["version"],
+              "contract_path" => path,
+              "contract_sha256" => hex,
+              "declared_at" => row["declared_at"]
+            })
 
-        if rebuilt["contract_ref"] == ref and
-             rebuilt["contract_id"] == row["contract_id"] and
-             rebuilt["product_id"] == row["product_id"] and
-             rebuilt["dataset"] == row["dataset"] and
-             rebuilt["version"] == to_string(row["version"]) do
-          {:ok, rebuilt}
-        else
-          {:error, "contract row does not match its composed contract_ref"}
-        end
+          if rebuilt["contract_ref"] == ref and
+               rebuilt["contract_id"] == row["contract_id"] and
+               rebuilt["product_id"] == row["product_id"] and
+               rebuilt["dataset"] == row["dataset"] and
+               rebuilt["version"] == to_string(row["version"]) do
+            {:ok, rebuilt}
+          else
+            {:error, "contract row does not match its composed contract_ref"}
+          end
         end
 
       _ ->
@@ -403,7 +424,12 @@ defmodule CosmoHost.DataMesh.Registry do
   end
 
   defp do_insert_contract_checked(row) do
-    case fetch_contract_version(row["contract_id"], row["product_id"], row["dataset"], row["version"]) do
+    case fetch_contract_version(
+           row["contract_id"],
+           row["product_id"],
+           row["dataset"],
+           row["version"]
+         ) do
       {:ok, _existing} ->
         {:error,
          "duplicate contract version: #{row["contract_id"]} #{row["product_id"]}/#{row["dataset"]}@#{row["version"]}"}
@@ -414,9 +440,16 @@ defmodule CosmoHost.DataMesh.Registry do
                  "VALUES (#{lit(row["contract_id"])}, #{lit(row["product_id"])}, #{lit(row["dataset"])}, " <>
                  "#{lit(row["version"])}, #{lit(row["contract_ref"])}, #{lit(row["declared_at"])})"
              ) do
-          :ok -> :ok
+          :ok ->
+            :ok
+
           {:error, _} = error ->
-            case fetch_contract_version(row["contract_id"], row["product_id"], row["dataset"], row["version"]) do
+            case fetch_contract_version(
+                   row["contract_id"],
+                   row["product_id"],
+                   row["dataset"],
+                   row["version"]
+                 ) do
               {:ok, _existing} ->
                 {:error,
                  "duplicate contract version: #{row["contract_id"]} #{row["product_id"]}/#{row["dataset"]}@#{row["version"]}"}
@@ -501,10 +534,17 @@ defmodule CosmoHost.DataMesh.Registry do
                "FROM continuum_data_contracts WHERE contract_id = #{lit(contract_id)} " <>
                "ORDER BY product_id, dataset, version"
            ) do
-        {:ok, [row]} -> {:ok, contract_from_row(row)}
-        {:ok, [_ | _]} -> {:error, "ambiguous contract_id #{inspect(contract_id)}: use fetch_contract_version/4"}
-        {:ok, []} -> :none
-        {:error, _} = error -> error
+        {:ok, [row]} ->
+          {:ok, contract_from_row(row)}
+
+        {:ok, [_ | _]} ->
+          {:error, "ambiguous contract_id #{inspect(contract_id)}: use fetch_contract_version/4"}
+
+        {:ok, []} ->
+          :none
+
+        {:error, _} = error ->
+          error
       end
     end
   end

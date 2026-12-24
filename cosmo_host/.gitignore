@@ -30,3 +30,6 @@ cosmo_host-*.tar
 
 # The NIF is built by Rustler on compile; never tracked.
 /priv/native/*.so
+
+# Dialyzer PLTs
+/priv/plts/

@@ -73,7 +73,9 @@ defmodule CosmoHost.DataMeshTest do
   end
 
   test "certify_and_land refuses a non-release node before writing anything" do
-    assert {:refused, why} = DataMesh.certify_and_land(DataMesh.dataset_node(@product, "events"), %{})
+    assert {:refused, why} =
+             DataMesh.certify_and_land(DataMesh.dataset_node(@product, "events"), %{})
+
     assert why =~ "only release nodes"
   end
 
@@ -82,7 +84,11 @@ defmodule CosmoHost.DataMeshTest do
 
   test "register_product builds the registry row with the derived graph id" do
     test_pid = self()
-    persist = fn row -> send(test_pid, {:persisted, row}); :ok end
+
+    persist = fn row ->
+      send(test_pid, {:persisted, row})
+      :ok
+    end
 
     assert {:ok, row} =
              DataMesh.register_product(
@@ -100,7 +106,11 @@ defmodule CosmoHost.DataMeshTest do
   test "register_contract composes contract_ref from the artefact path and its computed sha256" do
     content = ~s({"checks":[{"name":"completeness"}]})
     test_pid = self()
-    persist = fn row -> send(test_pid, {:persisted, row}); :ok end
+
+    persist = fn row ->
+      send(test_pid, {:persisted, row})
+      :ok
+    end
 
     assert {:ok, row} =
              DataMesh.register_contract(
@@ -116,7 +126,10 @@ defmodule CosmoHost.DataMeshTest do
              )
 
     assert_received {:persisted, ^row}
-    assert row["contract_ref"] == "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)
+
+    assert row["contract_ref"] ==
+             "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)
+
     assert row["version"] == "3"
   end
 
@@ -139,7 +152,9 @@ defmodule CosmoHost.DataMeshTest do
   end
 
   test "registry surface is insert-only: no update or delete functions exist" do
-    names = Registry.__info__(:functions) |> Enum.map(fn {name, _arity} -> Atom.to_string(name) end)
+    names =
+      Registry.__info__(:functions) |> Enum.map(fn {name, _arity} -> Atom.to_string(name) end)
+
     assert "insert_product" in names
     assert "insert_contract" in names
     refute Enum.any?(names, &String.starts_with?(&1, "update"))
@@ -251,7 +266,9 @@ defmodule CosmoHost.DataMeshTest do
     assert Machine.history(landed_v1) == v1_history
 
     for event <- Machine.events() do
-      payload = Map.merge(%{"type" => event}, %{"evidenceRef" => "ledger://receipts/x", "reason" => "x"})
+      payload =
+        Map.merge(%{"type" => event}, %{"evidenceRef" => "ledger://receipts/x", "reason" => "x"})
+
       assert :refused = Machine.send(landed_v1, payload)
     end
 
@@ -278,7 +295,10 @@ defmodule CosmoHost.DataMeshTest do
     refute why =~ "secret-owner-name"
 
     {:docs_v1, _, _, _, _, _, docs} = Code.fetch_docs(DataMesh)
-    {{:function, :land, 2}, _, _, %{"en" => doc}, _} = Enum.find(docs, &match?({{:function, :land, 2}, _, _, _, _}, &1))
+
+    {{:function, :land, 2}, _, _, %{"en" => doc}, _} =
+      Enum.find(docs, &match?({{:function, :land, 2}, _, _, _, _}, &1))
+
     assert doc =~ "Deprecated always-refusing stub"
   end
 
@@ -295,17 +315,31 @@ defmodule CosmoHost.DataMeshTest do
     # F-7/F-11: dotted product segments parse to nil; digest-smuggling paths are refused.
     assert DataMesh.product_of("data-mesh/./release-x-v1") == nil
     assert DataMesh.node_type("data-mesh/./release-x-v1") == nil
+
     assert_raise ArgumentError, ~r/contract_path/, fn ->
-      Registry.contract_row(Map.put(base, "contract_path", "a sha256:" <> String.duplicate("a", 64)))
+      Registry.contract_row(
+        Map.put(base, "contract_path", "a sha256:" <> String.duplicate("a", 64))
+      )
     end
 
-    assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", %{"at" => "x"})) end
-    assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", ["2026-01-01"])) end
-    assert_raise ArgumentError, ~r/declared_at/, fn -> Registry.contract_row(Map.put(base, "declared_at", "bad'quote")) end
+    assert_raise ArgumentError, ~r/declared_at/, fn ->
+      Registry.contract_row(Map.put(base, "declared_at", %{"at" => "x"}))
+    end
+
+    assert_raise ArgumentError, ~r/declared_at/, fn ->
+      Registry.contract_row(Map.put(base, "declared_at", ["2026-01-01"]))
+    end
+
+    assert_raise ArgumentError, ~r/declared_at/, fn ->
+      Registry.contract_row(Map.put(base, "declared_at", "bad'quote"))
+    end
 
     assert {:error, why} =
              DataMesh.register_contract(
-               Map.merge(base, %{"contract_content" => ~s({"checks":[]}), "declared_at" => %{"x" => 1}}),
+               Map.merge(base, %{
+                 "contract_content" => ~s({"checks":[]}),
+                 "declared_at" => %{"x" => 1}
+               }),
                persist_fun: fn _row -> :ok end
              )
 
@@ -320,7 +354,12 @@ defmodule CosmoHost.DataMeshTest do
   end
 
   test "F-72: transition/2 refuses LAND outright; block/2 requires a credential" do
-    assert {:refused, why} = DataMesh.transition(@release, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/x"})
+    assert {:refused, why} =
+             DataMesh.transition(@release, %{
+               "type" => "LAND",
+               "evidenceRef" => "ledger://receipts/x"
+             })
+
     assert why =~ "land/3"
     assert {:refused, why2} = DataMesh.transition(@release, %{"type" => "BLOCK", "reason" => "x"})
     assert why2 =~ "authorization"
@@ -336,8 +375,12 @@ defmodule CosmoHost.DataMeshTest do
   test "F-78: release_node_parts returns an integer version feeding correction_release/3" do
     assert {"orders", "events", 1} = DataMesh.release_node_parts(@release)
     {product, dataset, version} = DataMesh.release_node_parts(@release)
-    assert DataMesh.correction_release(product, dataset, version) == "data-mesh/orders/release-events-v2"
-    assert DataMesh.correction_release(@product, "events", "1") == "data-mesh/orders/release-events-v2"
+
+    assert DataMesh.correction_release(product, dataset, version) ==
+             "data-mesh/orders/release-events-v2"
+
+    assert DataMesh.correction_release(@product, "events", "1") ==
+             "data-mesh/orders/release-events-v2"
   end
 
   test "F-5: correction_release/3 raises ArgumentError for every invalid version shape" do

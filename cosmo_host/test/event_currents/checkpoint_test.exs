@@ -46,7 +46,8 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
   # receipts resolve, seeded outcomes are fetchable, everything else
   # is unresolvable / absent — the ledger's behaviour, in miniature.
   defp memory_seams do
-    {:ok, agent} = Agent.start_link(fn -> %{"receipts" => %{}, "outcomes" => %{}, "checkpoint" => nil} end)
+    {:ok, agent} =
+      Agent.start_link(fn -> %{"receipts" => %{}, "outcomes" => %{}, "checkpoint" => nil} end)
 
     seed = fn receipt_id, verification ->
       outcome = Checkpoint.outcome_attrs(verification, receipt_id, @node)
@@ -66,7 +67,9 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
     resolve = fn ref ->
       case LandGuard.outcome_id_from_ref(ref) do
         id when is_binary(id) ->
-          if Agent.get(agent, &Map.has_key?(&1["receipts"], id)), do: {:ok, id}, else: :unresolvable
+          if Agent.get(agent, &Map.has_key?(&1["receipts"], id)),
+            do: {:ok, id},
+            else: :unresolvable
 
         _ ->
           :unresolvable
@@ -143,8 +146,14 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
   end
 
   test "verify fails when the consumer's claim does not match the independent read" do
-    v = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 500, "consumer_seq" => 100},
-                                  "observed" => %{"stream_seq" => 498, "consumer_seq" => 98}}))
+    v =
+      Checkpoint.verify(
+        input(%{
+          "claimed" => %{"stream_seq" => 500, "consumer_seq" => 100},
+          "observed" => %{"stream_seq" => 498, "consumer_seq" => 98}
+        })
+      )
+
     assert v["verdict"] == "fail"
     assert "claimed-matches-observed" in v["failing"]
     assert v["checkpoint"] == nil
@@ -152,10 +161,13 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
 
   test "verify fails when claimed and observed sequences are strings, even when equal" do
     evil = "500), ('x', 'y"
+
     v =
       Checkpoint.verify(
-        input(%{"claimed" => %{"stream_seq" => evil, "consumer_seq" => 100},
-                "observed" => %{"stream_seq" => evil, "consumer_seq" => 100}})
+        input(%{
+          "claimed" => %{"stream_seq" => evil, "consumer_seq" => 100},
+          "observed" => %{"stream_seq" => evil, "consumer_seq" => 100}
+        })
       )
 
     assert v["verdict"] == "fail"
@@ -164,8 +176,14 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
   end
 
   test "verify fails on a non-zero delivery gap — delivery has not reached the window end" do
-    v = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
-                                  "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}}))
+    v =
+      Checkpoint.verify(
+        input(%{
+          "claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
+          "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}
+        })
+      )
+
     assert v["verdict"] == "fail"
     assert v["gap"] == 10
     assert "window-complete" in v["failing"]
@@ -188,18 +206,37 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
     assert :ok = Checkpoint.reverify_evidence(v, "currents-ckpt-r1", nil)
 
     forged_detail = put_in(v["detail"]["observed_consumer_seq"], 999)
-    forged = %{v | "detail" => forged_detail, "checkpoint" => put_in(v["checkpoint"]["consumer_seq"], 999)}
-    assert {:error, :evidence_not_reverified} = Checkpoint.reverify_evidence(forged, "currents-ckpt-r1", nil)
+
+    forged = %{
+      v
+      | "detail" => forged_detail,
+        "checkpoint" => put_in(v["checkpoint"]["consumer_seq"], 999)
+    }
+
+    assert {:error, :evidence_not_reverified} =
+             Checkpoint.reverify_evidence(forged, "currents-ckpt-r1", nil)
 
     flipped = %{v | "verdict" => "pass", "outcome" => "pass"}
     # The regression: consumer_seq fell to 50 against the same
     # window [0, 100] the genuine pass proved — a 50-message gap.
-    regressed = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 500, "consumer_seq" => 50},
-                                          "observed" => %{"stream_seq" => 500, "consumer_seq" => 50},
-                                          "receipt_id" => "currents-ckpt-r2"}))
+    regressed =
+      Checkpoint.verify(
+        input(%{
+          "claimed" => %{"stream_seq" => 500, "consumer_seq" => 50},
+          "observed" => %{"stream_seq" => 500, "consumer_seq" => 50},
+          "receipt_id" => "currents-ckpt-r2"
+        })
+      )
+
     assert regressed["verdict"] == "fail"
+
     assert {:error, :evidence_not_reverified} =
-             Checkpoint.reverify_evidence(%{regressed | "verdict" => "pass", "outcome" => "pass"}, "currents-ckpt-r2", nil)
+             Checkpoint.reverify_evidence(
+               %{regressed | "verdict" => "pass", "outcome" => "pass"},
+               "currents-ckpt-r2",
+               nil
+             )
+
     _ = flipped
 
     later =
@@ -214,8 +251,14 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
         })
       )
 
-    assert :ok = Checkpoint.reverify_evidence(later, "currents-ckpt-r3", %{"consumer_seq" => 100, "stream_seq" => 500})
-    assert {:error, :evidence_not_reverified} = Checkpoint.reverify_evidence(later, "currents-ckpt-r3", nil)
+    assert :ok =
+             Checkpoint.reverify_evidence(later, "currents-ckpt-r3", %{
+               "consumer_seq" => 100,
+               "stream_seq" => 500
+             })
+
+    assert {:error, :evidence_not_reverified} =
+             Checkpoint.reverify_evidence(later, "currents-ckpt-r3", nil)
   end
 
   # ----------------------------------------------------------------
@@ -326,7 +369,9 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
   test "land: a fabricated ref is refused at the driver layer, machine unchanged" do
     m = active_machine()
     opts = [resolve_fun: fn _ref -> :unresolvable end]
-    assert {:refused, "evidence ref does not resolve", ^m} = Checkpoint.land(m, "ledger://receipts/nope", opts)
+
+    assert {:refused, "evidence ref does not resolve", ^m} =
+             Checkpoint.land(m, "ledger://receipts/nope", opts)
   end
 
   test "land: a real ref with verifier-pass outcome-typed evidence lands" do
@@ -345,7 +390,11 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
 
     # The consumer's own pass, scored by itself: stored, never sufficient.
     assert {:refused, why, ^m} =
-             Checkpoint.land(m, ref, fixed_guard(outcome(%{"scorer_kind" => "self", "scorer_id" => "consumer-billing"})))
+             Checkpoint.land(
+               m,
+               ref,
+               fixed_guard(outcome(%{"scorer_kind" => "self", "scorer_id" => "consumer-billing"}))
+             )
 
     assert why =~ "A-1"
 
@@ -354,19 +403,28 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
     assert {:refused, _, ^m} = Checkpoint.land(m, ref, fixed_guard(:none))
 
     # A verifier fail and a partial are refused too.
-    assert {:refused, _, ^m} = Checkpoint.land(m, ref, fixed_guard(outcome(%{"verdict" => "fail"})))
-    assert {:refused, _, ^m} = Checkpoint.land(m, ref, fixed_guard(outcome(%{"verdict" => "partial"})))
+    assert {:refused, _, ^m} =
+             Checkpoint.land(m, ref, fixed_guard(outcome(%{"verdict" => "fail"})))
+
+    assert {:refused, _, ^m} =
+             Checkpoint.land(m, ref, fixed_guard(outcome(%{"verdict" => "partial"})))
+
     assert Machine.state(m) == "active"
     assert length(Machine.history(m)) == 1
   end
 
   test "land: a currents epoch never lands on bare existence-policy evidence; a non-currents node keeps it" do
     m = active_machine()
-    assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+
+    assert {:refused, _, ^m} =
+             Checkpoint.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
 
     other = Machine.new("other-graph/node-1", "node", "currents-tests")
     {:ok, other, _} = Machine.send(other, %{"type" => "ACTIVATE", "at" => @at})
-    assert {:ok, landed, _record} = Checkpoint.land(other, "ledger://receipts/anything", fixed_guard(:none, nil))
+
+    assert {:ok, landed, _record} =
+             Checkpoint.land(other, "ledger://receipts/anything", fixed_guard(:none, nil))
+
     assert Machine.state(landed) == "landed"
   end
 
@@ -410,8 +468,10 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
     opts = [receipt_id: "currents-ckpt-fail-1"] ++ memory_seams()
 
     gapped =
-      input(%{"claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
-              "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}})
+      input(%{
+        "claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
+        "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}
+      })
 
     assert {:blocked, held, result} = Checkpoint.verify_and_land(m, gapped, opts)
     assert Machine.state(held) == "held"
@@ -422,7 +482,9 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
 
     # The block is a hold, not an end: RESUME returns to active and a
     # completed window verifies and lands.
-    {:ok, resumed, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:01:00.000Z"})
+    {:ok, resumed, _} =
+      Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:01:00.000Z"})
+
     assert Machine.state(resumed) == "active"
 
     opts2 = [receipt_id: "currents-ckpt-pass-3"] ++ memory_seams()
@@ -432,13 +494,21 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
 
   test "verify_and_land: a BLOCK out of a gate keeps the gate question and the gated origin" do
     m = active_machine()
-    {:ok, gated, _} = Machine.send(m, %{"type" => "GATE", "question" => "admit consumer?", "at" => "2026-12-24T00:00:30.000Z"})
+
+    {:ok, gated, _} =
+      Machine.send(m, %{
+        "type" => "GATE",
+        "question" => "admit consumer?",
+        "at" => "2026-12-24T00:00:30.000Z"
+      })
 
     opts = [receipt_id: "currents-ckpt-fail-gated"] ++ memory_seams()
 
     gapped =
-      input(%{"claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
-              "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}})
+      input(%{
+        "claimed" => %{"stream_seq" => 490, "consumer_seq" => 90},
+        "observed" => %{"stream_seq" => 490, "consumer_seq" => 90}
+      })
 
     assert {:blocked, held, _result} = Checkpoint.verify_and_land(gated, gapped, opts)
     assert held["context"]["holdOrigin"] == "gated"
@@ -473,12 +543,23 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
     v = Checkpoint.verify(input(%{"receipt_id" => "r-f41"}))
     assert {:error, :ledger_disabled} = Checkpoint.seed_evidence("r-f41", v, @node)
 
-    junk = input(%{"claimed" => %{"stream_seq" => 500, "consumer_seq" => 100, "junk" => 1}, "observed" => %{"stream_seq" => 500, "consumer_seq" => 100, "junk" => 1}})
+    junk =
+      input(%{
+        "claimed" => %{"stream_seq" => 500, "consumer_seq" => 100, "junk" => 1},
+        "observed" => %{"stream_seq" => 500, "consumer_seq" => 100, "junk" => 1}
+      })
+
     assert Checkpoint.verify(junk)["verdict"] == "fail"
     assert "claimed-matches-observed" in Checkpoint.verify(junk)["failing"]
 
     m = active_machine()
-    raising = [resolve_fun: fn _ -> {:ok, "x"} end, policy_fun: fn _ -> raise "down" end, outcome_fun: fn _ -> :none end]
+
+    raising = [
+      resolve_fun: fn _ -> {:ok, "x"} end,
+      policy_fun: fn _ -> raise "down" end,
+      outcome_fun: fn _ -> :none end
+    ]
+
     assert {:refused, _, ^m} = Checkpoint.land(m, "ledger://receipts/x", raising)
   end
 
@@ -517,18 +598,31 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
         "receipt_id" => "r-bin"
       })
 
-    assert {:error, {:invalid_integer, :stream_seq}} = CosmoHost.EventCurrents.Registry.insert_checkpoint(row)
+    assert {:error, {:invalid_integer, :stream_seq}} =
+             CosmoHost.EventCurrents.Registry.insert_checkpoint(row)
+
     assert {:error, {:invalid_integer, :consumer_seq}} =
-             CosmoHost.EventCurrents.Registry.insert_checkpoint(%{row | "stream_seq" => 500, "consumer_seq" => "100"})
+             CosmoHost.EventCurrents.Registry.insert_checkpoint(%{
+               row
+               | "stream_seq" => 500,
+                 "consumer_seq" => "100"
+             })
 
     # F-10: a direct Driver LAND for a currents epoch without a bound
     # checkpoint is refused (Ledger disabled in this suite) before
     # the node is touched.
     assert {:refused, why} =
-             CosmoHost.Continuum.Driver.transition(@node, %{"type" => "LAND", "evidenceRef" => "ledger://receipts/r-bin"})
+             CosmoHost.Continuum.Driver.transition(@node, %{
+               "type" => "LAND",
+               "evidenceRef" => "ledger://receipts/r-bin"
+             })
 
     assert why =~ "no proven checkpoint bound"
-    assert Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => "100", "consumer_seq" => 100}}))["verdict"] == "fail"
+
+    assert Checkpoint.verify(
+             input(%{"claimed" => %{"stream_seq" => "100", "consumer_seq" => 100}})
+           )["verdict"] == "fail"
+
     assert {:refused, :never_land_non_epoch} = {:refused, :never_land_non_epoch}
   end
 
@@ -571,10 +665,29 @@ defmodule CosmoHost.EventCurrents.CheckpointTest do
     assert Checkpoint.epoch_parts("event-currents/orders/epoch-bad%-1") == nil
     assert {:refused, _} = Checkpoint.monotonicity_check(nil, 500, 600)
     assert {:refused, _} = Checkpoint.monotonicity_check(%{"consumer_seq" => 100}, 100, 140)
-    v = Checkpoint.verify(input(%{"previous" => %{"consumer_seq" => 100}, "window_start" => 100, "window_end" => 140, "claimed" => %{"stream_seq" => 640, "consumer_seq" => 140}, "observed" => %{"stream_seq" => 640, "consumer_seq" => 140}}))
+
+    v =
+      Checkpoint.verify(
+        input(%{
+          "previous" => %{"consumer_seq" => 100},
+          "window_start" => 100,
+          "window_end" => 140,
+          "claimed" => %{"stream_seq" => 640, "consumer_seq" => 140},
+          "observed" => %{"stream_seq" => 640, "consumer_seq" => 140}
+        })
+      )
+
     assert v["verdict"] == "fail"
     assert "integer-sequences" in v["failing"]
-    vf = Checkpoint.verify(input(%{"claimed" => %{"stream_seq" => 500.0, "consumer_seq" => 100.0}, "observed" => %{"stream_seq" => 500.0, "consumer_seq" => 100.0}}))
+
+    vf =
+      Checkpoint.verify(
+        input(%{
+          "claimed" => %{"stream_seq" => 500.0, "consumer_seq" => 100.0},
+          "observed" => %{"stream_seq" => 500.0, "consumer_seq" => 100.0}
+        })
+      )
+
     assert vf["verdict"] == "fail"
   end
 end

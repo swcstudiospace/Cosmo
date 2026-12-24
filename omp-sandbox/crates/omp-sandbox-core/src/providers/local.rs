@@ -121,6 +121,12 @@ impl LocalTier {
     }
 }
 
+impl Default for LocalTier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn set_env(v: &mut Vec<(String, String)>, k: &str, val: &str) {
     if let Some(slot) = v.iter_mut().find(|(ek, _)| ek == k) {
         slot.1 = val.to_string();
@@ -163,7 +169,7 @@ impl SandboxTier for LocalTier {
         }
         let port = free_port()?;
         self.url = format!("http://127.0.0.1:{port}");
-        let mut agent = StdioProc::spawn(
+        let agent = StdioProc::spawn(
             &sandbox_agent_bin().to_string_lossy(),
             &["server".into(), "--host".into(), "127.0.0.1".into(), "--port".into(), port.to_string(), "--token".into(), self.token.clone(), "--no-telemetry".into()],
             SpawnCfg { cwd: Some(self.host_root.to_string_lossy().into_owned()), env: Some(self.full_env(&[])), env_full: true, detached: true, ..Default::default() },
@@ -190,7 +196,7 @@ impl SandboxTier for LocalTier {
     fn spawn_stdio(&mut self, argv: &[String], opts: &SpawnOptsTier) -> std::io::Result<StdioProc> {
         let p = StdioProc::spawn(
             &argv[0],
-            &argv[1..].to_vec(),
+            &argv[1..],
             SpawnCfg { cwd: Some(opts.cwd.clone().unwrap_or_else(|| self.workdir_path().to_string_lossy().into_owned())), env: Some(self.full_env(&opts.env)), env_full: true, detached: true, ..Default::default() },
         )?;
         self.prune();
@@ -248,7 +254,7 @@ impl SandboxTier for LocalTier {
         let marker = self.marker();
         let r = exec_capture(
             &argv[0],
-            &argv[1..].to_vec(),
+            &argv[1..],
             ExecOpts {
                 cwd: Some(opts.cwd.clone().unwrap_or_else(|| self.workdir_path().to_string_lossy().into_owned())),
                 env: Some(self.full_env(&opts.env)),

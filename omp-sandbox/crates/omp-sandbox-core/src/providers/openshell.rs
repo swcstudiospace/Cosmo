@@ -124,6 +124,12 @@ impl OpenShellTier {
     }
 }
 
+impl Default for OpenShellTier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SandboxTier for OpenShellTier {
     fn name(&self) -> &'static str {
         "openshell"
