@@ -599,9 +599,24 @@ defmodule CosmoHost.StructuredOutputTest do
     refute ns == plain
   end
 
-  test "SafeText collapses Unix paths and source locations in every shape (F-17)" do
-    assert CosmoHost.SafeText.reason("/etc/passwd") == "tool error"
+  test "SafeText sensitive filter narrows to map diagnostics (F-17/F-25/F-26)" do
     assert CosmoHost.SafeText.reason(%{"detail" => "/etc/passwd"}) == "tool error"
-    assert CosmoHost.SafeText.reason("crash at lib/foo.ex:12:3") == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => "crash at lib/foo.ex:12:3"}) == "tool error"
+    # Bare internal diagnostics keep legitimate paths/dotted ids.
+    assert CosmoHost.SafeText.reason("unknown seat: /connector/tools/run") =~ "/connector/tools/run"
+    assert CosmoHost.SafeText.reason("version 1.2.3.4 cosmo_host.dispatch.foo") =~ "1.2.3.4"
+  end
+
+  test "envelope shape checks reject script xml and pid leaves (F-37/F-38)" do
+    refute CosmoHost.KeptTools.ok_envelope?(%{
+             "tool" => "x",
+             "ok" => true,
+             "result" => %{},
+             "xml" => "<script>x</script>"
+           })
+
+    forged = %{"tool" => "x", "ok" => true, "result" => %{"x" => self()}, "xml" => "<event/>"}
+    refute CosmoHost.KeptTools.ok_envelope?(forged)
+    assert is_binary(Jason.encode!(CosmoHost.KeptTools.jsonable(forged)))
   end
 end

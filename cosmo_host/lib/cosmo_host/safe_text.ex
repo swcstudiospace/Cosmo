@@ -123,11 +123,13 @@ defmodule CosmoHost.SafeText do
   path/stack bearing collapses to `"tool error"` whatever
   shape carried it, so wrapping alone cannot bypass the filter.
   """
-  def reason(reason) when is_binary(reason),
-    do: reason |> bounded_text() |> filtered_text(reason)
+  # Bare binary/atom/exception/composite reasons are internal tool
+  # diagnostics (F-25): bounded/sanitized only, never collapsed for
+  # path/dotted-token shapes. The sensitive filter narrows to map
+  # diagnostic fields (bounded_diagnostic/1), the forged-map door.
+  def reason(reason) when is_binary(reason), do: bounded_text(reason)
 
-  def reason(reason) when is_atom(reason),
-    do: reason |> Atom.to_string() |> bounded_text() |> filtered_text(reason)
+  def reason(reason) when is_atom(reason), do: reason |> Atom.to_string() |> bounded_text()
 
   def reason(%_{} = reason) do
     cond do
@@ -141,7 +143,7 @@ defmodule CosmoHost.SafeText do
 
       match?(%{__exception__: true}, reason) ->
       case exception_message(reason) do
-        {:ok, message} -> message |> bounded_text() |> filtered_text(reason)
+        {:ok, message} -> bounded_text(message)
         :error -> unsafe(reason)
       end
 
@@ -172,7 +174,7 @@ defmodule CosmoHost.SafeText do
   def reason(reason) when is_tuple(reason) or is_list(reason) do
     case render_safe(reason, 0, @max_bytes) do
       {:ok, text, _remaining} ->
-        text |> sanitize_binary() |> String.slice(0, @max_len) |> filtered_text(reason)
+        text |> sanitize_binary() |> String.slice(0, @max_len)
 
       :unsafe ->
         unsafe(reason)
@@ -212,14 +214,9 @@ defmodule CosmoHost.SafeText do
     end)
   end
 
-  # F-1: the F-2 sensitive filter applies to every text reason/1
-  # renders, not only map diagnostic fields — a credential/path/
-  # stack-bearing string collapses to "tool error" whether it
-  # arrived as a bare binary, an exception message, or a leaf of
-  # a tuple/list composite.
-  defp filtered_text(text, original) do
-    if sensitive_diagnostic?(text), do: unsafe(original), else: text
-  end
+  # F-25 narrowed: sensitive filtering applies only to map
+  # diagnostic fields (bounded_diagnostic/1 below), not to bare
+  # internal diagnostics, which legitimately carry paths/ids.
 
   defp bounded_diagnostic(value) when is_atom(value) and not is_nil(value) and not is_boolean(value) do
     case value |> Atom.to_string() |> bounded_text() do
@@ -252,10 +249,12 @@ defmodule CosmoHost.SafeText do
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
       Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
-      Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:[a-z0-9._\-]+\/)+[a-z0-9._\-]+/, down) or
+      # Narrowed (F-26): only sensitive-root / credential-file paths,
+      # not any /a/b/c string (tool routes, ordinary diagnostics).
+      Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:etc|root|private|var|users?)\//, down) or
+      Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
       Regex.match?(~r/\b[a-z0-9_\-][a-z0-9_\-\.\/]*\.[a-z]{1,5}:\d+(?::\d+)?\b/, down) or
-      Regex.match?(~r/\b(stacktrace|traceback)\b/, down) or
-      Regex.match?(~r/\b[a-z0-9_\-]{8,}(?:\.[a-z0-9_\-]{4,}){2,}\b/, down)
+      Regex.match?(~r/\b(stacktrace|traceback)\b/, down)
   end
 
   # A composite is renderable only if every leaf is a safe reason
@@ -482,7 +481,9 @@ defmodule CosmoHost.SafeText do
       name = Atom.to_string(value)
 
       if byte_size(name) > budget do
-        {binary_part(name, 0, budget), 0}
+        # Sanitize after byte-slicing (F-42): a mid-codepoint slice
+        # must not yield invalid UTF-8.
+        {name |> binary_part(0, budget) |> sanitize_binary(), 0}
       else
         {value, budget - byte_size(name) - 1}
       end

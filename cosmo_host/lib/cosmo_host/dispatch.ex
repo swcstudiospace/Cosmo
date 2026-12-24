@@ -864,7 +864,7 @@ defmodule CosmoHost.Dispatch do
             # accepted by check_utf8_only/1 but would otherwise be
             # mis-decoded (latin1/default) downstream, changing the
             # canonical form/hash. Normalise it before scanning.
-            decl = Regex.replace(~r/(encoding\s*=\s*)(["'])\s*utf8\s*\2/i, decl, "\\1\\2UTF-8\\2")
+            decl = Regex.replace(~r/(encoding\s*=\s*)(["'])\s*(?:utf-8|utf8)\s*\2/i, decl, "\\1\\2UTF-8\\2")
             decl <> "?>" <> rest
           else
             # XML declaration order is version, encoding, standalone:
@@ -1037,9 +1037,11 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp inner_declaration_safe?(decl) do
-    Regex.match?(~r/^<!\s*(?:ELEMENT|ATTLIST|NOTATION)\b/i, decl) and
+    # Comments inside an internal subset are inert (F-36).
+    Regex.match?(~r/^<!--/s, decl) or
+      (Regex.match?(~r/^<!\s*(?:ELEMENT|ATTLIST|NOTATION)\b/i, decl) and
       not Regex.match?(~r/\b(?:SYSTEM|PUBLIC)\b/i, decl) and
-      not Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, decl)
+      not Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, decl))
   end
 
   defp strip_quoted_literals(binary), do: strip_quoted_literals(binary, nil, [])
@@ -1104,7 +1106,10 @@ defmodule CosmoHost.Dispatch do
             # value cannot swallow a following real declaration
             # into a PI skip.
             case tag_end(tail) do
-              nil -> true
+              # Unterminated tag is malformed XML, not a hidden
+              # declaration (F-35): let xmerl refuse it as a parse
+              # error instead of mislabelling it external-entity.
+              nil -> false
               len -> epilog_scan(binary_part(tail, len, byte_size(tail) - len))
             end
         end
@@ -1114,7 +1119,9 @@ defmodule CosmoHost.Dispatch do
   defp skip_epilog(tail, close) do
     case skip_to(tail, close) do
       {:ok, next} -> epilog_scan(next)
-      :unterminated -> true
+      # Unterminated comment/CDATA/PI is malformed XML (F-35), not a
+      # hidden declaration: xmerl refuses it as a parse error.
+      :unterminated -> false
     end
   end
 
@@ -1367,7 +1374,7 @@ defmodule CosmoHost.Dispatch do
   defp find_raw({:xmlElement, name, _, _, _, _, _, _, content, _, _, _}) do
     # Same canonical form as c14n_element/1 (F-3): only a bare,
     # un-namespaced <raw> counts — <ns:raw> is a distinct element.
-    if local_name(name) == "raw" and qualified_name(name) == "raw" do
+    if qualified_name(name) == "raw" do
       content
     else
       Enum.find_value(content, fn
@@ -1405,8 +1412,15 @@ defmodule CosmoHost.Dispatch do
   arrays as items. Parse-verified before return.
   """
   def xml_event_envelope(dispatch_id, class, author, seq, ts, payload)
-      when is_map(payload) and not is_struct(payload) do
-    body = payload |> Map.delete("xml") |> Map.delete(:xml)
+      when is_map(payload) do
+    # Top-level structs convert like nested ones (F-28): temporals
+    # render as their string form, other structs as plain fields
+    # (forged non-atom __struct__ dropped by struct_plain_map/1).
+    body =
+      payload
+      |> top_level_plain()
+      |> Map.delete("xml")
+      |> Map.delete(:xml)
 
     with {:ok, dispatch_id} <- envelope_text(dispatch_id, "event dispatch_id"),
          {:ok, class} <- envelope_text(class, "event class"),
@@ -1800,7 +1814,9 @@ defmodule CosmoHost.Dispatch do
   defp envelope_key_byte_cost(key) when is_binary(key), do: byte_size(key)
   defp envelope_key_byte_cost(key) when is_atom(key), do: key |> Atom.to_string() |> byte_size()
   defp envelope_key_byte_cost(key) when is_list(key) do
-    if charlist_string?(key), do: length(key), else: 500
+    # Charge up to 4 bytes per codepoint (F-31): length/1 undercounts
+    # multibyte charlist keys by up to 4x against the byte budget.
+    if charlist_string?(key), do: length(key) * 4, else: 500
   end
   defp envelope_key_byte_cost(key) when is_integer(key), do: integer_digit_estimate(key)
   defp envelope_key_byte_cost(_key), do: 500
@@ -1836,6 +1852,16 @@ defmodule CosmoHost.Dispatch do
   defp struct_plain_map(value) do
     if is_atom(value.__struct__), do: Map.from_struct(value), else: Map.delete(value, :__struct__)
   end
+
+  defp top_level_plain(%_{} = value) do
+    if temporal_struct?(value) do
+      %{"value" => safe_chars_text(value) || ""}
+    else
+      struct_plain_map(value)
+    end
+  end
+
+  defp top_level_plain(payload), do: payload
 
   defp safe_chars_text(value) do
     case String.Chars.impl_for(value) do
@@ -1894,9 +1920,16 @@ defmodule CosmoHost.Dispatch do
     if exp == 2047, do: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}, else: check_representable(to_string(k), "#{what} key")
   end
 
-  # Huge int keys render bounded ("...") via field_name/1 instead of
-  # erroring the whole envelope / materialising megabytes.
-  defp check_key(k, what) when is_integer(k), do: :ok
+  # Huge int keys are refused (F-29): rendering them as "..." would
+  # collide duplicate fields in the XML twin while the JSON twin
+  # suffixes them uniquely, diverging the twins.
+  defp check_key(k, what) when is_integer(k) do
+    if integer_over_budget?(k, 2000) do
+      {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}
+    else
+      :ok
+    end
+  end
 
   defp check_key(k, what) when is_list(k) do
     if charlist_string?(k), do: check_representable(List.to_string(k), "#{what} key"), else: {:error, "#{what} key is not representable as text: #{SafeText.bounded_inspect(k)}"}

@@ -113,15 +113,15 @@ defmodule CosmoHostWeb.HarnessController do
       # falls through to the unexpected-shape 500 below.
       {:ok, envelope} ->
         if KeptTools.ok_envelope?(envelope) do
-          json(conn, envelope)
+          json(conn, KeptTools.jsonable(envelope))
         else
-          Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
-          conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+          # Pre-W4 compat (F-27): bare {:ok, value} renders ok/result.
+          json(conn, %{ok: true, result: present(envelope)})
         end
 
       {:error, %{} = envelope} ->
         if KeptTools.error_envelope?(envelope) do
-          conn |> put_status(422) |> json(envelope)
+          conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
         else
           conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
         end
@@ -292,7 +292,9 @@ defmodule CosmoHostWeb.HarnessController do
         else
           key = present_key(k)
           take = min(byte_size(key), max(bytes, 0))
-          key = binary_part(key, 0, take)
+          # Sanitize after slicing (F-40): a mid-codepoint slice of a
+          # pre-sanitized key would otherwise yield invalid UTF-8.
+          key = key |> binary_part(0, take) |> SafeText.sanitize_binary()
           {[{key, v} | acc], nodes - 1, max(bytes - byte_size(key), 0)}
         end
       end)

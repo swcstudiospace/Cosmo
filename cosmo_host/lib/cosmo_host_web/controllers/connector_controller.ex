@@ -36,15 +36,17 @@ defmodule CosmoHostWeb.ConnectorController do
   # never unshaped).
   defp respond(conn, {:ok, envelope}) do
     if KeptTools.ok_envelope?(envelope) do
-      json(conn, envelope)
+      json(conn, KeptTools.jsonable(envelope))
     else
-      unexpected_shape(conn, {:ok, envelope})
+      # Pre-W4 compat (F-27): a bypass/mock {:ok, value} renders as
+      # ok:true/result (jsonable/1-sanitized), never unshaped.
+      json(conn, %{"ok" => true, "result" => KeptTools.jsonable(envelope)})
     end
   end
 
   defp respond(conn, {:error, %{} = envelope}) do
     if KeptTools.error_envelope?(envelope) do
-      conn |> put_status(422) |> json(envelope)
+      conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
     else
       # Pre-W4 compat (F-4): a non-envelope map error renders 422
       # with its safe diagnostic, not a 500 shape breach.

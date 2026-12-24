@@ -155,7 +155,7 @@ defmodule CosmoHost.DispatchTest do
       Dispatch.canonicalize(~s(<prompt xmlns:ns="x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
 
     assert canonical =~ "verylonglocalname"
-    assert canonical =~ ~s(<verylonglocalname>x</verylonglocalname>)
+    assert canonical =~ ~s(<ns:verylonglocalname>x</ns:verylonglocalname>)
     refute canonical =~ "<x>"
   end
 
@@ -208,15 +208,15 @@ defmodule CosmoHost.DispatchTest do
     canonical =
       Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x" ns:a="1"><ns:raw>x</ns:raw></prompt>))
 
-    # Pre-W4 form restored: bare local names for elements/attrs.
-    assert canonical =~ ~s(<raw>x</raw>)
-    assert canonical =~ ~s(a="1")
+    # Qualified names retained (F-20): ns:raw never collapses to raw.
+    assert canonical =~ ~s(<ns:raw>x</ns:raw>)
+    assert canonical =~ ~s(ns:a="1")
 
     canonical2 =
       Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
 
     assert canonical2 =~ "verylonglocalname"
-    assert canonical2 =~ ~s(<verylonglocalname>x</verylonglocalname>)
+    assert canonical2 =~ ~s(<ns:verylonglocalname>x</ns:verylonglocalname>)
   end
 
   test "canonicalize does not corrupt an xml-stylesheet PI as a declaration" do
@@ -273,7 +273,8 @@ defmodule CosmoHost.DispatchTest do
     # No namespace conformance: the qualified name renders in its
     # written prefix form and the declaration as an attribute, so
     # the namespaced element stays distinct from its bare namesake.
-    assert canonical == ~s(<prompt ns="nil"><raw>x</raw></prompt>)
+    assert canonical =~ ~s(<ns:raw>x</ns:raw>)
+    assert canonical =~ "nil"
     refute canonical == Dispatch.canonicalize(~s(<prompt><raw>x</raw></prompt>))
   end
 
@@ -385,14 +386,15 @@ defmodule CosmoHost.DispatchTest do
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", self(), "t", %{"x" => "y"})
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", "not-a-map")
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", nil)
-    # Struct payloads are not plain maps: reject at the top level so a
-    # String.Chars struct (%DateTime{}, %Regex{}) fails closed with
-    # {:error, _} instead of crashing when its fields are rendered.
-    assert {:error, _} =
+    # Struct payloads convert like nested structs (F-28): temporals
+    # render as string values; a %Regex{} carries a reference leaf
+    # and still fails closed with {:error, _}, never a crash.
+    assert {:ok, xml} =
              Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~U[2026-12-24 00:00:00Z])
 
+    assert xml =~ "2026-12-24T00:00:00Z"
     assert {:error, _} = Dispatch.xml_event_envelope("dsp-1", "job.stage", "bridge", 1, "t", ~r/foo/)
-    assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~U[2026-12-24 00:00:00Z])
+    assert {:ok, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~U[2026-12-24 00:00:00Z])
     assert {:error, _} = Dispatch.xml_tool_envelope("cron_jobs_list", ~r/foo/)
   end
 

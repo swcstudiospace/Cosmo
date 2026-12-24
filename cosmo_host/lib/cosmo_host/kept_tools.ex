@@ -78,14 +78,18 @@ defmodule CosmoHost.KeptTools do
   @doc "True only for the exact success envelope `%{\"tool\", \"ok\" => true, \"result\", \"xml\"}`."
   def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = envelope)
       when is_binary(tool) and is_binary(xml) and is_map(result),
-      do: map_size(envelope) == 4
+      do:
+        map_size(envelope) == 4 and String.valid?(tool) and String.valid?(xml) and
+          String.starts_with?(xml, "<event") and strict_json_value?(result, 0)
 
   def ok_envelope?(_other), do: false
 
   @doc "True only for the exact error envelope `%{\"tool\", \"ok\" => false, \"error\", \"xml\"}`."
   def error_envelope?(%{"tool" => tool, "ok" => false, "error" => error, "xml" => xml} = envelope)
       when is_binary(tool) and is_binary(error) and is_binary(xml),
-      do: map_size(envelope) == 4
+      do:
+        map_size(envelope) == 4 and String.valid?(tool) and String.valid?(error) and
+          String.valid?(xml) and String.starts_with?(xml, "<event")
 
   def error_envelope?(_other), do: false
 
@@ -126,7 +130,11 @@ defmodule CosmoHost.KeptTools do
     case CosmoHost.Forge.Registry.production_state(tool) do
       :promoted ->
         started = System.monotonic_time(:millisecond)
-        result = safe_invoke(fn -> CosmoHost.Forge.Registry.invoke(tool, args) end)
+        # Non-map args refuse enveloped (F-23), never silently coerced.
+        result =
+          if is_map(args),
+            do: safe_invoke(fn -> CosmoHost.Forge.Registry.invoke(tool, args) end),
+            else: {:error, "tool arguments must be a map"}
         elapsed = System.monotonic_time(:millisecond) - started
 
         correlation = safe_correlation(args)
@@ -474,8 +482,31 @@ defmodule CosmoHost.KeptTools do
   # them, bounding total output bytes, not just node count.
   @jsonable_max_bytes 16_000_000
 
+  # Strict JSON-shape check for the envelope shortcut (F-37/F-38):
+  # only already-encoded leaves pass; pid/tuple/struct/atom-keyed
+  # leaves fall through to the walking jsonable/1 sanitizer.
+  defp strict_json_value?(_value, depth) when depth > 100, do: false
+  defp strict_json_value?(value, _d) when is_binary(value), do: String.valid?(value)
+  defp strict_json_value?(value, _d) when is_integer(value), do: true
+  defp strict_json_value?(value, _d) when is_float(value), do: not non_finite_float?(value)
+  defp strict_json_value?(value, _d) when is_boolean(value) or is_nil(value), do: true
+  defp strict_json_value?(%_{}, _d), do: false
+
+  defp strict_json_value?(value, depth) when is_map(value),
+    do:
+      Enum.all?(value, fn {k, v} ->
+        is_binary(k) and String.valid?(k) and strict_json_value?(v, depth + 1)
+      end)
+
+  defp strict_json_value?(value, depth) when is_list(value),
+    do: Enum.all?(value, &strict_json_value?(&1, depth + 1))
+
+  defp strict_json_value?(_value, _d), do: false
+
   def jsonable(value) do
-    Process.delete(:cosmo_jsonable_truncated)
+    # Save/restore around re-entrant calls (F-39): a nested jsonable/1
+    # (e.g. via an Inspect impl) must not steal the outer flag.
+    previous_truncated = Process.delete(:cosmo_jsonable_truncated)
 
     # F-11/F-12: an exact envelope is already JSON-shaped; re-walking
     # result+xml against one shared budget slices the xml sibling.
@@ -484,6 +515,10 @@ defmodule CosmoHost.KeptTools do
     else
       {result, _nodes, _bytes} =
         jsonable_bounded(value, 0, @jsonable_max_nodes, @jsonable_max_bytes)
+
+      _restored_flag =
+        if Process.delete(:cosmo_jsonable_truncated) == true or previous_truncated == true,
+          do: Process.put(:cosmo_jsonable_truncated, true)
 
       result
     end
