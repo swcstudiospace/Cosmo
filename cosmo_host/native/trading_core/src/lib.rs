@@ -25,6 +25,7 @@
 //!   a pre-trade + on-tick layer over the broker, and the only minter
 //!   of the broker's execution permits (F-1 full disposition).
 //! - learning: the Learning Continuum Bridge (W4) - lesson schema, capture from governor halt receipts, and the recall/apply examination harness. Lesson ids are keyed (HMAC) under a provisioned keyring, and the apply gate verifies against ledger-retained evidence (W4 remainder).
+//! - [`witness`]: the Chain Witness Adapter (W6) - RFC 6962 Merkle roots over ledger/attestation leaves, the seam-compatible substrate:v1: memo anchor, and memo-only transaction building/signing for any SVM endpoint (Solana devnet first, the SOON chain second); pure, no network IO (the witness_anchor binary drives RPC via curl).
 //! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
 //!   fill posts a balanced transaction to.
 //! - `iceberg_archive`: the Iceberg archive-tier read path (feature
@@ -67,6 +68,7 @@ pub mod ledger;
 pub mod money;
 pub mod quality;
 pub mod source;
+pub mod witness;
 
 /// The version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
