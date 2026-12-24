@@ -765,6 +765,8 @@ defmodule CosmoHost.StructuredOutputTest do
     assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}, "xml" => elem(CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}}), 1)})
   end
 
+  # Heavyweight like F-33 (multi-MB renders/walks/encodes).
+  @tag timeout: 180_000
   test "jsonable/1 leaves a within-cumulative-budget envelope unchanged; over-budget walks bounded (F-11/F-12/F-23)" do
     {:ok, xml1} = CosmoHost.Dispatch.xml_tool_envelope("x", %{"tool" => "x", "ok" => true, "result" => %{"v" => String.duplicate("a", 7_000_000)}})
     envelope = %{
