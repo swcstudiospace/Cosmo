@@ -446,12 +446,15 @@ pub struct Governor {
     stale_data_kill: bool,
     // Instrument halts (stale data / disagreement).
     halted_instruments: BTreeSet<String>,
-    /// Receipted instrument faults, keyed `"{kind:?}|{instrument}|{fault}"`
-    /// (F-3): dedup is per (kind, instrument, fault), not per
-    /// instrument — a disagreement arriving after a stale-data halt
-    /// on the same instrument is a different fault and must still
-    /// receipt (with its lesson candidate), while re-checking the
-    /// identical fault stays silent.
+    /// Receipted instrument faults, keyed
+    /// `"{kind:?}|{instrument}|{event_ids}"` (F-3): dedup is per
+    /// (kind, instrument, event ids), not per instrument — a
+    /// disagreement arriving after a stale-data halt on the same
+    /// instrument is a different fault and must still receipt (with
+    /// its lesson candidate), while re-checking the identical fault
+    /// stays silent. `flag.detail` is deliberately excluded: the
+    /// stale detail embeds the tick age and `now_ts`, so including
+    /// it would re-receipt the same stale tick at every later check.
     halted_faults: BTreeSet<String>,
     // Receipts log.
     receipts: Vec<HaltReceipt>,
@@ -738,10 +741,9 @@ impl Governor {
                 // on an already-halted instrument still receipts.
                 self.halted_instruments.insert(instrument.clone());
                 let fault_key = format!(
-                    "{:?}|{}|{}|{}",
+                    "{:?}|{}|{}",
                     HaltKind::StaleData,
                     instrument,
-                    flag.detail,
                     flag.event_ids.join(",")
                 );
                 if self.halted_faults.insert(fault_key) {
@@ -790,14 +792,21 @@ impl Governor {
                 // appends nothing.
                 self.halted_instruments.insert(instrument.clone());
                 let fault_key = format!(
-                    "{:?}|{}|{}|{}",
+                    "{:?}|{}|{}",
                     HaltKind::SourceDisagreement,
                     instrument,
-                    flag.detail,
                     flag.event_ids.join(",")
                 );
                 if self.halted_faults.insert(fault_key) {
-                    let ts = first_event.map(|e| e.event_ts).unwrap_or(0);
+                    // Detection completes at the later tick of the
+                    // disagreeing pair, so the receipt (and lesson)
+                    // stamp that tick, not the earlier first event.
+                    let ts = events
+                        .iter()
+                        .filter(|e| flag.event_ids.contains(&e.event_id))
+                        .map(|e| e.event_ts)
+                        .max()
+                        .unwrap_or(0);
                     let lesson = LessonCandidate {
                         instrument: instrument.clone(),
                         detail: flag.detail.clone(),
@@ -1272,6 +1281,9 @@ mod tests {
             .expect("disagreement must record a lesson candidate");
         assert_eq!(lesson.instrument, "PLUME");
         assert_eq!(lesson.event_ids.len(), 2);
+        // Receipt and lesson stamp the later tick completing detection.
+        assert_eq!(fired[0].timestamp, NOW + 5);
+        assert_eq!(lesson.recorded_ts, NOW + 5);
         assert!(gov.is_instrument_halted("PLUME"));
         assert_eq!(gov.receipts().len(), 1);
     }
@@ -1488,6 +1500,9 @@ mod tests {
         let stale = tick("dia", "PLUME", "10", NOW - 5_000);
         assert_eq!(gov.check_stale(std::slice::from_ref(&stale), NOW).len(), 1);
         assert!(gov.check_stale(&[stale], NOW).is_empty());
+        // Same stale tick at a later now_ts: detail embeds age/now_ts,
+        // so dedup must key on event_ids, not detail.
+        assert!(gov.check_stale(&[stale], NOW + 60).is_empty());
         assert_eq!(gov.receipts().len(), 1);
         let mut gov = governor(5);
         let events = vec![tick("coinmarketcap", "PLUME", "10", NOW), tick("pyth_hermes", "PLUME", "11", NOW + 5)];
