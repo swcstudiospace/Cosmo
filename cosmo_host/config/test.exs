@@ -36,3 +36,7 @@ config :cosmo_host, CosmoHost.Continuum.Reconciler, enabled: false
 # the unit suite (their parsers and supervision are tested against
 # stubs; the live reads are this wave's receipts).
 config :cosmo_host, CosmoHost.Connections, enabled: false
+
+# A writable stand-in for the operator token; tests create the file.
+config :cosmo_host, CosmoHost.OperatorSurface,
+  token_path: Path.join(System.tmp_dir!(), "cosmo-host-test-operator-token")

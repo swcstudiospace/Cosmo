@@ -62,10 +62,11 @@ defmodule CosmoHost.Harness do
               {:ok, %{"node_id" => node_id, "state" => state, "created" => false}}
 
             _ ->
-              machine = Node.machine(node_id)
-
-              with :ok <- Ledger.upsert_snapshot(node_id, graph_id, machine) do
-                {:ok, %{"node_id" => node_id, "state" => "proposed", "created" => true}}
+              # Never write over a record that could not be read.
+              with {:ok, machine} <- Node.read(node_id),
+                   :ok <- Ledger.upsert_snapshot(node_id, graph_id, machine) do
+                state = Machine.state(machine)
+                {:ok, %{"node_id" => node_id, "state" => state, "created" => true}}
               end
           end
         end
@@ -278,8 +279,10 @@ defmodule CosmoHost.Harness do
   def node(node_id) do
     case Node.whereis(node_id) do
       pid when is_pid(pid) ->
-        machine = Node.machine(node_id)
-        {:ok, node_view(node_id, machine, "process")}
+        case Node.read(node_id) do
+          {:ok, machine} -> {:ok, node_view(node_id, machine, "process")}
+          {:error, reason} -> {:error, "node unavailable: #{node_id}: #{inspect(reason)}"}
+        end
 
       nil ->
         case Ledger.fetch_snapshot(node_id) do
@@ -421,8 +424,14 @@ defmodule CosmoHost.Harness do
 
   defp current_state(node_id) do
     case Node.whereis(node_id) do
-      pid when is_pid(pid) -> Machine.state(Node.machine(node_id))
-      nil -> nil
+      pid when is_pid(pid) ->
+        case Node.read(node_id) do
+          {:ok, machine} -> Machine.state(machine)
+          {:error, _} -> nil
+        end
+
+      nil ->
+        nil
     end
   end
 

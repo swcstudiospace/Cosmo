@@ -60,6 +60,9 @@ defmodule CosmoHost.DataMesh do
   alias CosmoHost.DataMesh.{Certifier, Registry}
   alias CosmoHost.Learning.{LandGuard, Store}
 
+  # Fixed when compiled: Mix is not there at run time in a release.
+  @test_build Mix.env() == :test
+
   @host_graph "data-mesh"
   @evidence_policy "outcome-typed"
   @node_types ~w(product dataset schema contract release)
@@ -248,16 +251,6 @@ defmodule CosmoHost.DataMesh do
   # ------------------------------------------------------------------
   # Registration (registry + graph + policy)
 
-  @doc """
-  Register a data product in the mesh: the registry row, the
-  continuum graph, and the graph's outcome-typed evidence policy
-  (declared on the product graph and on the host graph key — see
-  the moduledoc). Returns `{:ok, row}` or `{:error, reason}`.
-
-  The persistence step is injectable (`:persist_fun`, receiving the
-  registry row) so the pure shape is testable with the plane
-  disabled; the default writes through the ledger.
-  """
   # F-4: on the live plane, registration needs the operator
   # registrar token (app env :data_mesh_registrar_token, supplied as
   # opts[:registrar_token]); unconfigured/disabled-plane callers use
@@ -277,12 +270,22 @@ defmodule CosmoHost.DataMesh do
     _ -> false
   end
 
+  @doc """
+  Register a data product in the mesh: the registry row, the
+  continuum graph, and the graph's outcome-typed evidence policy
+  (declared on the product graph and on the host graph key — see
+  the moduledoc). Returns `{:ok, row}` or `{:error, reason}`.
+
+  The persistence step is injectable (`:persist_fun`, receiving the
+  registry row) so the pure shape is testable with the plane
+  disabled; the default writes through the ledger.
+  """
   # F-53/F-59/F-75: explicit test-only opt-in (app env + :test build,
   # mirroring Registry.test_seams_allowed?/0), never inferred from a
   # runtime-disabled plane.
   def test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
-      Mix.env() == :test
+      Function.identity(@test_build)
   rescue
     _ -> false
   end
@@ -317,7 +320,7 @@ defmodule CosmoHost.DataMesh do
     e in ArgumentError -> {:error, e.message}
   end
 
-  defp default_register_product(row, opts \\ []) do
+  defp default_register_product(row, opts) do
     with :ok <- Registry.ensure_tables(),
          :ok <- Ledger.register_graph(row["graph_id"], "Data product " <> row["product_id"], row["owner"]),
          :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-data-mesh"),
@@ -327,13 +330,6 @@ defmodule CosmoHost.DataMesh do
     end
   end
 
-  @doc """
-  Declare a quality-contract version in the registry: the row's
-  `contract_ref` is composed from the artefact path and the sha256
-  of its content (computed here via the certifier's hash, never
-  taken on trust). Persistence injectable as in
-  `register_product/2`. Returns `{:ok, row}` or `{:error, reason}`.
-  """
   # F-4: live contract registration requires the registrar token or
   # the registered product's owner (opts[:owner] matching the row).
   # F-22: owner is not a credential (stored/returned by fetch), so
@@ -344,6 +340,13 @@ defmodule CosmoHost.DataMesh do
     end
   end
 
+  @doc """
+  Declare a quality-contract version in the registry: the row's
+  `contract_ref` is composed from the artefact path and the sha256
+  of its content (computed here via the certifier's hash, never
+  taken on trust). Persistence injectable as in
+  `register_product/2`. Returns `{:ok, row}` or `{:error, reason}`.
+  """
   def register_contract(attrs, opts \\ []) do
     case contract_registration_refusal(attrs, opts) do
       why when is_binary(why) -> {:error, why}
@@ -483,13 +486,6 @@ defmodule CosmoHost.DataMesh do
     end
   end
 
-  @doc """
-  LAND a live mesh **release** node under the three evidence layers
-  (machine guard in the Driver's pre-check order, ledger resolution
-  in the Driver, and the outcome-typed guard here, evaluated before
-  the node is touched — the harness `land` composition). Any other
-  node type is refused outright: only release nodes LAND.
-  """
   @doc """
   Deprecated always-refusing stub: forwards empty opts to `land/3`,
   where the mandatory content binding is absent, so it can never
@@ -678,7 +674,7 @@ defmodule CosmoHost.DataMesh do
   # LAND evidence must be bound to this node: any episode/node/
   # artefact binding (or mesh node ref in evidence_refs) naming a
   # different node refuses the replay of another node's receipt.
-  defp bound_outcome_mismatch(node_id, evidence_ref, opts \\ []) do
+  defp bound_outcome_mismatch(node_id, evidence_ref, opts) do
     case LandGuard.outcome_id_from_ref(evidence_ref) do
       nil ->
         "evidence ref does not name an outcome bound to #{node_id}"

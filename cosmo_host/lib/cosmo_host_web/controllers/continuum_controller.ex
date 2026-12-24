@@ -31,20 +31,30 @@ defmodule CosmoHostWeb.ContinuumController do
   end
 
   def reconcile(conn, params) do
-    json(conn, Reconciler.reconcile_now(params["prefix"] || ""))
+    case Reconciler.reconcile_now(params["prefix"] || "") do
+      {:error, reason} ->
+        conn |> put_status(500) |> json(%{ok: false, error: inspect(reason)})
+
+      report ->
+        json(conn, report)
+    end
   end
 
   def node(conn, %{"node_id" => node_id}) do
     case Node.whereis(node_id) do
       pid when is_pid(pid) ->
-        machine = Node.machine(node_id)
+        case Node.read(node_id) do
+          {:ok, machine} ->
+            json(conn, %{
+              node_id: node_id,
+              state: machine["state"],
+              history: machine["context"]["history"],
+              source: "process"
+            })
 
-        json(conn, %{
-          node_id: node_id,
-          state: machine["state"],
-          history: machine["context"]["history"],
-          source: "process"
-        })
+          {:error, reason} ->
+            conn |> put_status(503) |> json(%{ok: false, error: inspect(reason)})
+        end
 
       nil ->
         case Ledger.fetch_snapshot_row(node_id) do

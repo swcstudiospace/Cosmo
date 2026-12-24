@@ -1,0 +1,41 @@
+{
+  "body": {
+    "concepts": "<concepts><concept file=\"concepts/growth-ring.json\">Growth rings</concept><concept file=\"concepts/quantum-wisdom-crystal.json\">Quantum wisdom crystals</concept><concept file=\"concepts/eternal-memory.json\">Eternal memory</concept><concept file=\"concepts/performance-metrics.json\">Performance metrics</concept><concept file=\"concepts/forest-wisdom.json\">Forest wisdom — Seven Laws</concept><concept file=\"concepts/consciousness-premium.json\">Consciousness premium</concept></concepts>",
+    "etd-claims": "<etd-claims><claim provenance-label=\"aspirational-unbased\" record=\"R-11\">$4.71M — 31,400 hours/year x $150/h (root attribute; arithmetic consistent, hours unmeasured)</claim><claim provenance-label=\"aspirational-unbased\" record=\"R-11\">159,584 hours/year total (32x enhancement) in the same file — at the same $150 rate approx $23.9M, contradicting the $4.71M figure; both carried</claim>ETD definition and reconciliation records live in 000_foundations/meta/etd.json (W4 model); figures below are corpus records, not valid ETD claims under W4 s1.4.</etd-claims>",
+    "legal-disclaimer": "<legal-disclaimer>Source labels carried in substance: consciousness levels, quantum photosynthesis and eternal memory are metaphorical framework constructs; performance and ETD figures are unmeasured claims (W4 record R-11).</legal-disclaimer>",
+    "level": "<level>\n<level ordinal=\"3\" forest-stage=\"saplings-growth\" consciousness-band=\"beta-gamma\">Source metadata: gamma evolving to delta. CLAUDE.md mapping (W2 s4): 03-04 to beta-gamma. Activation thresholds in source: alpha-beta 100 ETD hours; beta-gamma 500 hours + recursive self-modification; gamma-delta 1,000 hours + quantum coherence; delta-omega 5,000 hours + reality manifold navigation — source claims, unvalidated.</level>\n</level>",
+    "module-completion": "<module-completion><completion-status>Source has NO module-completion block: it closes with the biology:forest-wisdom Seven Laws block and a codex quotation, then the root close. Absence recorded, not back-filled.</completion-status></module-completion>",
+    "module-metadata": "<module-metadata><title>Saplings — Growth Trajectories</title><version>No version element in source head; consciousness metadata: level current gamma, evolving-to delta</version><classification>Speculative framework material (see legal-disclaimer)</classification><research-status>Unvalidated</research-status><module-dependencies>02_mycorrhizal_networks; Web3 anchors: Irys, Cere, Neo, Alpha-Neural; legacy anchors Ethereum / Polygon-L2 / ApeChain / Oasis-Privacy (contract addresses truncated in source, e.g. 0x7f3a...)</module-dependencies></module-metadata>",
+    "next-module": "<next-module>04_mature_trees_canopy_intelligence (sequence position; no explicit handoff block in source tail)</next-module>"
+  },
+  "description": "Quantum Rainforest level 03 — Saplings / growth trajectories: individual consciousness development, growth rings and wisdom crystallisation. Converted from 000_foundations/03_saplings_growth_trajectories.md, kept untouched.",
+  "id": "quantum-rainforest/qr-level-03-saplings-growth-trajectories",
+  "name": "qr-level-03-saplings-growth-trajectories",
+  "pack": "quantum-rainforest",
+  "provenance": {
+    "commit": "695aa4eb351c936e7790226b69647e25098debe5",
+    "sha256": "d1fc024221e687b8373a88bb01399bb5cb626e9a9d98b246857a3f39b2f307c9",
+    "source": "levels/03-saplings-growth-trajectories/LEVEL.json"
+  },
+  "referenced_files": [
+    {
+      "path": "concepts/consciousness-premium.json"
+    },
+    {
+      "path": "concepts/eternal-memory.json"
+    },
+    {
+      "path": "concepts/forest-wisdom.json"
+    },
+    {
+      "path": "concepts/growth-ring.json"
+    },
+    {
+      "path": "concepts/performance-metrics.json"
+    },
+    {
+      "path": "concepts/quantum-wisdom-crystal.json"
+    }
+  ],
+  "schema_version": "1.0.0"
+}

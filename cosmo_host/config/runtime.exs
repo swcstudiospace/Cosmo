@@ -37,6 +37,16 @@ config :cosmo_host, CosmoHostWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
 if config_env() == :dev do
+  # No secret in the repository: SECRET_KEY_BASE, else random per boot.
+  config :cosmo_host, CosmoHostWeb.Endpoint,
+    secret_key_base:
+      System.get_env("SECRET_KEY_BASE") || Base.encode64(:crypto.strong_rand_bytes(48))
+
+  if origins = System.get_env("PHX_CHECK_ORIGIN") do
+    config :cosmo_host, CosmoHostWeb.Endpoint,
+      check_origin: String.split(origins, ",", trim: true)
+  end
+
   # Reload browser tabs when matching files change.
   config :cosmo_host, CosmoHostWeb.Endpoint,
     live_reload: [
@@ -55,7 +65,7 @@ end
 
 if config_env() == :prod do
   # The secret key base is used to sign/encrypt cookies and other secrets.
-  # A default value is used in config/dev.exs and config/test.exs but you
+  # config/test.exs carries a test value and dev generates one above, but you
   # want to use a different value for prod and you most likely don't want
   # to check this value into version control, so we use an environment
   # variable instead.
@@ -68,17 +78,20 @@ if config_env() == :prod do
 
   host = System.get_env("PHX_HOST") || "example.com"
 
+  # Loopback unless PHX_BIND names another address (e.g. 0.0.0.0 or ::).
+  bind = System.get_env("PHX_BIND", "127.0.0.1")
+
+  bind_ip =
+    case :inet.parse_strict_address(String.to_charlist(bind)) do
+      {:ok, ip} -> ip
+      {:error, _} -> raise "PHX_BIND is not an IP address: #{inspect(bind)}"
+    end
+
   config :cosmo_host, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
   config :cosmo_host, CosmoHostWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
-    http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      # See the documentation on https://bandit.hexdocs.pm/Bandit.html#t:options/0
-      # for details about using IPv6 vs IPv4 and loopback vs public addresses.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0}
-    ],
+    http: [ip: bind_ip],
     secret_key_base: secret_key_base
 
   # ## SSL Support

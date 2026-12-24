@@ -31,6 +31,9 @@ defmodule CosmoHost.DataMesh.Registry do
   alias CosmoHost.Continuum
   alias CosmoHost.Continuum.Ledger
 
+  # Fixed when compiled: Mix is not there at run time in a release.
+  @test_build Mix.env() == :test
+
   @ddl [
     """
     CREATE TABLE IF NOT EXISTS continuum_data_products (
@@ -216,13 +219,6 @@ defmodule CosmoHost.DataMesh.Registry do
   # Writes — insert only. There is deliberately no update/delete in
   # this module: the registry is append-only (K2).
 
-  @doc """
-  Insert one product registration row (append-only; a duplicate product_id is rejected).
-  The row is rebuilt through `product_row/1` first, so a hand-built row
-  with a forged `graph_id` (or an invalid product id) is refused here
-  exactly as `product_row/1` refuses it — inserts never bypass the
-  row builders (F-4).
-  """
   # F-4: on the live plane, direct inserts require the registrar
   # token (app env :data_mesh_registrar_token via
   # opts[:registrar_token] or row["registrar_token"]); the
@@ -242,18 +238,9 @@ defmodule CosmoHost.DataMesh.Registry do
     _ -> false
   end
 
-  # F-22: the owner string is not a credential (it is stored and
-  # returned by fetch_product/1), so owner-only authorization never
-  # suffices; only the registrar token (via opts, constant-time
-  # compared) authorizes inserts on the live plane. A token carried
-  # inside the row map is never accepted.
-  # F-59: fail closed on missing registrar token regardless of
-  # plane state; the seam lives only behind the explicit test opt-in.
-  # F-69: the seam is unavailable outside an explicit :test build —
-  # a stray app-env flag on a disabled live plane never authorizes.
   defp test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
-      Mix.env() == :test
+      Function.identity(@test_build)
   rescue
     _ -> false
   end
@@ -266,6 +253,22 @@ defmodule CosmoHost.DataMesh.Registry do
     end
   end
 
+  @doc """
+  Insert one product registration row (append-only; a duplicate product_id is rejected).
+  The row is rebuilt through `product_row/1` first, so a hand-built row
+  with a forged `graph_id` (or an invalid product id) is refused here
+  exactly as `product_row/1` refuses it — inserts never bypass the
+  row builders (F-4).
+  """
+  # F-22: the owner string is not a credential (it is stored and
+  # returned by fetch_product/1), so owner-only authorization never
+  # suffices; only the registrar token (via opts, constant-time
+  # compared) authorizes inserts on the live plane. A token carried
+  # inside the row map is never accepted.
+  # F-59: fail closed on missing registrar token regardless of
+  # plane state; the seam lives only behind the explicit test opt-in.
+  # F-69: the seam is unavailable outside an explicit :test build —
+  # a stray app-env flag on a disabled live plane never authorizes.
   def insert_product(row, opts \\ []) do
     case insert_authorized?(row, opts, :product) do
       :ok ->
@@ -387,7 +390,6 @@ defmodule CosmoHost.DataMesh.Registry do
         # error (e.g. unreachable plane) propagates as itself.
         :none -> {:error, "product #{inspect(product_id)} is not registered"}
         {:error, _} = error -> error
-        _ -> {:error, "product #{inspect(product_id)} is not registered"}
       end
     else
       :ok

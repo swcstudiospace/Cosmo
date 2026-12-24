@@ -40,10 +40,12 @@ tests/commands before relying on them:
   summarised and linked to its own README and contracts.
 - [Continuums, not loops](continuums-not-loops.md) — the design
   rule, with the continuum module map as evidence.
+- [Continuum map](continuum-map.md) — where the continuum logic is:
+  each module that owns or drives graph phases, with entry points.
 - [Quantum Rainforest](quantum-rainforest.md) — the meta-framework
-  consumption doc. **Specified, not yet served.**
+  skill pack, how it is regenerated and read.
 - [Supercompute integration](supercompute-integration.md) — the
-  foundations source repo, the 21 levels, the plug-in bundle.
+  foundations source repo and how Cosmo consumes it.
 - [Rattle kernel](kernel.md) — the proved Rattle kernel, its Rust
   twin and how CI compares them.
 - [Operations](operations.md) — the Texas production runbook:

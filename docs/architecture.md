@@ -39,7 +39,7 @@ proved Rattle kernel on the same conformance files (see
 [Rattle kernel](kernel.md)).
 
 The supervision tree (`CosmoHost.Application`) starts, in order:
-web telemetry, DNS cluster, PubSub, `CosmoHost.LoadWorker`, the
+web telemetry, DNS cluster, PubSub, the
 continuum (registry, node dynamic supervisor, flow, reconciler), the
 connections (registry + supervisor), `CosmoHost.DispatchWait`, the
 learning episode registry, and finally `CosmoHostWeb.Endpoint`.

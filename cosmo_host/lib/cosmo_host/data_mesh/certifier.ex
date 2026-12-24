@@ -41,6 +41,9 @@ defmodule CosmoHost.DataMesh.Certifier do
   alias CosmoHost.Continuum.{Driver, Ledger, Machine}
   alias CosmoHost.Learning.{LandGuard, Outcome, Store}
 
+  # Fixed when compiled: Mix is not there at run time in a release.
+  @test_build Mix.env() == :test
+
   @tool "data-mesh.certify"
   @scorer_kind "verifier"
   @scorer_id "data-mesh.certifier"
@@ -92,6 +95,19 @@ defmodule CosmoHost.DataMesh.Certifier do
     }
   end
 
+  # Non-map check entries (e.g. decoded `[123]` / `["x"]`) fail closed
+  # instead of raising BadMapError on `check["metric"]` (F-2).
+  def evaluate_check(_check, _measurements) do
+    %{
+      "name" => "malformed-check",
+      "metric" => nil,
+      "op" => nil,
+      "threshold" => nil,
+      "measured" => nil,
+      "result" => "fail"
+    }
+  end
+
   # F-1: caller/measurer values embedded in the receipt detail must
   # be JSON-safe before Jason.encode!/1 in seed_evidence/3 — any
   # non-JSON value (tuple, pid, struct, ...) drops to nil (fail-closed:
@@ -107,19 +123,6 @@ defmodule CosmoHost.DataMesh.Certifier do
   defp json_safe_key(k) when is_binary(k), do: k
   defp json_safe_key(k) when is_atom(k), do: Atom.to_string(k)
   defp json_safe_key(_), do: "invalid"
-
-  # Non-map check entries (e.g. decoded `[123]` / `["x"]`) fail closed
-  # instead of raising BadMapError on `check["metric"]` (F-2).
-  def evaluate_check(_check, _measurements) do
-    %{
-      "name" => "malformed-check",
-      "metric" => nil,
-      "op" => nil,
-      "threshold" => nil,
-      "measured" => nil,
-      "result" => "fail"
-    }
-  end
 
   defp compare(">=", measured, threshold), do: measured >= threshold
   defp compare("<=", measured, threshold), do: measured <= threshold
@@ -502,7 +505,7 @@ defmodule CosmoHost.DataMesh.Certifier do
   # (greedy final -v<n>, segment-alphabet validated).
   defp node_product_dataset(node_id) when is_binary(node_id) do
     case CosmoHost.DataMesh.release_node_parts(node_id) do
-      {_product, dataset, _version} = parts -> {elem(parts, 0), elem(parts, 1)}
+      {product, dataset, _version} -> {product, dataset}
       _ -> {nil, nil}
     end
   end
@@ -522,7 +525,7 @@ defmodule CosmoHost.DataMesh.Certifier do
   # ephemeral proof secret, or verifier stamping.
   def test_seams_allowed? do
     not Ledger.enabled?() and Application.get_env(:cosmo_host, :data_mesh_allow_test_seams, false) == true and
-      Mix.env() == :test
+      Function.identity(@test_build)
   rescue
     _ -> false
   end
@@ -956,7 +959,7 @@ defmodule CosmoHost.DataMesh.Certifier do
         detail["product_id"] == product and detail["dataset"] == dataset
 
     mandatory_ok =
-      match?(%{"result" => r, "measured" => m} when r in ["pass", "fail"], by_name["schema-hash"]) and
+      match?(%{"result" => r, "measured" => _} when r in ["pass", "fail"], by_name["schema-hash"]) and
         by_name["schema-hash"]["measured"] == detail["schema_sha256"] and
         by_name["data-hash"]["measured"] == detail["data_hash"] and
         by_name["contract-registered"]["measured"] == detail["contract_sha256"]
@@ -1571,7 +1574,7 @@ defmodule CosmoHost.DataMesh.Certifier do
                   {:error, _} = e -> {:error, e, unchanged}
                 end
 
-              {:error, _why, unchanged} = error ->
+              {:error, _why, _unchanged} = error ->
                 error
             end
           else

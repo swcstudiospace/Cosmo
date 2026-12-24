@@ -12,6 +12,12 @@ defmodule CosmoHost.Continuum.Ledger do
   HTTP API takes both in the request's session object). The password
   is read from its file at call time; its value is never logged or
   returned (the W2 token discipline).
+
+  Every value placed in a statement built here passes through one
+  literal function: `nil` is `NULL`, integers are bare, strings are
+  escaped and quoted. A string holding a NUL byte, or a value of any
+  other type, is refused with `{:error, :invalid_input}` before any
+  statement is sent.
   """
 
   alias CosmoHost.Continuum
@@ -20,6 +26,9 @@ defmodule CosmoHost.Continuum.Ledger do
   # Configuration
 
   defp cfg, do: Application.get_env(:cosmo_host, __MODULE__, [])
+
+  @doc "Whether the ledger is enabled by configuration."
+  @spec enabled?() :: boolean()
   def enabled?, do: Keyword.get(cfg(), :enabled, true)
 
   defp url,
@@ -52,6 +61,7 @@ defmodule CosmoHost.Continuum.Ledger do
   Run one SQL statement. Returns `{:ok, rows}` for a succeeded query
   (rows are lists of JSON-decoded values), `{:error, reason}` otherwise.
   """
+  @spec query(String.t()) :: {:ok, list()} | {:error, term()}
   def query(sql) do
     if enabled?() do
       do_query(sql)
@@ -61,6 +71,7 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @doc "Run a statement that returns no rows of interest."
+  @spec exec(String.t()) :: :ok | {:error, term()}
   def exec(sql) do
     case query(sql) do
       {:ok, _rows} -> :ok
@@ -113,21 +124,13 @@ defmodule CosmoHost.Continuum.Ledger do
     end
   end
 
-  @doc """
-  Escape a string literal for Databend SQL (the kernel driver's
-  convention). Single-pass replacement: backslashes and quotes in
-  the input are escaped atomically, so a trailing backslash can
-  never escape the closing quote and the result does not depend
-  on replacement order.
-  """
-  def esc(value) when is_binary(value) do
-    Regex.replace(~r/[\\']/, value, fn
-      "\\" -> "\\\\"
-      "'" -> "\\'"
-    end)
+  @doc "Escape a string literal for Databend SQL (the kernel driver's convention)."
+  @spec esc(String.t()) :: String.t()
+  def esc(value) do
+    value
+    |> String.replace("\\", "\\\\")
+    |> String.replace("'", "\\'")
   end
-
-  def esc(value), do: esc(to_string(value))
 
   @doc """
   Whether `receipt_id` is a single safe path/SQL segment: non-empty,
@@ -144,45 +147,73 @@ defmodule CosmoHost.Continuum.Ledger do
 
   def valid_receipt_id?(_), do: false
 
-  defp lit(nil), do: "NULL"
-  defp lit(value), do: "'#{esc(to_string(value))}'"
+  # A LIKE pattern matching `prefix` literally, then anything.
+  defp like_prefix(prefix),
+    do: String.replace(prefix, ["\\", "%", "_"], &("\\" <> &1)) <> "%"
+
+  # The one path from a value to SQL text.
+  defp lit(nil), do: {:ok, "NULL"}
+  defp lit(value) when is_integer(value), do: {:ok, Integer.to_string(value)}
+  defp lit(value) when is_atom(value), do: lit(Atom.to_string(value))
+
+  defp lit(value) when is_binary(value) do
+    case :binary.match(value, <<0>>) do
+      :nomatch -> {:ok, "'" <> esc(value) <> "'"}
+      _ -> {:error, :invalid_input}
+    end
+  end
+
+  defp lit(_value), do: {:error, :invalid_input}
+
+  defp lits([]), do: {:ok, []}
+
+  defp lits([value | rest]) do
+    with {:ok, head} <- lit(value),
+         {:ok, tail} <- lits(rest) do
+      {:ok, [head | tail]}
+    end
+  end
 
   # ------------------------------------------------------------------
   # Graph registry + receipts (SPEC §5)
 
   @doc "Register a graph if absent (idempotent, as the reference driver)."
+  @spec register_graph(String.t(), String.t(), String.t()) :: :ok | {:error, term()}
   def register_graph(graph_id, title, owner) do
-    case query("SELECT graph_id FROM continuum_graphs WHERE graph_id = #{lit(graph_id)}") do
-      {:ok, []} ->
-        exec(
-          "INSERT INTO continuum_graphs (graph_id, title, owner, kernel_version, machine_version, created_at) " <>
-            "VALUES (#{lit(graph_id)}, #{lit(title)}, #{lit(owner)}, #{lit(Continuum.kernel_version())}, " <>
-            "#{lit(Continuum.machine_version())}, #{lit(Continuum.iso_now())})"
-        )
+    values = [
+      graph_id,
+      title,
+      owner,
+      Continuum.kernel_version(),
+      Continuum.machine_version(),
+      Continuum.iso_now()
+    ]
 
-      {:ok, _rows} ->
-        :ok
-
-      {:error, _} = error ->
-        error
+    with {:ok, [id | _] = literals} <- lits(values),
+         {:ok, []} <- query("SELECT graph_id FROM continuum_graphs WHERE graph_id = #{id}") do
+      exec(
+        "INSERT INTO continuum_graphs (graph_id, title, owner, kernel_version, machine_version, created_at) " <>
+          "VALUES (#{Enum.join(literals, ", ")})"
+      )
+    else
+      {:ok, _rows} -> :ok
+      {:error, _} = error -> error
     end
   end
 
   @doc "Seed (or re-seed) an evidence receipt — the reference driver's delete + insert."
+  @spec seed_receipt(String.t(), String.t(), String.t(), String.t(), String.t()) ::
+          :ok | {:error, term()}
   def seed_receipt(receipt_id, tool, outcome, detail, correlation \\ "") do
-    if not valid_receipt_id?(receipt_id) do
-      {:error, :invalid_receipt_id}
-    else
-      seed_receipt_checked(receipt_id, tool, outcome, detail, correlation)
-    end
-  end
+    values = [receipt_id, Continuum.iso_now(), correlation, "omega-host", tool, outcome, detail]
 
-  defp seed_receipt_checked(receipt_id, tool, outcome, detail, correlation) do
-    with :ok <- exec("DELETE FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}") do
+    # All literals are built before the delete: a refused value must not
+    # leave the previous receipt removed.
+    with {:ok, [id | _] = literals} <- lits(values),
+         :ok <- exec("DELETE FROM continuum_receipts WHERE receipt_id = #{id}") do
       exec(
         "INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) " <>
-          "VALUES (#{lit(receipt_id)}, #{lit(Continuum.iso_now())}, #{lit(correlation)}, " <>
-          "'omega-host', #{lit(tool)}, #{lit(outcome)}, #{lit(detail)})"
+          "VALUES (#{Enum.join(literals, ", ")})"
       )
     end
   end
@@ -193,18 +224,15 @@ defmodule CosmoHost.Continuum.Ledger do
   `continuum_receipts` row. Returns `{:ok, receipt_id}` or
   `:unresolvable`.
   """
+  @spec resolve_evidence(term()) :: {:ok, String.t()} | :unresolvable
   def resolve_evidence(ref) when is_binary(ref) do
-    case Regex.run(~r{^ledger://receipts/(.+)$}, ref) do
-      [_, receipt_id] ->
-        case query(
-               "SELECT receipt_id FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}"
-             ) do
-          {:ok, [_row | _]} -> {:ok, receipt_id}
-          _ -> :unresolvable
-        end
-
-      _ ->
-        :unresolvable
+    with [_, receipt_id] <- Regex.run(~r{^ledger://receipts/(.+)$}, ref),
+         {:ok, id} <- lit(receipt_id),
+         {:ok, [_row | _]} <-
+           query("SELECT receipt_id FROM continuum_receipts WHERE receipt_id = #{id}") do
+      {:ok, receipt_id}
+    else
+      _ -> :unresolvable
     end
   end
 
@@ -213,11 +241,15 @@ defmodule CosmoHost.Continuum.Ledger do
   # ------------------------------------------------------------------
   # Transitions + snapshots (SPEC §6)
 
+  @doc "How many transition rows the ledger holds for a node."
+  @spec ledger_count(String.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def ledger_count(node_id) do
-    case query("SELECT count() FROM continuum_transitions WHERE node_id = #{lit(node_id)}") do
-      {:ok, [[n] | _]} -> {:ok, to_int(n)}
-      {:ok, []} -> {:ok, 0}
-      {:error, _} = error -> error
+    with {:ok, node} <- lit(node_id) do
+      case query("SELECT count() FROM continuum_transitions WHERE node_id = #{node}") do
+        {:ok, [[n] | _]} -> {:ok, to_int(n)}
+        {:ok, []} -> {:ok, 0}
+        {:error, _} = error -> error
+      end
     end
   end
 
@@ -226,37 +258,66 @@ defmodule CosmoHost.Continuum.Ledger do
   `record` is the machine's transition record; `evidence_ref` is set
   on LAND and NULL otherwise, `origin_state` on transitions into held.
   """
-  def insert_transition(node_id, graph_id, seq, record, evidence_ref) do
-    origin = if record["origin"], do: lit(record["origin"]), else: "NULL"
-    evidence = if evidence_ref in [nil, ""], do: "NULL", else: lit(evidence_ref)
+  @spec insert_transition(String.t(), String.t(), integer(), map(), String.t() | nil) ::
+          :ok | {:error, term()}
+  def insert_transition(node_id, graph_id, seq, record, evidence_ref) when is_integer(seq) do
+    values = [
+      node_id,
+      graph_id,
+      seq,
+      record["from"],
+      record["to"],
+      record["event"],
+      record["origin"],
+      if(evidence_ref == "", do: nil, else: evidence_ref),
+      record["at"],
+      record["note"] || ""
+    ]
 
-    exec(
-      "INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) " <>
-        "VALUES (#{lit(node_id)}, #{lit(graph_id)}, #{seq}, #{lit(record["from"])}, #{lit(record["to"])}, " <>
-        "#{lit(record["event"])}, #{origin}, #{evidence}, #{lit(record["at"])}, #{lit(record["note"] || "")})"
-    )
+    with {:ok, literals} <- lits(values) do
+      exec(
+        "INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) " <>
+          "VALUES (#{Enum.join(literals, ", ")})"
+      )
+    end
   end
+
+  def insert_transition(_node_id, _graph_id, _seq, _record, _evidence_ref),
+    do: {:error, :invalid_input}
 
   @doc """
   Persist the node's snapshot (delete + insert, as the reference
   driver): a cache of the machine state, reproducible by replay —
   never the truth (SPEC §4.4).
   """
+  @spec upsert_snapshot(String.t(), String.t(), map()) :: :ok | {:error, term()}
   def upsert_snapshot(node_id, graph_id, machine) do
     context = machine["context"]
     snapshot = machine |> Continuum.Machine.persisted_snapshot() |> Jason.encode!()
 
-    with :ok <- exec("DELETE FROM continuum_snapshots WHERE node_id = #{lit(node_id)}") do
+    values = [
+      node_id,
+      graph_id,
+      machine["state"],
+      context["gateQuestion"] || "",
+      context["holdReason"] || "",
+      context["holdOrigin"] || "",
+      snapshot,
+      Continuum.kernel_version() <> "/" <> Continuum.machine_version(),
+      Continuum.iso_now()
+    ]
+
+    with {:ok, [node | _] = literals} <- lits(values),
+         :ok <- exec("DELETE FROM continuum_snapshots WHERE node_id = #{node}") do
       exec(
         "INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) " <>
-          "VALUES (#{lit(node_id)}, #{lit(graph_id)}, #{lit(machine["state"])}, #{lit(context["gateQuestion"] || "")}, " <>
-          "#{lit(context["holdReason"] || "")}, #{lit(context["holdOrigin"] || "")}, #{lit(snapshot)}, " <>
-          "#{lit(Continuum.kernel_version() <> "/" <> Continuum.machine_version())}, #{lit(Continuum.iso_now())})"
+          "VALUES (#{Enum.join(literals, ", ")})"
       )
     end
   end
 
   @doc "The persisted snapshot map for a node: `{:ok, map} | :none | {:error, _}`."
+  @spec fetch_snapshot(String.t()) :: {:ok, map()} | :none | {:error, term()}
   def fetch_snapshot(node_id) do
     case fetch_snapshot_row(node_id) do
       {:ok, {_state, snapshot}} -> {:ok, snapshot}
@@ -265,22 +326,19 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @doc "`{:ok, {state_column, snapshot_map}} | :none | {:error, _}`."
+  @spec fetch_snapshot_row(String.t()) :: {:ok, {String.t(), map()}} | :none | {:error, term()}
   def fetch_snapshot_row(node_id) do
     if enabled?() do
-      case query(
-             "SELECT state, snapshot FROM continuum_snapshots WHERE node_id = #{lit(node_id)}"
-           ) do
-        {:ok, [[state, raw] | _]} ->
-          case Jason.decode(raw) do
-            {:ok, snapshot} -> {:ok, {state, snapshot}}
-            {:error, _} -> {:error, :undecodable_snapshot}
-          end
-
-        {:ok, []} ->
-          :none
-
-        {:error, _} = error ->
-          error
+      with {:ok, node} <- lit(node_id),
+           {:ok, [[state, raw] | _]} <-
+             query("SELECT state, snapshot FROM continuum_snapshots WHERE node_id = #{node}") do
+        case Jason.decode(raw) do
+          {:ok, snapshot} -> {:ok, {state, snapshot}}
+          {:error, _} -> {:error, :undecodable_snapshot}
+        end
+      else
+        {:ok, []} -> :none
+        {:error, _} = error -> error
       end
     else
       :none
@@ -288,36 +346,35 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @doc "The node's ledger rows, in seq order, as maps."
+  @spec transitions(String.t()) :: {:ok, [map()]} | {:error, term()}
   def transitions(node_id) do
-    case query(
-           "SELECT seq, from_state, to_state, event, origin_state, evidence_ref, at, note " <>
-             "FROM continuum_transitions WHERE node_id = #{lit(node_id)} ORDER BY seq"
-         ) do
-      {:ok, rows} ->
-        {:ok,
-         Enum.map(rows, fn [seq, from, to, event, origin, evidence, at, note] ->
-           %{
-             "seq" => to_int(seq),
-             "from" => from,
-             "to" => to,
-             "event" => event,
-             "origin" => origin,
-             "evidence_ref" => evidence,
-             "at" => at,
-             "note" => note
-           }
-         end)}
-
-      {:error, _} = error ->
-        error
+    with {:ok, node} <- lit(node_id),
+         {:ok, rows} <-
+           query(
+             "SELECT seq, from_state, to_state, event, origin_state, evidence_ref, at, note " <>
+               "FROM continuum_transitions WHERE node_id = #{node} ORDER BY seq"
+           ) do
+      {:ok,
+       Enum.map(rows, fn [seq, from, to, event, origin, evidence, at, note] ->
+         %{
+           "seq" => to_int(seq),
+           "from" => from,
+           "to" => to,
+           "event" => event,
+           "origin" => origin,
+           "evidence_ref" => evidence,
+           "at" => at,
+           "note" => note
+         }
+       end)}
     end
   end
 
   @doc "All node ids under a prefix, from transitions ∪ snapshots (the reconciler's node set)."
+  @spec nodes_under_prefix(String.t()) :: {:ok, [String.t()]} | {:error, term()}
   def nodes_under_prefix(prefix) do
-    like = lit(prefix <> "%")
-
-    with {:ok, from_transitions} <-
+    with {:ok, like} <- lit(like_prefix(prefix)),
+         {:ok, from_transitions} <-
            query(
              "SELECT node_id FROM continuum_transitions WHERE node_id LIKE #{like} GROUP BY node_id"
            ),
@@ -334,25 +391,24 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @doc "Held + gated nodes under a prefix — the board (SPEC §2: both are waits in place)."
+  @spec held_gated(String.t()) :: {:ok, [map()]} | {:error, term()}
   def held_gated(prefix) do
-    case query(
-           "SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots " <>
-             "WHERE node_id LIKE #{lit(prefix <> "%")} AND state IN ('held', 'gated') ORDER BY node_id"
-         ) do
-      {:ok, rows} ->
-        {:ok,
-         Enum.map(rows, fn [node_id, state, gate_question, hold_reason, hold_origin] ->
-           %{
-             "node_id" => node_id,
-             "state" => state,
-             "gate_question" => gate_question,
-             "hold_reason" => hold_reason,
-             "hold_origin" => hold_origin
-           }
-         end)}
-
-      {:error, _} = error ->
-        error
+    with {:ok, like} <- lit(like_prefix(prefix)),
+         {:ok, rows} <-
+           query(
+             "SELECT node_id, state, gate_question, hold_reason, hold_origin FROM continuum_snapshots " <>
+               "WHERE node_id LIKE #{like} AND state IN ('held', 'gated') ORDER BY node_id"
+           ) do
+      {:ok,
+       Enum.map(rows, fn [node_id, state, gate_question, hold_reason, hold_origin] ->
+         %{
+           "node_id" => node_id,
+           "state" => state,
+           "gate_question" => gate_question,
+           "hold_reason" => hold_reason,
+           "hold_origin" => hold_origin
+         }
+       end)}
     end
   end
 
@@ -363,29 +419,19 @@ defmodule CosmoHost.Continuum.Ledger do
   @doc """
   One receipt row by id: `{:ok, map} | :none | {:error, _}`.
   """
+  @spec fetch_receipt(String.t()) :: {:ok, map()} | :none | {:error, term()}
   def fetch_receipt(receipt_id) do
     if enabled?() do
-      case query(
-             "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
-               "FROM continuum_receipts WHERE receipt_id = #{lit(receipt_id)}"
-           ) do
-        {:ok, [[id, ts, correlation, caller, tool, outcome, detail] | _]} ->
-          {:ok,
-           %{
-             "receipt_id" => id,
-             "ts" => ts,
-             "correlation_id" => correlation,
-             "caller" => caller,
-             "tool" => tool,
-             "outcome" => outcome,
-             "detail" => detail
-           }}
-
-        {:ok, []} ->
-          :none
-
-        {:error, _} = error ->
-          error
+      with {:ok, id} <- lit(receipt_id),
+           {:ok, [row | _]} <-
+             query(
+               "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
+                 "FROM continuum_receipts WHERE receipt_id = #{id}"
+             ) do
+        {:ok, receipt_row(row)}
+      else
+        {:ok, []} -> :none
+        {:error, _} = error -> error
       end
     else
       {:error, :ledger_disabled}
@@ -398,6 +444,7 @@ defmodule CosmoHost.Continuum.Ledger do
   row it resolves to is a real receipt — a tool and an outcome, both
   present. A verdict value alone never passes; the row must exist.
   """
+  @spec receipt_check(term()) :: {:ok, map()} | {:error, term()}
   def receipt_check(ref) when is_binary(ref) do
     case resolve_evidence(ref) do
       {:ok, receipt_id} ->
@@ -424,36 +471,50 @@ defmodule CosmoHost.Continuum.Ledger do
   def receipt_check(_), do: {:error, "evidence ref does not resolve"}
 
   @doc "Receipts under one correlation, newest first."
-  def receipts_for_correlation(correlation, limit \\ 100) do
-    case query(
-           "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
-             "FROM continuum_receipts WHERE correlation_id = #{lit(correlation)} " <>
-             "ORDER BY ts DESC LIMIT #{limit}"
-         ) do
-      {:ok, rows} -> {:ok, Enum.map(rows, &receipt_row/1)}
-      {:error, _} = error -> error
+  @spec receipts_for_correlation(String.t(), integer()) :: {:ok, [map()]} | {:error, term()}
+  def receipts_for_correlation(correlation, limit \\ 100)
+
+  def receipts_for_correlation(correlation, limit) when is_integer(limit) and limit >= 0 do
+    with {:ok, [correlation_lit, limit_lit]} <- lits([correlation, limit]) do
+      select_receipts("WHERE correlation_id = #{correlation_lit} ORDER BY ts DESC", limit_lit)
     end
   end
+
+  def receipts_for_correlation(_correlation, _limit), do: {:error, :invalid_input}
 
   @doc """
   The newest receipts whose id starts with `prefix` (the K13
   telemetry read-back path: prefix "tele-").
   """
-  def recent_receipts_by_prefix(prefix, limit \\ 50) do
-    case query(
-           "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
-             "FROM continuum_receipts WHERE receipt_id LIKE " <>
-             lit(to_string(prefix) <> "%") <> " ORDER BY ts DESC LIMIT #{limit}"
-         ) do
-      {:ok, rows} -> {:ok, Enum.map(rows, &receipt_row/1)}
-      {:error, _} = error -> error
+  @spec recent_receipts_by_prefix(String.Chars.t(), integer()) ::
+          {:ok, [map()]} | {:error, term()}
+  def recent_receipts_by_prefix(prefix, limit \\ 50)
+
+  def recent_receipts_by_prefix(prefix, limit) when is_integer(limit) and limit >= 0 do
+    with {:ok, [like, limit_lit]} <- lits([like_prefix(to_string(prefix)), limit]) do
+      select_receipts("WHERE receipt_id LIKE #{like} ORDER BY ts DESC", limit_lit)
     end
   end
 
-  def recent_receipts(limit \\ 50) do
+  def recent_receipts_by_prefix(_prefix, _limit), do: {:error, :invalid_input}
+
+  @doc "The newest receipts."
+  @spec recent_receipts(integer()) :: {:ok, [map()]} | {:error, term()}
+  def recent_receipts(limit \\ 50)
+
+  def recent_receipts(limit) when is_integer(limit) and limit >= 0 do
+    with {:ok, limit_lit} <- lit(limit) do
+      select_receipts("ORDER BY ts DESC", limit_lit)
+    end
+  end
+
+  def recent_receipts(_limit), do: {:error, :invalid_input}
+
+  # `clause` is a constant or holds only `lit/1` output; `limit_lit` is one.
+  defp select_receipts(clause, limit_lit) do
     case query(
            "SELECT receipt_id, ts, correlation_id, caller, tool, outcome, detail " <>
-             "FROM continuum_receipts ORDER BY ts DESC LIMIT #{limit}"
+             "FROM continuum_receipts #{clause} LIMIT #{limit_lit}"
          ) do
       {:ok, rows} -> {:ok, Enum.map(rows, &receipt_row/1)}
       {:error, _} = error -> error
@@ -473,6 +534,7 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @doc "All registered graphs."
+  @spec graphs() :: {:ok, [map()]} | {:error, term()}
   def graphs do
     case query(
            "SELECT graph_id, title, owner, kernel_version, machine_version, created_at " <>
@@ -497,6 +559,7 @@ defmodule CosmoHost.Continuum.Ledger do
   end
 
   @doc "Ledger table counts — the durable journal's shape."
+  @spec counts() :: {:ok, map()} | {:error, term()}
   def counts do
     tables = [
       "continuum_graphs",

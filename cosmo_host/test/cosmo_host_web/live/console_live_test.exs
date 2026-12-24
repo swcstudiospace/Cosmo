@@ -6,9 +6,32 @@ defmodule CosmoHostWeb.ConsoleLiveTest do
   unavailable states — never crash, never invent data.
   """
 
-  use CosmoHostWeb.ConnCase, async: true
+  use CosmoHostWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
+
+  @token "test-console-token-not-a-real-secret"
+
+  setup %{conn: conn} do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "cosmo-operator-token-console-#{System.unique_integer([:positive])}"
+      )
+
+    File.write!(path, @token <> "\n")
+    File.chmod!(path, 0o600)
+    previous = Application.get_env(:cosmo_host, CosmoHost.OperatorSurface, [])
+    Application.put_env(:cosmo_host, CosmoHost.OperatorSurface, token_path: path)
+
+    on_exit(fn ->
+      Application.put_env(:cosmo_host, CosmoHost.OperatorSurface, previous)
+      File.rm(path)
+    end)
+
+    auth = Plug.BasicAuth.encode_basic_auth("operator", @token)
+    %{conn: put_req_header(conn, "authorization", auth)}
+  end
 
   test "continuum page renders with the ledger's unavailable state", %{conn: conn} do
     {:ok, _view, html} = live(conn, ~p"/console")
@@ -38,7 +61,7 @@ defmodule CosmoHostWeb.ConsoleLiveTest do
     assert html =~ "Gates awaiting answer"
     assert html =~ "Swarm workpools"
     assert html =~ "Propose a node"
-    assert html =~ "acting principal"
+    refute html =~ "acting principal"
   end
 
   test "telemetry page renders with the ledger's unavailable state", %{conn: conn} do
