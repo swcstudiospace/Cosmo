@@ -267,7 +267,7 @@ defmodule CosmoHost.DispatchTest do
       assert why =~ "not representable"
     end
 
-    port = Port.open({:spawn, "true"}, [])
+    port = Port.open({:spawn, "sleep 5"}, [])
 
     assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{"x" => port})
     assert why =~ "not representable"
