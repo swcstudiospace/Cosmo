@@ -318,6 +318,10 @@ defmodule CosmoHost.KeptTools do
   # of non-charlist JSON values); anything else collapses to "".
   # Computed unconditionally, before the ledger-enabled branch,
   # so the sanitization runs on every path regardless of env.
+  # Struct args are maps, but Access raises on structs without an
+  # Access implementation; they carry no plain-map "correlation".
+  defp safe_correlation(%_{}), do: ""
+
   defp safe_correlation(args) when is_map(args) do
     case args["correlation"] do
       value when is_binary(value) -> SafeText.reason(value)
@@ -452,8 +456,17 @@ defmodule CosmoHost.KeptTools do
   ports, references, functions, non-finite floats) are stringified
   so `Jason.encode!/1` never raises on an enveloped result.
   """
-  def jsonable(value) when is_float(value) do
-    if non_finite_float?(value), do: inspect(value), else: value
+  # Depth/node budget (F-1): a forged/promoted tool can return a
+  # deeply nested or shared-DAG term (x=[x,x] repeated); unbounded
+  # recursion here expands it exponentially before Dispatch's
+  # check_value/2 ever runs. Every visit charges one node; at the
+  # cap the subtree collapses to "..." without descending.
+  @jsonable_max_depth 100
+  @jsonable_max_nodes 100_000
+
+  def jsonable(value) do
+    {result, _left} = jsonable_bounded(value, 0, @jsonable_max_nodes)
+    result
   end
 
   defp non_finite_float?(value) do
@@ -461,22 +474,79 @@ defmodule CosmoHost.KeptTools do
     exp == 2047
   end
 
-  def jsonable(value) when is_pid(value) or is_port(value) or is_reference(value) or is_function(value),
-    do: inspect(value)
+  defp jsonable_bounded(_value, depth, left) when depth > @jsonable_max_depth, do: {"...", left}
+  defp jsonable_bounded(_value, _depth, 0), do: {"...", 0}
 
-  def jsonable(%DateTime{} = value), do: DateTime.to_iso8601(value)
-  def jsonable(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
-  def jsonable(%Date{} = value), do: Date.to_iso8601(value)
-  def jsonable(%Time{} = value), do: Time.to_iso8601(value)
-  def jsonable(%_{} = value), do: value |> Map.from_struct() |> jsonable()
+  defp jsonable_bounded(value, _depth, left) when is_float(value) do
+    {if(non_finite_float?(value), do: inspect(value), else: value), left - 1}
+  end
 
-  def jsonable(value) when is_map(value) do
-    entries = Enum.map(value, fn {k, v} -> {jsonable_key(k), v} end)
+  defp jsonable_bounded(value, _depth, left)
+       when is_pid(value) or is_port(value) or is_reference(value) or is_function(value),
+       do: {inspect(value), left - 1}
+
+  defp jsonable_bounded(%DateTime{} = value, _depth, left), do: {DateTime.to_iso8601(value), left - 1}
+  defp jsonable_bounded(%NaiveDateTime{} = value, _depth, left), do: {NaiveDateTime.to_iso8601(value), left - 1}
+  defp jsonable_bounded(%Date{} = value, _depth, left), do: {Date.to_iso8601(value), left - 1}
+  defp jsonable_bounded(%Time{} = value, _depth, left), do: {Time.to_iso8601(value), left - 1}
+
+  defp jsonable_bounded(%_{} = value, depth, left) do
+    jsonable_bounded(Map.from_struct(value), depth + 1, left - 1)
+  end
+
+  defp jsonable_bounded(value, depth, left) when is_map(value) do
+    {entries, left} =
+      Enum.reduce(value, {[], left - 1}, fn {k, v}, {acc, left} ->
+        if left <= 0, do: {acc, left}, else: {[{jsonable_key(k), v} | acc], left - 1}
+      end)
+
+    entries = Enum.reverse(entries)
     reserved = MapSet.new(entries, fn {k, _v} -> k end)
 
-    Enum.reduce(entries, %{}, fn {k, v}, acc ->
-      Map.put(acc, unique_jsonable_key(acc, reserved, k), jsonable(v))
+    Enum.reduce(entries, {%{}, left}, fn {k, v}, {acc, left} ->
+      {bv, left} =
+        if left <= 0, do: {"...", left}, else: jsonable_bounded(v, depth + 1, left)
+
+      {Map.put(acc, unique_jsonable_key(acc, reserved, k), bv), left}
     end)
+  end
+
+  defp jsonable_bounded(value, depth, left) when is_list(value) do
+    jsonable_list_bounded(value, depth, left - 1)
+  end
+
+  defp jsonable_bounded(value, depth, left) when is_tuple(value) do
+    jsonable_list_bounded(Tuple.to_list(value), depth + 1, left - 1)
+  end
+
+  defp jsonable_bounded(value, _depth, left)
+       when is_atom(value) and not is_nil(value) and not is_boolean(value),
+       do: {SafeText.sanitize_binary(Atom.to_string(value)), left - 1}
+
+  defp jsonable_bounded(value, _depth, left) when is_binary(value),
+    do: {SafeText.sanitize_binary(value), left - 1}
+
+  defp jsonable_bounded(value, _depth, left) when is_integer(value) do
+    {if(integer_over_budget?(value, 2000), do: "...", else: value), left - 1}
+  end
+
+  defp jsonable_bounded(value, _depth, left) when is_boolean(value) or is_nil(value),
+    do: {value, left - 1}
+
+  defp jsonable_bounded(value, _depth, left), do: {SafeText.bounded_inspect(value), left - 1}
+
+  defp jsonable_list_bounded([], _depth, left), do: {[], left}
+  defp jsonable_list_bounded(_rest, _depth, left) when left <= 0, do: {["..."], left}
+
+  defp jsonable_list_bounded([head | tail], depth, left) when is_list(tail) do
+    {bv, left} = jsonable_bounded(head, depth + 1, left)
+    {rest, left} = jsonable_list_bounded(tail, depth, left)
+    {[bv | rest], left}
+  end
+
+  defp jsonable_list_bounded([head | _tail], depth, left) do
+    {bv, left} = jsonable_bounded(head, depth + 1, left)
+    {[bv, "..."], left}
   end
 
   # Sanitized binary keys can collide ("?" replacements for
@@ -501,28 +571,9 @@ defmodule CosmoHost.KeptTools do
   end
 
   # Values: lists stay numeric arrays on both twins (pre-W4),
-  # including printable charlists — [104, 105] is indistinguishable
-  # from ~c"hi", and Dispatch.xml_field/1 renders every list
-  # type="array", so jsonable/1 must not diverge into a string.
-  # (Dispatch.check_value/2 likewise validates lists elementwise;
-  # its charlist_string?/1 applies to keys only, as here.)
-  def jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
-  def jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
-
-  def jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
-    do: SafeText.sanitize_binary(Atom.to_string(value))
-
-  def jsonable(value) when is_binary(value), do: SafeText.sanitize_binary(value)
-
-  # Bound huge ints in JSON too (matching XML "..."): Jason must not
-  # materialise megabyte decimal text the XML twin refuses/bounds.
-  def jsonable(value) when is_integer(value) do
-    if integer_over_budget?(value, 2000), do: "...", else: value
-  end
-
-  def jsonable(value) when is_boolean(value) or is_nil(value), do: value
-
-  def jsonable(value), do: inspect(value)
+  # including printable charlists — handled by jsonable_bounded/3
+  # above (Dispatch.check_value/2 likewise validates lists
+  # elementwise; its charlist_string?/1 applies to keys only).
 
   defp jsonable_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
   # Atom.to_string/1 (not to_string/1): to_string(nil) == "" would

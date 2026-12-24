@@ -807,6 +807,11 @@ defmodule CosmoHost.Dispatch do
       case xml_decl_split(trimmed) do
         {decl, rest} ->
           if Regex.match?(~r/encoding\s*=/i, decl) do
+            # xmerl only recognises "utf-8"; a declared "utf8" is
+            # accepted by check_utf8_only/1 but would otherwise be
+            # mis-decoded (latin1/default) downstream, changing the
+            # canonical form/hash. Normalise it before scanning.
+            decl = Regex.replace(~r/(encoding\s*=\s*)(["'])\s*utf8\s*\2/i, decl, "\\1\\2UTF-8\\2")
             decl <> "?>" <> rest
           else
             # XML declaration order is version, encoding, standalone:

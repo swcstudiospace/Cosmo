@@ -253,8 +253,39 @@ defmodule CosmoHostWeb.HarnessController do
   # on this surface, contradicting the SafeText bounding goal.
   defp safe_error(reason), do: SafeText.reason(reason)
 
-  # Tuples and atoms are not JSON: the one shared JSON-shape walk
-  # is KeptTools.jsonable/1 (kept only for this controller's own
-  # non-tool responders; tool envelopes render directly above).
-  defp present(value), do: KeptTools.jsonable(value)
+  # Pre-W4 presentation restored (F-5): structs are ordinary maps
+  # including "__struct__" (%DateTime{} stays an object with its
+  # fields, not an ISO string). Deliberately NOT
+  # KeptTools.jsonable/1 — its struct/temporal conversion is the
+  # tool-envelope shape only; non-tool harness wire shape is unchanged.
+  @present_max_depth 100
+
+  defp present(value), do: present(value, 0)
+  defp present(_value, depth) when depth > @present_max_depth, do: "..."
+
+  defp present(value, depth) when is_map(value),
+    do: Map.new(value, fn {k, v} -> {present_key(k), present(v, depth + 1)} end)
+
+  defp present(value, depth) when is_list(value), do: Enum.map(value, &present(&1, depth + 1))
+
+  defp present(value, depth) when is_tuple(value),
+    do: value |> Tuple.to_list() |> present(depth + 1)
+
+  defp present(value, _depth) when is_atom(value) and not is_nil(value) and not is_boolean(value),
+    do: SafeText.sanitize_binary(Atom.to_string(value))
+
+  defp present(value, _depth) when is_binary(value), do: SafeText.sanitize_binary(value)
+  defp present(value, _depth) when is_integer(value), do: value
+
+  defp present(value, _depth) when is_float(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+    if exp == 2047, do: inspect(value), else: value
+  end
+
+  defp present(value, _depth) when is_boolean(value) or is_nil(value), do: value
+  defp present(value, _depth), do: SafeText.bounded_inspect(value)
+
+  defp present_key(key) when is_binary(key), do: SafeText.sanitize_binary(key)
+  defp present_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
+  defp present_key(key), do: SafeText.bounded_inspect(key)
 end

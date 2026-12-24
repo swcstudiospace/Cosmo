@@ -370,7 +370,10 @@ defmodule CosmoHost.SafeText do
   defp shape_of(reason) when is_map(reason) and not is_struct(reason),
     do: "map(size=#{map_size(reason)})"
 
-  defp shape_of(%mod{}), do: "struct(#{inspect(mod)})"
+  # Bound the module value: a forged plain map matching %_{} can
+  # carry a huge non-atom __struct__ (huge int/binary), and bare
+  # inspect/1 would materialise megabytes into the log line.
+  defp shape_of(%mod{}), do: "struct(#{bounded_inspect(mod)})"
   defp shape_of(reason) when is_tuple(reason), do: "tuple(size=#{tuple_size(reason)})"
   defp shape_of(reason) when is_list(reason), do: "list(length=#{bounded_length(reason, 0)})"
   defp shape_of(reason) when is_pid(reason), do: "pid"
