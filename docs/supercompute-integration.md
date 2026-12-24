@@ -1,75 +1,30 @@
 # Supercompute integration
 
-Supercompute is the foundations repo that holds the Quantum
-Rainforest meta-framework. This document records what the source
-repo is, what was verified in it, and how Cosmo will consume it —
-with the same gating honesty as
-[Quantum Rainforest](quantum-rainforest.md): **the integration is
-specified; the bundle has not landed in Cosmo yet.**
+Supercompute is the foundations repo that holds the [Quantum Rainforest](quantum-rainforest.md) meta-framework. Cosmo consumes it as a generated skill pack.
 
-> Visual documentation planned: none assigned to this document in
-> the visual wave list; the rainforest renders live in
-> [Quantum Rainforest](quantum-rainforest.md).
-
-## The source repo (verified 2026-12-24)
+## The source repo
 
 | Fact | Value |
 |---|---|
 | GitHub repo | `swcstudiospace/supercompute` |
 | Foundations tree | `000_foundations/` |
-| Framing files | 5 `00_*` files, `FRAMEWORK.json`, `UPGRADE_COMPLETE.md`, `data/`, `levels/`, `meta/` |
-| Levels | **21** — verified two ways: root level files `01_seeds_quantum_genesis.md` … `21_applied_scientific_programming.md`, and 21 directories under `000_foundations/levels/` (`01-seeds-quantum-genesis` … `21-applied-scientific-programming`) |
-| Meta artefacts | `000_foundations/meta/`: `cognitiveos.json`, `etd.json`, `julia-disposition.json`, `provenance.json`, `tag-registry.json` (199 unique tags) |
+| Framing files | `00_*` files, `FRAMEWORK.json`, `UPGRADE_COMPLETE.md`, `data/`, `levels/`, `meta/` |
+| Levels | **21**: `01_seeds_quantum_genesis.md` … `21_applied_scientific_programming.md`, and `levels/01-seeds-quantum-genesis` … `levels/21-applied-scientific-programming` |
+| Meta artefacts | `meta/`: `cognitiveos.json`, `etd.json`, `julia-disposition.json`, `provenance.json`, `tag-registry.json` |
 
-Supercompute is broader than the meta-framework: it also carries
-pattern libraries, Julia-era scientific code being rewritten to
-Rust (a census in its upgrade programme recorded 111 Julia files:
-58 tool / 25 guidance / 26 exploratory / 2 stub, with tooling
-rewritten toward Rust crates), and guidance content. Cosmo's
-integration concerns the foundations — the Quantum Rainforest /
-CognitiveOS meta-framework — not the whole repo.
+Supercompute is broader than the meta-framework. Cosmo consumes only the foundations.
 
-## The foundations-upgrade programme (its own record)
+## How Cosmo consumes it
 
-The supercompute foundations-upgrade programme is recorded
-complete, 7/7 waves, in its state file (final main `695aa4e`, PRs
-#30–#40 merged). Among its outputs:
+From `cosmo_host/`:
 
-- the meta-framework architecture and the tag registry (199 tags);
-- ETD (Engineering Time Diverted) modelled first-class, landed as
-  `meta/etd.json` + `meta/tag-registry.json` in the foundations
-  tree;
-- the W6 plug-in bundle for Cosmo (below).
+```sh
+mix qr.bundle --source <supercompute>/000_foundations --commit <sha>
+mix skills.build --force
+```
 
-## The plug-in bundle
+The first command writes `cosmo_host/priv/skills/quantum-rainforest/` (skills `qr-foundations`, `qr-cognitiveos`, `qr-etd`, `qr-tag-registry`, `qr-level-01` … `qr-level-21`). The second regenerates the manifest. `skill_read` then serves each skill, sha256-verified against it.
 
-| Fact | Value (measured 2026-12-24) |
-|---|---|
-| Pack | `quantum-rainforest` |
-| Skills | 25 `SKILL.json`: `qr-cognitiveos`, `qr-etd`, `qr-level-01` … `qr-level-21`, plus foundations/tag-registry entries |
-| Companions | 151 verbatim companion files — 176 content files in total (177 on disk including `BUNDLE-MANIFEST.json`) |
-| Bundle manifest | `BUNDLE-MANIFEST.json`: carry version `bundle-preview-1.0.0`, count 25, sha256 + bytes per entry; its `carried_in` note records that the landing seat regenerates the real manifest with `mix skills.build` |
-| Verification | The bundle's own report records verification green: 25/25 deep-compare, 151/151 byte-identical |
+`--commit` records which supercompute commit was consumed. To change content, change supercompute and regenerate; Cosmo holds no second encoding.
 
-## How Cosmo consumes it — today, and as specified
-
-**Today: not at all.** At census (2026-12-24), Cosmo's served
-skills were 115 `SKILL.json` in packs `commands`, `core`,
-`prime-agent`, `prompts`, `redteam`, `roster` (recorded census,
-unverified from this PR alone — no recount receipt is included;
-see [Skills system](skills-system.md)) — zero Quantum
-Rainforest content, no `quantum-rainforest` pack in the manifest,
-and nothing QR reachable through the connector's `skill_read`,
-which serves only what the host manifest lists. The host's
-`CosmoHost.CognitiveOS` Elixir modules are an implementation, not
-the spec-as-data (see [Quantum Rainforest](quantum-rainforest.md)).
-
-**As specified:** the bundle lands in
-`cosmo_host/priv/skills/quantum-rainforest/` (owned by the
-cosmo-superlean-deepening programme's Wave 5, consuming the
-supercompute programme's landed output — no divergent QR encoding
-in the Cosmo repo), the manifest is regenerated by
-`mix skills.build`, and `skill_read` serves each level's spec as
-JSON/XML-tagged data, sha256-verified against the manifest. The
-version consumed is to be recorded in the landing wave's phase
-record.
+`SOUL.md` at the repo root is the system prompt. The Rattle kernel is covered by [kernel.md](kernel.md), added by a separate change.
