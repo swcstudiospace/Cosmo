@@ -362,7 +362,6 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
     // before).
     let mut latest_by_source: BTreeMap<String, &MarketEvent> = BTreeMap::new();
     let mut data_halt_active = false;
-    let mut stale_active = false;
     let mut marking_overflow_active = false;
     let mut prices: Vec<Decimal> = Vec::new();
     let mut latest_prices: BTreeMap<String, Decimal> = BTreeMap::new();
@@ -450,18 +449,19 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
             if was_data_halted && clean && !marking_overflow_active {
                 governor.clear_instrument_halt(&spec.instrument, tick.event_ts);
                 data_halt_active = false;
-                stale_active = false;
             } else if was_data_halted {
-                stale_active = stale_now;
                 if !clean {
-                    // F-19: a distinct fault kind beginning during an
-                    // existing halt must still receipt once per episode.
-                    // The governor dedups per (kind, instrument) via
-                    // halted_faults, so re-running the receipting checks
-                    // while halted mints only kinds not already
-                    // receipted for this episode, never duplicates.
-                    if !before.is_empty() && !governor.check_stale(&before, tick.event_ts).is_empty() {
-                        stale_active = true;
+                    // F-19/F-28: a distinct fault kind beginning during
+                    // an existing halt must still receipt once per
+                    // episode. The governor dedups per (kind,
+                    // instrument), so re-running while halted mints
+                    // only new kinds. No `!before.is_empty()` guard:
+                    // check_stale over an empty set fires nothing, and
+                    // the `after` re-check (when stale_now) covers a
+                    // feed present only in the after snapshot.
+                    governor.check_stale(&before, tick.event_ts);
+                    if stale_now {
+                        governor.check_stale(&after, tick.event_ts);
                     }
                     governor.check_disagreement(&after);
                 }
@@ -473,7 +473,6 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                     !before.is_empty() && !governor.check_stale(&before, tick.event_ts).is_empty();
                 let disagreement_fired =
                     !governor.check_disagreement(&after).is_empty();
-                stale_active = stale_fired || stale_now;
                 if stale_fired || disagreement_fired || stale_now || disagree_now {
                     data_halt_active = true;
                 }

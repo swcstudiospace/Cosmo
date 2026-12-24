@@ -819,6 +819,11 @@ impl Governor {
         timestamp: i64,
         lesson_candidate: Option<LessonCandidate>,
     ) -> HaltReceipt {
+        // F-36: the reset backdating floor is the latest receipted
+        // timestamp, not only the last on_tick — check_stale/
+        // check_disagreement/record_* receipts carry later ts than
+        // last_ts, and a reset must never precede them in the log.
+        self.last_ts = Some(self.last_ts.map_or(timestamp, |l| l.max(timestamp)));
         let receipt = HaltReceipt {
             seq: self.next_receipt_seq,
             kind,
@@ -2241,5 +2246,50 @@ mod tests {
             expect_reject(gov.pre_trade(&intent("s1", Side::Sell, "10"), &tiny, dec("10"), 10_000)).code,
             "invalid_price"
         );
+    }
+
+    #[test]
+    fn r4_reset_floor_execute_mirror_and_episode_receipts() {
+        // F-36: a stale receipt at NOW+5000 raises the reset floor
+        // past the last on_tick (NOW).
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        gov.trip_global_kill(NOW);
+        let stale = tick("dia", "PLUME", "10", NOW - 5_000);
+        assert_eq!(gov.check_stale(std::slice::from_ref(&stale), NOW + 5_000).len(), 1);
+        assert!(gov.reset_kill_switches(NOW + 10).is_none());
+        assert!(gov.reset_kill_switches(NOW + 5_000).is_some());
+        // F-37: clear drops the (kind, instrument) fault key, so the
+        // next stale episode receipts again.
+        assert!(gov.clear_instrument_halt("PLUME", NOW + 5_001).is_some());
+        assert_eq!(gov.check_stale(std::slice::from_ref(&stale), NOW + 5_002).len(), 1);
+        // F-31: execute prices the sell mirror at the broker's
+        // slippage (9999), not the governor's modelled 0.
+        let mut gov = governor(0);
+        let mut broker = PaperBroker::new(
+            BrokerConfig { fee_bps: 0, slippage_bps: 9999 },
+            dec("100000"),
+        )
+        .unwrap();
+        let tiny = tick("dia", "PLUME", "0.000000000000000001", NOW + 10);
+        assert_eq!(
+            gov.execute(&mut broker, &intent("s1", Side::Sell, "10"), &tiny, 10_000)
+                .unwrap_err()
+                .code,
+            "invalid_price"
+        );
+        // F-34: modelled slippage above 10000 fails closed (arithmetic).
+        let gov = governor(10_001);
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        assert_eq!(
+            expect_reject(gov.pre_trade(&intent("s1", Side::Sell, "10"), &exec, dec("10"), 20_000)).code,
+            "arithmetic"
+        );
+        // F-35: same-ts distinct-id execution is admitted by governor
+        // and broker alike (no seq/tuple ordering divergence).
+        let gov = governor(5);
+        let same_ts = tick("dia", "PLUME", "10", NOW);
+        gov.pre_trade(&intent("s1", Side::Buy, "10"), &same_ts, Decimal::ZERO, 100)
+            .unwrap();
     }
 }
