@@ -270,8 +270,10 @@ defmodule CosmoHost.DispatchTest do
     payload = ~s(<?xml version="1.0" encoding="UTF-8?>x" encoding="UTF-16"?><prompt/>)
     assert {:error, why} = Dispatch.canonicalize_result(payload)
     assert why =~ "is not UTF-8"
-    # Bare <?xml?> is the single declaration (invalid: no version), never double-prefixed.
-    assert {:error, _} = Dispatch.canonicalize_result("<?xml?><prompt/>")
+    # Bare <?xml?> gains version+encoding (F-32): appending
+    # encoding alone would be invalid XML xmerl rejects.
+    assert {:ok, bare} = Dispatch.canonicalize_result("<?xml?><prompt/>")
+    assert bare =~ "<prompt/>"
   end
 
   test "canonicalize a PI opener inside a quoted attribute cannot swallow an epilog DOCTYPE" do

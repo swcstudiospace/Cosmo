@@ -120,7 +120,12 @@ defmodule CosmoHostWeb.HarnessController do
           # Walk once (F-30).
           walked = KeptTools.jsonable(envelope)
 
-          if envelope_shaped?(envelope) and KeptTools.ok_envelope?(walked) do
+          # Render the walked value when the original was
+          # envelope-shaped: re-requiring ok_envelope?/1 on it
+          # double-charges tool+xml+result vs generation's
+          # separate budgets and 500s near-budget generated
+          # envelopes (F-33, see ConnectorController).
+          if envelope_shaped?(envelope) and walked_envelope?(walked) do
             json(conn, walked)
           else
             Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
@@ -149,11 +154,34 @@ defmodule CosmoHostWeb.HarnessController do
 
   defp envelope_shaped?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
        when is_binary(tool) and is_binary(xml) and is_map(result) do
-    map_size(e) == 4 and String.starts_with?(xml, "<") and
-      not Regex.match?(~r/^<script\b/i, xml)
+    map_size(e) == 4 and event_xml_for_tool?(xml, tool)
   end
 
   defp envelope_shaped?(_other), do: false
+
+  # Shape only (keys/types): the walked value is bounded and
+  # JSON-safe by construction, so strict ok_envelope?/1 byte
+  # accounting must not be re-applied to it (F-33).
+  defp walked_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = e)
+       when is_binary(tool) and is_binary(xml) and is_map(result),
+       do: map_size(e) == 4
+
+  defp walked_envelope?(_other), do: false
+
+  defp event_xml_for_tool?(xml, tool) do
+    case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, xml) do
+      [_, klass] -> klass == xml_attr_escape(tool)
+      _other -> false
+    end
+  end
+
+  defp xml_attr_escape(s) do
+    s
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
+    |> String.replace("\"", "&quot;")
+  end
 
   # ------------------------------------------------------------------
   # Skills as data

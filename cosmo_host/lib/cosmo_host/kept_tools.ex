@@ -98,26 +98,19 @@ defmodule CosmoHost.KeptTools do
   def ok_envelope?(_other), do: false
 
   # The xml twin must be element markup this host could have
-  # produced: it opens with "<" and never with a <script> element
-  # (F-37) — a forged envelope carrying script xml is not
-  # recognised, so it falls through to the bounded walker instead
-  # of shipping verbatim via the shortcut. An "<event …>" twin
-  # must also name this tool in its class attribute, as every
-  # generated envelope does (F-22): a forged event document with
-  # an arbitrary class/body is not recognised either.
-  defp envelope_xml?(xml, tool) do
-    String.starts_with?(xml, "<") and not Regex.match?(~r/^<script\b/i, xml) and
-      event_xml_for_tool?(xml, tool)
-  end
+  # produced: every generated envelope (Dispatch.xml_tool_envelope/2
+  # and literal_tool_envelope/3) opens with `<event class="…">`
+  # naming its tool, so only that shape is recognised (F-35).
+  # Any other xml — <script> (F-37), <e/>, <svg>, <html>, a
+  # wrong-class <event>, … — is not recognised, so a forged
+  # envelope falls through to the bounded walker instead of
+  # shipping verbatim via the shortcut.
+  defp envelope_xml?(xml, tool), do: event_xml_for_tool?(xml, tool)
 
   defp event_xml_for_tool?(xml, tool) do
-    if Regex.match?(~r/^<event[\s>]/, xml) do
-      case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, xml) do
-        [_, klass] -> klass == xml_attr_escape(tool)
-        _other -> false
-      end
-    else
-      true
+    case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, xml) do
+      [_, klass] -> klass == xml_attr_escape(tool)
+      _other -> false
     end
   end
 
@@ -464,6 +457,7 @@ defmodule CosmoHost.KeptTools do
     |> xml_safe_text()
     |> String.replace("&", "&amp;")
     |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
     |> String.replace("\"", "&quot;")
   end
 

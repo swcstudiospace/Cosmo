@@ -474,8 +474,13 @@ defmodule CosmoHost.StructuredOutputTest do
   end
 
   test "envelope predicates require the full envelope key set (F-6)" do
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>"})
-    assert KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => "<e/>"})
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => ~s(<event class="x"/>)})
+    assert KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => ~s(<event class="x"/>)})
+    # Non-event markup is not host-produced (F-35), whatever its root.
+    for xml <- ["<e/>", "<svg><rect/></svg>", "<html><body>x</body></html>", ~s(<event class="y"/>), ~s(<eventx class="x"/>)] do
+      refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => xml})
+      refute KeptTools.error_envelope?(%{"tool" => "x", "ok" => false, "error" => "e", "xml" => xml})
+    end
 
     refute KeptTools.ok_envelope?(%{"tool" => "x", "xml" => "<script>"})
     refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{}, "xml" => "<e/>", "extra" => 1})
@@ -543,10 +548,10 @@ defmodule CosmoHost.StructuredOutputTest do
   test "generated deep and near-budget envelopes pass ok_envelope? (F-26)" do
     deep = Enum.reduce(1..100, "x", fn _, acc -> %{"k" => acc} end)
     walked_deep = KeptTools.jsonable(deep)
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => walked_deep, "xml" => "<e/>"})
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => walked_deep, "xml" => ~s(<event class="x"/>)})
 
     near = KeptTools.jsonable(%{"v" => String.duplicate("a", 15_000_000), "w" => "b", "f" => 1.5, "t" => true, "n" => nil})
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => near, "xml" => "<e/>"})
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => near, "xml" => ~s(<event class="x"/>)})
     Process.delete(:cosmo_jsonable_truncated)
   end
 
@@ -722,7 +727,7 @@ defmodule CosmoHost.StructuredOutputTest do
   test "ok_envelope? requires a map result (scalar results are wrapped by envelope/2)" do
     refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => "scalar", "xml" => "<e/>"})
     refute KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => nil, "xml" => "<e/>"})
-    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}, "xml" => "<e/>"})
+    assert KeptTools.ok_envelope?(%{"tool" => "x", "ok" => true, "result" => %{"value" => "scalar"}, "xml" => ~s(<event class="x"/>)})
   end
 
   test "jsonable/1 leaves a within-cumulative-budget envelope unchanged; over-budget walks bounded (F-11/F-12/F-23)" do
@@ -845,6 +850,51 @@ defmodule CosmoHost.StructuredOutputTest do
              CosmoHost.Dispatch.xml_tool_envelope("probe", %{"v" => String.duplicate("a", 15_999_600)})
 
     assert byte_size(xml) <= 16_000_000
+  end
+
+  # F-31: float leaves charge their rendered bytes pre-render, so
+  # a float-heavy payload over budget is refused by the pre-render
+  # budget pass, not only by the post-render cap after the
+  # document materialised.
+  test "float leaves charge rendered bytes in the envelope budget (F-31)" do
+    payload = %{
+      "data" => String.duplicate("a", 15_000_000),
+      "floats" => List.duplicate(1.2345678901234567e100, 30_000)
+    }
+
+    assert {:error, why} = CosmoHost.Dispatch.xml_tool_envelope("probe", payload)
+    assert why =~ "tool payload exceeds the XML envelope byte budget"
+  end
+
+  # F-33: a generated near-budget envelope (result walked and xml
+  # rendered under separate 16M budgets) legitimately fails strict
+  # ok_envelope?/1 combined accounting, but its bounded walked
+  # form is still an envelope-shaped, JSON-safe value controllers
+  # render instead of 500ing.
+  test "near-budget generated envelope walks to a renderable envelope (F-33)" do
+    result = %{"v" => String.duplicate("a", 15_000_000)}
+    payload = %{"tool" => "x", "ok" => true, "result" => result}
+    assert {:ok, xml} = CosmoHost.Dispatch.xml_tool_envelope("x", payload)
+    envelope = Map.put(payload, "xml", xml)
+    refute KeptTools.ok_envelope?(envelope)
+    walked = KeptTools.jsonable(envelope)
+    assert walked["tool"] == "x"
+    assert walked["ok"] == true
+    assert is_map(walked["result"])
+    assert is_binary(walked["xml"])
+    assert Enum.sort(Map.keys(walked)) == ["ok", "result", "tool", "xml"]
+    assert byte_size(Jason.encode!(walked)) <= 16_100_000
+    Process.delete(:cosmo_jsonable_truncated)
+  end
+
+  # F-34: xml_safe_text/1 stays correct (and segment-based, not
+  # per-codepoint concatenation) on large inputs.
+  test "xml_safe_text handles large inputs segment-wise (F-34)" do
+    input = String.duplicate("a", 100_000) <> <<0x01>> <> String.duplicate("é", 10_000)
+    expected = String.duplicate("a", 100_000) <> "?" <> String.duplicate("é", 10_000)
+    assert CosmoHost.SafeText.xml_safe_text(input) == expected
+    clean = String.duplicate("é", 50_000)
+    assert CosmoHost.SafeText.xml_safe_text(clean) == clean
   end
 
   test "SafeText collapses whitespace-separated credential values (F-7)" do

@@ -841,7 +841,16 @@ defmodule CosmoHost.Dispatch do
     if xml_declaration?(trimmed) do
       case xml_decl_split(trimmed) do
         {decl, rest} ->
-          Regex.replace(~r/(encoding\s*=\s*["'])[^"']*(["'])/i, decl, "\\1UTF-8\\2") <> "?>" <> rest
+          decl = ensure_xml_version(decl)
+
+          decl =
+            if Regex.match?(~r/encoding\s*=/i, decl) do
+              Regex.replace(~r/(encoding\s*=\s*["'])[^"']*(["'])/i, decl, "\\1UTF-8\\2")
+            else
+              decl <> ~s( encoding="UTF-8")
+            end
+
+          decl <> "?>" <> rest
 
         _ ->
           doc
@@ -902,12 +911,27 @@ defmodule CosmoHost.Dispatch do
   end
   defp standalone_scan(<<c, tail::binary>>, orig, idx, q), do: standalone_scan(tail, orig, idx + 1, if(c == q, do: nil, else: q))
 
+  # A bare <?xml?> declaration has no version pseudo-attribute:
+  # appending encoding alone (<?xml encoding="UTF-8"?>) is invalid
+  # XML xmerl rejects. Insert version="1.0" right after <?xml so
+  # the canonicalised declaration is valid (F-32).
+  defp ensure_xml_version(decl) do
+    if Regex.match?(~r/\sversion\s*=/i, decl) do
+      decl
+    else
+      binary_part(decl, 0, 5) <>
+        ~s( version="1.0") <> binary_part(decl, 5, byte_size(decl) - 5)
+    end
+  end
+
   defp normalize_xml_declaration(doc) do
     trimmed = String.trim_leading(doc)
 
     if xml_declaration?(trimmed) do
       case xml_decl_split(trimmed) do
         {decl, rest} ->
+          decl = ensure_xml_version(decl)
+
           if Regex.match?(~r/encoding\s*=/i, decl) do
             # xmerl only recognises "utf-8"; a declared "utf8" is
             # accepted by check_utf8_only/1 but would otherwise be
@@ -1450,7 +1474,7 @@ defmodule CosmoHost.Dispatch do
 
   defp envelope_text(value, what) when is_binary(value) do
     cond do
-      escaped_byte_size(value) > @xml_max_bytes ->
+      attr_escaped_byte_size(value) > @xml_max_bytes ->
         {:error, "#{what} exceeds the XML envelope byte budget (#{@xml_max_bytes} bytes)"}
 
       true ->
@@ -1769,15 +1793,23 @@ defmodule CosmoHost.Dispatch do
   # nested shared payload is refused after @xml_max_nodes visits
   # instead of expanding exponentially in check_value/2 and in
   # xml_field/xml_item rendering, which only run on bounded terms.
-  # Rendered (escaped) size of a text about to be XML-escaped:
-  # & -> &amp; (+4), < -> &lt; / > -> &gt; (+3), " -> &quot; (+5).
-  # Charging this pre-render (F-5) refuses a payload whose escaped
-  # form blows the budget before the large document materialises.
-  # Escapable chars are ASCII, so byte-wise matching is UTF-8 safe.
+  # Rendered (escaped) size of a text about to be XML-escaped.
+  # Text content (xesc/1) expands & -> &amp; (+4) and < / > ->
+  # &lt; / &gt; (+3 each); it does not expand ". Attribute values
+  # (xattr/1 = xesc/1 plus " -> &quot;, +5) expand all four.
+  # Charging exactly what each context expands pre-render (F-5,
+  # F-31) refuses a payload whose escaped form blows the budget
+  # before the large document materialises, with no direction of
+  # mismatch: every expanded character is charged, and no
+  # unexpanded character is charged. Escapable chars are ASCII,
+  # so byte-wise matching is UTF-8 safe.
   defp escaped_byte_size(text) when is_binary(text) do
     byte_size(text) + 4 * length(:binary.matches(text, "&")) +
-      3 * length(:binary.matches(text, "<")) + 3 * length(:binary.matches(text, ">")) +
-      5 * length(:binary.matches(text, "\""))
+      3 * length(:binary.matches(text, "<")) + 3 * length(:binary.matches(text, ">"))
+  end
+
+  defp attr_escaped_byte_size(text) when is_binary(text) do
+    escaped_byte_size(text) + 5 * length(:binary.matches(text, "\""))
   end
 
   defp check_envelope_budget(value, what) do
@@ -1860,7 +1892,24 @@ defmodule CosmoHost.Dispatch do
   defp count_envelope_nodes(value, what, depth, {nodes, bytes}) when is_list(value),
     do: count_envelope_list(value, what, depth, {nodes - 1, bytes})
 
-  defp count_envelope_nodes(_value, _what, _depth, {nodes, bytes}), do: {:ok, {nodes - 1, bytes}}
+  # F-31: floats render via float_repr/1 (up to ~24 bytes);
+  # charging 0 let the pre-render budget under-charge, so only
+  # the post-render cap in render_xml_envelope/6 caught an
+  # over-budget document after it had materialised.
+  defp count_envelope_nodes(value, what, _depth, {nodes, bytes}) when is_float(value) do
+    <<_sign::1, exp::11, _frac::52>> = <<value::float>>
+    cost = if exp == 2047, do: byte_size(inspect(value)), else: byte_size(float_repr(value))
+    if cost > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - cost}}
+  end
+
+  # Remaining leaves (pid/port/reference/function/tuple) are
+  # refused by check_value/2 before rendering; charge a
+  # conservative bounded fallback (mirroring
+  # envelope_key_byte_cost/1) rather than 0 so no fallback text
+  # escapes accounting (F-31).
+  defp count_envelope_nodes(_value, what, _depth, {nodes, bytes}) do
+    if 2_500 > bytes, do: byte_budget_error(what), else: {:ok, {nodes - 1, bytes - 2_500}}
+  end
 
   defp count_envelope_list([], _what, _depth, remaining), do: {:ok, remaining}
 
@@ -1878,14 +1927,25 @@ defmodule CosmoHost.Dispatch do
 
   defp count_envelope_list(_improper, _what, _depth, remaining), do: {:ok, remaining}
 
-  defp envelope_key_byte_cost(key) when is_binary(key), do: escaped_byte_size(key)
-  defp envelope_key_byte_cost(key) when is_atom(key), do: key |> Atom.to_string() |> escaped_byte_size()
+  # Keys render inside name="…" attributes via xattr/1, so they
+  # charge the attribute escaping (including "), not text escaping.
+  defp envelope_key_byte_cost(key) when is_binary(key), do: attr_escaped_byte_size(key)
+
+  defp envelope_key_byte_cost(key) when is_atom(key),
+    do: key |> Atom.to_string() |> attr_escaped_byte_size()
+
   defp envelope_key_byte_cost(key) when is_list(key) do
-    # Charge up to 5 bytes per codepoint (F-31/F-5): length/1
-    # undercounts multibyte charlist keys, and an escapable
-    # codepoint expands to a 5-byte entity.
-    if charlist_string?(key), do: length(key) * 5, else: 2_500
+    # Charge up to 6 bytes per codepoint (F-31/F-5): length/1
+    # undercounts multibyte charlist keys, and the widest
+    # attribute expansion (&quot;) is 6 bytes per codepoint.
+    if charlist_string?(key), do: length(key) * 6, else: 2_500
   end
+
+  defp envelope_key_byte_cost(key) when is_float(key) do
+    <<_sign::1, exp::11, _frac::52>> = <<key::float>>
+    if exp == 2047, do: byte_size(inspect(key)), else: byte_size(float_repr(key))
+  end
+
   defp envelope_key_byte_cost(key) when is_integer(key), do: integer_digit_estimate(key)
   defp envelope_key_byte_cost(_key), do: 2_500
 

@@ -117,22 +117,40 @@ defmodule CosmoHost.SafeText do
   Shares `decode_utf8/1` with `sanitize_binary/1` (one decode,
   so the JSON and XML sanitizers cannot diverge per-byte).
   """
-  def xml_safe_text(value) when is_binary(value), do: xml_safe_text_chars(value, "")
+  def xml_safe_text(value) when is_binary(value), do: xml_safe_text_chars(value, value, 0, nil)
 
-  defp xml_safe_text_chars(<<>>, acc), do: acc
+  # Segment-based like replace_surrogates/4 (F-34): valid
+  # codepoints only advance the segment start, so clean input
+  # returns the original binary with no per-codepoint chunks
+  # allocated, and replaced input copies one chunk per
+  # replacement — never acc <> repl per codepoint (O(n^2)).
+  defp xml_safe_text_chars(<<>>, original, _seg_start, nil), do: original
 
-  defp xml_safe_text_chars(rest, acc) do
+  defp xml_safe_text_chars(<<>>, original, seg_start, acc) do
+    final = binary_part(original, seg_start, byte_size(original) - seg_start)
+    [final | acc] |> Enum.reverse() |> IO.iodata_to_binary()
+  end
+
+  defp xml_safe_text_chars(rest, original, seg_start, acc) do
+    pos = byte_size(original) - byte_size(rest)
+
     case decode_utf8(rest) do
-      {:ok, o, len, tail} ->
-        repl = if xml10_char?(o), do: binary_part(rest, 0, len), else: "?"
-        xml_safe_text_chars(tail, acc <> repl)
+      {:ok, cp, len, tail} ->
+        if xml10_char?(cp) do
+          xml_safe_text_chars(tail, original, seg_start, acc)
+        else
+          segment = binary_part(original, seg_start, pos - seg_start)
+          xml_safe_text_chars(tail, original, pos + len, ["?", segment | acc || []])
+        end
 
-      {:invalid, _len, tail} ->
-        xml_safe_text_chars(tail, acc <> "?")
+      {:invalid, len, tail} ->
+        segment = binary_part(original, seg_start, pos - seg_start)
+        xml_safe_text_chars(tail, original, pos + len, ["?", segment | acc || []])
 
       :error ->
         <<_byte, tail::binary>> = rest
-        xml_safe_text_chars(tail, acc <> "?")
+        segment = binary_part(original, seg_start, pos - seg_start)
+        xml_safe_text_chars(tail, original, pos + 1, ["?", segment | acc || []])
     end
   end
 
