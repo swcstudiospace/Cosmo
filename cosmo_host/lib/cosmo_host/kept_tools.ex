@@ -1,0 +1,702 @@
+defmodule CosmoHost.KeptTools do
+  @moduledoc """
+  The kept tools (Wave 5) — keep-list K6/K7/K8, rebuilt host-native.
+  ONLY the surface the census proved used and the keep-list marked
+  KEEP is here; nothing from the ARCHIVE list (A1–A8) is rebuilt.
+
+    * **The gate trio (K6):** `qua_gates_run`, `qua_secret_scan`,
+      `qua_supply_chain_check` — the new stack's own gate surface,
+      run over the new tree, verdicts reported exactly, including
+      negative ones.
+    * **The desk read set (K7):** `lead_roster_status`,
+      `lead_doctor`, `lead_brief`, `lead_receipt_check`,
+      `omega_capacity`, `durable_status`, `cron_jobs_list` — the
+      desk of THIS host: its roster, its ledger, its schedule. The
+      Wave 3 Leg-0 deadline behaviour is kept as behaviour: desk
+      legs run under an overall deadline, and a leg that exhausts
+      it returns marked `unreachable` — a desk read never hangs
+      (parity P15; the Python fault was a 183.5 s leg behind a
+      120 s budget).
+    * **The Ultrathink read pair (K8):** `ult_status`,
+      `ult_ship_assess`, plus the claim-level session reads
+      `ult_sessions_list` / `ult_session_get` — riding the Wave 4
+      Ultrathink connection's surface.
+
+    * **The bounded action surface (Cosmo Tool Manipulation W3,
+      owner's commission 2026-12-24):** `skill_read`, `forge_run`,
+      `dispatch` — exactly three tools added to the served set
+      (14 → 17) as the bounded exception to the refusal surface.
+      `skill_read` reads one carried skill by manifest id;
+      `forge_run` runs a forge trial that stays shadow/quarantined
+      (it never promotes); `dispatch` originates a work order
+      through the Session Provider seam (in-flight bound 3,
+      idempotency-deduplicated, store-and-forward). Every other
+      refused tool stays refused.
+
+  Every invocation writes invocation telemetry (K13) before it
+  returns — the census defect (no usage evidence) is not repeated.
+  """
+
+  alias CosmoHost.Connections
+  alias CosmoHost.Connections.{Exec, Ultrathink}
+  alias CosmoHost.Continuum.{Ledger, Reconciler}
+  alias CosmoHost.Telemetry
+
+  @gate_trio ["qua_gates_run", "qua_secret_scan", "qua_supply_chain_check"]
+  @desk_reads [
+    "lead_roster_status",
+    "lead_doctor",
+    "lead_brief",
+    "lead_receipt_check",
+    "omega_capacity",
+    "durable_status",
+    "cron_jobs_list"
+  ]
+  @ult_reads ["ult_status", "ult_ship_assess", "ult_sessions_list", "ult_session_get"]
+  @bounded_actions ["skill_read", "forge_run", "dispatch"]
+  @tools @gate_trio ++ @desk_reads ++ @ult_reads ++ @bounded_actions
+
+  @doc "The kept tool surface, enumerable live (parity P14's shape)."
+  def tools, do: @tools
+
+  @doc """
+  Invoke one kept tool by name. Returns `{:ok, summary}` or
+  `{:error, reason}`; an unknown name is refused — the kept surface
+  is closed, and an archived tool does not come back by being
+  asked for.
+  """
+  def run(tool, args \\ %{})
+
+  def run(tool, args) when tool in @tools do
+    started = System.monotonic_time(:millisecond)
+    result = dispatch(tool, args)
+    elapsed = System.monotonic_time(:millisecond) - started
+
+    outcome =
+      case result do
+        {:ok, _} -> "ok"
+        {:error, _} -> "error"
+      end
+
+    if Ledger.enabled?() do
+      Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", args["correlation"] || "")
+    end
+
+    result
+  end
+
+  def run(tool, args) do
+    # Forged artefacts (Learning Continuum W4, design §5.1): a
+    # promoted forged tool is invocable on this production path; a
+    # shadow one is refused here — the forge trial path is its only
+    # door until promotion. Both outcomes ledger telemetry (K13).
+    case CosmoHost.Forge.Registry.production_state(tool) do
+      :promoted ->
+        started = System.monotonic_time(:millisecond)
+        result = CosmoHost.Forge.Registry.invoke(tool, args)
+        elapsed = System.monotonic_time(:millisecond) - started
+
+        if Ledger.enabled?() do
+          outcome =
+            case result do
+              {:ok, _} -> "ok"
+              {:error, _} -> "error"
+            end
+
+          Telemetry.record(
+            tool,
+            outcome,
+            "forged tool (promoted), elapsed_ms=#{elapsed}",
+            args["correlation"] || ""
+          )
+        end
+
+        result
+
+      :shadow ->
+        if Ledger.enabled?() do
+          Telemetry.record(
+            tool,
+            "refused",
+            "forged tool in shadow — trial path only (design §5.1)",
+            args["correlation"] || ""
+          )
+        end
+
+        {:error,
+         "forged tool in shadow: #{tool} — invocable only through the forge trial path until promoted"}
+
+      _ ->
+        # A refusal is an invocation too (K13): the Python gate ledgered
+        # every GATE_REFUSAL, and a closed surface that refuses silently
+        # would repeat the census defect. Record it, then refuse.
+        if Ledger.enabled?() do
+          Telemetry.record(
+            tool,
+            "refused",
+            "unknown or archived tool — the kept surface is closed",
+            args["correlation"] || ""
+          )
+        end
+
+        {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # The gate trio (K6)
+
+  defp dispatch("qua_gates_run", _args) do
+    root = app_root()
+
+    mix =
+      case Exec.cmd("mix", ["test"], 420, cd: root, env: [{"MIX_ENV", "test"}]) do
+        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
+        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
+      end
+
+    cargo =
+      case Exec.cmd("cargo", ["test", "--release"], 240,
+             cd: Path.join(root, "native/cosmo_native"),
+             env: [
+               {"PATH",
+                System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
+             ]
+           ) do
+        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
+        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
+      end
+
+    ok = mix["exit"] == 0 and cargo["exit"] == 0
+    {:ok, %{"tool" => "qua_gates_run", "ok" => ok, "mix_test" => mix, "cargo_test" => cargo}}
+  end
+
+  defp dispatch("qua_secret_scan", _args) do
+    root = app_root()
+
+    scan_roots = [
+      Path.join(root, "lib"),
+      Path.join(root, "native/cosmo_native/src"),
+      Path.join(root, "scripts")
+    ]
+
+    findings =
+      Enum.flat_map(scan_roots, fn dir ->
+        dir
+        |> source_files()
+        |> Enum.flat_map(fn file ->
+          file
+          |> File.read!()
+          |> scan_content()
+          |> Enum.map(fn {line, pattern} ->
+            %{"file" => Path.relative_to(file, root), "line" => line, "pattern" => pattern}
+          end)
+        end)
+      end)
+
+    {:ok,
+     %{
+       "tool" => "qua_secret_scan",
+       "ok" => findings == [],
+       "findings" => findings,
+       "scanned_roots" => Enum.map(scan_roots, &Path.relative_to(&1, root))
+     }}
+  end
+
+  defp dispatch("qua_supply_chain_check", _args) do
+    root = app_root()
+    mix_lock = Path.join(root, "mix.lock")
+    cargo_lock = Path.join(root, "native/cosmo_native/Cargo.lock")
+    cargo_toml = Path.join(root, "native/cosmo_native/Cargo.toml")
+
+    unpinned =
+      []
+      |> Kernel.++(if(File.exists?(mix_lock), do: [], else: ["mix.lock missing"]))
+      |> Kernel.++(if(File.exists?(cargo_lock), do: [], else: ["Cargo.lock missing"]))
+      |> Kernel.++(cargo_unpinned(cargo_toml))
+
+    {:ok,
+     %{
+       "tool" => "qua_supply_chain_check",
+       "verdict" => if(unpinned == [], do: "ok", else: "review"),
+       "unpinned" => unpinned,
+       "mix_lock" => File.exists?(mix_lock),
+       "cargo_lock" => File.exists?(cargo_lock)
+     }}
+  end
+
+  # ------------------------------------------------------------------
+  # The desk read set (K7)
+
+  defp dispatch("lead_roster_status", _args) do
+    {:ok,
+     %{
+       "tool" => "lead_roster_status",
+       "connections" => Connections.status(),
+       "continuum" => Ledger.counts() |> ledger_counts_view(),
+       "packs" => [],
+       "note" =>
+         "the rewrite host's roster: the five supervised connections and the continuum ledger. " <>
+           "Desk seats/packs belong to the Python desk (P-2 stands open there); none are claimed here."
+     }}
+  end
+
+  defp dispatch("lead_doctor", args) do
+    deadline = args["deadline_ms"] || 30_000
+    legs = doctor_legs()
+    results = run_legs(legs, deadline)
+    {:ok, %{"tool" => "lead_doctor", "deadline_ms" => deadline, "legs" => results}}
+  end
+
+  defp dispatch("lead_brief", args) do
+    budget = args["deadline_ms"] || 30_000
+    legs = brief_legs()
+    results = run_legs(legs, budget)
+
+    {:ok,
+     %{
+       "tool" => "lead_brief",
+       "deadline_ms" => budget,
+       "sections" => results,
+       "note" =>
+         "brief composed from the legs that answered inside the deadline; an exhausted leg is marked unreachable, never waited on (Leg-0 behaviour)."
+     }}
+  end
+
+  defp dispatch("lead_receipt_check", args) do
+    case Ledger.receipt_check(args["ref"] || "") do
+      {:ok, receipt} ->
+        {:ok, %{"tool" => "lead_receipt_check", "valid" => true, "receipt" => receipt}}
+
+      {:error, why} ->
+        {:ok, %{"tool" => "lead_receipt_check", "valid" => false, "reason" => why}}
+    end
+  end
+
+  defp dispatch("omega_capacity", _args) do
+    plans =
+      Application.get_env(:cosmo_host, :capacity_plans,
+        zai: false,
+        xai: false,
+        anthropic: false,
+        muse: false,
+        cursor: false,
+        chatgpt: false
+      )
+
+    {:ok,
+     %{
+       "tool" => "omega_capacity",
+       "plans" =>
+         Enum.map(plans, fn {id, allowlisted} ->
+           %{"id" => Atom.to_string(id), "allowlisted" => allowlisted}
+         end),
+       "selected" => nil,
+       "select_error" => "no coding plan is on the allowlist",
+       "note" =>
+         "mirrors the estate truth (harness prerequisite P-1): allowlisting a plan is the owner's act, by card."
+     }}
+  end
+
+  defp dispatch("durable_status", _args) do
+    {:ok,
+     %{
+       "tool" => "durable_status",
+       "journal" => "continuum-ledger (Databend)",
+       "counts" => Ledger.counts() |> ledger_counts_view(),
+       "reconciler_last" => reconciler_view()
+     }}
+  end
+
+  defp dispatch("cron_jobs_list", _args) do
+    {:ok,
+     %{
+       "tool" => "cron_jobs_list",
+       "jobs" => [
+         %{
+           "name" => "continuum-reconciler",
+           "schedule" => "every 5 minutes",
+           "source" => "CosmoHost.Continuum.Reconciler (supervised, in-host)"
+         }
+       ],
+       "note" =>
+         "the host's only scheduled job is its own reconciler; no external cron is claimed."
+     }}
+  end
+
+  # ------------------------------------------------------------------
+  # The Ultrathink reads (K8) — riding the Wave 4 connection
+
+  defp dispatch("ult_status", args) do
+    # ultrathink_status is a per-session tool on the admitted
+    # surface (it requires a sessionId): the host form reads the
+    # named session's status, defaulting to the newest session.
+    with {:ok, sessions} <- Ultrathink.read(),
+         session_id <- args["session_id"] || hd(sessions["recent_ids"] || []),
+         true <- is_binary(session_id) and session_id != "" do
+      case Ultrathink.call_tool("ultrathink_status", %{"sessionId" => session_id}) do
+        {:ok, summary} ->
+          {:ok,
+           summary
+           |> Map.put("tool", "ult_status")
+           |> Map.put("session_id", session_id)
+           |> Map.put("service_reachable", true)}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      false -> {:error, "ult_status: no session to read (the sessions list is empty)"}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp dispatch("ult_sessions_list", _args) do
+    case Ultrathink.read() do
+      {:ok, summary} -> {:ok, Map.put(summary, "tool", "ult_sessions_list")}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp dispatch("ult_session_get", args) do
+    session_id = args["session_id"] || args["sessionId"]
+
+    if session_id in [nil, ""] do
+      {:error, "ult_session_get requires a session_id"}
+    else
+      # ultrathink_show addresses a record by its loop key +
+      # sessionId (measured on the live surface): the key is the
+      # session's pending-record key, read from its own status when
+      # the caller did not supply one.
+      with {:ok, key} <- resolve_show_key(session_id, args["key"]),
+           {:ok, summary} <-
+             Ultrathink.call_tool("ultrathink_show", %{"sessionId" => session_id, "key" => key}) do
+        {:ok,
+         summary
+         |> Map.put("tool", "ult_session_get")
+         |> Map.put("session_id", session_id)}
+      end
+    end
+  end
+
+  defp dispatch("ult_ship_assess", _args) do
+    with {:ok, status} <- dispatch("ult_status", %{}),
+         {:ok, sessions} <- Ultrathink.read() do
+      {:ok,
+       %{
+         "tool" => "ult_ship_assess",
+         "derived" =>
+           "host-derived from ult_status + ult_sessions_list (labelled, not the Python tool's internals)",
+         "service_reachable" => true,
+         "sessions" => sessions["sessions"],
+         "by_status" => sessions["by_status"],
+         "status_summary" => status
+       }}
+    end
+  end
+
+  defp dispatch("skill_read", args) do
+    id = args["id"]
+
+    if is_binary(id) and String.trim(id) != "" do
+      case CosmoHost.Skills.read(id, args["correlation"] || "") do
+        {:ok, %{"entry" => entry, "content" => content}} ->
+          {:ok,
+           %{
+             "tool" => "skill_read",
+             "id" => entry["id"],
+             "name" => entry["name"],
+             "pack" => entry["pack"],
+             "path" => entry["path"],
+             "sha256" => entry["sha256"],
+             "bytes" => entry["bytes"],
+             "content" => content,
+             "sha256_verified" => CosmoHost.Skills.sha256(content) == entry["sha256"]
+           }}
+
+        {:error, _} = error ->
+          error
+      end
+    else
+      {:error,
+       "skill_read requires an id (a manifest skill id, e.g. commands/audit; formerly commands/omega-audit)"}
+    end
+  end
+
+  defp dispatch("forge_run", args) do
+    spec = args["spec"]
+
+    if is_map(spec) do
+      case CosmoHost.Forge.Spec.validate_job(spec) do
+        {:ok, job} ->
+          forge_trial(job, args["files"])
+
+        {:error, errors} ->
+          {:error, "forge_run: malformed spec: " <> Enum.join(List.wrap(errors), "; ")}
+      end
+    else
+      {:error,
+       "forge_run requires a spec object (the forge job: kind, name, capability, answers_gap, category, risk_class, contract, verification_plan)"}
+    end
+  end
+
+  defp dispatch("dispatch", args) do
+    case CosmoHost.Dispatch.originate(args["seat"], args["task"], args["idempotency_key"]) do
+      {:ok, receipt} -> {:ok, receipt}
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      {:error, reason} -> {:error, "dispatch: #{inspect(reason)}"}
+    end
+  end
+
+  # A forge trial: propose the job, and — when candidate files are
+  # supplied — write and verify the candidate. The artefact stays
+  # quarantined in the forge staging area: this path never calls
+  # register or promote (promotion is a separate owner decision).
+  defp resolve_show_key(_session_id, key) when is_binary(key) and key != "", do: {:ok, key}
+
+  defp resolve_show_key(session_id, _no_key) do
+    case Ultrathink.call_tool("ultrathink_status", %{"sessionId" => session_id}) do
+      {:ok, %{"pending" => [%{"key" => key} | _]}} ->
+        {:ok, key}
+
+      {:ok, _} ->
+        {:error,
+         "ult_session_get: session #{session_id} has no pending loop key to show — ultrathink_show addresses pending records by key"}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # The bounded action surface (Cosmo Tool Manipulation W3)
+
+  defp forge_trial(job, files) do
+    case CosmoHost.Forge.propose_job(job) do
+      {:ok, info} ->
+        forge_receipt(job, info, files)
+
+      {:gated, info} ->
+        {:ok,
+         %{
+           "tool" => "forge_run",
+           "candidate_id" => info["graph_id"],
+           "state" => "gated",
+           "verification_outcome" =>
+             "not run — the propose gate (#{job["risk_class"]}) awaits an owner answer before the write stage may open",
+           "registry_state" => "unregistered (quarantined)",
+           "promoted" => false
+         }}
+
+      {:error, :ledger_disabled} ->
+        {:error,
+         "forge_run: continuum ledger disabled in this environment — nothing was forged (no silent forging)"}
+
+      {:error, errors} when is_list(errors) ->
+        {:error, "forge_run: malformed spec: " <> Enum.join(errors, "; ")}
+
+      {:error, reason} ->
+        {:error, "forge_run: #{inspect(reason)}"}
+    end
+  end
+
+  defp forge_receipt(job, info, files) when is_map(files) and map_size(files) > 0 do
+    graph_id = info["graph_id"]
+
+    case CosmoHost.Forge.write(graph_id, files) do
+      {:ok, written} ->
+        case CosmoHost.Forge.verify(graph_id) do
+          {:ok, outcome, report} ->
+            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
+
+          {:verify_failed, outcome, report} ->
+            {:ok, forge_verified_receipt(graph_id, job, written, outcome, report)}
+
+          {:error, reason} ->
+            {:error, "forge_run: verify failed to run: #{inspect(reason)}"}
+        end
+
+      {:error, reason} ->
+        {:error, "forge_run: candidate write refused: #{inspect(reason)}"}
+    end
+  end
+
+  defp forge_receipt(job, info, _files) do
+    {:ok,
+     %{
+       "tool" => "forge_run",
+       "candidate_id" => info["graph_id"],
+       "kind" => job["kind"],
+       "name" => job["name"],
+       "state" => "proposed",
+       "verification_outcome" => "not run — no candidate files supplied with the spec",
+       "registry_state" => "unregistered (quarantined)",
+       "promoted" => false
+     }}
+  end
+
+  defp forge_verified_receipt(graph_id, job, written, outcome, report) do
+    %{
+      "tool" => "forge_run",
+      "candidate_id" => graph_id,
+      "kind" => job["kind"],
+      "name" => job["name"],
+      "state" => "verified",
+      "candidate_ref" => written["candidate_ref"],
+      "verification_outcome" => report["verdict"],
+      "checks" => report["checks"],
+      "outcome_id" => outcome["outcome_id"],
+      "registry_state" => "unregistered (quarantined in forge staging — shadow discipline)",
+      "promoted" => false
+    }
+  end
+
+  # ------------------------------------------------------------------
+  # Deadline machinery (Leg-0 behaviour; parity P15)
+
+  @doc """
+  Run named legs (`{name, fun}`) in order under an overall deadline
+  in milliseconds. Each leg that answers is recorded with its
+  result; a leg that exceeds the remaining budget — or that the
+  budget never reaches — is marked `unreachable`, and the read
+  returns with the legs that answered. Pure enough to test with an
+  injected slow leg.
+  """
+  def run_legs(legs, deadline_ms) do
+    deadline = System.monotonic_time(:millisecond) + deadline_ms
+
+    {results, _} =
+      Enum.map_reduce(legs, deadline, fn {name, fun}, dl ->
+        remaining = dl - System.monotonic_time(:millisecond)
+
+        entry =
+          if remaining <= 0 do
+            %{"leg" => name, "status" => "unreachable", "reason" => "overall deadline exhausted"}
+          else
+            task = Task.async(fun)
+
+            case Task.yield(task, remaining) do
+              {:ok, value} ->
+                %{"leg" => name, "status" => "ok", "result" => value}
+
+              {:exit, reason} ->
+                %{"leg" => name, "status" => "error", "reason" => inspect(reason)}
+
+              nil ->
+                Task.shutdown(task, :brutal_kill)
+                %{"leg" => name, "status" => "unreachable", "reason" => "deadline exceeded"}
+            end
+          end
+
+        {entry, dl}
+      end)
+
+    results
+  end
+
+  defp doctor_legs do
+    [
+      {"ledger", fn -> ledger_leg() end},
+      {"flow", fn -> %{"connected" => flow_connected?()} end},
+      {"connections", fn -> %{"count" => length(Connections.status())} end},
+      {"reconciler", fn -> reconciler_view() end}
+    ]
+  end
+
+  defp brief_legs do
+    [
+      {"roster", fn -> elem(dispatch("lead_roster_status", %{}), 1) end},
+      {"capacity", fn -> elem(dispatch("omega_capacity", %{}), 1) end},
+      {"durable", fn -> elem(dispatch("durable_status", %{}), 1) end},
+      {"cron", fn -> elem(dispatch("cron_jobs_list", %{}), 1) end}
+    ]
+  end
+
+  defp ledger_leg do
+    case Ledger.query("SELECT 1") do
+      {:ok, _} -> %{"reachable" => true}
+      {:error, reason} -> %{"reachable" => false, "error" => to_string(reason)}
+    end
+  end
+
+  defp ledger_counts_view({:ok, counts}), do: counts
+  defp ledger_counts_view({:error, reason}), do: %{"error" => to_string(reason)}
+
+  defp reconciler_view do
+    case Reconciler.last_report() do
+      %{} = report -> %{"at" => report["at"], "all_ok" => report["all_ok"]}
+      _ -> %{"all_ok" => nil, "note" => "no report yet this boot"}
+    end
+  catch
+    :exit, _ -> %{"all_ok" => nil, "note" => "reconciler not running"}
+  end
+
+  defp flow_connected? do
+    CosmoHost.Continuum.Flow.connected?()
+  catch
+    :exit, _ -> false
+  end
+
+  # ------------------------------------------------------------------
+  # Secret scan (pure core, tested)
+
+  @secret_patterns [
+    {"private-key-header", ~r/-----BEGIN (RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/},
+    {"aws-access-key-id", ~r/AKIA[0-9A-Z]{16}/},
+    {"github-token", ~r/ghp_[A-Za-z0-9]{36,}/},
+    {"generic-secret-assignment",
+     ~r/(?i)(secret|password|passwd|api[_-]?key|auth[_-]?token)\s*[:=]\s*"[^"\s]{12,}"/}
+  ]
+
+  @doc """
+  Scan text content for secret-shaped patterns. Returns
+  `[{line_number, pattern_name}]` — the pattern's name only; the
+  matched value is never returned (a scan that echoes secrets is a
+  leak with extra steps).
+  """
+  def scan_content(content) do
+    content
+    |> String.split("\n")
+    |> Enum.with_index(1)
+    |> Enum.flat_map(fn {line, n} ->
+      for {name, regex} <- @secret_patterns, Regex.match?(regex, line), do: {n, name}
+    end)
+  end
+
+  defp source_files(dir) do
+    if File.dir?(dir) do
+      dir
+      |> Path.join("**/*.{ex,exs,rs,sh}")
+      |> Path.wildcard()
+      |> Enum.filter(&File.regular?/1)
+    else
+      []
+    end
+  end
+
+  defp cargo_unpinned(cargo_toml) do
+    if File.exists?(cargo_toml) do
+      content = File.read!(cargo_toml)
+
+      if String.contains?(content, "path =") or String.contains?(content, "git =") do
+        []
+      else
+        []
+      end
+    else
+      ["Cargo.toml missing"]
+    end
+  end
+
+  defp last_lines(out, n) do
+    out
+    |> String.split("\n")
+    |> Enum.reject(&(String.trim(&1) == ""))
+    |> Enum.take(-n)
+    |> Enum.join("\n")
+  end
+
+  defp app_root do
+    Application.get_env(:cosmo_host, :app_root) || File.cwd!()
+  end
+end

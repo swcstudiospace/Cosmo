@@ -1,6 +1,6 @@
 name: host-ci
 
-# The merge gate for the Super Intelligence host (omega_host/).
+# The merge gate for the Super Intelligence host (cosmo_host/).
 #
 # This is exactly how the host is verified on the estate server:
 # `mix test` and `cargo test` run in the host tree, nothing else
@@ -37,7 +37,7 @@ jobs:
       contents: read
     defaults:
       run:
-        working-directory: omega_host
+        working-directory: cosmo_host
     steps:
       - uses: actions/checkout@v7
       - name: setup Elixir/OTP
@@ -62,5 +62,5 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           mix test
       - name: cargo test
-        working-directory: omega_host/native/cosmo_native
+        working-directory: cosmo_host/native/cosmo_native
         run: cargo test
