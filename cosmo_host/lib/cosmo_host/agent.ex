@@ -26,6 +26,7 @@ defmodule CosmoHost.Agent do
     tools = Keyword.get_lazy(opts, :tools, &Tools.default/0)
 
     with :ok <- check_limit(Keyword.get(opts, :max_model_calls, 32)),
+         :ok <- check_title(opts[:title]),
          {:ok, tools} <- Tools.validate(tools),
          {:ok, _pid} <- start(id, Keyword.merge(defaults(opts), tools: tools, new: true)) do
       {:ok, id}
@@ -121,6 +122,16 @@ defmodule CosmoHost.Agent do
   defp check_limit(limit) when is_integer(limit) and limit >= 1 and limit <= 1_000_000, do: :ok
   defp check_limit(_limit), do: {:error, :invalid_max_model_calls}
 
+  # The title reaches the graph as written: no control characters.
+  defp check_title(nil), do: :ok
+
+  defp check_title(title) do
+    if is_binary(title) and String.valid?(title) and String.length(title) <= 200 and
+         not String.match?(title, ~r/[\x00-\x1F\x7F]/),
+       do: :ok,
+       else: {:error, :invalid_title}
+  end
+
   defp call(session_id, message) do
     with {:ok, pid} <- revive(session_id), do: call_pid(pid, message)
   end
@@ -210,11 +221,19 @@ defmodule CosmoHost.Agent do
     end
   end
 
-  # A revived session gets the tools it was opened with, never more.
+  # A revived session gets the tools it was opened with, with the decisions it
+  # was opened with, never more. Without that record it gets none.
   defp granted(records) do
     case Enum.find(records, &(&1["kind"] == "session")) do
-      %{"tools" => names} -> Enum.filter(Tools.default(), &(&1.name in names))
-      _ -> Tools.default()
+      %{"tools" => names} = session ->
+        decisions = session["decisions"] || %{}
+
+        for tool <- Tools.default(), tool.name in names do
+          %{tool | decision: Map.get(decisions, tool.name, tool.decision)}
+        end
+
+      nil ->
+        []
     end
   end
 

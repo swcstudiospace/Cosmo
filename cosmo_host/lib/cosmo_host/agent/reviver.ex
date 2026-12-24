@@ -46,14 +46,7 @@ defmodule CosmoHost.Agent.Reviver do
   end
 
   @impl true
-  def handle_continue(:boot, state) do
-    case Journal.default().sessions() do
-      {:ok, ids} -> Enum.each(ids, &send(self(), {:resume, &1}))
-      {:error, reason} -> Logger.warning("agent reviver: journal unavailable: #{inspect(reason)}")
-    end
-
-    {:noreply, state}
-  end
+  def handle_continue(:boot, state), do: {:noreply, boot(state, 0)}
 
   @impl true
   def handle_cast({:watch, id, pid, opts}, state) do
@@ -78,10 +71,16 @@ defmodule CosmoHost.Agent.Reviver do
     end
   end
 
-  def handle_info({:resume, id}, state) do
-    with {:ok, records} <- Journal.default().load(id),
-         true <- unfinished?(records) do
-      revive(id, [])
+  def handle_info({:boot, failures}, state), do: {:noreply, boot(state, failures)}
+
+  def handle_info({:resume, id, failures}, state) do
+    case Journal.default().load(id) do
+      {:ok, records} ->
+        if unfinished?(records), do: revive(id, [])
+
+      {:error, reason} ->
+        Logger.warning("agent #{id}: journal unavailable: #{inspect(reason)}")
+        retry(state, {:resume, id, failures + 1}, failures)
     end
 
     {:noreply, state}
@@ -96,6 +95,25 @@ defmodule CosmoHost.Agent.Reviver do
     if Process.alive?(pid),
       do: {:noreply, %{state | crashes: Map.delete(state.crashes, id)}},
       else: {:noreply, state}
+  end
+
+  # The ledger may come up after the host: keep asking until it answers.
+  defp boot(state, failures) do
+    case Journal.default().sessions() do
+      {:ok, ids} ->
+        Enum.each(ids, &send(self(), {:resume, &1, 0}))
+
+      {:error, reason} ->
+        Logger.warning("agent reviver: journal unavailable: #{inspect(reason)}")
+        retry(state, {:boot, failures + 1}, failures)
+    end
+
+    state
+  end
+
+  defp retry(%{backoff: {first, longest}}, message, failures) do
+    delay = min(first * Integer.pow(2, min(failures, 16)), longest)
+    Process.send_after(self(), message, delay)
   end
 
   defp schedule(state, id, _opts, crashes) when crashes >= @attempts do

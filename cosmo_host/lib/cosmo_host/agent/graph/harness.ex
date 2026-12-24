@@ -31,10 +31,10 @@ defmodule CosmoHost.Agent.Graph.Harness do
   def gate(node_id, question), do: result(Harness.gate(node_id, question))
 
   @impl true
-  def answer_gate(node_id, "approve"), do: result(Harness.answer_gate(node_id, "approve"))
+  def answer_gate(node_id, "approve"), do: result(answer(node_id, "approve"))
 
   def answer_gate(node_id, "reject") do
-    with :ok <- result(Harness.answer_gate(node_id, "reject")),
+    with :ok <- result(answer(node_id, "reject")),
          :ok <- result(Harness.repropose(node_id, "gate rejected; the turn goes on")) do
       result(Harness.activate(node_id))
     end
@@ -61,6 +61,8 @@ defmodule CosmoHost.Agent.Graph.Harness do
 
   @impl true
   def resume(node_id), do: result(Harness.resume(node_id))
+
+  defp answer(node_id, decision), do: Harness.answer_gate(node_id, decision, "", engine: true)
 
   defp result({:ok, _view}), do: :ok
   defp result({:refused, why}), do: {:error, {:refused, why}}

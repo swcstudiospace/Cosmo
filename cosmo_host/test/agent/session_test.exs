@@ -19,7 +19,11 @@ defmodule CosmoHost.Agent.SessionTest do
           end
         end)
 
-      send(Application.fetch_env!(:cosmo_host, :hanging_provider_test_pid), {:hanging_worker, pid})
+      send(
+        Application.fetch_env!(:cosmo_host, :hanging_provider_test_pid),
+        {:hanging_worker, pid}
+      )
+
       {:started, pid}
     end
   end
@@ -81,6 +85,35 @@ defmodule CosmoHost.Agent.SessionTest do
     id
   end
 
+  # A session journal left by a host that stopped mid-turn.
+  defp unfinished_turn(last) do
+    input = %{"id" => "in-1", "lane" => "follow_up", "source" => "operator", "content" => "go"}
+
+    [
+      %{"kind" => "session", "turn" => 0, "title" => "t", "owner" => "operator", "tools" => []},
+      Map.merge(input, %{"kind" => "queued", "turn" => 0}),
+      %{"kind" => "turn_start", "turn" => 1, "node_id" => "agent-x/turn-1"},
+      Map.merge(input, %{"kind" => "input", "turn" => 1})
+    ] ++ last
+  end
+
+  defp seed(records) do
+    start_supervised!({Scripted, [reply("again")]})
+    id = "agt-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
+    stamped =
+      for {record, seq} <- Enum.with_index(records, 1),
+          do: Map.merge(record, %{"seq" => seq, "at" => "2026-01-01T00:00:00Z"})
+
+    :ok = Journal.Memory.append(id, stamped)
+    :ok = Agent.subscribe(id)
+
+    {:ok, _pid} =
+      Agent.revive(id, provider: Scripted, journal: Journal.Memory, graph: Graph.Memory)
+
+    id
+  end
+
   defp turn_end(id) do
     assert_receive {:agent_event, ^id, %{"kind" => "turn_end"} = entry}, 2_000
     entry
@@ -95,7 +128,11 @@ defmodule CosmoHost.Agent.SessionTest do
     Enum.filter(transcript, &(&1["kind"] == kind))
   end
 
-  defp graph_ops(id), do: Enum.map(Graph.Memory.calls(id), &elem(&1, 0))
+  # The node is written after the journal: let the session finish its work first.
+  defp graph_ops(id) do
+    {:ok, _status} = Agent.status(id)
+    Enum.map(Graph.Memory.calls(id), &elem(&1, 0))
+  end
 
   test "a text reply lands the turn" do
     id = start([reply("hi")])
@@ -216,6 +253,75 @@ defmodule CosmoHost.Agent.SessionTest do
 
     assert %{"completed" => true} = turn_end(id)
     assert [%{"status" => "not_executed", "why" => "unknown_tool"}] = entries(id, "tool_result")
+  end
+
+  test "an answer to a denied call cannot approve a later call reusing its provider id" do
+    id = start([use_tool("deploy"), use_tool("deploy"), reply("done")])
+    await_approval(id)
+    assert {:ok, %{"pending_approvals" => [%{"id" => first}]}} = Agent.status(id)
+    assert :ok = Agent.answer_approval(id, first, false)
+
+    await_approval(id)
+    assert {:ok, %{"pending_approvals" => [%{"id" => second}]}} = Agent.status(id)
+    assert {:error, :unknown_call} = Agent.answer_approval(id, first, true)
+    refute_received :deployed
+
+    assert :ok = Agent.answer_approval(id, second, true)
+    assert_receive :deployed, 2_000
+    assert %{"completed" => true} = turn_end(id)
+  end
+
+  test "a restart finishes a cancelled turn without asking the model" do
+    id = seed(unfinished_turn([%{"kind" => "cancel", "turn" => 1}]))
+
+    assert %{"completed" => false} = turn_end(id)
+    assert Scripted.requests() == []
+  end
+
+  test "a restart does not ask again once the closing reply was recorded" do
+    closing = %{"kind" => "assistant", "turn" => 1, "text" => "done", "calls" => []}
+    id = seed(unfinished_turn([closing]))
+
+    assert %{"completed" => true} = turn_end(id)
+    assert Scripted.requests() == []
+  end
+
+  test "a revived session asks again for a tool opened as ask" do
+    previous = Application.get_env(:cosmo_host, :agent_provider)
+    Application.put_env(:cosmo_host, :agent_provider, Scripted)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:cosmo_host, :agent_provider, previous),
+        else: Application.delete_env(:cosmo_host, :agent_provider)
+    end)
+
+    start_supervised!(
+      {Scripted, [use_tool("skill_read", %{"id" => "commands/audit"}), reply("ok")]}
+    )
+
+    granted =
+      for tool <- CosmoHost.Agent.Tools.default(),
+          tool.name == "skill_read",
+          do: %{tool | decision: "ask"}
+
+    {:ok, id} = Agent.open_session(tools: granted)
+    :ok = GenServer.stop(Agent.whereis(id))
+    :ok = Agent.subscribe(id)
+    {:ok, _input} = Agent.submit(id, "go")
+
+    await_approval(id)
+    assert :ok = Agent.cancel(id)
+  end
+
+  test "a title with control characters is refused" do
+    assert {:error, :invalid_title} =
+             Agent.open_session(title: "a\0", journal: Journal.Memory, graph: Graph.Memory)
+  end
+
+  test "agent gates are not answered from the harness surfaces" do
+    assert {:refused, why} = CosmoHost.Harness.answer_gate("agent-agt-x/turn-1", "approve")
+    assert why =~ "/console/agents"
   end
 
   test "repeated capacity failures hold the node again after each resume" do

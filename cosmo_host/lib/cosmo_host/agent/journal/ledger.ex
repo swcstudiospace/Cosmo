@@ -12,7 +12,8 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   @tool "agent.journal"
   @id_prefix "rcpt-agent-"
   @correlation_prefix "agent/"
-  @limit 50_000
+  # Below the transport's page size, so each statement is one page.
+  @page 10_000
 
   @impl true
   def append(session_id, entries) do
@@ -34,8 +35,10 @@ defmodule CosmoHost.Agent.Journal.Ledger do
 
   @impl true
   def load(session_id) do
+    correlation = @correlation_prefix <> session_id
+
     with {:ok, receipts} <-
-           all_receipts(&Ledger.receipts_for_correlation(@correlation_prefix <> session_id, &1)) do
+           pages(&Ledger.receipts_after(correlation, &1, @page), & &1["receipt_id"]) do
       entries =
         for %{"tool" => @tool, "detail" => detail} <- receipts do
           Jason.decode!(detail)
@@ -47,25 +50,18 @@ defmodule CosmoHost.Agent.Journal.Ledger do
 
   @impl true
   def sessions do
-    with {:ok, receipts} <- all_receipts(&Ledger.recent_receipts_by_prefix(@id_prefix <> "agt-", &1)) do
-      ids =
-        for %{"correlation_id" => @correlation_prefix <> session_id} <- receipts, uniq: true do
-          session_id
-        end
-
-      {:ok, ids}
+    with {:ok, correlations} <-
+           pages(&Ledger.correlations_after(@id_prefix <> "agt-", &1, @page), & &1) do
+      {:ok, for(@correlation_prefix <> session_id <- correlations, do: session_id)}
     end
   end
 
-  # Ledger reads are newest-first LIMITs with no offset, so page by
-  # escalating the limit until a short page proves the read exhausted.
-  # Truncating at @limit would silently drop journal history on revival.
-  defp all_receipts(read), do: all_receipts(read, @limit)
-
-  defp all_receipts(read, limit) do
-    case read.(limit) do
-      {:ok, receipts} when length(receipts) < limit -> {:ok, receipts}
-      {:ok, _receipts} -> all_receipts(read, limit * 2)
+  # Keyset pages: a ledger answer holds one page only, so a larger LIMIT would
+  # silently drop journal history.
+  defp pages(read, key, last \\ "", acc \\ []) do
+    case read.(last) do
+      {:ok, rows} when length(rows) < @page -> {:ok, Enum.concat(Enum.reverse([rows | acc]))}
+      {:ok, rows} -> pages(read, key, key.(List.last(rows)), [rows | acc])
       {:error, _} = error -> error
     end
   end

@@ -34,7 +34,9 @@ defmodule CosmoHost.Agent.Provider.Muse do
       ref: ref,
       session: Application.get_env(:cosmo_host, :agent_muse_session, SessionProvider),
       window_ms: Application.get_env(:cosmo_host, :agent_muse_window_ms, @window_ms),
-      poll_ms: Application.get_env(:cosmo_host, :agent_muse_poll_ms, @poll_ms)
+      poll_ms: Application.get_env(:cosmo_host, :agent_muse_poll_ms, @poll_ms),
+      # Reads of a finished dispatch's reply before it counts as having none.
+      empty_reads: 3
     }
 
     caller = self()
@@ -113,8 +115,15 @@ defmodule CosmoHost.Agent.Provider.Muse do
         receive do
           ^tick ->
             case check(job, id) do
-              :pending -> wait(job, id, deadline, owner)
-              result -> result
+              :pending ->
+                wait(job, id, deadline, owner)
+
+              # A failed events read looks like an empty reply: ask again.
+              {:error, :no_reply_text} when job.empty_reads > 0 ->
+                wait(%{job | empty_reads: job.empty_reads - 1}, id, deadline, owner)
+
+              result ->
+                result
             end
 
           {:DOWN, ^owner, :process, _pid, _reason} ->

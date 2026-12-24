@@ -488,6 +488,38 @@ defmodule CosmoHost.Continuum.Ledger do
 
   def receipts_for_correlation(_correlation, _limit), do: {:error, :invalid_input}
 
+  @doc "Receipts of `correlation` with an id after `after_id`, in id order (keyset paging)."
+  @spec receipts_after(String.t(), String.t(), pos_integer()) ::
+          {:ok, [map()]} | {:error, term()}
+  def receipts_after(correlation, after_id, limit) when is_integer(limit) and limit > 0 do
+    with {:ok, [correlation_lit, after_lit, limit_lit]} <- lits([correlation, after_id, limit]) do
+      select_receipts(
+        "WHERE correlation_id = #{correlation_lit} AND receipt_id > #{after_lit} " <>
+          "ORDER BY receipt_id",
+        limit_lit
+      )
+    end
+  end
+
+  @doc """
+  The distinct correlations, after `after_correlation`, of receipts whose id
+  starts with `prefix` (keyset paging).
+  """
+  @spec correlations_after(String.t(), String.t(), pos_integer()) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def correlations_after(prefix, after_correlation, limit) when is_integer(limit) and limit > 0 do
+    with {:ok, [like, after_lit, limit_lit]} <-
+           lits([like_prefix(prefix), after_correlation, limit]),
+         {:ok, rows} <-
+           query(
+             "SELECT DISTINCT correlation_id FROM continuum_receipts " <>
+               "WHERE receipt_id LIKE #{like} AND correlation_id > #{after_lit} " <>
+               "ORDER BY correlation_id LIMIT #{limit_lit}"
+           ) do
+      {:ok, Enum.map(rows, fn [correlation] -> correlation end)}
+    end
+  end
+
   @doc """
   The newest receipts whose id starts with `prefix` (the K13
   telemetry read-back path: prefix "tele-").

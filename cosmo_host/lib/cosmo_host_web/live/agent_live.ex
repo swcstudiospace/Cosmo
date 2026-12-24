@@ -47,8 +47,10 @@ defmodule CosmoHostWeb.AgentLive do
     {:noreply, load(socket)}
   end
 
+  # Only the open session changed: the others wait for the timer.
   def handle_info({:agent_event, id, _entry}, %{assigns: %{selected: id}} = socket) do
-    {:noreply, load(socket)}
+    socket = load_selected(socket)
+    {:noreply, update(socket, :sessions, &refresh_row(&1, socket.assigns.status))}
   end
 
   def handle_info(_other, socket), do: {:noreply, socket}
@@ -118,7 +120,14 @@ defmodule CosmoHostWeb.AgentLive do
     assign(socket, :selected, id)
   end
 
-  defp load(socket) do
+  defp load(socket), do: socket |> load_selected() |> assign(:sessions, Agent.list())
+
+  defp refresh_row(sessions, nil), do: sessions
+
+  defp refresh_row(sessions, status),
+    do: Enum.map(sessions, &if(&1["id"] == status["id"], do: status, else: &1))
+
+  defp load_selected(socket) do
     {status, transcript} =
       case socket.assigns.selected do
         nil ->
@@ -138,7 +147,6 @@ defmodule CosmoHostWeb.AgentLive do
       end
 
     socket
-    |> assign(:sessions, Agent.list())
     |> assign(:status, status)
     |> assign(:entries, entries)
     |> assign(:error, error)

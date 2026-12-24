@@ -58,7 +58,9 @@ defmodule CosmoHost.Agent.Session do
   @impl true
   def handle_call({:submit, _content, _lane, _source}, _from, %{queue: queue} = state)
       when length(queue) >= @max_queued do
-    {:reply, {:error, :queue_full}, state}
+    # With no turn running the queue would never drain: start one.
+    state = if state.turn, do: state, else: push(state, :maybe_start)
+    {:reply, {:error, :queue_full}, state, {:continue, :drain}}
   end
 
   def handle_call({:submit, content, lane, source}, _from, state) do
@@ -93,13 +95,17 @@ defmodule CosmoHost.Agent.Session do
         {:reply, {:error, :unknown_call}, state}
 
       {_answered, rest} ->
-        decision = if approved, do: "approve", else: "reject"
-        on_node(state, :answer_gate, [decision])
+        # Only the gated call's answer belongs on the node.
+        state =
+          if state.turn.gated and match?([%{"id" => ^call_id} | _], pending) do
+            on_node(state, :answer_gate, [if(approved, do: "approve", else: "reject")])
+            gate_next(%{state | turn: %{state.turn | pending: rest, gated: false}})
+          else
+            %{state | turn: %{state.turn | pending: rest}}
+          end
 
         state =
-          %{state | turn: %{state.turn | pending: rest, gated: false}}
-          |> gate_next()
-          |> push({:event, "approval.answer", %{"id" => call_id, "approved" => approved}})
+          push(state, {:event, "approval.answer", %{"id" => call_id, "approved" => approved}})
 
         {:reply, :ok, state, {:continue, :drain}}
     end
@@ -109,10 +115,19 @@ defmodule CosmoHost.Agent.Session do
     do: {:reply, {:error, :not_running}, state}
 
   def handle_call(:cancel, _from, state) do
+    # Journalled before it is acknowledged, so a restart cannot resume the turn.
+    {stamped, state} = stamp(state, [%{"kind" => "cancel"}])
+
+    {reply, state} =
+      case state.journal.append(state.id, stamped) do
+        :ok -> {:ok, commit(state, stamped)}
+        {:error, reason} -> {{:error, {:cancel_not_recorded, reason}}, state}
+      end
+
     state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
     turn = %{state.turn | cancelled: true, model_ref: nil}
     state = push(%{state | turn: turn}, {:event, "cancel", %{}})
-    {:reply, :ok, state, {:continue, :drain}}
+    {:reply, reply, state, {:continue, :drain}}
   end
 
   def handle_call(:status, _from, state), do: {:reply, {:ok, status(state)}, state}
@@ -209,7 +224,8 @@ defmodule CosmoHost.Agent.Session do
       "depth" => state.depth,
       "parent" => state.parent,
       "max_model_calls" => state.max_model_calls,
-      "tools" => Enum.map(state.tools, & &1.name)
+      "tools" => Enum.map(state.tools, & &1.name),
+      "decisions" => Map.new(state.tools, &{&1.name, &1.decision})
     }
 
     {stamped, state} = stamp(state, [entry])
@@ -258,18 +274,28 @@ defmodule CosmoHost.Agent.Session do
     # Refused when the node is already active, which is what is wanted.
     _ = state.graph.resume(state.turn.node_id)
     history = Enum.filter(records, &(&1["kind"] in @history))
+    cancelled? = Enum.any?(records, &(&1["kind"] == "cancel"))
 
     case List.last(history) do
       # The kernel had decided to end: the note is its last word.
       %{"kind" => "note", "reason" => reason} ->
         end_turn(state, reason, reason == "text_response")
 
+      # The closing reply was recorded; only the end of the turn was lost.
+      %{"kind" => "assistant", "calls" => [], "text" => text}
+      when text != "" and not cancelled? ->
+        end_turn(state, "text_response", true)
+
       nil when state.queue == [] ->
         end_turn(state, "interrupted", false)
 
       _ ->
         {state, unfinished} = unfinished(state, records)
-        push(state, {:open_kernel, unfinished, history != []})
+        state = push(state, {:open_kernel, unfinished, history != []})
+
+        if cancelled?,
+          do: push(%{state | turn: %{state.turn | cancelled: true}}, {:event, "cancel", %{}}),
+          else: state
     end
   end
 
@@ -641,15 +667,20 @@ defmodule CosmoHost.Agent.Session do
   defp model_replied(state, response) do
     text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
 
-    calls =
+    used =
+      for %{"kind" => "assistant", "calls" => earlier} <- state.records,
+          call <- earlier,
+          into: MapSet.new(),
+          do: call["id"]
+
+    {calls, _used} =
       response.calls
       |> Enum.with_index(1)
-      |> Enum.map(fn {call, at} ->
-        %{
-          "id" => Frame.name(call.id, "call-#{at}"),
-          "name" => Frame.name(call.name, "unknown"),
-          "args" => call.args
-        }
+      |> Enum.map_reduce(used, fn {call, at}, used ->
+        id = unique_id(Frame.name(call.id, "call-#{at}"), state.seq, used)
+
+        {%{"id" => id, "name" => Frame.name(call.name, "unknown"), "args" => call.args},
+         MapSet.put(used, id)}
       end)
 
     stop = if response.stop in @stops, do: response.stop, else: "other"
@@ -664,6 +695,17 @@ defmodule CosmoHost.Agent.Session do
 
     state = %{state | turn: %{state.turn | reply_text: text, attempt: 0}}
     push(state, {:event, "model.done", body})
+  end
+
+  # Call ids are unique in the session: a provider may reuse them on a later
+  # reply, and an approval must only ever reach the call it was asked about.
+  defp unique_id(id, n, used) do
+    if MapSet.member?(used, id) do
+      base = Frame.name(binary_part(id, 0, min(byte_size(id), 96)), "call")
+      unique_id("#{base}-#{n}", n + 1, used)
+    else
+      id
+    end
   end
 
   defp model_failed(state, {:capacity, message}) do
