@@ -18,9 +18,7 @@ defmodule CosmoHost.Connections.ExecTest do
 
   test ":args values arrive in order as $1, $2, with $0 still sh" do
     assert {:ok, "sh|one|two\n"} =
-             Exec.shell(~S(printf '%s|%s|%s\n' "$0" "$1" "$2"), 10,
-               args: ["one", "two"]
-             )
+             Exec.shell(~S(printf '%s|%s|%s\n' "$0" "$1" "$2"), 10, args: ["one", "two"])
   end
 
   test ":args values are data, never parsed by the shell" do

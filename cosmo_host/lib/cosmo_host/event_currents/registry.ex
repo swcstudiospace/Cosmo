@@ -72,7 +72,12 @@ defmodule CosmoHost.EventCurrents.Registry do
   def ddl, do: @ddl
 
   @doc "The registry's table names, in DDL order."
-  def tables, do: ["continuum_current_streams", "continuum_current_checkpoints", "continuum_current_seed_caps"]
+  def tables,
+    do: [
+      "continuum_current_streams",
+      "continuum_current_checkpoints",
+      "continuum_current_seed_caps"
+    ]
 
   @doc "Apply the migration (idempotent — every statement is IF NOT EXISTS)."
   def ensure_tables do
@@ -86,7 +91,11 @@ defmodule CosmoHost.EventCurrents.Registry do
         # Additive migration for pre-owner tables; best-effort here,
         # the INSERT in insert_stream_checked/1 fails closed if the
         # column is still absent on a backend without the clause.
-        _ = Ledger.exec("ALTER TABLE continuum_current_streams ADD COLUMN IF NOT EXISTS owner VARCHAR")
+        _ =
+          Ledger.exec(
+            "ALTER TABLE continuum_current_streams ADD COLUMN IF NOT EXISTS owner VARCHAR"
+          )
+
         :ok
 
       error ->
@@ -116,7 +125,8 @@ defmodule CosmoHost.EventCurrents.Registry do
       "retention" => if(is_binary(attrs["retention"]), do: attrs["retention"], else: ""),
       "graph_id" => "event-currents/" <> to_string(stream_id),
       "owner" => if(is_binary(attrs["owner"]), do: attrs["owner"], else: ""),
-      "defined_at" => if(is_binary(attrs["defined_at"]), do: attrs["defined_at"], else: Continuum.iso_now())
+      "defined_at" =>
+        if(is_binary(attrs["defined_at"]), do: attrs["defined_at"], else: Continuum.iso_now())
     }
   end
 
@@ -173,7 +183,8 @@ defmodule CosmoHost.EventCurrents.Registry do
   end
 
   @doc "True when `capability` hashes to the stored seed cap for this receipt/node."
-  def seed_cap_valid?(receipt_id, node_id, capability) when is_binary(capability) and capability != "" do
+  def seed_cap_valid?(receipt_id, node_id, capability)
+      when is_binary(capability) and capability != "" do
     hash = Base.encode16(:crypto.hash(:sha256, capability), case: :lower)
 
     case Ledger.query(
@@ -204,7 +215,10 @@ defmodule CosmoHost.EventCurrents.Registry do
       [_, stream, consumer] when is_binary(stream) ->
         if valid_segment?(stream) and valid_consumer_segment?(consumer) do
           bare = "sub-" <> consumer
-          if subscription == bare or subscription == "event-currents/#{stream}/#{bare}", do: "event-currents/#{stream}/#{bare}", else: subscription
+
+          if subscription == bare or subscription == "event-currents/#{stream}/#{bare}",
+            do: "event-currents/#{stream}/#{bare}",
+            else: subscription
         else
           subscription
         end
@@ -236,7 +250,8 @@ defmodule CosmoHost.EventCurrents.Registry do
   # composed. Anything else yields no schema ref.
   defp composed_schema_ref(attrs) do
     cond do
-      is_binary(attrs["schema_content"]) and is_binary(attrs["schema_path"]) and attrs["schema_path"] != "" ->
+      is_binary(attrs["schema_content"]) and is_binary(attrs["schema_path"]) and
+          attrs["schema_path"] != "" ->
         digest = :crypto.hash(:sha256, attrs["schema_content"]) |> Base.encode16(case: :lower)
         "#{attrs["schema_path"]} sha256:#{digest}"
 
@@ -290,17 +305,30 @@ defmodule CosmoHost.EventCurrents.Registry do
       # compile-time snapshot so releases built before runtime
       # config exists can still authenticate; compile env is the
       # fallback when no runtime value is set.
-      credentials = Application.get_env(:cosmo_host, :event_currents_owner_credentials, @owner_credentials)
-      stream_owners = Application.get_env(:cosmo_host, :event_currents_stream_owners, @stream_owners)
+      credentials =
+        Application.get_env(:cosmo_host, :event_currents_owner_credentials, @owner_credentials)
+
+      stream_owners =
+        Application.get_env(:cosmo_host, :event_currents_stream_owners, @stream_owners)
+
       stored = is_map(credentials) && credentials[row["owner"]]
       authorised = is_map(stream_owners) && stream_owners[row["stream_id"]]
 
       cond do
-        not (is_binary(token) and token != "") -> {:error, :stream_owner_unauthenticated}
-        not (is_binary(stored) and Regex.match?(~r/^[0-9a-f]{64}$/, stored)) -> {:error, :stream_owner_unauthenticated}
-        authorised != row["owner"] -> {:error, :stream_owner_unauthenticated}
-        secure_equal?(Base.encode16(:crypto.hash(:sha256, token), case: :lower), stored) -> :ok
-        true -> {:error, :stream_owner_unauthenticated}
+        not (is_binary(token) and token != "") ->
+          {:error, :stream_owner_unauthenticated}
+
+        not (is_binary(stored) and Regex.match?(~r/^[0-9a-f]{64}$/, stored)) ->
+          {:error, :stream_owner_unauthenticated}
+
+        authorised != row["owner"] ->
+          {:error, :stream_owner_unauthenticated}
+
+        secure_equal?(Base.encode16(:crypto.hash(:sha256, token), case: :lower), stored) ->
+          :ok
+
+        true ->
+          {:error, :stream_owner_unauthenticated}
       end
     else
       :ok
@@ -337,13 +365,17 @@ defmodule CosmoHost.EventCurrents.Registry do
       row["graph_id"] != derived ->
         {:error, :graph_id_mismatch}
 
-      not Enum.all?(~w(subject_pattern schema_ref retention graph_id defined_at), &(is_binary(row[&1]))) ->
+      not Enum.all?(
+        ~w(subject_pattern schema_ref retention graph_id defined_at),
+        &is_binary(row[&1])
+      ) ->
         {:error, :invalid_stream_row}
 
       row["subject_pattern"] != "" and not valid_subject_pattern?(row["subject_pattern"]) ->
         {:error, :invalid_subject_pattern}
 
-      row["subject_pattern"] != "" and hd(String.split(row["subject_pattern"], ".")) != row["stream_id"] ->
+      row["subject_pattern"] != "" and
+          hd(String.split(row["subject_pattern"], ".")) != row["stream_id"] ->
         {:error, :subject_pattern_stream_mismatch}
 
       row["schema_ref"] != "" and
@@ -412,7 +444,10 @@ defmodule CosmoHost.EventCurrents.Registry do
         ws when is_integer(ws) and ws >= 0 ->
           " AND NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq < #{consumer_seq} AND consumer_seq > #{ws})" <>
             " AND (EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq = #{ws})" <>
-            if(ws == 0, do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope})", else: "") <> ")"
+            if(ws == 0,
+              do: " OR NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope})",
+              else: ""
+            ) <> ")"
 
         _ ->
           # F-3: no/invalid window_start fails closed — the guarded
@@ -424,7 +459,8 @@ defmodule CosmoHost.EventCurrents.Registry do
       "INSERT INTO continuum_current_checkpoints (epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id) " <>
         "SELECT #{lit(row["epoch_node_id"])}, #{lit(row["subscription"])}, #{stream_seq}, #{consumer_seq}, " <>
         "#{lit(row["checkpoint_at"])}, #{lit(row["receipt_id"])} " <>
-        "WHERE NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq >= #{consumer_seq})" <> window_guard
+        "WHERE NOT EXISTS (SELECT 1 FROM continuum_current_checkpoints WHERE #{scope} AND consumer_seq >= #{consumer_seq})" <>
+        window_guard
 
     case Ledger.exec(sql) do
       :ok ->
@@ -455,7 +491,10 @@ defmodule CosmoHost.EventCurrents.Registry do
 
   defp validate_checkpoint_row(row) do
     expected =
-      case Regex.run(~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+\z/, to_string(row["epoch_node_id"])) do
+      case Regex.run(
+             ~r/^event-currents\/([^\s\/]+)\/epoch-(.+)-\d+\z/,
+             to_string(row["epoch_node_id"])
+           ) do
         [_, stream, consumer] when true ->
           if valid_segment?(stream) and valid_consumer_segment?(consumer),
             do: {"sub-" <> consumer, "event-currents/#{stream}/sub-#{consumer}"},
@@ -466,10 +505,17 @@ defmodule CosmoHost.EventCurrents.Registry do
       end
 
     cond do
-      is_nil(expected) -> {:error, :invalid_epoch_node_id}
-      row["subscription"] not in Tuple.to_list(expected) -> {:error, :subscription_mismatch}
-      not (is_binary(row["receipt_id"]) and row["receipt_id"] != "") -> {:error, :invalid_receipt_id}
-      true -> :ok
+      is_nil(expected) ->
+        {:error, :invalid_epoch_node_id}
+
+      row["subscription"] not in Tuple.to_list(expected) ->
+        {:error, :subscription_mismatch}
+
+      not (is_binary(row["receipt_id"]) and row["receipt_id"] != "") ->
+        {:error, :invalid_receipt_id}
+
+      true ->
+        :ok
     end
   end
 
@@ -507,14 +553,18 @@ defmodule CosmoHost.EventCurrents.Registry do
          true <- receipt["correlation_id"] == epoch,
          {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
          true <- detail["epoch_node_id"] == epoch,
-         true <- is_integer(detail["window_start"]) and detail["window_start"] >= 0 and
-                   (is_nil(row["window_start"]) or row["window_start"] == detail["window_start"]) and
-                   expected_window_start(row) == detail["window_start"],
+         true <-
+           is_integer(detail["window_start"]) and detail["window_start"] >= 0 and
+             (is_nil(row["window_start"]) or row["window_start"] == detail["window_start"]) and
+             expected_window_start(row) == detail["window_start"],
          # F-66: detail seqs must be integers, never float-truncated.
-         true <- is_integer(detail["observed_stream_seq"]) and is_integer(detail["observed_consumer_seq"]) and
-                   detail["observed_stream_seq"] == to_int(row["stream_seq"]) and
-                   detail["observed_consumer_seq"] == to_int(row["consumer_seq"]),
-         true <- is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
+         true <-
+           is_integer(detail["observed_stream_seq"]) and
+             is_integer(detail["observed_consumer_seq"]) and
+             detail["observed_stream_seq"] == to_int(row["stream_seq"]) and
+             detail["observed_consumer_seq"] == to_int(row["consumer_seq"]),
+         true <-
+           is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
       :ok
     else
       _ -> {:error, :unproven_checkpoint}
@@ -611,7 +661,11 @@ defmodule CosmoHost.EventCurrents.Registry do
              "ORDER BY consumer_seq ASC, epoch_node_id ASC LIMIT 500 OFFSET #{offset}"
          ) do
       {:ok, rows} when length(rows) == 500 ->
-        checkpoints_pages(subscription, offset + 500, acc ++ Enum.map(rows, &checkpoint_from_row/1))
+        checkpoints_pages(
+          subscription,
+          offset + 500,
+          acc ++ Enum.map(rows, &checkpoint_from_row/1)
+        )
 
       {:ok, rows} ->
         {:ok, acc ++ Enum.map(rows, &checkpoint_from_row/1)}
@@ -733,17 +787,23 @@ defmodule CosmoHost.EventCurrents.Registry do
 
     with true <- landed?(epoch),
          {:ok, outcome} <- Store.fetch_outcome(receipt_id),
-         true <- outcome["node_id"] == epoch and outcome["episode_id"] == epoch and
-                   outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"] and
-                   expected_ref in (outcome["evidence_refs"] || []),
+         true <-
+           outcome["node_id"] == epoch and outcome["episode_id"] == epoch and
+             outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"] and
+             expected_ref in (outcome["evidence_refs"] || []),
          {:ok, receipt} <- Ledger.fetch_receipt(receipt_id),
-         true <- receipt["tool"] == "event-currents.checkpoint" and receipt["outcome"] == "pass" and
-                   receipt["correlation_id"] == epoch,
+         true <-
+           receipt["tool"] == "event-currents.checkpoint" and receipt["outcome"] == "pass" and
+             receipt["correlation_id"] == epoch,
          {:ok, detail} <- Jason.decode(receipt["detail"] || ""),
-         true <- detail["epoch_node_id"] == epoch and
-                   detail["subscription"] in [row["subscription"], bare_subscription(row["subscription"])] and
-                   detail["observed_stream_seq"] == row["stream_seq"] and
-                   detail["observed_consumer_seq"] == row["consumer_seq"] do
+         true <-
+           detail["epoch_node_id"] == epoch and
+             detail["subscription"] in [
+               row["subscription"],
+               bare_subscription(row["subscription"])
+             ] and
+             detail["observed_stream_seq"] == row["stream_seq"] and
+             detail["observed_consumer_seq"] == row["consumer_seq"] do
       true
     else
       _ -> false
@@ -800,7 +860,15 @@ defmodule CosmoHost.EventCurrents.Registry do
 
   defp valid_limit(_limit), do: {:error, :invalid_limit}
 
-  defp stream_from_row([stream_id, subject_pattern, schema_ref, retention, graph_id, owner, defined_at]) do
+  defp stream_from_row([
+         stream_id,
+         subject_pattern,
+         schema_ref,
+         retention,
+         graph_id,
+         owner,
+         defined_at
+       ]) do
     %{
       "stream_id" => stream_id,
       "subject_pattern" => subject_pattern,
@@ -825,7 +893,14 @@ defmodule CosmoHost.EventCurrents.Registry do
     }
   end
 
-  defp checkpoint_from_row([epoch_node_id, subscription, stream_seq, consumer_seq, checkpoint_at, receipt_id]) do
+  defp checkpoint_from_row([
+         epoch_node_id,
+         subscription,
+         stream_seq,
+         consumer_seq,
+         checkpoint_at,
+         receipt_id
+       ]) do
     %{
       "epoch_node_id" => epoch_node_id,
       # F-7: canonical full form on read, so legacy bare rows share the
@@ -848,7 +923,9 @@ defmodule CosmoHost.EventCurrents.Registry do
   # wholesale as an integer; anything else is rejected, never verbatim.
   defp num(nil, field), do: {:error, {:invalid_integer, field}}
   # F-50: sequences must be >= 0 — negatives fail closed, never SQL.
-  defp num(value, _field) when is_integer(value) and value >= 0, do: {:ok, Integer.to_string(value)}
+  defp num(value, _field) when is_integer(value) and value >= 0,
+    do: {:ok, Integer.to_string(value)}
+
   defp num(value, field) when is_integer(value), do: {:error, {:invalid_integer, field}}
 
   # F-9: proven sequences must be integers, exactly as Checkpoint.verify/1

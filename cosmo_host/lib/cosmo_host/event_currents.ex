@@ -106,10 +106,13 @@ defmodule CosmoHost.EventCurrents do
   def node_types, do: @node_types
 
   def stream_node(stream), do: graph_id(stream) <> "/stream"
-  def subscription_node(stream, consumer), do: graph_id(stream) <> "/sub-" <> consumer_segment!(consumer)
+
+  def subscription_node(stream, consumer),
+    do: graph_id(stream) <> "/sub-" <> consumer_segment!(consumer)
 
   def epoch_node(stream, consumer, n) when is_integer(n) and n >= 0,
-    do: graph_id(stream) <> "/epoch-" <> consumer_segment!(consumer) <> "-" <> Integer.to_string(n)
+    do:
+      graph_id(stream) <> "/epoch-" <> consumer_segment!(consumer) <> "-" <> Integer.to_string(n)
 
   def epoch_node(_stream, _consumer, n),
     do: raise(ArgumentError, "epoch number must be a non-negative integer: #{inspect(n)}")
@@ -332,8 +335,13 @@ defmodule CosmoHost.EventCurrents do
     case Ledger.graphs() do
       {:ok, rows} ->
         case Enum.find(rows, &(&1["graph_id"] == row["graph_id"])) do
-          nil -> :ok
-          graph -> if graph["owner"] == owner_hash(row["owner"] || ""), do: :ok, else: {:error, :stream_graph_owner_mismatch}
+          nil ->
+            :ok
+
+          graph ->
+            if graph["owner"] == owner_hash(row["owner"] || ""),
+              do: :ok,
+              else: {:error, :stream_graph_owner_mismatch}
         end
 
       _ ->
@@ -351,8 +359,14 @@ defmodule CosmoHost.EventCurrents do
       stream_policy: policy_exists?(row["graph_id"])
     }
 
-    with :ok <- Ledger.register_graph(row["graph_id"], "Event current " <> row["stream_id"], owner_hash(row["owner"] || "")),
-         :ok <- Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-event-currents"),
+    with :ok <-
+           Ledger.register_graph(
+             row["graph_id"],
+             "Event current " <> row["stream_id"],
+             owner_hash(row["owner"] || "")
+           ),
+         :ok <-
+           Store.declare_policy(row["graph_id"], @evidence_policy, "omega-host-event-currents"),
          :ok <- Store.declare_policy(@host_graph, @evidence_policy, "omega-host-event-currents"),
          {:ok, _seeded} <-
            Driver.seed_receipt(
@@ -394,20 +408,25 @@ defmodule CosmoHost.EventCurrents do
           "'#{Ledger.esc("currents-define-" <> row["stream_id"])}' AND correlation_id = " <>
           "'#{Ledger.esc(row["graph_id"])}' AND tool = 'event-currents.define'"
       ] ++
-        (if pre_existing.graph,
-           do: [],
-           else: [
-             "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(row["graph_id"])}' AND owner = '#{Ledger.esc(owner_hash(row["owner"] || ""))}'"
-           ]) ++
-        (if pre_existing.stream_policy,
-           do: [],
-           # F-33: only delete a policy exactly as this call declared it.
-           else: ["DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}' AND evidence_policy = '#{Ledger.esc(@evidence_policy)}' AND declared_by = 'omega-host-event-currents'"]) ++
+        if(pre_existing.graph,
+          do: [],
+          else: [
+            "DELETE FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(row["graph_id"])}' AND owner = '#{Ledger.esc(owner_hash(row["owner"] || ""))}'"
+          ]
+        ) ++
+        if(pre_existing.stream_policy,
+          do: [],
+          # F-33: only delete a policy exactly as this call declared it.
+          else: [
+            "DELETE FROM continuum_graph_policies WHERE graph_id = '#{Ledger.esc(row["graph_id"])}' AND evidence_policy = '#{Ledger.esc(@evidence_policy)}' AND declared_by = 'omega-host-event-currents'"
+          ]
+        ) ++
         [
           "DELETE FROM continuum_current_streams WHERE stream_id = '#{Ledger.esc(row["stream_id"])}' " <>
             "AND graph_id = '#{Ledger.esc(row["graph_id"])}'"
         ]
-        # F-3: shared host policy intentionally never deleted here.
+
+    # F-3: shared host policy intentionally never deleted here.
 
     failures =
       Enum.reduce_while(deletes, [], fn sql, acc ->
@@ -421,7 +440,9 @@ defmodule CosmoHost.EventCurrents do
   end
 
   defp graph_exists?(graph_id) do
-    case Ledger.query("SELECT graph_id FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(graph_id)}'") do
+    case Ledger.query(
+           "SELECT graph_id FROM continuum_graphs WHERE graph_id = '#{Ledger.esc(graph_id)}'"
+         ) do
       {:ok, [_row | _]} -> true
       {:ok, []} -> false
       _ -> true
@@ -461,12 +482,22 @@ defmodule CosmoHost.EventCurrents do
           # the LAND guard; plane-disabled they are the test seam.
           land_opts =
             if Ledger.enabled?() do
-              Keyword.drop(opts, [:resolve_fun, :policy_fun, :outcome_fun, :checkpoint_fun, :receipt_fun])
+              Keyword.drop(opts, [
+                :resolve_fun,
+                :policy_fun,
+                :outcome_fun,
+                :checkpoint_fun,
+                :receipt_fun
+              ])
             else
               opts
             end
 
-          Checkpoint.land(m, event["evidenceRef"] || event["evidence_ref"], Keyword.put_new(land_opts, :at, event["at"]))
+          Checkpoint.land(
+            m,
+            event["evidenceRef"] || event["evidence_ref"],
+            Keyword.put_new(land_opts, :at, event["at"])
+          )
         else
           case Machine.send(m, event) do
             {:ok, next, record} -> {:ok, next, record}
@@ -560,7 +591,8 @@ defmodule CosmoHost.EventCurrents do
                     other
                 end
 
-              {:refused, _why} = refused -> refused
+              {:refused, _why} = refused ->
+                refused
             end
 
           {:refused, _why} = refused ->
@@ -605,13 +637,15 @@ defmodule CosmoHost.EventCurrents do
                "outcome" => receipt["outcome"],
                "verdict" => receipt["outcome"],
                "checks" => detail["checks"],
-               "failing" => for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
+               "failing" =>
+                 for(c <- detail["checks"] || [], c["result"] == "fail", do: c["name"]),
                "gap" => detail["gap"],
                "detail" => detail,
                # F-84: fetched rows carry no window_start; rebuild the
                # candidate through checkpoint_row/1 (as verify/1 does)
                # so reverify_evidence/4's exact comparison can match.
-               "checkpoint" => Registry.checkpoint_row(Map.put_new(row, "window_start", detail["window_start"])),
+               "checkpoint" =>
+                 Registry.checkpoint_row(Map.put_new(row, "window_start", detail["window_start"])),
                "at" => detail["verified_at"]
              },
              row["receipt_id"],
@@ -648,8 +682,11 @@ defmodule CosmoHost.EventCurrents do
           {:ok, previous}
         end
 
-      :none -> {:ok, nil}
-      {:error, _} -> {:error, :predecessor_unreadable}
+      :none ->
+        {:ok, nil}
+
+      {:error, _} ->
+        {:error, :predecessor_unreadable}
     end
   end
 
@@ -673,7 +710,8 @@ defmodule CosmoHost.EventCurrents do
   defp bound_outcome?(outcome, node_id, row) do
     expected = "checkpoint:#{row["epoch_node_id"]}@consumer_seq=#{row["consumer_seq"]}"
 
-    if outcome["outcome_id"] && outcome["node_id"] == node_id and outcome["episode_id"] == node_id and
+    if (outcome["outcome_id"] && outcome["node_id"] == node_id) and
+         outcome["episode_id"] == node_id and
          outcome["verdict"] == "pass" and outcome["scorer_kind"] in ["verifier", "gate"] and
          expected in (outcome["evidence_refs"] || []) do
       :ok
@@ -687,12 +725,23 @@ defmodule CosmoHost.EventCurrents do
          true <- receipt["tool"] == Checkpoint.tool(),
          true <- receipt["outcome"] == "pass" and receipt["correlation_id"] == node_id,
          true <- detail["epoch_node_id"] == node_id,
-         true <- detail["subscription"] in [row["subscription"], Registry.bare_subscription(row["subscription"])],
-         true <- is_integer(detail["observed_stream_seq"]) and detail["observed_stream_seq"] == row["stream_seq"],
-         true <- is_integer(detail["observed_consumer_seq"]) and detail["observed_consumer_seq"] == row["consumer_seq"],
+         true <-
+           detail["subscription"] in [
+             row["subscription"],
+             Registry.bare_subscription(row["subscription"])
+           ],
+         true <-
+           is_integer(detail["observed_stream_seq"]) and
+             detail["observed_stream_seq"] == row["stream_seq"],
+         true <-
+           is_integer(detail["observed_consumer_seq"]) and
+             detail["observed_consumer_seq"] == row["consumer_seq"],
          # F-67: window must be complete in the detail itself.
-         true <- is_integer(detail["window_start"]) and detail["window_end"] == detail["observed_consumer_seq"],
-         true <- is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
+         true <-
+           is_integer(detail["window_start"]) and
+             detail["window_end"] == detail["observed_consumer_seq"],
+         true <-
+           is_list(detail["checks"]) and Enum.all?(detail["checks"], &(&1["result"] == "pass")) do
       :ok
     else
       _ -> {:refused, "checkpoint receipt detail is not bound to #{node_id}"}
@@ -750,15 +799,22 @@ defmodule CosmoHost.EventCurrents do
       stripped =
         case Checkpoint.epoch_parts(node_id) do
           {stream, consumer} ->
-            %{"epoch_node_id" => node_id, "stream_subject" => stream,
-              "subscription" => "event-currents/#{stream}/sub-#{consumer}"}
+            %{
+              "epoch_node_id" => node_id,
+              "stream_subject" => stream,
+              "subscription" => "event-currents/#{stream}/sub-#{consumer}"
+            }
+
           _ ->
             %{"epoch_node_id" => node_id, "stream_subject" => nil, "subscription" => nil}
         end
 
       case Checkpoint.read_configured_position(node_id, stripped) do
-        {:ok, observed} -> {:ok, observed}
-        {:error, reason} -> {:refused, "independent verifier position read failed: #{inspect(reason)}"}
+        {:ok, observed} ->
+          {:ok, observed}
+
+        {:error, reason} ->
+          {:refused, "independent verifier position read failed: #{inspect(reason)}"}
       end
     else
       independent_observed_disabled(node_id, opts)
@@ -780,8 +836,12 @@ defmodule CosmoHost.EventCurrents do
       stripped =
         case Checkpoint.epoch_parts(node_id) do
           {stream, consumer} ->
-            %{"epoch_node_id" => node_id, "stream_subject" => stream,
-              "subscription" => "event-currents/#{stream}/sub-#{consumer}"}
+            %{
+              "epoch_node_id" => node_id,
+              "stream_subject" => stream,
+              "subscription" => "event-currents/#{stream}/sub-#{consumer}"
+            }
+
           _ ->
             %{"epoch_node_id" => node_id, "stream_subject" => nil, "subscription" => nil}
         end
@@ -802,10 +862,17 @@ defmodule CosmoHost.EventCurrents do
         end
 
       case result do
-        {:ok, %{} = observed} -> {:ok, stringify_keys(observed)}
-        %{} = observed -> {:ok, stringify_keys(observed)}
-        {:error, reason} -> {:refused, "independent verifier position read failed: #{inspect(reason)}"}
-        other -> {:refused, "independent verifier position read returned no position: #{inspect(other)}"}
+        {:ok, %{} = observed} ->
+          {:ok, stringify_keys(observed)}
+
+        %{} = observed ->
+          {:ok, stringify_keys(observed)}
+
+        {:error, reason} ->
+          {:refused, "independent verifier position read failed: #{inspect(reason)}"}
+
+        other ->
+          {:refused, "independent verifier position read returned no position: #{inspect(other)}"}
       end
     end
   end
@@ -825,7 +892,11 @@ defmodule CosmoHost.EventCurrents do
 
             {:ok, input} ->
               # F-8: live receipt ids are always freshly generated.
-              receipt_id = if Ledger.enabled?(), do: Checkpoint.receipt_id(), else: Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
+              receipt_id =
+                if Ledger.enabled?(),
+                  do: Checkpoint.receipt_id(),
+                  else: Keyword.get(opts, :receipt_id, Checkpoint.receipt_id())
+
               verification = Checkpoint.verify(Map.put(input, "receipt_id", receipt_id))
               ref = Checkpoint.evidence_ref(receipt_id)
 
@@ -835,11 +906,12 @@ defmodule CosmoHost.EventCurrents do
 
               seed_opts = if is_function(observe_fun), do: [observe_fun: observe_fun], else: []
 
-              with {:ok, seed_capability} <- Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
+              with {:ok, seed_capability} <-
+                     Checkpoint.seed_evidence(receipt_id, verification, node_id, seed_opts) do
                 if verification["verdict"] == "pass" do
+                  # F-63/F-5: route through land/2 so post-LAND
+                  # evidence revalidation applies here too.
                   result =
-                    # F-63/F-5: route through land/2 so post-LAND
-                    # evidence revalidation applies here too.
                     land(node_id, ref)
 
                   case result do
@@ -849,8 +921,16 @@ defmodule CosmoHost.EventCurrents do
                       # landed evidence. Consume failure is surfaced in
                       # the result map, not as a refusal of a landed epoch.
                       case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
-                        :ok -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
-                        consume_error -> {:ok, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
+                        :ok ->
+                          {:ok, record, %{"evidence_ref" => ref, "verification" => verification}}
+
+                        consume_error ->
+                          {:ok, record,
+                           %{
+                             "evidence_ref" => ref,
+                             "verification" => verification,
+                             "seed_capability_error" => inspect(consume_error)
+                           }}
                       end
 
                     {:refused, {:evidence_lost_after_land, _node, record, _other}} = lost ->
@@ -858,19 +938,38 @@ defmodule CosmoHost.EventCurrents do
                       # a clean ok (seed cap already revoked by land/2;
                       # never roll back a landed epoch).
                       _ = Checkpoint.consume_seed_capability(receipt_id, seed_capability)
-                      {:error, {:evidence_lost_after_land, record, %{"evidence_ref" => ref, "verification" => verification, "evidence_warning" => inspect(lost)}}}
+
+                      {:error,
+                       {:evidence_lost_after_land, record,
+                        %{
+                          "evidence_ref" => ref,
+                          "verification" => verification,
+                          "evidence_warning" => inspect(lost)
+                        }}}
 
                     other ->
                       surface_rollback(receipt_id, node_id, other, seed_capability)
                   end
                 else
-                  case Driver.transition(node_id, %{"type" => "BLOCK", "reason" => Checkpoint.block_reason(verification)}) do
+                  case Driver.transition(node_id, %{
+                         "type" => "BLOCK",
+                         "reason" => Checkpoint.block_reason(verification)
+                       }) do
                     {:ok, record} ->
                       # F-89: a BLOCK retains its fail evidence, so the
                       # seed capability must not survive to delete it.
                       case Checkpoint.consume_seed_capability(receipt_id, seed_capability) do
-                        :ok -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification}}
-                        consume_error -> {:blocked, record, %{"evidence_ref" => ref, "verification" => verification, "seed_capability_error" => inspect(consume_error)}}
+                        :ok ->
+                          {:blocked, record,
+                           %{"evidence_ref" => ref, "verification" => verification}}
+
+                        consume_error ->
+                          {:blocked, record,
+                           %{
+                             "evidence_ref" => ref,
+                             "verification" => verification,
+                             "seed_capability_error" => inspect(consume_error)
+                           }}
                       end
 
                     other ->
@@ -903,8 +1002,12 @@ defmodule CosmoHost.EventCurrents do
       end
 
     case Checkpoint.rollback_evidence(receipt_id, node_id, seed_capability) do
-      :ok -> {:refused, original}
-      rollback_result -> {:refused, "rollback of seeded evidence failed (#{inspect(rollback_result)}); original refusal: #{original}"}
+      :ok ->
+        {:refused, original}
+
+      rollback_result ->
+        {:refused,
+         "rollback of seeded evidence failed (#{inspect(rollback_result)}); original refusal: #{original}"}
     end
   end
 
@@ -925,7 +1028,8 @@ defmodule CosmoHost.EventCurrents do
       end
 
     pattern_ok =
-      is_nil(stream_row) or is_nil(stream_row["subject_pattern"]) or stream_row["subject_pattern"] == "" or
+      is_nil(stream_row) or is_nil(stream_row["subject_pattern"]) or
+        stream_row["subject_pattern"] == "" or
         (Registry.valid_subject_pattern?(stream_row["subject_pattern"]) and
            Checkpoint.subject_matches_pattern?(subject || stream, stream_row["subject_pattern"]))
 
@@ -934,16 +1038,22 @@ defmodule CosmoHost.EventCurrents do
         {:refused, "stream #{stream} is not defined for node #{node_id}"}
 
       input["epoch_node_id"] not in [nil, node_id] ->
-        {:refused, "checkpoint epoch_node_id #{inspect(input["epoch_node_id"])} is not bound to node #{node_id}"}
+        {:refused,
+         "checkpoint epoch_node_id #{inspect(input["epoch_node_id"])} is not bound to node #{node_id}"}
 
       input["subscription"] not in [nil, subscription, "sub-" <> consumer] ->
-        {:refused, "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id}"}
+        {:refused,
+         "checkpoint subscription #{inspect(input["subscription"])} is not bound to node #{node_id}"}
 
-      not (is_nil(subject) or (is_binary(subject) and (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
-        {:refused, "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
+      not (is_nil(subject) or
+               (is_binary(subject) and
+                  (subject == stream or String.starts_with?(subject, stream <> ".")))) ->
+        {:refused,
+         "checkpoint stream_subject #{inspect(subject)} is not bound to stream #{stream} of node #{node_id}"}
 
       not pattern_ok ->
-        {:refused, "checkpoint stream_subject #{inspect(subject)} does not match subject_pattern #{inspect(stream_row["subject_pattern"])} of stream #{stream}"}
+        {:refused,
+         "checkpoint stream_subject #{inspect(subject)} does not match subject_pattern #{inspect(stream_row["subject_pattern"])} of stream #{stream}"}
 
       true ->
         {:ok,
@@ -975,25 +1085,28 @@ defmodule CosmoHost.EventCurrents do
         # F-2: a row-only (unproven) predecessor is not trusted live.
         if not (is_integer(row["consumer_seq"]) and is_integer(row["stream_seq"])) or
              (Ledger.enabled?() and not Registry.proven_predecessor?(row)) do
-          {:refused, "proven predecessor checkpoint for #{input["subscription"]} has an unreadable consumer_seq"}
+          {:refused,
+           "proven predecessor checkpoint for #{input["subscription"]} has an unreadable consumer_seq"}
         else
-        previous = row
-        caller = input["previous"]
+          previous = row
+          caller = input["previous"]
 
-        if is_nil(caller) or
-             (is_map(caller) and caller["consumer_seq"] == previous["consumer_seq"] and
-                caller["epoch_node_id"] in [nil, previous["epoch_node_id"]]) do
-          {:ok, Map.put(input, "previous", previous)}
-        else
-          {:refused, "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
-        end
+          if is_nil(caller) or
+               (is_map(caller) and caller["consumer_seq"] == previous["consumer_seq"] and
+                  caller["epoch_node_id"] in [nil, previous["epoch_node_id"]]) do
+            {:ok, Map.put(input, "previous", previous)}
+          else
+            {:refused,
+             "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
+          end
         end
 
       :none ->
         if is_nil(input["previous"]) do
           {:ok, Map.put(input, "previous", nil)}
         else
-          {:refused, "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
+          {:refused,
+           "caller-supplied previous checkpoint does not match the proven predecessor for #{input["subscription"]}"}
         end
 
       {:error, _} ->
@@ -1048,7 +1161,10 @@ defmodule CosmoHost.EventCurrents do
   # F-35: the graph row stores sha256(owner), never the readable
   # owner string, so reading graphs() does not disclose the secret.
   defp owner_hash(""), do: ""
-  defp owner_hash(owner) when is_binary(owner), do: Base.encode16(:crypto.hash(:sha256, owner), case: :lower)
+
+  defp owner_hash(owner) when is_binary(owner),
+    do: Base.encode16(:crypto.hash(:sha256, owner), case: :lower)
+
   defp owner_hash(_owner), do: ""
 
   # Authorized when: supplied owner hashes to the stored hash; or
@@ -1136,11 +1252,21 @@ defmodule CosmoHost.EventCurrents do
         owner_authorized?(stream_row && stream_row["owner"], owner)
 
     cond do
-      match?({:error, _}, Registry.fetch_stream(stream_id)) -> {:error, :stream_not_defined}
-      is_nil(stream_row) and is_nil(graph_owner) -> {:error, :stream_not_defined}
-      in_use? -> {:error, :stream_in_use}
-      not stored_ok? -> {:error, :stream_owner_mismatch}
-      not owner_token_ok?(owner, stream_id, opts) -> {:error, :stream_owner_unauthenticated}
+      match?({:error, _}, Registry.fetch_stream(stream_id)) ->
+        {:error, :stream_not_defined}
+
+      is_nil(stream_row) and is_nil(graph_owner) ->
+        {:error, :stream_not_defined}
+
+      in_use? ->
+        {:error, :stream_in_use}
+
+      not stored_ok? ->
+        {:error, :stream_owner_mismatch}
+
+      not owner_token_ok?(owner, stream_id, opts) ->
+        {:error, :stream_owner_unauthenticated}
+
       true ->
         # F-4: no multi-statement transaction exists over the ledger's
         # per-request HTTP surface, so halt on the FIRST failure rather

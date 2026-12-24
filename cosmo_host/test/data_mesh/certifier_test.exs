@@ -25,7 +25,12 @@ defmodule CosmoHost.DataMesh.CertifierTest do
       "dataset" => "events",
       "version" => 3,
       "checks" => [
-        %{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => threshold},
+        %{
+          "name" => "completeness",
+          "metric" => "completeness_ratio",
+          "op" => ">=",
+          "threshold" => threshold
+        },
         %{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 60}
       ]
     }
@@ -39,7 +44,8 @@ defmodule CosmoHost.DataMesh.CertifierTest do
       "product_id" => "orders",
       "dataset" => "events",
       "version" => "3",
-      "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(contract_content())
+      "contract_ref" =>
+        "contracts/orders/events-v3.json " <> Certifier.schema_hash(contract_content())
     }
   end
 
@@ -95,7 +101,9 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     resolve = fn ref ->
       case LandGuard.outcome_id_from_ref(ref) do
         id when is_binary(id) ->
-          if Agent.get(agent, &Map.has_key?(&1["receipts"], id)), do: {:ok, id}, else: :unresolvable
+          if Agent.get(agent, &Map.has_key?(&1["receipts"], id)),
+            do: {:ok, id},
+            else: :unresolvable
 
         _ ->
           :unresolvable
@@ -223,7 +231,14 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   test "F-6: land refuses an outcome minted for different data content" do
     m = active_machine()
     ref = "ledger://receipts/mesh-cert-x"
-    opts = Keyword.put(fixed_guard(outcome(%{})), :expected_data_hash, Certifier.schema_hash("other-data"))
+
+    opts =
+      Keyword.put(
+        fixed_guard(outcome(%{})),
+        :expected_data_hash,
+        Certifier.schema_hash("other-data")
+      )
+
     assert {:refused, why, ^m} = Certifier.land(m, ref, opts)
     assert why =~ "data_hash"
   end
@@ -231,7 +246,11 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   test "F-6: land refuses an expired outcome" do
     m = active_machine()
     ref = "ledger://receipts/mesh-cert-x"
-    opts = fixed_guard(outcome(%{"scored_at" => "2026-12-20T00:00:00.000Z"})) ++ [at: "2026-12-24T00:00:00.000Z"]
+
+    opts =
+      fixed_guard(outcome(%{"scored_at" => "2026-12-20T00:00:00.000Z"})) ++
+        [at: "2026-12-24T00:00:00.000Z"]
+
     assert {:refused, why, ^m} = Certifier.land(m, ref, opts)
     assert why =~ "expired"
   end
@@ -246,29 +265,70 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   test "F-24: revoke failure surfaces before LAND, machine unchanged" do
     m = active_machine()
     opts = fixed_guard(outcome(%{})) ++ [revoke_fun: fn _id -> {:error, :revoke_failed} end]
-    assert {:error, {:error, :revoke_failed}, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
+
+    assert {:error, {:error, :revoke_failed}, ^m} =
+             Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
+
     assert Machine.state(m) == "active"
   end
 
   test "F-18: non-binary expected hashes are refused, never skipped" do
     m = active_machine()
-    opts = fixed_guard(outcome(%{})) |> Keyword.put(:expected_data_hash, 123) |> Keyword.put(:expected_schema_hash, 456)
+
+    opts =
+      fixed_guard(outcome(%{}))
+      |> Keyword.put(:expected_data_hash, 123)
+      |> Keyword.put(:expected_schema_hash, 456)
+
     assert {:refused, why, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
     assert why =~ "hash"
-    assert Certifier.outcome_hash_mismatch(elem(outcome(%{}), 1), expected_data_hash: 123) =~ "invalid"
+
+    assert Certifier.outcome_hash_mismatch(elem(outcome(%{}), 1), expected_data_hash: 123) =~
+             "invalid"
   end
 
   test "F-21: missing/garbage scored_at never lands; huge caller TTL cannot disable expiry" do
     m = active_machine()
     {_, no_ts} = outcome(%{})
-    assert {:refused, why, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", fixed_guard({:ok, Map.delete(no_ts, "scored_at")}))
+
+    assert {:refused, why, ^m} =
+             Certifier.land(
+               m,
+               "ledger://receipts/mesh-cert-x",
+               fixed_guard({:ok, Map.delete(no_ts, "scored_at")})
+             )
+
     assert why =~ "expired"
-    assert {:refused, _, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", fixed_guard(outcome(%{"scored_at" => "garbage"})))
+
+    assert {:refused, _, ^m} =
+             Certifier.land(
+               m,
+               "ledger://receipts/mesh-cert-x",
+               fixed_guard(outcome(%{"scored_at" => "garbage"}))
+             )
+
     old = outcome(%{"scored_at" => "2026-12-20T00:00:00.000Z"})
-    assert {:refused, why2, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", fixed_guard(old) ++ [at: "2026-12-24T00:00:00.000Z", evidence_ttl_seconds: 999_999_999])
+
+    assert {:refused, why2, ^m} =
+             Certifier.land(
+               m,
+               "ledger://receipts/mesh-cert-x",
+               fixed_guard(old) ++
+                 [at: "2026-12-24T00:00:00.000Z", evidence_ttl_seconds: 999_999_999]
+             )
+
     assert why2 =~ "expired"
-    assert Certifier.outcome_expired(%{"scored_at" => "garbage"}, at: "2026-12-24T00:00:00.000Z") =~ "expired"
-    attrs = Certifier.outcome_attrs(%{"verdict" => "fail", "at" => "garbage", "detail" => %{}}, "x1", @node)
+
+    assert Certifier.outcome_expired(%{"scored_at" => "garbage"}, at: "2026-12-24T00:00:00.000Z") =~
+             "expired"
+
+    attrs =
+      Certifier.outcome_attrs(
+        %{"verdict" => "fail", "at" => "garbage", "detail" => %{}},
+        "x1",
+        @node
+      )
+
     assert {:ok, _, _} = DateTime.from_iso8601(attrs["scored_at"])
   end
 
@@ -276,7 +336,14 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     m = active_machine()
     test_pid = self()
     bad = %{"completeness_ratio" => 0.5, "freshness_minutes" => 12}
-    opts = memory_seams(bad) |> Keyword.put(:revoke_fun, fn id -> send(test_pid, {:revoked, id}); :ok end)
+
+    opts =
+      memory_seams(bad)
+      |> Keyword.put(:revoke_fun, fn id ->
+        send(test_pid, {:revoked, id})
+        :ok
+      end)
+
     assert {:blocked, _held, result} = Certifier.certify_and_land(m, input(bad), opts)
     refute Map.has_key?(result, "evidence_ref")
     assert_received {:revoked, _id}
@@ -284,13 +351,28 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "F-7: a far-future scored_at outcome is refused" do
     m = active_machine()
-    opts = fixed_guard(outcome(%{"scored_at" => "2999-01-01T00:00:00.000Z"})) ++ [at: "2026-12-24T00:00:00.000Z"]
+
+    opts =
+      fixed_guard(outcome(%{"scored_at" => "2999-01-01T00:00:00.000Z"})) ++
+        [at: "2026-12-24T00:00:00.000Z"]
+
     assert {:refused, why, ^m} = Certifier.land(m, "ledger://receipts/mesh-cert-x", opts)
     assert why =~ "future"
   end
 
   test "F-3: a vacuous contract check (threshold 0) never certifies pass" do
-    weak = Jason.encode!(%{"checks" => [%{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0}]})
+    weak =
+      Jason.encode!(%{
+        "checks" => [
+          %{
+            "name" => "completeness",
+            "metric" => "completeness_ratio",
+            "op" => ">=",
+            "threshold" => 0
+          }
+        ]
+      })
+
     cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts())
     assert cert["verdict"] == "fail"
     assert "vacuous-contract-check" in cert["failing"]
@@ -310,6 +392,7 @@ defmodule CosmoHost.DataMesh.CertifierTest do
              Certifier.schema_hash("the-data"),
              "contracts/orders/events-v3.json " <> Certifier.schema_hash(contract_content())
            ]
+
     assert {:ok, validated} = CosmoHost.Learning.Outcome.validate(attrs)
     assert validated["score"] == 1.0
   end
@@ -353,7 +436,10 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   test "land: a fabricated ref is refused at the driver layer, machine unchanged" do
     m = active_machine()
     opts = [resolve_fun: fn _ref -> :unresolvable end]
-    assert {:refused, "evidence ref does not resolve", ^m} = Certifier.land(m, "ledger://receipts/nope", opts)
+
+    assert {:refused, "evidence ref does not resolve", ^m} =
+             Certifier.land(m, "ledger://receipts/nope", opts)
+
     assert {:refused, _, ^m} = Certifier.land(m, "sha256:deadbeef", opts)
   end
 
@@ -373,10 +459,17 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     m = active_machine()
     ref = "ledger://receipts/mesh-cert-x"
 
-    assert {:refused, why, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "fail"})))
+    assert {:refused, why, ^m} =
+             Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "fail"})))
+
     assert why =~ "verdict is not pass"
-    assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"scorer_kind" => "self"})))
-    assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "partial"})))
+
+    assert {:refused, _, ^m} =
+             Certifier.land(m, ref, fixed_guard(outcome(%{"scorer_kind" => "self"})))
+
+    assert {:refused, _, ^m} =
+             Certifier.land(m, ref, fixed_guard(outcome(%{"verdict" => "partial"})))
+
     assert {:refused, _, ^m} = Certifier.land(m, ref, fixed_guard(:none))
     assert Machine.state(m) == "active"
     assert length(Machine.history(m)) == 1
@@ -384,7 +477,10 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "land: a graph with no outcome-typed policy still refuses a bare receipt (F-1)" do
     m = active_machine()
-    assert {:refused, _, ^m} = Certifier.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+
+    assert {:refused, _, ^m} =
+             Certifier.land(m, "ledger://receipts/anything", fixed_guard(:none, nil))
+
     assert Machine.state(m) == "active"
   end
 
@@ -398,20 +494,80 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "outcome_attrs: fully-formed forged cert without certify proof is self-scored (F-3/F-11)" do
     hash = "sha256:" <> String.duplicate("a", 64)
+
     checks = [
-      %{"name" => "schema-hash", "metric" => "schema_sha256", "op" => "present", "threshold" => nil, "measured" => hash, "result" => "pass"},
-      %{"name" => "data-hash", "metric" => "data_sha256", "op" => "present", "threshold" => nil, "measured" => hash, "result" => "pass"},
-      %{"name" => "contract-registered", "metric" => "contract_sha256", "op" => "registered", "threshold" => nil, "measured" => hash, "result" => "pass"},
-      %{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0, "measured" => 1, "result" => "pass"}
+      %{
+        "name" => "schema-hash",
+        "metric" => "schema_sha256",
+        "op" => "present",
+        "threshold" => nil,
+        "measured" => hash,
+        "result" => "pass"
+      },
+      %{
+        "name" => "data-hash",
+        "metric" => "data_sha256",
+        "op" => "present",
+        "threshold" => nil,
+        "measured" => hash,
+        "result" => "pass"
+      },
+      %{
+        "name" => "contract-registered",
+        "metric" => "contract_sha256",
+        "op" => "registered",
+        "threshold" => nil,
+        "measured" => hash,
+        "result" => "pass"
+      },
+      %{
+        "name" => "completeness",
+        "metric" => "completeness_ratio",
+        "op" => ">=",
+        "threshold" => 0,
+        "measured" => 1,
+        "result" => "pass"
+      }
     ]
-    forged = %{"tool" => "data-mesh.certify", "outcome" => "pass", "verdict" => "pass", "checks" => checks, "failing" => [], "at" => "2026-12-24T00:00:00.000Z", "detail" => %{"checks" => checks, "schema_sha256" => hash, "data_hash" => hash, "contract_sha256" => hash, "contract_verified" => true, "measurements_trusted" => true, "node_id" => @node, "product_id" => "orders", "dataset" => "events"}}
+
+    forged = %{
+      "tool" => "data-mesh.certify",
+      "outcome" => "pass",
+      "verdict" => "pass",
+      "checks" => checks,
+      "failing" => [],
+      "at" => "2026-12-24T00:00:00.000Z",
+      "detail" => %{
+        "checks" => checks,
+        "schema_sha256" => hash,
+        "data_hash" => hash,
+        "contract_sha256" => hash,
+        "contract_verified" => true,
+        "measurements_trusted" => true,
+        "node_id" => @node,
+        "product_id" => "orders",
+        "dataset" => "events"
+      }
+    }
+
     assert Certifier.outcome_attrs(forged, "mesh-cert-forged2", @node)["scorer_kind"] == "self"
   end
 
   test "certify_and_land: seed failure revokes partial evidence (F-4)" do
     m = active_machine()
     test_pid = self()
-    opts = memory_seams() |> Keyword.put(:seed_fun, fn id, _cert -> send(test_pid, {:seeded, id}); {:error, :seed_failed} end) |> Keyword.put(:revoke_fun, fn id -> send(test_pid, {:revoked, id}); :ok end)
+
+    opts =
+      memory_seams()
+      |> Keyword.put(:seed_fun, fn id, _cert ->
+        send(test_pid, {:seeded, id})
+        {:error, :seed_failed}
+      end)
+      |> Keyword.put(:revoke_fun, fn id ->
+        send(test_pid, {:revoked, id})
+        :ok
+      end)
+
     assert {:error, :seed_failed, ^m} = Certifier.certify_and_land(m, input(), opts)
     assert_received {:revoked, _id}
   end
@@ -446,7 +602,9 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
     # The block is a hold, not an end: RESUME returns to active and a
     # fixed candidate certifies and lands.
-    {:ok, resumed, _} = Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:01:00.000Z"})
+    {:ok, resumed, _} =
+      Machine.send(held, %{"type" => "RESUME", "at" => "2026-12-24T00:01:00.000Z"})
+
     assert Machine.state(resumed) == "active"
 
     opts2 = memory_seams() ++ [at: "2026-12-24T00:00:00.000Z"]
@@ -456,7 +614,13 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "certify_and_land: a BLOCK out of a gate keeps the gate question and the gated origin" do
     m = active_machine()
-    {:ok, gated, _} = Machine.send(m, %{"type" => "GATE", "question" => "accept the contract?", "at" => "2026-12-24T00:00:30.000Z"})
+
+    {:ok, gated, _} =
+      Machine.send(m, %{
+        "type" => "GATE",
+        "question" => "accept the contract?",
+        "at" => "2026-12-24T00:00:30.000Z"
+      })
 
     bad_measurements = %{"completeness_ratio" => 0.1, "freshness_minutes" => 12}
     opts = memory_seams(bad_measurements)
@@ -474,7 +638,12 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   # checks, TTL floor and DateTime `at` parsing.
   test "F-30: a bound refusal consumes evidence; a non-active machine refuses without consuming" do
     test_pid = self()
-    spy = fn id -> send(test_pid, {:revoked, id}); :ok end
+
+    spy = fn id ->
+      send(test_pid, {:revoked, id})
+      :ok
+    end
+
     m = active_machine()
     ref = "ledger://receipts/mesh-cert-x"
     opts = fixed_guard(outcome(%{"verdict" => "fail"})) ++ [revoke_fun: spy]
@@ -489,17 +658,53 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   end
 
   test "F-34/F-67: huge freshness threshold and count >= 0 bounds are vacuous; untrusted never passes" do
-    weak = Jason.encode!(%{"checks" => [%{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 1_000_000_000}]})
-    cert = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{"freshness_minutes" => 12}))
+    weak =
+      Jason.encode!(%{
+        "checks" => [
+          %{
+            "name" => "freshness",
+            "metric" => "freshness_minutes",
+            "op" => "<=",
+            "threshold" => 1_000_000_000
+          }
+        ]
+      })
+
+    cert =
+      Certifier.certify(
+        Map.put(input(), "contract_content", weak),
+        trusted_opts(%{"freshness_minutes" => 12})
+      )
+
     assert cert["verdict"] == "fail"
     assert "vacuous-contract-check" in cert["failing"]
 
-    legit = Jason.encode!(%{"checks" => [%{"name" => "errors", "metric" => "error_count", "op" => ">=", "threshold" => 0}]})
-    legit_cert = Certifier.certify(Map.put(input(), "contract_content", legit), trusted_opts(%{"error_count" => 3}))
+    legit =
+      Jason.encode!(%{
+        "checks" => [
+          %{"name" => "errors", "metric" => "error_count", "op" => ">=", "threshold" => 0}
+        ]
+      })
+
+    legit_cert =
+      Certifier.certify(
+        Map.put(input(), "contract_content", legit),
+        trusted_opts(%{"error_count" => 3})
+      )
+
     assert "vacuous-contract-check" in legit_cert["failing"]
 
-    counted = Jason.encode!(%{"checks" => [%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 0}]})
-    counted_cert = Certifier.certify(Map.put(input(), "contract_content", counted), trusted_opts(%{"row_count" => 3}))
+    counted =
+      Jason.encode!(%{
+        "checks" => [%{"name" => "rows", "metric" => "row_count", "op" => ">=", "threshold" => 0}]
+      })
+
+    counted_cert =
+      Certifier.certify(
+        Map.put(input(), "contract_content", counted),
+        trusted_opts(%{"row_count" => 3})
+      )
+
     assert "vacuous-contract-check" in counted_cert["failing"]
 
     untrusted = Certifier.certify(input(), Keyword.delete(trusted_opts(), :measurement_fun))
@@ -509,7 +714,10 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "F-41: TTL 0 falls back to the cap; DateTime/NaiveDateTime at parses" do
     {:ok, fresh} = outcome(%{})
-    assert Certifier.outcome_expired(fresh, at: DateTime.utc_now(), evidence_ttl_seconds: 0) == nil
+
+    assert Certifier.outcome_expired(fresh, at: DateTime.utc_now(), evidence_ttl_seconds: 0) ==
+             nil
+
     assert Certifier.outcome_expired(fresh, at: NaiveDateTime.utc_now()) == nil
   end
 
@@ -519,9 +727,29 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   end
 
   test "F-51: a vacuous-only fail cert is consistent and verifier-stamped" do
-    weak = Jason.encode!(%{"checks" => [%{"name" => "completeness", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0}]})
-    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(weak)}
-    opts = [node_id: @node, contract_fun: fn _contract_id -> {:ok, row} end, measurement_fun: fn _data -> %{"completeness_ratio" => 1.0} end]
+    weak =
+      Jason.encode!(%{
+        "checks" => [
+          %{
+            "name" => "completeness",
+            "metric" => "completeness_ratio",
+            "op" => ">=",
+            "threshold" => 0
+          }
+        ]
+      })
+
+    row = %{
+      registered_row()
+      | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(weak)
+    }
+
+    opts = [
+      node_id: @node,
+      contract_fun: fn _contract_id -> {:ok, row} end,
+      measurement_fun: fn _data -> %{"completeness_ratio" => 1.0} end
+    ]
+
     cert = Certifier.certify(Map.put(input(), "contract_content", weak), opts)
     assert cert["verdict"] == "fail"
     assert cert["failing"] == ["vacuous-contract-check"]
@@ -529,13 +757,38 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   end
 
   test "F-76: renamed vacuous metrics (completeness >= 0, freshness_minutes <= 5_000_000) fail closed" do
-    weak1 = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => "completeness", "op" => ">=", "threshold" => 0}]})
-    cert1 = Certifier.certify(Map.put(input(), "contract_content", weak1), trusted_opts(%{"completeness" => 0.5}))
+    weak1 =
+      Jason.encode!(%{
+        "checks" => [%{"name" => "c", "metric" => "completeness", "op" => ">=", "threshold" => 0}]
+      })
+
+    cert1 =
+      Certifier.certify(
+        Map.put(input(), "contract_content", weak1),
+        trusted_opts(%{"completeness" => 0.5})
+      )
+
     assert cert1["verdict"] == "fail"
     assert "vacuous-contract-check" in cert1["failing"]
 
-    weak2 = Jason.encode!(%{"checks" => [%{"name" => "f", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 5_000_000}]})
-    cert2 = Certifier.certify(Map.put(input(), "contract_content", weak2), trusted_opts(%{"freshness_minutes" => 12}))
+    weak2 =
+      Jason.encode!(%{
+        "checks" => [
+          %{
+            "name" => "f",
+            "metric" => "freshness_minutes",
+            "op" => "<=",
+            "threshold" => 5_000_000
+          }
+        ]
+      })
+
+    cert2 =
+      Certifier.certify(
+        Map.put(input(), "contract_content", weak2),
+        trusted_opts(%{"freshness_minutes" => 12})
+      )
+
     assert cert2["verdict"] == "fail"
     assert "vacuous-contract-check" in cert2["failing"]
   end
@@ -548,20 +801,45 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     assert Certifier.default_measurer("42", contract()["checks"]) == :error
     assert Certifier.default_measurer("line one\nline two", contract()["checks"]) == :error
     # F-5: a measurer returning %{} is not trusted.
-    empty = Certifier.certify(input(), trusted_opts(%{}) |> Keyword.put(:measurement_fun, fn _ -> %{} end))
+    empty =
+      Certifier.certify(
+        input(),
+        trusted_opts(%{}) |> Keyword.put(:measurement_fun, fn _ -> %{} end)
+      )
+
     assert empty["detail"]["measurements_trusted"] == false
     assert empty["verdict"] == "fail"
     # F-6: node_id only in evidence_refs does not bind the outcome.
-    spoof = %{"episode_id" => "", "node_id" => "", "artefact_ref" => "", "evidence_refs" => [@node]}
+    spoof = %{
+      "episode_id" => "",
+      "node_id" => "",
+      "artefact_ref" => "",
+      "evidence_refs" => [@node]
+    }
+
     assert Certifier.outcome_binding_mismatch(spoof, @node) =~ "not bound"
     # F-8: a non-ledger ref cannot be consumed silently.
     m = active_machine()
+
     assert {:error, {:error, :revoke_failed}, ^m} =
              Certifier.land(m, "bare-receipt-ref", resolve_fun: fn _ -> {:ok, "x"} end)
+
     # F-12: novel metric names cannot evade vacuity (availability >= 0; freshness_score huge cap).
-    for {metric, op, threshold} <- [{"availability", ">=", 0}, {"freshness_score", "<=", 999_999_999}] do
-      weak = Jason.encode!(%{"checks" => [%{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold}]})
-      c = Certifier.certify(Map.put(input(), "contract_content", weak), trusted_opts(%{metric => 1}))
+    for {metric, op, threshold} <- [
+          {"availability", ">=", 0},
+          {"freshness_score", "<=", 999_999_999}
+        ] do
+      weak =
+        Jason.encode!(%{
+          "checks" => [%{"name" => "c", "metric" => metric, "op" => op, "threshold" => threshold}]
+        })
+
+      c =
+        Certifier.certify(
+          Map.put(input(), "contract_content", weak),
+          trusted_opts(%{metric => 1})
+        )
+
       assert "vacuous-contract-check" in c["failing"]
     end
   end
@@ -579,9 +857,26 @@ defmodule CosmoHost.DataMesh.CertifierTest do
   end
 
   test "F-1: percent-family metric with a ratio word is not vacuous at ratio bounds" do
-    content = Jason.encode!(%{"checks" => [%{"name" => "acc", "metric" => "accuracy_pct", "op" => "<=", "threshold" => 95}]})
-    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
-    opts = fn v -> [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"accuracy_pct" => v} end] end
+    content =
+      Jason.encode!(%{
+        "checks" => [
+          %{"name" => "acc", "metric" => "accuracy_pct", "op" => "<=", "threshold" => 95}
+        ]
+      })
+
+    row = %{
+      registered_row()
+      | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)
+    }
+
+    opts = fn v ->
+      [
+        node_id: @node,
+        contract_fun: fn _ -> {:ok, row} end,
+        measurement_fun: fn _ -> %{"accuracy_pct" => v} end
+      ]
+    end
+
     fail99 = Certifier.certify(Map.put(input(), "contract_content", content), opts.(99))
     assert fail99["verdict"] == "fail"
     assert "acc" in fail99["failing"]
@@ -600,15 +895,28 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "F-3: whitespace-only cells are blank (incomplete, error) in default_measurer" do
     data = Jason.encode!([%{"id" => "  "}, %{"id" => "x"}])
-    assert {:ok, m} = Certifier.default_measurer(data, [%{"metric" => "completeness_ratio"}, %{"metric" => "error_count"}])
+
+    assert {:ok, m} =
+             Certifier.default_measurer(data, [
+               %{"metric" => "completeness_ratio"},
+               %{"metric" => "error_count"}
+             ])
+
     assert m["completeness_ratio"] == 0.5
     assert m["error_count"] == 1
     assert m["row_count"] == 2
   end
 
   test "F-4: evidence_refs contract_ref beginning data-mesh/ does not override typed binding" do
-    outcome = %{"episode_id" => @node, "node_id" => @node, "artefact_ref" => @node,
-      "evidence_refs" => ["data-mesh/orders/contract-events-v3.json sha256:" <> String.duplicate("a", 64)]}
+    outcome = %{
+      "episode_id" => @node,
+      "node_id" => @node,
+      "artefact_ref" => @node,
+      "evidence_refs" => [
+        "data-mesh/orders/contract-events-v3.json sha256:" <> String.duplicate("a", 64)
+      ]
+    }
+
     assert Certifier.outcome_binding_mismatch(outcome, @node) == nil
     other = %{outcome | "node_id" => "data-mesh/orders/release-events-v2"}
     assert Certifier.outcome_binding_mismatch(other, @node) =~ "bound to"
@@ -619,7 +927,13 @@ defmodule CosmoHost.DataMesh.CertifierTest do
     assert Certifier.default_measurer(future, contract()["checks"]) == :error
 
     dirty = Jason.encode!([%{}, %{"id" => nil}, nil, %{"id" => "2"}])
-    assert {:ok, m} = Certifier.default_measurer(dirty, [%{"metric" => "error_count"}, %{"metric" => "completeness_ratio"}])
+
+    assert {:ok, m} =
+             Certifier.default_measurer(dirty, [
+               %{"metric" => "error_count"},
+               %{"metric" => "completeness_ratio"}
+             ])
+
     assert m["error_count"] == 3
     assert m["completeness_ratio"] < 1.0
     assert m["row_count"] == 4
@@ -633,19 +947,45 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "F-3: invalid measurer row_count is dropped, never proof-bound; valid falls back to record_count" do
     base = %{"completeness_ratio" => 0.995, "freshness_minutes" => 12}
-    assert Certifier.certify(input(), trusted_opts(Map.put(base, "row_count", -1)))["detail"]["row_count"] == nil
-    assert Certifier.certify(input(), trusted_opts(Map.put(base, "row_count", "7")))["detail"]["row_count"] == nil
-    assert Certifier.certify(input(), trusted_opts(Map.merge(base, %{"row_count" => "7", "record_count" => 5})))["detail"]["row_count"] == 5
+
+    assert Certifier.certify(input(), trusted_opts(Map.put(base, "row_count", -1)))["detail"][
+             "row_count"
+           ] == nil
+
+    assert Certifier.certify(input(), trusted_opts(Map.put(base, "row_count", "7")))["detail"][
+             "row_count"
+           ] == nil
+
+    assert Certifier.certify(
+             input(),
+             trusted_opts(Map.merge(base, %{"row_count" => "7", "record_count" => 5}))
+           )["detail"]["row_count"] == 5
   end
 
   test "F-4: contract check reusing a mandatory name still earns verifier stamp" do
     checks = [
-      %{"name" => "schema-hash", "metric" => "completeness_ratio", "op" => ">=", "threshold" => 0.99},
+      %{
+        "name" => "schema-hash",
+        "metric" => "completeness_ratio",
+        "op" => ">=",
+        "threshold" => 0.99
+      },
       %{"name" => "freshness", "metric" => "freshness_minutes", "op" => "<=", "threshold" => 60}
     ]
+
     content = Jason.encode!(%{"checks" => checks})
-    row = %{registered_row() | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)}
-    opts = [node_id: @node, contract_fun: fn _ -> {:ok, row} end, measurement_fun: fn _ -> %{"completeness_ratio" => 0.995, "freshness_minutes" => 12} end]
+
+    row = %{
+      registered_row()
+      | "contract_ref" => "contracts/orders/events-v3.json " <> Certifier.schema_hash(content)
+    }
+
+    opts = [
+      node_id: @node,
+      contract_fun: fn _ -> {:ok, row} end,
+      measurement_fun: fn _ -> %{"completeness_ratio" => 0.995, "freshness_minutes" => 12} end
+    ]
+
     cert = Certifier.certify(Map.put(input(), "contract_content", content), opts)
     assert cert["verdict"] == "pass"
     assert Certifier.outcome_attrs(cert, "mesh-cert-f4", @node)["scorer_kind"] == "verifier"
