@@ -40,6 +40,11 @@ defmodule CosmoHost.Board.Logic do
   @doc "Parse the canonical wave transition that trails `body`, or `nil`."
   @spec parse_wave_transition(String.t()) :: transition() | nil
   def parse_wave_transition(body) do
+    # JS `$` (no /m) also matches just before one final line terminator;
+    # Elixir `\z` does not. Strip at most one trailing terminator
+    # (`\r\n` counts as one) first so trailing-newline bodies parse alike.
+    body = Regex.replace(~r/(?:\r\n|\n|\r|\x{2028}|\x{2029})\z/u, body, "")
+
     case Regex.run(with_id(), body, capture: :all_but_first) do
       [position, title, wave_id, from, to] ->
         transition(position, title, String.to_integer(wave_id), from, to)

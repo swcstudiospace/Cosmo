@@ -17,6 +17,12 @@ defmodule CosmoHost.Board do
   @authors ~w(user agent system)
   @tool_statuses ~w(ok error running)
 
+  # Import bounds (F-7): a huge/hostile export is rejected whole instead
+  # of being loaded and mirrored unbounded.
+  @max_rows 100_000
+  @max_field_bytes 1_000_000
+  @import_lock "cosmo-board-import.lock"
+
   # {payload key, row field, type, :required | :nullable | :optional}
   # `:nullable` keys must be present; `:optional` ones may be absent.
   @task_spec [
@@ -96,7 +102,8 @@ defmodule CosmoHost.Board do
   @spec get_task(integer()) :: {:ok, map()} | {:error, :not_found | term()}
   def get_task(id) do
     with {:ok, task, entries} <- fetch_thread(id),
-         {:ok, waves} <- Ledger.where(:waves, :task_id, id) do
+         {:ok, waves} <- Ledger.where(:waves, :task_id, id),
+         {:ok, chain} <- verify(task, entries) do
       waves = Enum.sort_by(waves, &{&1.position, &1.id})
 
       {:ok,
@@ -104,7 +111,7 @@ defmodule CosmoHost.Board do
          task: with_status(task, waves),
          waves: waves,
          entries: entries,
-         chain: verify(task, entries)
+         chain: chain
        }}
     end
   end
@@ -112,8 +119,9 @@ defmodule CosmoHost.Board do
   @doc "Recompute a task's audit chain from the stored rows. Never repairs."
   @spec verify_chain(integer()) :: {:ok, map()} | {:error, :not_found | term()}
   def verify_chain(task_id) do
-    with {:ok, task, entries} <- fetch_thread(task_id) do
-      {:ok, verify(task, entries)}
+    with {:ok, task, entries} <- fetch_thread(task_id),
+         {:ok, verdict} <- verify(task, entries) do
+      {:ok, verdict}
     end
   end
 
@@ -144,25 +152,42 @@ defmodule CosmoHost.Board do
 
   # `entries` are one task's rows in id order.
   defp verify(task, entries) do
+    genesis_id = task.chain_genesis_entry_id
+
     genesis =
-      case task.chain_genesis_entry_id do
+      case genesis_id do
         nil -> Enum.find(entries, &(&1.kind == "chain_genesis"))
         id -> Enum.find(entries, &(&1.id == id))
       end
 
-    case genesis do
-      %{entry_hash: hash, prev_hash: prev} when is_binary(hash) and is_binary(prev) ->
-        verify_from(task, entries, genesis)
+    cond do
+      # The task declares a genesis entry that is not in the stored
+      # thread (truncated/tampered import): a failure, not "no-chain".
+      genesis_id != nil and is_nil(genesis) ->
+        {:ok, verdict("head-mismatch", 0, genesis_id, genesis_id, task.chain_head_hash)}
 
-      _ ->
-        verdict("no-chain", 0, nil, nil, task.chain_head_hash)
+      is_nil(genesis) and chain_declared?(task) ->
+        {:ok, verdict("head-mismatch", 0, nil, nil, task.chain_head_hash)}
+
+      is_nil(genesis) ->
+        {:ok, verdict("no-chain", 0, nil, nil, task.chain_head_hash)}
+
+      not (is_binary(genesis.entry_hash) and is_binary(genesis.prev_hash)) ->
+        {:ok, verdict("head-mismatch", 0, genesis.id, genesis.id, task.chain_head_hash)}
+
+      true ->
+        verify_from(task, entries, genesis)
     end
+  end
+
+  defp chain_declared?(task) do
+    task.chain_head_hash != nil or task.chain_head_entry_id != nil or
+      task.chain_checkpoint != nil
   end
 
   defp verify_from(task, entries, genesis) do
     {pre, chained} = Enum.split_with(entries, &(&1.id < genesis.id))
-    stored_head = task.chain_head_hash
-    fail = &verdict(&1, 0, genesis.id, &2, stored_head)
+    fail = fn reason, at -> {:ok, verdict(reason, 0, genesis.id, at, task.chain_head_hash)} end
 
     cond do
       task.chain_genesis_entry_id != genesis.id or task.chain_checkpoint != genesis.prev_hash ->
@@ -171,35 +196,47 @@ defmodule CosmoHost.Board do
       bad = Enum.find(pre, &(&1.entry_hash != nil or &1.prev_hash != nil)) ->
         fail.("pre-chain-entry-hashed", bad.id)
 
-      checkpoint(pre) != genesis.prev_hash ->
-        fail.("checkpoint-mismatch", genesis.id)
-
       true ->
-        walk(chained, genesis.prev_hash, 0, task, genesis.id, nil)
+        case checkpoint(pre) do
+          {:ok, hashed} when hashed != genesis.prev_hash ->
+            fail.("checkpoint-mismatch", genesis.id)
+
+          {:ok, _} ->
+            walk(chained, genesis.prev_hash, 0, task, genesis.id, nil)
+
+          {:error, _} = error ->
+            error
+        end
     end
   end
 
   defp walk([], head, checked, task, genesis_id, last_id) do
     if task.chain_head_hash == head and task.chain_head_entry_id == last_id do
-      verdict(nil, checked, genesis_id, nil, head)
+      {:ok, verdict(nil, checked, genesis_id, nil, head)}
     else
-      verdict("head-mismatch", checked, genesis_id, last_id, head)
+      {:ok, verdict("head-mismatch", checked, genesis_id, last_id, head)}
     end
   end
 
   defp walk([entry | rest], expected_prev, checked, task, genesis_id, _last_id) do
-    reason =
-      cond do
-        entry.prev_hash == nil or entry.entry_hash == nil -> "unchained-entry"
-        entry.prev_hash != expected_prev -> "prev-hash-mismatch"
-        entry_hash(entry) != entry.entry_hash -> "entry-hash-mismatch"
-        true -> nil
-      end
+    case entry_hash(entry) do
+      {:error, _} = error ->
+        error
 
-    if reason do
-      verdict(reason, checked, genesis_id, entry.id, task.chain_head_hash)
-    else
-      walk(rest, entry.entry_hash, checked + 1, task, genesis_id, entry.id)
+      {:ok, hashed} ->
+        reason =
+          cond do
+            entry.prev_hash == nil or entry.entry_hash == nil -> "unchained-entry"
+            entry.prev_hash != expected_prev -> "prev-hash-mismatch"
+            hashed != entry.entry_hash -> "entry-hash-mismatch"
+            true -> nil
+          end
+
+        if reason do
+          {:ok, verdict(reason, checked, genesis_id, entry.id, task.chain_head_hash)}
+        else
+          walk(rest, entry.entry_hash, checked + 1, task, genesis_id, entry.id)
+        end
     end
   end
 
@@ -216,35 +253,49 @@ defmodule CosmoHost.Board do
 
   defp checkpoint(pre_entries) do
     pre_entries
-    |> Enum.map_intersperse("\x1E", fn e ->
-      join([e.id, e.kind, e.author, epoch_ms(e.created_at), e.body])
+    |> Enum.reduce_while({:ok, []}, fn e, {:ok, acc} ->
+      case epoch_ms(e.created_at) do
+        {:ok, ms} ->
+          {:cont, {:ok, [join([e.id, e.kind, e.author, ms, e.body]) | acc]}}
+
+        {:error, _} = error ->
+          {:halt, error}
+      end
     end)
-    |> sha256()
+    |> case do
+      {:ok, reversed} -> {:ok, reversed |> Enum.reverse() |> Enum.intersperse("\x1E") |> sha256()}
+      {:error, _} = error -> error
+    end
   end
 
   defp entry_hash(e) do
-    sha256(
-      join([
-        e.prev_hash,
-        e.id,
-        e.kind,
-        e.author,
-        epoch_ms(e.created_at),
-        e.body,
-        e.tool_name,
-        e.tool_status
-      ])
-    )
+    case epoch_ms(e.created_at) do
+      {:ok, ms} ->
+        {:ok,
+         sha256(
+           join([e.prev_hash, e.id, e.kind, e.author, ms, e.body, e.tool_name, e.tool_status])
+         )}
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   defp join(fields), do: Enum.map_intersperse(fields, "\x1F", &to_string/1)
 
   defp sha256(iodata), do: :sha256 |> :crypto.hash(iodata) |> Base.encode16(case: :lower)
 
-  defp epoch_ms(iso) do
-    {:ok, at, _offset} = DateTime.from_iso8601(iso)
-    DateTime.to_unix(at, :millisecond)
+  # DateTime.to_unix/2 accounts for the parsed offset, giving the same
+  # absolute epoch-ms JS Date.parse produces. Unparseable stored values
+  # (rows written outside import validation) are an error, not a crash.
+  defp epoch_ms(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, at, _offset} -> {:ok, DateTime.to_unix(at, :millisecond)}
+      {:error, _} -> {:error, {:invalid_timestamp, iso}}
+    end
   end
+
+  defp epoch_ms(iso), do: {:error, {:invalid_timestamp, iso}}
 
   # ------------------------------------------------------------------
   # Import
@@ -258,13 +309,60 @@ defmodule CosmoHost.Board do
   """
   @spec import_payload(term()) :: {:ok, map()} | {:error, {:invalid, [String.t()]} | term()}
   def import_payload(payload) do
-    with {:ok, data} <- parse(payload),
-         :ok <- ensure_tables(),
-         :ok <- refuse_wipe(data.tasks),
-         {:ok, tasks} <- mirror(:tasks, data.tasks),
-         {:ok, waves} <- mirror(:waves, data.waves),
-         {:ok, entries} <- mirror(:entries, data.entries) do
-      {:ok, %{tasks: tasks, waves: waves, entries: entries}}
+    with {:ok, data} <- parse(payload) do
+      # F-4: the plane surface has no transaction, so serialise whole
+      # imports (mkdir is atomic across processes on one host, e.g. two
+      # `mix board.import` runs) and never interleave two mirrors.
+      with_import_lock(fn ->
+        with :ok <- ensure_tables(),
+             :ok <- refuse_wipe(data.tasks),
+             {:ok, tasks} <- mirror(:tasks, data.tasks),
+             {:ok, waves} <- mirror(:waves, data.waves),
+             {:ok, entries} <- mirror(:entries, data.entries) do
+          {:ok, %{tasks: tasks, waves: waves, entries: entries}}
+        end
+      end)
+    end
+  end
+
+  defp with_import_lock(fun) do
+    lock = Path.join(System.tmp_dir!(), @import_lock)
+
+    case acquire_import_lock(lock, 300) do
+      :ok ->
+        try do
+          fun.()
+        after
+          File.rm_rf(lock)
+        end
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp acquire_import_lock(_lock, 0), do: {:error, :import_in_progress}
+
+  defp acquire_import_lock(lock, attempts) do
+    case File.mkdir(lock) do
+      :ok ->
+        :ok
+
+      {:error, :eexist} ->
+        if stale_lock?(lock) do
+          File.rm_rf(lock)
+          acquire_import_lock(lock, attempts)
+        else
+          Process.sleep(100)
+          acquire_import_lock(lock, attempts - 1)
+        end
+    end
+  end
+
+  defp stale_lock?(lock) do
+    case File.stat(lock, time: :posix) do
+      {:ok, %{mtime: mtime}} -> System.os_time(:second) - mtime > 600
+      _ -> false
     end
   end
 
@@ -318,7 +416,10 @@ defmodule CosmoHost.Board do
     {tasks, task_errors} = parse_rows(payload, "tasks", @task_spec)
     {waves, wave_errors} = parse_rows(payload, "waves", @wave_spec)
     {entries, entry_errors} = parse_rows(payload, "entries", @entry_spec)
-    errors = task_errors ++ wave_errors ++ entry_errors
+
+    errors =
+      task_errors ++ wave_errors ++ entry_errors ++
+        row_limit_errors([{"tasks", tasks}, {"waves", waves}, {"entries", entries}])
 
     # Reference checks only make sense once every task row parsed.
     errors =
@@ -410,10 +511,18 @@ defmodule CosmoHost.Board do
   defp parse_value(value, :int) when is_integer(value), do: {:ok, value}
   defp parse_value(_value, :int), do: {:error, "must be an integer"}
 
+  defp row_limit_errors(named_rows) do
+    for {name, rows} <- named_rows, length(rows) > @max_rows do
+      "#{name} exceeds maximum of #{@max_rows} rows"
+    end
+  end
+
   defp parse_value(value, :string) when is_binary(value) do
-    if String.contains?(value, <<0>>),
-      do: {:error, "must not contain a NUL byte"},
-      else: {:ok, value}
+    cond do
+      String.contains?(value, <<0>>) -> {:error, "must not contain a NUL byte"}
+      byte_size(value) > @max_field_bytes -> {:error, "exceeds maximum length"}
+      true -> {:ok, value}
+    end
   end
 
   defp parse_value(_value, :string), do: {:error, "must be a string"}
@@ -427,9 +536,77 @@ defmodule CosmoHost.Board do
 
   defp parse_value(_value, :time), do: {:error, "must be an ISO-8601 timestamp"}
 
-  # Stored as JSON text; the encoding escapes any NUL byte.
-  defp parse_value(%{} = value, :object), do: {:ok, Jason.encode!(value)}
+  # Stored as canonical JSON text (keys sorted at every level) so equal
+  # objects compare equal regardless of input key order; non-encodable
+  # values are invalid, never a raise.
+  defp parse_value(%{} = value, :object) do
+    case canonical_json(value) do
+      {:ok, encoded} when byte_size(encoded) <= @max_field_bytes -> {:ok, encoded}
+      {:ok, _encoded} -> {:error, "exceeds maximum length"}
+      :error -> {:error, "must be a JSON-encodable object"}
+    end
+  end
+
   defp parse_value(_value, :object), do: {:error, "must be an object"}
+
+  defp canonical_json(value) do
+    case canonical(value) do
+      {:ok, canonical_value} ->
+        case Jason.encode(canonical_value) do
+          {:ok, encoded} -> {:ok, encoded}
+          {:error, _} -> :error
+        end
+
+      :error ->
+        :error
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp canonical(%{} = map) do
+    pairs =
+      Enum.map(map, fn {key, value} -> {to_string(key), value} end)
+
+    if length(pairs) != length(Enum.uniq_by(pairs, &elem(&1, 0))) do
+      :error
+    else
+      pairs
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.reduce_while({:ok, []}, fn {key, value}, {:ok, acc} ->
+        case canonical(value) do
+          {:ok, canonical_value} -> {:cont, {:ok, [{key, canonical_value} | acc]}}
+          :error -> {:halt, :error}
+        end
+      end)
+      |> case do
+        {:ok, reversed} -> {:ok, Jason.OrderedObject.new(Enum.reverse(reversed))}
+        :error -> :error
+      end
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp canonical(list) when is_list(list) do
+    Enum.reduce_while(list, {:ok, []}, fn value, {:ok, acc} ->
+      case canonical(value) do
+        {:ok, canonical_value} -> {:cont, {:ok, [canonical_value | acc]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+      :error -> :error
+    end
+  end
+
+  defp canonical(value) when is_binary(value) or is_integer(value) or is_float(value),
+    do: {:ok, value}
+
+  defp canonical(value) when is_boolean(value) or is_nil(value), do: {:ok, value}
+  defp canonical(value) when is_atom(value), do: {:ok, Atom.to_string(value)}
+  defp canonical(_value), do: :error
 
   defp parse_value(value, {:enum, allowed}) do
     if value in allowed,

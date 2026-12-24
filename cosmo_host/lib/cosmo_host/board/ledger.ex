@@ -104,6 +104,8 @@ defmodule CosmoHost.Board.Ledger do
   def where(kind, field, value) when field in [:id, :task_id] and is_integer(value),
     do: select(kind, {field, value})
 
+  def where(_kind, _field, _value), do: {:error, :invalid_input}
+
   @doc "Insert rows, replacing any with the same id."
   @spec put(kind(), [map()]) :: :ok | {:error, term()}
   def put(_kind, []), do: :ok
@@ -127,6 +129,14 @@ defmodule CosmoHost.Board.Ledger do
   def delete(_kind, []), do: :ok
 
   def delete(kind, ids) do
+    if not Enum.all?(ids, &is_integer/1) do
+      {:error, :invalid_input}
+    else
+      delete_checked(kind, ids)
+    end
+  end
+
+  defp delete_checked(kind, ids) do
     if enabled?() do
       {table, _columns} = Map.fetch!(@tables, kind)
 
@@ -193,8 +203,13 @@ defmodule CosmoHost.Board.Ledger do
         {:ok, pages |> Enum.reverse() |> Enum.concat()}
 
       {:ok, rows} ->
-        decoded = Enum.map(rows, &decode(columns, &1))
-        select_page(kind, filter, List.last(decoded).id, [decoded | pages])
+        case decode_rows(columns, rows) do
+          {:ok, decoded} ->
+            select_page(kind, filter, List.last(decoded).id, [decoded | pages])
+
+          {:error, _} = error ->
+            error
+        end
 
       {:error, _} = error ->
         error
@@ -227,11 +242,24 @@ defmodule CosmoHost.Board.Ledger do
   defp lit(nil), do: "NULL"
   defp lit(value) when is_integer(value), do: Integer.to_string(value)
 
+  # The plane's HTTP surface takes a single SQL string (no bound
+  # parameters), so literals are the only path: Plane.esc/1 doubles
+  # backslashes and backslash-escapes single quotes (the Databend
+  # dialect's escape convention, pinned by the kernel driver's tests
+  # in certifier_test.exs). Control bytes other than tab/LF/CR and NUL
+  # are refused rather than interpolated raw.
   defp lit(value) when is_binary(value) do
-    case :binary.match(value, <<0>>) do
-      :nomatch -> ["'", Plane.esc(value), "'"]
-      _ -> throw(:invalid_input)
+    if :binary.match(value, <<0>>) == :nomatch and not control_bytes?(value) do
+      ["'", Plane.esc(value), "'"]
+    else
+      throw(:invalid_input)
     end
+  end
+
+  defp control_bytes?(value) do
+    value
+    |> :binary.bin_to_list()
+    |> Enum.any?(fn b -> (b < 32 and b not in [9, 10, 13]) or b == 127 end)
   end
 
   defp lit(_value), do: throw(:invalid_input)
@@ -242,20 +270,61 @@ defmodule CosmoHost.Board.Ledger do
   defp column(:position), do: "wave_position"
   defp column(field), do: Atom.to_string(field)
 
-  defp decode(columns, values) do
-    columns
-    |> Enum.zip(values)
-    |> Map.new(fn
-      {{field, :int}, value} when is_binary(value) -> {field, String.to_integer(value)}
-      {{field, _type}, value} -> {field, value}
+  defp decode_rows(columns, rows) do
+    Enum.reduce_while(rows, {:ok, []}, fn values, {:ok, acc} ->
+      case decode(columns, values) do
+        {:ok, row} -> {:cont, {:ok, [row | acc]}}
+        {:error, _} = error -> {:halt, error}
+      end
     end)
+    |> case do
+      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+      {:error, _} = error -> error
+    end
   end
+
+  defp decode(columns, values) when is_list(values) do
+    if length(values) != length(columns) do
+      {:error, :invalid_row}
+    else
+      columns
+      |> Enum.zip(values)
+      |> Enum.reduce_while({:ok, %{}}, fn
+        {{field, :int}, value}, {:ok, acc} ->
+          case decode_int(value) do
+            {:ok, int} -> {:cont, {:ok, Map.put(acc, field, int)}}
+            :error -> {:halt, {:error, {:invalid_integer, field, value}}}
+          end
+
+        {{field, _type}, value}, {:ok, acc} ->
+          {:cont, {:ok, Map.put(acc, field, value)}}
+      end)
+    end
+  end
+
+  defp decode(_columns, _values), do: {:error, :invalid_row}
+
+  defp decode_int(nil), do: {:ok, nil}
+  defp decode_int(value) when is_integer(value), do: {:ok, value}
+
+  defp decode_int(value) when is_float(value) and value == trunc(value),
+    do: {:ok, trunc(value)}
+
+  defp decode_int(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {int, ""} -> {:ok, int}
+      _ -> :error
+    end
+  end
+
+  defp decode_int(_value), do: :error
 
   defp each_ok(items, fun) do
     Enum.reduce_while(items, :ok, fn item, :ok ->
       case fun.(item) do
         :ok -> {:cont, :ok}
         {:error, _} = error -> {:halt, error}
+        other -> {:halt, {:error, {:unexpected_result, other}}}
       end
     end)
   end

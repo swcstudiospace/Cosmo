@@ -29,6 +29,16 @@ defmodule CosmoHost.Board.LogicTest do
                Logic.parse_wave_transition("Wave 3 — Migrate config: v1 → v2: running → blocked")
     end
 
+    test "a single trailing line terminator still parses (JS $ parity, F-8)" do
+      for suffix <- ["\n", "\r\n", "\r", "\u2028", "\u2029"] do
+        assert %{wave_id: 42, to: "running"} =
+                 Logic.parse_wave_transition(
+                   "Wave 2 — Build the thing [#42]: pending → running" <> suffix
+                 ),
+               inspect(suffix)
+      end
+    end
+
     test "non-transition bodies do not parse" do
       assert Logic.parse_wave_transition("Wave 1 — just a note about → stuff") == nil
       assert Logic.parse_wave_transition("Task status set to BLOCKED") == nil

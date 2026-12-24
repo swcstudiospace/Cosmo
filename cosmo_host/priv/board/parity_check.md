@@ -59,7 +59,14 @@ Run on Texas against a real export. Record the results below and in the PR.
 5. Pass criteria: task counts equal; no `MISMATCH` line (or each one named
    with its cause); every task whose chain verified in step 2 prints
    `true`.
-6. Open `/console/board` and one `/console/board/:id` on the Texas
+6. SQL-literal round-trip (F-9): import an export whose entry bodies
+   contain single quotes and backslashes (the in-memory test payload
+   already carries one), read the task back, and confirm the bodies are
+   byte-identical. The plane HTTP surface takes one SQL string (no bound
+   parameters), so this is the real-dialect check for `Plane.esc/1`.
+   Also confirm a `CREATE TABLE`-denied role makes `ensure_tables/0`
+   return `{:error, _}` (F-1) rather than reporting success.
+7. Open `/console/board` and one `/console/board/:id` on the Texas
    loopback (operator session) and capture both for the PR.
 
 ## Rollback

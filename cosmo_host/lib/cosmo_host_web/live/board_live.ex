@@ -47,8 +47,18 @@ defmodule CosmoHostWeb.BoardLive do
     end
   end
 
+  # Display caps (F-7): import bounds rows/fields, and the page never
+  # renders an unbounded thread. Chain verification still covers all rows.
+  @display_limit 200
+  @task_limit 500
+
   @impl true
   def render(assigns) do
+    tasks = Enum.take(assigns.tasks || [], @task_limit)
+    waves = Enum.take(assigns.detail && assigns.detail.waves || [], @display_limit)
+    entries = Enum.take(assigns.detail && assigns.detail.entries || [], @display_limit)
+    assigns = assigns |> Map.put(:shown_tasks, tasks) |> Map.put(:shown_waves, waves) |> Map.put(:shown_entries, entries)
+
     ~H"""
     <h1>Board</h1>
     <p>Read-only mirror. The Agent Tasks Space remains the record.</p>
@@ -57,7 +67,7 @@ defmodule CosmoHostWeb.BoardLive do
 
     <section :if={!@detail && !@error}>
       <p :if={@tasks == []}>No tasks imported.</p>
-      <div :for={task <- @tasks} class="cx-node">
+      <div :for={task <- @shown_tasks} class="cx-node">
         <div class="cx-node-head">
           <.link patch={"/console/board/#{task.id}"}>#{task.id} {task.title}</.link>
           <span class="cx-badge">{task.status.status}</span>
@@ -75,7 +85,7 @@ defmodule CosmoHostWeb.BoardLive do
       <p id="chain-verdict">{chain_line(@detail.chain)}</p>
 
       <h3>Waves</h3>
-      <div :for={wave <- @detail.waves} class="cx-node">
+      <div :for={wave <- @shown_waves} class="cx-node">
         <div class="cx-node-head">
           <span>Wave {wave.position} — {wave.title}</span>
           <span class="cx-badge">{wave.status}</span>
@@ -84,7 +94,8 @@ defmodule CosmoHostWeb.BoardLive do
       </div>
 
       <h3>Thread</h3>
-      <div :for={entry <- @detail.entries} class="cx-node">
+      <p :if={length(@detail.entries) > @display_limit}>Showing first {@display_limit} of {length(@detail.entries)} thread entries.</p>
+      <div :for={entry <- @shown_entries} class="cx-node">
         <div class="cx-node-head">
           <span>#{entry.id} {entry.kind} · {entry.author}</span>
           <span :if={entry.tool_name}>{entry.tool_name} {entry.tool_status}</span>

@@ -173,6 +173,75 @@ defmodule CosmoHost.BoardParityTest do
     assert {:error, :not_found} = Board.verify_chain(99)
   end
 
+  test "a declared-but-missing genesis is a failure, not no-chain (F-2)" do
+    missing_id =
+      update_in(payload(), ["tasks"], fn [t | rest] ->
+        [%{t | "chainGenesisEntryId" => 999} | rest]
+      end)
+
+    assert {:ok, _} = Board.import_payload(missing_id)
+
+    assert {:ok, %{ok: false, reason: "head-mismatch"}} = Board.verify_chain(1)
+
+    deleted_genesis =
+      update_in(payload(), ["entries"], &Enum.reject(&1, fn e -> e["id"] == 3 end))
+
+    assert {:ok, _} = Board.import_payload(deleted_genesis)
+    assert {:ok, %{ok: false, reason: "head-mismatch"}} = Board.verify_chain(1)
+
+    hashless =
+      update_in(payload(), ["entries"], fn entries ->
+        Enum.map(entries, fn
+          %{"id" => 3} = e -> %{e | "prevHash" => nil, "entryHash" => nil}
+          e -> e
+        end)
+      end)
+
+    assert {:ok, _} = Board.import_payload(hashless)
+    assert {:ok, %{ok: false, reason: "head-mismatch"}} = Board.verify_chain(1)
+  end
+
+  test "an unparseable stored timestamp is an error tuple, not a crash (F-3)" do
+    assert {:ok, _} = Board.import_payload(payload())
+    {:ok, entries} = Board.Ledger.all(:entries)
+    bad = Enum.find(entries, &(&1.id == 4))
+    assert :ok = Board.Ledger.put(:entries, [%{bad | created_at: "not-a-time"}])
+    assert {:error, {:invalid_timestamp, "not-a-time"}} = Board.verify_chain(1)
+  end
+
+  test "trackerSync key order is canonicalised; non-encodable objects are invalid (F-6)" do
+    ordered =
+      update_in(payload(), ["tasks"], fn [t | rest] ->
+        [%{t | "trackerSync" => %{"b" => 1, "a" => %{"y" => 2, "x" => 1}}} | rest]
+      end)
+
+    reordered =
+      update_in(payload(), ["tasks"], fn [t | rest] ->
+        [%{t | "trackerSync" => %{"a" => %{"x" => 1, "y" => 2}, "b" => 1}} | rest]
+      end)
+
+    assert {:ok, _} = Board.import_payload(ordered)
+    assert {:ok, %{tasks: %{updated: 0, unchanged: 3}}} = Board.import_payload(reordered)
+
+    bad =
+      update_in(payload(), ["tasks"], fn [t | rest] ->
+        [%{t | "trackerSync" => %{"x" => {:not, :encodable}}} | rest]
+      end)
+
+    assert {:error, {:invalid, messages}} = Board.import_payload(bad)
+    assert Enum.join(messages, "\n") =~ "trackerSync must be a JSON-encodable object"
+  end
+
+  test "oversized fields are rejected whole (F-7)" do
+    bad =
+      update_in(payload(), ["entries"], fn [e | rest] ->
+        [%{e | "body" => String.duplicate("x", 1_000_001)} | rest]
+      end)
+
+    assert {:error, {:invalid, messages}} = Board.import_payload(bad)
+    assert Enum.join(messages, "\n") =~ "body exceeds maximum length"
+  end
+
   test "tampering fails verification" do
     tamper = fn id, field, value ->
       update_in(payload(), ["entries"], fn entries ->
