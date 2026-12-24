@@ -29,6 +29,35 @@ reaches later sessions; this includes the writes of a review session, which
 stays open until answered. `lead_brief` and `ult_ship_assess` ask first and run
 only for a primary session, like the reads they compose.
 
+## Workspace and shell tools
+
+Set `COSMO_AGENT_WORKSPACE` (or `:agent_workspace`) to a directory to give
+sessions file and shell tools inside it. Unset, or set to `/`, they are absent.
+
+`workspace_read`, `workspace_list` and `workspace_search` run unasked.
+`workspace_read` shows numbered lines and the file's sha256 (files up to
+256 KiB, 2,000 lines by default). Paths are relative to the workspace; `..` and
+symlinks are refused, and search skips `.git`, binaries and files over 1 MiB.
+
+`workspace_edit` and `workspace_write` wait for the operator. An edit is
+`[start, end, text]` with 1-based inclusive lines (`end = start - 1` inserts),
+and may only touch lines the session was shown for that hash, as decided by the
+kernel's edit check. The file must still have that hash; it is replaced by
+rename and keeps its mode. `workspace_write` creates a file (`hash: "absent"`)
+or replaces one that was read whole. Writes under `.git` are refused. After a
+change or a session restart, read the file again.
+
+`shell` and `job_start` also wait for the operator, and exist only when `bwrap`
+(`:agent_bwrap`, else found on `PATH`) can build the jail: the workspace bound
+read-write, `/usr` read-only, an empty `/tmp`, no network, a cleared
+environment. There is no unsandboxed fallback. `shell` waits for the command
+(2 minutes by default, at most 10). `job_start` runs it in the background (1
+hour by default, at most 24); `job_wait` returns its status and unread output,
+`job_kill` ends it. A session runs at most 8 commands, and each stream keeps its
+last 256 KiB, saying how much was dropped. When a background job ends on its
+own, the session receives its exit status and output tail as a new input. Jobs
+die with a crashed session, a finished child's turn, or the host.
+
 ## Restarts
 
 Sessions are temporary processes. A crashed one is revived from its journal

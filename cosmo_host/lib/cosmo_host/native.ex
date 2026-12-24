@@ -54,6 +54,23 @@ defmodule CosmoHost.Native do
           {boolean(), cycle(), String.t(), non_neg_integer() | nil, boolean()}
   def cycle_step(_cycle, _event), do: :erlang.nif_error(:nif_not_loaded)
 
+  @doc """
+  The kernel's edit check on a file of `total` lines: may the `edits` be applied
+  when the runs of lines in `shown` were shown? Lines count from 0 and each
+  `{first, past_last}` leaves its end out; `first == past_last` inserts. A
+  refusal is `{reason, edit, line}`, both counted from 0.
+  """
+  @spec edit_check(
+          non_neg_integer(),
+          [{non_neg_integer(), non_neg_integer()}],
+          [{non_neg_integer(), non_neg_integer()}]
+        ) ::
+          {:ok, :accepted}
+          | {:error,
+             {:no_edits | :too_many | :out_of_range | :unseen_lines | :overlap, non_neg_integer(),
+              non_neg_integer()}}
+  def edit_check(_total, _shown, _edits), do: :erlang.nif_error(:nif_not_loaded)
+
   @typedoc "One turn of the proved turn kernel, held and locked by the native side."
   @opaque turn :: reference()
 

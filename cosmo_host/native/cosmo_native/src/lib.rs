@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use cosmo_kernel::cycle::{Cycle, Event};
 use cosmo_kernel::phase;
 use cosmo_kernel::protocol::{Answer, Session};
+use cosmo_kernel::turn::edit::{self, Span, Verdict, Why};
 use rustler::{
     Atom, Binary, Env, Error, NewBinary, NifResult, NifTaggedEnum, Resource, ResourceArc, Term,
 };
@@ -21,6 +22,12 @@ mod atoms {
         reply,
         echo,
         fatal,
+        accepted,
+        no_edits,
+        too_many,
+        out_of_range,
+        unseen_lines,
+        overlap,
     }
 }
 
@@ -61,6 +68,35 @@ fn turn_frame<'a>(
         ),
         Answer::Echo => (atoms::echo(), vec![payload]),
         Answer::Fatal(frame) => (atoms::fatal(), vec![binary(env, &frame)]),
+    }
+}
+
+/// The kernel's edit check: may these parts of a file of `total` lines be changed, given the runs
+/// of lines that were shown? Lines count from 0 and every `(start, end)` leaves its end out. A
+/// refusal names why, the part and the line, both from 0.
+#[rustler::nif(schedule = "DirtyCpu")]
+fn edit_check(
+    total: u64,
+    shown: Vec<(u64, u64)>,
+    edits: Vec<(u64, u64)>,
+) -> Result<Atom, (Atom, usize, u64)> {
+    let spans = |runs: Vec<(u64, u64)>| -> Vec<Span> {
+        runs.into_iter()
+            .map(|(start, end)| Span { start, end })
+            .collect()
+    };
+    match edit::check(total, &spans(shown), &spans(edits)) {
+        Verdict::Accepted => Ok(atoms::accepted()),
+        Verdict::Refused { why, edit, line } => {
+            let why = match why {
+                Why::NoEdits => atoms::no_edits(),
+                Why::TooMany => atoms::too_many(),
+                Why::OutOfRange => atoms::out_of_range(),
+                Why::Unseen => atoms::unseen_lines(),
+                Why::Overlap => atoms::overlap(),
+            };
+            Err((why, edit, line))
+        }
     }
 }
 

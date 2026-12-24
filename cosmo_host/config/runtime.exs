@@ -43,6 +43,13 @@ if allow = System.get_env("COSMO_CONNECTOR_ALLOW") do
   config :cosmo_host, CosmoHost.ConnectorSurface, allow_tools: tools
 end
 
+# The directory the agent's file and shell tools work in. Unset, they are absent.
+if config_env() != :test do
+  if workspace = System.get_env("COSMO_AGENT_WORKSPACE") do
+    config :cosmo_host, :agent_workspace, workspace
+  end
+end
+
 if config_env() == :dev do
   # No secret in the repository: SECRET_KEY_BASE, else random per boot.
   config :cosmo_host, CosmoHostWeb.Endpoint,
