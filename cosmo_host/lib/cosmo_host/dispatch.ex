@@ -20,7 +20,7 @@ defmodule CosmoHost.Dispatch do
       `KANBANOS_BRIDGE`, subject `kb.event.<dispatch_id>` — the
       stream the production bridge on the Muse VM consumes from
       (ack-after-persist, in order), via
-      `CosmoHost.Continuum.Flow.publish_bridge_event/2`.
+      `CosmoHost.Continuum.Flow.publish_bridge_event/3`.
 
   The dispatch is asynchronous store-and-forward: origination
   returns the receipt immediately and never waits for a seat.
@@ -183,7 +183,15 @@ defmodule CosmoHost.Dispatch do
 
       row["status"] == "QUEUED" and
           (row["stage"] == @publish_unconfirmed or fix == :unconfirmed) ->
-        republish(row)
+        case guarded(fn -> recorded_events(id) end) do
+          # The intent was never recorded, so nothing was sent: originate it again.
+          :incomplete ->
+            abandon(row)
+            originate_fresh(seat, task, idem, row)
+
+          recorded ->
+            republish(row, recorded)
+        end
 
       true ->
         note(
@@ -259,7 +267,9 @@ defmodule CosmoHost.Dispatch do
         "reason" => reason,
         "board_ref" => "",
         "status" => "QUEUED",
-        "stage" => "queued",
+        # Until both publishes are known to have arrived, so that a row whose
+        # outcome is never marked stays recoverable by a retry.
+        "stage" => @publish_unconfirmed,
         "claimed_by" => "",
         "version" => 1,
         "created_at" => ts,
@@ -286,6 +296,7 @@ defmodule CosmoHost.Dispatch do
 
       case record_and_publish(record, intent) do
         {:ok, events} ->
+          mark(dispatch_id, :published)
           note("ok", "originated #{dispatch_id} for seat #{seat}", correlation)
 
           {:ok,
@@ -327,6 +338,8 @@ defmodule CosmoHost.Dispatch do
     queued = %{"status" => "QUEUED", "stage" => "queued", "version" => 1}
 
     with :ok <- guarded(fn -> persist_dispatch(record) end),
+         # The rewritten row supersedes a mark still pending from an earlier attempt.
+         :ok <- forget(dispatch_id),
          {:ok, stage_event} <- emit_event(dispatch_id, "job.stage", "bridge", queued) do
       case emit_event(dispatch_id, "dispatch.intent", @caller, intent) do
         {:ok, intent_event} -> {:ok, [stage_event, intent_event]}
@@ -353,11 +366,10 @@ defmodule CosmoHost.Dispatch do
 
   # Publishes the recorded events again. The row already counts against the
   # bounds, and no failure here says anything about the earlier attempt.
-  defp republish(%{"dispatch_id" => id, "correlation_id" => correlation} = row) do
-    with {:ok, messages} <- guarded(fn -> recorded_events(id) end),
+  defp republish(%{"dispatch_id" => id, "correlation_id" => correlation} = row, recorded) do
+    with {:ok, messages} <- recorded,
          {:ok, events} <- publish_all(messages) do
-      forget(id)
-      log_unmarked(id, mark_row(id, :published))
+      mark(id, :published)
       note("republished", "published #{id} again", correlation)
 
       {:ok, Map.merge(duplicate_receipt(row), %{"stage" => "queued", "events" => events})}
@@ -378,8 +390,8 @@ defmodule CosmoHost.Dispatch do
     classes = Enum.map_join(@event_classes, ",", &lit/1)
 
     sql =
-      "SELECT seq, class, author, payload, ts FROM events " <>
-        "WHERE dispatch_id = #{lit(dispatch_id)} AND class IN (#{classes}) ORDER BY seq"
+      "SELECT seq, event_class, author, payload, ts FROM events " <>
+        "WHERE dispatch_id = #{lit(dispatch_id)} AND event_class IN (#{classes}) ORDER BY seq"
 
     with {:ok, rows} <- Ledger.query(sql) do
       latest =
@@ -397,7 +409,7 @@ defmodule CosmoHost.Dispatch do
 
       case Enum.map(@event_classes, &latest[&1]) do
         [%{}, %{}] = messages -> {:ok, messages}
-        _ -> {:error, "the recorded events are incomplete"}
+        _ -> :incomplete
       end
     end
   end
@@ -462,8 +474,6 @@ defmodule CosmoHost.Dispatch do
       "updated_at = #{lit(ts)}, completed_at = #{lit(ts)}, " <>
       "summary = 'origination failed: the work order was not published'"
   end
-
-  defp log_unmarked(_dispatch_id, :ok), do: :ok
 
   defp log_unmarked(dispatch_id, {:error, reason}) do
     Logger.warning(

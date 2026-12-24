@@ -18,11 +18,18 @@ defmodule CosmoHost.DispatchOriginationTest do
     @impl true
     def call(conn, {rows, events}) do
       {:ok, body, conn} = Plug.Conn.read_body(conn)
-      data = answer(Jason.decode!(body)["sql"], rows, events)
+      sql = Jason.decode!(body)["sql"]
 
-      conn
-      |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, Jason.encode!(%{"state" => "Succeeded", "data" => data}))
+      if String.starts_with?(sql, "UPDATE") and
+           Application.get_env(:cosmo_host, :test_reject_marks, false) do
+        Plug.Conn.send_resp(conn, 400, "rejected")
+      else
+        data = answer(sql, rows, events)
+
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(%{"state" => "Succeeded", "data" => data}))
+      end
     end
 
     defp answer("SELECT count() FROM dispatches WHERE status" <> _, rows, _),
@@ -81,7 +88,7 @@ defmodule CosmoHost.DispatchOriginationTest do
       []
     end
 
-    defp answer("SELECT seq, class" <> _ = sql, _rows, events),
+    defp answer("SELECT seq, event_class" <> _ = sql, _rows, events),
       do: for({id, row} <- Agent.get(events, & &1), String.contains?(sql, "'#{id}'"), do: row)
 
     defp answer(_sql, _rows, _events), do: []
@@ -203,6 +210,23 @@ defmodule CosmoHost.DispatchOriginationTest do
     assert %{status: "FAILED"} = Enum.find(Agent.get(rows, & &1), &(&1.key == "broken"))
   end
 
+  test "a mark still pending does not fail the row once it is originated again",
+       %{rows: rows} do
+    on_exit(fn -> Application.delete_env(:cosmo_host, :test_reject_marks) end)
+    Application.put_env(:cosmo_host, :test_reject_marks, true)
+    Flow.answer({:error, :flow_unavailable})
+    assert {:error, "dispatch: " <> _} = Dispatch.originate("haiku", "the work", "stale")
+
+    Flow.answer({:ok, 1})
+
+    assert {:ok, %{"duplicate_suppressed" => false}} =
+             Dispatch.originate("haiku", "the work", "stale")
+
+    Application.delete_env(:cosmo_host, :test_reject_marks)
+    assert {:ok, _} = Dispatch.originate("haiku", "other work", "next")
+    assert %{status: "QUEUED"} = Enum.find(Agent.get(rows, & &1), &(&1.key == "stale"))
+  end
+
   test "an unknown publish outcome keeps its slot and a retry publishes the same events",
        %{rows: rows} do
     test = self()
@@ -228,5 +252,17 @@ defmodule CosmoHost.DispatchOriginationTest do
 
     assert_received {:published, ^msg_id, ^sent}
     assert [%{id: ^id, status: "QUEUED", stage: "queued"}] = Agent.get(rows, & &1)
+  end
+
+  # A mark the ledger refused and a restart forgot leaves exactly this row.
+  test "a row whose intent was never recorded is originated again", %{rows: rows} do
+    Agent.update(rows, fn _ ->
+      [%{id: "dsp-lost", key: "gone", status: "QUEUED", stage: "publish_unconfirmed"}]
+    end)
+
+    assert {:ok, %{"dispatch_id" => "dsp-lost", "duplicate_suppressed" => false}} =
+             Dispatch.originate("haiku", "the work", "gone")
+
+    assert [%{id: "dsp-lost", status: "QUEUED", stage: "queued"}] = Agent.get(rows, & &1)
   end
 end
