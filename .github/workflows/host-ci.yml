@@ -64,3 +64,6 @@ jobs:
       - name: cargo test
         working-directory: cosmo_host/native/cosmo_native
         run: cargo test
+      - name: cargo test (kernel twin)
+        working-directory: cosmo_host/native/cosmo_kernel
+        run: cargo test

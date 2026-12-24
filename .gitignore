@@ -72,3 +72,10 @@ cosmo_host/native/**/target/
 # Personal Bazel overrides live in $HOME/.bazelrc (docs/bazel.md); a workspace
 # user.bazelrc is never imported and must never be committed.
 user.bazelrc
+
+# Rattle kernel (kernel/): fetched Rattle source, Bazel output links and per-host settings.
+kernel/.rattle
+kernel/.rattle-partial.*
+kernel/bazel-*
+kernel/local/
+kernel/user.bazelrc

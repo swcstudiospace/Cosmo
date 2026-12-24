@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# The kernel port: 4-byte big-endian length frames of JSON on standard input and output.
+rattle_binary(
+    name = "cosmo_kernel_port",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core/cycle:cosmo_cycle",
+        "//core/phase:cosmo_phase",
+        "//core/protocol:forge_protocol",
+        "@rattle//library/std",
+    ],
+)

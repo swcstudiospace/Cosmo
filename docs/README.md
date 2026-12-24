@@ -46,6 +46,8 @@ tests/commands before relying on them:
   skill pack, how it is regenerated and read.
 - [Supercompute integration](supercompute-integration.md) — the
   foundations source repo and how Cosmo consumes it.
+- [Rattle kernel](kernel.md) — the proved Rattle kernel, its Rust
+  twin and how CI compares them.
 - [Operations](operations.md) — the Texas production runbook:
   launch, health, stop-before-pull, relaunch, rollback, Realm
   pre-flight.

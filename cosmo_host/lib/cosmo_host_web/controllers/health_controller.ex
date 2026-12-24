@@ -14,7 +14,7 @@ defmodule CosmoHostWeb.HealthController do
   end
 
   defp native_status do
-    if CosmoHost.Native.echo(:loaded) == :loaded, do: "loaded", else: "error"
+    if is_binary(CosmoHost.Native.kernel_version()), do: "loaded", else: "error"
   rescue
     _ -> "not_loaded"
   end

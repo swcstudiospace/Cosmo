@@ -30,11 +30,13 @@ detail lives in the linked documents; historical record lives in
 | Native core | Rust crate `cosmo_native` (`cosmo_host/native/cosmo_native/`), loaded via Rustler as `CosmoHost.Native` |
 | Version | `0.1.0` (reported by `GET /health`) |
 
-NIF discipline (`CosmoHost.Native`): NIFs are pure, bounded and fast,
-or they run on a dirty scheduler; Rust panics are contained at the
-boundary and returned as error terms; every NIF has a pure-Elixir
-reference implementation in `CosmoHost.NativeRef`, and an equivalence
-test corpus proves the two agree.
+NIF discipline (`CosmoHost.Native`): every NIF is a pure, bounded step
+of the Rust kernel twin (`native/cosmo_kernel`); malformed arguments
+raise `ArgumentError`, unknown names return error tuples, and Rust
+panics are contained at the boundary. `machine.ex` takes its phase
+transitions from this kernel, and CI proves the twin agrees with the
+proved Rattle kernel on the same conformance files (see
+[Rattle kernel](kernel.md)).
 
 The supervision tree (`CosmoHost.Application`) starts, in order:
 web telemetry, DNS cluster, PubSub, `CosmoHost.LoadWorker`, the
