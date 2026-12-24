@@ -12,7 +12,8 @@ defmodule CosmoHost.Agent.Tools do
           turn: pos_integer(),
           principal: String.t(),
           kind: String.t(),
-          depth: non_neg_integer()
+          depth: non_neg_integer(),
+          tools: [String.t()]
         }
 
   @type tool :: %{

@@ -702,7 +702,8 @@ defmodule CosmoHost.Agent.Session do
       turn: state.turn.n,
       principal: state.owner,
       kind: state.kind,
-      depth: state.depth
+      depth: state.depth,
+      tools: Enum.map(state.tools, & &1.name)
     }
 
     task =
