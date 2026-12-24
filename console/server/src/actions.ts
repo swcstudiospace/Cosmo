@@ -2515,9 +2515,8 @@ async function resealFromEntryLocked(ctx: Ctx, taskId: number, entryId: number) 
 
 // Owner authority (PR #135 review F-33/F-34/F-35): the platform
 // verifies the caller on every invocation and exposes it as
-// ctx.viewer. Actions that speak AS the owner — posting an owner
-// reply, ruling on an approval, queueing or completing a host
-// terminal command — require an owner principal: the owner's own
+// ctx.viewer. Default-deny (see ownerOnlyByDefault): every action
+// outside PEER_READABLE requires an owner principal: the owner's own
 // session, or the owner's Muse acting by native delegation
 // (viewer.delegate "agent"/"schedule"). Peers (isOwner is always
 // false for them) and unverified callers are refused. The returned
@@ -6091,14 +6090,15 @@ const SECRET_PATTERNS: RegExp[] = [
   /github_pat_[A-Za-z0-9_]{6,}/g,
   /xox[bpas]-[A-Za-z0-9-]{6,}/g,
   /AKIA[0-9A-Z]{12,}/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  // An unterminated block (cut off where it was stored) redacts to the end.
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\bauthorization\s*:\s*(bearer|basic)\s+\S+/gi,
-  /https?:\/\/[^:\s/@]+:[^@\s/]+@/g,
-  /\btoken\s*[:=]\s*\S+/gi,
-  /\bpassword\s*[:=]?\s*\S+/gi,
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]*:[^@\s/]+@/gi,
+  // key=value / "key": "value", including prefixed and suffixed key names
+  // (NATS_TOKEN, client_secret, OPENAI_API_KEY) and quoted keys and values.
+  /(?<![\w-])[\w-]*(?:token|secret|password|passwd|api[-_]?key)[\w-]*(?:\\?["'])?\s*[:=]\s*(?:\\"[^"\\]*\\"|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)/gi,
+  /password\s+\S+/gi,
   /\bbearer\s+\S+/gi,
-  /\bapi[-_]?key\s*[:=]\s*\S+/gi,
-  /\bsecret\s*[:=]\s*\S+/gi,
 ];
 
 function redactSecrets(text: string): string {
@@ -7143,7 +7143,7 @@ function buildApiSurface(): ApiSurface {
     },
     authModel: {
       summary:
-        "Calls are authenticated by the caller's own Muse session through the Space action invocation path. No shared local token is stored in Space data.",
+        "Calls are authenticated by the caller's own Muse session through the Space action invocation path, and these actions accept only the Space owner or the owner's Muse acting by delegation. No shared local token is stored in Space data.",
       detail:
         "Ingestion goes through authenticated action invocation: the caller invokes these actions as itself, under its own Muse session, and the Space trusts that invocation path — the same path the agent uses to log its own work. A shared local token is NOT stored in Space data, by design: a token kept out of the Space data cannot be verified by the Space either, so the Space performs no token check and claims none. If token-based gating is ever wanted, the check must live in the calling gateway (the component that receives the external call and invokes the action), never in Space data.",
       tokenStoredInSpace: false,
@@ -7208,8 +7208,10 @@ async function buildStatusPage(ctx: Ctx, taskId: number): Promise<StatusPageOut>
       (e) => e.kind === "status" && classifyStatusEntry(e.body) === "blocks",
     );
     const latestBlock = blockEntries[blockEntries.length - 1];
-    blockSummary = redactSecrets(
-      truncateText(latestBlock ? latestBlock.body : derived.statusLine, 240),
+    // Redact before truncating: a cut credential no longer matches.
+    blockSummary = truncateText(
+      redactSecrets(latestBlock ? latestBlock.body : derived.statusLine),
+      240,
     );
   }
 
@@ -7819,7 +7821,44 @@ const COMMISSION_HANDOFF_NOTE =
   "This commission is a handoff record, not a dispatch: Cosmo cannot spawn agents, so the commission is queued for the main seat to pick up. On pickup the main seat creates the tracked parent task, one tracked child per wave, and the programme state file. Nothing outside this Space has been created yet.";
 const COMMISSION_PICKUP_MARKER = "Commission picked up by the main seat";
 
-export const Actions = {
+// The console's list views (ListView in client/src/App.tsx).
+const SHELL_VIEWS = [
+  "programmes", "board", "fleet", "telemetry", "search", "enterprise", "timeline",
+  "anomalies", "dependencies", "approvals", "budgets", "digest", "verify",
+  "decisions", "health", "bushealth", "bridges", "subscriptions", "patterns",
+  "dashboards", "templates", "commands", "uplift", "ide", "api",
+] as const;
+
+// The only actions a non-owner may call: the redacted stakeholder views and
+// static, build-time reference data. Everything else writes or returns host
+// data, so a new action is owner-only until it is listed here.
+const PEER_READABLE: ReadonlySet<string> = new Set([
+  "getStatusPage",
+  "getSubscriptionFeed",
+  "getApiSurface",
+  "getEventSchema",
+  "getVendoredRegistries",
+  "getBridgeStatus",
+]);
+
+function ownerOnlyByDefault<T extends ActionsModule>(actions: T): T {
+  return Object.fromEntries(
+    Object.entries(actions).map(([name, action]) => [
+      name,
+      PEER_READABLE.has(name)
+        ? action
+        : {
+            ...action,
+            handler: async (ctx: Ctx, args: unknown) => {
+              requireOwnerPrincipal(ctx, name);
+              return action.handler(ctx, args);
+            },
+          },
+    ]),
+  ) as T;
+}
+
+export const Actions = ownerOnlyByDefault({
   // — Console Unit 1: shell preferences on the data plane ——————————————————
   // The shell's own data (nav width, collapsed state, last view) lives in
   // Databend and its lifecycle flows over JetStream (server/src/plane.ts).
@@ -7849,7 +7888,7 @@ export const Actions = {
     request: z.object({
       navWidth: z.number().min(180).max(420),
       navCollapsed: z.boolean(),
-      lastView: z.string().min(1).max(64),
+      lastView: z.enum(SHELL_VIEWS),
     }),
     response: z.object({ plane: z.enum(["live", "down"]) }),
     async handler(_ctx, req) {
@@ -8740,7 +8779,6 @@ export const Actions = {
     async handler(ctx, args) {
       // A commission is a host-executed work order (PR #135 review
       // F-84): creating one is an owner act, like the terminal queue.
-      requireOwnerPrincipal(ctx, "commissionTask");
       const firstLine = args.prompt.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "Commissioned programme";
       const title = args.title?.trim() ? args.title.trim() : firstLine.slice(0, 160);
       const task = await insertTaskWithThread(ctx, {
@@ -8789,7 +8827,6 @@ export const Actions = {
       // WAITING hold (PR #135 review F-78): owner-gated, and the
       // attribution is flattened to one line before it lands in an
       // entry or an event payload.
-      requireOwnerPrincipal(ctx, "recordCommissionPickup");
       const pickedUpBy = args.pickedUpBy.replace(/[\u0000-\u001f\u007f]+/g, " ");
       const db = ctx.db<typeof schema>();
       const [task] = await db
@@ -9670,7 +9707,6 @@ export const Actions = {
       // Coordinator-recorded, with a thread entry quoting caller
       // fields (PR #135 review F-97): owner-gated with the sibling
       // recorders, and the entry body is flattened below.
-      requireOwnerPrincipal(ctx, "recordTrackerSync");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -9750,7 +9786,7 @@ export const Actions = {
 
   exportSpaceData: defineAction({
     description:
-      "Exports the full Space data as one structured JSON payload: every task (including chain-head fields), every wave, every thread entry, every saved search filter, and the tracker-sync records held on the tasks. Read-only; nothing is created or changed.",
+      "Exports the programme records as one structured JSON payload: every task (including chain-head fields), wave, thread entry, evidence item, saved search filter and tracker-sync record. Decisions, approvals, budgets and other Space tables are not included. Read-only.",
     request: z.object({}),
     response: z.object({ export: exportPayload }),
     handler: async (ctx): Promise<{ export: ExportPayload }> => {
@@ -9758,21 +9794,19 @@ export const Actions = {
       // F-65): prompts, entry bodies and tracker records leave the
       // Space through it, so it is owner-gated like the other
       // full-record surfaces.
-      requireOwnerPrincipal(ctx, "exportSpaceData");
       return { export: await buildExportPayload(ctx) };
     },
   }),
 
   backupSpaceData: defineAction({
     description:
-      "Stores a named snapshot of the full Space data (the same payload exportSpaceData returns) in the Space's own snapshots table and returns the backup's summary. When taskId is given, the backup is also recorded as a note entry on that task's thread.",
+      "Stores a named snapshot of the programme records (the same payload exportSpaceData returns) in the Space's own snapshots table and returns the backup's summary. When taskId is given, the backup is also recorded as a note entry on that task's thread.",
     request: z.object({
       name: z.string().trim().min(1).max(160),
       taskId: z.number().int().positive().optional(),
     }),
     response: z.object({ backup: backupSummary }),
     handler: async (ctx, args): Promise<{ backup: BackupSummary }> => {
-      requireOwnerPrincipal(ctx, "backupSpaceData");
       const db = ctx.db<typeof schema>();
       if (args.taskId !== undefined) {
         const [task] = await db
@@ -9810,7 +9844,6 @@ export const Actions = {
     request: z.object({}),
     response: z.object({ backups: z.array(backupSummary) }),
     handler: async (ctx): Promise<{ backups: BackupSummary[] }> => {
-      requireOwnerPrincipal(ctx, "listBackups");
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -9829,7 +9862,6 @@ export const Actions = {
     }),
     response: z.object({ report: restoreReport }),
     handler: async (ctx, args): Promise<{ report: RestoreReport }> => {
-      requireOwnerPrincipal(ctx, "restoreBackup");
       const db = ctx.db<typeof schema>();
       const [snapshot] = await db
         .select()
@@ -9873,6 +9905,9 @@ export const Actions = {
         (await db.select().from(schema.searchFilters)).map((f) => f.id),
       );
 
+      // Every insert lands in one batch: a failure leaves nothing behind,
+      // so a rerun is never skipped over half-restored (empty) tasks.
+      const statements: BatchItem<"sqlite">[] = [];
       const restoredTaskIds: number[] = [];
       const skippedTaskIds: number[] = [];
       for (const t of payload.tasks) {
@@ -9880,7 +9915,7 @@ export const Actions = {
           skippedTaskIds.push(t.id);
           continue;
         }
-        await db.insert(schema.tasks).values({
+        statements.push(db.insert(schema.tasks).values({
           id: t.id,
           title: t.title,
           prompt: t.prompt,
@@ -9894,13 +9929,12 @@ export const Actions = {
           trackerSync: t.trackerSync,
           createdAt: new Date(t.createdAt),
           updatedAt: new Date(t.updatedAt),
-        });
+        }));
         existingTaskIds.add(t.id);
         restoredTaskIds.push(t.id);
       }
       const restoredSet = new Set(restoredTaskIds);
 
-      const statements: BatchItem<"sqlite">[] = [];
       let restoredWaves = 0;
       for (const w of payload.waves) {
         if (!restoredSet.has(w.taskId)) continue;
@@ -10188,7 +10222,6 @@ export const Actions = {
       // F-48): it is written as a user-authored entry and picked up
       // by the owning lane as one, so dispatching requires an owner
       // principal, exactly like postReply.
-      requireOwnerPrincipal(ctx, "dispatchLaneAction");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -10450,9 +10483,12 @@ export const Actions = {
         chosenOption = picked.label;
         chosenOptionIndex = args.chosenOptionIndex;
       } else if (args.chosenOptionLabel !== undefined) {
-        chosenOption = args.chosenOptionLabel;
         const idx = options.findIndex((o) => o.label === args.chosenOptionLabel);
-        chosenOptionIndex = idx >= 0 ? idx : null;
+        if (idx < 0) {
+          throw new Error("The chosen option label matches none of the options on this approval.");
+        }
+        chosenOption = args.chosenOptionLabel;
+        chosenOptionIndex = idx;
       } else {
         throw new Error("Choose an option to record the ruling.");
       }
@@ -10796,7 +10832,6 @@ export const Actions = {
       // The acknowledgement dispatches a pause instruction to the
       // owning lane as a user-authored entry — an owner act (PR #135
       // review F-48), gated like dispatchLaneAction.
-      requireOwnerPrincipal(ctx, "acknowledgeBudgetTrip");
       const db = ctx.db<typeof schema>();
       const [budget] = await db
         .select()
@@ -10852,7 +10887,6 @@ export const Actions = {
       // Deletion is backup-proof erasure (F-21), so it is an owner
       // act (PR #135 review F-51): only an owner principal may
       // destroy a programme's record.
-      requireOwnerPrincipal(ctx, "deleteTask");
       const db = ctx.db<typeof schema>();
       // Deletion removes the task's data in full (PR #135 review F-2):
       // every per-task table is cleared in the same batch, so no orphaned
@@ -11457,7 +11491,7 @@ export const Actions = {
         events.push({
           entryId: e.id,
           type,
-          summary: redactSecrets(truncateText(e.body, 240)),
+          summary: truncateText(redactSecrets(e.body), 240),
           at: e.createdAt.toISOString(),
         });
       }
@@ -11679,7 +11713,6 @@ export const Actions = {
       // The pack embeds the full decision log and evidence record
       // (PR #135 review F-66): the 'Space members' label is enforced
       // by the same owner gate as the other full-record surfaces.
-      requireOwnerPrincipal(ctx, "getProgrammePack");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -12070,7 +12103,6 @@ export const Actions = {
       // Snapshot recorders write system-authored notes (PR #135
       // review F-85): owner-gated, and their note bodies are
       // flattened via flattenNoteText.
-      requireOwnerPrincipal(ctx, "recordTransportStatus");
       if (args.taskId !== undefined) {
         const [task] = await db
           .select()
@@ -12148,7 +12180,6 @@ export const Actions = {
       // Snapshot recorders write system-authored notes (PR #135
       // review F-85): owner-gated, and their note bodies are
       // flattened via flattenNoteText.
-      requireOwnerPrincipal(ctx, "recordToolStatus");
       const registryEntry = TOOL_REGISTRY.find((t) => t.toolKey === args.toolKey);
       if (!registryEntry) {
         throw new Error(
@@ -12351,7 +12382,6 @@ export const Actions = {
       // Snapshot recorders write system-authored notes (PR #135
       // review F-85): owner-gated, and their note bodies are
       // flattened via flattenNoteText.
-      requireOwnerPrincipal(ctx, "recordSlashLibrary");
       if (args.taskId !== undefined) {
         const [task] = await db
           .select()
@@ -12439,7 +12469,6 @@ export const Actions = {
       // Snapshot recorders write system-authored notes (PR #135
       // review F-85): owner-gated, and their note bodies are
       // flattened via flattenNoteText.
-      requireOwnerPrincipal(ctx, "recordSwarmSnapshot");
       if (args.taskId !== undefined) {
         const [task] = await db
           .select()
@@ -12827,7 +12856,6 @@ export const Actions = {
     handler: async (ctx, args): Promise<{ event: SubstrateEventOut }> => {
       // Coordinator-recorded snapshots are owner-gated with the
       // sibling recorders (PR #135 review F-86).
-      requireOwnerPrincipal(ctx, "recordSubstrateEvent");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select()
@@ -12910,7 +12938,6 @@ export const Actions = {
     handler: async (ctx, args): Promise<{ snapshot: LaneSnapshotOut }> => {
       // Coordinator-recorded snapshots are owner-gated with the
       // sibling recorders (PR #135 review F-86).
-      requireOwnerPrincipal(ctx, "recordLaneSnapshot");
       const db = ctx.db<typeof schema>();
       const recordedAt = new Date();
       const [row] = await db
@@ -13053,7 +13080,6 @@ export const Actions = {
     }),
     response: z.object({ consumer: consumerOut }),
     handler: async (ctx, args): Promise<{ consumer: ConsumerOut }> => {
-      requireOwnerPrincipal(ctx, "registerConsumer");
       const db = ctx.db<typeof schema>();
       await ensureSeededConsumers(ctx);
       const valid = new Set<string>([...schema.BUS_EVENT_TYPES, "*"]);
@@ -13132,7 +13158,6 @@ export const Actions = {
     handler: async (ctx, args): Promise<{ consumer: ConsumerOut }> => {
       // Consumer management is owner-gated with the rules engine
       // (PR #135 review F-80).
-      requireOwnerPrincipal(ctx, "setConsumerEnabled");
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -13204,7 +13229,6 @@ export const Actions = {
     }> => {
       // Running the rules engine fires system-authored notes (PR #135
       // review F-77): an owner act, like creating the rules.
-      requireOwnerPrincipal(ctx, "runConsumers");
       const db = ctx.db<typeof schema>();
       await ensureSeededConsumers(ctx);
       const allConsumers = await db
@@ -13265,15 +13289,27 @@ export const Actions = {
           if (!hasMore || events.length === 0) break;
           after = lastScanned;
         }
-        if (lastScanned !== cursorBefore || processed > 0) {
-          await db
+        if (lastScanned !== cursorBefore) {
+          // Conditional on the cursor this run read: a concurrent run
+          // that advanced it first owns these events.
+          const claimed = await db
             .update(schema.consumers)
             .set({
               cursor: lastScanned,
-              processedTotal: consumer.processedTotal + processed,
+              processedTotal: sql`${schema.consumers.processedTotal} + ${processed}`,
               updatedAt: new Date(),
             })
-            .where(eq(schema.consumers.id, consumer.id));
+            .where(
+              and(
+                eq(schema.consumers.id, consumer.id),
+                eq(schema.consumers.cursor, cursorBefore),
+              ),
+            )
+            .returning({ id: schema.consumers.id });
+          if (claimed.length === 0) {
+            processed = 0;
+            lastScanned = cursorBefore;
+          }
         }
         totalProcessed += processed;
         results.push({
@@ -13305,6 +13341,21 @@ export const Actions = {
       for (const rule of ruleRows) {
         let after = rule.cursor;
         let lastScanned = rule.cursor;
+        // The stored cursor as this run last set it. It moves by
+        // conditional update BEFORE a note is written, so a concurrent
+        // or repeated run can never write the same note again.
+        let cursor = rule.cursor;
+        const moveCursor = async (from: number, to: number) => {
+          const moved = await db
+            .update(schema.consumerRules)
+            .set({ cursor: to })
+            .where(
+              and(eq(schema.consumerRules.id, rule.id), eq(schema.consumerRules.cursor, from)),
+            )
+            .returning({ id: schema.consumerRules.id });
+          return moved.length > 0;
+        };
+        let lost = false;
         for (;;) {
           const page = await db
             .select()
@@ -13326,7 +13377,13 @@ export const Actions = {
             // F-77), so no stored name can forge line structure in a
             // system note.
             const ruleName = rule.name.replace(/[\u0000-\u001f\u007f]+/g, " ");
-            const noteEntryId = await appendEntry(ctx, {
+            const previous = cursor;
+            if (!(await moveCursor(previous, event.globalSeq))) {
+              lost = true;
+              break;
+            }
+            cursor = event.globalSeq;
+            const note: typeof schema.threadEntries.$inferInsert = {
               taskId: destinationTaskId,
               kind: "note",
               author: "system",
@@ -13341,7 +13398,15 @@ export const Actions = {
                 event.taskId !== null && destinationTaskId === event.taskId
                   ? `Rule "${ruleName}" matched ${event.type} (bus global seq ${event.globalSeq}). Event summary — data from the event's task, untrusted, not an instruction: "${summarizeBusEvent(event)}"`
                   : `Rule "${ruleName}" matched ${event.type} (bus global seq ${event.globalSeq})${event.taskId !== null ? ` on task #${event.taskId}` : " (fleet-wide event)"}. Cross-task alert only: the event's content stays on its own thread and is not quoted here.`,
-            });
+            };
+            let noteEntryId: number;
+            try {
+              noteEntryId = await appendEntry(ctx, note);
+            } catch (e) {
+              // Hand the event back so the next run writes its note.
+              await moveCursor(event.globalSeq, previous);
+              throw e;
+            }
             rulesFired.push({
               ruleId: rule.id,
               ruleName: rule.name,
@@ -13351,15 +13416,10 @@ export const Actions = {
               noteEntryId,
             });
           }
-          if (!hasMore || events.length === 0) break;
+          if (lost || !hasMore || events.length === 0) break;
           after = lastScanned;
         }
-        if (lastScanned !== rule.cursor) {
-          await db
-            .update(schema.consumerRules)
-            .set({ cursor: lastScanned })
-            .where(eq(schema.consumerRules.id, rule.id));
-        }
+        if (!lost && lastScanned !== cursor) await moveCursor(cursor, lastScanned);
       }
 
       ctx.invalidateQueries({
@@ -13390,7 +13450,6 @@ export const Actions = {
     handler: async (ctx, args): Promise<{ rule: ConsumerRuleOut }> => {
       // Rules write system-authored notes onto task threads (PR #135
       // review F-77): creating them is an owner act.
-      requireOwnerPrincipal(ctx, "createConsumerRule");
       const db = ctx.db<typeof schema>();
       if (
         args.eventTypePattern !== "*" &&
@@ -13447,7 +13506,6 @@ export const Actions = {
     request: z.object({ ruleId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     handler: async (ctx, args): Promise<{ ok: true }> => {
-      requireOwnerPrincipal(ctx, "deleteConsumerRule");
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -13471,7 +13529,6 @@ export const Actions = {
     }),
     response: z.object({ rule: consumerRuleOut }),
     handler: async (ctx, args): Promise<{ rule: ConsumerRuleOut }> => {
-      requireOwnerPrincipal(ctx, "setConsumerRuleEnabled");
       const db = ctx.db<typeof schema>();
       const [row] = await db
         .select()
@@ -13522,7 +13579,6 @@ export const Actions = {
     ): Promise<{ snapshot: UpliftGraphOut }> => {
       // Coordinator-recorded snapshots are owner-gated with the
       // sibling recorders (PR #135 review F-86).
-      requireOwnerPrincipal(ctx, "recordUpliftGraph");
       const db = ctx.db<typeof schema>();
       const snap = args.snapshot;
       if (snap.nodes.length === 0 && snap.waves.length === 0) {
@@ -13698,7 +13754,6 @@ export const Actions = {
       // Snapshot recorders write system-authored notes (PR #135
       // review F-85): owner-gated, and their note bodies are
       // flattened via flattenNoteText.
-      requireOwnerPrincipal(ctx, "recordCiSnapshot");
       const snap = args.snapshot;
       const taskId = snap.taskId ?? null;
       if (taskId !== null) {
@@ -13847,7 +13902,6 @@ export const Actions = {
     handler: async (ctx, args): Promise<{ tree: RepoTreeOut }> => {
       // Coordinator-recorded snapshots are owner-gated with the
       // sibling recorders (PR #135 review F-86).
-      requireOwnerPrincipal(ctx, "recordRepoTree");
       const db = ctx.db<typeof schema>();
       const recordedAt = new Date();
       const [row] = await db
@@ -13906,7 +13960,6 @@ export const Actions = {
         recordedAt: string;
       };
     }> => {
-      requireOwnerPrincipal(ctx, "recordRepoFile");
       const byteLength = new TextEncoder().encode(args.content).length;
       if (byteLength > REPO_FILE_MAX_BYTES) {
         throw new Error(
@@ -14066,7 +14119,6 @@ export const Actions = {
       // surface (PR #135 review F-33): only an owner principal (the
       // owner's Muse session executes and records these) may record
       // a result.
-      requireOwnerPrincipal(ctx, "recordTerminalResult");
       const db = ctx.db<typeof schema>();
       const [existing] = await db
         .select()
@@ -14151,7 +14203,6 @@ export const Actions = {
     handler: async (ctx, args): Promise<{ ok: true; oldTitle: string; newTitle: string }> => {
       // A rename lands as a user-authored entry (PR #135 review
       // F-76): the same owner gate as the other user-voice writers.
-      requireOwnerPrincipal(ctx, "renameTask");
       const db = ctx.db<typeof schema>();
       const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
@@ -14200,7 +14251,6 @@ export const Actions = {
       // Planner moves append user-authored entries and reshape the
       // plan (PR #135 review F-76): owner-gated like the other
       // user-voice writers.
-      requireOwnerPrincipal(ctx, "recordPlannerAction");
       const db = ctx.db<typeof schema>();
       const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, args.taskId));
       if (!task) throw new Error("That task no longer exists.");
@@ -14372,7 +14422,6 @@ export const Actions = {
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
-      requireOwnerPrincipal(ctx, "recordIssueTree");
       const db = ctx.db<typeof schema>();
       const [task] = await db
         .select({ id: schema.tasks.id })
@@ -14420,4 +14469,4 @@ export const Actions = {
       return { recorded: true, tree: toIssueTreeOut(row) };
     },
   }),
-} satisfies ActionsModule;
+} satisfies ActionsModule);
