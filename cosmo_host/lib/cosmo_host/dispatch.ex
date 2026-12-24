@@ -664,16 +664,19 @@ defmodule CosmoHost.Dispatch do
         :ok ->
           doc = normalize_xml_declaration(stripped)
 
-          # fetch_file backstop: :xmerl_scan calls it for any external
-          # entity/DTD fetch and expects {:ok, binary} | {:error, reason};
-          # an error return exits the scan (caught below), and the prolog
-          # check above refuses external entities before that point, so
-          # external content is never fetched or silently expanded.
+          # fetch_fun backstop: :xmerl_scan calls it for any external
+          # entity/DTD fetch; returning {:error, state} refuses the
+          # fetch (the scan then fails closed, caught below), and the
+          # prolog check above refuses external entities before that
+          # point, so external content is never fetched or silently
+          # expanded. (The option is fetch_fun/2-arity — a fetch_file
+          # option does not exist in xmerl and makes initial_state/2
+          # fail on every scan.)
           {element, _rest} =
             :xmerl_scan.string(
               :binary.bin_to_list(doc),
               quiet: true,
-              fetch_file: fn _ -> {:error, :external_fetch_forbidden} end
+              fetch_fun: fn _uri, state -> {:error, state} end
             )
 
           {:ok, element}

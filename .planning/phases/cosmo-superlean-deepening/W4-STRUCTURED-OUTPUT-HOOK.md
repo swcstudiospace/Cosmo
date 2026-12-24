@@ -55,3 +55,9 @@ Updated for the envelope contract: `kept_tools_test.exs` (2 tests read `result` 
 - `cargo test --release` (native crate) → 1 passed
 - `mix format` applied to all touched files
 - Production was **not** relaunched and the main checkout was not touched (W7 owns the relaunch); all work happened in worktree `.wt/w4-output-hook` on branch `w4/structured-output-hook`.
+
+## Addendum — landing (2026-12-24)
+
+- While the PR was in CI, cosmo-true-form W2 PR1–PR3 all landed (#221 modules `OmegaHost→CosmoHost`, #223 NIF, #224 OTP app `:omega_host→:cosmo_host` + directory `omega_host/→cosmo_host/`). This branch was rebased over all three per the treaty; the W4 change is unchanged in scope, names/paths updated.
+- The Muse Code Actions review bot pushed five "ship: address muse review findings" commits in-branch (error sanitisation, unique per-invocation envelope ids, SafeText extraction, XXE hardening). Two of its changes were defective and were fixed in-branch by the executor: (1) it passed a non-existent `fetch_file` option to `:xmerl_scan.string/2`, which made `initial_state/2` fail on **every** scan (CI 344/355) — replaced with the valid `fetch_fun: fn _uri, state -> {:error, state} end`, which preserves the anti-XXE intent and is verified against OTP 29; (2) two of its added test assertions contradicted the envelope contract / Erlang semantics (top-level `plans` leak assertion; inf/nan floats, which Erlang cannot construct) — corrected to the contract they meant to pin. The gates fixture was also moved to the post-PR2 `native/cosmo_native` path so the cargo leg really runs.
+- Final local verification at the merged head: `mix test` → **358 passed, 0 failures** (OTP 29 / Elixir 1.20.5, Texas worktree).

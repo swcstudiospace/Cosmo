@@ -77,7 +77,8 @@ defmodule CosmoHost.KeptToolsTest do
     assert summary["result"]["selected"] == nil
     # envelope contract: result fields never leak to the top level
     refute Map.has_key?(summary, "selected")
-    assert is_list(summary["plans"])
+    refute Map.has_key?(summary, "plans")
+    assert is_list(summary["result"]["plans"])
     assert Enum.all?(summary["result"]["plans"], &(&1["allowlisted"] == false))
   end
 

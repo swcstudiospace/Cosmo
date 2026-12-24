@@ -84,7 +84,7 @@ defmodule CosmoHost.StructuredOutputTest do
       )
 
     File.mkdir_p!(Path.join(root, "test"))
-    File.mkdir_p!(Path.join(root, "native/omega_native/src"))
+    File.mkdir_p!(Path.join(root, "native/cosmo_native/src"))
 
     File.write!(Path.join(root, "mix.exs"), """
     defmodule W4Fixture.MixProject do
@@ -104,11 +104,11 @@ defmodule CosmoHost.StructuredOutputTest do
     """)
 
     File.write!(Path.join(root, "mix.lock"), "")
-    File.write!(Path.join(root, "native/omega_native/Cargo.lock"), "")
+    File.write!(Path.join(root, "native/cosmo_native/Cargo.lock"), "")
 
-    File.write!(Path.join(root, "native/omega_native/Cargo.toml"), """
+    File.write!(Path.join(root, "native/cosmo_native/Cargo.toml"), """
     [package]
-    name = "omega_native_w4_fixture"
+    name = "cosmo_native_w4_fixture"
     version = "0.1.0"
     edition = "2021"
 
@@ -117,7 +117,7 @@ defmodule CosmoHost.StructuredOutputTest do
     """)
 
     File.write!(
-      Path.join(root, "native/omega_native/src/lib.rs"),
+      Path.join(root, "native/cosmo_native/src/lib.rs"),
       "pub fn fixture() -> u32 { 4 }\n"
     )
 
