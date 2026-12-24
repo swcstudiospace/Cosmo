@@ -22,7 +22,7 @@ You need x86-64 Linux, Bazelisk, and a Rattle compiler built from the commit in
 ```sh
 cd kernel
 toolchain/fetch-rattle.sh                      # or RATTLE_SRC=/path/to/rattle-checkout
-toolchain/use-rattle.sh /path/to/rattle        # writes local/ and user.bazelrc
+toolchain/use-rattle.sh /path/to/rattle        # writes local/
 toolchain/test.sh                              # bazel test //..., under QEMU without AVX2
 bazel build //core/main:forge_core //core/kernel_port:cosmo_kernel_port
 ```

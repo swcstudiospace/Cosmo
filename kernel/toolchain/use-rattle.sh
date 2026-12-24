@@ -2,7 +2,7 @@
 # Origin: forge
 # Points the build at a compiler already on this host, such as a wrapper that runs it under QEMU.
 #   toolchain/use-rattle.sh /path/to/rattle
-# It must be built from the commit in toolchain/RATTLE_COMMIT. Writes local/ and user.bazelrc.
+# It must be built from the commit in toolchain/RATTLE_COMMIT. Writes local/.
 set -euo pipefail
 compiler="$(realpath "${1:?usage: toolchain/use-rattle.sh /path/to/rattle}")"
 [[ -x "$compiler" ]] || { echo "$compiler is not an executable" >&2; exit 1; }
@@ -21,4 +21,4 @@ sh_binary(
 BUILD
 printf '#!/usr/bin/env bash\n# Origin: forge\nexec %q "$@"\n' "$compiler" >local/rattle.sh
 chmod +x local/rattle.sh
-printf 'build --@rattle//bazel:rattle=@@//local:rattle\n' >user.bazelrc
+
