@@ -93,7 +93,6 @@ struct ClientState {
     pending: HashMap<String, PendingQuestion>,
     answered: HashSet<String>,
     models: Vec<String>,
-    transcript: Vec<RpcFrame>,
     input_error: Option<String>,
 }
 
@@ -275,20 +274,6 @@ impl OmpRpcClient {
                 }
             }
         }
-        let interesting = ["response", "prompt_result", "extension_ui_request", "agent_end", "notice", "session_settled", "ready"].contains(&ftype.as_str())
-            || (ftype == "message_end" && f.get("message").and_then(|m| m.get("role")).and_then(|x| x.as_str()) == Some("assistant"));
-        if interesting {
-            let mut st = self.state.lock().unwrap();
-            if ftype == "message_end" {
-                let m = f.get("message").cloned().unwrap_or(Value::Null);
-                st.transcript.push(json!({"type": "message_end", "role": "assistant", "model": m.get("model"), "provider": m.get("provider"), "text": text_of(&m).chars().take(2000).collect::<String>()}));
-            } else {
-                st.transcript.push(f.clone());
-            }
-            if st.transcript.len() > 500 {
-                st.transcript.remove(0);
-            }
-        }
         let key = if ftype == "prompt_result" {
             Some(format!("prompt_result:{}", f.get("id").and_then(|x| x.as_str()).unwrap_or("")))
         } else if ftype == "response" {
@@ -322,36 +307,6 @@ impl OmpRpcClient {
                 self.input_failed(msg.clone());
                 Err(msg)
             }
-        }
-    }
-
-    #[allow(dead_code)]
-    fn wait(&self, key: &str, timeout_ms: u64) -> Result<RpcFrame, String> {
-        let slot: WaiterSlot = Arc::new((Mutex::new(None), Condvar::new()));
-        self.state.lock().unwrap().waiters.insert(key.to_string(), slot.clone());
-        let (m, cv) = &*slot;
-        let mut g = m.lock().unwrap();
-        let deadline = if timeout_ms > 0 { Some(Instant::now() + Duration::from_millis(timeout_ms)) } else { None };
-        loop {
-            if let Some(r) = g.take() {
-                return match r {
-                    Ok(f) => Ok(f),
-                    Err(reason) => Err(format!("{}: {reason} while waiting for {key}", self.label)),
-                };
-            }
-            let wait = match deadline {
-                Some(d) => {
-                    let now = Instant::now();
-                    if now >= d {
-                        self.state.lock().unwrap().waiters.remove(key);
-                        return Err(format!("{}: timeout waiting for {key}", self.label));
-                    }
-                    d - now
-                }
-                None => Duration::from_millis(100),
-            };
-            let (g2, _) = cv.wait_timeout(g, wait).unwrap();
-            g = g2;
         }
     }
 
@@ -445,8 +400,9 @@ impl OmpRpcClient {
         self.wait_slot(&done_key, &done_slot, 0)
     }
 
-    /// Answer a live question. Throws StaleAnswerError for unknown / already answered / cancelled ids.
-    pub fn answer(&self, request_id: &str, input: &AnswerInput) -> Result<Value, StaleAnswerError> {
+    /// Answer a live question. Throws StaleAnswerError for unknown / already answered / cancelled ids, and a plain
+    /// error (the question stays pending) for a confirm that is not an explicit yes or no.
+    pub fn answer(&self, request_id: &str, input: &AnswerInput) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
         let q = {
             let st = self.state.lock().unwrap();
             st.pending.get(request_id).cloned()
@@ -462,7 +418,7 @@ impl OmpRpcClient {
                 } else {
                     "no such pending question"
                 };
-                return Err(StaleAnswerError::new(request_id, why));
+                return Err(StaleAnswerError::new(request_id, why).into());
             }
         };
         let frame: Value = if q.method == "ask" {
@@ -498,9 +454,13 @@ impl OmpRpcClient {
                 .collect();
             json!({"type": "extension_ui_response", "id": request_id, "answers": answers})
         } else if q.method == "confirm" {
-            let v = input.text.clone().or_else(|| input.selected.as_ref().and_then(|s| s.first().cloned())).unwrap_or_else(|| "yes".into());
-            let no = regex::Regex::new(r"(?i)^(no|n|false|0)$").unwrap().is_match(&v);
-            json!({"type": "extension_ui_response", "id": request_id, "confirmed": !no})
+            let v = input.text.as_ref().or_else(|| input.selected.as_ref().and_then(|s| s.first())).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+            let confirmed = match v.as_str() {
+                "yes" | "y" | "true" | "1" => true,
+                "no" | "n" | "false" | "0" => false,
+                _ => return Err(format!("confirm question {request_id} needs an explicit yes or no (got {v:?})").into()),
+            };
+            json!({"type": "extension_ui_response", "id": request_id, "confirmed": confirmed})
         } else {
             let v = input
                 .text
@@ -517,11 +477,6 @@ impl OmpRpcClient {
         }
         self.send(&frame).map_err(|e| StaleAnswerError { request_id: request_id.to_string(), message: e })?;
         Ok(json!({"requestId": request_id, "method": q.method}))
-    }
-
-    /// Recommended-option answer, used by unattended stages.
-    pub fn answer_recommended(&self, q: &PendingQuestion) -> Result<Value, StaleAnswerError> {
-        self.answer(&q.request_id, &AnswerInput::default())
     }
 
     pub fn abort(&self) {

@@ -89,7 +89,7 @@ fn seed_is_binary_safe_and_skips_git_venv_node_modules_and_symlinks() {
     fs::write(src.join("node_modules/x/i.js"), "").unwrap();
     fs::write(src.join("a/.git/c"), "").unwrap();
     symlink("/etc/passwd", src.join("link")).unwrap();
-    let (files, mut skipped) = seed_files(src.to_str().unwrap());
+    let (files, mut skipped) = seed_files(src.to_str().unwrap()).unwrap();
     let rels: Vec<&str> = files.iter().map(|(r, _)| r.as_str()).collect();
     assert_eq!(rels, ["README.md", "a/b/blob.bin"]);
     assert_eq!(files[1].1, src.join("a/b/blob.bin").to_string_lossy());
@@ -168,6 +168,21 @@ fn a_file_or_parent_folder_swapped_for_a_symlink_during_the_copy_is_refused_neve
 }
 
 #[test]
+fn a_seed_that_cannot_be_read_in_full_is_an_error_not_a_shorter_tree() {
+    let f = fixture();
+    // Reading a process's own memory from offset 0 fails with EIO.
+    let proc_dir = format!("/proc/{}", std::process::id());
+    let e = omp_sandbox_core::paths::read_seed_file(&proc_dir, "mem").unwrap_err();
+    assert!(e.0.contains("read failed"), "{e}");
+    assert!(seed_files(f.root.join("no-such-dir").to_str().unwrap()).is_err(), "an unreadable folder is not an empty one");
+    let big = f.root.join("big-seed");
+    fs::create_dir_all(&big).unwrap();
+    fs::File::create(big.join("sparse")).unwrap().set_len((64 << 20) + 1).unwrap();
+    let e = omp_sandbox_core::paths::read_seed_file(big.to_str().unwrap(), "sparse").unwrap_err();
+    assert!(e.0.contains("larger than"), "{e}");
+}
+
+#[test]
 fn seed_files_carries_rel_plus_absolute_source_path_only() {
     let f = fixture();
     let src = f.root.join("walkseed");
@@ -175,7 +190,7 @@ fn seed_files_carries_rel_plus_absolute_source_path_only() {
     fs::write(src.join("d/f.bin"), [1u8, 2, 3]).unwrap();
     fs::write(src.join("top.txt"), "t\n").unwrap();
     symlink("/etc/passwd", src.join("link")).unwrap();
-    let (files, skipped) = seed_files(src.to_str().unwrap());
+    let (files, skipped) = seed_files(src.to_str().unwrap()).unwrap();
     let rels: Vec<&str> = files.iter().map(|(r, _)| r.as_str()).collect();
     assert_eq!(rels, ["d/f.bin", "top.txt"]);
     for (rel, path) in &files {
@@ -229,7 +244,7 @@ fn a_workspace_mount_skips_tiers_that_cannot_bind_mount_it() {
 
 #[test]
 fn podman_policy_yaml_substitutes_only_the_run_as_values() {
-    let gen = podman_policy_yaml("1001", "1002");
+    let gen = podman_policy_yaml("1001", "1002").unwrap();
     assert!(gen.contains("run_as_user: \"1001\""));
     assert!(gen.contains("run_as_group: \"1002\""));
     for k in ["chatgpt.com", "auth.openai.com", "api.z.ai", "registry.npmjs.org", "read_write: [/sandbox, /tmp]"] {

@@ -17,7 +17,8 @@ omp-sandbox-anda client (stdin/stdout JSON lines; tools: up, run_gsd_stage, answ
      │   Anda Engine "omp_sandbox": Private, controller = client principal, nothing exported; replay guard
      └─ omp-sandbox-core (Rust core; receipts record access {via:"anda", caller principal})
        ├─ omp auth-broker (host, loopback; the sandbox only ever gets an access-token client URL + bearer)
-       ├─ sandbox tier: openshell-podman → openshell (MicroVM, opt-in) → bwrap → agentos-local   [first that works; skips recorded]
+       ├─ sandbox tier: openshell-podman → openshell (MicroVM, opt-in) → bwrap   [first that works; skips recorded]
+       │    (agentos-local, no isolation, only when the tier configuration names it)
        │    ├─ openshell-podman: OpenShell 0.1.4 gateway (loopback mTLS) + rootless Podman driver,
        │    │   workload container (network=none, Landlock) + supervisor (default-deny egress policy)
        │    ├─ broker relay: sandbox-local 127.0.0.1:18990 ⇄ exec stdio ⇄ host auth-broker
@@ -86,13 +87,18 @@ Env:
 
 | Variable | Meaning |
 |---|---|
-| `OMP_SANDBOX_TIERS=openshell-podman,bwrap,agentos-local` | Tier order (default `openshell-podman,openshell,bwrap,agentos-local`) |
+| `OMP_SANDBOX_TIERS=openshell-podman,bwrap` | Tier order (default `openshell-podman,openshell,bwrap`). `agentos-local` runs omp on the host with no isolation: it is used only when named here or in `up`'s `tiers` |
+| `OMP_SANDBOX_WORKSPACE_ROOTS` | Colon-separated roots that `workspace_host_path`, `seed_repo.path`, `seed`, `py_deps` and `stage[].from` must be inside (the last three also accept `tests/fixtures`) |
 | `OMP_SANDBOX_PODMAN_IMAGE` | Workload image (default `localhost/omp-sandbox:0.1`) |
 | `OMP_SANDBOX_OPENSHELL_PORT` | Gateway port (default `18081`) |
 | `OMP_SANDBOX_AGENT_LOG` | Sets `RUST_LOG` for the in-sandbox sandbox-agent (log in `.state/openshell-podman/`) |
 | `OMP_SANDBOX_OPENSHELL_OK=1` | Allow the MicroVM tier (needs working KVM; never on this box) |
 | `OMP_SANDBOX_KEEP_WS=1` | Keep the workspace after `down` |
 
-There are no session time caps: omp runs without `--max-time`, prompt waits have no timeout, and OpenShell exec uses `--timeout 0`. GSD-Core runs can last hours.
+There are no session time caps: omp runs without `--max-time`, prompt waits have no timeout, and OpenShell exec uses `--timeout 0`. GSD-Core runs can last hours. A `run_check` is bounded at 1 hour (`timeout_ms` of 0 or above that means 1 hour).
+
+Requests are served concurrently, so `answer_question`, `sandbox_status`, `abort` and `down` work during a long `up`, `run_check` or `export_commits`. The sandbox workdir has one writer at a time: `run_check` and `export_commits` are refused while a stage is running, and a stage is refused while either of them is. `down` ends the server process. A `confirm` question needs an explicit `yes` or `no`.
+
+Known limit: `sandbox-agent` (0.4.2) takes its bearer token only as a command-line argument, so other local users can read it from the process list unless `/proc` is mounted with `hidepid`.
 
 See `docs/ARCHITECTURE.md`, `docs/DTEE.md` and `PROGRESS.md`.

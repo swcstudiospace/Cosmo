@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 use crate::util::StdioProc;
 use crate::vm::{base64_decode, base64_encode};
 
+/// Host connections one sandbox may hold open at once: each costs a socket and a thread.
+const MAX_CONNECTIONS: usize = 64;
+
 /// Node script run inside the sandbox (`node -e`). Port comes from OMP_SBX_RELAY_PORT.
 pub const SANDBOX_RELAY_JS: &str = r#"
 const net = require("net"), rl = require("readline");
@@ -67,8 +70,7 @@ impl BrokerRelay {
                     let mut g = buf.lock().unwrap();
                     g.push_str(&l);
                     if g.len() > 2000 {
-                        let keep = g.len() - 2000;
-                        *g = g[keep..].to_string();
+                        *g = tail(&g, 2000);
                     }
                 }
             });
@@ -93,7 +95,9 @@ impl BrokerRelay {
                     "O" => {
                         let id = parts.get(1).copied().unwrap_or("").to_string();
                         stats.lock().unwrap().connections += 1;
-                        if let Ok(stream) = TcpStream::connect((target.0.as_str(), target.1)) {
+                        if socks.lock().unwrap().len() >= MAX_CONNECTIONS {
+                            let _ = proc.write_line(&format!("C {id}"));
+                        } else if let Ok(stream) = TcpStream::connect((target.0.as_str(), target.1)) {
                             // The reader thread owns a CLONED handle and never takes the
                             // stream mutex: holding it across the blocking read() starved
                             // the 'D' writer and stop() shutdown on idle connections
