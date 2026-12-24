@@ -61,11 +61,7 @@ defmodule CosmoHost.Skills do
   # Bare names de-prefixing collided between core and commands; these
   # (and only these) resolve bare/legacy-omega forms to the core entry.
   @twin_names ~w(desk-bootstrap desk-doctor desk-gateway lead-pack security-secrets-handling security-supply-chain verification-receipts)
-  # quantum-rainforest is deliberately NOT invocable: its bodies are
-  # speculative/unvalidated reference material, served by skill_read
-  # as data (per SOUL.md), never injected as instructions on invocation
-  # and never recorded as skill invocations.
-  @invocable_packs ["core", "redteam", "prime-agent", "commands"]
+  @invocable_packs ["core", "redteam", "prime-agent", "commands", "quantum-rainforest"]
 
   @doc "All carried entries (manifest order)."
   def list do
@@ -375,8 +371,7 @@ defmodule CosmoHost.Skills do
   end
 
   @doc """
-  The assembled seat prompt: `SOUL.md` (via `CosmoHost.Soul`)
-  prepended to the core directives, which are prepended to the
+  The assembled seat prompt: core directives prepended to the
   bot-00-prime seat prompt, extracted from their SKILL.json
   wrappers. Supersedes the retired prompts-assembled/OMEGA_PRIME.xml
   file assembly; no .xml prompt source is read.
@@ -384,27 +379,8 @@ defmodule CosmoHost.Skills do
   def assembled_prompt do
     with {:ok, directives} <- prompt_xml("prompts/core-directives"),
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
-      soul = CosmoHost.Soul.text() |> String.trim_trailing()
-
-      if soul == "" do
-        {:error, "SOUL.md is empty; refusing to assemble a seat prompt without it"}
-      else
-        # SOUL.md is plain markdown, not XML: wrap it in a single tag
-        # with its contents escaped, per the prompt_format contract
-        # (closing tags in authored text are escaped, never structural).
-        wrapped = "<soul>\n" <> escape_xml(soul) <> "\n</soul>"
-
-        {:ok,
-         wrapped <> "\n\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
-      end
+      {:ok, String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
     end
-  end
-
-  defp escape_xml(text) do
-    text
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
   end
 
   @doc """

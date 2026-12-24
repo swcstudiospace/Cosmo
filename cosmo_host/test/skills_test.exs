@@ -158,9 +158,6 @@ defmodule CosmoHost.SkillsTest do
     assert {:error, msg} = Skills.read("prime")
     assert msg =~ "ambiguous"
     assert {:ok, xml} = Skills.assembled_prompt()
-    assert String.starts_with?(xml, "<soul>\n# Cosmo\n")
-    assert xml =~ "\n</soul>\n"
-    refute xml =~ "</level>"
     assert xml =~ "<core_directives" and xml =~ "<agent id="
     refute String.starts_with?(xml, "<content>")
     refute xml |> String.trim_trailing() |> String.ends_with?("</content>")
@@ -407,26 +404,6 @@ defmodule CosmoHost.SkillsTest do
     assert "skill:commands/commands" in tools
     assert "skill:rust" in tools
     refute "skill:verification-receipts" in tools
-  end
-
-  test "quantum-rainforest skills load as data but record no invocation" do
-    id = "qr-noninvocable-#{:os.system_time(:millisecond)}"
-
-    assert {:ok, _ep} =
-             CosmoHost.Learning.open_episode(%{
-               "episode_id" => id,
-               "task_class" => "other",
-               "surface" => "test",
-               "principal" => "test"
-             })
-
-    assert {:ok, %{"entry" => %{"pack" => "quantum-rainforest"}}} =
-             Skills.read("quantum-rainforest/qr-foundations", id)
-
-    {:ok, result} = CosmoHost.Learning.close_episode(id)
-    tools = Enum.map(result["episode"]["invocations"], & &1["tool"])
-    refute Enum.any?(tools, &String.starts_with?(&1, "skill:qr-"))
-    refute "skill:quantum-rainforest/qr-foundations" in tools
   end
 
   test "skills.build refuses a symlinked SKILL.json escaping the skills root" do

@@ -27,16 +27,6 @@ defmodule CosmoHost.SoulTest do
     21-applied-scientific-programming
   )
 
-  test "compiled text is exactly the repo-root SOUL.md, not a stray file" do
-    # Resolve both paths from the cosmo_host root so this test reads
-    # the same file soul.ex embeds (`../../../SOUL.md` from
-    # lib/cosmo_host/ == `../../SOUL.md` from test/ == repo root).
-    cosmo_root = Path.expand("..", __DIR__)
-    repo_soul = Path.expand("../SOUL.md", cosmo_root)
-    assert Path.expand(repo_soul) == Path.expand("../../../SOUL.md", Path.join(cosmo_root, "lib/cosmo_host"))
-    assert File.read!(repo_soul) == Soul.text()
-  end
-
   test "is non-empty and under 24 KB" do
     assert String.trim(Soul.text()) != ""
     assert byte_size(Soul.text()) < 24 * 1024

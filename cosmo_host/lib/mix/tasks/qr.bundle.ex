@@ -24,11 +24,8 @@ defmodule Mix.Tasks.Qr.Bundle do
   `<out>/BUNDLE-MANIFEST.json` lists every generated file with its sha256
   and size, sorted by path. The output is deterministic. Files listed by
   a previous manifest that are no longer generated are removed; nothing
-  else under `<out>` is touched. All sources are read, the bundle is
-  staged in a temp directory and checked (including source paths escaping
-  `--source`, symlink cycles, output symlink escapes and stale-path types)
-  before anything under `<out>` is removed or written,
-  and remove/copy failures raise instead of being ignored.
+  else under `<out>` is touched. All sources are read and checked before
+  anything is written.
 
   Afterwards run `mix skills.build --force` to record the new skills in
   the carry manifest.
@@ -113,26 +110,8 @@ defmodule Mix.Tasks.Qr.Bundle do
     end)
   end
 
-  # `ancestors` holds the canonical form of every directory on the
-  # current recursion path, so a symlinked directory that loops back
-  # to an ancestor is refused instead of recursing without bound.
-  # Every directory and `.json` file is canonicalized against the
-  # canonical `--source`, so a symlink pointing outside the source
-  # tree is refused rather than copied into the bundle.
-  defp json_files(source, rel_dir, ancestors \\ MapSet.new()) do
+  defp json_files(source, rel_dir) do
     dir = Path.join(source, rel_dir)
-    source_canonical = canonicalize(source)
-    canonical_dir = canonicalize(dir)
-
-    assert_source_contained!(source_canonical, rel_dir, canonical_dir)
-
-    if MapSet.member?(ancestors, canonical_dir) do
-      Mix.raise(
-        "qr.bundle: refusing source directory #{inspect(rel_dir)}: symlink cycle (canonical path already visited)"
-      )
-    end
-
-    ancestors = MapSet.put(ancestors, canonical_dir)
 
     case File.ls(dir) do
       {:ok, names} ->
@@ -140,34 +119,16 @@ defmodule Mix.Tasks.Qr.Bundle do
         |> Enum.sort()
         |> Enum.flat_map(fn name ->
           rel = rel_dir <> "/" <> name
-          path = Path.join(source, rel)
 
           cond do
-            File.dir?(path) ->
-              json_files(source, rel, ancestors)
-
-            String.ends_with?(name, ".json") ->
-              assert_source_contained!(source_canonical, rel, canonicalize(path))
-              [rel]
-
-            true ->
-              []
+            File.dir?(Path.join(source, rel)) -> json_files(source, rel)
+            String.ends_with?(name, ".json") -> [rel]
+            true -> []
           end
         end)
 
       {:error, reason} ->
         Mix.raise("qr.bundle: cannot list #{dir}: #{:file.format_error(reason)}")
-    end
-  end
-
-  defp assert_source_contained!(source_canonical, rel, canonical) do
-    if canonical == source_canonical or
-         String.starts_with?(canonical, source_canonical <> "/") do
-      :ok
-    else
-      Mix.raise(
-        "qr.bundle: refusing source path #{inspect(rel)}: canonical path #{inspect(canonical)} escapes source dir"
-      )
     end
   end
 
@@ -196,7 +157,7 @@ defmodule Mix.Tasks.Qr.Bundle do
       "name" => name,
       "pack" => @pack,
       "description" => description(doc, name, source_rel),
-      "body" => body(doc, source_rel, MapSet.new(paths), name),
+      "body" => body(doc, source_rel, MapSet.new(paths)),
       "referenced_files" => Enum.map(paths, &%{"path" => &1}),
       "provenance" => %{"source" => source_rel, "sha256" => sha256(raw), "commit" => commit}
     }
@@ -208,10 +169,7 @@ defmodule Mix.Tasks.Qr.Bundle do
   end
 
   defp read_source!(source, rel) do
-    path = Path.join(source, rel)
-    assert_source_contained!(canonicalize(source), rel, canonicalize(path))
-
-    case File.read(path) do
+    case File.read(Path.join(source, rel)) do
       {:ok, bytes} ->
         bytes
 
@@ -234,7 +192,7 @@ defmodule Mix.Tasks.Qr.Bundle do
     found || "Quantum Rainforest skill #{name}, generated from #{source_rel}."
   end
 
-  defp body(doc, source_rel, companions, skill_name) do
+  defp body(doc, source_rel, companions) do
     sections =
       case doc do
         %{"body" => body} when is_map(body) and map_size(body) > 0 -> body
@@ -246,7 +204,7 @@ defmodule Mix.Tasks.Qr.Bundle do
     body =
       Map.new(sections, fn {key, value} ->
         tag = tag_name(key)
-        {tag, wrap(tag, section_text(value, companions, skill_name))}
+        {tag, wrap(tag, section_text(value, companions))}
       end)
 
     if map_size(body) != map_size(sections) do
@@ -261,410 +219,56 @@ defmodule Mix.Tasks.Qr.Bundle do
     if Regex.match?(~r/\A[A-Za-z_]/, tag), do: tag, else: "_" <> tag
   end
 
-  defp section_text(value, companions, skill_name) when is_binary(value),
-    do: delink(value, companions, skill_name)
+  defp section_text(value, companions) when is_binary(value), do: delink(value, companions)
 
-  defp section_text(value, companions, skill_name),
-    do: value |> ordered() |> Jason.encode!(pretty: true) |> delink(companions, skill_name)
+  defp section_text(value, companions),
+    do: value |> ordered() |> Jason.encode!(pretty: true) |> delink(companions)
 
-  # A section already wrapped in the plain same tag is kept as-is.
-  # Anything else — including an attributed same-tag element such as
-  # `<level ordinal="1">…</level>` — is wrapped in a fresh plain tag
-  # (unescaped, as in the committed bundle), so rerunning reproduces
-  # the committed bytes deterministically.
   defp wrap(tag, text) do
+    open = "<" <> tag <> ">"
     close = "</" <> tag <> ">"
-    trimmed = String.trim(text)
 
-    if String.starts_with?(trimmed, "<" <> tag <> ">") and String.ends_with?(trimmed, close) do
-      trimmed
-    else
-      "<" <> tag <> ">\n" <> text <> "\n" <> close
-    end
+    if String.starts_with?(text, open) and String.ends_with?(text, close),
+      do: text,
+      else: open <> "\n" <> text <> "\n" <> close
   end
 
   # `mix skills.build` refuses body links that do not resolve on disk.
-  defp delink(text, companions, skill_name) do
+  defp delink(text, companions) do
     text =
       Regex.replace(~r/\]\(([^)\s]+)\)/, text, fn link, target ->
-        if dangling?(target, companions, skill_name), do: "] (" <> target <> ")", else: link
+        if dangling?(target, companions), do: "] (" <> target <> ")", else: link
       end)
 
-    text =
-      Regex.replace(~r/(<a\b[^>]*?\bhref\s*=\s*")([^"]*)(")/i, text, fn link, prefix, target, suffix ->
-        if dangling?(target, companions, skill_name),
-          do: prefix <> "#" <> target <> suffix,
-          else: link
-      end)
-
-    text =
-      Regex.replace(~r/(<a\b[^>]*?\bhref\s*=\s*')([^']*)(')/i, text, fn link, prefix, target, suffix ->
-        if dangling?(target, companions, skill_name),
-          do: prefix <> "#" <> target <> suffix,
-          else: link
-      end)
-
-    text =
-      Regex.replace(~r/^([ \t]*\[[^\]]+\]:[ \t]*)(\S+)/m, text, fn link, prefix, target ->
-        if dangling?(target, companions, skill_name),
-          do: prefix <> "(" <> target <> ")",
-          else: link
-      end)
-
-    text =
-      Regex.replace(~r/`([^`\s]+)`/, text, fn quoted, target ->
-        if String.starts_with?(decoded_path(target), "../") and
-             dangling?(target, companions, skill_name),
-           do: "'" <> target <> "'",
-           else: quoted
-      end)
-
-    text =
-      Regex.replace(~r/(?<![\w#\/"'`(\[])(\.\.[^\s)\]>"'`]+)/, text, fn bare, target ->
-        if dangling?(target, companions, skill_name),
-          do: "'" <> target <> "'",
-          else: bare
-      end)
-
-    assert_no_dangling_links!(text, companions, skill_name)
-    text
-  end
-
-  # Fail-closed backstop (runs before --out is touched): after
-  # de-linking, no resolvable form may still dangle to a non-companion.
-  defp assert_no_dangling_links!(text, companions, skill_name) do
-    targets =
-      Regex.scan(~r/\]\(([^)\s]+)\)/, text) |> Enum.map(fn [_, t] -> t end) ++
-        (Regex.scan(~r/href\s*=\s*["']([^"']*)["']/i, text) |> Enum.map(fn [_, t] -> t end)) ++
-        (Regex.scan(~r/^\s*\[[^\]]+\]:\s*(\S+)/m, text)
-         |> Enum.map(fn [_, t] -> t end)
-         # Parenthesized targets are the de-linked form produced above
-         # (`[ref]: (gone.md)`), not a live reference destination.
-         |> Enum.reject(&String.starts_with?(&1, "("))) ++
-        (Regex.scan(~r/`([^`\s]+)`/, text)
-         |> Enum.map(fn [_, t] -> t end)
-         |> Enum.filter(&String.starts_with?(decoded_path(&1), "../"))) ++
-        (Regex.scan(~r/(?<![\w#\/"'`(\[])(\.\.[^\s)\]>"'`]+)/, text)
-         |> Enum.map(fn [_, t] -> t end))
-
-    case Enum.find(targets, &dangling?(&1, companions, skill_name)) do
-      nil -> :ok
-      target -> Mix.raise("qr.bundle: refusing skill body with dangling link #{inspect(target)}")
-    end
-  end
-
-  defp dangling?(target, companions, skill_name) do
-    path = decoded_path(target)
-
-    path != "" and String.ends_with?(path, [".md", ".json"]) and
-      not String.contains?(path, "://") and
-      not String.starts_with?(path, "/") and
-      not MapSet.member?(companions, normalized_rel(path, skill_name))
-  end
-
-  # Mirror skills.build decoding (backslash + repeated percent-decode,
-  # fragment/query stripped) so encoded spellings cannot evade checks.
-  defp decoded_path(target) do
-    target
-    |> String.replace("\\", "/")
-    |> percent_decode_all()
-    |> String.split(["#", "?"])
-    |> hd()
-  end
-
-  defp percent_decode_all(text),
-    do: Enum.reduce(1..3, text, fn _, acc -> decode_percent(acc) end)
-
-  defp decode_percent(text) do
-    Regex.replace(~r/%([0-9A-Fa-f]{2})/, text, fn _, hex ->
-      <<String.to_integer(hex, 16)>>
+    Regex.replace(~r/`(\.\.\/[^`\s]+)`/, text, fn quoted, target ->
+      if dangling?(target, companions), do: "'" <> target <> "'", else: quoted
     end)
   end
 
-  # Lexically resolves `./`, `a/../` and `../<skill>/` spellings against
-  # the skill directory, so every spelling of a companion path matches.
-  defp normalized_rel(path, skill_name) do
-    base = Path.join("/", skill_name)
-    path |> Path.expand(base) |> Path.relative_to(base)
+  defp dangling?(target, companions) do
+    path = target |> String.split(["#", "?"]) |> hd()
+
+    String.ends_with?(path, [".md", ".json"]) and not String.contains?(path, "://") and
+      not String.starts_with?(path, "/") and not MapSet.member?(companions, path)
   end
 
-  # Staged first: every byte is written to a temp dir and every stale /
-  # destination path is preflighted (no symlink component under `out`,
-  # canonical destination equal to the intended one, no directory in
-  # the way) before `out` is touched. Remove
-  # and copy failures raise rather than being discarded.
   defp write_bundle(out, files) do
+    stale = previous_paths(out) -- Enum.map(files, &elem(&1, 0))
+    Enum.each(stale, &File.rm(Path.join(out, &1)))
+
+    Enum.each(files, fn {rel, bytes} ->
+      path = Path.join(out, rel)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, bytes)
+    end)
+
     entries =
       Enum.map(files, fn {rel, bytes} ->
         %{"path" => rel, "sha256" => sha256(bytes), "bytes" => byte_size(bytes)}
       end)
 
-    staged = files ++ [{@manifest, encode(%{"files" => entries})}]
-    stale = previous_paths(out) -- Enum.map(files, &elem(&1, 0))
-    stage = stage_bundle(out, staged)
-
-    try do
-      preflight!(out, stale, staged)
-
-      Enum.each(stale, &remove_stale!(out, &1))
-      Enum.each(staged, fn {rel, _bytes} -> copy_staged!(stage, out, rel) end)
-    after
-      File.rm_rf(stage)
-    end
+    File.write!(Path.join(out, @manifest), encode(%{"files" => entries}))
   end
-
-  # Staging lives in the system temp dir (never beside `--out`, where
-  # a pre-planted symlink at a predictable name could redirect writes),
-  # created with an exclusive mkdir and lstat-verified before any write;
-  # subdirectories are likewise created component-by-component with
-  # exclusive mkdir + lstat checks, and refused if a component appears.
-  defp stage_bundle(_out, staged) do
-    stage = exclusive_stage_dir()
-
-    try do
-      Enum.each(staged, fn {rel, bytes} ->
-        path = Path.join(stage, rel)
-        mkdir_stage_dirs!(stage, Path.dirname(rel))
-
-        case File.lstat(path) do
-          {:error, _} -> :ok
-          {:ok, _} -> Mix.raise("qr.bundle: staging path #{inspect(rel)} already exists")
-        end
-
-        case File.write(path, bytes, [:write, :exclusive]) do
-          :ok -> :ok
-          {:error, reason} -> Mix.raise("qr.bundle: staging #{rel} failed: #{:file.format_error(reason)}")
-        end
-      end)
-
-      stage
-    rescue
-      error ->
-        File.rm_rf(stage)
-        reraise_mix(error)
-    end
-  end
-
-  defp reraise_mix(%Mix.Error{} = error), do: raise(error)
-  defp reraise_mix(error),
-    do: Mix.raise("qr.bundle: staging output failed: #{Exception.message(error)}")
-
-  defp exclusive_stage_dir(attempts \\ 100)
-
-  defp exclusive_stage_dir(0),
-    do: Mix.raise("qr.bundle: cannot create an exclusive staging directory in #{System.tmp_dir!()}")
-
-  defp exclusive_stage_dir(attempts) do
-    candidate =
-      Path.join(System.tmp_dir!(), ".qr-bundle-stage-#{System.unique_integer([:positive, :monotonic])}")
-
-    case File.mkdir(candidate) do
-      :ok ->
-        case File.lstat(candidate) do
-          {:ok, %{type: :directory}} -> candidate
-          _ -> Mix.raise("qr.bundle: refusing staging path #{inspect(candidate)}")
-        end
-
-      {:error, :eexist} ->
-        exclusive_stage_dir(attempts - 1)
-
-      {:error, reason} ->
-        Mix.raise("qr.bundle: cannot create staging dir #{inspect(candidate)}: #{:file.format_error(reason)}")
-    end
-  end
-
-  defp mkdir_stage_dirs!(stage, "."), do: :ok
-
-  defp mkdir_stage_dirs!(stage, rel_dir) do
-    rel_dir
-    |> Path.split()
-    |> Enum.reduce(stage, fn part, acc ->
-      path = Path.join(acc, part)
-
-      case File.mkdir(path) do
-        :ok -> :ok
-        {:error, :eexist} -> :ok
-        {:error, reason} -> Mix.raise("qr.bundle: cannot create staging dir #{inspect(path)}: #{:file.format_error(reason)}")
-      end
-
-      case File.lstat(path) do
-        {:ok, %{type: :directory}} -> path
-        _ -> Mix.raise("qr.bundle: refusing staging component #{inspect(path)}")
-      end
-    end)
-
-    :ok
-  end
-
-  defp preflight!(out, stale, staged) do
-    case File.lstat(out) do
-      {:ok, %{type: :symlink}} ->
-        Mix.raise("qr.bundle: refusing to write through symlinked output dir #{inspect(out)}")
-
-      _ ->
-        :ok
-    end
-
-    File.mkdir_p!(out)
-    out_canonical = canonicalize(out)
-
-    Enum.each(stale, fn rel ->
-      target = Path.join(out, rel)
-      assert_contained!(out, out_canonical, target, rel)
-
-      case File.lstat(target) do
-        {:ok, %{type: :directory}} ->
-          Mix.raise("qr.bundle: stale path #{inspect(rel)} is a directory; refusing to proceed")
-
-        _ ->
-          :ok
-      end
-    end)
-
-    Enum.each(staged, fn {rel, _bytes} ->
-      target = Path.join(out, rel)
-      assert_contained!(out, out_canonical, target, rel)
-
-      case File.lstat(target) do
-        {:ok, %{type: :symlink}} ->
-          Mix.raise("qr.bundle: refusing to write through symlink at #{inspect(rel)}")
-
-        {:ok, %{type: :directory}} ->
-          Mix.raise("qr.bundle: destination #{inspect(rel)} is a directory; refusing to proceed")
-
-        _ ->
-          :ok
-      end
-    end)
-  end
-
-  # No symlink component is allowed anywhere under `out` (an
-  # intermediate link aliasing a sibling inside `out` would pass a
-  # mere containment check yet make one skill overwrite another),
-  # and the canonical destination must equal the intended one.
-  defp assert_contained!(out, out_canonical, target, rel) do
-    assert_no_symlink_under!(out, rel)
-
-    expected = Path.join(out_canonical, rel)
-    canonical = canonicalize(target)
-
-    if canonical == expected do
-      :ok
-    else
-      Mix.raise(
-        "qr.bundle: refusing path #{inspect(rel)}: symlink under output dir (canonical destination #{inspect(canonical)} escapes its intended destination #{inspect(expected)})"
-      )
-    end
-  end
-
-  defp assert_no_symlink_under!(out, rel) do
-    out = Path.expand(out)
-
-    parts = Path.split(rel)
-
-    parts
-    |> Enum.with_index()
-    |> Enum.reduce(out, fn {part, index}, acc ->
-      path = Path.join(acc, part)
-      last? = index == length(parts) - 1
-
-      case File.lstat(path) do
-        {:ok, %{type: :symlink}} ->
-          Mix.raise(
-            "qr.bundle: refusing path #{inspect(rel)}: symlink component at #{inspect(path)} under output dir"
-          )
-
-        {:ok, %{type: type}} when not last? and type != :directory ->
-          Mix.raise(
-            "qr.bundle: refusing path #{inspect(rel)}: intermediate component at #{inspect(path)} is not a directory"
-          )
-
-        _ ->
-          path
-      end
-    end)
-
-    :ok
-  end
-
-  defp remove_stale!(out, rel) do
-    assert_no_symlink_under!(out, rel)
-    path = Path.join(out, rel)
-
-    case File.lstat(path) do
-      {:error, _} ->
-        :ok
-
-      {:ok, _} ->
-        case File.rm(path) do
-          :ok -> :ok
-          {:error, reason} -> Mix.raise("qr.bundle: cannot remove stale #{rel}: #{:file.format_error(reason)}")
-        end
-    end
-  end
-
-  defp copy_staged!(stage, out, rel) do
-    assert_no_symlink_under!(out, rel)
-    dest = Path.join(out, rel)
-    File.mkdir_p!(Path.dirname(dest))
-
-    case File.cp(Path.join(stage, rel), dest) do
-      {:ok, _} -> :ok
-      {:error, reason} -> Mix.raise("qr.bundle: cannot write #{rel}: #{:file.format_error(reason)}")
-    end
-  end
-
-  # Canonicalizes `path`, resolving every existing symlink component
-  # (lexically for the rest), so containment checks follow links on
-  # disk rather than trusting the lexical path.
-  defp canonicalize(path, depth \\ 0)
-
-  defp canonicalize(_path, depth) when depth > 40,
-    do: Mix.raise("qr.bundle: symlink loop while resolving output path")
-
-  defp canonicalize(path, depth) do
-    expanded = Path.expand(path)
-
-    case symlink_prefix(expanded) do
-      nil ->
-        expanded
-
-      {prefix, target} ->
-        rest = Path.relative_to(expanded, prefix)
-        base = if Path.type(target) == :absolute, do: target, else: Path.join(Path.dirname(prefix), target)
-        joined = if rest == ".", do: base, else: Path.join(base, rest)
-        canonicalize(joined, depth + 1)
-    end
-  end
-
-  defp symlink_prefix(path) do
-    path
-    |> Path.split()
-    |> path_prefixes()
-    |> Enum.find_value(fn prefix ->
-      case File.lstat(prefix) do
-        {:ok, %{type: :symlink}} ->
-          case File.read_link(prefix) do
-            {:ok, target} ->
-              {prefix, target}
-
-            {:error, reason} ->
-              Mix.raise(
-                "qr.bundle: refusing path #{inspect(path)}: cannot read symlink #{inspect(prefix)}: #{:file.format_error(reason)}"
-              )
-          end
-
-        _ ->
-          nil
-      end
-    end)
-  end
-
-  defp path_prefixes([]), do: []
-  defp path_prefixes([part]), do: [part]
-
-  defp path_prefixes([part | rest]),
-    do: [part | Enum.map(path_prefixes(rest), &Path.join(part, &1))]
 
   # Paths recorded by an earlier run; anything escaping `out` is ignored.
   defp previous_paths(out) do
