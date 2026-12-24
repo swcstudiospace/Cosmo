@@ -1851,6 +1851,14 @@ defmodule CosmoHost.Dispatch do
 
   defp top_level_plain(payload), do: payload
 
+  # Temporals render in ISO8601, matching KeptTools.jsonable/1's
+  # twin (String.Chars would give the space-separated form, so the
+  # JSON and XML twins would disagree on the same value).
+  defp safe_chars_text(%DateTime{} = value), do: DateTime.to_iso8601(value)
+  defp safe_chars_text(%NaiveDateTime{} = value), do: NaiveDateTime.to_iso8601(value)
+  defp safe_chars_text(%Date{} = value), do: Date.to_iso8601(value)
+  defp safe_chars_text(%Time{} = value), do: Time.to_iso8601(value)
+
   defp safe_chars_text(value) do
     case String.Chars.impl_for(value) do
       nil -> nil

@@ -84,15 +84,34 @@ defmodule CosmoHost.KeptTools do
   def ok_envelope?(%{"tool" => tool, "ok" => true, "result" => result, "xml" => xml} = envelope)
       when is_binary(tool) and is_binary(xml) and is_map(result) do
     map_size(envelope) == 4 and String.valid?(tool) and String.valid?(xml) and
-      String.starts_with?(xml, "<event") and ok_result_within_bytes?(tool, xml, result)
+      envelope_xml?(xml) and ok_result_within_bytes?(tool, xml, result)
   end
 
   def ok_envelope?(_other), do: false
 
+  # The xml twin must be element markup this host could have
+  # produced: it opens with "<" and never with a <script> element
+  # (F-37) — a forged envelope carrying script xml is not
+  # recognised, so it falls through to the bounded walker instead
+  # of shipping verbatim via the shortcut.
+  defp envelope_xml?(xml) do
+    String.starts_with?(xml, "<") and not Regex.match?(~r/^<script\b/i, xml)
+  end
+
+  # Per-value caps (F-57 vs F-11/F-12): the strict walk charges the
+  # result against the full byte budget, and tool/xml are each
+  # capped individually — a single value over the cap refuses,
+  # while a large-but-in-budget result plus a large-but-in-budget
+  # xml twin still counts as an exact envelope (the jsonable
+  # shortcut must not slice the twin). Charging tool+xml against
+  # the budget LEFT after the result walk conflated the two.
   defp ok_result_within_bytes?(tool, xml, result) do
     case strict_json_value?(result, 0) do
-      {:ok, bytes_left} -> byte_size(tool) + byte_size(xml) <= bytes_left
-      :error -> false
+      {:ok, _bytes_left} ->
+        byte_size(tool) <= @jsonable_max_bytes and byte_size(xml) <= @jsonable_max_bytes
+
+      :error ->
+        false
     end
   end
 
@@ -101,8 +120,8 @@ defmodule CosmoHost.KeptTools do
       when is_binary(tool) and is_binary(error) and is_binary(xml),
       do:
         map_size(envelope) == 4 and String.valid?(tool) and String.valid?(error) and
-          String.valid?(xml) and String.starts_with?(xml, "<event") and
-          byte_size(tool) + byte_size(error) + byte_size(xml) <= @jsonable_max_bytes
+          String.valid?(xml) and envelope_xml?(xml) and byte_size(tool) <= @jsonable_max_bytes and
+          byte_size(error) <= @jsonable_max_bytes and byte_size(xml) <= @jsonable_max_bytes
 
   def error_envelope?(_other), do: false
 
