@@ -66,7 +66,7 @@ defmodule CosmoHost.Continuum.Driver do
   Returns `{:ok, record}`, `{:refused, why}` (evidence unresolved, or
   the machine refused — nothing was mirrored either way), or
   `{:error, reason}`. `{:error, :invalid_node_id}` when `node_id` is
-  not a non-empty string without whitespace.
+  not a `CosmoHost.Continuum.valid_id?/1` id.
   `{:error, {:snapshot_stale, node_id}}` means the ledger is ahead of
   the node's snapshot and its rows do not replay, so no seq can safely
   be assigned. `{:error, {:mirror_failed, event, reason}}` is loud,
@@ -197,8 +197,10 @@ defmodule CosmoHost.Continuum.Driver do
 
     repaired =
       attempt(fn ->
-        repair.()
-        :ok
+        case repair.() do
+          {:error, _} = error -> error
+          _ -> :ok
+        end
       end)
 
     with {:error, failure} <- repaired do

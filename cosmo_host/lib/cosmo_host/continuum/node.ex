@@ -219,7 +219,16 @@ defmodule CosmoHost.Continuum.Node do
   end
 
   @impl true
-  def handle_info(:timeout, data), do: {:stop, :normal, data}
+  def handle_info(:timeout, %{unconfirmed: nil} = data), do: {:stop, :normal, data}
+
+  # An aborted transition is only known here: stopping before the ledger has
+  # been read again would lose the repair of a row that did commit.
+  def handle_info(:timeout, data) do
+    case restore(data) do
+      {:ok, data} -> noreply(data)
+      {:error, _} -> noreply(data)
+    end
+  end
 
   def handle_info({:snapshot_failed, save, graph_id}, data) do
     if data.resave == nil, do: Process.send_after(self(), :resave, @resave_ms)

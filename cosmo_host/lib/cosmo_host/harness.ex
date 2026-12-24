@@ -135,9 +135,11 @@ defmodule CosmoHost.Harness do
   `"approve"` drives GATE_APPROVE (gated → active), `"reject"`
   drives GATE_REJECT (gated → held, origin gated, question
   preserved in the relay record). Refused when the node is not
-  gated. The answer is receipted once the transition has been taken,
-  so a failed transition leaves the question answerable. A receipt
-  that fails after the transition is flagged `"answer_receipt_failed"`.
+  gated. The answer is receipted before the node moves: without its
+  receipt (`{:error, {:answer_not_receipted, reason}}`) no transition
+  is attempted. Pending is decided by the node's state, so a failed
+  receipt or transition leaves the question answerable. The returned
+  map's `"answer_receipt"` is the receipt id.
   """
   def answer_gate(node_id, decision, note \\ "", opts \\ [])
 
@@ -167,23 +169,26 @@ defmodule CosmoHost.Harness do
         %{"type" => "GATE_REJECT", "reason" => if(note == "", do: "gate rejected", else: note)}
       end
 
+    case Relay.answer(node_id, decision, note) do
+      {:ok, answer_id} ->
+        apply_answer(node_id, decision, event, answer_id)
+
+      {:error, reason} ->
+        {:error, {:answer_not_receipted, reason}}
+    end
+  end
+
+  defp apply_answer(node_id, decision, event, answer_id) do
     case Driver.transition(node_id, event) do
       {:ok, record} ->
-        answered = %{
-          "node_id" => node_id,
-          "decision" => decision,
-          "state" => current_state(node_id),
-          "record" => record
-        }
-
-        case Relay.answer(node_id, decision, note) do
-          {:ok, _answer_id} ->
-            {:ok, answered}
-
-          {:error, reason} ->
-            Logger.error("harness: answer receipt for #{node_id} failed: #{inspect(reason)}")
-            {:ok, Map.put(answered, "answer_receipt_failed", true)}
-        end
+        {:ok,
+         %{
+           "node_id" => node_id,
+           "decision" => decision,
+           "state" => current_state(node_id),
+           "record" => record,
+           "answer_receipt" => answer_id
+         }}
 
       {:refused, why} ->
         record_refusal("answer_gate", node_id, why, "REFUSED")
@@ -333,7 +338,9 @@ defmodule CosmoHost.Harness do
   defp require_id(name, id) do
     if Continuum.valid_id?(id),
       do: :ok,
-      else: {:error, "#{name} must be a non-empty string without whitespace"}
+      else:
+        {:error,
+         "#{name} must be a non-empty string without whitespace, \"*\", \">\" or empty \".\" tokens"}
   end
 
   defp require_graph_id(id) do

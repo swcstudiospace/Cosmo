@@ -14,14 +14,17 @@ defmodule CosmoHost.Continuum.Flow do
   hands a committed row that failed to publish to `republish_later/3`,
   which retries it in seq order per node until it is acked. The
   backlog is in memory; the reconciler reports whatever a restart drops.
-  A row the full backlog drops ends that node's flow there: later seqs are
-  withheld too, so consumers see a prefix of the ledger, never a gap.
+  A row the full backlog drops is read back from the ledger once the backlog
+  drains; until then the node's later seqs are withheld too, so consumers
+  see a prefix of the ledger, never a gap.
 
   The connection is linked and its exits trapped: losing the plane
   schedules a reconnect and never takes this process down.
   """
 
   use GenServer
+
+  alias CosmoHost.Continuum.Ledger
 
   require Logger
 
@@ -55,7 +58,9 @@ defmodule CosmoHost.Continuum.Flow do
 
   @doc "Queue a committed transition whose publish failed, to be retried until acked."
   def republish_later(node_id, seq, record, server \\ __MODULE__) do
-    GenServer.cast(server, {:republish, node_id, seq, record})
+    if GenServer.whereis(server),
+      do: GenServer.cast(server, {:republish, node_id, seq, record}),
+      else: {:error, :flow_not_running}
   end
 
   @doc """
@@ -107,8 +112,9 @@ defmodule CosmoHost.Continuum.Flow do
   def init(opts) do
     Process.flag(:trap_exit, true)
     cfg = Keyword.merge(cfg(), opts)
-    # `gaps`: node id => lowest seq dropped from the full backlog.
-    state = %{conn: nil, cfg: cfg, backlog: %{}, gaps: %{}, flushing?: false}
+    # `gaps`: node id => {lowest, highest} seq dropped from the full backlog.
+    # `refill`: {monitor ref, node id} of the ledger read closing one gap.
+    state = %{conn: nil, cfg: cfg, backlog: %{}, gaps: %{}, refill: nil, flushing?: false}
 
     if Keyword.get(cfg, :enabled, true) do
       {:ok, state, {:continue, :connect}}
@@ -135,21 +141,37 @@ defmodule CosmoHost.Continuum.Flow do
 
   def handle_info(:republish, state), do: {:noreply, flush(%{state | flushing?: false})}
 
+  def handle_info({:DOWN, ref, :process, _, result}, %{refill: {ref, node_id}} = state) do
+    state = %{state | refill: nil}
+
+    case result do
+      {:rows, {:ok, rows}} ->
+        {:noreply, requeue(state, node_id, rows)}
+
+      other ->
+        Logger.warning("continuum flow: ledger read for #{node_id} failed: #{inspect(other)}")
+        {:noreply, schedule_flush(state, @retry_ms)}
+    end
+  end
+
   # Includes the exit of a connection that failed to start.
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
   def handle_cast({:republish, node_id, seq, record}, state) do
-    queued = Enum.reduce(state.backlog, 0, fn {_node, rows}, n -> n + map_size(rows) end)
-
     cond do
       not Keyword.get(state.cfg, :enabled, true) ->
         {:noreply, state}
 
-      gapped?(state, node_id, seq) or
-          queued >= Keyword.get(state.cfg, :max_backlog, @max_backlog) ->
+      gapped?(state, node_id, seq) or room(state) <= 0 ->
         Logger.error("continuum flow: republish backlog full; dropping #{node_id} seq #{seq}")
-        {:noreply, %{state | gaps: Map.update(state.gaps, node_id, seq, &min(&1, seq))}}
+
+        gaps =
+          Map.update(state.gaps, node_id, {seq, seq}, fn {first, last} ->
+            {min(first, seq), max(last, seq)}
+          end)
+
+        {:noreply, %{state | gaps: gaps}}
 
       true ->
         rows = Map.put(Map.get(state.backlog, node_id, %{}), seq, record)
@@ -194,9 +216,14 @@ defmodule CosmoHost.Continuum.Flow do
 
   defp gapped?(%{gaps: gaps}, node_id, seq) do
     case gaps do
-      %{^node_id => first_dropped} -> seq > first_dropped
+      %{^node_id => {first_dropped, _}} -> seq > first_dropped
       _ -> false
     end
+  end
+
+  defp room(%{cfg: cfg, backlog: backlog}) do
+    queued = Enum.reduce(backlog, 0, fn {_node, rows}, n -> n + map_size(rows) end)
+    Keyword.get(cfg, :max_backlog, @max_backlog) - queued
   end
 
   # ------------------------------------------------------------------
@@ -209,8 +236,12 @@ defmodule CosmoHost.Continuum.Flow do
     %{state | flushing?: true}
   end
 
-  defp flush(%{backlog: backlog} = state) when map_size(backlog) == 0, do: state
+  defp flush(%{backlog: backlog, gaps: gaps} = state)
+       when map_size(backlog) == 0 and map_size(gaps) == 0,
+       do: state
+
   defp flush(%{conn: nil} = state), do: schedule_flush(state, @retry_ms)
+  defp flush(%{backlog: backlog} = state) when map_size(backlog) == 0, do: refill(state)
 
   defp flush(state) do
     # Any node: one that JetStream keeps rejecting must not starve the rest.
@@ -235,6 +266,55 @@ defmodule CosmoHost.Continuum.Flow do
 
         schedule_flush(state, @retry_ms)
     end
+  end
+
+  # The ledger is read in its own process: a slow read must not hold up the
+  # publishers waiting on this one.
+  defp refill(%{refill: nil} = state) do
+    if room(state) > 0 do
+      {node_id, _} = Enum.random(state.gaps)
+      read = Keyword.get(state.cfg, :transitions, &Ledger.transitions/1)
+      {_pid, ref} = spawn_monitor(fn -> exit({:rows, read.(node_id)}) end)
+      %{state | refill: {ref, node_id}}
+    else
+      state
+    end
+  end
+
+  defp refill(state), do: state
+
+  # Queue a gapped node's committed rows from its first dropped seq. The gap
+  # closes only once the highest dropped seq is queued: a row dropped while the
+  # ledger was being read may not be in this answer.
+  defp requeue(state, node_id, rows) do
+    {first, last} = Map.fetch!(state.gaps, node_id)
+
+    {take, rest} =
+      rows |> Enum.drop_while(&(&1["seq"] < first)) |> Enum.split(max(room(state), 0))
+
+    queued = Map.new(take, &{&1["seq"], transition_record(&1)})
+
+    backlog =
+      if take == [],
+        do: state.backlog,
+        else: Map.update(state.backlog, node_id, queued, &Map.merge(&1, queued))
+
+    next = if take == [], do: first, else: List.last(take)["seq"] + 1
+
+    gaps =
+      if rest == [] and next > last,
+        do: Map.delete(state.gaps, node_id),
+        else: Map.put(state.gaps, node_id, {next, max(last, next)})
+
+    delay = if take == [], do: @retry_ms, else: 0
+    schedule_flush(%{state | backlog: backlog, gaps: gaps}, delay)
+  end
+
+  # A ledger row as the machine recorded it: absent `origin`/`note` stay absent.
+  defp transition_record(row) do
+    row
+    |> Map.take(["from", "to", "event", "at", "origin", "note"])
+    |> Map.reject(fn {_key, value} -> value in [nil, ""] end)
   end
 
   # ------------------------------------------------------------------

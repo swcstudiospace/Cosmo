@@ -299,6 +299,34 @@ defmodule CosmoHost.Continuum.DriverTest do
     assert_received {:republish, 1}
   end
 
+  @tag :capture_log
+  test "a node does not idle out before an aborted transition is read back" do
+    id = unique_id("ambiguous-idle")
+    test = self()
+    {:ok, rows} = Agent.start_link(fn -> [] end)
+
+    io = %{
+      snapshot: fn _ -> :none end,
+      transitions: fn _ -> {:ok, Agent.get(rows, & &1)} end,
+      save: fn _, _, _ -> :ok end,
+      republish: fn _, seq, _ -> send(test, {:republish, seq}) end,
+      idle_ms: 200
+    }
+
+    pid = start_supervised!({Node, {id, id, "", io}})
+    ref = Process.monitor(pid)
+
+    commit = fn _, record ->
+      Agent.update(rows, &(&1 ++ [Map.merge(%{"note" => ""}, Map.put(record, "seq", 1))]))
+      {:abort, :timeout}
+    end
+
+    assert :timeout = Node.transition(id, %{"type" => "ACTIVATE", "at" => "t"}, commit)
+
+    assert_receive {:republish, 1}, 2_000
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
+  end
+
   test "a refusal is never mirrored" do
     id = unique_id("refusal")
 
