@@ -52,26 +52,35 @@ defmodule CosmoHost.SafeText do
   # 3-byte surrogate sequence into "???"), and any other invalid
   # byte becomes "?". Returns the original binary untouched when
   # nothing needed replacing.
-  defp replace_surrogates(binary), do: replace_surrogates(binary, binary, [], false)
+  # Scan without accumulating: valid codepoints only advance the
+  # segment start, so clean input returns the original binary with
+  # no per-codepoint chunks allocated. Only a replaced sequence
+  # emits the preceding valid segment (one chunk per replacement).
+  defp replace_surrogates(binary), do: replace_surrogates(binary, binary, 0, nil)
 
-  defp replace_surrogates(<<>>, original, acc, found?) do
-    if found?, do: acc |> Enum.reverse() |> IO.iodata_to_binary(), else: original
+  defp replace_surrogates(<<>>, original, _seg_start, nil), do: original
+
+  defp replace_surrogates(<<>>, original, seg_start, acc) do
+    final = binary_part(original, seg_start, byte_size(original) - seg_start)
+    [final | acc] |> Enum.reverse() |> IO.iodata_to_binary()
   end
 
-  defp replace_surrogates(rest, original, acc, found?) do
+  defp replace_surrogates(rest, original, seg_start, acc) do
+    pos = byte_size(original) - byte_size(rest)
+
     case decode_utf8(rest) do
       {:ok, cp, len, tail} ->
-        chunk = binary_part(rest, 0, len)
-
         if cp >= 0xD800 and cp <= 0xDFFF do
-          replace_surrogates(tail, original, ["?" | acc], true)
+          segment = binary_part(original, seg_start, pos - seg_start)
+          replace_surrogates(tail, original, pos + len, ["?", segment | acc || []])
         else
-          replace_surrogates(tail, original, [chunk | acc], found?)
+          replace_surrogates(tail, original, seg_start, acc)
         end
 
       :error ->
         <<_byte, tail::binary>> = rest
-        replace_surrogates(tail, original, ["?" | acc], true)
+        segment = binary_part(original, seg_start, pos - seg_start)
+        replace_surrogates(tail, original, pos + 1, ["?", segment | acc || []])
     end
   end
 
@@ -123,13 +132,18 @@ defmodule CosmoHost.SafeText do
   path/stack bearing collapses to `"tool error"` whatever
   shape carried it, so wrapping alone cannot bypass the filter.
   """
-  # Bare binary/atom/exception/composite reasons are internal tool
-  # diagnostics (F-25): bounded/sanitized only, never collapsed for
-  # path/dotted-token shapes. The sensitive filter narrows to map
-  # diagnostic fields (bounded_diagnostic/1), the forged-map door.
-  def reason(reason) when is_binary(reason), do: bounded_text(reason)
+  # Every rendered shape passes the sensitive-diagnostic filter
+  # (F-49): wrapping a secret/path/stack-bearing text as a bare
+  # binary, atom, exception or composite must not bypass it.
+  def reason(reason) when is_binary(reason) do
+    text = bounded_text(reason)
+    if sensitive_diagnostic?(text), do: unsafe(reason), else: text
+  end
 
-  def reason(reason) when is_atom(reason), do: reason |> Atom.to_string() |> bounded_text()
+  def reason(reason) when is_atom(reason) do
+    text = reason |> Atom.to_string() |> bounded_text()
+    if sensitive_diagnostic?(text), do: unsafe(reason), else: text
+  end
 
   def reason(%_{} = reason) do
     cond do
@@ -143,8 +157,12 @@ defmodule CosmoHost.SafeText do
 
       match?(%{__exception__: true}, reason) ->
       case exception_message(reason) do
-        {:ok, message} -> bounded_text(message)
-        :error -> unsafe(reason)
+        {:ok, message} ->
+          text = bounded_text(message)
+          if sensitive_diagnostic?(text), do: unsafe(reason), else: text
+
+        :error ->
+          unsafe(reason)
       end
 
       true ->
@@ -174,7 +192,8 @@ defmodule CosmoHost.SafeText do
   def reason(reason) when is_tuple(reason) or is_list(reason) do
     case render_safe(reason, 0, @max_bytes) do
       {:ok, text, _remaining} ->
-        text |> sanitize_binary() |> String.slice(0, @max_len)
+        rendered = text |> sanitize_binary() |> String.slice(0, @max_len)
+        if sensitive_diagnostic?(rendered), do: unsafe(reason), else: rendered
 
       :unsafe ->
         unsafe(reason)
@@ -214,9 +233,9 @@ defmodule CosmoHost.SafeText do
     end)
   end
 
-  # F-25 narrowed: sensitive filtering applies only to map
-  # diagnostic fields (bounded_diagnostic/1 below), not to bare
-  # internal diagnostics, which legitimately carry paths/ids.
+  # Sensitive filtering applies to every rendered shape (F-49):
+  # bare/composite/exception leaves via bounded_leaf/2 and the
+  # final rendered text, map fields via bounded_diagnostic/1.
 
   defp bounded_diagnostic(value) when is_atom(value) and not is_nil(value) and not is_boolean(value) do
     case value |> Atom.to_string() |> bounded_text() do
@@ -251,7 +270,7 @@ defmodule CosmoHost.SafeText do
       Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
       # Narrowed (F-26): only sensitive-root / credential-file paths,
       # not any /a/b/c string (tool routes, ordinary diagnostics).
-      Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:etc|root|private|var|users?)\//, down) or
+      Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:etc|root|private|var|users?|home)\//, down) or
       Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
       Regex.match?(~r/\b[a-z0-9_\-][a-z0-9_\-\.\/]*\.[a-z]{1,5}:\d+(?::\d+)?\b/, down) or
       Regex.match?(~r/\b(stacktrace|traceback)\b/, down)
@@ -343,7 +362,7 @@ defmodule CosmoHost.SafeText do
 
   defp bounded_leaf(text, budget) do
     size = byte_size(text)
-    if size > budget, do: :unsafe, else: {:ok, text, budget - size}
+    if size > budget or sensitive_diagnostic?(text), do: :unsafe, else: {:ok, text, budget - size}
   end
 
   # Decimal digits are ~bits * log10(2): reject by that estimate

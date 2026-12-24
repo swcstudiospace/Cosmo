@@ -122,7 +122,8 @@ defmodule CosmoHost.KeptTools do
   end
 
   def run(tool, args) do
-    args = if is_map(args), do: args, else: %{}
+    # Do not coerce before the promoted branch: is_map(args) must
+    # still see the original so non-map args refuse enveloped.
     # Forged artefacts (Learning Continuum W4, design §5.1): a
     # promoted forged tool is invocable on this production path; a
     # shadow one is refused here — the forge trial path is its only
@@ -485,23 +486,62 @@ defmodule CosmoHost.KeptTools do
   # Strict JSON-shape check for the envelope shortcut (F-37/F-38):
   # only already-encoded leaves pass; pid/tuple/struct/atom-keyed
   # leaves fall through to the walking jsonable/1 sanitizer.
-  defp strict_json_value?(_value, depth) when depth > 100, do: false
-  defp strict_json_value?(value, _d) when is_binary(value), do: String.valid?(value)
-  defp strict_json_value?(value, _d) when is_integer(value), do: true
-  defp strict_json_value?(value, _d) when is_float(value), do: not non_finite_float?(value)
-  defp strict_json_value?(value, _d) when is_boolean(value) or is_nil(value), do: true
-  defp strict_json_value?(%_{}, _d), do: false
+  # Node budget alongside depth (F-51): a shared-DAG result would
+  # otherwise expand exponentially before jsonable_bounded/4 runs.
+  # Budget exhaustion returns false so callers fall through to the
+  # bounded walker. Lists are walked cons-by-cons: Enum.all?/2 on
+  # an improper list raises ArgumentError instead of failing closed.
+  @strict_json_max_nodes 100_000
 
-  defp strict_json_value?(value, depth) when is_map(value),
-    do:
-      Enum.all?(value, fn {k, v} ->
-        is_binary(k) and String.valid?(k) and strict_json_value?(v, depth + 1)
-      end)
+  defp strict_json_value?(value, depth),
+    do: match?({:ok, _budget}, strict_json_node(value, depth, @strict_json_max_nodes))
 
-  defp strict_json_value?(value, depth) when is_list(value),
-    do: Enum.all?(value, &strict_json_value?(&1, depth + 1))
+  defp strict_json_node(_value, depth, _budget) when depth > 100, do: :error
+  defp strict_json_node(_value, _depth, budget) when budget <= 0, do: :error
 
-  defp strict_json_value?(_value, _d), do: false
+  defp strict_json_node(value, _d, budget) when is_binary(value) do
+    if String.valid?(value), do: {:ok, budget - 1}, else: :error
+  end
+
+  defp strict_json_node(value, _d, budget) when is_integer(value), do: {:ok, budget - 1}
+
+  defp strict_json_node(value, _d, budget) when is_float(value) do
+    if non_finite_float?(value), do: :error, else: {:ok, budget - 1}
+  end
+
+  defp strict_json_node(value, _d, budget) when is_boolean(value) or is_nil(value),
+    do: {:ok, budget - 1}
+
+  defp strict_json_node(%_{}, _d, _budget), do: :error
+
+  defp strict_json_node(value, depth, budget) when is_map(value) do
+    Enum.reduce_while(value, {:ok, budget - 1}, fn {k, v}, {:ok, remaining} ->
+      if is_binary(k) and String.valid?(k) do
+        case strict_json_node(v, depth + 1, remaining) do
+          {:ok, left} -> {:cont, {:ok, left}}
+          :error -> {:halt, :error}
+        end
+      else
+        {:halt, :error}
+      end
+    end)
+  end
+
+  defp strict_json_node(value, depth, budget) when is_list(value),
+    do: strict_json_list(value, depth, budget - 1)
+
+  defp strict_json_node(_value, _d, _budget), do: :error
+
+  defp strict_json_list([], _depth, budget), do: {:ok, budget}
+
+  defp strict_json_list([head | tail], depth, budget) when is_list(tail) do
+    case strict_json_node(head, depth + 1, budget) do
+      {:ok, left} -> strict_json_list(tail, depth, left)
+      :error -> :error
+    end
+  end
+
+  defp strict_json_list(_improper, _depth, _budget), do: :error
 
   def jsonable(value) do
     # Save/restore around re-entrant calls (F-39): a nested jsonable/1
@@ -511,6 +551,7 @@ defmodule CosmoHost.KeptTools do
     # F-11/F-12: an exact envelope is already JSON-shaped; re-walking
     # result+xml against one shared budget slices the xml sibling.
     if ok_envelope?(value) or error_envelope?(value) do
+      if previous_truncated == true, do: Process.put(:cosmo_jsonable_truncated, true)
       value
     else
       {result, _nodes, _bytes} =
