@@ -428,13 +428,22 @@ pub const SOON_GENESIS_HASH: &str = "7n1t7w5w44YAJTWFqrGZmnw3mt4hFYYsEN4pXe5ncxP
 /// read only after userinfo is stripped, so a lookalike URL
 /// (`https://api.devnet.solana.com@evil.example`, a devnet-looking
 /// subdomain, a port-prefixed host) cannot claim a known endpoint's
-/// identity (PR #271 F-15). Default ports: 443 for https, 80 for http.
+/// identity (PR #271 F-15). An authority containing a backslash is
+/// rejected outright: curl treats `\` as an authority delimiter for
+/// http(s), so `https://evil.example\@api.devnet.solana.com` would
+/// earn the devnet pin here while curl dialed `evil.example` — a
+/// backslash can never be allowed to smuggle a second authority past
+/// this parser (PR #271 F-41). Default ports: 443 for https, 80 for
+/// http.
 fn rpc_scheme_host_port(rpc_url: &str) -> Option<(&str, &str, u16)> {
     let (scheme, rest) = rpc_url.split_once("://")?;
     if scheme != "http" && scheme != "https" {
         return None;
     }
     let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('\\') {
+        return None;
+    }
     let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
     let (host, port) = match hostport.split_once(':') {
         Some((h, p)) => {
@@ -1019,6 +1028,50 @@ mod tests {
         assert_eq!(
             expected_genesis_for_rpc("https://api.devnet.solana.com:8443"),
             None
+        );
+    }
+
+    #[test]
+    fn genesis_pins_reject_backslash_authorities() {
+        // PR #271 F-41: curl treats `\` as an authority delimiter for
+        // http(s), but this parser historically ended the authority
+        // only on `/ ? #` — so the smuggled URL below parsed as
+        // userinfo on the devnet host (earning its pin) while curl
+        // dialed `evil.example`. A backslash anywhere in the
+        // authority now rejects the URL outright: no pin, and the
+        // origin is unparseable, whatever the backslash's position.
+        assert_eq!(
+            expected_genesis_for_rpc("https://evil.example\\@api.devnet.solana.com"),
+            None
+        );
+        // A doubled backslash smuggles the same way.
+        assert_eq!(
+            expected_genesis_for_rpc("https://evil.example\\\\@api.devnet.solana.com"),
+            None
+        );
+        // Backslash in the userinfo position of an otherwise genuine
+        // endpoint: curl would end the authority at the backslash and
+        // dial `user` — never the devnet host.
+        assert_eq!(
+            expected_genesis_for_rpc("https://user\\@api.devnet.solana.com"),
+            None
+        );
+        // Backslash after a genuine host, hiding a second authority.
+        assert_eq!(
+            expected_genesis_for_rpc("https://api.devnet.solana.com\\@evil.example"),
+            None
+        );
+        // The SOON endpoint shape is rejected the same way.
+        assert_eq!(expected_genesis_for_rpc("http://127.0.0.1\\:8899"), None);
+        assert_eq!(
+            rpc_origin("https://evil.example\\@api.devnet.solana.com"),
+            "[unparseable rpc url]"
+        );
+        // A backslash in the path (after the authority) is not an
+        // authority smuggle and does not change the endpoint's pin.
+        assert_eq!(
+            expected_genesis_for_rpc("https://api.devnet.solana.com/\\"),
+            Some(DEVNET_GENESIS_HASH)
         );
     }
 

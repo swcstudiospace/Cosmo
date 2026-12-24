@@ -184,6 +184,35 @@ fn missing_flag_values_are_errors_not_silent_defaults() {
 }
 
 #[test]
+fn backslash_authority_url_is_refused_before_any_rpc() {
+    // PR #271 F-41: curl treats `\` as an authority delimiter, so
+    // this URL dials `evil.example` — but a parser that ends the
+    // authority only on `/ ? #` reads the devnet host behind the `@`
+    // and earns it the recorded devnet pin. No explicit
+    // --expected-genesis is passed: if the smuggled URL earned the
+    // pin, the run would proceed to its first RPC call and fail with
+    // a curl/genesis error instead. The refusal must be the no-pin
+    // error, which `resolve_genesis_pin` raises before any RPC or
+    // curl invocation.
+    let path = write_keypair("backslash-authority");
+    let (stdout, success) = run_cli(&[
+        "--rpc-url",
+        "https://evil.example\\@api.devnet.solana.com",
+        "--keypair",
+        path.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&path);
+    assert!(!success);
+    let v = single_json(&stdout);
+    assert_eq!(v["ok"], serde_json::json!(false));
+    assert!(
+        v["error"].as_str().unwrap().contains("--expected-genesis"),
+        "unexpected error: {}",
+        v["error"]
+    );
+}
+
+#[test]
 fn unpinned_endpoint_is_refused_before_any_rpc() {
     // PR #271 F-16: an endpoint with no recorded pin and no explicit
     // --expected-genesis is refused, with the single error object
