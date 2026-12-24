@@ -115,7 +115,17 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
+  # The dedupe check and both bounds are read, then written: originations run
+  # one at a time on this node, so concurrent callers cannot both pass them.
   defp do_originate(seat, task, idem) do
+    :global.trans(
+      {__MODULE__, self()},
+      fn -> originate_exclusively(seat, task, idem) end,
+      [node()]
+    )
+  end
+
+  defp originate_exclusively(seat, task, idem) do
     case find_by_idempotency_key(idem) do
       {:ok, %{"dispatch_id" => existing} = duplicate} ->
         note(
