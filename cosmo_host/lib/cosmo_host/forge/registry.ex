@@ -18,12 +18,13 @@ defmodule CosmoHost.Forge.Registry do
   Promoted modules live in the forge area (`promoted/<name>/`) —
   files the promote stage copied out of staging after the gate
   passed — and are loaded into the host VM on first invocation
-  (re-loaded when their bytes change). The loader is deliberately
+  (re-loaded when their bytes change), only while that directory
+  hashes to the registry's `content_sha256`. The loader is deliberately
   small: compile the one file, find the module whose `__forge__/0`
   names the tool, call its `run/1`.
   """
 
-  alias CosmoHost.Forge.Store
+  alias CosmoHost.Forge.{Store, Verifier}
 
   @doc """
   The production-path state of a tool name: `:promoted`,
@@ -56,12 +57,31 @@ defmodule CosmoHost.Forge.Registry do
     dir = Path.join(CosmoHost.Forge.promoted_root(), tool)
     file = Path.join(dir, tool <> ".ex")
 
-    with {:ok, mod} <- load_module(file, tool),
+    with :ok <- check_promoted(tool, dir),
+         {:ok, mod} <- load_module(file, tool),
          true <- function_exported?(mod, :run, 1) do
       run_contained(mod, args)
     else
       false -> {:error, "forged tool #{tool}: promoted module does not export run/1"}
       {:error, _} = error -> error
+    end
+  end
+
+  defp check_promoted(tool, dir) do
+    case Store.registry_for(tool) do
+      {:ok, %{"content_sha256" => sha}} when is_binary(sha) ->
+        if Verifier.candidate_ref(dir) == sha do
+          :ok
+        else
+          {:error,
+           "forged tool #{tool}: promoted files do not match the registered content_sha256; not loaded"}
+        end
+
+      {:error, reason} ->
+        {:error, "forged tool #{tool}: registry unreadable: #{inspect(reason)}"}
+
+      _ ->
+        {:error, "forged tool #{tool}: no registered content_sha256; not loaded"}
     end
   end
 
@@ -112,7 +132,11 @@ defmodule CosmoHost.Forge.Registry do
 
   @doc "Invoke a loaded candidate module's run/1 under a timeout, containing raises/exits."
   def run_contained(mod, args, timeout_ms \\ 30_000) do
-    task = Task.async(fn -> apply(mod, :run, [args]) end)
+    # Unlinked: a crashing tool is an `{:exit, _}` here, not the caller's death.
+    task =
+      Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, fn ->
+        apply(mod, :run, [args])
+      end)
 
     case Task.yield(task, timeout_ms) do
       {:ok, {:ok, result}} when is_map(result) ->
@@ -131,8 +155,6 @@ defmodule CosmoHost.Forge.Registry do
         Task.shutdown(task, :brutal_kill)
         {:error, "forged tool timed out after #{timeout_ms} ms"}
     end
-  rescue
-    e -> {:error, "forged tool raised: #{Exception.message(e)}"}
   end
 
   defp sha256(content), do: :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)

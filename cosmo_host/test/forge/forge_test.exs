@@ -38,6 +38,31 @@ defmodule CosmoHost.ForgeTest do
     assert Forge.stage_ready?(landed, "promote")
     assert Forge.stage_ready?(landed, "retire")
     refute Forge.stage_ready?(%{}, "write")
+
+    # Write closes once the candidate is judged, or when its state is unknown.
+    assert Forge.stage_ready?(states, "write")
+    refute Forge.stage_ready?(landed, "write")
+    refute Forge.stage_ready?(%{states | "verify" => nil}, "write")
+  end
+
+  defmodule RaisingTool do
+    def run(_), do: raise("boom")
+  end
+
+  @tag :capture_log
+  test "a crashing forged tool is an error to its caller, not the caller's death" do
+    assert {:error, "forged tool exited: " <> _} = Registry.run_contained(RaisingTool, %{})
+  end
+
+  test "a trailing newline does not pass name or version validation" do
+    assert {:ok, _} = CosmoHost.Forge.Spec.validate_job(@valid_job)
+
+    for job <- [
+          %{@valid_job | "name" => "ledger_peek\n"},
+          Map.put(@valid_job, "version", "1.0.0\n")
+        ] do
+      assert {:error, _} = CosmoHost.Forge.Spec.validate_job(job)
+    end
   end
 
   test "promotion needs at least three scored shadow outcomes" do
