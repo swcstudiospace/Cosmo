@@ -5,14 +5,14 @@
   "note": "Vendored pins: each registry below is a copy of that project's registry of record at the pinned commit, vendored into this repo. A pin is NOT the live deployed version — it is the version this console build ships with, and the palette labels it as such.",
   "registries": [
     {
-      "project": "omega-prime",
+      "project": "cosmo",
       "title": "Omega Prime",
-      "sourceRepo": "swcstudiospace/Omega-Prime",
+      "sourceRepo": "swcstudiospace/Cosmo",
       "pinnedCommit": "ab02701235d98d9e8fe4acae2a3330900a80348a",
       "status": "extracted",
       "entryCount": 62,
       "extractedAt": "2026-12-17T10:06:53.914Z",
-      "manifest": "registries/omega-prime/commands.manifest.json"
+      "manifest": "registries/cosmo/commands.manifest.json"
     },
     {
       "project": "core",

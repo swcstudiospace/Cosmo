@@ -30,7 +30,7 @@ src/muse_session_provider/
   health.py        PLANE_STATE, plane_check
   provider.py      ProviderService — the dispatch-lifecycle routes (I-11/I-12)
 contracts/         provider-manifest.json, SEAT-CONTRACT.md, CONFORMANCE.md,
-                   assembled-logic/ (Q-1 pinned vendored OMEGA_PRIME.xml)
+                   assembled-logic/ (Q-1 pinned vendored COSMO.xml)
 schemas/           prompt-1.0.xsd, event-1.0.xsd (package data)
 tools/             generate_seat.py, seat.py, host_exec.py, host.py, bridge_client.py
 tests/             the carried-over bridge suites (11 files + 2 report JSONs)

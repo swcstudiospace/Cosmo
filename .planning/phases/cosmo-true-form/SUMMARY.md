@@ -56,4 +56,46 @@ all answered.
   `~/.omega-host/connector-token` (external file contract — the
   relaunch runbook must keep the token at that path) and priv/skills
   content (skills data).
-- PR4/PR5 (satellites, docs) are later waves, not in this run.
+  LANDED: PR #224, merge commit `98200e2c`; production relaunched
+  from `cosmo_host/` and verified live (health 200, app
+  `cosmo_host`) on 2026-12-24 under the coordinator-run gate.
+- PR4 — Satellites (R8+R9): session-provider assembled logic
+  `contracts/assembled-logic/OMEGA_PRIME.xml`→`COSMO.xml` (pure
+  rename; content byte-identical, sha256
+  `fda648d172d08276fe4d28093063e946c6f4bb72341639581ad38382689baf7f`
+  still matches PROVENANCE.md and the generator's pinned hash) with
+  its in-repo references updated (PROVENANCE.md, SEAT-CONTRACT.md,
+  README.md, tools/generate_seat.py — the generated seat header now
+  names the file actually read via `ASSEMBLED.name`). NOT renamed
+  (provenance / external contract): the assembled file's own
+  content (it describes the archived Python bot's source tree,
+  incl. `prompts-assembled/OMEGA_PRIME.xml` and seat `OMEGA_PRIME`),
+  PROVENANCE.md's source path at the pinned tag, and the
+  `KSEAT_OMEGA_ROOT` external-root path in generate_seat.py /
+  seat_contract_test.py (that root holds the original file under
+  its original name). The live bridge loads its own vendored copy
+  from a separate checkout and is untouched. Console registry:
+  `console/registries/omega-prime/`→`console/registries/cosmo/`,
+  index.json + commands.manifest.json project `omega-prime`→
+  `cosmo` (manifest path likewise), pins.json key→`cosmo` and
+  sourceRepo→`swcstudiospace/Cosmo` in pins/index/manifest (the
+  GitHub repo was renamed; index/manifest are regenerated from
+  pins, so all three stay consistent). NOT changed: pin
+  registryPath `omega_prime/grokbot/plugin/commands` and
+  pinnedCommit (address the archived Python tree at the pin),
+  title `Omega Prime` (names that vendored source registry), and
+  the `omega-prime-console/...` schema identifier strings (opaque,
+  not validated against the project key — the server's vendored-
+  registry zod schema takes `project` as a free string).
+  REMAINDER (named, evidence in the PR): the console server's
+  data-facing keys `omega-prime` — TOOL_REGISTRY toolKey
+  (server/src/actions.ts), SLASH_LIBRARY_SOURCE_KEYS (actions.ts)
+  and the SlashLibrarySource key union (server/src/schema.ts) —
+  validate already-stored tool_status / slash_library records, so
+  they stay stable in this PR; a stored slash_library snapshot's
+  `omega-prime` source now misses the vendored-pin join
+  (client vendoredPinFor matches on project) and renders the
+  designed "no vendored pin in this build" note. Renaming those
+  keys needs a coordinated stored-record migration, out of PR4
+  scope.
+- PR5 (docs & labels, R10) is a later wave, not in this run.
