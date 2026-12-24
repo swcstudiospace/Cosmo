@@ -267,43 +267,20 @@ defmodule Mix.Tasks.Qr.Bundle do
   defp section_text(value, companions, skill_name),
     do: value |> ordered() |> Jason.encode!(pretty: true) |> delink(companions, skill_name)
 
-  # A section already wrapped in the same tag — plain or attributed
-  # (e.g. `<level ordinal="1">…</level>`) — is kept as-is, not
-  # double-wrapped inside a fresh plain tag.
+  # A section already wrapped in the plain same tag is kept as-is.
+  # Anything else — including an attributed same-tag element such as
+  # `<level ordinal="1">…</level>` — is wrapped in a fresh plain tag
+  # (unescaped, as in the committed bundle), so rerunning reproduces
+  # the committed bytes deterministically.
   defp wrap(tag, text) do
     close = "</" <> tag <> ">"
     trimmed = String.trim(text)
-    opening = ~r/\A<#{Regex.escape(tag)}(?:\s[^>]*)?>/
 
-    same_tag = ~r/<\/?#{Regex.escape(tag)}(?:\s[^>]*)?\/?>/
-
-    inner =
-      if Regex.match?(opening, trimmed) and String.ends_with?(trimmed, close) do
-        trimmed
-        |> String.replace(opening, "", global: false)
-        |> String.replace_suffix(close, "")
-      end
-
-    cond do
-      inner != nil and not Regex.match?(same_tag, inner) ->
-        trimmed
-
-      (inner == nil or Regex.match?(same_tag, inner)) and Regex.match?(opening, trimmed) ->
-        # Starts like a same-tag element but is not a single element
-        # (e.g. an early close smuggles trailing markup): escape it
-        # rather than emitting unescaped same-tag markup in the body.
-        "<" <> tag <> ">\n" <> escape_xml(text) <> "\n" <> close
-
-      true ->
-        "<" <> tag <> ">\n" <> text <> "\n" <> close
+    if String.starts_with?(trimmed, "<" <> tag <> ">") and String.ends_with?(trimmed, close) do
+      trimmed
+    else
+      "<" <> tag <> ">\n" <> text <> "\n" <> close
     end
-  end
-
-  defp escape_xml(text) do
-    text
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
   end
 
   # `mix skills.build` refuses body links that do not resolve on disk.
@@ -359,7 +336,11 @@ defmodule Mix.Tasks.Qr.Bundle do
     targets =
       Regex.scan(~r/\]\(([^)\s]+)\)/, text) |> Enum.map(fn [_, t] -> t end) ++
         (Regex.scan(~r/href\s*=\s*["']([^"']*)["']/i, text) |> Enum.map(fn [_, t] -> t end)) ++
-        (Regex.scan(~r/^\s*\[[^\]]+\]:\s*(\S+)/m, text) |> Enum.map(fn [_, t] -> t end)) ++
+        (Regex.scan(~r/^\s*\[[^\]]+\]:\s*(\S+)/m, text)
+         |> Enum.map(fn [_, t] -> t end)
+         # Parenthesized targets are the de-linked form produced above
+         # (`[ref]: (gone.md)`), not a live reference destination.
+         |> Enum.reject(&String.starts_with?(&1, "("))) ++
         (Regex.scan(~r/`([^`\s]+)`/, text)
          |> Enum.map(fn [_, t] -> t end)
          |> Enum.filter(&String.starts_with?(decoded_path(&1), "../"))) ++
@@ -475,7 +456,7 @@ defmodule Mix.Tasks.Qr.Bundle do
 
   defp exclusive_stage_dir(attempts) do
     candidate =
-      Path.join(System.tmp_dir!(), ".qr-bundle-stage-#{System.unique_integer([:positive, :monNow])}")
+      Path.join(System.tmp_dir!(), ".qr-bundle-stage-#{System.unique_integer([:positive, :monotonic])}")
 
     case File.mkdir(candidate) do
       :ok ->
@@ -579,15 +560,23 @@ defmodule Mix.Tasks.Qr.Bundle do
   defp assert_no_symlink_under!(out, rel) do
     out = Path.expand(out)
 
-    rel
-    |> Path.split()
-    |> Enum.reduce(out, fn part, acc ->
+    parts = Path.split(rel)
+
+    parts
+    |> Enum.with_index()
+    |> Enum.reduce(out, fn {part, index}, acc ->
       path = Path.join(acc, part)
+      last? = index == length(parts) - 1
 
       case File.lstat(path) do
         {:ok, %{type: :symlink}} ->
           Mix.raise(
             "qr.bundle: refusing path #{inspect(rel)}: symlink component at #{inspect(path)} under output dir"
+          )
+
+        {:ok, %{type: type}} when not last? and type != :directory ->
+          Mix.raise(
+            "qr.bundle: refusing path #{inspect(rel)}: intermediate component at #{inspect(path)} is not a directory"
           )
 
         _ ->

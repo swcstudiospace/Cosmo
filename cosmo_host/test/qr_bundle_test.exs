@@ -92,7 +92,7 @@ defmodule Mix.Tasks.Qr.BundleTest do
     refute File.exists?(Path.join(out, "qr-level-01-level/concepts/a.json"))
   end
 
-  test "attributed/pre-wrapped sections are kept and variant companion spellings survive delink",
+  test "attributed sections are plain-wrapped and variant companion spellings survive delink",
        %{source: source, out: out} do
     level =
       ~s|<level ordinal="1">See [a](./concepts/a.json) [b](concepts/../concepts/a.json) [c](../qr-level-01-level/concepts/a.json) [d](gone.md)</level>|
@@ -108,8 +108,11 @@ defmodule Mix.Tasks.Qr.BundleTest do
     run(source, out)
     doc = Jason.decode!(File.read!(Path.join(out, "qr-level-01-level/SKILL.json")))
 
-    assert doc["body"]["level"] == level
-    assert doc["body"]["overview"] == ~s|<overview stage="seed">hi</overview>|
+    # Attributed same-tag sections are plain-wrapped (matching the
+    # committed bundle); the dangling link is de-linked inside.
+    delinked = String.replace(level, "](gone.md)", "] (gone.md)")
+    assert doc["body"]["level"] == "<level>\n" <> delinked <> "\n</level>"
+    assert doc["body"]["overview"] == "<overview>\n<overview stage=\"seed\">hi</overview>\n</overview>"
     assert doc["body"]["level"] =~ "](./concepts/a.json)"
     assert doc["body"]["level"] =~ "](concepts/../concepts/a.json)"
     assert doc["body"]["level"] =~ "](../qr-level-01-level/concepts/a.json)"
