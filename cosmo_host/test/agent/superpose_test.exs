@@ -194,6 +194,37 @@ defmodule CosmoHost.Agent.Tools.SuperposeTest do
     refute_receive {:hanging, _}, 200
   end
 
+  test "waits for a slot when other delegations hold them all", %{
+    superpose: superpose,
+    context: context
+  } do
+    verdict("SCORE 1 truth=8 beauty=7 power=6 veto=no fine\nWINNER 1")
+    test = self()
+
+    holders =
+      for _ <- 1..Delegate.max_children() do
+        spawn_link(fn ->
+          Delegate.with_slot(context.session_id, :refuse, fn ->
+            send(test, :held)
+
+            receive do
+              :release -> :ok
+            end
+          end)
+        end)
+      end
+
+    for _ <- holders, do: assert_receive(:held, 2_000)
+
+    call = Task.async(fn -> superpose.run.(%{"task" => "go"}, context) end)
+    refute_receive {:requested, _}, 200
+
+    Enum.each(holders, &send(&1, :release))
+
+    assert {:ok, result} = Task.await(call)
+    assert result =~ "winner: candidate 1 (direct)"
+  end
+
   defp verdict(text), do: put_env(:superpose_test_verdict, text)
 
   defp requests do
