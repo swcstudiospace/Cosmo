@@ -39,7 +39,7 @@ The `continuum/` module map is the rule made concrete
 
 | Module | Why it exists in a continuum (and not in a loop) |
 |---|---|
-| `Machine` | Phase state is an explicit, pure value with a closed event vocabulary — five states, nine events |
+| `Machine` | Phase state is an explicit, pure value with a closed event vocabulary — five states, nine events (asserted in `cosmo_host/test/continuum/machine_test.exs`, not re-run for this PR) |
 | `Node` | One OTP process per node; the process is disposable, the state is not |
 | `Driver` | Transitions become record under a fixed discipline, idempotent by ledger check |
 | `Ledger` | Append-only history in Databend — the past is never rewritten |

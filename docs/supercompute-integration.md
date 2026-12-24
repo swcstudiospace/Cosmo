@@ -55,7 +55,9 @@ complete, 7/7 waves, in its state file (final main `695aa4e`, PRs
 
 **Today: not at all.** At census (2026-12-24), Cosmo's served
 skills were 115 `SKILL.json` in packs `commands`, `core`,
-`prime-agent`, `prompts`, `redteam`, `roster` — zero Quantum
+`prime-agent`, `prompts`, `redteam`, `roster` (recorded census,
+unverified from this PR alone — no recount receipt is included;
+see [Skills system](skills-system.md)) — zero Quantum
 Rainforest content, no `quantum-rainforest` pack in the manifest,
 and nothing QR reachable through the connector's `skill_read`,
 which serves only what the host manifest lists. The host's

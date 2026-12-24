@@ -8,9 +8,10 @@ on 2026-12-23 and are recalled from the archive — see
 
 ## Live docs
 
-- [The omp-sandbox engine](../omp-sandbox/README.md) and
+- [The omp-sandbox engine](omp-sandbox-engine.md) and
   [omp CLI agent in a Herdr pane](omp-cli-agent-herdr.md) — the
-  sandbox engine in `omp-sandbox/`.
+  sandbox engine in `omp-sandbox/` (component README:
+  [`../omp-sandbox/README.md`](../omp-sandbox/README.md)).
 - [Substrate leverage](substrate-leverage/) — the estate Substrate
   census, architecture and owner-switch records.
 - [ADRs](adr/) — historical architecture decisions, kept as record.
@@ -21,7 +22,12 @@ on 2026-12-23 and are recalled from the archive — see
 ## Cosmo as a system
 
 The system documentation set (true-form W3, 2026-12-24) — Cosmo
-described as a system, verified against the tree:
+described as a system. Census figures in these docs (skill counts,
+served-tool counts) are recorded as at 2026-12-24 and are
+**unverified from this PR alone** — no receipt, test output, or grep
+evidence for them is included here (see the unverified list in
+`.planning/phases/cosmo-true-form/SUMMARY.md`); re-run the cited
+tests/commands before relying on them:
 
 - [Architecture](architecture.md) — host, continuum, connections,
   learning, forge, console, session-provider, data plane.
@@ -77,8 +83,13 @@ documentation uses the new names.
 One external file contract also kept its name on purpose: the
 connector token path `~/.omega-host/connector-token` is read by
 tooling outside this repo, so the path is unchanged by the rename.
-Verified post-rename in-tree: `cosmo_host/config/config.exs` sets
+As read in-tree (unverified from this PR alone — no receipt is
+included; re-check the cited files before relying on it):
+`cosmo_host/config/config.exs` sets
 `CosmoHost.ConnectorSurface` `token_path` to that path, and
-`CosmoHostWeb.Plugs.ConnectorAuth` reads it (same path as its
-default) at call time; no `~/.cosmo-host/` token path exists in
-the tree — do not look for the token there.
+`CosmoHostWeb.Plugs.ConnectorAuth`
+(`cosmo_host/lib/cosmo_host_web/plugs/connector_auth.ex`) reads it
+(same path as its default) at call time. Neither cited file sets a
+`~/.cosmo-host/` token path; no whole-tree absence claim is made
+here (an override, fixture, or script elsewhere could still
+reference one).

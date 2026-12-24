@@ -28,7 +28,12 @@ writes is indistinguishable from the reference implementation's.
 ## The machine
 
 `CosmoHost.Continuum.Machine` is the phase machine as a pure Elixir
-value. Verified in code:
+value. As read in `cosmo_host/lib/cosmo_host/continuum/machine.ex`
+(the five-states/nine-events vocabulary is asserted by
+`cosmo_host/test/continuum/machine_test.exs` — "vocabulary is exactly
+the kernel's: five states, nine events, machine 1.1.0"; that test was
+not re-run for this PR, so treat the claim as unverified from the PR
+alone):
 
 **Five states** — `landed` is the only terminal state; no event
 exits it:

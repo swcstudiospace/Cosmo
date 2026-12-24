@@ -31,12 +31,17 @@ A `SKILL.json` carries (fields as found in the tree):
 | `provenance` | Where the skill was converted/carried from, with source hash |
 
 There are no `SKILL.md` files in the carry: at census (2026-12-24)
-the tree held 115 `SKILL.json` and 0 `SKILL.md`.
+the tree held 115 `SKILL.json` and 0 `SKILL.md`. **Unverified from
+this PR alone** — no recount receipt is included here; reproduce
+with `find cosmo_host/priv/skills -name SKILL.json | wc -l` (and
+`mix skills.build --check`) before relying on the count. The six-pack
+shape is asserted by `cosmo_host/test/skills_test.exs` ("the carry
+manifest loads with all six packs"), which was not re-run for this PR.
 
 ## Packs
 
 At census (2026-12-24), the manifest recorded 115 skills in six
-packs (`CosmoHost.Skills`):
+packs (`CosmoHost.Skills`, subject to the unverified note above):
 
 | Pack | Content |
 |---|---|

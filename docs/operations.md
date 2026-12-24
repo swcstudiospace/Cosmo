@@ -12,15 +12,19 @@ the production arrangement in force at the 2026-12-24 rename.
 | Fact | Value |
 |---|---|
 | Server | Texas dedicated server (the estate home; the VPS is legacy/rollback only) |
-| Checkout | `~/src/repos/Cosmo` on Texas — one folder, named `Cosmo` |
-| Production serves from | The **main checkout**: `~/src/repos/Cosmo/cosmo_host/` |
+| Checkout | `/home/administrator/src/repos/Cosmo` on Texas — one folder, named `Cosmo` |
+| Production serves from | The **main checkout**: `/home/administrator/src/repos/Cosmo/cosmo_host/` |
 | Host directory | `cosmo_host/` (OTP app `:cosmo_host`) |
 | Log | `/tmp/cosmo-prod.log` |
 | Supervision | **None — no systemd unit.** Production is a `nohup mix phx.server` process. This is a known fragility: if the process dies, nothing restarts it. Name it, don't discover it |
 
 **Never work in the main checkout.** It is production's home. All
 programme work happens in worktrees inside the folder
-(`~/src/repos/Cosmo/.wt/<name>`), landed by PR to `main`.
+(`/home/administrator/src/repos/Cosmo/.wt/<name>`), landed by PR to `main`.
+In the commands below `~/src/repos/Cosmo` is shorthand for that same
+`/home/administrator/src/repos/Cosmo` (the `administrator` user's home);
+`readlink /proc/<pid>/cwd` prints the absolute form, so the cwd proof
+must use the absolute path, not `~`.
 
 ## Toolchain — the env.sh rule
 
@@ -77,19 +81,35 @@ pgrep -af "phx.server"        # candidates only — do not kill from this alone
 # For each candidate BEAM (beam.smp) PID, prove it is production before signalling:
 ps -o pid,ppid,lstart,cmd -p <pid>
 tr '\0' ' ' < /proc/<pid>/cmdline; echo
-readlink /proc/<pid>/cwd      # must be ~/src/repos/Cosmo/cosmo_host (main checkout)
+readlink /proc/<pid>/cwd      # must be /home/administrator/src/repos/Cosmo/cosmo_host (main checkout)
 # Its cmdline must be the cosmo_host phx.server BEAM and its cwd must be
 # exactly that directory — not a .wt/ worktree or any other server.
+# Record its identity now — start time (lstart) included, so a PID reused
+# within the grace period is not mistaken for it:
+orig_lstart=$(ps -o lstart= -p <pid>)
+orig_cmd=$(tr '\0' ' ' < /proc/<pid>/cmdline)
 # If there is no such PID, more than one, or any mismatch: STOP; do not
 # kill anything and do not pull. Resolve the owner first.
 kill -TERM <pid>              # graceful first
 for i in $(seq 1 30); do kill -0 <pid> 2>/dev/null || break; sleep 1; done
-# Only if the same PID still exists after the 30s timeout: re-run the
-# ps/cmdline/cwd checks above (PID+identity must still match), then escalate:
-if kill -0 <pid> 2>/dev/null; then kill -KILL <pid>; fi
+# Escalation is NEVER based on PID existence (kill -0) alone: a reused PID
+# or a slow graceful shutdown would SIGKILL an unrelated process. Only if
+# the PID still exists after the 30s timeout, re-prove identity in the same
+# command sequence and eyeball the re-run ps output before any KILL:
+if kill -0 <pid> 2>/dev/null; then
+  ps -o pid,ppid,lstart,cmd -p <pid>    # must show the same lstart/cmd as recorded above
+  now_lstart=$(ps -o lstart= -p <pid> 2>/dev/null)
+  now_cmd=$(tr '\0' ' ' < /proc/<pid>/cmdline 2>/dev/null)
+  now_cwd=$(readlink /proc/<pid>/cwd 2>/dev/null)
+  if [ "$now_lstart" = "$orig_lstart" ] && [ "$now_cmd" = "$orig_cmd" ] && [ "$now_cwd" = "/home/administrator/src/repos/Cosmo/cosmo_host" ]; then
+    kill -KILL <pid>   # only reached on exact identity match (lstart+cmdline+cwd), identical PID
+  else
+    echo "identity changed or process gone — do NOT kill, abort pull"; exit 1
+  fi
+fi
 kill -0 <pid> 2>/dev/null && { echo "production BEAM still alive — abort pull"; exit 1; }
 # Verify gone before step 2: no production BEAM left for that cwd, e.g.
-pgrep -af "phx.server"        # no candidate serving ~/src/repos/Cosmo/cosmo_host remains
+pgrep -af "phx.server"        # no candidate serving /home/administrator/src/repos/Cosmo/cosmo_host remains
 
 # 2. Update the main checkout (only now — never under a live BEAM)
 cd ~/src/repos/Cosmo
@@ -128,13 +148,19 @@ token lives at:
 
 **The name is intentionally kept.** It is an external file contract
 surviving the omega→cosmo rename: the token stays at that path, and
-no rename wave moves it. Verified post-rename in-tree:
+no rename wave moves it. As read in-tree (no receipt for this claim
+is included in this PR — treat as unverified from the PR alone and
+re-check the cited files before relying on it):
 `cosmo_host/config/config.exs` sets `CosmoHost.ConnectorSurface`
 `token_path: "~/.omega-host/connector-token"`, and
-`CosmoHostWeb.Plugs.ConnectorAuth` reads that path (its default,
-if unconfigured) at call time. No `~/.cosmo-host/` token path
-exists — operators check the `~/.omega-host/` file above, not a
-renamed one. The token's value never leaves the server
+`CosmoHostWeb.Plugs.ConnectorAuth`
+(`cosmo_host/lib/cosmo_host_web/plugs/connector_auth.ex`) reads that
+path (its default, if unconfigured) at call time. Neither cited file
+sets a `~/.cosmo-host/` token path; this doc makes **no whole-tree
+absence claim** — a config override, test fixture, or deployment
+script elsewhere could still reference one, so operators check the
+`~/.omega-host/` file above and grep before relying on absence
+elsewhere. The token's value never leaves the server
 and is never logged, echoed, or committed.
 
 ## Realm pre-flight — before coding, every resumption

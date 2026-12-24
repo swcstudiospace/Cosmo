@@ -119,12 +119,15 @@ all answered.
 ## W3 — Documentation rewrite (2026-12-24)
 
 The system documentation set: eleven new docs under `docs/`
-describing Cosmo as a system, each verified against the tree at
-`origin/main` (`66929317`), indexed from `docs/README.md`:
+describing Cosmo as a system, each written against the tree at
+`origin/main` (`66929317`) — census claims in them are recorded,
+not receipted in this PR (see the unverified list at the end of
+this section) — indexed from `docs/README.md`:
 
-- `architecture.md`, `graph-phase-continuum.md` (machine verified
+- `architecture.md`, `graph-phase-continuum.md` (machine as read
   in code: five states proposed/active/gated/held/landed, nine
-  events), `provider-in-reverse.md`, `session-provider.md`
+  events — asserted in `machine_test.exs`, not re-run for this PR),
+  `provider-in-reverse.md`, `session-provider.md`
   (summarises + links the component README/contracts; the Python
   transparency exception stated), `continuums-not-loops.md`.
 - `quantum-rainforest.md` + `supercompute-integration.md` —
@@ -142,4 +145,14 @@ No mermaid anywhere in the set; per-doc "Visual documentation
 planned" notes name the W4 visual assets instead of linking files
 that do not exist. Leverage pass at W3: qua_gates_run ok:true
 (339 Elixir tests passed, cargo 1 passed), receipt Muse-side at
-`~/workspace/programmes/cosmo-true-form/w3/qua_gates_run.json`.
+`~/workspace/programmes/cosmo-true-form/w3/qua_gates_run.json` —
+that receipt lives outside this repo and is **not included in this
+PR**, so it does not verify anything from the PR alone (PD-1).
+
+Unverified from this PR alone (per PD-1 — re-run the cited
+tests/commands before relying on any of these): the 115
+`SKILL.json` / six-pack census, the 17-served-tools count, the
+five-states/nine-events vocabulary (asserted in
+`cosmo_host/test/continuum/machine_test.exs`), the connector
+`token_path` in `cosmo_host/config/config.exs` and the
+`ConnectorAuth` default, and the W3 `qua_gates_run` result above.
