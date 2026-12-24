@@ -48,6 +48,8 @@ tests/commands before relying on them:
   foundations source repo and how Cosmo consumes it.
 - [Rattle kernel](kernel.md) — the proved Rattle kernel, its Rust
   twin and how CI compares them.
+- [Agent engine](agent-engine.md) — sessions, turns on the continuum,
+  Muse, tools and approvals, restarts, operator surface.
 - [Operations](operations.md) — the Texas production runbook:
   launch, health, stop-before-pull, relaunch, rollback, Realm
   pre-flight.

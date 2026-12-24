@@ -85,6 +85,16 @@ defmodule CosmoHostWeb.Router do
     get "/connections", ConnectionController, :index
     post "/connections/probe", ConnectionController, :probe
     post "/connections/kill", ConnectionController, :kill
+
+    # The agent engine (`CosmoHost.Agent`): sessions, their
+    # transcripts, input, approval answers and cancel.
+    post "/agent/sessions", AgentController, :create
+    get "/agent/sessions", AgentController, :index
+    get "/agent/sessions/:id", AgentController, :show
+    get "/agent/sessions/:id/transcript", AgentController, :transcript
+    post "/agent/sessions/:id/input", AgentController, :input
+    post "/agent/sessions/:id/approvals/:call_id", AgentController, :approval
+    post "/agent/sessions/:id/cancel", AgentController, :cancel
   end
 
   scope "/connector", CosmoHostWeb do
@@ -100,8 +110,8 @@ defmodule CosmoHostWeb.Router do
     pipe_through [:browser, :operator_browser]
 
     # The console face (Wave 6): LiveViews over the host's own
-    # surfaces — continuum, connections, harness, telemetry. The
-    # Agent Tasks Space remains the programme's record; this face
+    # surfaces — continuum, connections, harness, agents, telemetry.
+    # The Agent Tasks Space remains the programme's record; this face
     # is the product surface and is wired to nothing outside the
     # host.
     live_session :console,
@@ -110,6 +120,7 @@ defmodule CosmoHostWeb.Router do
       live "/console", ContinuumLive
       live "/console/connections", ConnectionsLive
       live "/console/harness", HarnessLive
+      live "/console/agents", AgentLive
       live "/console/telemetry", TelemetryLive
       live "/console/board", BoardLive
       live "/console/board/:id", BoardLive

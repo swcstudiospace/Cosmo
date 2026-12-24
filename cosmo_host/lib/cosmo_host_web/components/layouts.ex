@@ -71,7 +71,7 @@ defmodule CosmoHostWeb.Layouts do
 
   @doc """
   The console layout (Wave 6): the Cosmo console face's own
-  chrome — brand, the four pages' navigation, and the flash group.
+  chrome — brand, the console pages' navigation, and the flash group.
   The pages themselves are LiveViews over the host's live surfaces;
   this layout is deliberately self-styled (the tree has no asset
   pipeline; `app.css` carries the console styles).
@@ -95,6 +95,7 @@ defmodule CosmoHostWeb.Layouts do
             Connections
           </.cx_nav_link>
           <.cx_nav_link href="/console/harness" active={@active == :harness}>Harness</.cx_nav_link>
+          <.cx_nav_link href="/console/agents" active={@active == :agents}>Agents</.cx_nav_link>
           <.cx_nav_link href="/console/board" active={@active == :board}>Board</.cx_nav_link>
           <.cx_nav_link href="/console/telemetry" active={@active == :telemetry}>
             Telemetry
