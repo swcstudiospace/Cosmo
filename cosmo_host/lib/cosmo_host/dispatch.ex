@@ -646,7 +646,9 @@ defmodule CosmoHost.Dispatch do
           |> SafeText.reason()
           |> String.replace_prefix("canonicalize failed: ", "")
 
-        raise ArgumentError, "canonicalize failed: #{detail}"
+        # Restore pre-W4 exit contract (F-12): xmerl failures escaped
+        # as :exit; raising ArgumentError breaks :exit-only catchers.
+        exit({:canonicalize_failed, detail})
     end
   end
 
@@ -663,7 +665,7 @@ defmodule CosmoHost.Dispatch do
           |> String.replace_prefix("canonicalize failed: ", "")
           |> String.replace_prefix("canonical_prompt_hash failed: ", "")
 
-        raise ArgumentError, "canonical_prompt_hash failed: #{detail}"
+        exit({:canonical_prompt_hash_failed, detail})
     end
   end
 
@@ -764,18 +766,16 @@ defmodule CosmoHost.Dispatch do
   defp fallback_note_inner?(inner, payload) do
     case Regex.run(~r/<field name="note" type="string">(.*?)<\/field>/s, inner) do
       [_, esc] ->
-        note =
-          esc
-          |> String.replace("&lt;", "<")
-          |> String.replace("&gt;", ">")
-          |> String.replace("&quot;", "\"")
-          |> String.replace("&apos;", "'")
-          |> String.replace("&amp;", "&")
+        # Single-pass decode: sequential replaces can double-decode
+        # a forged "&amp;lt;" sequence (F-14).
+        entities = %{"lt" => "<", "gt" => ">", "quot" => "\"", "apos" => "'", "amp" => "&"}
+        note = Regex.replace(~r/&(lt|gt|quot|apos|amp);/, esc, fn _, e -> entities[e] end)
 
         if String.starts_with?(note, "tool output could not be XML-rendered in full: ") and
-             is_boolean(payload["ok"]) do
-          inner == rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note}) or
-            inner == rendered_inner(%{"ok" => payload["ok"], "note" => note})
+             is_boolean(payload["ok"]) and is_binary(payload["tool"]) do
+          # Exact render only, tool field included (F-14): a forged
+          # tool-less fallback envelope is not genuine.
+          inner == rendered_inner(%{"tool" => payload["tool"], "ok" => payload["ok"], "note" => note})
         else
           false
         end
@@ -852,10 +852,11 @@ defmodule CosmoHost.Dispatch do
       with {:ok, transcoded, was_transcoded} <- transcode_to_utf8(xml_text),
            stripped = String.replace_prefix(transcoded, <<0xEF, 0xBB, 0xBF>>, ""),
            doc0 = (if was_transcoded, do: rewrite_declared_encoding(stripped), else: stripped),
-           :ok <- check_utf8_only(doc0),
-           :ok <- check_no_external_entities(stripped, allow_internal),
-           :ok <- check_no_external_entities(doc0, allow_internal) do
-          doc = normalize_xml_declaration(doc0)
+           # Normalize FIRST (F-8): the exact bytes fed to
+           # :xmerl_scan are the bytes that pass both checks.
+           doc = normalize_xml_declaration(doc0),
+           :ok <- check_utf8_only(doc),
+           :ok <- check_no_external_entities(doc, allow_internal) do
 
           # fetch_fun backstop: :xmerl_scan calls it for any external
           # entity/DTD fetch. It must fail the scan, not degrade to
@@ -1149,7 +1150,14 @@ defmodule CosmoHost.Dispatch do
     # and a SYSTEM/"[" inside a quoted literal is not a keyword.
     stripped = strip_quoted_literals(decl)
 
-    Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
+    # Raw-declaration checks first (F-9): a quote-stripping mismatch
+    # with xmerl tokenisation (unterminated/apostrophe quotes) must
+    # not hide ENTITY/SYSTEM/"[" from the stripped scan. Any such
+    # keyword in the raw declaration refuses, fail-closed.
+    Regex.match?(~r/<!\s*ENTITY\b/is, decl) or
+      Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, decl) or
+      Regex.match?(~r/<!\s*DOCTYPE\b[^>]*\[/is, decl) or
+      Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
       # Any internal subset is refused (F-17): even entity-free
       # ATTLIST defaults let xmerl inject attributes absent from

@@ -79,14 +79,14 @@ defmodule CosmoHost.DispatchTest do
   test "bare-hash/bare-string shims return the old binary contract" do
     assert Dispatch.canonical_prompt_hash!(@expected_xml) == "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
     assert is_binary(Dispatch.canonicalize!("<prompt/>"))
-    assert_raise ArgumentError, fn -> Dispatch.canonical_prompt_hash!("<unclosed") end
+    assert catch_exit(Dispatch.canonical_prompt_hash!("<unclosed"))
     # Pre-W4 contract restored on the un-suffixed names (F-3);
     # tuple forms live under _result/1.
     assert Dispatch.canonical_prompt_hash(@expected_xml) ==
              "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
 
     assert is_binary(Dispatch.canonicalize("<prompt/>"))
-    assert_raise ArgumentError, fn -> Dispatch.canonicalize("<unclosed") end
+    assert catch_exit(Dispatch.canonicalize("<unclosed"))
     assert {:error, _} = Dispatch.canonicalize_result("<unclosed")
   end
 

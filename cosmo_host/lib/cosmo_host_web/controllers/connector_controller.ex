@@ -43,7 +43,7 @@ defmodule CosmoHostWeb.ConnectorController do
       # walked value passing ok_envelope?/1 renders. Walk once
       # (F-30): a second jsonable/1 call re-walks and churns the
       # truncated flag.
-      walked = KeptTools.jsonable(envelope)
+      {walked, truncated_flag} = KeptTools.jsonable_with_flag(envelope)
 
       # Render the walked value only when its xml twin survived
       # the shared-budget walk intact (== the proven original):
@@ -55,12 +55,18 @@ defmodule CosmoHostWeb.ConnectorController do
       cond do
         envelope_shaped?(envelope) and walked_envelope?(walked) and
             walked["xml"] == envelope["xml"] ->
-          json(conn, stamp_truncated(walked))
+          json(conn, stamp_truncated(walked, truncated_flag))
 
         envelope_shaped?(envelope) ->
-          case note_envelope(envelope) do
-            nil -> unexpected_shape(conn, {:ok, envelope})
-            note -> json(conn, note)
+          # Never discard the result for a generic note (F-11):
+          # re-render xml from the walked payload; if even that
+          # cannot render, refuse explicitly at 422 (ok=false).
+          case refreshed_envelope(walked) do
+            nil ->
+              conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
+
+            refreshed ->
+              json(conn, stamp_truncated(refreshed, true))
           end
 
         true ->
@@ -109,39 +115,25 @@ defmodule CosmoHostWeb.ConnectorController do
 
   defp walked_envelope?(_other), do: false
 
-  # Small well-formed replacement for a near-budget envelope
-  # whose xml twin the shared-budget walk sliced: the client
-  # gets a truncated marker, never a malformed <event>.
-  defp note_envelope(%{"tool" => tool}) do
-    payload = %{
-      "tool" => tool,
-      "ok" => true,
-      "result" => %{
-        "note" => "tool output exceeded the response size budget and was truncated",
-        "truncated" => true
-      }
-    }
-
-    case CosmoHost.Dispatch.xml_tool_envelope(tool, payload) do
-      {:ok, xml} -> Map.put(payload, "xml", xml)
+  # Re-render the xml twin from the walked (sliced) payload so
+  # the client keeps the walked result, never a malformed <event>
+  # and never a generic note replacing real data (F-11).
+  defp refreshed_envelope(%{"tool" => tool} = walked) when is_binary(tool) do
+    case CosmoHost.Dispatch.xml_tool_envelope(tool, Map.delete(walked, "xml")) do
+      {:ok, xml} -> Map.put(walked, "xml", xml)
       _other -> nil
     end
   end
 
-  defp note_envelope(_other), do: nil
+  defp refreshed_envelope(_other), do: nil
 
-  # A result sliced by the fallback walk must carry the same
-  # marker generation stamps (jsonable/1's process flag).
-  defp stamp_truncated(%{"result" => result} = walked) when is_map(result) do
-    if Process.get(:cosmo_jsonable_truncated, false) == true do
-      Process.delete(:cosmo_jsonable_truncated)
-      Map.put(walked, "result", Map.put_new(result, "truncated", true))
-    else
-      walked
-    end
+  # Truncation flag is the return value of the walk that produced
+  # `walked` (F-10), passed by the caller — no process dict.
+  defp stamp_truncated(%{"result" => result} = walked, true) when is_map(result) do
+    Map.put(walked, "result", Map.put_new(result, "truncated", true))
   end
 
-  defp stamp_truncated(walked), do: walked
+  defp stamp_truncated(walked, _flag), do: walked
 
   defp unexpected_shape(conn, other) do
     Logger.warning("connector: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}")

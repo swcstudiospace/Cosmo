@@ -21,10 +21,12 @@ defmodule CosmoHostWeb.HarnessController do
 
   def op(conn, %{"op" => op} = params) do
     # Principal comes only from the authenticated assign, never
-    # params (F-5/F-6) — but pre-PR compat (F-10): a route/plug
-    # that left the assign unset passes no principal opt at all
-    # so Harness defaults apply, instead of a new hard 401.
-    do_op(conn, op, params, principal_opts(conn))
+    # params. Absent assign refuses 401 here: forwarding no opt
+    # would let Harness default to "operator" (auth bypass, F-5).
+    case principal_opts(conn) do
+      {:ok, opts} -> do_op(conn, op, params, opts)
+      :error -> conn |> put_status(401) |> json(%{ok: false, error: "unauthorized"})
+    end
   end
 
   defp do_op(conn, op, params, opts) do
@@ -71,20 +73,22 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   def gate_answer(conn, %{"node_id" => node_id, "decision" => decision} = params) do
-    # Principal only from the authenticated assign (F-6), with
-    # pre-PR pass-through when unset (F-10, see op/2).
-    respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", principal_opts(conn)))
+    case principal_opts(conn) do
+      {:ok, opts} ->
+        respond(conn, Harness.answer_gate(node_id, decision, params["note"] || "", opts))
+
+      :error ->
+        conn |> put_status(401) |> json(%{ok: false, error: "unauthorized"})
+    end
   end
 
-  # F-10: restore the pre-PR pass-through exactly — a present
-  # assign (binary, atom, nil, …) is forwarded untouched; an
-  # absent assign forwards no opt so Harness's own defaults
-  # apply. This controller never invents a principal (e.g. a
-  # default operator) of its own.
+  # Absent assign is :error (caller refuses 401, F-5): forwarding
+  # no opt would let Harness default to "operator". A present
+  # assign (binary, atom, nil, …) is forwarded untouched.
   defp principal_opts(conn) do
     case Map.fetch(conn.assigns, :principal) do
-      {:ok, principal} -> [principal: principal]
-      :error -> []
+      {:ok, principal} -> {:ok, [principal: principal]}
+      :error -> :error
     end
   end
 
@@ -143,7 +147,7 @@ defmodule CosmoHostWeb.HarnessController do
           # Generated near-budget envelopes re-walk bounded (see
           # ConnectorController) instead of 500ing on strict failure.
           # Walk once (F-30).
-          walked = KeptTools.jsonable(envelope)
+          {walked, truncated_flag} = KeptTools.jsonable_with_flag(envelope)
 
           # Render the walked value only when its xml twin
           # survived the shared-budget walk intact (== the
@@ -154,16 +158,17 @@ defmodule CosmoHostWeb.HarnessController do
           cond do
             envelope_shaped?(envelope) and walked_envelope?(walked) and
                 walked["xml"] == envelope["xml"] ->
-              json(conn, stamp_truncated(walked))
+              json(conn, stamp_truncated(walked, truncated_flag))
 
             envelope_shaped?(envelope) ->
-              case note_envelope(envelope) do
+              # Keep the walked result (F-11): re-render xml from
+              # it; explicit 422 if even that cannot render.
+              case refreshed_envelope(walked) do
                 nil ->
-                  Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
-                  conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+                  conn |> put_status(422) |> json(%{"tool" => walked["tool"], ok: false, error: "tool output exceeded the response size budget and was truncated"})
 
-                note ->
-                  json(conn, note)
+                refreshed ->
+                  json(conn, stamp_truncated(refreshed, true))
               end
 
             true ->
@@ -208,37 +213,22 @@ defmodule CosmoHostWeb.HarnessController do
 
   defp walked_envelope?(_other), do: false
 
-  # Small well-formed replacement for a near-budget envelope
-  # whose xml twin the shared-budget walk sliced (see
-  # ConnectorController): truncated marker, never malformed xml.
-  defp note_envelope(%{"tool" => tool}) do
-    payload = %{
-      "tool" => tool,
-      "ok" => true,
-      "result" => %{
-        "note" => "tool output exceeded the response size budget and was truncated",
-        "truncated" => true
-      }
-    }
-
-    case CosmoHost.Dispatch.xml_tool_envelope(tool, payload) do
-      {:ok, xml} -> Map.put(payload, "xml", xml)
+  # Re-render xml from the walked payload (F-11): keeps the
+  # walked result, never replaces it with a generic note.
+  defp refreshed_envelope(%{"tool" => tool} = walked) when is_binary(tool) do
+    case CosmoHost.Dispatch.xml_tool_envelope(tool, Map.delete(walked, "xml")) do
+      {:ok, xml} -> Map.put(walked, "xml", xml)
       _other -> nil
     end
   end
 
-  defp note_envelope(_other), do: nil
+  defp refreshed_envelope(_other), do: nil
 
-  defp stamp_truncated(%{"result" => result} = walked) when is_map(result) do
-    if Process.get(:cosmo_jsonable_truncated, false) == true do
-      Process.delete(:cosmo_jsonable_truncated)
-      Map.put(walked, "result", Map.put_new(result, "truncated", true))
-    else
-      walked
-    end
+  defp stamp_truncated(%{"result" => result} = walked, true) when is_map(result) do
+    Map.put(walked, "result", Map.put_new(result, "truncated", true))
   end
 
-  defp stamp_truncated(walked), do: walked
+  defp stamp_truncated(walked, _flag), do: walked
 
   # ------------------------------------------------------------------
   # Skills as data
@@ -396,6 +386,14 @@ defmodule CosmoHostWeb.HarnessController do
     do: {"...", nodes, bytes}
 
   defp present_bounded(value, depth, nodes, bytes) when is_map(value) do
+    # Drop a forged non-atom __struct__ (F-15) so its value never
+    # materialises as a huge "__struct__" field; genuine structs
+    # (atom module) keep pre-W4 shape.
+    value =
+      if Map.has_key?(value, :__struct__) and not is_atom(value[:__struct__]),
+        do: Map.delete(value, :__struct__),
+        else: value
+
     {entries, nodes, bytes} =
       Enum.reduce(value, {[], nodes - 1, bytes}, fn {k, v}, {acc, nodes, bytes} ->
         if nodes <= 0 do

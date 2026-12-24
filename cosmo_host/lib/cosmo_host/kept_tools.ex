@@ -163,13 +163,27 @@ defmodule CosmoHost.KeptTools do
 
     outcome = outcome_name(result)
 
-    correlation = safe_correlation(args)
+    # Correlation from the caller's original args (F-16), not the
+    # coerced %{} used for a non-map refusal short-circuit.
+    correlation = safe_correlation(result0 && args || if(is_map(args), do: args, else: args))
 
     if Ledger.enabled?() do
       Telemetry.record(safe_tool_text(tool), outcome, "elapsed_ms=#{elapsed}", correlation)
     end
 
     envelope(tool, result)
+  end
+
+  # Non-binary tool names never reach the registry (F-16): a
+  # pid/tuple tool is refused here, before any production_state/1 lookup.
+  def run(tool, args) when not is_binary(tool) do
+    correlation = safe_correlation(args)
+
+    if Ledger.enabled?() do
+      Telemetry.record(safe_tool_text(tool), "refused", "unknown or archived tool — the kept surface is closed", correlation)
+    end
+
+    {:error, "unknown or archived tool: #{safe_tool_text(tool)} — the kept surface is closed"}
   end
 
   def run(tool, args) do
@@ -279,8 +293,9 @@ defmodule CosmoHost.KeptTools do
     # served/promoted tool returning a bare scalar/list has it
     # wrapped under "value" rather than shipping a scalar result
     # controllers would reject as a non-envelope.
-    result = result |> safe_jsonable() |> wrap_non_map_result()
-    result = if take_truncated_flag(), do: Map.put(result, "truncated", true), else: result
+    {walked, truncated?} = safe_jsonable(result)
+    result = wrap_non_map_result(walked)
+    result = if truncated?, do: Map.put(result, "truncated", true), else: result
     # Envelope contract is exactly %{"tool","ok","result","xml"}:
     # result fields are never merged to the top level (they would
     # collide with envelope keys, leak inconsistently, and bloat
@@ -315,15 +330,15 @@ defmodule CosmoHost.KeptTools do
   # carrying a minimal renderable payload that names the failure —
   # rather than the output escaping unshaped or the call crashing.
   defp safe_jsonable(result) do
-    jsonable(result)
+    jsonable_with_flag(result)
   rescue
     e ->
       Logger.warning("kept tool result not JSON-shaped: #{SafeText.bounded_inspect(Exception.message(e))}")
-      SafeText.bounded_inspect(result)
+      {SafeText.bounded_inspect(result), true}
   catch
     kind, reason ->
       Logger.warning("kept tool result not JSON-shaped: #{kind} #{SafeText.bounded_inspect(reason)}")
-      SafeText.bounded_inspect(result)
+      {SafeText.bounded_inspect(result), true}
   end
 
   defp try_tool_xml(tool, payload) do
@@ -571,6 +586,16 @@ defmodule CosmoHost.KeptTools do
   ports, references, functions, non-finite floats) are stringified
   so `Jason.encode!/1` never raises on an enveloped result.
   """
+  # Request-scoped truncation (F-10): returns {value, truncated?}
+  # captured from this call's own walk in this process — callers
+  # must use this return value, never a later process-dict read
+  # (controllers/GenServer hops may run in another process).
+  def jsonable_with_flag(value) do
+    Process.delete(:cosmo_jsonable_truncated)
+    result = jsonable(value)
+    {result, Process.delete(:cosmo_jsonable_truncated) == true}
+  end
+
   def jsonable(value) do
     # Depth-aware flag (F-56 top-level / F-30 nested): a top-level
     # call leaves the flag reflecting only its own walk (a stale
@@ -626,11 +651,8 @@ defmodule CosmoHost.KeptTools do
   # never masquerades as a full one.
   defp mark_truncated, do: Process.put(:cosmo_jsonable_truncated, true)
 
-  defp take_truncated_flag do
-    truncated = Process.get(:cosmo_jsonable_truncated, false)
-    Process.delete(:cosmo_jsonable_truncated)
-    truncated
-  end
+  # Truncation reaches callers only via jsonable_with_flag/1's
+  # return value (F-10); no process-dict read crosses a call.
 
   defp non_finite_float?(value) do
     <<_sign::1, exp::11, _frac::52>> = <<value::float>>

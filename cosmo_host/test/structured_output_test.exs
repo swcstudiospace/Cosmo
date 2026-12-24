@@ -376,6 +376,20 @@ defmodule CosmoHost.StructuredOutputTest do
     assert SafeText.reason(%RuntimeError{message: "plain failure"}) == "plain failure"
   end
 
+  test "SafeText fails closed on non-listed roots, punctuated/short secrets, composite straddle (F-6/F-7/F-13)" do
+    alias CosmoHost.SafeText
+    assert SafeText.reason("open /srv/app/secret.txt failed") == "tool error"
+    assert SafeText.reason("open /opt/x/credentials failed") == "tool error"
+    assert SafeText.reason("open /data/app/blob failed") == "tool error"
+    assert SafeText.reason("open config/secret.txt failed") == "tool error"
+    assert SafeText.reason("password=p@ss.w0rd!") == "tool error"
+    assert SafeText.reason("password=xy") == "tool error"
+    assert SafeText.reason("token=ab-cd!efghij0123456789") == "tool error"
+    assert SafeText.reason("Bearer ab-cd!ef0123456789abcd") == "tool error"
+    straddle = String.duplicate("a", 490) <> " " <> String.duplicate("b1", 30)
+    assert SafeText.reason({:error, straddle}) == "tool error"
+  end
+
   test "SafeText collapses a secret/path-bearing map diagnostic field (F-2)" do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
     assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"

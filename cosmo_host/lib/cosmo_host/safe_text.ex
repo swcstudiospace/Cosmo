@@ -276,7 +276,10 @@ defmodule CosmoHost.SafeText do
     case render_safe(reason, 0, @max_bytes) do
       {:ok, text, _remaining} ->
         rendered = text |> sanitize_binary() |> String.slice(0, @max_len)
-        if sensitive_diagnostic?(rendered), do: unsafe(reason), else: rendered
+        # Judge the full unsliced rendered text (F-13): a secret
+        # straddling the 500-char slice must not evade as a short
+        # visible prefix via {:error, text} wrapping.
+        if sensitive_diagnostic?(text |> sanitize_binary()), do: unsafe(reason), else: rendered
 
       :unsafe ->
         unsafe(reason)
@@ -381,15 +384,22 @@ defmodule CosmoHost.SafeText do
 
     # Leading anchor is (?:^|[^a-z0-9]), not \b: "_" is a word char, so
     # \b let snake_case labels (db_password=, my_api_key=) evade (F-39).
-    Regex.match?(~r/(?:^|[^a-z0-9])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)\b["']?(?:\s*[:=]|[\s;,\|]+\S{3,})/, down) or
-      Regex.match?(~r/\b(bearer|basic)\s+\S{8,}/, down) or
+    Regex.match?(~r/(?:^|[^a-z0-9])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)["']?\s*(?:[:=]\s*\S+|[\s;,\|]+\S+)/, down) or
+      Regex.match?(~r/\b(bearer|basic)\s+\S+/, down) or
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
       Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
       # Narrowed (F-26): only sensitive-root / credential-file paths,
       # not any /a/b/c string (tool routes, ordinary diagnostics).
-      Regex.match?(~r/(^|[\s"'\(\[=:])\/(?:etc|root|private|var|users?|home)\//, down) or
+      # Any multi-segment absolute path is path-bearing (F-6):
+      # /srv/app/secret.txt, /opt/x/credentials, /data/... collapse,
+      # not only listed sensitive roots. Single-segment / routes pass.
+      Regex.match?(~r/(^|[\s"'\(\[=:\/])\/(?:[^\/\s"'\(\]]+\/)+[^\/\s"'\(\]]*/, down) or
       Regex.match?(~r/\/(?:[^\/\s]*\.(?:pem|key)|id_rsa|passwd|shadow|\.env)(?:[\s"'\)\]]|$)/, down) or
+      # Relative sensitive paths/filenames (F-6): secret/credentials
+      # segments, credential files, dot-env anywhere in a path.
+      Regex.match?(~r/(?:^|[\s"'\(\[=:\/])(?:\.{1,2}\/)?(?:[a-z0-9_.\-]+\/)*(?:secret|credentials?|passwd|shadow|id_rsa|\.env)(?:[^a-z0-9_/\-]|$)/, down) or
+      Regex.match?(~r/(?:^|[\s"'\(\[=:\/])[^\/\s"'\(\]]*\.(?:pem|key|env)(?:[\s"'\)\]]|$)/, down) or
       # Source locations only (F-16): a path-like prefix or a
       # bare source filename with a source extension — host:port
       # and version:port diagnostics (example.com:8080) render.
@@ -403,6 +413,25 @@ defmodule CosmoHost.SafeText do
   # scheme or known prefix. Low-entropy runs (one repeated char,
   # e.g. 40 "a"s) are not opaque and keep rendering.
   defp long_opaque_token?(down) do
+    # Whitespace-token pass first (F-7): punctuation inside a secret
+    # (p@ss.w0rd!, ab-cd!ef...) must not shatter it below 32 chars.
+    whitespace_opaque?(down) or
+      long_opaque_split?(down)
+  end
+
+  defp whitespace_opaque?(down) do
+    down
+    |> String.split(~r/\s+/, trim: true)
+    |> Enum.any?(fn token ->
+      t = String.trim_leading(token, "\"'([{=:")
+      byte_size(t) >= 32 and not benign_identifier_token?(t) and
+        (distinct_count(t) >= 8 or (Regex.match?(~r/\d/, t) and Regex.match?(~r/[a-z]/, t)))
+    end)
+  end
+
+  defp distinct_count(token), do: token |> String.codepoints() |> MapSet.new() |> MapSet.size()
+
+  defp long_opaque_split?(down) do
     down
     |> String.split(~r/[^a-z0-9_\-+=\/]+/, trim: true)
     |> Enum.any?(fn token ->
