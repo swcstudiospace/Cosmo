@@ -1499,10 +1499,10 @@ mod tests {
         let mut gov = governor(5);
         let stale = tick("dia", "PLUME", "10", NOW - 5_000);
         assert_eq!(gov.check_stale(std::slice::from_ref(&stale), NOW).len(), 1);
-        assert!(gov.check_stale(&[stale], NOW).is_empty());
+        assert!(gov.check_stale(std::slice::from_ref(&stale), NOW).is_empty());
         // Same stale tick at a later now_ts: detail embeds age/now_ts,
         // so dedup must key on event_ids, not detail.
-        assert!(gov.check_stale(&[stale], NOW + 60).is_empty());
+        assert!(gov.check_stale(std::slice::from_ref(&stale), NOW + 60).is_empty());
         assert_eq!(gov.receipts().len(), 1);
         let mut gov = governor(5);
         let events = vec![tick("coinmarketcap", "PLUME", "10", NOW), tick("pyth_hermes", "PLUME", "11", NOW + 5)];

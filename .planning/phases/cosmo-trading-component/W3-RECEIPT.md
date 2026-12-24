@@ -130,3 +130,13 @@ Verification (Texas, this worktree, before push): cargo test — 106 lib +
 3 bin passed, 0 failed; cargo clippy --all-targets -- -D warnings — clean.
 Host CI on bcdda176 was expected to fail at the clippy step for the same
 reasons; this push re-runs the full gate on the repaired head.
+
+## Gate-continuation addendum 3 — review round-4 head repaired (2026-12-25)
+
+Driver head aa7826ee carried a substantive F-3 fix (fault dedup keyed on
+event_ids, not the age/now-bearing detail; disagreement receipts stamp the
+later detection tick) — kept entire. Its extended f3 test used the moved
+stale tick twice more (E0382, test target did not compile). Repaired by
+borrowing at both added call sites (std::slice::from_ref), assertions
+unchanged. Verified before push: cargo test 108 lib + 3 bin green;
+cargo clippy --all-targets -- -D warnings clean.
