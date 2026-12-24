@@ -426,6 +426,10 @@ pub struct Governor {
     limits: RiskLimits,
     /// The broker's modelled slippage, basis points (the liquidity
     /// floor compares this against each strategy's stated tolerance).
+    /// Read by the crate-internal pre_trade gate; production execution
+    /// derives slippage from the broker itself (F-2), so in the lib
+    /// build this reads as dead — retained deliberately, not vestigial.
+    #[allow(dead_code)]
     modelled_slippage_bps: u32,
     // Equity tracking (daily-loss + drawdown).
     last_ts: Option<i64>,
@@ -858,7 +862,7 @@ impl Governor {
         // Clearing re-admits the instrument for every fault kind:
         // drop its receipted-fault keys so a later fault receipts again.
         self.halted_faults
-            .retain(|k| k.splitn(4, '|').nth(1) != Some(instrument));
+            .retain(|k| k.split('|').nth(1) != Some(instrument));
         if self.halted_instruments.remove(instrument) {
             Some(self.record(
                 HaltKind::InstrumentHaltCleared,
@@ -971,6 +975,11 @@ impl Governor {
     /// `current_position` is the broker's held quantity for the
     /// intent's instrument; `slippage_tolerance_bps` is the strategy's
     /// stated tolerance for the liquidity floor.
+    // Crate-internal gate (F-1): no production caller in the lib build —
+    // external callers mint only through Governor::execute (F-2). Retained as the
+    // governor's own-slippage gate surface, exercised by this module's
+    // fault-injection tests.
+    #[allow(dead_code)]
     pub(crate) fn pre_trade(
         &self,
         intent: &OrderIntent,

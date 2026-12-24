@@ -106,3 +106,27 @@ Verification (Texas, this worktree, before push): cargo test — 101 lib +
 3 bin passed, 0 failed (the round-1 pushes added 9 lib tests over the built
 head's 92); cargo clippy --all-targets -- -D warnings — clean. No test was
 edited to change an assertion; no gate was weakened.
+
+## Gate-continuation addendum 2 — review round-2 head repaired (2026-12-25)
+
+The driver pushed round-2 head bcdda176 (F-1 hardening: pre_trade narrowed
+to pub(crate) with a documented rationale — a public pre_trade would let an
+external caller mint permits under self-chosen slippage/position inputs;
+F-2: projection priced through PaperBroker::buy_pricing). The narrowing is
+correct and is NOT reverted. It left the branch clippy-red under
+-D warnings, repaired here:
+
+1. governor.rs — dead_code on modelled_slippage_bps + pre_trade: the
+   direct consequence of the F-1 narrowing (production mints only through
+   Governor::execute, F-2). Resolved with narrow, commented
+   #[allow(dead_code)] annotations recording that the internal gate is
+   retained deliberately as the governor own-slippage gate surface
+   exercised by the fault-injection tests — no code deleted, no check
+   weakened, the annotation is visible in the source.
+2. governor.rs clear_instrument_halt — needless_splitn: splitn(4, |)
+   replaced with split(|) (identical nth(1) semantics).
+
+Verification (Texas, this worktree, before push): cargo test — 106 lib +
+3 bin passed, 0 failed; cargo clippy --all-targets -- -D warnings — clean.
+Host CI on bcdda176 was expected to fail at the clippy step for the same
+reasons; this push re-runs the full gate on the repaired head.
