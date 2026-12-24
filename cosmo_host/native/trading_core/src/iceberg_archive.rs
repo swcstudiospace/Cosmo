@@ -42,15 +42,21 @@ use arrow_array::{
     TimestampSecondArray,
 };
 use arrow_schema::DataType;
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures::stream::BoxStream;
 use futures::TryStreamExt;
-use iceberg::{Catalog, CatalogBuilder, TableIdent};
+use iceberg::io::{
+    FileMetadata, FileRead, FileWrite, InputFile, OutputFile, Storage, StorageConfig,
+    StorageFactory,
+};
+use iceberg::{Catalog, CatalogBuilder, ErrorKind, TableIdent};
 use iceberg_catalog_rest::RestCatalogBuilder;
 use iceberg_storage_opendal::OpenDalResolvingStorageFactory;
+use serde::{Deserialize, Serialize};
 
 use crate::archive::{archive_bytes, canonical_order};
-use crate::event::{
-    BlockData, EventKind, LogData, MarketEvent, PriceData, TxData, SCHEMA_VERSION,
-};
+use crate::event::{BlockData, EventKind, LogData, MarketEvent, PriceData, TxData, SCHEMA_VERSION};
 
 /// Namespace + table the archive tier serves trading events from.
 pub const TRADING_EVENTS_NAMESPACE: &str = "archive";
@@ -208,11 +214,15 @@ fn endpoint_host(value: &str) -> Option<String> {
 /// (`100.064.0.1` == 100.52.0.1) classify by their *parsed* host, and
 /// allowlisting is by parsed IP/host — never string prefixes, so
 /// `127.evil.com` does not pass as loopback.
+///
+/// Errors never echo any part of `value`: a misconfigured endpoint may
+/// hold a credential, and the parser rewrites it (e.g. lowercases the
+/// host) beyond what [`redact_secrets`] can match.
 fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
     let url = url::Url::parse(value).map_err(|_| format!("{name} must be an http(s) URL"))?;
     let scheme = url.scheme();
     if scheme != "http" && scheme != "https" {
-        return Err(format!("{name} must use http or https, not {scheme:?}"));
+        return Err(format!("{name} must use http or https"));
     }
     let Some(host) = url.host() else {
         return Err(format!("{name} has no host"));
@@ -231,9 +241,9 @@ fn validate_endpoint(name: &str, value: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{name} uses plaintext http to non-loopback/non-tailnet host \
-             {host:?} (S3 credentials would cross cleartext); use https, \
-             or a loopback/tailnet endpoint"
+            "{name} uses plaintext http to a non-loopback/non-tailnet host \
+             (S3 credentials would cross cleartext); use https, or a \
+             loopback/tailnet endpoint"
         ))
     }
 }
@@ -305,12 +315,10 @@ fn validate_warehouse(value: &str) -> Result<(), String> {
     }
     let url = url::Url::parse(value).map_err(|_| bad())?;
     if url.scheme() != "s3" {
-        return Err(format!(
-            "ICEBERG_WAREHOUSE must use the s3:// scheme, not {:?} \
-             (a file/http(s) warehouse would redirect reads outside \
-             the configured bucket)",
-            url.scheme()
-        ));
+        return Err("ICEBERG_WAREHOUSE must use the s3:// scheme \
+                    (a file/http(s) warehouse would redirect reads outside \
+                    the configured bucket)"
+            .to_string());
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("ICEBERG_WAREHOUSE must not contain userinfo credentials".to_string());
@@ -340,9 +348,10 @@ fn validate_warehouse(value: &str) -> Result<(), String> {
 }
 
 fn parse_max_events(raw: &str) -> Result<usize, String> {
-    let v: usize = raw.trim().parse().map_err(|_| {
-        format!("ICEBERG_REPLAY_MAX_EVENTS must be a positive integer, got {raw:?}")
-    })?;
+    let v: usize = raw
+        .trim()
+        .parse()
+        .map_err(|_| "ICEBERG_REPLAY_MAX_EVENTS must be a positive integer".to_string())?;
     if v == 0 {
         return Err("ICEBERG_REPLAY_MAX_EVENTS must be > 0".to_string());
     }
@@ -360,9 +369,10 @@ fn parse_max_events(raw: &str) -> Result<usize, String> {
 pub const MAX_REPLAY_TIMEOUT_SECS: u64 = 86_400;
 
 fn parse_deadline_secs(raw: &str) -> Result<u64, String> {
-    let v: u64 = raw.trim().parse().map_err(|_| {
-        format!("ICEBERG_REPLAY_DEADLINE_SECS must be a positive integer, got {raw:?}")
-    })?;
+    let v: u64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| "ICEBERG_REPLAY_DEADLINE_SECS must be a positive integer".to_string())?;
     if v == 0 {
         return Err("ICEBERG_REPLAY_DEADLINE_SECS must be > 0".to_string());
     }
@@ -375,9 +385,10 @@ fn parse_deadline_secs(raw: &str) -> Result<u64, String> {
 }
 
 fn parse_operation_timeout_secs(raw: &str) -> Result<Duration, String> {
-    let v: u64 = raw.trim().parse().map_err(|_| {
-        format!("ICEBERG_REPLAY_TIMEOUT_SECS must be a positive integer, got {raw:?}")
-    })?;
+    let v: u64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| "ICEBERG_REPLAY_TIMEOUT_SECS must be a positive integer".to_string())?;
     if v == 0 {
         return Err("ICEBERG_REPLAY_TIMEOUT_SECS must be > 0".to_string());
     }
@@ -472,19 +483,8 @@ impl IcebergReplayConfig {
             max_events,
             deadline_secs,
         };
-        cfg.validate_redacted()?;
+        cfg.validate()?;
         Ok(cfg)
-    }
-
-    /// [`Self::validate`] with configured credentials scrubbed from
-    /// the error (F-4): validation errors can embed parsed
-    /// host/scheme values, which may coincide with a credential in a
-    /// misconfigured endpoint/warehouse.
-    fn validate_redacted(&self) -> Result<(), String> {
-        match self.validate() {
-            Ok(()) => Ok(()),
-            Err(m) => Err(redact_secrets(self, m)),
-        }
     }
 
     /// Reject a zero/degenerate bound or a cleartext non-loopback
@@ -549,6 +549,126 @@ impl IcebergReplayConfig {
     }
 }
 
+/// Storage factory for the replay path. The catalog and table metadata
+/// name every file a scan opens, at run time, so those locations are
+/// held to the same rules as operator config: `s3://` in the configured
+/// warehouse bucket, served by the configured endpoint. Everything else
+/// (`file://`, `memory://`, other buckets) is refused before any IO.
+#[derive(Debug, Serialize, Deserialize)]
+struct ReplayStorageFactory {
+    bucket: String,
+    s3_endpoint: String,
+}
+
+impl ReplayStorageFactory {
+    /// `config` must already have passed [`IcebergReplayConfig::validate`].
+    fn new(config: &IcebergReplayConfig) -> Result<Self, String> {
+        let bucket = url::Url::parse(&config.warehouse)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .ok_or("ICEBERG_WAREHOUSE has no bucket")?;
+        Ok(Self {
+            bucket,
+            s3_endpoint: config.s3_endpoint.clone(),
+        })
+    }
+}
+
+#[typetag::serde]
+impl StorageFactory for ReplayStorageFactory {
+    fn build(&self, config: &StorageConfig) -> iceberg::Result<Arc<dyn Storage>> {
+        // Catalog-supplied table config is merged into these props.
+        if config.get("s3.endpoint") != Some(&self.s3_endpoint) {
+            return Err(refused("catalog changed the configured S3 endpoint"));
+        }
+        Ok(Arc::new(ReplayStorage {
+            bucket: self.bucket.clone(),
+            inner: Some(OpenDalResolvingStorageFactory::new().build(config)?),
+        }))
+    }
+}
+
+/// Read-only [`Storage`] that checks each location before delegating.
+/// A deserialized instance has no backend and refuses everything.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ReplayStorage {
+    bucket: String,
+    #[serde(skip)]
+    inner: Option<Arc<dyn Storage>>,
+}
+
+/// Fixed text only: never echo a warehouse-supplied location.
+fn refused(why: &'static str) -> iceberg::Error {
+    iceberg::Error::new(ErrorKind::DataInvalid, why)
+}
+
+impl ReplayStorage {
+    fn checked(&self, path: &str) -> iceberg::Result<&dyn Storage> {
+        let in_bucket = validate_warehouse(path).is_ok()
+            && url::Url::parse(path).is_ok_and(|u| u.host_str() == Some(self.bucket.as_str()));
+        if !in_bucket {
+            return Err(refused(
+                "table metadata location is not s3:// in the configured warehouse bucket",
+            ));
+        }
+        self.inner
+            .as_deref()
+            .ok_or_else(|| refused("replay storage has no backend"))
+    }
+}
+
+const READ_ONLY: &str = "replay storage is read-only";
+
+#[async_trait]
+#[typetag::serde]
+impl Storage for ReplayStorage {
+    async fn exists(&self, path: &str) -> iceberg::Result<bool> {
+        self.checked(path)?.exists(path).await
+    }
+
+    async fn metadata(&self, path: &str) -> iceberg::Result<FileMetadata> {
+        self.checked(path)?.metadata(path).await
+    }
+
+    async fn read(&self, path: &str) -> iceberg::Result<Bytes> {
+        self.checked(path)?.read(path).await
+    }
+
+    async fn reader(&self, path: &str) -> iceberg::Result<Box<dyn FileRead>> {
+        self.checked(path)?.reader(path).await
+    }
+
+    async fn write(&self, _path: &str, _bs: Bytes) -> iceberg::Result<()> {
+        Err(refused(READ_ONLY))
+    }
+
+    async fn writer(&self, _path: &str) -> iceberg::Result<Box<dyn FileWrite>> {
+        Err(refused(READ_ONLY))
+    }
+
+    async fn delete(&self, _path: &str) -> iceberg::Result<()> {
+        Err(refused(READ_ONLY))
+    }
+
+    async fn delete_prefix(&self, _path: &str) -> iceberg::Result<()> {
+        Err(refused(READ_ONLY))
+    }
+
+    async fn delete_stream(&self, _paths: BoxStream<'static, String>) -> iceberg::Result<()> {
+        Err(refused(READ_ONLY))
+    }
+
+    fn new_input(&self, path: &str) -> iceberg::Result<InputFile> {
+        self.checked(path)?;
+        // Keep `self` as the file's storage so later reads stay checked.
+        Ok(InputFile::new(Arc::new(self.clone()), path.to_string()))
+    }
+
+    fn new_output(&self, _path: &str) -> iceberg::Result<OutputFile> {
+        Err(refused(READ_ONLY))
+    }
+}
+
 /// Load every event in `archive.trading_events` **as of `snapshot_id`**
 /// (an Iceberg time-travel read: later appends are invisible), in table
 /// scan order. Callers wanting archive order apply
@@ -564,7 +684,7 @@ pub fn load_events_at_snapshot(
     config: &IcebergReplayConfig,
     snapshot_id: i64,
 ) -> Result<Vec<MarketEvent>, String> {
-    config.validate_redacted()?;
+    config.validate()?;
     if snapshot_id < 0 {
         return Err(format!(
             "snapshot_id must be non-negative, got {snapshot_id}"
@@ -655,7 +775,9 @@ async fn load_events_at_snapshot_async(
         "REST catalog load",
         timeout,
         RestCatalogBuilder::default()
-            .with_storage_factory(Arc::new(OpenDalResolvingStorageFactory::new()))
+            .with_storage_factory(Arc::new(
+                ReplayStorageFactory::new(config).map_err(|m| err(config, m))?,
+            ))
             .load("iceberg_replay", config.catalog_props()),
     )
     .await
@@ -1761,18 +1883,81 @@ mod tests {
             assert!(e.contains("schema_version"), "{e}");
             assert!(e.contains(&v.to_string()), "{e}");
         }
-        assert_eq!(events_from_batch(&one_row(|_| {})).expect("v1 ok")[0].schema_version, 1);
-        // F-4: validate errors are scrubbed at the load entry point.
+        assert_eq!(
+            events_from_batch(&one_row(|_| {})).expect("v1 ok")[0].schema_version,
+            1
+        );
+    }
+
+    #[test]
+    fn f3_public_batch_errors_never_echo_warehouse_strings() {
+        const SENTINEL: &str = "SENTINEL_SECRET_TOKEN";
+        // Column 2 is `kind`, column 9 is `payload_json`.
+        let json_string = format!("\"{SENTINEL}\"");
+        let wrong_type = format!("{{\"price\":\"1\",\"quote\":{{\"{SENTINEL}\":1}}}}");
+        for (col, value) in [(2, SENTINEL), (9, &json_string), (9, &wrong_type)] {
+            let b = one_row(|c| c[col] = StdArc::new(StringArray::from(vec![value])));
+            for e in [
+                events_from_batch(&b).unwrap_err(),
+                events_from_batch_capped(&b, 1).unwrap_err(),
+            ] {
+                assert!(!e.contains(SENTINEL), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn f4_config_errors_never_echo_the_input() {
+        // Mixed case: the URL parser lowercases hosts and schemes, so
+        // exact-match redaction alone would miss the echo.
         let mut cfg = test_config(300);
-        cfg.s3_secret_access_key = "s3cr3ttoken".to_string();
-        cfg.s3_endpoint = "http://s3cr3ttoken/".to_string();
-        let e = load_events_at_snapshot(&cfg, 1).unwrap_err();
-        assert!(!e.contains("s3cr3ttoken"), "{e}");
-        assert!(e.contains("<redacted>"), "{e}");
-        cfg.s3_endpoint = "http://127.0.0.1:19000".to_string();
-        cfg.warehouse = "s3cr3ttoken://bucket/".to_string();
-        let e = load_events_at_snapshot(&cfg, 1).unwrap_err();
-        assert!(!e.contains("s3cr3ttoken"), "{e}");
-        assert!(e.contains("<redacted>"), "{e}");
+        cfg.s3_secret_access_key = "S3cr3tToken".to_string();
+        let bad_endpoints = ["http://S3cr3tToken/", "S3cr3tToken://host/"];
+        for (endpoint, warehouse) in bad_endpoints
+            .map(|e| (e, "s3://warehouse/"))
+            .into_iter()
+            .chain([("http://127.0.0.1:19000", "S3cr3tToken://bucket/")])
+        {
+            cfg.s3_endpoint = endpoint.to_string();
+            cfg.warehouse = warehouse.to_string();
+            let e = load_events_at_snapshot(&cfg, 1).unwrap_err();
+            assert!(!e.to_ascii_lowercase().contains("s3cr3ttoken"), "{e}");
+        }
+        for e in [
+            parse_max_events("S3cr3tToken").unwrap_err(),
+            parse_deadline_secs("S3cr3tToken").unwrap_err(),
+            parse_operation_timeout_secs("S3cr3tToken").unwrap_err(),
+        ] {
+            assert!(!e.contains("S3cr3tToken"), "{e}");
+        }
+    }
+
+    #[test]
+    fn f10_metadata_locations_are_held_to_the_configured_bucket() {
+        let cfg = test_config(300);
+        let factory = Arc::new(ReplayStorageFactory::new(&cfg).expect("factory"));
+        let io = iceberg::io::FileIOBuilder::new(factory.clone())
+            .with_props(cfg.catalog_props())
+            .build();
+        assert!(io
+            .new_input("s3://warehouse/archive/trading_events/data/a.parquet")
+            .is_ok());
+        for bad in [
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "memory://warehouse/a",
+            "http://evil.example/a",
+            "s3://other-bucket/a",
+            "s3://user@warehouse/a",
+            "s3://warehouse/%2e%2e/a",
+        ] {
+            assert!(io.new_input(bad).is_err(), "expected err: {bad}");
+        }
+        let mut props = cfg.catalog_props();
+        props.insert("s3.endpoint".to_string(), "http://evil.example".to_string());
+        let io = iceberg::io::FileIOBuilder::new(factory)
+            .with_props(props)
+            .build();
+        assert!(io.new_input("s3://warehouse/a").is_err());
     }
 }

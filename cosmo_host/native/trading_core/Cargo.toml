@@ -13,7 +13,7 @@ default = []
 # Iceberg archive-tier replay read path (Iceberg Archive Tier W2).
 # Non-default so the crate's default build - and the host build that
 # consumes it - carries none of the Iceberg/Arrow/Tokio weight.
-iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storage-opendal", "dep:arrow-array", "dep:arrow-schema", "dep:futures", "dep:tokio", "dep:url"]
+iceberg-replay = ["dep:iceberg", "dep:iceberg-catalog-rest", "dep:iceberg-storage-opendal", "dep:arrow-array", "dep:arrow-schema", "dep:futures", "dep:tokio", "dep:url", "dep:async-trait", "dep:bytes", "dep:typetag"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -33,6 +33,10 @@ arrow-schema = { version = "58", optional = true }
 futures = { version = "0.3", optional = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "io-util"], optional = true }
 url = { version = "2", optional = true }
+# Needed to implement iceberg's `Storage`/`StorageFactory` traits.
+async-trait = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
+typetag = { version = "0.2", optional = true }
 
 [[bin]]
 name = "iceberg_replay"

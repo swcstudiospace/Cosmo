@@ -74,12 +74,26 @@ defmodule CosmoHost.KeptToolsTest do
 
   test "omega_capacity reports the estate truth: no plan allowlisted (P-1 stands)" do
     {:ok, summary} = KeptTools.run("omega_capacity")
-    assert summary["selected"] == nil
-    assert Enum.all?(summary["plans"], &(&1["allowlisted"] == false))
+    assert summary["result"]["selected"] == nil
+    # envelope contract: result fields never leak to the top level
+    refute Map.has_key?(summary, "selected")
+    refute Map.has_key?(summary, "plans")
+    assert is_list(summary["result"]["plans"])
+    assert Enum.all?(summary["result"]["plans"], &(&1["allowlisted"] == false))
+  end
+
+  test "non-map args are refused enveloped, not silently coerced (F-5)" do
+    assert {:error, envelope} = KeptTools.run("skill_read", "bogus")
+    assert KeptTools.error_envelope?(envelope)
+    assert envelope["error"] =~ "must be a map"
+    assert {:error, cron} = KeptTools.run("cron_jobs_list", "bogus")
+    assert KeptTools.error_envelope?(cron)
+    assert {:error, why} = KeptTools.run("mob_device_list", ["bogus"])
+    assert why =~ "archived"
   end
 
   test "cron_jobs_list names only the host's own scheduled job" do
     {:ok, summary} = KeptTools.run("cron_jobs_list")
-    assert [%{"name" => "continuum-reconciler"}] = summary["jobs"]
+    assert [%{"name" => "continuum-reconciler"}] = summary["result"]["jobs"]
   end
 end

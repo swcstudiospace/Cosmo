@@ -1,4 +1,4 @@
-//! Trading core: the Cosmo Trading Component's market-data foundation (W1).
+//! Trading core: the Cosmo Trading Component's Rust heart (W1–W2).
 //!
 //! This crate is the **normative source** of the normalised market-event
 //! schema. The Elixir mirror (`CosmoHost.Trading.MarketEvent`) copies its
@@ -13,6 +13,16 @@
 //! - [`quality`]: pure data-quality gates (staleness, block gaps,
 //!   cross-source price disagreement).
 //! - [`archive`]: canonical JSONL archive + SHA-256 manifest, and replay.
+//! - [`money`]: exact fixed-point decimal arithmetic (18 fractional
+//!   digits, 256-bit intermediates) for prices, quantities and cash.
+//! - [`backtest`]: the deterministic event-driven backtest engine (W2) —
+//!   next-tick execution (no lookahead) and a reproducibility hash on
+//!   every run.
+//! - [`broker`]: the paper broker (W2) — order intent → simulated fill
+//!   under fee/slippage models; positions and cash; arithmetic reality
+//!   only (risk governance is W3's governor, not this module).
+//! - [`ledger`]: the double-entry-style paper PnL ledger (W2) that every
+//!   fill posts a balanced transaction to.
 //! - `iceberg_archive`: the Iceberg archive-tier read path (feature
 //!   `iceberg-replay`) - load a dataset by Iceberg snapshot ID from
 //!   the archive.trading_events table and feed it to the same replay API.
@@ -29,9 +39,13 @@
 #![forbid(unsafe_code)]
 
 pub mod archive;
+pub mod backtest;
+pub mod broker;
 pub mod event;
 #[cfg(feature = "iceberg-replay")]
 pub mod iceberg_archive;
+pub mod ledger;
+pub mod money;
 pub mod quality;
 pub mod source;
 

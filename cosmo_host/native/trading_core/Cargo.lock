@@ -3544,6 +3544,8 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "async-trait",
+ "bytes",
  "futures",
  "iceberg",
  "iceberg-catalog-rest",
@@ -3552,6 +3554,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "typetag",
  "url",
 ]
 
