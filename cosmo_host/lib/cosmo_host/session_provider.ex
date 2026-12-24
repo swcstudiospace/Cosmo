@@ -192,12 +192,12 @@ defmodule CosmoHost.SessionProvider do
     headers = [{~c"authorization", "Bearer " <> token}]
     request = build_request(method, url, headers, body)
 
-    case :httpc.request(method, request, [timeout: 30_000], []) do
+    case :httpc.request(method, request, [timeout: 30_000], body_format: :binary) do
       {:ok, {{_v, status, _phrase}, _resp_headers, resp_body}} ->
         decoded =
-          case Jason.decode(resp_body |> to_string()) do
+          case Jason.decode(resp_body) do
             {:ok, json} -> json
-            _ -> %{"raw" => to_string(resp_body)}
+            _ -> %{"raw" => resp_body}
           end
 
         {:ok, status, decoded}
