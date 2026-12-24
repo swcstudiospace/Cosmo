@@ -19,7 +19,7 @@
 use std::env;
 use std::io::Read;
 use std::process::ExitCode;
-use trading_core::archive::read_archive_bounded;
+use trading_core::archive::{archive_bytes, read_archive_bounded};
 use trading_core::backtest::{run_backtest, BacktestSpec};
 use trading_core::money::Decimal;
 
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
     // Bound enforced while reading: metadata pre-check plus a reader
     // capped at MAX+1 bytes, so an oversized file is refused without
     // ever being loaded whole into memory.
-    let mut file = match std::fs::File::open(path) {
+    let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("cannot read archive {path}: {e}");
@@ -75,6 +75,19 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Working-set bound: the byte/event caps bound the input, but a
+    // crafted archive can still inflate the *decoded* set (long
+    // event_id/price strings on many events). Bound the decoded form
+    // itself — its canonical serialisation plus a fixed per-event
+    // allowance for the in-memory structs — before any replay.
+    const MAX_WORKING_SET_BYTES: usize = 256 * 1024 * 1024;
+    let decoded_bytes = archive_bytes(&events).len() + events.len() * 128;
+    if decoded_bytes > MAX_WORKING_SET_BYTES {
+        eprintln!(
+            "archive {path} decodes to roughly {decoded_bytes} bytes, over the {MAX_WORKING_SET_BYTES}-byte working-set bound"
+        );
+        return ExitCode::from(2);
+    }
     let spec = BacktestSpec {
         strategy_id: "sma-crossover-demo".to_string(),
         instrument: instrument.to_string(),
