@@ -277,11 +277,17 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason(%Date{year: 2024, month: 1, day: 1}) == "tool error"
   end
 
-  test "SafeText keeps safe map error detail and collapses unsafe maps" do
-    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) =~ "boom"
+  test "SafeText collapses composite reasons (no verbatim map/list rendering)" do
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"pid" => self()}) == "tool error"
-    assert CosmoHost.SafeText.reason(["a" | "b"]) |> String.valid?()
-    assert String.length(CosmoHost.SafeText.reason(["a" | "b"])) <= 500
+    assert CosmoHost.SafeText.reason(["a" | "b"]) == "tool error"
+    assert CosmoHost.SafeText.reason({:some, "tuple detail"}) == "tool error"
+  end
+
+  test "SafeText bounds a map of 100 large binaries without materialising it" do
+    huge = Map.new(1..100, fn n -> {"k#{n}", String.duplicate("s", 5_000)} end)
+    assert CosmoHost.SafeText.reason(huge) == "tool error"
+    assert String.length(CosmoHost.SafeText.bounded_inspect(huge)) <= 500
   end
 
   test "jsonable does not silently drop entries whose sanitized keys collide" do
@@ -303,7 +309,7 @@ defmodule CosmoHost.StructuredOutputTest do
   test "SafeText collapses a large all-safe error map over the cumulative budget" do
     huge = Map.new(1..500, fn n -> {"k#{n}", "v#{n}"} end)
     assert CosmoHost.SafeText.reason(huge) == "tool error"
-    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) =~ "boom"
+    assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "tool error"
   end
 
   test "refusals outside the served surface keep the plain refusal contract" do

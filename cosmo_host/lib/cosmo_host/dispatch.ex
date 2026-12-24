@@ -188,7 +188,7 @@ defmodule CosmoHost.Dispatch do
     }
 
     with {:ok, prompt_xml} <- structure_prompt("dispatch", task, meta),
-         {:ok, hash} <- canonical_prompt_hash(prompt_xml),
+         {:ok, hash} <- canonical_prompt_hash_result(prompt_xml),
          record <- %{
            "dispatch_id" => dispatch_id,
            "correlation_id" => correlation,
@@ -576,8 +576,8 @@ defmodule CosmoHost.Dispatch do
   `canonical_prompt_hash!/1` shim. The shim eases migration but
   does not preserve the old contract for un-migrated callers.
   """
-  def canonical_prompt_hash(xml_text) do
-    case canonicalize(xml_text) do
+  def canonical_prompt_hash_result(xml_text) do
+    case canonicalize_result(xml_text) do
       {:ok, canonical} ->
         {:ok, canonical |> then(&:crypto.hash(:sha256, &1)) |> Base.encode16(case: :lower)}
 
@@ -597,7 +597,7 @@ defmodule CosmoHost.Dispatch do
   string; see `canonical_prompt_hash/1` — same migration note
   (`canonicalize!/1` is the raising shim, not compatibility).
   """
-  def canonicalize(xml_text) do
+  def canonicalize_result(xml_text) do
     try do
       case xmerl_scan_safe(xml_text) do
         {:ok, element} -> {:ok, c14n_element(element)}
@@ -611,28 +611,33 @@ defmodule CosmoHost.Dispatch do
     end
   end
 
-  # Migration shims for pre-W4 callers expecting a bare
-  # hash/string. These are NOT backward compatibility: an
-  # un-migrated caller of canonical_prompt_hash/1 or
-  # canonicalize/1 now receives a tuple (e.g. hashing/encoding
-  # it as a binary will raise) and must opt into the shim or
-  # the tuple form explicitly. Every in-repo caller was
-  # grepped and migrated to the tuple forms above.
-  @doc "Bare-hash shim for `canonical_prompt_hash/1`: returns the hash, raises on failure."
-  def canonical_prompt_hash!(xml_text) do
-    case canonical_prompt_hash(xml_text) do
-      {:ok, hash} -> hash
-      {:error, reason} -> raise ArgumentError, "canonical_prompt_hash failed: #{inspect(reason)}"
+  # Pre-W4 contract restored: canonicalize/1 and
+  # canonical_prompt_hash/1 return the bare binary again (raising
+  # ArgumentError on failure, as the pre-W4 xmerl exit did), so
+  # un-migrated callers keep working. Tuple-returning callers use
+  # the new canonicalize_result/1 / canonical_prompt_hash_result/1.
+  @doc "Bare canonical string (pre-W4 contract); raises ArgumentError on failure. See `canonicalize_result/1` for the tuple form."
+  def canonicalize(xml_text) do
+    case canonicalize_result(xml_text) do
+      {:ok, canonical} -> canonical
+      {:error, reason} -> raise ArgumentError, "canonicalize failed: #{SafeText.reason(reason)}"
     end
   end
 
-  @doc "Bare-string shim for `canonicalize/1`: returns the canonical form, raises on failure."
-  def canonicalize!(xml_text) do
-    case canonicalize(xml_text) do
-      {:ok, canonical} -> canonical
-      {:error, reason} -> raise ArgumentError, "canonicalize failed: #{inspect(reason)}"
+  @doc "Bare hash binary (pre-W4 contract); raises ArgumentError on failure. See `canonical_prompt_hash_result/1` for the tuple form."
+  def canonical_prompt_hash(xml_text) do
+    case canonical_prompt_hash_result(xml_text) do
+      {:ok, hash} -> hash
+      {:error, reason} -> raise ArgumentError, "canonical_prompt_hash failed: #{SafeText.reason(reason)}"
     end
   end
+
+  # Migration shims aliasing the bare contract above.
+  @doc "Bare-hash shim for `canonical_prompt_hash/1`: returns the hash, raises on failure."
+  def canonical_prompt_hash!(xml_text), do: canonical_prompt_hash(xml_text)
+
+  @doc "Bare-string shim for `canonicalize/1`: returns the canonical form, raises on failure."
+  def canonicalize!(xml_text), do: canonicalize(xml_text)
 
   # Error reasons are sanitized/bounded by the shared
   # CosmoHost.SafeText.reason/1 (binary reasons included).
@@ -788,11 +793,15 @@ defmodule CosmoHost.Dispatch do
   # an ATTLIST default containing "<!--" hide following ENTITY
   # declarations (billion-laughs). Strict mode refuses any DOCTYPE
   # or ENTITY; allow_internal refuses only external ones.
-  defp check_no_external_entities(doc, allow_internal) do
+  # Strict for every caller, including parse_ok/1: internal
+  # entities have no fetch_fun backstop (billion-laughs would
+  # expand inside xmerl), so allow_internal no longer relaxes
+  # anything. Internally generated envelopes carry no DOCTYPE.
+  defp check_no_external_entities(doc, _allow_internal) do
     prolog = doc |> prolog_declarations() |> Enum.join(" ")
 
     forbidden =
-      (not allow_internal and Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, prolog)) or
+      Regex.match?(~r/<!\s*(?:DOCTYPE|ENTITY)\b/i, prolog) or
         Regex.match?(~r/<!ENTITY[^>]*\b(?:SYSTEM|PUBLIC)\b/is, prolog) or
         Regex.match?(~r/<!DOCTYPE[^>\[]*\b(?:SYSTEM|PUBLIC)\b/i, prolog)
 
@@ -1030,10 +1039,11 @@ defmodule CosmoHost.Dispatch do
   end
 
   # Only called on internally generated, escaped documents
-  # (xml_event_envelope/6): allow harmless internal entities as
-  # pre-W4 parse_ok/1 did; external entities/DTDs stay refused.
+  # (xml_event_envelope/6), which carry no DOCTYPE/ENTITY. Strict
+  # mode still applies: a future caller passing attacker text
+  # here must not get internal-entity expansion (no fetch backstop).
   defp parse_ok(doc) do
-    case xmerl_scan_safe(doc, true) do
+    case xmerl_scan_safe(doc, false) do
       {:ok, _element} -> :ok
       {:error, _} = error -> error
     end

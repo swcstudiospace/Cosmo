@@ -82,7 +82,7 @@ defmodule CosmoHostWeb.HarnessController do
 
     case CosmoHost.Continuum.Ledger.recent_receipts_by_prefix(prefix, limit) do
       {:ok, rows} -> json(conn, %{"ok" => true, "result" => rows})
-      {:error, reason} -> json(conn, %{"ok" => false, "error" => reason})
+      {:error, reason} -> json(conn, %{"ok" => false, "error" => SafeText.reason(reason)})
     end
   end
 
@@ -120,6 +120,9 @@ defmodule CosmoHostWeb.HarnessController do
       {:error, reason} ->
         conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(reason)})
 
+      {:ok, value} ->
+        json(conn, %{ok: true, result: KeptTools.jsonable(value)})
+
       other ->
         Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}")
         conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
@@ -136,7 +139,7 @@ defmodule CosmoHostWeb.HarnessController do
         json(conn, %{"counts" => counts, "entries" => entries})
 
       {:error, reason} ->
-        conn |> put_status(422) |> json(%{error: reason})
+        conn |> put_status(422) |> json(%{error: SafeText.reason(reason)})
     end
   end
 
@@ -155,7 +158,7 @@ defmodule CosmoHostWeb.HarnessController do
         })
 
       {:error, reason} ->
-        conn |> put_status(404) |> json(%{error: reason})
+        conn |> put_status(404) |> json(%{error: SafeText.reason(reason)})
     end
   end
 
@@ -224,12 +227,11 @@ defmodule CosmoHostWeb.HarnessController do
     json(conn, %{ok: true, result: present(other)})
   end
 
-  # Non-tool harness responders keep the pre-W4 faithful contract:
-  # present/1 (KeptTools.jsonable/1) renders tuple/map reasons
-  # structurally instead of collapsing them to "tool error" or
-  # truncating to 500 chars via SafeText.reason/1. That sanitizer
-  # applies only to tool-envelope errors above.
-  defp safe_error(reason), do: present(reason)
+  # Non-tool harness errors go through the same bounded/sanitized
+  # SafeText.reason/1 as tool errors: present/1 (jsonable/1) left
+  # invalid UTF-8 (Jason raise) and unbounded (600+ char) reasons
+  # on this surface, contradicting the SafeText bounding goal.
+  defp safe_error(reason), do: SafeText.reason(reason)
 
   # Tuples and atoms are not JSON: the one shared JSON-shape walk
   # is KeptTools.jsonable/1 (kept only for this controller's own

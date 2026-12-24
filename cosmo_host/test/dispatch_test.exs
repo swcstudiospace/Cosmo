@@ -33,6 +33,9 @@ defmodule CosmoHost.DispatchTest do
   test "canonical_prompt_hash reproduces the provider's C14N hash" do
     # canonical_prompt_hash(@expected_xml) from the Python provider.
     assert Dispatch.canonical_prompt_hash(@expected_xml) ==
+             "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
+
+    assert Dispatch.canonical_prompt_hash_result(@expected_xml) ==
              {:ok, "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"}
   end
 
@@ -48,16 +51,17 @@ defmodule CosmoHost.DispatchTest do
     assert {:ok, xml} = Dispatch.structure_prompt("dispatch", @non_ascii_raw, meta)
     assert xml =~ "—"
     assert xml =~ "é"
-    assert {:ok, hash} = Dispatch.canonical_prompt_hash(xml)
+    hash = Dispatch.canonical_prompt_hash(xml)
     assert hash =~ ~r/^[0-9a-f]{64}$/
     # deterministic: the same prompt hashes to the same value
-    assert Dispatch.canonical_prompt_hash(xml) == {:ok, hash}
+    assert Dispatch.canonical_prompt_hash(xml) == hash
+    assert {:ok, ^hash} = Dispatch.canonical_prompt_hash_result(xml)
   end
 
   test "structure_prompt survives a non-ASCII title in meta" do
     meta = %{@meta | "title" => "l’étape — café"}
     assert {:ok, xml} = Dispatch.structure_prompt("dispatch", @raw, meta)
-    assert {:ok, _hash} = Dispatch.canonical_prompt_hash(xml)
+    assert is_binary(Dispatch.canonical_prompt_hash(xml))
   end
 
   test "the self-generated case: first_line truncation injects U+2026 and still parses" do
@@ -69,32 +73,40 @@ defmodule CosmoHost.DispatchTest do
     # first_line/2 appends … (U+2026) to the truncated intent
     assert xml =~ "…"
     assert xml =~ ~s(truncated="true")
-    assert {:ok, _hash} = Dispatch.canonical_prompt_hash(xml)
+    assert is_binary(Dispatch.canonical_prompt_hash(xml))
   end
 
   test "bare-hash/bare-string shims return the old binary contract" do
     assert Dispatch.canonical_prompt_hash!(@expected_xml) == "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
     assert is_binary(Dispatch.canonicalize!("<prompt/>"))
     assert_raise ArgumentError, fn -> Dispatch.canonical_prompt_hash!("<unclosed") end
+    # Pre-W4 contract restored on the un-suffixed names (F-3);
+    # tuple forms live under _result/1.
+    assert Dispatch.canonical_prompt_hash(@expected_xml) ==
+             "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
+
+    assert is_binary(Dispatch.canonicalize("<prompt/>"))
+    assert_raise ArgumentError, fn -> Dispatch.canonicalize("<unclosed") end
+    assert {:error, _} = Dispatch.canonicalize_result("<unclosed")
   end
 
   test "canonicalize renders non-ASCII and degrades on malformed XML instead of exiting" do
-    assert {:ok, canonical} = Dispatch.canonicalize("<prompt><raw>café — …</raw></prompt>")
+    canonical = Dispatch.canonicalize("<prompt><raw>café — …</raw></prompt>")
     assert canonical =~ "café — …"
-    assert {:error, why} = Dispatch.canonicalize("<prompt><raw>unclosed")
+    assert {:error, why} = Dispatch.canonicalize_result("<prompt><raw>unclosed")
     assert why =~ "xmerl"
-    assert {:error, _} = Dispatch.canonical_prompt_hash("<prompt><raw>unclosed")
+    assert {:error, _} = Dispatch.canonical_prompt_hash_result("<prompt><raw>unclosed")
   end
 
   test "canonicalize refuses external DTD entities instead of fetching them" do
     xxe = ~s(<!DOCTYPE prompt [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><prompt>&xxe;</prompt>)
-    assert {:error, why} = Dispatch.canonicalize(xxe)
+    assert {:error, why} = Dispatch.canonicalize_result(xxe)
     assert why =~ "external entity forbidden"
   end
 
   test "canonicalize refuses internal entities (billion laughs)" do
     xxe = ~s(<!DOCTYPE prompt [<!ENTITY a "xxxxxxxxxx"><!ENTITY b "&a;&a;&a;">]><prompt>&b;</prompt>)
-    assert {:error, why} = Dispatch.canonicalize(xxe)
+    assert {:error, why} = Dispatch.canonicalize_result(xxe)
     assert why =~ "entity forbidden"
   end
 
@@ -105,22 +117,22 @@ defmodule CosmoHost.DispatchTest do
     payload =
       ~s(<!DOCTYPE prompt [<!ATTLIST prompt a CDATA "<!--"><!ENTITY x "lol"><!ENTITY y "&x;&x;">]><prompt>&y;</prompt>)
 
-    assert {:error, why} = Dispatch.canonicalize(payload)
+    assert {:error, why} = Dispatch.canonicalize_result(payload)
     assert why =~ "entity forbidden"
   end
 
   test "canonicalize refuses non-UTF-8 encoded documents carrying entities" do
     utf16 = :unicode.characters_to_binary(~s(<prompt>&x;</prompt>), :utf8, :utf16)
-    assert {:error, why} = Dispatch.canonicalize(utf16)
+    assert {:error, why} = Dispatch.canonicalize_result(utf16)
     assert why =~ "entity forbidden"
 
     declared = ~s(<?xml version="1.0" encoding="UTF-16"?><prompt/>)
-    assert {:error, _} = Dispatch.canonicalize(declared)
+    assert {:error, _} = Dispatch.canonicalize_result(declared)
   end
 
   test "canonicalize uses the local component of {uri, local} names even for a short URI" do
-    assert {:ok, canonical} =
-             Dispatch.canonicalize(~s(<prompt xmlns:ns="x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
+    canonical =
+      Dispatch.canonicalize(~s(<prompt xmlns:ns="x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
 
     assert canonical =~ ~s(<verylonglocalname>x</verylonglocalname>)
     refute canonical =~ "<x>"
@@ -128,51 +140,51 @@ defmodule CosmoHost.DispatchTest do
 
   test "canonicalize refuses external DTD hidden after a comment or PI containing markup" do
     commented = ~s(<!-- <x> --><!DOCTYPE prompt SYSTEM "file:///etc/passwd"><prompt/>)
-    assert {:error, why} = Dispatch.canonicalize(commented)
+    assert {:error, why} = Dispatch.canonicalize_result(commented)
     assert why =~ "external entity forbidden"
 
     pi = ~s(<?pi <x> ?><!DOCTYPE prompt [<!ENTITY a "v">]><prompt>&a;</prompt>)
-    assert {:error, why2} = Dispatch.canonicalize(pi)
+    assert {:error, why2} = Dispatch.canonicalize_result(pi)
     assert why2 =~ "entity forbidden"
   end
 
   test "canonicalize handles BOM and a declaration without encoding" do
-    assert {:ok, canonical} =
-             Dispatch.canonicalize(<<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0"?><prompt><raw>café —</raw></prompt>))
+    canonical =
+      Dispatch.canonicalize(<<0xEF, 0xBB, 0xBF>> <> ~s(<?xml version="1.0"?><prompt><raw>café —</raw></prompt>))
 
     assert canonical =~ "café —"
   end
 
   test "canonicalize inserts encoding before standalone in the declaration" do
-    assert {:ok, canonical} =
-             Dispatch.canonicalize(~s(<?xml version="1.0" standalone="yes"?><prompt><raw>café</raw></prompt>))
+    canonical =
+      Dispatch.canonicalize(~s(<?xml version="1.0" standalone="yes"?><prompt><raw>café</raw></prompt>))
 
     assert canonical =~ "café"
   end
 
   test "canonicalize accepts declaration-less input with leading whitespace" do
-    assert {:ok, canonical} = Dispatch.canonicalize("  \n<prompt><raw>café</raw></prompt>")
+    canonical = Dispatch.canonicalize("  \n<prompt><raw>café</raw></prompt>")
     assert canonical =~ "café"
   end
 
   test "canonicalize renders namespaced elements/attrs by local name" do
-    assert {:ok, canonical} =
-             Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x" ns:a="1"><ns:raw>x</ns:raw></prompt>))
+    canonical =
+      Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x" ns:a="1"><ns:raw>x</ns:raw></prompt>))
 
     assert canonical =~ ~s(<raw>x</raw>)
     refute canonical =~ "<ns:raw>"
 
     # Local name longer than the short uri must still win
     # (shortest-component selection inverted this case).
-    assert {:ok, canonical2} =
-             Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
+    canonical2 =
+      Dispatch.canonicalize(~s(<prompt xmlns:ns="urn:x"><ns:verylonglocalname>x</ns:verylonglocalname></prompt>))
 
     assert canonical2 =~ ~s(<verylonglocalname>x</verylonglocalname>)
   end
 
   test "canonicalize does not corrupt an xml-stylesheet PI as a declaration" do
-    assert {:ok, canonical} =
-             Dispatch.canonicalize(~s(<?xml-stylesheet type="text/xsl" href="x"?><prompt><raw>x</raw></prompt>))
+    canonical =
+      Dispatch.canonicalize(~s(<?xml-stylesheet type="text/xsl" href="x"?><prompt><raw>x</raw></prompt>))
 
     assert canonical =~ "x"
     refute canonical =~ "encoding="
@@ -181,8 +193,32 @@ defmodule CosmoHost.DispatchTest do
   test "canonicalize fails closed on an unterminated prolog declaration" do
     xxe = ~s(<!DOCTYPE prompt [<!-- unterminated ]><prompt>&a;</prompt>)
 
-    assert {:error, why} = Dispatch.canonicalize(xxe)
+    assert {:error, why} = Dispatch.canonicalize_result(xxe)
     assert why =~ "entity forbidden"
+  end
+
+  test "canonicalize refuses parameter-entity and conditional-include subsets (F-5)" do
+    param = ~s(<!DOCTYPE prompt [<!ENTITY % pe "<!ENTITY a 'v'>"> %pe;]><prompt>&a;</prompt>)
+    assert {:error, _} = Dispatch.canonicalize_result(param)
+
+    conditional =
+      ~s(<!DOCTYPE prompt [<![INCLUDE[<!ENTITY a "v">]]>]><prompt>&a;</prompt>)
+
+    assert {:error, _} = Dispatch.canonicalize_result(conditional)
+  end
+
+  test "event envelope with entity-like payload text still renders escaped (parse_ok strict)" do
+    assert {:ok, env} =
+             Dispatch.xml_event_envelope(
+               "dsp-0123456789ab",
+               "job.stage",
+               "bridge",
+               1,
+               "2026-12-24T00:00:00+11:00",
+               %{"note" => "<!ENTITY x SYSTEM \"file:///etc/passwd\">", "schema_version" => "1"}
+             )
+
+    assert env =~ "&lt;!ENTITY"
   end
 
   test "the event envelope renders non-ASCII payloads" do
