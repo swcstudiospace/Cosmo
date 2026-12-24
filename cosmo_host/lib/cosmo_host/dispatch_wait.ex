@@ -30,48 +30,80 @@ defmodule CosmoHost.DispatchWait do
   later claims and completes a dispatch this process has stopped
   watching, the bridge's own ledger carries that completion, and
   the node's hold reason says exactly what the host saw.
+
+  ## Failure and restart
+
+  A ledger, harness or bridge error never ends a wait: it stays open
+  and the same step is retried on the next tick. A *refusal* by the
+  harness is a decision rather than an outage, so after 12 of them
+  the wait closes as `refused`.
+
+  Each wait is persisted as a `dispatch.wait` receipt under an
+  "open" correlation and moved to a "closed" one when it ends. When
+  the ledger is enabled a (re)started process rebuilds its open waits
+  from those receipts.
   """
 
   use GenServer
 
-  alias CosmoHost.Continuum.Driver
+  require Logger
+
+  alias CosmoHost.Continuum
+  alias CosmoHost.Continuum.Ledger
   alias CosmoHost.{Harness, SessionProvider, Telemetry}
 
   @graph "omega-host-dispatch-w5"
+  @open_correlation "omega-host-dispatch-waits/open"
+  @closed_correlation "omega-host-dispatch-waits/closed"
+  @wait_tool "dispatch.wait"
+  @default_title "omega-host W5 dispatch-wait hello"
+  @rebuild_limit 10_000
+  @max_refusals 12
   @tick_ms 5_000
 
   # ------------------------------------------------------------------
   # Client API
 
+  @doc """
+  Start the watcher. Options (for isolation in tests): `name`
+  (default `#{inspect(__MODULE__)}`), `tick_ms`, and the collaborator
+  modules `provider`, `harness` and `ledger`.
+  """
+  @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
+  @doc false
   def child_spec(opts) do
     %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, restart: :permanent}
   end
 
   @doc """
   Submit a hello dispatch and start watching it. Options:
-  `window_ms` (default 600_000, the W2 window), `title`.
-  Returns `{:ok, %{"node_id" => ..., "dispatch_id" => ...}}` or
-  `{:error, reason}` — a submission failure holds the node with the
-  transport reason rather than pretending a dispatch exists.
+  `window_ms` (default 600_000, the W2 window), `title`, `server`.
+  Returns `{:ok, %{"node_id" => ..., "dispatch_id" => ...}}` once the
+  dispatch exists, or `{:error, reason}` when submission failed.
   """
+  @spec start_wait(String.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def start_wait(prompt, opts \\ []) do
-    GenServer.call(__MODULE__, {:start_wait, prompt, opts}, 60_000)
+    {server, opts} = Keyword.pop(opts, :server, __MODULE__)
+    GenServer.call(server, {:start_wait, prompt, opts}, 60_000)
   end
 
   @doc "One wait's state: `%{node_id, dispatch_id, phase, ...}` or nil."
-  def status(node_id), do: GenServer.call(__MODULE__, {:status, node_id})
+  @spec status(String.t(), GenServer.server()) :: map() | nil
+  def status(node_id, server \\ __MODULE__), do: GenServer.call(server, {:status, node_id})
 
   @doc "All waits this process is (or was) watching."
-  def waits, do: GenServer.call(__MODULE__, :waits)
+  @spec waits(GenServer.server()) :: [map()]
+  def waits(server \\ __MODULE__), do: GenServer.call(server, :waits)
 
   @doc """
   Classify a bridge dispatch meta map (pure; tested):
   `:completed | :failed | :claimed | :queued`.
   """
+  @spec classify(map()) :: :completed | :failed | :claimed | :queued
   def classify(meta) when is_map(meta) do
     status = meta["status"] || ""
     claimed_by = meta["claimed_by"] || ""
@@ -89,38 +121,50 @@ defmodule CosmoHost.DispatchWait do
   # Server
 
   @impl true
-  def init(_opts) do
-    {:ok, %{waits: %{}}}
+  def init(opts) do
+    state = %{
+      waits: %{},
+      tick_ms: Keyword.get(opts, :tick_ms, @tick_ms),
+      provider: Keyword.get(opts, :provider, SessionProvider),
+      harness: Keyword.get(opts, :harness, Harness),
+      ledger: Keyword.get(opts, :ledger, Ledger)
+    }
+
+    {:ok, state, {:continue, :rebuild}}
   end
+
+  @impl true
+  def handle_continue(:rebuild, state), do: {:noreply, rebuild(state)}
 
   @impl true
   def handle_call({:start_wait, prompt, opts}, _from, state) do
     window_ms = Keyword.get(opts, :window_ms, 600_000)
-    title = Keyword.get(opts, :title, "omega-host W5 dispatch-wait hello")
+    title = Keyword.get(opts, :title, @default_title)
 
-    case SessionProvider.submit(prompt,
-           reason: "Omega Prime rewrite W5 — dispatch-wait hello",
-           title: title
-         ) do
+    case submit(state, prompt, title) do
       {:ok, dispatch_id} ->
-        node_name = dispatch_id
-        node_id = @graph <> "/" <> node_name
-
-        {:ok, _} = Harness.propose(@graph, node_name, title, "omega-host")
-        {:ok, _} = Harness.activate(node_id)
-        Telemetry.record("dispatch_wait.submit", "ok", "dispatch=#{dispatch_id}", node_id)
+        node_id = @graph <> "/" <> dispatch_id
 
         wait = %{
           "node_id" => node_id,
           "dispatch_id" => dispatch_id,
+          "title" => title,
           "phase" => "queued",
           "claimed_by" => "",
-          "submitted_at" => CosmoHost.Continuum.iso_now(),
-          "deadline_ms" => System.monotonic_time(:millisecond) + window_ms,
-          "window_ms" => window_ms
+          "submitted_at" => Continuum.iso_now(),
+          "deadline_ms" => monotonic_ms() + window_ms,
+          "deadline_at_ms" => System.os_time(:millisecond) + window_ms,
+          "window_ms" => window_ms,
+          "activated" => false,
+          "persisted" => false,
+          "refusals" => 0
         }
 
-        Process.send_after(self(), {:tick, node_id}, @tick_ms)
+        # Persist before touching the harness, so the dispatch is not
+        # forgotten if anything after this point fails.
+        wait = guarded(wait, fn -> wait |> persist(state) |> activate(state) end)
+        record("dispatch_wait.submit", "ok", "dispatch=#{dispatch_id}", node_id)
+        schedule(node_id, state)
 
         {:reply, {:ok, %{"node_id" => node_id, "dispatch_id" => dispatch_id}},
          put_in(state.waits[node_id], wait)}
@@ -140,22 +184,145 @@ defmodule CosmoHost.DispatchWait do
 
   @impl true
   def handle_info({:tick, node_id}, state) do
-    case Map.get(state.waits, node_id) do
-      %{"phase" => phase} = wait when phase in ["queued", "claimed"] ->
-        {:noreply, tick(wait, state)}
+    case Map.fetch(state.waits, node_id) do
+      {:ok, wait} ->
+        wait = guarded(wait, fn -> step(wait, state) end)
+        if open?(wait) or not wait["persisted"], do: schedule(node_id, state)
+        {:noreply, put_in(state.waits[node_id], wait)}
 
-      _ ->
+      :error ->
         {:noreply, state}
     end
   end
 
+  def handle_info(:rebuild, state), do: {:noreply, rebuild(state)}
+
   def handle_info(_other, state), do: {:noreply, state}
+
+  # ------------------------------------------------------------------
+  # Persistence and rebuild
+
+  defp rebuild(state) do
+    with true <- state.ledger.enabled?(),
+         {:ok, receipts} <-
+           state.ledger.receipts_for_correlation(@open_correlation, @rebuild_limit) do
+      Enum.reduce(receipts, state, &restore/2)
+    else
+      false -> state
+      {:error, reason} -> retry_rebuild(state, reason)
+    end
+  catch
+    kind, reason -> retry_rebuild(state, {kind, reason})
+  end
+
+  defp retry_rebuild(state, reason) do
+    Logger.warning("dispatch wait rebuild failed, retrying: #{inspect(reason)}")
+    Process.send_after(self(), :rebuild, state.tick_ms)
+    state
+  end
+
+  defp restore(%{"tool" => @wait_tool, "detail" => detail}, state) do
+    case Jason.decode(detail) do
+      {:ok,
+       %{
+         "node_id" => node_id,
+         "dispatch_id" => dispatch_id,
+         "window_ms" => window_ms,
+         "deadline_at_ms" => deadline_at_ms
+       } = saved}
+      when is_binary(node_id) and is_binary(dispatch_id) and is_integer(window_ms) and
+             is_integer(deadline_at_ms) ->
+        if Map.has_key?(state.waits, node_id) do
+          state
+        else
+          remaining = max(deadline_at_ms - System.os_time(:millisecond), 0)
+
+          wait =
+            Map.merge(saved, %{
+              "title" => saved["title"] || @default_title,
+              "activated" => saved["activated"] == true,
+              "phase" => "queued",
+              "claimed_by" => "",
+              "deadline_ms" => monotonic_ms() + remaining,
+              "persisted" => true,
+              "refusals" => 0
+            })
+
+          schedule(node_id, state)
+          put_in(state.waits[node_id], wait)
+        end
+
+      _ ->
+        Logger.warning("dispatch wait rebuild skipped a malformed receipt")
+        state
+    end
+  end
+
+  defp restore(_receipt, state), do: state
+
+  # Writes the wait's receipt; `persisted` stays false until it lands.
+  defp persist(wait, state) do
+    if state.ledger.enabled?() do
+      {outcome, correlation} =
+        if open?(wait),
+          do: {"open", @open_correlation},
+          else: {"closed", @closed_correlation}
+
+      detail =
+        wait
+        |> Map.take(~w(node_id dispatch_id title submitted_at deadline_at_ms window_ms activated))
+        |> Jason.encode!()
+
+      id = "rcpt-wait-" <> wait["dispatch_id"]
+
+      case state.ledger.seed_receipt(id, @wait_tool, outcome, detail, correlation) do
+        :ok ->
+          %{wait | "persisted" => true}
+
+        {:error, reason} ->
+          log_retry(wait, "persist", reason)
+          %{wait | "persisted" => false}
+      end
+    else
+      %{wait | "persisted" => true}
+    end
+  end
 
   # ------------------------------------------------------------------
   # The tick: one state read, surfaced as continuum events.
 
-  defp tick(wait, state) do
-    case SessionProvider.fetch(wait["dispatch_id"]) do
+  defp step(wait, state) do
+    wait = if wait["persisted"], do: wait, else: persist(wait, state)
+
+    cond do
+      not open?(wait) -> wait
+      not wait["activated"] -> activate(wait, state)
+      true -> observe(wait, state)
+    end
+  end
+
+  # Node proposed + activated. Both are retried until they succeed; a
+  # refused ACTIVATE means the node is already past `proposed`.
+  defp activate(wait, state) do
+    with {:ok, _} <-
+           state.harness.propose(@graph, wait["dispatch_id"], wait["title"], "omega-host"),
+         :ok <- activated(state.harness.activate(wait["node_id"])) do
+      persist(%{wait | "activated" => true}, state)
+    else
+      {:refused, why} ->
+        refused(wait, why, state)
+
+      {:error, reason} ->
+        log_retry(wait, "activate", reason)
+        wait
+    end
+  end
+
+  defp activated({:error, _} = error), do: error
+  defp activated(_ok_or_refused), do: :ok
+
+  defp observe(wait, state) do
+    case state.provider.fetch(wait["dispatch_id"]) do
       {:ok, meta} ->
         case classify(meta) do
           :completed -> complete(wait, meta, state)
@@ -171,70 +338,92 @@ defmodule CosmoHost.DispatchWait do
     end
   end
 
+  defp note_claimed(%{"phase" => "claimed"} = wait, _meta, _state), do: wait
+
   defp note_claimed(wait, meta, state) do
     node_id = wait["node_id"]
+    claimed_by = meta["claimed_by"] || ""
+    detail = "dispatch #{wait["dispatch_id"]} claimed_by=#{claimed_by} status=#{meta["status"]}"
+    id = "rcpt-claim-" <> wait["dispatch_id"]
 
-    if wait["phase"] == "claimed" do
-      Process.send_after(self(), {:tick, node_id}, @tick_ms)
-      state
-    else
-      claimed_by = meta["claimed_by"] || ""
+    case state.ledger.seed_receipt(id, "dispatch.claimed", "claimed", detail, node_id) do
+      :ok ->
+        record(
+          "dispatch_wait.claimed",
+          "ok",
+          "dispatch=#{wait["dispatch_id"]} claimed_by=#{claimed_by}",
+          node_id
+        )
 
-      Driver.seed_receipt(
-        "rcpt-claim-" <> wait["dispatch_id"],
-        "dispatch.claimed",
-        "claimed",
-        "dispatch #{wait["dispatch_id"]} claimed_by=#{claimed_by} status=#{meta["status"]}",
-        node_id
-      )
+        %{wait | "phase" => "claimed", "claimed_by" => claimed_by}
 
-      Telemetry.record(
-        "dispatch_wait.claimed",
-        "ok",
-        "dispatch=#{wait["dispatch_id"]} claimed_by=#{claimed_by}",
-        node_id
-      )
-
-      Process.send_after(self(), {:tick, node_id}, @tick_ms)
-      put_in(state.waits[node_id], %{wait | "phase" => "claimed", "claimed_by" => claimed_by})
+      {:error, reason} ->
+        log_retry(wait, "claim receipt", reason)
+        wait
     end
   end
 
   defp complete(wait, meta, state) do
     node_id = wait["node_id"]
-    events = SessionProvider.fetch_events(wait["dispatch_id"])
-    reply = SessionProvider.extract_reply(meta, events)
+    events = state.provider.fetch_events(wait["dispatch_id"])
+    reply = state.provider.extract_reply(meta, events)
     receipt_id = "rcpt-dispatch-" <> wait["dispatch_id"]
 
     detail =
       "hello dispatch completed: dispatch=#{wait["dispatch_id"]} status=#{meta["status"]} " <>
         "reply=#{String.slice(to_string(reply || ""), 0, 200)}"
 
-    {:ok, _} = Driver.seed_receipt(receipt_id, "session.dispatch", "completed", detail, node_id)
-    {:ok, _landed} = Harness.land(node_id, "ledger://receipts/" <> receipt_id)
-    Telemetry.record("dispatch_wait.completed", "ok", "dispatch=#{wait["dispatch_id"]}", node_id)
+    with :ok <-
+           state.ledger.seed_receipt(
+             receipt_id,
+             "session.dispatch",
+             "completed",
+             detail,
+             node_id
+           ),
+         {:ok, _landed} <- state.harness.land(node_id, "ledger://receipts/" <> receipt_id) do
+      record("dispatch_wait.completed", "ok", "dispatch=#{wait["dispatch_id"]}", node_id)
 
-    put_in(state.waits[node_id], %{wait | "phase" => "landed", "reply" => reply})
+      wait
+      |> Map.put("reply", reply)
+      |> close("landed", state)
+    else
+      {:refused, why} ->
+        refused(wait, why, state)
+
+      {:error, reason} ->
+        log_retry(wait, "land", reason)
+        wait
+    end
   end
 
   defp hold(wait, reason, state) do
     node_id = wait["node_id"]
-    {:ok, _} = Harness.hold(node_id, reason)
 
-    Telemetry.record(
-      "dispatch_wait.held",
-      "held",
-      "dispatch=#{wait["dispatch_id"]} reason=#{reason}",
-      node_id
-    )
+    case state.harness.hold(node_id, reason) do
+      {:ok, _} ->
+        record(
+          "dispatch_wait.held",
+          "held",
+          "dispatch=#{wait["dispatch_id"]} reason=#{reason}",
+          node_id
+        )
 
-    put_in(state.waits[node_id], %{wait | "phase" => "held", "hold_reason" => reason})
+        wait
+        |> Map.put("hold_reason", reason)
+        |> close("held", state)
+
+      {:refused, why} ->
+        refused(wait, why, state)
+
+      {:error, error} ->
+        log_retry(wait, "hold", error)
+        wait
+    end
   end
 
   defp maybe_expire(wait, state) do
-    node_id = wait["node_id"]
-
-    if System.monotonic_time(:millisecond) > wait["deadline_ms"] do
+    if monotonic_ms() > wait["deadline_ms"] do
       hold(
         wait,
         "no claim within the #{div(wait["window_ms"], 1000)}s window — claim cadence is the " <>
@@ -242,8 +431,62 @@ defmodule CosmoHost.DispatchWait do
         state
       )
     else
-      Process.send_after(self(), {:tick, node_id}, @tick_ms)
-      state
+      wait
     end
   end
+
+  defp refused(wait, why, state) do
+    refusals = wait["refusals"] + 1
+    log_retry(wait, "harness refusal #{refusals}/#{@max_refusals}", why)
+    wait = %{wait | "refusals" => refusals}
+
+    if refusals >= @max_refusals do
+      text = if is_binary(why), do: why, else: inspect(why)
+
+      wait
+      |> Map.put("refusal", text)
+      |> close("refused", state)
+    else
+      wait
+    end
+  end
+
+  defp close(wait, phase, state), do: persist(%{wait | "phase" => phase}, state)
+
+  defp open?(%{"phase" => phase}), do: phase in ["queued", "claimed"]
+
+  defp submit(state, prompt, title) do
+    state.provider.submit(prompt,
+      reason: "Omega Prime rewrite W5 — dispatch-wait hello",
+      title: title
+    )
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
+  # The boundary for one wait's step: a raise or exit from a
+  # collaborator (unreadable token, node call timeout, continuum
+  # restarting) keeps the wait as it was, to be retried.
+  defp guarded(wait, fun) do
+    fun.()
+  catch
+    kind, reason ->
+      log_retry(wait, "step", Exception.format_banner(kind, reason, __STACKTRACE__))
+      wait
+  end
+
+  defp record(tool, outcome, detail, node_id) do
+    Telemetry.record(tool, outcome, detail, node_id)
+  catch
+    kind, reason ->
+      Logger.warning("telemetry #{tool} failed: #{Exception.format_banner(kind, reason)}")
+  end
+
+  defp log_retry(wait, what, reason) do
+    Logger.warning("dispatch wait #{wait["node_id"]} #{what}: #{inspect(reason)}")
+  end
+
+  defp schedule(node_id, state), do: Process.send_after(self(), {:tick, node_id}, state.tick_ms)
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
 end

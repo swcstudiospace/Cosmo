@@ -72,8 +72,8 @@ defmodule CosmoHost.Cognitiveos.Runtime do
   The transition driver itself is injectable (`:driver` option,
   a `fn node_id, event -> {:ok, record, seq} | {:refused, why} |
   {:error, term} end`): production uses `default_driver/2`, which is
-  `Driver.transition/2` plus the seq the driver's own mirror rule
-  assigns (`length(history)`); tests inject a plane whose ledger leg
+  `Driver.transition_with_seq/2`, the driver's transition plus the
+  seq its mirror step assigned; tests inject a plane whose ledger leg
   is an in-memory receipt set, driving the real `Machine` through
   the real `Node` processes.
 
@@ -137,24 +137,12 @@ defmodule CosmoHost.Cognitiveos.Runtime do
   end
 
   @doc """
-  The production driver: `Driver.transition/2` (the §6 discipline,
-  unchanged), with the transition's seq taken exactly as the
-  driver's mirror step computes it — the length of the node's
-  machine history after the transition.
+  The production driver: `Driver.transition_with_seq/2` (the §6
+  discipline, unchanged), which returns the seq the driver's own
+  mirror step assigned to this transition — never re-read from the
+  node, where a concurrent caller may have moved it on.
   """
-  def default_driver(node_id, event) do
-    case Driver.transition(node_id, event) do
-      {:ok, record} ->
-        seq = node_id |> Node.machine() |> Machine.history() |> length()
-        {:ok, record, seq}
-
-      {:refused, _why} = refused ->
-        refused
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
+  def default_driver(node_id, event), do: Driver.transition_with_seq(node_id, event)
 
   @doc "The runtime's artefact store (the record the readout derives from)."
   def store(rt), do: rt.store
