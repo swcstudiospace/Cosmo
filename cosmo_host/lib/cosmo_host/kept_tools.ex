@@ -98,9 +98,12 @@ defmodule CosmoHost.KeptTools do
   def run(tool, args \\ %{})
 
   def run(tool, args) when tool in @tools do
+    # Non-map args are a caller bug: refuse explicitly (enveloped)
+    # instead of silently coercing to %{} (F-5).
+    result0 = if is_map(args), do: nil, else: {:error, "tool arguments must be a map"}
     args = if is_map(args), do: args, else: %{}
     started = System.monotonic_time(:millisecond)
-    result = safe_invoke(fn -> dispatch(tool, args) end)
+    result = result0 || safe_invoke(fn -> dispatch(tool, args) end)
     elapsed = System.monotonic_time(:millisecond) - started
 
     outcome = outcome_name(result)
@@ -588,10 +591,13 @@ defmodule CosmoHost.KeptTools do
   end
 
   defp jsonable_bounded(value, _depth, nodes, bytes) when is_integer(value) do
-    if integer_over_budget?(value, 2000) do
+    # Preserve numeric type within the shared byte budget (F-8):
+    # refuse-by-magnitude only beyond it, matching Dispatch.
+    if integer_over_budget?(value, bytes) do
       {"...", nodes - 1, max(bytes - 3, 0)}
     else
-      {value, nodes - 1, max(bytes - byte_size(Integer.to_string(value)), 0)}
+      digits = Integer.to_string(value)
+      {value, nodes - 1, max(bytes - byte_size(digits), 0)}
     end
   end
 

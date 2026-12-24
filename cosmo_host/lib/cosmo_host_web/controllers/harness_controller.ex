@@ -115,15 +115,15 @@ defmodule CosmoHostWeb.HarnessController do
         if KeptTools.ok_envelope?(envelope) do
           json(conn, KeptTools.jsonable(envelope))
         else
-          Logger.warning("harness: unexpected KeptTools result shape: #{SafeText.bounded_inspect({:ok, envelope})}")
-          conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})
+          # Pre-W4 compat (F-4): bare {:ok, value} renders 200.
+          json(conn, %{ok: true, result: present(envelope)})
         end
 
       {:error, %{} = envelope} ->
         if KeptTools.error_envelope?(envelope) do
           conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
         else
-          conn |> put_status(500) |> json(%{ok: false, error: SafeText.reason(envelope)})
+          conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
         end
 
       {:error, reason} ->
@@ -263,8 +263,19 @@ defmodule CosmoHostWeb.HarnessController do
   defp present(value), do: present(value, 0)
   defp present(_value, depth) when depth > @present_max_depth, do: "..."
 
-  defp present(value, depth) when is_map(value),
-    do: Map.new(value, fn {k, v} -> {present_key(k), present(v, depth + 1)} end)
+  # Collision-suffix sanitized keys (F-9, mirroring KeptTools
+  # jsonable/1) so distinct keys collapsing to one string never
+  # silently drop an entry in Map.new/2.
+  defp present(value, depth) when is_map(value) do
+    entries =
+      Enum.map(value, fn {k, v} -> {present_key(k), present(v, depth + 1)} end)
+
+    reserved = MapSet.new(entries, fn {k, _v} -> k end)
+
+    Enum.reduce(entries, %{}, fn {k, v}, acc ->
+      Map.put(acc, unique_present_key(acc, reserved, k), v)
+    end)
+  end
 
   defp present(value, depth) when is_list(value), do: Enum.map(value, &present(&1, depth + 1))
 
@@ -291,4 +302,18 @@ defmodule CosmoHostWeb.HarnessController do
   defp present_key(nil), do: ""
   defp present_key(key) when is_atom(key), do: key |> Atom.to_string() |> SafeText.sanitize_binary()
   defp present_key(key), do: SafeText.bounded_inspect(key)
+
+  defp unique_present_key(acc, reserved, key), do: unique_present_key(acc, reserved, key, 1)
+
+  defp unique_present_key(acc, reserved, key, 1) do
+    if Map.has_key?(acc, key), do: unique_present_key(acc, reserved, key, 2), else: key
+  end
+
+  defp unique_present_key(acc, reserved, key, n) do
+    candidate = key <> "#" <> Integer.to_string(n)
+
+    if Map.has_key?(acc, candidate) or MapSet.member?(reserved, candidate),
+      do: unique_present_key(acc, reserved, key, n + 1),
+      else: candidate
+  end
 end

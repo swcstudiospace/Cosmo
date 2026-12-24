@@ -130,13 +130,23 @@ defmodule CosmoHost.SafeText do
     do: reason |> Atom.to_string() |> bounded_text() |> filtered_text(reason)
 
   def reason(%_{} = reason) do
-    if match?(%{__exception__: true}, reason) do
+    cond do
+      # Forged struct (non-atom __struct__): treat as a plain map so a
+      # safe diagnostic field still renders (F-7).
+      not is_atom(reason.__struct__) ->
+        case map_diagnostic(reason) do
+          {:ok, text} -> text
+          :unsafe -> unsafe(reason)
+        end
+
+      match?(%{__exception__: true}, reason) ->
       case exception_message(reason) do
         {:ok, message} -> message |> bounded_text() |> filtered_text(reason)
         :error -> unsafe(reason)
       end
-    else
-      unsafe(reason)
+
+      true ->
+        unsafe(reason)
     end
   end
 
@@ -238,7 +248,6 @@ defmodule CosmoHost.SafeText do
     down = String.downcase(text)
 
     Regex.match?(~r/(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)\s*[:=]/, down) or
-      Regex.match?(~r/\b(password|passwd|secret|credentials?|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret)\b/, down) or
       Regex.match?(~r/\b(bearer|basic)\s+\S{8,}/, down) or
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
@@ -247,7 +256,8 @@ defmodule CosmoHost.SafeText do
       Regex.match?(~r/\.(ex|exs|erl|beam):\d+\b/, down) or
       Regex.match?(~r/(^|[\s"'\(\[=:])([a-z]:\\|\\\\)/, down) or
       Regex.match?(~r/\b(stacktrace|traceback)\b/, down) or
-      Regex.match?(~r/\b[A-Za-z0-9+\/_\-]{32,}={0,2}\b/, text)
+      Regex.match?(~r/\b[a-z0-9+\/_\-=]{32,}\b/, down) or
+      Regex.match?(~r/\b[a-z0-9_\-]{8,}(?:\.[a-z0-9_\-]{4,}){2,}\b/, down)
   end
 
   # A composite is renderable only if every leaf is a safe reason
@@ -282,6 +292,12 @@ defmodule CosmoHost.SafeText do
   end
 
   defp render_safe(%_{} = term, _depth, budget) do
+    if not is_atom(term.__struct__) do
+      case map_diagnostic(term) do
+        {:ok, text} -> bounded_leaf(text, budget)
+        :unsafe -> :unsafe
+      end
+    else
     if match?(%{__exception__: true}, term) do
       case exception_message(term) do
         {:ok, message} -> bounded_leaf(bounded_text(message), budget)
@@ -289,6 +305,7 @@ defmodule CosmoHost.SafeText do
       end
     else
       :unsafe
+    end
     end
   end
 

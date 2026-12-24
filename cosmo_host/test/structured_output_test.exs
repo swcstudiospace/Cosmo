@@ -377,6 +377,22 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason(%{"detail" => String.duplicate("a", 40)}) == "tool error"
   end
 
+  test "SafeText keeps benign secret/credentials wording, collapses dotted/JWT tokens, renders forged-struct detail (F-2/F-7)" do
+    assert CosmoHost.SafeText.reason("secret_scan failed") == "secret_scan failed"
+    assert CosmoHost.SafeText.reason("credentials expired") == "credentials expired"
+    assert CosmoHost.SafeText.reason(%{"detail" => "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart"}) == "tool error"
+    assert CosmoHost.SafeText.reason(%{__struct__: 123, "detail" => "boom"}) == "boom"
+    assert CosmoHost.SafeText.reason([%{__struct__: "nope", "detail" => "boom"}]) == "boom"
+  end
+
+  test "huge integers keep numeric type in both twins within budget (F-8)" do
+    big = Integer.pow(10, 2_500)
+    assert KeptTools.jsonable(%{"n" => big})["n"] == big
+    assert {:ok, xml} = CosmoHost.Dispatch.xml_tool_envelope("probe", %{"n" => big})
+    assert xml =~ ~s(type="number">1)
+    refute xml =~ ~s(type="string">...</field>)
+  end
+
   test "jsonable/Dispatch bound total binary bytes, not just node count (F-3)" do
     values = List.duplicate(String.duplicate("a", 100_000), 20)
     encoded = KeptTools.jsonable(%{"values" => values}) |> Jason.encode!()

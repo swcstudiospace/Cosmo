@@ -675,10 +675,27 @@ defmodule CosmoHost.Dispatch do
       # backwards and never repeats), so node-local consumers may
       # order by it; across nodes/restarts only dispatch_id
       # identifies an envelope.
-      dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+      dispatch_id = safe_tool_dispatch_id()
       seq = System.unique_integer([:positive, :monotonic])
       xml_event_envelope(dispatch_id, tool_name, "omega-host", seq, now_iso(), payload)
     end
+  end
+
+  # Strong-random ids must never crash the envelope door (F-3):
+  # fall back to a monotonic hex id if :crypto is unavailable.
+  defp safe_tool_dispatch_id do
+    "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+  rescue
+    _ -> "tool-" <> monotonic_hex()
+  catch
+    _, _ -> "tool-" <> monotonic_hex()
+  end
+
+  defp monotonic_hex do
+    System.unique_integer([:positive, :monotonic])
+    |> Integer.to_string(16)
+    |> String.downcase()
+    |> String.pad_leading(16, "0")
   end
 
   # to_string/1 raises Protocol.UndefinedError for terms without a
@@ -923,7 +940,12 @@ defmodule CosmoHost.Dispatch do
 
     Regex.match?(~r/<!\s*ENTITY\b/is, stripped) or
       Regex.match?(~r/<!\s*DOCTYPE\b.*\b(?:SYSTEM|PUBLIC)\b/is, stripped) or
-      Regex.match?(~r/<!\s*DOCTYPE\b.*\[/is, stripped)
+      # Internal subsets without entities (ATTLIST/ELEMENT/NOTATION)
+      # are the pre-W4 canonicalize contract and pass (F-6); only
+      # parameter-entity references / conditional sections, which
+      # can smuggle declarations past the ENTITY scan, are refused.
+      Regex.match?(~r/%[A-Za-z_][A-Za-z0-9_.\-]*\s*;/, stripped) or
+      Regex.match?(~r/<\!\[[\s]*(?:INCLUDE|IGNORE)\b/is, stripped)
   end
 
   defp strip_quoted_literals(binary), do: strip_quoted_literals(binary, nil, [])
@@ -1384,7 +1406,7 @@ defmodule CosmoHost.Dispatch do
     do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(safe_chars_text(value) || SafeText.bounded_inspect(value))}</field>)
 
   defp xml_field(name, value) when is_integer(value) do
-    if integer_over_budget?(value, 2000) do
+    if integer_over_budget?(value, @xml_max_bytes) do
       ~s(<field name="#{xattr(name)}" type="string">...</field>)
     else
       ~s(<field name="#{xattr(name)}" type="number">#{Integer.to_string(value)}</field>)
@@ -1420,7 +1442,7 @@ defmodule CosmoHost.Dispatch do
   defp xml_item(value) when is_boolean(value), do: ~s(<item type="boolean">#{value}</item>)
 
   defp xml_item(value) when is_integer(value) do
-    if integer_over_budget?(value, 2000) do
+    if integer_over_budget?(value, @xml_max_bytes) do
       ~s(<item type="string">...</item>)
     else
       ~s(<item type="number">#{Integer.to_string(value)}</item>)
@@ -1764,11 +1786,17 @@ defmodule CosmoHost.Dispatch do
   defp check_value(value, what) when is_atom(value) and not is_nil(value) and not is_boolean(value),
     do: check_representable(Atom.to_string(value), what)
 
-  # Huge integers would materialise unbounded decimal text in
-  # xml_field/xml_item's interpolation; refuse by magnitude by
-  # name, mirroring check_key/2 (keys) and SafeText.
-  # Huge ints render bounded ("...") in xml_field/xml_item, not error.
-  defp check_value(value, _what) when is_integer(value), do: :ok
+  # Integers render faithfully as numbers within the shared byte
+  # budget (preserving the JSON twin's numeric type, F-8); beyond
+  # it the envelope is refused by name instead of silently
+  # corrupting the value to a "..." string.
+  defp check_value(value, what) when is_integer(value) do
+    if integer_over_budget?(value, @xml_max_bytes) do
+      {:error, "#{what} is not representable as text: integer exceeds the XML envelope byte budget"}
+    else
+      :ok
+    end
+  end
 
   defp check_value(value, what) when is_list(value), do: check_list_value(value, what, 0)
 

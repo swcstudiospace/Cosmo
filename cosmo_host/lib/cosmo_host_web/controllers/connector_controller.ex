@@ -38,7 +38,9 @@ defmodule CosmoHostWeb.ConnectorController do
     if KeptTools.ok_envelope?(envelope) do
       json(conn, KeptTools.jsonable(envelope))
     else
-      unexpected_shape(conn, {:ok, envelope})
+      # Pre-W4 compat (F-4): a bare {:ok, value} (incl. scalars and
+      # bypass/mock callers) renders 200 with the value presented.
+      json(conn, %{ok: true, result: KeptTools.jsonable(envelope)})
     end
   end
 
@@ -46,11 +48,9 @@ defmodule CosmoHostWeb.ConnectorController do
     if KeptTools.error_envelope?(envelope) do
       conn |> put_status(422) |> json(KeptTools.jsonable(envelope))
     else
-      # A non-envelope map error is a contract breach by the
-      # caller (KeptTools always envelopes or refuses in plain
-      # binary): unexpected shape, 500 like the {:ok, _} branch —
-      # but SafeText.reason/1 still surfaces a safe detail field.
-      conn |> put_status(500) |> json(%{ok: false, error: SafeText.reason(envelope)})
+      # Pre-W4 compat (F-4): a non-envelope map error renders 422
+      # with its safe diagnostic, not a 500 shape breach.
+      conn |> put_status(422) |> json(%{ok: false, error: SafeText.reason(envelope)})
     end
   end
 
