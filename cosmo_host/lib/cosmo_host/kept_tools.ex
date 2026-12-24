@@ -75,11 +75,22 @@ defmodule CosmoHost.KeptTools do
   @doc "The kept tool surface, enumerable live (parity P14's shape)."
   def tools, do: @tools
 
+  # Reads that disclose findings, session contents or host state: the agent
+  # asks first and serves them to primary sessions only, and a scoped principal
+  # holds them only when granted. `lead_brief` and `ult_ship_assess` compose
+  # others on this list; `lead_receipt_check` returns any receipt's detail,
+  # which includes memory notes and agent journals.
+  @sensitive ~w(qua_secret_scan lead_doctor ult_session_get ult_sessions_list ult_status
+                lead_roster_status durable_status lead_brief ult_ship_assess lead_receipt_check)
+
   # The gate trio's `qua_gates_run` runs tests, so it is not a read.
   @scans ["qua_secret_scan", "qua_supply_chain_check"]
-  @read_tools @scans ++ @desk_reads ++ @ult_reads ++ ["skill_read"]
+  @read_tools (@scans ++ @desk_reads ++ @ult_reads ++ ["skill_read"]) -- @sensitive
 
-  @doc "The kept tools that only read: all a scoped principal holds by default."
+  @doc "The read tools that need more than a plain read grant."
+  def sensitive_tools, do: @sensitive
+
+  @doc "The kept tools a scoped principal holds by default: the non-sensitive reads."
   def read_tools, do: @read_tools
 
   @doc """

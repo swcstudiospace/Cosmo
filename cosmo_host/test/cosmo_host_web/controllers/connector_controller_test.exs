@@ -105,22 +105,49 @@ defmodule CosmoHostWeb.ConnectorControllerTest do
 
     body = json_response(conn, 200)
     assert body["surface"] == "omega-host-connector/1.0.0"
-    assert "lead_roster_status" in body["tools"]
+    assert "qua_supply_chain_check" in body["tools"]
     assert "skill_read" in body["tools"]
     refute "qua_gates_run" in body["tools"]
     refute "forge_run" in body["tools"]
     refute "dispatch" in body["tools"]
   end
 
+  test "sensitive reads are refused until opted in", %{conn: conn, token_path: path} do
+    listed = conn |> authed() |> get("/connector/tools") |> json_response(200)
+
+    for tool <- CosmoHost.KeptTools.sensitive_tools() do
+      refute tool in listed["tools"]
+
+      response =
+        conn |> authed() |> post("/connector/tools/run", %{"tool" => tool, "args" => %{}})
+
+      assert json_response(response, 403)["error"] =~ "allowlist"
+    end
+
+    # A receipt's detail can hold memory notes and journals.
+    assert "lead_receipt_check" in CosmoHost.KeptTools.sensitive_tools()
+    assert "qua_secret_scan" in CosmoHost.KeptTools.sensitive_tools()
+
+    allow(path, ["qua_secret_scan"])
+
+    body =
+      conn
+      |> authed()
+      |> post("/connector/tools/run", %{"tool" => "qua_secret_scan", "args" => %{}})
+      |> json_response(200)
+
+    assert body["result"]["tool"] == "qua_secret_scan"
+  end
+
   test "a kept tool runs through the surface", %{conn: conn} do
     conn =
       conn
       |> put_req_header("authorization", "Bearer " <> @token)
-      |> post("/connector/tools/run", %{"tool" => "qua_secret_scan", "args" => %{}})
+      |> post("/connector/tools/run", %{"tool" => "qua_supply_chain_check", "args" => %{}})
 
     body = json_response(conn, 200)
     assert body["ok"] == true
-    assert body["result"]["tool"] == "qua_secret_scan"
+    assert body["result"]["tool"] == "qua_supply_chain_check"
   end
 
   test "dispatch with em-dash task text answers enveloped JSON, never the crash page", %{
