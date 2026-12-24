@@ -338,4 +338,101 @@ defmodule CosmoHost.Trading.MarketEventTest do
 
     assert {:error, _msg} = Manifest.verify(bytes, manifest)
   end
+
+  # --- W7 parity tests (PR #246 F-28/F-29/F-30/F-31/F-36) ----------
+
+  test "w7_f29_integer_fields_are_bounded_like_rust_fixed_width" do
+    # A block number above u64::MAX cannot deserialise in Rust.
+    big_block = block(18_446_744_073_709_551_616, "0xa", "0xb")
+    bytes = archive_bytes([big_block])
+    manifest = manifest_for(bytes, %{})
+
+    assert {:error, msg} = Manifest.verify(bytes, manifest)
+    assert msg =~ "wrong type"
+
+    # An event_ts above i64::MAX likewise.
+    big_ts = tick("dia", "0.0088", 9_223_372_036_854_775_808)
+    bytes = archive_bytes([big_ts])
+    manifest = manifest_for(bytes, %{})
+
+    assert {:error, msg} = Manifest.verify(bytes, manifest)
+    assert msg =~ "wrong type"
+  end
+
+  test "w7_f28_every_present_payload_is_validated_not_only_the_kinds_own" do
+    # A price_tick carrying a malformed block object: Rust's
+    # deserialisation type-checks the present block field, so
+    # the mirror must refuse it too.
+    ev =
+      tick("dia", "0.0088", @ingest - 1)
+      |> Map.put("block", %{"number" => "not-a-number", "hash" => "0xa", "tx_count" => 0})
+
+    bytes = archive_bytes([ev])
+    manifest = manifest_for(bytes, %{})
+
+    assert {:error, msg} = Manifest.verify(bytes, manifest)
+    assert msg =~ "wrong type"
+  end
+
+  test "w7_f30_manifest_field_types_are_checked_even_without_a_verified_claim" do
+    bytes = archive_bytes([tick("dia", "0.0088", @ingest - 1)])
+
+    for extra <- [
+          %{"verified" => "yes"},
+          %{"completeness" => %{"source" => "dia"}},
+          %{"dq" => []},
+          %{"schema_version" => "1"}
+        ] do
+      manifest = manifest_for(bytes, extra)
+
+      assert {:error, msg} = Manifest.verify(bytes, manifest),
+             "manifest #{inspect(extra)} must yield an error verdict"
+
+      assert msg =~ "wrong type"
+    end
+  end
+
+  test "w7_f31_non_finite_price_strings_never_count_as_disagreement" do
+    # Rust (after the price_f64 finite filter) and the mirror
+    # agree: "inf" / "1e999" prices do not participate, so the
+    # pair below produces zero disagreement flags and a clean
+    # dq manifest verifies.
+    bytes =
+      archive_bytes([
+        tick("dia", "inf", @ingest - 1),
+        tick("coinmarketcap", "0.0088", @ingest - 1)
+      ])
+
+    manifest =
+      manifest_for(bytes, %{
+        "dq" => %{
+          "stale" => 0,
+          "block_gap" => 0,
+          "price_disagreement" => 0,
+          "chain_link_break" => 0,
+          "duplicate_block" => 0
+        }
+      })
+
+    assert Manifest.verify(bytes, manifest) == :ok
+
+    bytes =
+      archive_bytes([
+        tick("dia", "1e999", @ingest - 1),
+        tick("coinmarketcap", "0.0088", @ingest - 1)
+      ])
+
+    manifest =
+      manifest_for(bytes, %{
+        "dq" => %{
+          "stale" => 0,
+          "block_gap" => 0,
+          "price_disagreement" => 0,
+          "chain_link_break" => 0,
+          "duplicate_block" => 0
+        }
+      })
+
+    assert Manifest.verify(bytes, manifest) == :ok
+  end
 end
