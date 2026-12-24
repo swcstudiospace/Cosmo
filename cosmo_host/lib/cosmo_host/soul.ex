@@ -20,10 +20,19 @@ defmodule CosmoHost.Soul do
 
   @text (case File.read(@path) do
            {:ok, text} ->
+             markers = [
+               "# Cosmo\n",
+               "## The continuum, not loops",
+               "## The 21 foundation modules",
+               "`01-seeds-quantum-genesis`",
+               "`21-applied-scientific-programming`",
+               "## In one line"
+             ]
+
              unless String.starts_with?(text, "# Cosmo\n") and
-                      String.contains?(text, "## The 21 foundation modules") do
+                      Enum.all?(markers, &String.contains?(text, &1)) do
                raise "CosmoHost.Soul: #{@path} does not look like the repo-root SOUL.md " <>
-                       "(missing '# Cosmo' heading / foundation-modules section); " <>
+                       "(missing '# Cosmo' heading / continuum / foundation-modules markers); " <>
                        "refusing to compile a stray file — build from the full repository checkout"
              end
 

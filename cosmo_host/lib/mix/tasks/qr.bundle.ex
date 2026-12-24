@@ -275,9 +275,35 @@ defmodule Mix.Tasks.Qr.Bundle do
     trimmed = String.trim(text)
     opening = ~r/\A<#{Regex.escape(tag)}(?:\s[^>]*)?>/
 
-    if Regex.match?(opening, trimmed) and String.ends_with?(trimmed, close),
-      do: trimmed,
-      else: "<" <> tag <> ">\n" <> text <> "\n" <> close
+    same_tag = ~r/<\/?#{Regex.escape(tag)}(?:\s[^>]*)?\/?>/
+
+    inner =
+      if Regex.match?(opening, trimmed) and String.ends_with?(trimmed, close) do
+        trimmed
+        |> String.replace(opening, "", global: false)
+        |> String.replace_suffix(close, "")
+      end
+
+    cond do
+      inner != nil and not Regex.match?(same_tag, inner) ->
+        trimmed
+
+      (inner == nil or Regex.match?(same_tag, inner)) and Regex.match?(opening, trimmed) ->
+        # Starts like a same-tag element but is not a single element
+        # (e.g. an early close smuggles trailing markup): escape it
+        # rather than emitting unescaped same-tag markup in the body.
+        "<" <> tag <> ">\n" <> escape_xml(text) <> "\n" <> close
+
+      true ->
+        "<" <> tag <> ">\n" <> text <> "\n" <> close
+    end
+  end
+
+  defp escape_xml(text) do
+    text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
   end
 
   # `mix skills.build` refuses body links that do not resolve on disk.
@@ -287,19 +313,91 @@ defmodule Mix.Tasks.Qr.Bundle do
         if dangling?(target, companions, skill_name), do: "] (" <> target <> ")", else: link
       end)
 
-    Regex.replace(~r/`(\.\.\/[^`\s]+)`/, text, fn quoted, target ->
-      if dangling?(target, companions, skill_name),
-        do: "'" <> target <> "'",
-        else: quoted
-    end)
+    text =
+      Regex.replace(~r/(<a\b[^>]*?\bhref\s*=\s*")([^"]*)(")/i, text, fn link, prefix, target, suffix ->
+        if dangling?(target, companions, skill_name),
+          do: prefix <> "#" <> target <> suffix,
+          else: link
+      end)
+
+    text =
+      Regex.replace(~r/(<a\b[^>]*?\bhref\s*=\s*')([^']*)(')/i, text, fn link, prefix, target, suffix ->
+        if dangling?(target, companions, skill_name),
+          do: prefix <> "#" <> target <> suffix,
+          else: link
+      end)
+
+    text =
+      Regex.replace(~r/^([ \t]*\[[^\]]+\]:[ \t]*)(\S+)/m, text, fn link, prefix, target ->
+        if dangling?(target, companions, skill_name),
+          do: prefix <> "(" <> target <> ")",
+          else: link
+      end)
+
+    text =
+      Regex.replace(~r/`([^`\s]+)`/, text, fn quoted, target ->
+        if String.starts_with?(decoded_path(target), "../") and
+             dangling?(target, companions, skill_name),
+           do: "'" <> target <> "'",
+           else: quoted
+      end)
+
+    text =
+      Regex.replace(~r/(?<![\w#\/"'`(\[])(\.\.[^\s)\]>"'`]+)/, text, fn bare, target ->
+        if dangling?(target, companions, skill_name),
+          do: "'" <> target <> "'",
+          else: bare
+      end)
+
+    assert_no_dangling_links!(text, companions, skill_name)
+    text
+  end
+
+  # Fail-closed backstop (runs before --out is touched): after
+  # de-linking, no resolvable form may still dangle to a non-companion.
+  defp assert_no_dangling_links!(text, companions, skill_name) do
+    targets =
+      Regex.scan(~r/\]\(([^)\s]+)\)/, text) |> Enum.map(fn [_, t] -> t end) ++
+        (Regex.scan(~r/href\s*=\s*["']([^"']*)["']/i, text) |> Enum.map(fn [_, t] -> t end)) ++
+        (Regex.scan(~r/^\s*\[[^\]]+\]:\s*(\S+)/m, text) |> Enum.map(fn [_, t] -> t end)) ++
+        (Regex.scan(~r/`([^`\s]+)`/, text)
+         |> Enum.map(fn [_, t] -> t end)
+         |> Enum.filter(&String.starts_with?(decoded_path(&1), "../"))) ++
+        (Regex.scan(~r/(?<![\w#\/"'`(\[])(\.\.[^\s)\]>"'`]+)/, text)
+         |> Enum.map(fn [_, t] -> t end))
+
+    case Enum.find(targets, &dangling?(&1, companions, skill_name)) do
+      nil -> :ok
+      target -> Mix.raise("qr.bundle: refusing skill body with dangling link #{inspect(target)}")
+    end
   end
 
   defp dangling?(target, companions, skill_name) do
-    path = target |> String.split(["#", "?"]) |> hd()
+    path = decoded_path(target)
 
-    String.ends_with?(path, [".md", ".json"]) and not String.contains?(path, "://") and
+    path != "" and String.ends_with?(path, [".md", ".json"]) and
+      not String.contains?(path, "://") and
       not String.starts_with?(path, "/") and
       not MapSet.member?(companions, normalized_rel(path, skill_name))
+  end
+
+  # Mirror skills.build decoding (backslash + repeated percent-decode,
+  # fragment/query stripped) so encoded spellings cannot evade checks.
+  defp decoded_path(target) do
+    target
+    |> String.replace("\\", "/")
+    |> percent_decode_all()
+    |> String.split(["#", "?"])
+    |> hd()
+  end
+
+  defp percent_decode_all(text),
+    do: Enum.reduce(1..3, text, fn _, acc -> decode_percent(acc) end)
+
+  defp decode_percent(text) do
+    Regex.replace(~r/%([0-9A-Fa-f]{2})/, text, fn _, hex ->
+      <<String.to_integer(hex, 16)>>
+    end)
   end
 
   # Lexically resolves `./`, `a/../` and `../<skill>/` spellings against
@@ -334,24 +432,87 @@ defmodule Mix.Tasks.Qr.Bundle do
     end
   end
 
-  defp stage_bundle(out, staged) do
-    parent = Path.dirname(out)
-    File.mkdir_p!(parent)
-    stage = Path.join(parent, ".qr-bundle-stage-#{System.unique_integer([:positive])}")
+  # Staging lives in the system temp dir (never beside `--out`, where
+  # a pre-planted symlink at a predictable name could redirect writes),
+  # created with an exclusive mkdir and lstat-verified before any write;
+  # subdirectories are likewise created component-by-component with
+  # exclusive mkdir + lstat checks, and refused if a component appears.
+  defp stage_bundle(_out, staged) do
+    stage = exclusive_stage_dir()
 
     try do
       Enum.each(staged, fn {rel, bytes} ->
         path = Path.join(stage, rel)
-        File.mkdir_p!(Path.dirname(path))
-        File.write!(path, bytes)
+        mkdir_stage_dirs!(stage, Path.dirname(rel))
+
+        case File.lstat(path) do
+          {:error, _} -> :ok
+          {:ok, _} -> Mix.raise("qr.bundle: staging path #{inspect(rel)} already exists")
+        end
+
+        case File.write(path, bytes, [:write, :exclusive]) do
+          :ok -> :ok
+          {:error, reason} -> Mix.raise("qr.bundle: staging #{rel} failed: #{:file.format_error(reason)}")
+        end
       end)
 
       stage
     rescue
       error ->
         File.rm_rf(stage)
-        Mix.raise("qr.bundle: staging output failed: #{Exception.message(error)}")
+        reraise_mix(error)
     end
+  end
+
+  defp reraise_mix(%Mix.Error{} = error), do: raise(error)
+  defp reraise_mix(error),
+    do: Mix.raise("qr.bundle: staging output failed: #{Exception.message(error)}")
+
+  defp exclusive_stage_dir(attempts \\ 100)
+
+  defp exclusive_stage_dir(0),
+    do: Mix.raise("qr.bundle: cannot create an exclusive staging directory in #{System.tmp_dir!()}")
+
+  defp exclusive_stage_dir(attempts) do
+    candidate =
+      Path.join(System.tmp_dir!(), ".qr-bundle-stage-#{System.unique_integer([:positive, :monNow])}")
+
+    case File.mkdir(candidate) do
+      :ok ->
+        case File.lstat(candidate) do
+          {:ok, %{type: :directory}} -> candidate
+          _ -> Mix.raise("qr.bundle: refusing staging path #{inspect(candidate)}")
+        end
+
+      {:error, :eexist} ->
+        exclusive_stage_dir(attempts - 1)
+
+      {:error, reason} ->
+        Mix.raise("qr.bundle: cannot create staging dir #{inspect(candidate)}: #{:file.format_error(reason)}")
+    end
+  end
+
+  defp mkdir_stage_dirs!(stage, "."), do: :ok
+
+  defp mkdir_stage_dirs!(stage, rel_dir) do
+    rel_dir
+    |> Path.split()
+    |> Enum.reduce(stage, fn part, acc ->
+      path = Path.join(acc, part)
+
+      case File.mkdir(path) do
+        :ok -> :ok
+        {:error, :eexist} -> :ok
+        {:error, reason} -> Mix.raise("qr.bundle: cannot create staging dir #{inspect(path)}: #{:file.format_error(reason)}")
+      end
+
+      case File.lstat(path) do
+        {:ok, %{type: :directory}} -> path
+        _ -> Mix.raise("qr.bundle: refusing staging component #{inspect(path)}")
+      end
+    end)
+
+    :ok
   end
 
   defp preflight!(out, stale, staged) do
@@ -493,8 +654,19 @@ defmodule Mix.Tasks.Qr.Bundle do
     |> path_prefixes()
     |> Enum.find_value(fn prefix ->
       case File.lstat(prefix) do
-        {:ok, %{type: :symlink}} -> {prefix, File.read_link!(prefix)}
-        _ -> nil
+        {:ok, %{type: :symlink}} ->
+          case File.read_link(prefix) do
+            {:ok, target} ->
+              {prefix, target}
+
+            {:error, reason} ->
+              Mix.raise(
+                "qr.bundle: refusing path #{inspect(path)}: cannot read symlink #{inspect(prefix)}: #{:file.format_error(reason)}"
+              )
+          end
+
+        _ ->
+          nil
       end
     end)
   end

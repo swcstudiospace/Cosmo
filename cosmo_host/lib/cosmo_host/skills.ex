@@ -386,9 +386,25 @@ defmodule CosmoHost.Skills do
          {:ok, seat} <- prompt_xml("prompts/bot-00-prime") do
       soul = CosmoHost.Soul.text() |> String.trim_trailing()
 
-      {:ok,
-       soul <> "\n\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
+      if soul == "" do
+        {:error, "SOUL.md is empty; refusing to assemble a seat prompt without it"}
+      else
+        # SOUL.md is plain markdown, not XML: wrap it in a single tag
+        # with its contents escaped, per the prompt_format contract
+        # (closing tags in authored text are escaped, never structural).
+        wrapped = "<soul>\n" <> escape_xml(soul) <> "\n</soul>"
+
+        {:ok,
+         wrapped <> "\n\n" <> String.trim_trailing(directives) <> "\n" <> String.trim_leading(seat)}
+      end
     end
+  end
+
+  defp escape_xml(text) do
+    text
+    |> String.replace("&", "&amp;")
+    |> String.replace("<", "&lt;")
+    |> String.replace(">", "&gt;")
   end
 
   @doc """
