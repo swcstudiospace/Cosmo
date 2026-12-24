@@ -83,7 +83,7 @@ fn main() -> ExitCode {
     const MAX_WORKING_SET_BYTES: usize = 256 * 1024 * 1024;
     // Bounded check (F-6): sum per-event lengths with early exit,
     // never materialising the full canonical serialisation.
-    let allowance = events.len().checked_mul(128).unwrap_or(usize::MAX);
+    let allowance = events.len().saturating_mul(128);
     let cap = MAX_WORKING_SET_BYTES.saturating_sub(allowance);
     if canonical_archive_len_capped(&events, cap).is_none() {
         eprintln!(
