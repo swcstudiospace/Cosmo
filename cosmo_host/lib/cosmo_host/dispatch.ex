@@ -767,7 +767,7 @@ defmodule CosmoHost.Dispatch do
   # untouched (a declaration is prepended before them instead).
   defp xml_declaration?(text) do
     case text do
-      "<?xml" <> <<c, _rest::binary>> when c in [?\s, ?\t, ?\n, ?\r, ??] -> true
+      "<?xml" <> <<c, _rest::binary>> when c in [?\s, ?\t, ?\n, ?\r] -> true
       _ -> false
     end
   end
@@ -833,15 +833,15 @@ defmodule CosmoHost.Dispatch do
             if xml_declaration?(trimmed) do
               # Only the declaration itself (up to "?>"): an
               # encoding="..." later in the body is not a declaration.
-              decl =
-                case String.split(trimmed, "?>", parts: 2) do
-                  [decl, _rest] -> decl
-                  _ -> trimmed
-                end
+              case String.split(trimmed, "?>", parts: 2) do
+                [decl, _rest] ->
+                  case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, decl) do
+                    [_, enc] -> enc |> String.trim() |> String.downcase()
+                    _ -> nil
+                  end
 
-              case Regex.run(~r/encoding\s*=\s*["']([^"']+)["']/i, decl) do
-                [_, enc] -> enc |> String.trim() |> String.downcase()
-                _ -> nil
+                _ ->
+                  nil
               end
             end
           end)
@@ -1104,10 +1104,16 @@ defmodule CosmoHost.Dispatch do
     if uri_s == "" or uri_s == "nil", do: local_s, else: if(local_s == "", do: uri_s, else: "{#{uri_s}}#{local_s}")
   end
 
-  defp qualified_name({_uri, local, prefix}) do
+  defp qualified_name({uri, local, prefix}) do
+    uri_s = qname_component(uri)
     p = qname_component(prefix)
     l = qname_component(local)
-    if p == "", do: qualified_name({elem({_uri, local}, 0), local}), else: "#{p}:#{l}"
+
+    cond do
+      p == "" -> qualified_name({uri, local})
+      uri_s in ["", "nil"] -> "#{p}:#{l}"
+      true -> "{#{uri_s}}#{p}:#{l}"
+    end
   end
 
   defp qualified_name(name) when is_tuple(name),
@@ -1305,8 +1311,11 @@ defmodule CosmoHost.Dispatch do
     do: ~s(<field name="#{xattr(name)}" type="string">#{xesc(safe_chars_text(value) || SafeText.bounded_inspect(value))}</field>)
 
   defp xml_field(name, value) when is_integer(value) do
-    text = if integer_over_budget?(value, 2000), do: "...", else: Integer.to_string(value)
-    ~s(<field name="#{xattr(name)}" type="number">#{text}</field>)
+    if integer_over_budget?(value, 2000) do
+      ~s(<field name="#{xattr(name)}" type="string">...</field>)
+    else
+      ~s(<field name="#{xattr(name)}" type="number">#{Integer.to_string(value)}</field>)
+    end
   end
 
   defp xml_field(name, value) when is_float(value),
@@ -1338,8 +1347,11 @@ defmodule CosmoHost.Dispatch do
   defp xml_item(value) when is_boolean(value), do: ~s(<item type="boolean">#{value}</item>)
 
   defp xml_item(value) when is_integer(value) do
-    text = if integer_over_budget?(value, 2000), do: "...", else: Integer.to_string(value)
-    ~s(<item type="number">#{text}</item>)
+    if integer_over_budget?(value, 2000) do
+      ~s(<item type="string">...</item>)
+    else
+      ~s(<item type="number">#{Integer.to_string(value)}</item>)
+    end
   end
 
   defp xml_item(value) when is_float(value),

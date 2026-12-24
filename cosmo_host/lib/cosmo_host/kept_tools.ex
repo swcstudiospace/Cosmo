@@ -315,7 +315,7 @@ defmodule CosmoHost.KeptTools do
   # so the sanitization runs on every path regardless of env.
   defp safe_correlation(args) when is_map(args) do
     case args["correlation"] do
-      value when is_binary(value) -> value
+      value when is_binary(value) -> SafeText.reason(value)
       _other -> ""
     end
   end
@@ -393,12 +393,32 @@ defmodule CosmoHost.KeptTools do
 
     # Strong-random dispatch_id (the dedup key); seq is
     # node-monotonic (see Dispatch.xml_tool_envelope/2).
-    dispatch_id = "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    dispatch_id = literal_dispatch_id()
     seq = System.unique_integer([:positive, :monotonic])
 
     ~s(<event class="#{xml_attr(tool)}" dispatch_id="#{dispatch_id}" seq="#{seq}" author="omega-host">) <>
       ~s(<field name="ok" type="#{ok_type}">#{ok_str}</field>) <>
       ~s(<field name="note" type="string">#{xml_text(note)}</field></event>)
+  end
+
+  # Last-resort id allocation must never crash the caller: if
+  # :crypto is unavailable/raises, fall back to a monotonic hex id.
+  defp literal_dispatch_id do
+    "tool-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+  rescue
+    _ ->
+      "tool-" <>
+        (System.unique_integer([:positive, :monotonic])
+         |> Integer.to_string(16)
+         |> String.downcase()
+         |> String.pad_leading(16, "0"))
+  catch
+    _, _ ->
+      "tool-" <>
+        (System.unique_integer([:positive, :monotonic])
+         |> Integer.to_string(16)
+         |> String.downcase()
+         |> String.pad_leading(16, "0"))
   end
 
   defp xml_attr(s) do
