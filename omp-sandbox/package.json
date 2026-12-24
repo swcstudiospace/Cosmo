@@ -12,7 +12,10 @@
     "build": "cargo build --release"
   },
   "dependencies": {
-    "@rivet-dev/agentos-core": "0.4.3",
-    "@rivet-dev/agentos-sandbox": "0.4.3"
+    "@rivet-dev/agentos-core": "^0.4.9",
+    "@rivet-dev/agentos-sandbox": "^0.4.9"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
   }
 }
