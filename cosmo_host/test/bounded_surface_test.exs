@@ -30,7 +30,10 @@ defmodule CosmoHost.BoundedSurfaceTest do
   # skill_read
 
   test "skill_read returns the carried content and its manifest metadata, sha256 verified" do
-    assert {:ok, result} = KeptTools.run("skill_read", %{"id" => "commands/audit"})
+    assert {:ok, envelope} = KeptTools.run("skill_read", %{"id" => "commands/audit"})
+    # W4: served outputs arrive in the structured-output envelope
+    assert envelope["tool"] == "skill_read"
+    result = envelope["result"]
     assert result["tool"] == "skill_read"
     assert result["id"] == "commands/audit"
     assert result["pack"] == "commands"
@@ -46,12 +49,12 @@ defmodule CosmoHost.BoundedSurfaceTest do
 
   test "skill_read refuses an unknown id cleanly" do
     assert {:error, why} = KeptTools.run("skill_read", %{"id" => "commands/no-such-skill"})
-    assert why =~ "no carried skill"
+    assert why["error"] =~ "no carried skill"
   end
 
   test "skill_read requires an id" do
     assert {:error, why} = KeptTools.run("skill_read", %{})
-    assert why =~ "requires an id"
+    assert why["error"] =~ "requires an id"
     assert {:error, _} = KeptTools.run("skill_read", %{"id" => "  "})
   end
 
@@ -62,13 +65,13 @@ defmodule CosmoHost.BoundedSurfaceTest do
     assert {:error, why} =
              KeptTools.run("forge_run", %{"spec" => %{"kind" => "tool", "name" => "x"}})
 
-    assert why =~ "malformed spec"
-    assert why =~ "capability"
+    assert why["error"] =~ "malformed spec"
+    assert why["error"] =~ "capability"
   end
 
   test "forge_run requires a spec object" do
     assert {:error, why} = KeptTools.run("forge_run", %{})
-    assert why =~ "requires a spec object"
+    assert why["error"] =~ "requires a spec object"
     assert {:error, _} = KeptTools.run("forge_run", %{"spec" => "not-a-map"})
   end
 
@@ -85,7 +88,7 @@ defmodule CosmoHost.BoundedSurfaceTest do
     }
 
     assert {:error, why} = KeptTools.run("forge_run", %{"spec" => spec})
-    assert why =~ "ledger disabled"
+    assert why["error"] =~ "ledger disabled"
   end
 
   test "forge_run never exposes a promotion path" do
@@ -106,7 +109,7 @@ defmodule CosmoHost.BoundedSurfaceTest do
                "idempotency_key" => "k1"
              })
 
-    assert why =~ "unknown seat"
+    assert why["error"] =~ "unknown seat"
 
     assert {:error, why} =
              KeptTools.run("dispatch", %{
@@ -115,7 +118,7 @@ defmodule CosmoHost.BoundedSurfaceTest do
                "idempotency_key" => "k1"
              })
 
-    assert why =~ "task"
+    assert why["error"] =~ "task"
 
     assert {:error, why} =
              KeptTools.run("dispatch", %{
@@ -124,7 +127,7 @@ defmodule CosmoHost.BoundedSurfaceTest do
                "idempotency_key" => ""
              })
 
-    assert why =~ "idempotency_key"
+    assert why["error"] =~ "idempotency_key"
   end
 
   test "dispatch with valid args stops at the disabled ledger in the test env (no silent origination)" do
@@ -135,7 +138,7 @@ defmodule CosmoHost.BoundedSurfaceTest do
                "idempotency_key" => "w3-test-key"
              })
 
-    assert why =~ "ledger disabled"
+    assert why["error"] =~ "ledger disabled"
   end
 
   test "the dispatch bounds are the commissioned ones" do

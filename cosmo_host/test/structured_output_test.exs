@@ -1,0 +1,192 @@
+defmodule CosmoHost.StructuredOutputTest do
+  @moduledoc """
+  Superlean-deepening W4 — the structured-output hook conformance
+  proof (design D4, Option A).
+
+  Every one of the 17 served tools is exercised through
+  `KeptTools.run/2`, the single choke point, and every outcome —
+  success or served error — must arrive in the envelope:
+  structured JSON (`Jason.encode!/1` must not raise) carrying its
+  XML-tagged form (`xml`, an `<event …>` document rendered by
+  `CosmoHost.Dispatch.xml_event_envelope/6`, the same renderer
+  that stamps dispatch event payloads).
+
+  `qua_gates_run` is exercised against a throwaway fixture Mix +
+  Cargo project (via the `:app_root` override) so the contract
+  run does not recursively run this suite; the tool's own legs
+  (mix test, cargo test) really execute against the fixture.
+
+  The non-ASCII exercise is `skill_read` of `roster/prime`, whose
+  carried content contains em dashes (U+2014): the envelope must
+  carry the content unshaped-by-nothing and un-crashed — the W4
+  xmerl root fix is what makes the XML twin renderable at all.
+  """
+  use ExUnit.Case, async: false
+
+  alias CosmoHost.KeptTools
+
+  @forge_spec %{
+    "kind" => "tool",
+    "name" => "envelope_probe",
+    "capability" => "Probes the structured-output envelope.",
+    "answers_gap" => "manual: W4 conformance fixture",
+    "category" => "read",
+    "risk_class" => "R0",
+    "contract" => %{"inputs" => ["x"], "outputs" => ["y"]},
+    "verification_plan" => ["unit_tests", "trial_invocation"]
+  }
+
+  @args %{
+    "qua_gates_run" => %{},
+    "qua_secret_scan" => %{},
+    "qua_supply_chain_check" => %{},
+    "lead_roster_status" => %{},
+    "lead_doctor" => %{},
+    "lead_brief" => %{},
+    "lead_receipt_check" => %{"ref" => "no-such-receipt"},
+    "omega_capacity" => %{},
+    "durable_status" => %{},
+    "cron_jobs_list" => %{},
+    "ult_status" => %{},
+    "ult_ship_assess" => %{},
+    "ult_sessions_list" => %{},
+    "ult_session_get" => %{"session_id" => "no-such-session"},
+    "skill_read" => %{"id" => "commands/audit"},
+    "forge_run" => %{"spec" => @forge_spec},
+    "dispatch" => %{
+      "seat" => "ember",
+      "task" => "envelope conformance probe",
+      "idempotency_key" => "w4-conformance-probe"
+    }
+  }
+
+  setup do
+    fixture = build_fixture_app()
+    previous = Application.get_env(:cosmo_host, :app_root)
+    Application.put_env(:cosmo_host, :app_root, fixture)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:cosmo_host, :app_root, previous),
+        else: Application.delete_env(:cosmo_host, :app_root)
+
+      File.rm_rf!(fixture)
+    end)
+
+    :ok
+  end
+
+  defp build_fixture_app do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "omega-w4-gates-fixture-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(Path.join(root, "test"))
+    File.mkdir_p!(Path.join(root, "native/omega_native/src"))
+
+    File.write!(Path.join(root, "mix.exs"), """
+    defmodule W4Fixture.MixProject do
+      use Mix.Project
+      def project, do: [app: :w4_fixture, version: "0.1.0"]
+      def application, do: [extra_applications: []]
+    end
+    """)
+
+    File.write!(Path.join(root, "test/test_helper.exs"), "ExUnit.start()\n")
+
+    File.write!(Path.join(root, "test/trivial_test.exs"), """
+    defmodule W4Fixture.TrivialTest do
+      use ExUnit.Case, async: true
+      test "the fixture suite passes", do: assert(1 + 1 == 2)
+    end
+    """)
+
+    File.write!(Path.join(root, "mix.lock"), "")
+    File.write!(Path.join(root, "native/omega_native/Cargo.lock"), "")
+
+    File.write!(Path.join(root, "native/omega_native/Cargo.toml"), """
+    [package]
+    name = "omega_native_w4_fixture"
+    version = "0.1.0"
+    edition = "2021"
+
+    [lib]
+    path = "src/lib.rs"
+    """)
+
+    File.write!(
+      Path.join(root, "native/omega_native/src/lib.rs"),
+      "pub fn fixture() -> u32 { 4 }\n"
+    )
+
+    root
+  end
+
+  defp assert_envelope(tool, outcome) do
+    envelope =
+      case outcome do
+        {:ok, env} ->
+          assert env["ok"] == true, "#{tool}: ok envelope must carry ok=true"
+          assert is_map(env["result"]), "#{tool}: ok envelope must carry a result map"
+          env
+
+        {:error, env} when is_map(env) ->
+          assert env["ok"] == false, "#{tool}: error envelope must carry ok=false"
+          assert is_binary(env["error"]), "#{tool}: error envelope must carry an error string"
+          env
+
+        other ->
+          flunk("#{tool}: outcome escaped the envelope: #{inspect(other)}")
+      end
+
+    assert envelope["tool"] == tool
+    assert is_binary(envelope["xml"]), "#{tool}: envelope must carry its XML-tagged form"
+    assert envelope["xml"] =~ ~s(<event class="#{tool}")
+    assert envelope["xml"] =~ ~s(dispatch_id="tool-output")
+    # structured JSON: the whole envelope must encode as JSON
+    assert is_binary(Jason.encode!(envelope))
+    envelope
+  end
+
+  test "all 17 served tools return through the envelope" do
+    assert length(KeptTools.tools()) == 17
+    assert Enum.sort(Map.keys(@args)) == Enum.sort(KeptTools.tools())
+
+    for tool <- KeptTools.tools() do
+      assert_envelope(tool, KeptTools.run(tool, @args[tool]))
+    end
+  end
+
+  test "a non-ASCII tool payload is enveloped, XML-tagged and un-crashed" do
+    assert {:ok, envelope} = KeptTools.run("skill_read", %{"id" => "roster/prime"})
+    assert envelope["ok"] == true
+    content = envelope["result"]["content"]
+    # the carried roster skill contains em dashes (U+2014)
+    assert content =~ "—"
+    # the XML twin carries the payload too — rendered, not dropped
+    assert envelope["xml"] =~ "—"
+    assert is_binary(Jason.encode!(envelope))
+  end
+
+  test "a served tool's error is enveloped with the symmetric shape" do
+    assert {:error, envelope} =
+             KeptTools.run("dispatch", %{
+               "seat" => "ember",
+               "task" => "conformance — café",
+               "idempotency_key" => "w4-error-probe"
+             })
+
+    assert envelope["tool"] == "dispatch"
+    assert envelope["ok"] == false
+    assert envelope["error"] =~ "ledger disabled"
+    assert envelope["xml"] =~ ~s(<event class="dispatch")
+  end
+
+  test "refusals outside the served surface keep the plain refusal contract" do
+    assert {:error, why} = KeptTools.run("omega_command", %{"command" => "status"})
+    assert is_binary(why)
+    assert why =~ "kept surface is closed"
+  end
+end

@@ -33,7 +33,65 @@ defmodule CosmoHost.DispatchTest do
   test "canonical_prompt_hash reproduces the provider's C14N hash" do
     # canonical_prompt_hash(@expected_xml) from the Python provider.
     assert Dispatch.canonical_prompt_hash(@expected_xml) ==
-             "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"
+             {:ok, "30c44fe7ab9d5ef844eef5a1ccfaac2ac53d76544cb0a5938cddb44507fc9970"}
+  end
+
+  # W4 xmerl root fix: the scanner is fed UTF-8 bytes under an
+  # encoding declaration and every site is exit-safe. The vectors
+  # below crashed the dispatch task before the fix (fatal
+  # wfc_Legal_Character exits on any codepoint > 127).
+  @non_ascii_raw "Deploy the café build — it’s ready, naïve façade included"
+
+  test "structure_prompt + canonical hash survive non-ASCII task text end to end" do
+    meta = %{@meta | "title" => ""}
+
+    assert {:ok, xml} = Dispatch.structure_prompt("dispatch", @non_ascii_raw, meta)
+    assert xml =~ "—"
+    assert xml =~ "é"
+    assert {:ok, hash} = Dispatch.canonical_prompt_hash(xml)
+    assert hash =~ ~r/^[0-9a-f]{64}$/
+    # deterministic: the same prompt hashes to the same value
+    assert Dispatch.canonical_prompt_hash(xml) == {:ok, hash}
+  end
+
+  test "structure_prompt survives a non-ASCII title in meta" do
+    meta = %{@meta | "title" => "l’étape — café"}
+    assert {:ok, xml} = Dispatch.structure_prompt("dispatch", @raw, meta)
+    assert {:ok, _hash} = Dispatch.canonical_prompt_hash(xml)
+  end
+
+  test "the self-generated case: first_line truncation injects U+2026 and still parses" do
+    long_first_line = String.duplicate("a", 250)
+    raw = long_first_line <> "\nsecond line"
+    meta = %{@meta | "title" => ""}
+
+    assert {:ok, xml} = Dispatch.structure_prompt("dispatch", raw, meta)
+    # first_line/2 appends … (U+2026) to the truncated intent
+    assert xml =~ "…"
+    assert xml =~ ~s(truncated="true")
+    assert {:ok, _hash} = Dispatch.canonical_prompt_hash(xml)
+  end
+
+  test "canonicalize renders non-ASCII and degrades on malformed XML instead of exiting" do
+    assert {:ok, canonical} = Dispatch.canonicalize("<prompt><raw>café — …</raw></prompt>")
+    assert canonical =~ "café — …"
+    assert {:error, why} = Dispatch.canonicalize("<prompt><raw>unclosed")
+    assert why =~ "xmerl"
+    assert {:error, _} = Dispatch.canonical_prompt_hash("<prompt><raw>unclosed")
+  end
+
+  test "the event envelope renders non-ASCII payloads" do
+    assert {:ok, env} =
+             Dispatch.xml_event_envelope(
+               "dsp-0123456789ab",
+               "job.stage",
+               "bridge",
+               1,
+               "2026-12-24T00:00:00+11:00",
+               %{"note" => "café — l’étape …", "schema_version" => "1"}
+             )
+
+    assert env =~ "café — l’étape …"
   end
 
   test "structure_prompt refuses an empty prompt and unrepresentable characters" do

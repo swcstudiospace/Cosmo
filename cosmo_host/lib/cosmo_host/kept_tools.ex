@@ -35,6 +35,19 @@ defmodule CosmoHost.KeptTools do
 
   Every invocation writes invocation telemetry (K13) before it
   returns — the census defect (no usage evidence) is not repeated.
+
+  Every served invocation returns through the structured-output
+  hook (superlean-deepening W4, design D4): `run/2` wraps the
+  outcome in an envelope — structured JSON carrying its
+  XML-tagged form, rendered by the same
+  `CosmoHost.Dispatch.xml_event_envelope/6` that stamps dispatch
+  event payloads, so a tool output and a dispatch event share one
+  envelope format. Success: `{:ok, %{"tool" => t, "ok" => true,
+  "result" => result, "xml" => xml}}`; a served tool's error:
+  `{:error, %{"tool" => t, "ok" => false, "error" => reason,
+  "xml" => xml}}`. Refusals of names outside the served surface
+  (unknown/archived/shadow) keep the plain `{:error, binary}`
+  refusal contract — they are not tool outputs.
   """
 
   alias CosmoHost.Connections
@@ -82,7 +95,7 @@ defmodule CosmoHost.KeptTools do
       Telemetry.record(tool, outcome, "elapsed_ms=#{elapsed}", args["correlation"] || "")
     end
 
-    result
+    envelope(tool, result)
   end
 
   def run(tool, args) do
@@ -111,7 +124,7 @@ defmodule CosmoHost.KeptTools do
           )
         end
 
-        result
+        envelope(tool, result)
 
       :shadow ->
         if Ledger.enabled?() do
@@ -142,6 +155,77 @@ defmodule CosmoHost.KeptTools do
         {:error, "unknown or archived tool: #{tool} — the kept surface is closed"}
     end
   end
+
+  # ------------------------------------------------------------------
+  # The structured-output hook (W4, design D4 — Option A)
+
+  # Wrap one served invocation's outcome in the envelope. The
+  # result is walked into JSON shape first (string keys, atoms and
+  # tuples stringified/listed) so the JSON body and its XML twin
+  # are rendered from exactly the same value.
+  defp envelope(tool, {:ok, result}) do
+    result = jsonable(result)
+    payload = %{"tool" => tool, "ok" => true, "result" => result}
+    {:ok, Map.put(payload, "xml", tool_xml(tool, payload))}
+  end
+
+  defp envelope(tool, {:error, reason}) do
+    reason = if is_binary(reason), do: reason, else: inspect(reason)
+    payload = %{"tool" => tool, "ok" => false, "error" => reason}
+    {:error, Map.put(payload, "xml", tool_xml(tool, payload))}
+  end
+
+  # Render the payload's XML-tagged form through the dispatch
+  # event envelope. If the full payload cannot be rendered (a
+  # value XML 1.0 cannot represent), the envelope still ships —
+  # carrying a minimal renderable payload that names the failure —
+  # rather than the output escaping unshaped or the call crashing.
+  defp tool_xml(tool, payload) do
+    case CosmoHost.Dispatch.xml_tool_envelope(tool, payload) do
+      {:ok, xml} ->
+        xml
+
+      {:error, why} ->
+        note = "tool output could not be XML-rendered in full: " <> xml_safe_text(why)
+
+        case CosmoHost.Dispatch.xml_tool_envelope(tool, %{
+               "tool" => tool,
+               "ok" => payload["ok"],
+               "note" => note
+             }) do
+          {:ok, xml} -> xml
+          {:error, _} -> ""
+        end
+    end
+  end
+
+  # Drop the codepoints XML 1.0 cannot represent (mirrors
+  # Dispatch.check_representable/2's rule) so a fallback note is
+  # itself renderable.
+  defp xml_safe_text(s) do
+    s
+    |> String.codepoints()
+    |> Enum.map(fn ch ->
+      <<o::utf8>> = ch
+      if (o < 0x20 and ch not in ["\t", "\n", "\r"]) or o in [0xFFFE, 0xFFFF], do: "?", else: ch
+    end)
+    |> Enum.join()
+  end
+
+  # Walk a value into JSON shape: the controllers' presentation
+  # rule, applied here so the envelope is JSON-shaped at the
+  # choke point itself.
+  defp jsonable(value) when is_map(value) do
+    Map.new(value, fn {k, v} -> {to_string(k), jsonable(v)} end)
+  end
+
+  defp jsonable(value) when is_list(value), do: Enum.map(value, &jsonable/1)
+  defp jsonable(value) when is_tuple(value), do: value |> Tuple.to_list() |> jsonable()
+
+  defp jsonable(value) when is_atom(value) and not is_nil(value) and not is_boolean(value),
+    do: Atom.to_string(value)
+
+  defp jsonable(value), do: value
 
   # ------------------------------------------------------------------
   # The gate trio (K6)

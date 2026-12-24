@@ -21,10 +21,17 @@ defmodule CosmoHostWeb.ConnectorController do
     respond(conn, KeptTools.run(tool, params["args"] || %{}))
   end
 
-  # Result presentation mirrors HarnessController: harness results are
-  # {:ok, map} | {:error, reason}; JSON gets them faithfully.
-  defp respond(conn, {:ok, value}) do
-    json(conn, %{ok: true, result: present(value)})
+  # Tool results arrive already enveloped by the structured-output
+  # hook in KeptTools.run/2 (W4): the envelope — %{"tool", "ok",
+  # "result"/"error", "xml"} — is the response body, presented
+  # faithfully. A plain-binary error is a refusal of a name outside
+  # the served surface and keeps the refusal shape.
+  defp respond(conn, {:ok, envelope}) when is_map(envelope) do
+    json(conn, present(envelope))
+  end
+
+  defp respond(conn, {:error, envelope}) when is_map(envelope) do
+    conn |> put_status(422) |> json(present(envelope))
   end
 
   defp respond(conn, {:error, reason}) do

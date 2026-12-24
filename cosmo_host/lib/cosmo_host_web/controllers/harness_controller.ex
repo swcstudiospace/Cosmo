@@ -100,7 +100,20 @@ defmodule CosmoHostWeb.HarnessController do
   end
 
   def run_tool(conn, %{"tool" => tool} = params) do
-    respond(conn, KeptTools.run(tool, params["args"] || %{}))
+    # Kept-tool outputs are enveloped by the structured-output hook
+    # in KeptTools.run/2 (W4) — this surface renders the envelope
+    # itself, not the generic harness responder below, so no served
+    # tool output escapes the envelope through this controller.
+    case KeptTools.run(tool, params["args"] || %{}) do
+      {:ok, envelope} when is_map(envelope) ->
+        json(conn, present(envelope))
+
+      {:error, envelope} when is_map(envelope) ->
+        conn |> put_status(422) |> json(present(envelope))
+
+      {:error, reason} ->
+        conn |> put_status(422) |> json(%{ok: false, error: present(reason)})
+    end
   end
 
   # ------------------------------------------------------------------

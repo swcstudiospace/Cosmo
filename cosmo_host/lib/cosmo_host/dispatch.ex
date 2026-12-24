@@ -187,7 +187,7 @@ defmodule CosmoHost.Dispatch do
     }
 
     with {:ok, prompt_xml} <- structure_prompt("dispatch", task, meta),
-         hash <- canonical_prompt_hash(prompt_xml),
+         {:ok, hash} <- canonical_prompt_hash(prompt_xml),
          record <- %{
            "dispatch_id" => dispatch_id,
            "correlation_id" => correlation,
@@ -562,24 +562,69 @@ defmodule CosmoHost.Dispatch do
 
   @doc """
   Port of `canonical_prompt_hash`: SHA-256 over the C14N
-  canonical form of the structured prompt.
+  canonical form of the structured prompt. Returns
+  `{:ok, hash}` or `{:error, reason}` — a prompt that cannot be
+  canonicalised degrades to an error tuple, never a crash.
   """
   def canonical_prompt_hash(xml_text) do
-    xml_text
-    |> canonicalize()
-    |> then(&:crypto.hash(:sha256, &1))
-    |> Base.encode16(case: :lower)
+    case canonicalize(xml_text) do
+      {:ok, canonical} ->
+        {:ok, canonical |> then(&:crypto.hash(:sha256, &1)) |> Base.encode16(case: :lower)}
+
+      {:error, _} = error ->
+        error
+    end
   end
 
   @doc """
   Canonical XML (C14N 1.0, without comments) for the hook
   documents' subset: no namespaces, no DTD. Attributes sorted by
   name, empty elements expanded, CDATA rendered as escaped text,
-  text/attribute escaping per the C14N spec.
+  text/attribute escaping per the C14N spec. Returns
+  `{:ok, canonical}` or `{:error, reason}`.
   """
   def canonicalize(xml_text) do
-    {element, _rest} = :xmerl_scan.string(String.to_charlist(xml_text), quiet: true)
-    c14n_element(element)
+    case xmerl_scan_safe(xml_text) do
+      {:ok, element} -> {:ok, c14n_element(element)}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  The tool-output envelope (superlean-deepening W4, design D4):
+  the same XML event envelope as dispatch events, rendered for a
+  kept tool's structured output — one envelope format for event
+  payloads and tool outputs alike. `payload` is the tool's
+  JSON-shaped result (or error) map. Returns `{:ok, xml}` or
+  `{:error, reason}`.
+  """
+  def xml_tool_envelope(tool, payload) do
+    xml_event_envelope("tool-output", tool, "omega-host", 0, now_iso(), payload)
+  end
+
+  # The one safe door to :xmerl_scan.string/2 (W4 xmerl root fix).
+  #
+  # Two defects met here: (1) xmerl_scan given Unicode codepoints
+  # (String.to_charlist/1) rejects every codepoint > 127 with a
+  # fatal wfc_Legal_Character error — the scanner must be fed
+  # UTF-8 *bytes* under an XML encoding declaration, which it then
+  # decodes itself; (2) xmerl failures are Erlang *exits*, which
+  # `rescue` does not catch — every call site goes through this
+  # wrapper's try/catch and degrades to `{:error, reason}`.
+  defp xmerl_scan_safe(xml_text) when is_binary(xml_text) do
+    doc =
+      if xml_text |> String.trim_leading() |> String.starts_with?("<?xml") do
+        xml_text
+      else
+        ~s(<?xml version="1.0" encoding="UTF-8"?>) <> xml_text
+      end
+
+    {element, _rest} = :xmerl_scan.string(:binary.bin_to_list(doc), quiet: true)
+    {:ok, element}
+  catch
+    :exit, reason -> {:error, "xmerl scan failed: #{inspect(reason)}"}
+  rescue
+    e -> {:error, Exception.message(e)}
   end
 
   defp c14n_element(
@@ -625,10 +670,10 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp parse_back_raw(doc) do
-    {element, _rest} = :xmerl_scan.string(String.to_charlist(doc), quiet: true)
-    {:ok, element |> find_raw() |> raw_text()}
-  rescue
-    e -> {:error, Exception.message(e)}
+    case xmerl_scan_safe(doc) do
+      {:ok, element} -> {:ok, element |> find_raw() |> raw_text()}
+      {:error, _} = error -> error
+    end
   end
 
   defp find_raw({:xmlElement, :raw, _, _, _, _, _, _, content, _, _, _}), do: content
@@ -676,10 +721,10 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp parse_ok(doc) do
-    :xmerl_scan.string(String.to_charlist(doc), quiet: true)
-    :ok
-  rescue
-    e -> {:error, Exception.message(e)}
+    case xmerl_scan_safe(doc) do
+      {:ok, _element} -> :ok
+      {:error, _} = error -> error
+    end
   end
 
   defp xml_field(name, value) when is_boolean(value),

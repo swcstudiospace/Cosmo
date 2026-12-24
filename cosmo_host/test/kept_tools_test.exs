@@ -74,12 +74,12 @@ defmodule CosmoHost.KeptToolsTest do
 
   test "omega_capacity reports the estate truth: no plan allowlisted (P-1 stands)" do
     {:ok, summary} = KeptTools.run("omega_capacity")
-    assert summary["selected"] == nil
-    assert Enum.all?(summary["plans"], &(&1["allowlisted"] == false))
+    assert summary["result"]["selected"] == nil
+    assert Enum.all?(summary["result"]["plans"], &(&1["allowlisted"] == false))
   end
 
   test "cron_jobs_list names only the host's own scheduled job" do
     {:ok, summary} = KeptTools.run("cron_jobs_list")
-    assert [%{"name" => "continuum-reconciler"}] = summary["jobs"]
+    assert [%{"name" => "continuum-reconciler"}] = summary["result"]["jobs"]
   end
 end
