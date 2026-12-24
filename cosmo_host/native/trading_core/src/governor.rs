@@ -29,10 +29,14 @@
 //! **Permit issuance (F-1 full disposition):** the governor is the
 //! only minter of the broker's `ExecutionPermit`. Its capability token
 //! ([`GovernorToken`]) has a private constructor, so only this module
-//! can mint one, and a permit is only handed out by
-//! [`Governor::pre_trade`] after every applicable check has passed.
-//! The backtest engine runs as a governed session through this module,
-//! so there is no execution path that bypasses the governor.
+//! can mint one, and a permit is only handed out after every
+//! applicable check has passed. The composing surface is
+//! crate-visible only (F-5): external callers get exactly one
+//! execution path — [`Governor::execute`] on a governor built from
+//! the embedded §6 config, pricing its checks at the broker's own
+//! configured slippage (F-2) — so no caller can mint a permit under
+//! self-chosen permissive limits. The backtest engine runs as a
+//! governed session through this module.
 
 use crate::broker::{ExecutionPermit, Fill, OrderIntent, OrderRejection, PaperBroker, Side};
 use crate::event::{EventKind, MarketEvent};
@@ -69,22 +73,22 @@ impl GovernorToken {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RiskLimits {
     /// Fixed paper book, paper USD.
-    pub paper_book: Decimal,
+    paper_book: Decimal,
     /// Max position, percent of the paper book (config: 2).
-    pub max_position_pct_of_book: u32,
+    max_position_pct_of_book: u32,
     /// Daily-loss halt threshold, percent of book (config: −2; stored
     /// as the positive magnitude 2).
-    pub daily_loss_threshold_pct: u32,
+    daily_loss_threshold_pct: u32,
     /// Max-drawdown halt threshold, percent from peak (config: −10;
     /// stored as the positive magnitude 10).
-    pub max_drawdown_threshold_pct: u32,
+    max_drawdown_threshold_pct: u32,
     /// Cross-source disagreement tolerance, basis points (the W1
     /// quality gate's default; the config fixes the rule, the gate
     /// fixes this default).
-    pub disagreement_tolerance_bps: u32,
+    disagreement_tolerance_bps: u32,
     /// Window, seconds, within which two ticks count as simultaneous
     /// for the disagreement check.
-    pub disagreement_window_secs: i64,
+    disagreement_window_secs: i64,
 }
 
 /// Expand JSON exponent notation (`123.45e-2`) into the plain decimal
@@ -145,6 +149,32 @@ fn expand_exponent_notation(text: &str) -> Result<String, String> {
 }
 
 impl RiskLimits {
+    /// Fixed paper book, paper USD (read-only; construction is via
+    /// the validated `from_json`/`embedded` parsers only, F-5).
+    pub fn paper_book(&self) -> Decimal {
+        self.paper_book
+    }
+    /// Max position, percent of the paper book.
+    pub fn max_position_pct_of_book(&self) -> u32 {
+        self.max_position_pct_of_book
+    }
+    /// Daily-loss halt threshold magnitude, percent of book.
+    pub fn daily_loss_threshold_pct(&self) -> u32 {
+        self.daily_loss_threshold_pct
+    }
+    /// Max-drawdown halt threshold magnitude, percent from peak.
+    pub fn max_drawdown_threshold_pct(&self) -> u32 {
+        self.max_drawdown_threshold_pct
+    }
+    /// Cross-source disagreement tolerance, basis points.
+    pub fn disagreement_tolerance_bps(&self) -> u32 {
+        self.disagreement_tolerance_bps
+    }
+    /// Disagreement simultaneity window, seconds.
+    pub fn disagreement_window_secs(&self) -> i64 {
+        self.disagreement_window_secs
+    }
+
     /// Parse the config JSON. Numbers are read as integers via
     /// `serde_json`'s integer accessors — no float ever enters a
     /// limit path.
@@ -337,6 +367,9 @@ pub enum HaltKind {
     KillSwitchGlobal,
     KillSwitchStrategy,
     KillSwitchStaleData,
+    /// An operator reset all kill switches (F-3 audit trail: every
+    /// resume via this path is receipted with its timestamp).
+    KillSwitchesReset,
     /// A tick from an earlier day than the last seen day: the stream
     /// is non-monotonic, so the governor halts (stale-data kill)
     /// instead of silently ignoring the tick (F-5).
@@ -385,6 +418,7 @@ pub struct Governor {
     /// floor compares this against each strategy's stated tolerance).
     modelled_slippage_bps: u32,
     // Equity tracking (daily-loss + drawdown).
+    last_ts: Option<i64>,
     current_day: Option<i64>,
     day_start_equity: Option<Decimal>,
     peak_equity: Option<Decimal>,
@@ -403,10 +437,15 @@ pub struct Governor {
 }
 
 impl Governor {
-    pub fn new(limits: RiskLimits, modelled_slippage_bps: u32) -> Self {
+    /// Crate-visible (F-5): the only public constructor is
+    /// `from_embedded_config`, so no external caller can build a
+    /// governor over self-chosen permissive limits and mint permits
+    /// the broker would accept.
+    pub(crate) fn new(limits: RiskLimits, modelled_slippage_bps: u32) -> Self {
         Governor {
             limits,
             modelled_slippage_bps,
+            last_ts: None,
             current_day: None,
             day_start_equity: None,
             peak_equity: None,
@@ -482,27 +521,33 @@ impl Governor {
     pub fn on_tick(&mut self, ts: i64, equity: Decimal) -> Vec<HaltReceipt> {
         let mut fired = Vec::new();
         let today = day_of(ts);
-        // Non-monotonic stream (F-5): a tick from an earlier day is
-        // exactly the stale/corrupt-feed condition the halts exist
-        // for — never silently ignore it and keep trading on stale
-        // state. Trip the stale-data kill (blocks every later
-        // pre-trade) and receipt once; the tick itself never moves
-        // day/peak/last equity. Repeated earlier-day ticks while
+        // Non-monotonic stream (F-4/F-5): ANY tick earlier in
+        // timestamp than the last accepted tick — same-day regression
+        // included — is exactly the stale/corrupt-feed condition the
+        // halts exist for. Trip the stale-data kill (blocks every
+        // later pre-trade) and receipt once; the tick itself never
+        // moves last_ts/day_start/peak/last equity, so it cannot mask
+        // or fabricate daily-loss/drawdown state nor become the
+        // prior-close rebase. Equal timestamps stay accepted (distinct
+        // replay ticks may share one). Repeated regressed ticks while
         // already halted add no further receipts (F-3 dedup).
-        if let Some(day) = self.current_day {
-            if today < day {
+        if let Some(last_ts) = self.last_ts {
+            if ts < last_ts {
                 if !self.stale_data_kill {
                     self.stale_data_kill = true;
                     let mut values = BTreeMap::new();
-                    values.insert("current_day".to_string(), day.to_string());
+                    if let Some(day) = self.current_day {
+                        values.insert("current_day".to_string(), day.to_string());
+                    }
                     values.insert("tick_day".to_string(), today.to_string());
+                    values.insert("last_ts".to_string(), last_ts.to_string());
                     values.insert("tick_ts".to_string(), ts.to_string());
                     fired.push(self.record(
                         HaltKind::NonMonotonicStream,
                         None,
                         None,
                         format!(
-                            "non-monotonic tick stream: tick day {today} is earlier than the last seen day {day}; stale-data kill tripped, all strategies halted"
+                            "non-monotonic tick stream: tick ts {ts} is earlier than the last accepted ts {last_ts}; stale-data kill tripped, all strategies halted"
                         ),
                         values,
                         ts,
@@ -512,6 +557,7 @@ impl Governor {
                 return fired;
             }
         }
+        self.last_ts = Some(ts);
         match self.current_day {
             None => {
                 self.current_day = Some(today);
@@ -601,16 +647,23 @@ impl Governor {
     }
 
     /// The explicit owner reset for the latched drawdown halt — the
-    /// ONLY path that resumes a drawdown-halted component. Re-bases
-    /// the peak and the day at the current equity so trading resumes
-    /// from here, and receipts the reset itself.
-    pub fn owner_reset_drawdown(&mut self, ts: i64) -> Option<HaltReceipt> {
-        if !self.drawdown_latched {
+    /// ONLY path that resumes a drawdown-halted component. Clears
+    /// the drawdown latch and re-bases the peak at the last equity,
+    /// and receipts the reset itself naming the owning caller.
+    ///
+    /// F-6: `owner_id` must be non-empty (the accountable owner
+    /// identity recorded in the receipt; an empty owner is refused
+    /// and nothing is cleared). This reset clears the drawdown latch
+    /// ONLY — regardless of the reset timestamp's day it never
+    /// re-bases the day and never clears an active daily-loss halt;
+    /// that halt resumes solely via the next-day `on_tick` rollover.
+    pub fn owner_reset_drawdown(&mut self, owner_id: &str, ts: i64) -> Option<HaltReceipt> {
+        if owner_id.is_empty() || !self.drawdown_latched {
             return None;
         }
         let reset_day = day_of(ts);
         // Stale reset: `ts` before the last tick's day must not move
-        // the day backwards, clear the latch, or erase a daily halt.
+        // the day backwards or clear the latch.
         if let Some(day) = self.current_day {
             if reset_day < day {
                 return None;
@@ -619,17 +672,13 @@ impl Governor {
         self.drawdown_latched = false;
         if let Some(equity) = self.last_equity {
             self.peak_equity = Some(equity);
-            // Only an advancing day re-bases the day and clears the
-            // daily halt (the next-day reset). A same-day reset
-            // resumes drawdown only: day_start/current_day and an
-            // active daily-loss halt are left untouched.
-            if self.current_day != Some(reset_day) {
-                self.day_start_equity = Some(equity);
-                self.current_day = Some(reset_day);
-                self.daily_halted = false;
-            }
         }
         let mut values = BTreeMap::new();
+        values.insert("owner".to_string(), owner_id.to_string());
+        values.insert(
+            "daily_halted_at_reset".to_string(),
+            self.daily_halted.to_string(),
+        );
         if let Some(equity) = self.last_equity {
             values.insert("equity_at_reset".to_string(), equity.to_string());
         }
@@ -637,7 +686,7 @@ impl Governor {
             HaltKind::DrawdownReset,
             None,
             None,
-            "owner reset: latched max-drawdown halt cleared by explicit owner decision; peak and day re-based at current equity".to_string(),
+            "owner reset: latched max-drawdown halt cleared by explicit owner decision; peak re-based at current equity; day and any active daily-loss halt untouched (daily halt resumes only via next-day rollover)".to_string(),
             values,
             ts,
             None,
@@ -799,11 +848,42 @@ impl Governor {
     }
 
     /// Reset all kill switches (an operator action; the trips stay in
-    /// the receipts log).
-    pub fn reset_kill_switches(&mut self) {
+    /// the receipts log). F-3: when anything was tripped the reset
+    /// itself is receipted at `ts` naming what was cleared, so every
+    /// resume via this path is auditable — including the stale-data
+    /// kill tripped by a non-monotonic stream. A no-op reset (nothing
+    /// tripped) records nothing and returns `None`.
+    pub fn reset_kill_switches(&mut self, ts: i64) -> Option<HaltReceipt> {
+        let mut cleared: Vec<String> = Vec::new();
+        if self.global_kill {
+            cleared.push("global".to_string());
+        }
+        if self.stale_data_kill {
+            cleared.push("stale_data".to_string());
+        }
+        for strategy_id in &self.strategy_kills {
+            cleared.push(format!("strategy:{strategy_id}"));
+        }
+        if cleared.is_empty() {
+            return None;
+        }
         self.global_kill = false;
         self.strategy_kills.clear();
         self.stale_data_kill = false;
+        let mut values = BTreeMap::new();
+        values.insert("cleared_kill_switches".to_string(), cleared.join(","));
+        Some(self.record(
+            HaltKind::KillSwitchesReset,
+            None,
+            None,
+            format!(
+                "kill switches reset by operator decision; cleared: {}",
+                cleared.join(", ")
+            ),
+            values,
+            ts,
+            None,
+        ))
     }
 
     /// Pre-trade gate: every applicable §6 check, in halt-first order.
@@ -813,12 +893,33 @@ impl Governor {
     /// `current_position` is the broker's held quantity for the
     /// intent's instrument; `slippage_tolerance_bps` is the strategy's
     /// stated tolerance for the liquidity floor.
-    pub fn pre_trade(
+    pub(crate) fn pre_trade(
         &self,
         intent: &OrderIntent,
         execution: &MarketEvent,
         current_position: Decimal,
         slippage_tolerance_bps: u32,
+    ) -> Result<ExecutionPermit, OrderRejection> {
+        self.pre_trade_with_modelled(
+            intent,
+            execution,
+            current_position,
+            slippage_tolerance_bps,
+            self.modelled_slippage_bps,
+        )
+    }
+
+    /// As `pre_trade`, but pricing the floor/cap at an explicitly
+    /// supplied modelled slippage. `Governor::execute` passes the
+    /// broker's configured slippage (F-2), so the checks always run
+    /// at the slippage the fill will actually be priced with.
+    fn pre_trade_with_modelled(
+        &self,
+        intent: &OrderIntent,
+        execution: &MarketEvent,
+        current_position: Decimal,
+        slippage_tolerance_bps: u32,
+        modelled_slippage_bps: u32,
     ) -> Result<ExecutionPermit, OrderRejection> {
         let reject = |code: &str, message: String| OrderRejection {
             code: code.to_string(),
@@ -863,14 +964,32 @@ impl Governor {
                 ),
             ));
         }
+        // A negative held position is not a state the paper book can
+        // be in (no shorting): fail closed instead of letting it
+        // shrink the projected buy below the cap (F-5).
+        if current_position < Decimal::ZERO {
+            return Err(reject(
+                "governor_invalid_position",
+                format!(
+                    "current position {current_position} for {} is negative; refusing to mint a permit against impossible book state",
+                    intent.instrument
+                ),
+            ));
+        }
+        if !intent.quantity.is_positive() {
+            return Err(reject(
+                "invalid_quantity",
+                "order quantity must be positive".to_string(),
+            ));
+        }
         // Liquidity floor: no fill where the modelled slippage
         // exceeds the strategy's stated tolerance.
-        if self.modelled_slippage_bps > slippage_tolerance_bps {
+        if modelled_slippage_bps > slippage_tolerance_bps {
             return Err(reject(
                 "governor_slippage_floor",
                 format!(
                     "modelled slippage {}bps exceeds strategy {} tolerance {}bps; liquidity floor forbids the fill",
-                    self.modelled_slippage_bps, intent.strategy_id, slippage_tolerance_bps
+                    modelled_slippage_bps, intent.strategy_id, slippage_tolerance_bps
                 ),
             ));
         }
@@ -911,7 +1030,7 @@ impl Governor {
                 .checked_add(intent.quantity)
                 .map_err(|e| reject("arithmetic", e))?;
             let slippage_factor = 10_000u32
-                .checked_add(self.modelled_slippage_bps)
+                .checked_add(modelled_slippage_bps)
                 .ok_or_else(|| reject("arithmetic", "modelled slippage overflows bps conversion".to_string()))?;
             let effective_price = raw_price
                 .mul_ratio_ceil(slippage_factor, 10_000)
@@ -928,7 +1047,7 @@ impl Governor {
                     "governor_position_cap",
                     format!(
                         "projected position value {projected_value} at the slippage-adjusted price {effective_price} (modelled slippage {}bps) exceeds the {} cap ({}% of the {} paper book)",
-                        self.modelled_slippage_bps, cap, self.limits.max_position_pct_of_book, self.limits.paper_book
+                        modelled_slippage_bps, cap, self.limits.max_position_pct_of_book, self.limits.paper_book
                     ),
                 ));
             }
@@ -951,11 +1070,16 @@ impl Governor {
         execution: &MarketEvent,
         slippage_tolerance_bps: u32,
     ) -> Result<Fill, OrderRejection> {
-        let permit = self.pre_trade(
+        // F-2: the broker's configured slippage is authoritative —
+        // never this governor's constructor copy — so composing a
+        // governor modelled at 0 with a high-slippage broker cannot
+        // bypass the liquidity floor or the slippage-adjusted cap.
+        let permit = self.pre_trade_with_modelled(
             intent,
             execution,
             broker.position_quantity(&intent.instrument),
             slippage_tolerance_bps,
+            broker.config().slippage_bps,
         )?;
         broker.execute(&permit, intent, execution)
     }
@@ -1113,7 +1237,7 @@ mod tests {
         assert_eq!(err.code, "governor_drawdown_halt");
         // The explicit owner reset is the only resume path — and it
         // receipts itself (3 receipts total: daily-loss + drawdown + reset).
-        let reset = gov.owner_reset_drawdown(NOW + DAY + 80).unwrap();
+        let reset = gov.owner_reset_drawdown("owner-1", NOW + DAY + 80).unwrap();
         assert_eq!(reset.kind, HaltKind::DrawdownReset);
         assert!(!gov.is_drawdown_latched());
         assert_eq!(gov.receipts().len(), 3);
@@ -1168,7 +1292,14 @@ mod tests {
         let err =
             expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
         assert_eq!(err.code, "governor_kill_switch_global");
-        gov.reset_kill_switches();
+        let reset = gov.reset_kill_switches(NOW + 20).unwrap();
+        assert_eq!(reset.kind, HaltKind::KillSwitchesReset);
+        assert_eq!(reset.timestamp, NOW + 20);
+        assert_eq!(
+            reset.triggering_values.get("cleared_kill_switches").map(String::as_str),
+            Some("global")
+        );
+        assert_eq!(gov.receipts().len(), 2);
         gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100)
             .unwrap();
     }
@@ -1300,5 +1431,81 @@ mod tests {
         let exec = tick("dia", "PLUME", "10", NOW + 10);
         let err = expect_reject(gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, Decimal::ZERO, 100));
         assert_eq!(err.code, "governor_kill_switch_stale_data");
+    }
+
+    #[test]
+    fn f4_same_day_regression_halts_without_overwriting_state() {
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        let fired = gov.on_tick(NOW - 60, dec("90000"));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].kind, HaltKind::NonMonotonicStream);
+        // The regressed tick moved nothing: after the receipted kill
+        // reset, a fall to 97,500 is still measured from the 100,000
+        // day start (daily-loss fires), not from the regressed 90,000.
+        let reset = gov.reset_kill_switches(NOW + 30).unwrap();
+        assert_eq!(reset.kind, HaltKind::KillSwitchesReset);
+        assert_eq!(reset.timestamp, NOW + 30);
+        let fired = gov.on_tick(NOW + 60, dec("97500"));
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].kind, HaltKind::DailyLoss);
+    }
+
+    #[test]
+    fn f2_execute_prices_checks_at_broker_configured_slippage() {
+        // Governor modelled at 0, broker at 50bps: the floor and the
+        // slippage-adjusted cap must run at the broker's 50bps.
+        let mut gov = governor(0);
+        let mut broker = PaperBroker::new(
+            BrokerConfig { fee_bps: 0, slippage_bps: 50 },
+            dec("100000"),
+        )
+        .unwrap();
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err = gov
+            .execute(&mut broker, &intent("s1", Side::Buy, "10"), &exec, 10)
+            .unwrap_err();
+        assert_eq!(err.code, "governor_slippage_floor");
+        // Tolerance 100 passes the broker-50 floor, but 200 x 10.05
+        // exceeds the 2,000 cap at the broker's slippage.
+        let err = gov
+            .execute(&mut broker, &intent("s1", Side::Buy, "200"), &exec, 100)
+            .unwrap_err();
+        assert_eq!(err.code, "governor_position_cap");
+    }
+
+    #[test]
+    fn f5_negative_current_position_mints_no_permit() {
+        let gov = governor(5);
+        let exec = tick("dia", "PLUME", "10", NOW + 10);
+        let err = expect_reject(
+            gov.pre_trade(&intent("s1", Side::Buy, "10"), &exec, dec("-1"), 100),
+        );
+        assert_eq!(err.code, "governor_invalid_position");
+    }
+
+    #[test]
+    fn f6_owner_reset_clears_drawdown_only_and_names_owner() {
+        let mut gov = governor(5);
+        assert!(gov.on_tick(NOW, dec("100000")).is_empty());
+        assert_eq!(gov.on_tick(NOW + 60, dec("89000")).len(), 2);
+        assert!(gov.is_drawdown_latched() && gov.is_daily_halted());
+        // Empty owner identity: refused, latch intact.
+        assert!(gov.owner_reset_drawdown("", NOW + DAY).is_none());
+        assert!(gov.is_drawdown_latched());
+        // Next-day owner reset clears the latch but NOT the daily
+        // halt, and its receipt says exactly that.
+        let reset = gov.owner_reset_drawdown("owner-1", NOW + DAY).unwrap();
+        assert!(!gov.is_drawdown_latched());
+        assert!(gov.is_daily_halted());
+        assert_eq!(
+            reset.triggering_values.get("owner").map(String::as_str),
+            Some("owner-1")
+        );
+        assert_eq!(
+            reset.triggering_values.get("daily_halted_at_reset").map(String::as_str),
+            Some("true")
+        );
+        assert!(reset.detail.contains("daily-loss halt untouched"), "got: {}", reset.detail);
     }
 }

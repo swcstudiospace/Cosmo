@@ -236,6 +236,14 @@ impl PaperBroker {
         })
     }
 
+    /// The configured cost model. The governor reads the slippage
+    /// from here as authoritative (F-2): its floor and position-cap
+    /// checks price the fill at the broker's own slippage, never at
+    /// a caller-duplicated copy.
+    pub fn config(&self) -> BrokerConfig {
+        self.config
+    }
+
     /// Read-only view of the ledger (F-10); mutations go through fills.
     pub fn ledger(&self) -> &Ledger {
         &self.ledger
@@ -261,12 +269,14 @@ impl PaperBroker {
     /// charter states, enforced by the type system rather than by
     /// prose.
     ///
-    /// `pub` (F-7): external callers compose their own governed
-    /// session with a caller-supplied `RiskLimits` + broker via
-    /// `Governor::pre_trade` (also `pub`) then this method; the
-    /// permit still cannot be forged outside `crate::governor`.
-    /// `Governor::execute` remains the convenience path.
-    pub fn execute(
+    /// Crate-visible (F-5): external callers execute only through
+    /// the governor's `execute`, which derives its slippage from
+    /// this broker's `config` and mints the permit internally. A
+    /// caller-supplied lax `RiskLimits` + `pre_trade` composition
+    /// against this method is not a public path, so no in-process
+    /// caller can redeem a permit minted under limits other than
+    /// the embedded §6 config.
+    pub(crate) fn execute(
         &mut self,
         permit: &ExecutionPermit,
         intent: &OrderIntent,

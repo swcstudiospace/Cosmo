@@ -60,8 +60,11 @@ pub struct BacktestSpec {
     /// The strategy's stated slippage tolerance for the governor's
     /// liquidity floor — independent of `slippage_bps` (F-8), so the
     /// floor can reject when modelled slippage exceeds it. When
-    /// absent from persisted JSON it defaults to `slippage_bps`
-    /// (see the hand-written `Deserialize` impl).
+    /// absent from persisted JSON it defaults fail-closed to `0`
+    /// (never to `slippage_bps`; see the hand-written `Deserialize`
+    /// impl), so a legacy spec with `slippage_bps > 0` and no stated
+    /// tolerance is rejected by `validate`/`governor_slippage_floor`
+    /// until a tolerance ≥ `slippage_bps` is stated explicitly.
     pub slippage_tolerance_bps: u32,
     /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
     pub latency_events: usize,
