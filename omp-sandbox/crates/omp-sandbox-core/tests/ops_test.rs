@@ -272,14 +272,19 @@ fn export_commits_returns_a_size_verified_bundle_and_refuses_unseeded_cores() {
     assert_eq!(fs::metadata(host_root.join("sandbox/home/export.bundle")).unwrap().len(), bytes);
 
     // A core with a tier of the same shape but NO seed refuses without side effects.
-    let before: Vec<String> = fs::read_dir(&exports_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    // Export dirs are named {tier_id}-{ts} and the suite's tests run in parallel against
+    // one STATE, so a full before/after listing comparison races other tests' exports
+    // (observed in CI: an ops-9-* dir landed mid-assertion). Assert on the bare core's
+    // own tier id instead — the same attribution receipts_since uses for receipts.
     let bare = shared();
-    attach(&bare, mapped_tier(HashMap::new(), "/sandbox"), None);
+    let bare_tier = mapped_tier(HashMap::new(), "/sandbox");
+    let bare_id = bare_tier.id.clone();
+    attach(&bare, bare_tier, None);
     assert_eq!(bare.lock().unwrap().repo, None);
     let e = bare.lock().unwrap().export_commits(&json!({})).err().expect("unseeded export refused");
     assert!(e.to_string().contains("no seeded repo"), "{e}");
     let after: Vec<String> = fs::read_dir(&exports_dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert_eq!(before, after, "the refusal created no export directory");
+    assert!(after.iter().all(|n| !n.starts_with(&format!("{bare_id}-"))), "the refusal created no export directory: {after:?}");
 }
 
 /// Find the one receipt a check run wrote, matched by its (scrubbed) label — the suite's
