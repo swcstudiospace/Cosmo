@@ -745,7 +745,7 @@ defmodule CosmoHost.Dispatch do
   end
 
   defp event_inner(xml, tool) do
-    re = ~r/\A<event class="#{Regex.escape(xattr(tool))}" dispatch_id="tool-[0-9a-f]{16}" seq="[1-9][0-9]*" author="omega-host" ts="[^"]+">/
+    re = ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="tool-[0-9a-f]{16}" seq="[1-9][0-9]*" author="omega-host" ts="[^"]+">/
     suffix = "</event>"
 
     case Regex.run(re, xml) do

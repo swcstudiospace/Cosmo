@@ -102,39 +102,6 @@ defmodule CosmoHostWeb.ConnectorController do
 
   defp walked_envelope?(_other), do: false
 
-  defp event_xml_for_tool?(xml, tool) do
-    # Match only the opening tag, mirroring KeptTools.event_xml_for_tool?/2
-    # (F-9): running the regex over a whole near-budget xml raises
-    # SystemLimitError instead of returning false.
-    case opening_tag(xml) do
-      nil ->
-        false
-
-      opening ->
-        case Regex.run(~r/^<event\b[^>]*\bclass="([^"]*)"/, opening) do
-          [_, klass] -> klass == xml_attr_escape(tool)
-          _other -> false
-        end
-    end
-  end
-
-  defp opening_tag(xml) do
-    head = binary_part(xml, 0, min(byte_size(xml), 4096))
-
-    case :binary.match(head, ">") do
-      {idx, 1} -> binary_part(xml, 0, idx + 1)
-      :nomatch -> nil
-    end
-  end
-
-  defp xml_attr_escape(s) do
-    s
-    |> String.replace("&", "&amp;")
-    |> String.replace("<", "&lt;")
-    |> String.replace(">", "&gt;")
-    |> String.replace("\"", "&quot;")
-  end
-
   defp unexpected_shape(conn, other) do
     Logger.warning("connector: unexpected KeptTools result shape: #{SafeText.bounded_inspect(other)}")
     conn |> put_status(500) |> json(%{ok: false, error: "tool error: unexpected result shape"})

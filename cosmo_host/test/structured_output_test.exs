@@ -380,6 +380,8 @@ defmodule CosmoHost.StructuredOutputTest do
     assert CosmoHost.SafeText.reason(%{"detail" => "boom"}) == "boom"
     assert CosmoHost.SafeText.reason(%{"detail" => "connect failed password=hunter2"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "db_password=hunter2"}) == "tool error"
+    assert CosmoHost.SafeText.reason(~s({"password": "hunter2"})) == "tool error"
+    assert CosmoHost.SafeText.reason(%{"detail" => ~s({"token": "x"})}) == "tool error"
     assert CosmoHost.SafeText.reason("my_api_key=abc123") == "tool error"
     assert CosmoHost.SafeText.reason(%{"detail" => "open /home/runner/secret.txt failed"}) == "tool error"
     assert CosmoHost.SafeText.reason(%{"error" => "Bearer abcdefgh12345678"}) == "tool error"
@@ -964,5 +966,18 @@ defmodule CosmoHost.StructuredOutputTest do
 
     assert CosmoHost.SafeText.reason(String.duplicate("a", 40)) ==
              String.duplicate("a", 40)
+    assert CosmoHost.SafeText.reason("failed dsp-" <> String.duplicate("g9x_", 16)) == "tool error"
+    assert CosmoHost.SafeText.reason("failed tool-" <> String.duplicate("z9_", 20)) == "tool error"
+  end
+
+  test "Dispatch.tool_envelope_xml?/3 matches the literal fallback class for a control-char tool (F-6)" do
+    tool = "bad" <> <<0x01>> <> "tool"
+    note = "tool output could not be XML-rendered in full: x"
+
+    xml =
+      ~s(<event class="bad?tool" dispatch_id="tool-0123456789abcdef" seq="1" author="omega-host" ts="2026-01-01T00:00:00+11:00">) <>
+        ~s(<field name="note" type="string">#{note}</field><field name="ok" type="boolean">true</field></event>)
+
+    assert CosmoHost.Dispatch.tool_envelope_xml?(xml, tool, %{"tool" => tool, "ok" => true})
   end
 end

@@ -381,7 +381,7 @@ defmodule CosmoHost.SafeText do
 
     # Leading anchor is (?:^|[^a-z0-9]), not \b: "_" is a word char, so
     # \b let snake_case labels (db_password=, my_api_key=) evade (F-39).
-    Regex.match?(~r/(?:^|[^a-z0-9])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)\b(?:\s*[:=]|[\s;,\|]+\S{3,})/, down) or
+    Regex.match?(~r/(?:^|[^a-z0-9])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|client[_\-]?secret|authorization|cookie|session[_\-]?id)\b["']?(?:\s*[:=]|[\s;,\|]+\S{3,})/, down) or
       Regex.match?(~r/\b(bearer|basic)\s+\S{8,}/, down) or
       Regex.match?(~r/\b(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9_]{8,}|github_pat_[a-z0-9_]{8,}|akia[a-z0-9]{12,}|xox[baprs]-[a-z0-9\-]{8,}|eyj[a-z0-9_\-]{8,}\.[a-z0-9_\-]{8,}|-----begin)/, down) or
       Regex.match?(~r/[a-z][a-z0-9+.\-]*:\/\/[^\/\s:@]+:[^\/\s@]+@/, down) or
@@ -424,7 +424,8 @@ defmodule CosmoHost.SafeText do
   # rendering so operators retain the id they need to investigate.
   defp benign_identifier_token?(token) do
     Regex.match?(~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/, token) or
-      Regex.match?(~r/\A(?:dsp|corr|tool)-[0-9a-z][0-9a-z_\-]*\z/, token)
+      Regex.match?(~r/\A(?:dsp|corr|tool)-[0-9a-f]{8,32}\z/, token) or
+      Regex.match?(~r/\Acorr-omega-host-[0-9a-f]{8,32}\z/, token)
   end
 
   # A composite is renderable only if every leaf is a safe reason
