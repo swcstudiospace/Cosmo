@@ -182,11 +182,10 @@ done
 #    is REVERSE-DIAL (Ove, 2026-12-21 03:17 AEDT): Serve cannot run on this
 #    VM, so KanbanOS hosts the endpoint on the Mac and the bridge dials out
 #    to it through the runtime's Tailscale tunnel proxy — see RESTORE.md.
-#    The Mac's name is read from `tailscale status`, never guessed; an
-#    operator-provided KBRIDGE_LINK_HOST in the environment wins.
+#    The Mac's tailnet name defaults to oves-mac-mini; an operator-provided
+#    KBRIDGE_LINK_HOST in the environment wins.
 TAILNET_IP="$(/opt/hatch/bin/tailscale ip 2>/dev/null | grep -E '^[0-9]+\.' | head -1 || true)"
-MAC_NAME="$(/opt/hatch/bin/tailscale status 2>/dev/null | awk '$1=="oves-mac-mini"{print $1; exit}' || true)"
-LINK_HOST="${KBRIDGE_LINK_HOST:-${MAC_NAME:-oves-mac-mini}}"
+LINK_HOST="${KBRIDGE_LINK_HOST:-oves-mac-mini}"
 # Multi-target dialling + TLS name survive restores (bridge 1.2.0):
 # operator-provided environment wins, else the values already recorded in
 # run/bridge.env are carried forward into the regenerated file.

@@ -46,8 +46,8 @@ _outbox_loaded = False
 # A larger message can never publish (NATS default max_payload is 1 MiB)
 # and would block everything queued behind it.
 MAX_PUBLISH_BYTES = 1_000_000
-# Oldest entries are dropped past this; the ledger still holds them for
-# POST /dispatch/<id>/replay.
+# Past this, the oldest entries of the most backlogged dispatch are
+# dropped; the ledger still holds them for POST /dispatch/<id>/replay.
 MAX_PENDING = 10_000
 
 
@@ -100,6 +100,28 @@ def _discard(name):
         log(f"publish outbox cleanup failed: {e}")
 
 
+def _evict_overflow(pending):
+    """Drop entries past MAX_PENDING and return the rest, in order. Each
+    drop takes the oldest message of the dispatch with the largest
+    backlog, so one flooding dispatch cannot push out the others'."""
+    excess = len(pending) - MAX_PENDING
+    if excess <= 0:
+        return pending
+    queues = {}
+    for name, (_, message) in pending:
+        queues.setdefault(message["dispatch_id"], collections.deque()).append(
+            (name, message["seq"]))
+    dropped = set()
+    for _ in range(excess):
+        dispatch_id, backlog = max(queues.items(), key=lambda q: len(q[1]))
+        name, seq = backlog.popleft()
+        log_event("publish_dropped", dispatch_id=dispatch_id, seq=seq,
+                  reason="outbox-full")
+        _discard(name)
+        dropped.add(name)
+    return [entry for entry in pending if entry[0] not in dropped]
+
+
 def flush_outbox():
     """Publish pending messages oldest first, stopping at the first
     failure so per-dispatch order holds. Returns name -> ack for what
@@ -111,12 +133,8 @@ def flush_outbox():
         with _PENDING_LOCK:
             _load_outbox()
             pending = sorted(_PENDING.items())
-        excess = max(0, len(pending) - MAX_PENDING)
-        for name, (_, message) in pending[:excess]:
-            log_event("publish_dropped", dispatch_id=message["dispatch_id"],
-                      seq=message["seq"], reason="outbox-full")
-            _discard(name)
-        for i, (name, (subject, message)) in enumerate(pending[excess:], excess):
+        pending = _evict_overflow(pending)
+        for i, (name, (subject, message)) in enumerate(pending):
             try:
                 acks[name] = NATS.js_publish(subject, message)
             except Exception as e:  # noqa: BLE001

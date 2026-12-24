@@ -690,9 +690,9 @@ class ProviderService:
             if d["status"] == "QUEUED":
                 raise Refusal("GATE_REFUSAL", "dispatch is not claimed")
             transition(d, status="QUEUED", stage="released",
-                       claimed_by="", claim_token_hash="")
-            emit_event(dispatch_id, "seat.released", seat_id,
-                       {"reason": str(body.get("reason", ""))[:200]})
+                       claimed_by="", claim_token_hash="",
+                       events=[("seat.released", seat_id,
+                                {"reason": str(body.get("reason", ""))[:200]})])
         return 200, {"outcome": "ok", "dispatch_id": dispatch_id,
                      "status": "QUEUED"}
 
@@ -903,15 +903,23 @@ class ProviderService:
                 f"'{sql_escape(hitl_id)}','{sql_escape(dispatch_id)}','{sql_escape(question)}',"
                 f"'{sql_escape(json.dumps(options))}','OPEN','',"
                 f"'{now_iso()}','','')", database=DB_NAME)
-            transition(d, status="WAITING_HITL", stage="hitl")
-            ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
-                            {"hitl_id": hitl_id, "question": question,
-                             "question_xml": question_xml,
-                             "options": options,
-                             "default": body.get("default"),
-                             "template": template or None,
-                             "questions": questions,
-                             "timeout_s": HITL_TIMEOUT_S})
+            try:
+                transition(d, status="WAITING_HITL", stage="hitl")
+                ev = emit_event(dispatch_id, "hitl.question", d["claimed_by"],
+                                {"hitl_id": hitl_id, "question": question,
+                                 "question_xml": question_xml,
+                                 "options": options,
+                                 "default": body.get("default"),
+                                 "template": template or None,
+                                 "questions": questions,
+                                 "timeout_s": HITL_TIMEOUT_S})
+            except Exception:
+                # An OPEN row without its question event would make the
+                # dedupe above swallow the retry.
+                PLANE.query(
+                    "DELETE FROM hitl WHERE "
+                    f"hitl_id='{sql_escape(hitl_id)}'", database=DB_NAME)
+                raise
         return 201, {"outcome": "parked", "dispatch_id": dispatch_id,
                      "hitl_id": hitl_id, "error_code": "PARKED_HITL",
                      "detail": "work parked for a human decision (CONTRACT §9)",

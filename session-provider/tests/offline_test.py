@@ -240,6 +240,33 @@ class PublishOutbox(ProviderCase):
         self.assertEqual([m["dispatch_id"] for _, m in self.flow.published],
                          ["dsp-b", "dsp-c"])
 
+    def test_flooding_dispatch_cannot_evict_another_dispatch(self):
+        self.flow.down = True
+        with mock.patch.object(events, "MAX_PENDING", 3):
+            for did in ("dsp-victim", "dsp-flood", "dsp-flood", "dsp-flood",
+                        "dsp-flood"):
+                events.emit_event(did, "session.event", "seat-a", {})
+            self.flow.down = False
+            events.flush_outbox()
+        self.assertEqual(
+            [(m["dispatch_id"], m["seq"]) for _, m in self.flow.published],
+            [("dsp-victim", 1), ("dsp-flood", 3), ("dsp-flood", 4)])
+
+    def test_failed_question_write_leaves_the_hitl_retry_free(self):
+        _, created = self.dispatch()
+        did = created["dispatch_id"]
+        _, claimed = self.claim(did)
+        ask = (f"/dispatch/{did}/hitl", "claude-seat",
+               {"seat_id": "seat-a", "claim_token": claimed["claim_token"],
+                "question": "proceed?"})
+        self.ledger.fail_on = "'hitl.question'"
+        with self.assertRaises(RuntimeError):
+            self.svc.handle_post(*ask)
+        self.ledger.fail_on = None
+        status, parked = self.svc.handle_post(*ask)
+        self.assertEqual(status, 201)
+        self.assertNotIn("deduplicated", parked)
+
 
 class ClaimGates(ProviderCase):
     def test_ledger_error_refuses_the_claim_and_is_not_cached(self):
