@@ -10,7 +10,7 @@ packaging files, or Python CI here.
 - **Host work** follows [`omega_host/AGENTS.md`](omega_host/AGENTS.md)
   (Phoenix/Elixir guidelines) plus the host's own records.
 - **Verify before claiming done**: `mix test` in `omega_host/` and
-  `cargo test` in `omega_host/native/omega_native/` — the same two
+  `cargo test` in `omega_host/native/cosmo_native/` — the same two
   commands the host-ci gate runs. No receipt, not done.
 - **Continuum discipline**: work moves as continuum nodes in the
   kernel vocabulary; landing a node requires resolving evidence.

@@ -72,7 +72,7 @@ The host is verified exactly the way CI verifies it
 ```bash
 cd omega_host
 mix test        # Elixir host suite
-cargo test      # in native/omega_native — the Rust NIF suite
+cargo test      # in native/cosmo_native — the Rust NIF suite
 ```
 
 ## Honest remainders

@@ -35,9 +35,16 @@ all answered.
   plus the Rustler init string (`Elixir.CosmoHost.Native`). Directory
   `omega_host/` and OTP app `:omega_host` deliberately unchanged in
   this PR. This programme record rides in PR1.
+  LANDED: PR #221, merge commit `8310f074` (functional CI green;
+  review headline 3/5, driver 0/5 round 2 — merged under the owner
+  score-skip rule, no 5/5 claimed; the one substantive major, the
+  stale tracked `.so`, was fixed in-PR; two further majors were
+  refuted on evidence — a cited `lib_bak/` tree that does not exist
+  and the stdlib-only forge runner).
 - PR2 — NIF (R5): `native/omega_native/`→`native/cosmo_native/`,
-  crate + `.so` rename, loader updates; native equivalence/dirty
-  tests are the gate.
+  crate + `.so` rename, loader updates (incl. KeptTools cargo paths
+  and host-ci working directory); native equivalence/dirty tests are
+  the gate.
 - PR3 — OTP app + directory (R1+R2+R11): `:omega_host`→`:cosmo_host`,
   `omega_host/`→`cosmo_host/`, config/app_dir/CI paths. PREPARED AS A
   HELD DRAFT ONLY — production relaunch is coordinator-gated.

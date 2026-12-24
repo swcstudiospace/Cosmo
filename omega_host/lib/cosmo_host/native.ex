@@ -10,7 +10,7 @@ defmodule CosmoHost.Native do
   (`test/cosmo_host/native_equivalence_test.exs`) proves they agree.
   """
 
-  use Rustler, otp_app: :omega_host, crate: "omega_native"
+  use Rustler, otp_app: :omega_host, crate: "cosmo_native"
 
   @doc "Round-trip: returns the term unchanged."
   def echo(_term), do: :erlang.nif_error(:nif_not_loaded)

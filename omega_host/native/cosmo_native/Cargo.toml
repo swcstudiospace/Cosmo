@@ -1,10 +1,10 @@
 [package]
-name = "omega_native"
+name = "cosmo_native"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "omega_native"
+name = "cosmo_native"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 
