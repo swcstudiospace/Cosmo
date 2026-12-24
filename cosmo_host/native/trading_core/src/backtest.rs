@@ -49,6 +49,10 @@ pub const MAX_MOVING_AVERAGE_WINDOW: usize = 1_000_000;
 /// the canonical run hash also includes `halt_receipts`, so
 /// `run_hash` differs from pre-governor specs — fills may match,
 /// the hash does not, and no receipt may claim it unchanged.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BacktestSpec {
     pub strategy_id: String,
@@ -74,10 +78,13 @@ pub struct BacktestSpec {
     pub slippage_tolerance_bps: u32,
     /// True only when this spec was deserialized from a legacy
     /// (pre-tolerance) persisted spec and the tolerance was migrated
-    /// to `slippage_bps` at the boundary (F-5). Serialized (F-6):
-    /// the flag round-trips, so a migrated legacy spec hashes
-    /// distinctly from the equivalent explicit spec instead of
-    /// silently changing canonical hash on re-serialization.
+    /// to `slippage_bps` at the boundary (F-5). Serialized only when
+    /// true (F-17): the flag round-trips for migrated specs, so they
+    /// hash distinctly from the equivalent explicit spec, while a
+    /// non-legacy (`false`) spec keeps its pre-flag serialization —
+    /// hashes persisted for explicit-tolerance specs before this
+    /// field existed stay valid.
+    #[serde(skip_serializing_if = "is_false")]
     pub legacy_slippage_tolerance_defaulted: bool,
     /// Ticks between signal and execution. Must be ≥ 1 (no lookahead).
     pub latency_events: usize,
@@ -446,6 +453,18 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                 stale_active = false;
             } else if was_data_halted {
                 stale_active = stale_now;
+                if !clean {
+                    // F-19: a distinct fault kind beginning during an
+                    // existing halt must still receipt once per episode.
+                    // The governor dedups per (kind, instrument) via
+                    // halted_faults, so re-running the receipting checks
+                    // while halted mints only kinds not already
+                    // receipted for this episode, never duplicates.
+                    if !before.is_empty() && !governor.check_stale(&before, tick.event_ts).is_empty() {
+                        stale_active = true;
+                    }
+                    governor.check_disagreement(&after);
+                }
             } else {
                 // Staleness receipts over the `before` set (a feed
                 // silent past its bound at this tick's timestamp);

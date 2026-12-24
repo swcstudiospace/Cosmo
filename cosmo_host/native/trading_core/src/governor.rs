@@ -164,26 +164,199 @@ impl<'de> Deserialize<'de> for RiskLimits {
     }
 }
 
-/// Recover the raw JSON number token for `"key"` from config text
-/// (F-12 r2): exact decimal/exponent spellings survive without the
-/// crate-wide `arbitrary_precision` feature. The embedded config is
-/// trusted and flat, so a token scan suffices; `None` falls back to
-/// the parsed `Number` spelling at the call site.
-fn raw_number_text(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let start = json.find(&needle)? + needle.len();
-    let rest = &json[start..];
-    let colon = rest.find(':')? + 1;
-    let token: String = rest[colon..]
-        .trim_start()
-        .chars()
-        .take_while(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E'))
-        .collect();
-    if token.is_empty() {
-        None
-    } else {
-        Some(token)
+/// Recover the raw JSON number token at an exact object `path`
+/// (F-18): structure-aware scan mirroring the parsed `Value` —
+/// strings are skipped as strings, other objects are traversed
+/// properly, and the last duplicate key wins (as in `serde_json`).
+/// Exact decimal/exponent spellings survive without the crate-wide
+/// `arbitrary_precision` feature; `None` falls back to the parsed
+/// `Number` spelling at the call site.
+fn raw_number_text_at_path(json: &str, path: &[&str]) -> Option<String> {
+    struct Scanner<'a> {
+        text: &'a str,
+        bytes: &'a [u8],
+        pos: usize,
     }
+    impl Scanner<'_> {
+        fn peek(&self) -> Option<u8> {
+            self.bytes.get(self.pos).copied()
+        }
+        fn skip_ws(&mut self) {
+            while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.pos += 1;
+            }
+        }
+        fn parse_string(&mut self) -> Option<String> {
+            if self.peek() != Some(b'"') {
+                return None;
+            }
+            self.pos += 1;
+            let mut out: Vec<u8> = Vec::new();
+            loop {
+                let b = self.peek()?;
+                self.pos += 1;
+                match b {
+                    b'"' => return String::from_utf8(out).ok(),
+                    b'\\' => {
+                        let esc = self.peek()?;
+                        self.pos += 1;
+                        match esc {
+                            b'"' => out.push(b'"'),
+                            b'\\' => out.push(b'\\'),
+                            b'/' => out.push(b'/'),
+                            b'b' => out.push(8),
+                            b'f' => out.push(12),
+                            b'n' => out.push(b'\n'),
+                            b'r' => out.push(b'\r'),
+                            b't' => out.push(b'\t'),
+                            b'u' => {
+                                let hex = self.text.get(self.pos..self.pos + 4)?;
+                                let mut cp = u32::from_str_radix(hex, 16).ok()?;
+                                self.pos += 4;
+                                if (0xD800..0xDC00).contains(&cp)
+                                    && self.bytes.get(self.pos) == Some(&b'\\')
+                                    && self.bytes.get(self.pos + 1) == Some(&b'u')
+                                {
+                                    let lo_hex = self.text.get(self.pos + 2..self.pos + 6)?;
+                                    let lo = u32::from_str_radix(lo_hex, 16).ok()?;
+                                    if (0xDC00..0xE000).contains(&lo) {
+                                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                                        self.pos += 6;
+                                    }
+                                }
+                                let ch = char::from_u32(cp)?;
+                                let mut buf = [0u8; 4];
+                                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => out.push(b),
+                }
+            }
+        }
+        fn skip_value(&mut self) -> bool {
+            self.skip_ws();
+            match self.peek() {
+                Some(b'"') => self.parse_string().is_some(),
+                Some(b'{') => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    if self.peek() == Some(b'}') {
+                        self.pos += 1;
+                        return true;
+                    }
+                    loop {
+                        self.skip_ws();
+                        if self.parse_string().is_none() || self.skip_value_colon().is_none() {
+                            return false;
+                        }
+                        if !self.skip_value() {
+                            return false;
+                        }
+                        self.skip_ws();
+                        match self.peek() {
+                            Some(b',') => self.pos += 1,
+                            Some(b'}') => {
+                                self.pos += 1;
+                                return true;
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+                Some(b'[') => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    if self.peek() == Some(b']') {
+                        self.pos += 1;
+                        return true;
+                    }
+                    loop {
+                        if !self.skip_value() {
+                            return false;
+                        }
+                        self.skip_ws();
+                        match self.peek() {
+                            Some(b',') => self.pos += 1,
+                            Some(b']') => {
+                                self.pos += 1;
+                                return true;
+                            }
+                            _ => return false,
+                        }
+                    }
+                }
+                Some(_) => {
+                    let start = self.pos;
+                    while matches!(self.peek(), Some(b) if !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b',' | b'}' | b']')) {
+                        self.pos += 1;
+                    }
+                    self.pos > start
+                }
+                None => false,
+            }
+        }
+        fn skip_value_colon(&mut self) -> Option<()> {
+            self.skip_ws();
+            if self.peek() == Some(b':') {
+                self.pos += 1;
+                Some(())
+            } else {
+                None
+            }
+        }
+        fn value_at_path(&mut self, path: &[&str]) -> Option<String> {
+            self.skip_ws();
+            if path.is_empty() {
+                let start = self.pos;
+                while matches!(self.peek(), Some(b) if b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E')) {
+                    self.pos += 1;
+                }
+                if self.pos == start {
+                    return None;
+                }
+                return self.text.get(start..self.pos).map(str::to_string);
+            }
+            if self.peek() != Some(b'{') {
+                return None;
+            }
+            self.pos += 1;
+            self.skip_ws();
+            if self.peek() == Some(b'}') {
+                self.pos += 1;
+                return None;
+            }
+            let mut found = None;
+            loop {
+                self.skip_ws();
+                let key = self.parse_string()?;
+                self.skip_value_colon()?;
+                self.skip_ws();
+                if key == path[0] {
+                    found = self.value_at_path(&path[1..]);
+                } else if !self.skip_value() {
+                    return None;
+                }
+                self.skip_ws();
+                match self.peek() {
+                    Some(b',') => self.pos += 1,
+                    Some(b'}') => {
+                        self.pos += 1;
+                        break;
+                    }
+                    _ => return None,
+                }
+            }
+            found
+        }
+    }
+    let mut scanner = Scanner {
+        text: json,
+        bytes: json.as_bytes(),
+        pos: 0,
+    };
+    scanner.value_at_path(path)
 }
 
 /// Expand JSON exponent notation (`123.45e-2`) into the plain decimal
@@ -289,30 +462,31 @@ impl RiskLimits {
                     .get(key)
                     .ok_or_else(|| format!("risk_limits.json missing {}", path.join(".")))?;
             }
-            // Exact integer path (F-4/F-12 r2): no crate-wide
-            // `arbitrary_precision` feature — serde_json parses
-            // integer spellings exactly as i64/u64, so `as_i64` is
-            // lossless (no f64 round-trip past 2^53). Integer-valued
-            // float spellings (`2.0`, `2e0`) are accepted exactly
-            // within the f64-safe range (F-11 r2: same strictness
-            // as the book amount, which accepts `100000.0`);
-            // non-integral spellings (`50000000.5`) are rejected.
+            // Exact integer path (F-20): integer fields reject any
+            // float spelling ('.'/'e'/'E') outright. Without
+            // `arbitrary_precision` serde_json has already rounded
+            // such spellings through f64 (e.g. 9007199254740993.0
+            // arrives as ...992), so magnitude bounds cannot detect
+            // the loss; `is_f64` plus the exact source token guard it.
+            // Plain integer spellings parse exactly as i64/u64.
             let serde_json::Value::Number(number) = cur else {
                 return Err(format!(
                     "risk_limits.json {} is not an integer",
                     path.join(".")
                 ));
             };
-            if let Some(n) = number.as_i64() {
-                return Ok(n);
+            let float_spelling = number.is_f64()
+                || raw_number_text_at_path(text, path)
+                    .is_some_and(|raw| raw.contains(['.', 'e', 'E']));
+            if float_spelling {
+                return Err(format!(
+                    "risk_limits.json {} is not an integer: {number}",
+                    path.join(".")
+                ));
             }
-            match number.as_f64() {
-                Some(f)
-                    if f.fract() == 0.0 && f.abs() <= 9_007_199_254_740_992.0 =>
-                {
-                    Ok(f as i64)
-                }
-                _ => Err(format!(
+            match number.as_i64() {
+                Some(n) => Ok(n),
+                None => Err(format!(
                     "risk_limits.json {} is not an integer: {number}",
                     path.join(".")
                 )),
@@ -354,8 +528,8 @@ impl RiskLimits {
         // would route fractional/exponent spellings through f64 and
         // lose precision, so recover the raw token from the input
         // text; fall back to the parsed Number's spelling otherwise.
-        let book_text =
-            raw_number_text(text, "amount").unwrap_or_else(|| book_number.to_string());
+        let book_text = raw_number_text_at_path(text, &["paper_book", "amount"])
+            .unwrap_or_else(|| book_number.to_string());
         // Exponent form expands exactly (digit shifting, never f64,
         // F-4).
         let book_text = if book_text.contains(['e', 'E']) {
@@ -1828,15 +2002,26 @@ mod tests {
 
     #[test]
     fn f4_integer_fields_reject_float_spellings_and_parse_large_exactly() {
-        // F-11 r2: integer-valued float spellings accepted (same
-        // strictness as the book amount); non-integral rejected.
-        for spelling in ["2.0", "2e0"] {
-            let ok = RISK_LIMITS_JSON.replace(
+        // F-20: float spellings rejected outright (f64 already
+        // rounded them); plain integer spellings parse exactly.
+        for spelling in ["2.0", "2e0", "9007199254740993.0"] {
+            let bad = RISK_LIMITS_JSON.replace(
                 "\"max_position_pct_of_book\":2",
                 &format!("\"max_position_pct_of_book\":{spelling}"),
             );
-            assert_eq!(RiskLimits::from_json(&ok).unwrap().max_position_pct_of_book(), 2);
+            assert!(RiskLimits::from_json(&bad).is_err(), "spelling {spelling}");
         }
+        // F-18: amount recovery follows paper_book.amount in the
+        // parsed structure (last duplicate wins), not the first
+        // "amount" text anywhere (earlier objects / string literals).
+        let text = RISK_LIMITS_JSON.replacen(
+            "{",
+            "{\"other\":{\"amount\":999},\"note\":\"\\\"amount\\\":888\",",
+            1,
+        );
+        assert_eq!(RiskLimits::from_json(&text).unwrap().paper_book.to_string(), "100000");
+        let text = RISK_LIMITS_JSON.replace("\"amount\":100000", "\"amount\":999,\"amount\":100000");
+        assert_eq!(RiskLimits::from_json(&text).unwrap().paper_book.to_string(), "100000");
         let bad = RISK_LIMITS_JSON.replace(
             "\"max_position_pct_of_book\":2",
             "\"max_position_pct_of_book\":2.5",
