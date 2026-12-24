@@ -63,7 +63,11 @@ defmodule CosmoHost.SafeText do
   # propagate that out of reason/1 — degrade to the bounded
   # "tool error" string instead.
   defp exception_message(term) do
-    case Exception.message(term) do
+    # Dispatch to the exception module's own message/1 directly:
+    # Exception.message/1 formats a raising message/1 into a
+    # descriptive string instead of propagating, which would leak
+    # the wrapped raise (and its stacktrace) into the client text.
+    case term.__struct__.message(term) do
       message when is_binary(message) -> {:ok, message}
       _other -> :error
     end

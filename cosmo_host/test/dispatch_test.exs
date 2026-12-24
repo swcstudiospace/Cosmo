@@ -256,7 +256,7 @@ defmodule CosmoHost.DispatchTest do
     assert why =~ "key"
     assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{1.5 => "y"})
     assert why =~ "key"
-    assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{%Date{} => "y"})
+    assert {:error, why} = Dispatch.xml_tool_envelope("cron_jobs_list", %{~D[2026-12-24] => "y"})
     assert why =~ "key"
     # Non-binary documents degrade to error tuples, never raises.
     assert {:error, _} = Dispatch.canonicalize_result(123)
