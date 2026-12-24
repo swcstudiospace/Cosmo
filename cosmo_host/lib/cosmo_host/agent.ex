@@ -17,7 +17,9 @@ defmodule CosmoHost.Agent do
   Open a session. Options: `:title`, `:owner` (default `"operator"`), `:kind`
   (`"primary"` by default; `"review"`, `"child"` and `"scheduled"` mark sessions
   the engine opens itself), `:depth` and `:parent` for child sessions, `:tools`,
-  `:max_model_calls` (default 32), the `:provider`, `:journal` and `:graph`
+  `:max_model_calls` (without it the turn's budget follows the request's
+  effort), the `:max_turn_tokens`, `:max_session_tokens` and `:max_turn_ms`
+  budgets, `:hooks` (guard modules), the `:provider`, `:journal` and `:graph`
   modules, and `:backoff_ms` (`{first, longest}`).
   """
   @spec open_session(keyword()) :: {:ok, String.t()} | {:error, term()}
@@ -58,6 +60,36 @@ defmodule CosmoHost.Agent do
       _other -> {:error, :operator_only}
     end
   end
+
+  @doc "Switch between `\"execute\"` and the read-only `\"plan\"` mode. Operator only."
+  @spec set_mode(String.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def set_mode(session_id, mode, opts \\ []) do
+    cond do
+      opts[:principal] != "operator" -> {:error, :operator_only}
+      mode not in ["execute", "plan"] -> {:error, :invalid_mode}
+      true -> call(session_id, {:set_mode, mode})
+    end
+  end
+
+  @doc "Answer a question of `ask_operator`; the answer becomes an operator input. Operator only."
+  @spec answer_question(String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def answer_question(session_id, question_id, answer, opts \\ []) do
+    cond do
+      opts[:principal] != "operator" -> {:error, :operator_only}
+      not is_binary(answer) or String.trim(answer) == "" -> {:error, :invalid_content}
+      true -> call(session_id, {:answer_question, question_id, answer})
+    end
+  end
+
+  @doc false
+  # For the `ask_operator` tool.
+  def ask_question(session_id, question, choices),
+    do: call(session_id, {:ask_question, question, choices})
+
+  @doc false
+  # For the `plan_write` tool.
+  def write_plan(session_id, items), do: call(session_id, {:write_plan, items})
 
   @doc "End the running turn. Queued inputs stay queued."
   @spec cancel(String.t()) :: :ok | {:error, term()}

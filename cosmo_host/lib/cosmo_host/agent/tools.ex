@@ -41,7 +41,9 @@ defmodule CosmoHost.Agent.Tools do
       Builtin.tools() ++
         CosmoHost.Agent.Tools.Memory.tools() ++
         CosmoHost.Agent.Tools.Delegate.tools() ++
-        CosmoHost.Agent.Tools.SessionSearch.tools()
+        CosmoHost.Agent.Tools.SessionSearch.tools() ++
+        CosmoHost.Agent.Tools.Plan.tools() ++
+        CosmoHost.Agent.Tools.Ask.tools()
   end
 
   @doc "Check every tool and that no two share a name."

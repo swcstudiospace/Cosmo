@@ -10,6 +10,9 @@ defmodule CosmoHost.Agent.Provider.Muse do
   The bridge token stays inside `SessionProvider`; error reasons carry
   no response body and no exception message.
 
+  A `purpose: :planning` request is passed raw: its system and user text
+  are the prompt, and the reply is returned as it is, never parsed.
+
   Application env (`:cosmo_host`): `:agent_muse_session` (module with
   `submit/2`, `fetch/1`, `fetch_events/1`), `:agent_muse_window_ms`
   (default 30 minutes), `:agent_muse_poll_ms` (default 5 seconds).
@@ -28,6 +31,7 @@ defmodule CosmoHost.Agent.Provider.Muse do
   def request(request, reply_to, ref) do
     job = %{
       prompt: Prompt.render(request),
+      raw: request[:purpose] == :planning,
       turn: request.turn,
       title: "cosmo agent #{request.session_id} turn #{request.turn}",
       reply_to: reply_to,
@@ -166,10 +170,15 @@ defmodule CosmoHost.Agent.Provider.Muse do
 
   defp completed(job, id, meta) do
     case SessionProvider.extract_reply(meta, job.session.fetch_events(id)) do
-      text when is_binary(text) -> Prompt.parse(text, job.turn)
+      text when is_binary(text) -> reply(job, text)
       _ -> {:error, :no_reply_text}
     end
   end
+
+  defp reply(%{raw: true}, text),
+    do: {:ok, %{stop: "end", text: text, calls: [], usage: nil}}
+
+  defp reply(job, text), do: Prompt.parse(text, job.turn)
 
   defp submit_error({:create_failed, status, _body}) when status in [409, 429],
     do: capacity(status)

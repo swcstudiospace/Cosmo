@@ -39,8 +39,16 @@ defmodule CosmoHost.Agent.Provider.Prompt do
   @spec max_bytes() :: pos_integer()
   def max_bytes, do: @max_bytes
 
-  @doc "Render a provider request into a prompt of at most `max_bytes/0` bytes."
+  @plan_mode "\n\nMODE: plan\nYou are read-only: inspect, ask and record the plan with plan_write. " <>
+               "Calls that change anything are refused until the operator switches to execute mode."
+
+  @doc """
+  Render a provider request into a prompt of at most `max_bytes/0` bytes. A
+  `:planning` request is its `system` and `user` texts alone, never cut.
+  """
   @spec render(map()) :: String.t()
+  def render(%{purpose: :planning, system: system, user: user}), do: system <> "\n\n" <> user
+
   def render(request) do
     # A summary request carries no soul or memory: its source needs the room.
     summary? = request[:purpose] == :summary
@@ -49,6 +57,7 @@ defmodule CosmoHost.Agent.Provider.Prompt do
     memory = if summary?, do: "", else: memory_section(Memory.snapshot())
     nudge = if request[:nudge], do: "\n\n" <> @nudge, else: ""
     tag = "#" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    mode = if request[:mode] == "plan", do: @plan_mode, else: ""
 
     contract =
       @contract <>
@@ -59,13 +68,14 @@ defmodule CosmoHost.Agent.Provider.Prompt do
     budget =
       max(
         @max_bytes - @framing - byte_size(soul) - byte_size(catalog) - byte_size(memory) -
-          byte_size(contract) - byte_size(nudge),
+          byte_size(contract) - byte_size(nudge) - byte_size(mode),
         0
       )
 
     IO.iodata_to_binary([
       "SYSTEM:\n",
       soul,
+      mode,
       "\n\nTOOLS:\n",
       catalog,
       memory,

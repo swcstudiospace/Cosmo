@@ -8,13 +8,18 @@ defmodule CosmoHost.Agent.Session do
   again; nothing is acknowledged to the kernel before it is in the journal.
 
   The journal holds the transcript entries and, beside them, the records a
-  restart needs: `session`, `queued`, `turn_start`, `started`, `approval` and
-  `outcome`, and the `summary` records of compaction.
+  restart needs: `session`, `queued`, `prepared`, `turn_start`, `started`,
+  `approval`, `approval_answer`, `outcome`, `mode`, `plan`, `question`,
+  `answer` and `usage`, and the `summary` records of compaction.
+
+  The kernel's hook points are answered by the guards of
+  `CosmoHost.Agent.Hooks`. Operator input with magic words is held while
+  `CosmoHost.Agent.Preparation` plans it, beside the turns.
   """
 
   use GenServer, restart: :temporary
 
-  alias CosmoHost.Agent.{Compaction, Frame, Tools}
+  alias CosmoHost.Agent.{Compaction, Effort, Frame, Hooks, Preparation, Tools}
   alias CosmoHost.Native
 
   require Logger
@@ -28,6 +33,21 @@ defmodule CosmoHost.Agent.Session do
   @compaction_window_ms 35 * 60 * 1_000
   # A session with nothing to do stops; any call revives it from its journal.
   @idle_stop_ms 10 * 60 * 1_000
+  @outage_max_ms 30 * 60 * 1_000
+  # What the preparation task gets past its own bound to hand back a partial plan.
+  @prepare_margin_ms 5_000
+  @budget_keys [:max_turn_tokens, :max_session_tokens, :max_turn_ms]
+  @efforts %{"low" => :low, "medium" => :medium, "high" => :high}
+  @no_tokens %{"input" => 0, "output" => 0}
+  # Records that change what status shows without being part of the transcript.
+  @announced ["mode", "plan", "question", "answer"]
+  @writes_refused_while_stalled [
+    :submit,
+    :set_mode,
+    :write_plan,
+    :ask_question,
+    :answer_question
+  ]
 
   @spec start_link({String.t(), keyword()}) :: GenServer.on_start()
   def start_link({session_id, opts}) do
@@ -69,31 +89,72 @@ defmodule CosmoHost.Agent.Session do
 
   # While a stamped persist is stalled, allocating seqs for new entries
   # would let them collide with the held ones when the stall retries.
-  def handle_call({:submit, _content, _lane, _source}, _from, %{stall: %{}} = state) do
+  def handle_call(message, _from, %{stall: %{}} = state)
+      when is_tuple(message) and elem(message, 0) in @writes_refused_while_stalled do
     {:reply, {:error, :journal_unavailable}, state}
   end
 
   def handle_call({:submit, content, lane, source}, _from, state) do
-    input_id = "in-" <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
+    input_id = new_id("in-")
+    entry = queued(input_id, lane, source, content)
 
-    entry = %{
-      "kind" => "queued",
-      "id" => input_id,
-      "lane" => lane,
-      "source" => source,
-      "content" => Frame.cap_input(content)
-    }
+    entry =
+      if source == "operator" and state.preparation.needed?(content),
+        do: Map.put(entry, "prepare", true),
+        else: entry
 
-    {stamped, state} = stamp(state, [entry])
+    case record(state, [entry]) do
+      {:ok, state} ->
+        {:reply, {:ok, input_id}, submitted(state, input_id), {:continue, :drain}}
 
-    case state.journal.append(state.id, stamped) do
-      :ok ->
-        action = if state.turn, do: {:input, input_id}, else: :maybe_start
-        state = state |> commit(stamped) |> push(action)
-        {:reply, {:ok, input_id}, state, {:continue, :drain}}
-
-      {:error, _} = error ->
+      {error, state} ->
         {:reply, error, state}
+    end
+  end
+
+  def handle_call({:set_mode, mode}, _from, state),
+    do: reply_recorded(state, %{"kind" => "mode", "mode" => mode})
+
+  def handle_call({:write_plan, items}, _from, state),
+    do: reply_recorded(state, %{"kind" => "plan", "items" => items})
+
+  def handle_call({:ask_question, question, choices}, _from, state) do
+    id = new_id("q-")
+    entry = %{"kind" => "question", "id" => id, "question" => question, "choices" => choices}
+
+    case record(state, [entry]) do
+      {:ok, state} -> {:reply, {:ok, id}, state}
+      {error, state} -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:answer_question, _id, _answer}, _from, %{queue: queue} = state)
+      when length(queue) >= @max_queued,
+      do: {:reply, {:error, :queue_full}, state}
+
+  def handle_call({:answer_question, id, answer}, _from, state) do
+    case Enum.find(state.questions, &(&1["id"] == id)) do
+      nil ->
+        {:reply, {:error, :unknown_question}, state}
+
+      %{"question" => question} ->
+        input_id = new_id("in-")
+        content = "Answer to your question \"#{question}\": #{answer}"
+        input = queued(input_id, "follow_up", "operator", content)
+
+        # Only the operator's words are planned, never the quoted question.
+        input =
+          if state.preparation.needed?(answer),
+            do: Map.put(input, "prepare", true),
+            else: input
+
+        case record(state, [%{"kind" => "answer", "id" => id, "answer" => answer}, input]) do
+          {:ok, state} ->
+            {:reply, {:ok, input_id}, submitted(state, input_id), {:continue, :drain}}
+
+          {error, state} ->
+            {:reply, error, state}
+        end
     end
   end
 
@@ -107,14 +168,16 @@ defmodule CosmoHost.Agent.Session do
     # The graph has a single gate, for the head pending call: answering any
     # other call would consume the head's gate and diverge from the kernel.
     case pending do
-      [%{"id" => ^call_id} | rest] ->
+      [%{"id" => ^call_id} = call | rest] ->
         decision = if approved, do: "approve", else: "reject"
         on_node(state, :answer_gate, [decision])
+        answered = %{"kind" => "approval_answer", "id" => call_id, "approved" => approved}
 
         state =
           %{state | turn: %{state.turn | pending: rest, gated: false}}
           |> gate_next()
-          |> push({:event, "approval.answer", %{"id" => call_id, "approved" => approved}})
+          |> push({:persist, [answered]})
+          |> answer_kernel(call, approved)
 
         {:reply, :ok, state, {:continue, :drain}}
 
@@ -128,12 +191,10 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_call(:cancel, _from, state) do
     # Journalled before it is acknowledged, so a restart cannot resume the turn.
-    {stamped, state} = stamp(state, [%{"kind" => "cancel"}])
-
     {reply, state} =
-      case state.journal.append(state.id, stamped) do
-        :ok -> {:ok, commit(state, stamped)}
-        {:error, reason} -> {{:error, {:cancel_not_recorded, reason}}, state}
+      case record(state, [%{"kind" => "cancel"}]) do
+        {:ok, state} -> {:ok, state}
+        {{:error, reason}, state} -> {{:error, {:cancel_not_recorded, reason}}, state}
       end
 
     state = state |> stop_tasks() |> stop_model_task() |> stop_capacity_hold() |> ungate()
@@ -150,6 +211,23 @@ defmodule CosmoHost.Agent.Session do
   end
 
   @impl true
+  def handle_info({ref, {content, note}}, %{prep: %{ref: ref} = prep} = state) do
+    Process.demonitor(ref, [:flush])
+    Process.cancel_timer(prep.timer)
+    {:noreply, state |> prepared(content, note) |> drain()}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{prep: %{ref: ref} = prep} = state) do
+    Process.cancel_timer(prep.timer)
+    note = "preparation crashed: " <> describe(reason)
+    {:noreply, state |> prepared(nil, note) |> drain()}
+  end
+
+  def handle_info({:prepare_timeout, ref}, %{prep: %{ref: ref} = prep} = state) do
+    stop_task(ref, prep)
+    {:noreply, state |> prepared(nil, "planning timed out") |> drain()}
+  end
+
   def handle_info({:agent_model, ref, result}, %{turn: %{model_ref: ref}} = state)
       when is_reference(ref) do
     state = %{state | turn: %{state.turn | model_ref: nil, model_pid: nil}}
@@ -175,6 +253,7 @@ defmodule CosmoHost.Agent.Session do
       when is_map_key(tasks, ref) do
     Process.demonitor(ref, [:flush])
     {task, tasks} = Map.pop(tasks, ref)
+    span_stop(task.span, %{ok: ok, outcome: if(ok, do: "ok", else: "failed")})
     state = %{state | turn: %{state.turn | tasks: tasks}}
     {:noreply, state |> finish_call(task.id, ok, content) |> drain()}
   end
@@ -182,6 +261,7 @@ defmodule CosmoHost.Agent.Session do
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{turn: %{tasks: tasks}} = state)
       when is_map_key(tasks, ref) do
     {task, tasks} = Map.pop(tasks, ref)
+    span_stop(task.span, %{ok: false, outcome: "crashed"})
     state = %{state | turn: %{state.turn | tasks: tasks}}
     content = "tool crashed: " <> describe(reason)
     {:noreply, state |> finish_call(task.id, false, content) |> drain()}
@@ -193,7 +273,8 @@ defmodule CosmoHost.Agent.Session do
 
   def handle_info({:capacity_retry, n}, %{turn: %{n: n, capacity_timer: timer}} = state)
       when timer != nil do
-    state = %{state | turn: %{state.turn | capacity_timer: nil, capacity_held: false}}
+    turn = %{state.turn | capacity_timer: nil, capacity_held: false, held_reason: nil}
+    state = %{state | turn: turn}
     on_node(state, :resume, [])
     {:noreply, state |> ask_model(state.turn.nudge) |> drain()}
   end
@@ -213,7 +294,7 @@ defmodule CosmoHost.Agent.Session do
 
   defp idle?(state) do
     state.turn == nil and state.queue == [] and state.stall == nil and
-      state.compaction == nil and :queue.is_empty(state.actions)
+      state.compaction == nil and state.prep == nil and :queue.is_empty(state.actions)
   end
 
   defp idle_stop_ms, do: Application.get_env(:cosmo_host, :agent_idle_stop_ms, @idle_stop_ms)
@@ -229,6 +310,10 @@ defmodule CosmoHost.Agent.Session do
     session = Enum.find(records, %{}, &(&1["kind"] == "session"))
     started = records |> Enum.filter(&(&1["kind"] == "turn_start")) |> List.last()
     ended = records |> Enum.filter(&(&1["kind"] == "turn_end")) |> List.last()
+    turn = (started && started["turn"]) || 0
+
+    facts = %{mode: "execute", plan: [], questions: [], usage: @no_tokens, effort: nil}
+    facts = Enum.reduce(records, facts, &apply_meta(&2, &1))
 
     %{
       "id" => id,
@@ -238,10 +323,17 @@ defmodule CosmoHost.Agent.Session do
       "depth" => session["depth"] || 0,
       "parent" => session["parent"],
       "state" => if(CosmoHost.Agent.Reviver.unfinished?(records), do: "held", else: "idle"),
-      "turn" => (started && started["turn"]) || 0,
+      "turn" => turn,
       "pending_approvals" => [],
       "last_reason" => ended && ended["reason"],
-      "node_id" => started && started["node_id"]
+      "node_id" => started && started["node_id"],
+      "mode" => facts.mode,
+      "plan" => facts.plan,
+      "questions" => facts.questions,
+      "effort" => facts.effort,
+      "usage" => %{"turn" => turn_usage(records, turn), "session" => facts.usage},
+      "held_reason" => nil,
+      "planning" => false
     }
   end
 
@@ -251,7 +343,7 @@ defmodule CosmoHost.Agent.Session do
   defp new_state(id, opts, records) do
     stored = Enum.find(records, %{}, &(&1["kind"] == "session"))
 
-    %{
+    state = %{
       id: id,
       title: stored["title"] || opts[:title] || "session " <> id,
       owner: stored["owner"] || opts[:owner] || "operator",
@@ -260,6 +352,18 @@ defmodule CosmoHost.Agent.Session do
       parent: stored["parent"] || opts[:parent],
       max_model_calls:
         stored["max_model_calls"] || opts[:max_model_calls] || @default_max_model_calls,
+      fixed_calls: fixed_calls?(stored, opts),
+      budgets: own_budgets(stored, opts),
+      hooks: opts[:hooks] || Hooks.configured(),
+      preparation:
+        opts[:preparation] ||
+          Application.get_env(:cosmo_host, :agent_preparation, Preparation),
+      prep: nil,
+      mode: "execute",
+      plan: [],
+      questions: [],
+      usage: @no_tokens,
+      effort: nil,
       provider: Keyword.fetch!(opts, :provider),
       tools: grant_filter(stored, Keyword.fetch!(opts, :tools)),
       journal: Keyword.fetch!(opts, :journal),
@@ -281,6 +385,30 @@ defmodule CosmoHost.Agent.Session do
       compact_floor: 0,
       active_at: monotonic()
     }
+
+    Enum.reduce(records, state, &apply_meta(&2, &1))
+  end
+
+  # A record from before `fixed_calls` was stored: any limit but the default
+  # was asked for.
+  defp fixed_calls?(stored, opts) when stored == %{},
+    do: Keyword.has_key?(opts, :max_model_calls)
+
+  defp fixed_calls?(stored, _opts) do
+    Map.get(
+      stored,
+      "fixed_calls",
+      stored["max_model_calls"] not in [nil, @default_max_model_calls]
+    )
+  end
+
+  # The limits this session was opened with; the configured ones apply beside them.
+  defp own_budgets(stored, opts) do
+    for key <- @budget_keys,
+        limit = (stored["budgets"] || %{})[Atom.to_string(key)] || opts[key],
+        is_integer(limit),
+        into: %{},
+        do: {key, limit}
   end
 
   defp grant_filter(%{"tools" => names}, tools) when is_list(names),
@@ -306,13 +434,16 @@ defmodule CosmoHost.Agent.Session do
       "depth" => state.depth,
       "parent" => state.parent,
       "max_model_calls" => state.max_model_calls,
+      "fixed_calls" => state.fixed_calls,
+      "budgets" => state.budgets,
       "tools" => Enum.map(state.tools, & &1.name),
       "decisions" => Map.new(state.tools, &{&1.name, &1.decision})
     }
 
-    {stamped, state} = stamp(state, [entry])
-
-    with :ok <- state.journal.append(state.id, stamped), do: {:ok, commit(state, stamped)}
+    case record(state, [entry]) do
+      {:ok, state} -> {:ok, state}
+      {error, _state} -> error
+    end
   end
 
   defp register(_state, [], _new), do: {:error, :not_found}
@@ -324,24 +455,60 @@ defmodule CosmoHost.Agent.Session do
     admitted =
       for %{"kind" => "input", "id" => id} <- records, into: MapSet.new(), do: id
 
+    prepared =
+      for %{"kind" => "prepared", "id" => id, "content" => content} <- records,
+          into: %{},
+          do: {id, content}
+
     queued =
       for %{"kind" => "queued", "id" => id} = record <- records,
           not MapSet.member?(admitted, id),
-          do: record
+          do: queue_item(record)
 
-    state = %{state | queue: Enum.map(queued, &queue_item/1)}
+    # Planning does not survive a restart: the input starts without its plan.
+    {queue, unplanned} =
+      Enum.map_reduce(queued, [], fn %{"id" => id} = item, unplanned ->
+        cond do
+          content = prepared[id] ->
+            {%{item | "content" => content, "prepare" => false}, unplanned}
 
+          item["prepare"] ->
+            note = "the host restarted while planning"
+            content = without_plan(item["content"], note)
+            entry = %{"kind" => "prepared", "id" => id, "content" => content, "note" => note}
+            {%{item | "content" => content, "prepare" => false}, [entry | unplanned]}
+
+          true ->
+            {item, unplanned}
+        end
+      end)
+
+    state = recover_turn(%{state | queue: queue}, records)
+
+    case Enum.reverse(unplanned) do
+      [] -> state
+      entries -> push_front(state, [{:persist, entries}])
+    end
+  end
+
+  defp recover_turn(state, records) do
     case records |> Enum.filter(&(&1["kind"] == "turn_start")) |> List.last() do
       nil ->
         push(state, :maybe_start)
 
-      %{"turn" => n, "node_id" => node_id} ->
+      %{"turn" => n, "node_id" => node_id} = start ->
         turn_records = Enum.filter(records, &(&1["turn"] == n))
         state = %{state | turn_no: n, node_id: node_id}
 
         case Enum.find(turn_records, &(&1["kind"] == "turn_end")) do
           nil ->
-            resume_turn(%{state | turn: new_turn(state.id, n, node_id)}, turn_records)
+            turn = %{
+              new_turn(state.id, n, node_id)
+              | effort: start["effort"],
+                span: span_start(:turn, span_meta(state, n))
+            }
+
+            resume_turn(%{state | turn: turn}, turn_records)
 
           ended ->
             state = %{state | last_reason: ended["reason"]}
@@ -356,7 +523,7 @@ defmodule CosmoHost.Agent.Session do
 
   # A refused turn admits nothing and would be refused again at once: it
   # waits for the next submit.
-  defp starts_next?(state, reason), do: state.queue != [] and reason != "kernel_refused"
+  defp starts_next?(state, reason), do: ready(state.queue) != [] and reason != "kernel_refused"
 
   # The last turn has no end: a new kernel is told what was left without a result.
   defp resume_turn(state, records) do
@@ -364,7 +531,57 @@ defmodule CosmoHost.Agent.Session do
     _ = state.graph.resume(state.turn.node_id)
     history = Enum.filter(records, &(&1["kind"] in @history))
     cancelled? = Enum.any?(records, &(&1["kind"] == "cancel"))
+    waiting = unsettled_approvals(records)
 
+    # The questions died with the old process; their calls are reported as not run.
+    if waiting != [], do: state.graph.answer_gate(state.turn.node_id, "reject")
+
+    notes = if cancelled?, do: [], else: approval_notes(state, records, waiting)
+    state = resume_history(state, records, history, cancelled?)
+
+    case notes do
+      [] -> state
+      notes -> push_front(state, [{:persist, notes}])
+    end
+  end
+
+  # Approval records whose call was neither started nor given a result.
+  defp unsettled_approvals(records) do
+    settled =
+      for %{"kind" => kind, "id" => id} <- records,
+          kind in ["started", "tool_result"],
+          into: MapSet.new(),
+          do: id
+
+    for(
+      %{"kind" => "approval", "id" => id} = asked <- records,
+      not MapSet.member?(settled, id),
+      do: asked
+    )
+    |> Enum.uniq_by(& &1["id"])
+  end
+
+  # One input per call the operator never answered, so that the model can ask again.
+  defp approval_notes(state, records, waiting) do
+    answered =
+      for %{"kind" => "approval_answer", "id" => id} <- records, into: MapSet.new(), do: id
+
+    noted = for %{"kind" => "queued", "id" => id} <- state.records, into: MapSet.new(), do: id
+
+    for %{"id" => id, "name" => name, "args" => args} <- waiting,
+        not MapSet.member?(answered, id),
+        note_id = Frame.name("in-approval-" <> id, "in-approval"),
+        not MapSet.member?(noted, note_id) do
+      content =
+        "The call `#{name} #{Jason.encode!(args)}` was awaiting approval when the host " <>
+          "restarted. It was not run; call it again if it is still needed " <>
+          "(the new call asks the operator again)."
+
+      queued(note_id, "continuation", "runtime", content)
+    end
+  end
+
+  defp resume_history(state, records, history, cancelled?) do
     case List.last(history) do
       # The kernel had decided to end: the note is its last word.
       %{"kind" => "note", "reason" => reason} ->
@@ -396,18 +613,12 @@ defmodule CosmoHost.Agent.Session do
       {since, [%{"calls" => calls} | _]} when is_list(calls) ->
         done = for %{"kind" => "tool_result", "id" => id} <- since, into: MapSet.new(), do: id
         started = for %{"kind" => "started", "id" => id} <- since, into: MapSet.new(), do: id
-        asked = for %{"kind" => "approval", "id" => id} <- since, into: MapSet.new(), do: id
         outcomes = for %{"kind" => "outcome"} = o <- since, into: %{}, do: {o["id"], o}
 
         left =
           calls
           |> Enum.uniq_by(& &1["id"])
           |> Enum.reject(&MapSet.member?(done, &1["id"]))
-
-        # The question died with the old process; the call is reported as not run.
-        if Enum.any?(left, &MapSet.member?(asked, &1["id"])) do
-          _ = state.graph.answer_gate(state.turn.node_id, "reject")
-        end
 
         unfinished =
           Enum.map(left, fn %{"id" => id, "name" => name} ->
@@ -447,13 +658,55 @@ defmodule CosmoHost.Agent.Session do
     end
   end
 
-  defp act(:maybe_start, %{turn: nil, queue: [_ | _]} = state) do
-    n = state.turn_no + 1
-    state = %{state | turn: new_turn(state.id, n, nil), turn_no: n, outcomes: %{}}
-    push_front(state, [:open_node])
+  defp act(:maybe_start, %{turn: nil} = state) do
+    case ready(state.queue) do
+      [] ->
+        state
+
+      items ->
+        n = state.turn_no + 1
+
+        turn = %{
+          new_turn(state.id, n, nil)
+          | effort: effort(state, items),
+            span: span_start(:turn, span_meta(state, n))
+        }
+
+        push_front(%{state | turn: turn, turn_no: n, outcomes: %{}}, [:open_node])
+    end
   end
 
   defp act(:maybe_start, state), do: state
+
+  defp act(:prepare, %{prep: nil} = state) do
+    case Enum.find(state.queue, & &1["prepare"]) do
+      nil ->
+        state
+
+      %{"id" => id, "content" => content} ->
+        turn = if state.turn, do: state.turn_no, else: state.turn_no + 1
+        opts = [session_id: state.id, turn: turn]
+
+        task =
+          Task.Supervisor.async_nolink(
+            CosmoHost.Agent.TaskSupervisor,
+            state.preparation,
+            :run,
+            [content, state.provider, opts]
+          )
+
+        limit = Preparation.timeout_ms() + @prepare_margin_ms
+        timer = Process.send_after(self(), {:prepare_timeout, task.ref}, limit)
+        notify(state, "planning", %{"input_id" => id})
+        %{state | prep: %{ref: task.ref, pid: task.pid, id: id, timer: timer}}
+    end
+  end
+
+  # What a finished preparation held back goes on.
+  defp act(:release, %{turn: nil} = state), do: act(:maybe_start, state)
+
+  defp act(:release, state),
+    do: Enum.reduce(ready(state.queue), state, &push(&2, {:input, &1["id"]}))
 
   defp act(:open_node, %{turn: %{n: n}} = state) do
     case state.graph.open_turn(state.id, n, state.title, state.owner) do
@@ -461,10 +714,8 @@ defmodule CosmoHost.Agent.Session do
         state = recovered(state)
         state = %{state | turn: %{state.turn | node_id: node_id}, node_id: node_id}
 
-        push_front(state, [
-          {:persist, [%{"kind" => "turn_start", "node_id" => node_id}]},
-          {:open_kernel, [], false}
-        ])
+        start = %{"kind" => "turn_start", "node_id" => node_id, "effort" => state.turn.effort}
+        push_front(state, [{:persist, [start]}, {:open_kernel, [], false}])
 
       {:error, reason} ->
         stall(state, :open_node, "graph unavailable: " <> describe(reason))
@@ -474,9 +725,15 @@ defmodule CosmoHost.Agent.Session do
   defp act({:persist, entries}, state) do
     {stamped, state} = stamp(state, entries)
 
-    case state.journal.append(state.id, stamped) do
+    case append(state, stamped) do
       :ok ->
-        state |> recovered() |> commit(stamped)
+        state = state |> recovered() |> commit(stamped)
+
+        stamped
+        |> Enum.filter(&(&1["kind"] in @announced))
+        |> Enum.each(&notify(state, &1["kind"], %{}))
+
+        state
 
       {:error, reason} ->
         stall(state, {:persist, stamped}, "journal unavailable: " <> describe(reason))
@@ -484,12 +741,13 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp act({:open_kernel, unfinished, resume}, %{turn: %{}} = state) do
-    queued = Enum.take(state.queue, @max_queued)
+    queued = Enum.take(ready(state.queue), @max_queued)
     fields = [:name, :class, :decision, :interruptible, :ends_turn, :required]
 
     body = %{
       "tools" => Enum.map(state.tools, &Map.take(&1, fields)),
-      "max_model_calls" => state.max_model_calls,
+      "hooks" => Hooks.points(state.hooks),
+      "max_model_calls" => max_model_calls(state),
       "unfinished" => unfinished,
       "queued" => Enum.map(queued, &Map.take(&1, ["id", "lane", "source"])),
       "resume" => resume
@@ -524,11 +782,11 @@ defmodule CosmoHost.Agent.Session do
 
   defp act({:input, input_id}, %{turn: %{kernel: kernel, sent: sent}} = state)
        when kernel != nil do
-    item = Enum.find(state.queue, &(&1["id"] == input_id))
+    item = Enum.find(ready(state.queue), &(&1["id"] == input_id))
 
     if item && not MapSet.member?(sent, input_id) do
       state = %{state | turn: %{state.turn | sent: MapSet.put(sent, input_id)}}
-      feed(state, "input", item)
+      feed(state, "input", Map.take(item, ["id", "lane", "source", "content"]))
     else
       state
     end
@@ -565,6 +823,7 @@ defmodule CosmoHost.Agent.Session do
     end
 
     announce(state, n, reason, completed)
+    span_stop(state.turn.span, %{reason: reason, outcome: reason})
     state = compact(%{state | turn: nil, last_reason: reason, outcomes: %{}})
     if starts_next?(state, reason), do: push(state, :maybe_start), else: state
   end
@@ -682,6 +941,7 @@ defmodule CosmoHost.Agent.Session do
 
       {ref, task} ->
         stop_task(ref, task)
+        span_stop(task.span, %{ok: false, outcome: "interrupted"})
         state = %{state | turn: %{state.turn | tasks: Map.delete(state.turn.tasks, ref)}}
         finish_call(state, id, false, "interrupted: new input arrived")
     end
@@ -691,7 +951,76 @@ defmodule CosmoHost.Agent.Session do
     if state.turn.cancelled do
       state
     else
-      push_front(state, [{:persist, [%{"kind" => "approval", "id" => id}]}, {:ask, call}])
+      call =
+        case state.turn.reasons do
+          %{^id => reason} -> Map.put(call, "reason", reason)
+          _ -> call
+        end
+
+      ask(state, call)
+    end
+  end
+
+  # The kernel hears the cancel next and ends the turn from the hook it waits on.
+  defp effect("hook.invoke", _body, %{turn: %{cancelled: true}} = state), do: state
+
+  defp effect("hook.invoke", %{"point" => "before_model"}, state) do
+    case Hooks.before_model(state.hooks, context(state)) do
+      :cont ->
+        hook_result(state, %{"stop" => false})
+
+      {:stop, reason} ->
+        hook_result(%{state | turn: %{state.turn | error: reason}}, %{"stop" => true})
+    end
+  end
+
+  # The kernel asks after every step; only a reply without calls would end the
+  # turn, so only then may a guard send the model back.
+  defp effect("hook.invoke", %{"point" => "stop"}, state) do
+    with true <- stopping?(state),
+         {:continue, note, guard} when length(state.queue) < @max_queued <-
+           Hooks.stop(state.hooks, context(state)) do
+      id = new_id("in-nudge-")
+      entry = Map.put(queued(id, "continuation", "runtime", note), "guard", guard)
+
+      push_front(state, [
+        {:persist, [entry]},
+        {:input, id},
+        {:event, "hook.result", %{"stop" => false}}
+      ])
+    else
+      _ -> hook_result(state, %{"stop" => false})
+    end
+  end
+
+  defp effect("hook.invoke", %{"point" => "before_tool"} = body, state) do
+    %{"id" => id, "name" => name, "args" => args} = body
+    tool = Tools.lookup(state.tools, name)
+    call = %{id: id, name: name, args: args, class: tool && tool.class}
+
+    case Hooks.before_tool(state.hooks, call, context(state)) do
+      {:allow, new_args} ->
+        hook_result(state, verdict(args, new_args))
+
+      {:deny, reason} ->
+        state |> denied(id, reason) |> hook_result(%{"stop" => true})
+
+      {:ask, reason, new_args} ->
+        if tool && tool.decision == "allow" do
+          ask(state, %{
+            "id" => id,
+            "name" => name,
+            "args" => new_args,
+            "reason" => reason,
+            "hook" => true,
+            "rewritten" => new_args != args
+          })
+        else
+          # The kernel asks, or refuses, on its own; the reason goes with its question.
+          reasons = Map.put(state.turn.reasons, id, reason)
+          state = %{state | turn: %{state.turn | reasons: reasons}}
+          hook_result(state, verdict(args, new_args))
+        end
     end
   end
 
@@ -735,12 +1064,18 @@ defmodule CosmoHost.Agent.Session do
     do: %{"kind" => "assistant", "text" => state.turn.reply_text, "calls" => calls}
 
   defp row(%{"row" => "result", "id" => id, "name" => name, "status" => status} = row, state) do
+    content =
+      case {row["why"], state.turn.denials} do
+        {"denied", %{^id => reason}} -> "not executed: denied — " <> reason
+        {why, _} -> result_content(status, why, state.outcomes[id])
+      end
+
     entry = %{
       "kind" => "tool_result",
       "id" => id,
       "name" => name,
       "status" => status,
-      "content" => result_content(status, row["why"], state.outcomes[id])
+      "content" => content
     }
 
     if row["why"], do: Map.put(entry, "why", row["why"]), else: entry
@@ -763,20 +1098,172 @@ defmodule CosmoHost.Agent.Session do
   defp result_content(status, _why, _output), do: status <> ": the output was not recorded"
 
   # ------------------------------------------------------------------
+  # Hooks and approvals
+
+  defp context(state) do
+    n = state.turn.n
+    turn_records = state.records |> Enum.take_while(&(&1["turn"] == n)) |> Enum.reverse()
+    configured = Map.new(Application.get_env(:cosmo_host, :agent_budgets) || [])
+
+    %{
+      session_id: state.id,
+      turn: n,
+      kind: state.kind,
+      depth: state.depth,
+      mode: state.mode,
+      turn_records: turn_records,
+      usage: %{"turn" => turn_usage(turn_records, n), "session" => state.usage},
+      plan: state.plan,
+      nudged: for(%{"guard" => guard} <- turn_records, into: MapSet.new(), do: guard),
+      tools: state.tools,
+      budgets: Map.merge(configured, state.budgets),
+      elapsed_ms: elapsed_ms(turn_records)
+    }
+  end
+
+  defp elapsed_ms(turn_records) do
+    with %{"at" => at} <- Enum.find(turn_records, &(&1["kind"] == "turn_start")),
+         {:ok, started, _} <- DateTime.from_iso8601(at) do
+      max(DateTime.diff(DateTime.utc_now(), started, :millisecond), 0)
+    else
+      _ -> 0
+    end
+  end
+
+  defp hook_result(state, body), do: push_front(state, [{:event, "hook.result", body}])
+
+  defp stopping?(%{turn: %{n: n}, records: records}) do
+    case Enum.find(records, &(&1["kind"] == "assistant" and &1["turn"] == n)) do
+      %{"calls" => [_ | _]} -> false
+      _ -> true
+    end
+  end
+
+  defp verdict(args, args), do: %{"stop" => false}
+  defp verdict(_args, rewritten), do: %{"stop" => false, "args" => rewritten}
+
+  defp denied(state, id, reason),
+    do: %{state | turn: %{state.turn | denials: Map.put(state.turn.denials, id, reason)}}
+
+  # Durable before the operator sees it, so that a restart can say what was waiting.
+  defp ask(state, call) do
+    asked = Map.merge(%{"kind" => "approval"}, Map.take(call, ["id", "name", "args", "hook"]))
+    push_front(state, [{:persist, [asked]}, {:ask, call}])
+  end
+
+  defp answer_kernel(state, %{"id" => id} = call, approved) do
+    state =
+      if approved do
+        state
+      else
+        why = if call["reason"], do: ": " <> call["reason"], else: ""
+        denied(state, id, "the operator rejected it" <> why)
+      end
+
+    case call do
+      %{"hook" => true, "args" => args, "rewritten" => rewritten} ->
+        body = %{"stop" => not approved}
+        body = if rewritten, do: Map.put(body, "args", args), else: body
+        push(state, {:event, "hook.result", body})
+
+      _ ->
+        push(state, {:event, "approval.answer", %{"id" => id, "approved" => approved}})
+    end
+  end
+
+  # ------------------------------------------------------------------
+  # Inputs and their preparation
+
+  defp queued(id, lane, source, content) do
+    %{
+      "kind" => "queued",
+      "id" => id,
+      "lane" => lane,
+      "source" => source,
+      "content" => Frame.cap_input(content)
+    }
+  end
+
+  defp submitted(state, input_id) do
+    action = if state.turn, do: {:input, input_id}, else: :maybe_start
+    state |> push(action) |> push(:prepare)
+  end
+
+  # The inputs a turn may take now. While one is being planned, the operator's
+  # later follow-ups wait behind it; steering and the runtime's do not.
+  defp ready(queue) do
+    {before, held} = Enum.split_while(queue, &(!&1["prepare"]))
+
+    before ++
+      Enum.filter(held, fn item ->
+        !item["prepare"] and
+          (item["source"] == "runtime" or item["lane"] in ["steering", "aside"])
+      end)
+  end
+
+  defp prepared(%{prep: %{id: id}} = state, content, note) do
+    content =
+      content ||
+        without_plan(Enum.find(state.queue, &(&1["id"] == id))["content"], note)
+
+    entry = %{"kind" => "prepared", "id" => id, "content" => Frame.cap_input(content)}
+    entry = if note, do: Map.put(entry, "note", note), else: entry
+
+    %{state | prep: nil}
+    |> push({:persist, [entry]})
+    |> push(:release)
+    |> push(:prepare)
+  end
+
+  defp without_plan(content, note), do: content <> "\n\n[no plan: " <> note <> "]"
+
+  defp max_model_calls(%{fixed_calls: false, turn: %{effort: effort}}) when effort != nil,
+    do: Effort.budget(Map.fetch!(@efforts, effort))
+
+  defp max_model_calls(state), do: state.max_model_calls
+
+  # The broadest of the operator's requests sets the turn's budget, else of
+  # whatever the turn starts with.
+  defp effort(%{fixed_calls: true}, _items), do: nil
+
+  defp effort(_state, items) do
+    asked =
+      case Enum.filter(items, &(&1["source"] == "operator")) do
+        [] -> items
+        operator -> operator
+      end
+
+    asked
+    |> Enum.map(&Effort.classify(&1["original"]))
+    |> Enum.max_by(&Effort.budget/1)
+    |> Atom.to_string()
+  end
+
+  # ------------------------------------------------------------------
   # The model
 
   defp ask_model(state, nudge) do
     ref = make_ref()
+    messages = state.records |> Enum.reverse() |> Compaction.messages()
 
     request = %{
       session_id: state.id,
       turn: state.turn.n,
-      messages: state.records |> Enum.reverse() |> Compaction.messages(),
+      messages: messages,
       tools: state.tools,
-      nudge: nudge
+      nudge: nudge,
+      mode: state.mode
     }
 
-    state = %{state | turn: %{state.turn | model_ref: ref, nudge: nudge}}
+    turn = %{
+      state.turn
+      | model_ref: ref,
+        nudge: nudge,
+        request_bytes: Compaction.size(messages),
+        model_span: span_start(:model, span_meta(state, state.turn.n))
+    }
+
+    state = %{state | turn: turn}
 
     result =
       try do
@@ -833,14 +1320,15 @@ defmodule CosmoHost.Agent.Session do
   defp compact(state), do: state
 
   # A lost summary costs nothing but the next attempt; it never holds the session.
-  defp compacted(state, plan, {:ok, %{text: text}}) when is_binary(text) and text != "" do
-    {stamped, next} = stamp(state, [Compaction.record(plan, text)])
+  defp compacted(state, plan, {:ok, %{text: text} = response})
+       when is_binary(text) and text != "" do
+    usage = usage_record(response, byte_size(plan.prompt), byte_size(text))
 
-    case state.journal.append(state.id, stamped) do
-      :ok ->
-        commit(%{next | compact_floor: 0}, stamped)
+    case record(state, [Compaction.record(plan, text), usage]) do
+      {:ok, state} ->
+        %{state | compact_floor: 0}
 
-      {:error, reason} ->
+      {{:error, reason}, state} ->
         Logger.warning("agent #{state.id}: summary not stored: #{describe(reason)}")
         state
     end
@@ -855,11 +1343,14 @@ defmodule CosmoHost.Agent.Session do
   defp model_replied(state, response) do
     text = if is_binary(response.text), do: Frame.cap_input(response.text), else: ""
 
+    state = end_model_span(state, "ok")
+
+    # A call that was only asked about holds its id too.
     used =
-      for %{"kind" => "assistant", "calls" => earlier} <- state.records,
-          call <- earlier,
+      for record <- state.records,
+          id <- call_ids(record),
           into: MapSet.new(),
-          do: call["id"]
+          do: id
 
     {calls, _used} =
       response.calls
@@ -884,9 +1375,53 @@ defmodule CosmoHost.Agent.Session do
         _ -> body
       end
 
-    state = %{state | turn: %{state.turn | reply_text: text, attempt: 0}}
-    push(state, {:event, "model.done", body})
+    usage =
+      usage_record(
+        response,
+        state.turn.request_bytes,
+        byte_size(text) + byte_size(Jason.encode!(calls))
+      )
+
+    state = %{state | turn: %{state.turn | reply_text: text, attempt: 0, outage_since: nil}}
+
+    state
+    |> push({:persist, [usage]})
+    |> push({:event, "model.done", body})
   end
+
+  defp call_ids(%{"kind" => "assistant", "calls" => calls}), do: Enum.map(calls, & &1["id"])
+  defp call_ids(%{"kind" => "approval", "id" => id}), do: [id]
+  defp call_ids(_record), do: []
+
+  # The provider's count, else about a token for every four bytes.
+  defp usage_record(response, request_bytes, reply_bytes) do
+    usage = Map.get(response, :usage) || %{}
+    input = usage[:input_tokens] || usage["input_tokens"]
+    output = usage[:output_tokens] || usage["output_tokens"]
+
+    if is_integer(input) and is_integer(output) do
+      %{"kind" => "usage", "input" => input, "output" => output, "estimated" => false}
+    else
+      %{
+        "kind" => "usage",
+        "input" => div(request_bytes, 4),
+        "output" => div(reply_bytes, 4),
+        "estimated" => true
+      }
+    end
+  end
+
+  defp turn_usage(records, turn) do
+    for %{"kind" => "usage", "turn" => ^turn} = used <- records, reduce: @no_tokens do
+      total -> add_tokens(total, used)
+    end
+  end
+
+  defp add_tokens(total, used),
+    do: %{
+      "input" => total["input"] + used["input"],
+      "output" => total["output"] + used["output"]
+    }
 
   # Call ids are unique in the session: a provider may reuse them on a later
   # reply, and an approval must only ever reach the call it was asked about.
@@ -900,7 +1435,38 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp model_failed(state, {:capacity, message}) do
-    reason = "provider capacity: " <> Frame.cap_input(to_string(message))
+    state
+    |> end_model_span("capacity")
+    |> park("provider capacity: " <> Frame.cap_input(to_string(message)))
+  end
+
+  # An outage is waited out like capacity, but not for ever.
+  defp model_failed(state, reason) do
+    state = end_model_span(state, "error")
+    now = monotonic()
+    since = state.turn.outage_since || now
+    longest = Application.get_env(:cosmo_host, :agent_outage_max_ms, @outage_max_ms)
+
+    if transient?(reason) and now - since + delay(state, state.turn.attempt) <= longest do
+      state = %{state | turn: %{state.turn | outage_since: since}}
+      park(state, "provider unavailable: " <> describe(reason))
+    else
+      message = describe(reason)
+      state = %{state | turn: %{state.turn | error: message}}
+      push(state, {:event, "model.error", %{"message" => message}})
+    end
+  end
+
+  defp transient?(reason) when reason in [:timeout, :unavailable], do: true
+  defp transient?({kind, _}) when kind in [:timeout, :unavailable], do: true
+  defp transient?({:submit_failed, :transport}), do: true
+
+  defp transient?({kind, status}) when kind in [:submit_failed, :http_error],
+    do: is_integer(status) and status >= 500
+
+  defp transient?(_reason), do: false
+
+  defp park(state, reason) do
     attempt = state.turn.attempt
 
     # Hold on every capacity failure that follows a resume, not only the
@@ -917,13 +1483,9 @@ defmodule CosmoHost.Agent.Session do
 
     n = state.turn.n
     timer = Process.send_after(self(), {:capacity_retry, n}, delay(state, attempt))
-    %{state | turn: %{state.turn | capacity_timer: timer, attempt: attempt + 1}}
-  end
 
-  defp model_failed(state, reason) do
-    message = describe(reason)
-    state = %{state | turn: %{state.turn | error: message}}
-    push(state, {:event, "model.error", %{"message" => message}})
+    turn = %{state.turn | capacity_timer: timer, attempt: attempt + 1, held_reason: reason}
+    %{state | turn: turn}
   end
 
   defp stop_capacity_hold(%{turn: %{capacity_timer: nil}} = state), do: state
@@ -931,7 +1493,8 @@ defmodule CosmoHost.Agent.Session do
   defp stop_capacity_hold(state) do
     Process.cancel_timer(state.turn.capacity_timer)
     on_node(state, :resume, [])
-    %{state | turn: %{state.turn | capacity_timer: nil, capacity_held: false}}
+    turn = %{state.turn | capacity_timer: nil, capacity_held: false, held_reason: nil}
+    %{state | turn: turn}
   end
 
   # ------------------------------------------------------------------
@@ -947,6 +1510,8 @@ defmodule CosmoHost.Agent.Session do
       tools: state.tools
     }
 
+    span = span_start(:tool, Map.put(span_meta(state, state.turn.n), :name, name))
+
     task =
       Task.Supervisor.async_nolink(CosmoHost.Agent.TaskSupervisor, Tools, :run, [
         Tools.lookup(state.tools, name),
@@ -955,7 +1520,7 @@ defmodule CosmoHost.Agent.Session do
         self()
       ])
 
-    tasks = Map.put(state.turn.tasks, task.ref, %{id: id, pid: task.pid})
+    tasks = Map.put(state.turn.tasks, task.ref, %{id: id, pid: task.pid, span: span})
     %{state | turn: %{state.turn | tasks: tasks}}
   end
 
@@ -974,17 +1539,90 @@ defmodule CosmoHost.Agent.Session do
   end
 
   defp stop_tasks(state) do
-    Enum.each(state.turn.tasks, fn {ref, task} -> stop_task(ref, task) end)
+    Enum.each(state.turn.tasks, fn {ref, task} ->
+      stop_task(ref, task)
+      span_stop(task.span, %{ok: false, outcome: "cancelled"})
+    end)
+
     %{state | turn: %{state.turn | tasks: %{}}}
   end
 
   # The provider task Muse runs (if any) is not in `tasks`; without this a
   # cancelled turn keeps its in-flight slot and polls until the window ends.
-  defp stop_model_task(%{turn: %{model_pid: nil}} = state), do: state
-
   defp stop_model_task(state) do
-    _ = Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, state.turn.model_pid)
+    state = end_model_span(state, "cancelled")
+
+    if state.turn.model_pid,
+      do: Task.Supervisor.terminate_child(CosmoHost.Agent.TaskSupervisor, state.turn.model_pid)
+
     %{state | turn: %{state.turn | model_pid: nil}}
+  end
+
+  # ------------------------------------------------------------------
+  # Tracing
+
+  defp span_meta(state, turn),
+    do: %{trace_id: "#{state.id}/#{turn}", session_id: state.id, turn: turn}
+
+  # Spans that end in another message, in the shape of `:telemetry.span/3`.
+  defp span_start(event, meta) do
+    started = System.monotonic_time()
+
+    :telemetry.execute(
+      [:cosmo, :agent, event, :start],
+      %{system_time: System.system_time(), monotonic_time: started},
+      meta
+    )
+
+    {event, started, meta}
+  end
+
+  defp span_stop(nil, _extra), do: :ok
+
+  defp span_stop({event, started, meta}, extra) do
+    now = System.monotonic_time()
+
+    :telemetry.execute(
+      [:cosmo, :agent, event, :stop],
+      %{duration: now - started, monotonic_time: now},
+      Map.merge(meta, extra)
+    )
+  end
+
+  defp end_model_span(state, outcome) do
+    span_stop(state.turn.model_span, %{outcome: outcome})
+    %{state | turn: %{state.turn | model_span: nil}}
+  end
+
+  defp append(state, entries) do
+    meta = Map.put(span_meta(state, state.turn_no), :name, List.first(entries)["kind"])
+
+    :telemetry.span([:cosmo, :agent, :journal], meta, fn ->
+      result = state.journal.append(state.id, entries)
+      outcome = if result == :ok, do: "ok", else: "error"
+      {result, Map.put(meta, :outcome, outcome)}
+    end)
+  end
+
+  # Writes made while answering a call, outside the action queue.
+  defp record(state, entries) do
+    {stamped, next} = stamp(state, entries)
+
+    case append(state, stamped) do
+      :ok -> {:ok, commit(next, stamped)}
+      {:error, _} = error -> {error, state}
+    end
+  end
+
+  defp reply_recorded(state, %{"kind" => kind} = entry) do
+    case record(state, [entry]) do
+      {:ok, state} ->
+        notify(state, kind, %{})
+        {:reply, :ok, state}
+
+      {error, state} ->
+        {:reply, error, state}
+    end
   end
 
   # ------------------------------------------------------------------
@@ -1068,7 +1706,15 @@ defmodule CosmoHost.Agent.Session do
       gated: false,
       tasks: %{},
       cancelled: false,
-      error: nil
+      error: nil,
+      span: nil,
+      model_span: nil,
+      effort: nil,
+      request_bytes: 0,
+      outage_since: nil,
+      held_reason: nil,
+      denials: %{},
+      reasons: %{}
     }
   end
 
@@ -1108,6 +1754,16 @@ defmodule CosmoHost.Agent.Session do
   defp apply_entry(state, %{"kind" => "queued"} = entry),
     do: %{state | queue: state.queue ++ [queue_item(entry)]}
 
+  defp apply_entry(state, %{"kind" => "prepared", "id" => id, "content" => content}) do
+    queue =
+      Enum.map(state.queue, fn
+        %{"id" => ^id} = item -> %{item | "content" => content, "prepare" => false}
+        item -> item
+      end)
+
+    %{state | queue: queue}
+  end
+
   defp apply_entry(state, %{"kind" => "input", "id" => id}),
     do: %{state | queue: Enum.reject(state.queue, &(&1["id"] == id))}
 
@@ -1116,9 +1772,35 @@ defmodule CosmoHost.Agent.Session do
   defp apply_entry(state, %{"kind" => "outcome", "id" => id, "content" => content}),
     do: %{state | outcomes: Map.put(state.outcomes, id, content)}
 
-  defp apply_entry(state, _entry), do: state
+  defp apply_entry(state, entry), do: apply_meta(state, entry)
 
-  defp queue_item(entry), do: Map.take(entry, ["id", "lane", "source", "content"])
+  # What a running and a stopped session both report.
+  defp apply_meta(facts, %{"kind" => "mode", "mode" => mode}), do: %{facts | mode: mode}
+  defp apply_meta(facts, %{"kind" => "plan", "items" => items}), do: %{facts | plan: items}
+
+  defp apply_meta(facts, %{"kind" => "question"} = entry),
+    do: %{
+      facts
+      | questions: facts.questions ++ [Map.take(entry, ["id", "question", "choices"])]
+    }
+
+  defp apply_meta(facts, %{"kind" => "answer", "id" => id}),
+    do: %{facts | questions: Enum.reject(facts.questions, &(&1["id"] == id))}
+
+  defp apply_meta(facts, %{"kind" => "usage"} = used),
+    do: %{facts | usage: add_tokens(facts.usage, used)}
+
+  defp apply_meta(facts, %{"kind" => "turn_start"} = start),
+    do: %{facts | effort: start["effort"]}
+
+  defp apply_meta(facts, _entry), do: facts
+
+  # `original` is what was asked, before a plan is appended to `content`.
+  defp queue_item(entry) do
+    entry
+    |> Map.take(["id", "lane", "source", "content"])
+    |> Map.merge(%{"original" => entry["content"], "prepare" => entry["prepare"] == true})
+  end
 
   defp status(state) do
     turn = state.turn
@@ -1129,6 +1811,7 @@ defmodule CosmoHost.Agent.Session do
         turn != nil and turn.capacity_timer != nil -> "held"
         turn != nil and turn.pending != [] -> "awaiting_approval"
         turn != nil -> "running"
+        state.prep != nil -> "planning"
         state.queue != [] -> "held"
         true -> "idle"
       end
@@ -1143,12 +1826,28 @@ defmodule CosmoHost.Agent.Session do
       "state" => name,
       "turn" => state.turn_no,
       "pending_approvals" =>
-        if(turn, do: Enum.map(turn.pending, &Map.take(&1, ["id", "name", "args"])), else: []),
+        if(turn,
+          do: Enum.map(turn.pending, &Map.take(&1, ["id", "name", "args", "reason"])),
+          else: []
+        ),
       "queued" => length(state.queue),
       "last_reason" => state.last_reason,
-      "node_id" => state.node_id
+      "node_id" => state.node_id,
+      "mode" => state.mode,
+      "plan" => state.plan,
+      "questions" => state.questions,
+      "effort" => state.effort,
+      "usage" => %{
+        "turn" => turn_usage(state.records, state.turn_no),
+        "session" => state.usage
+      },
+      "held_reason" => turn && turn.held_reason,
+      "planning" => state.prep != nil
     }
   end
+
+  defp new_id(prefix),
+    do: prefix <> (:crypto.strong_rand_bytes(8) |> Base.encode16(case: :lower))
 
   defp notify(state, event, fields) do
     entry = %{

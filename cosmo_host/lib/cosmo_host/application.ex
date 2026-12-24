@@ -104,6 +104,8 @@ defmodule CosmoHost.Application do
       # supervised episode registry — episode open/close are host
       # operations with receipts, over the telemetry join.
       CosmoHost.Learning.Episodes,
+      # The newest spans of the agent engine, for the trace read.
+      CosmoHost.Tracing,
       # The agent engine: one supervised process per agent session.
       CosmoHost.Agent.Supervisor,
       # Start to serve requests, typically the last entry

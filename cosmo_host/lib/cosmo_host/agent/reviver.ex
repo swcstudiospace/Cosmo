@@ -25,7 +25,7 @@ defmodule CosmoHost.Agent.Reviver do
   def watch(session_id, opts) do
     opts =
       opts
-      |> Keyword.take([:provider, :journal, :graph, :tools, :backoff_ms])
+      |> Keyword.take([:provider, :journal, :graph, :tools, :backoff_ms, :hooks, :preparation])
       |> case do
         opts ->
           case Keyword.get(opts, :tools) do

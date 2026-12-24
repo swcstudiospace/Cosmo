@@ -127,6 +127,21 @@ defmodule CosmoHost.Connections.TransportTest do
     assert hd(summary["recent_ids"]) == "940570f9-9eae-4e29-9f48-5a3957b529cf"
   end
 
+  test "ultrathink: the full read never cuts a text result" do
+    text = String.duplicate("prompt ", 500)
+
+    body =
+      Jason.encode!(%{
+        jsonrpc: "2.0",
+        id: 1,
+        result: %{content: [%{type: "text", text: text}]}
+      })
+
+    assert {:ok, %{"text" => ^text}} = Ultrathink.parse_call_full("ultrathink_show", body)
+    assert {:ok, %{"text" => cut}} = Ultrathink.parse_call("ultrathink_show", body)
+    assert String.length(cut) == 1000
+  end
+
   test "ultrathink: falls back to the text form's stated count" do
     text = "Planning: client-driven.\nRecent sessions, newest first (5):\n```text\n- x\n```"
 

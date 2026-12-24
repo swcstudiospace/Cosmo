@@ -14,7 +14,7 @@ defmodule CosmoHostWeb.TelemetryLive do
 
   import CosmoHostWeb.ConsoleComponents
 
-  alias CosmoHost.Console
+  alias CosmoHost.{Console, Tracing}
 
   @refresh_ms 10_000
   @limit 50
@@ -38,6 +38,9 @@ defmodule CosmoHostWeb.TelemetryLive do
   end
 
   defp load(socket) do
+    spans = "" |> Tracing.recent() |> Enum.take(-@limit) |> Enum.reverse()
+    socket = assign(socket, :spans, spans)
+
     case Console.telemetry(@limit) do
       {:ok, rows} -> assign(socket, records: rows, error: nil)
       {:error, reason} -> assign(socket, records: [], error: reason)
@@ -88,9 +91,42 @@ defmodule CosmoHostWeb.TelemetryLive do
           </tr>
         </tbody>
       </table>
+
+      <div id="agent-trace">
+        <h2>Agent trace</h2>
+        <p class="cx-sub">The newest {@limit} agent engine spans held in memory.</p>
+        <p :if={@spans == []} class="cx-empty">No agent spans yet.</p>
+
+        <table :if={@spans != []} id="trace-spans" class="cx-table">
+          <thead>
+            <tr>
+              <th>at</th>
+              <th>trace</th>
+              <th>span</th>
+              <th>name</th>
+              <th>outcome</th>
+              <th>duration (ms)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={span <- @spans}>
+              <td class="cx-mono">{span["at"]}</td>
+              <td class="cx-mono">{span["trace_id"]}</td>
+              <td class="cx-mono">{span["span"]}</td>
+              <td class="cx-mono">{span["name"]}</td>
+              <td>{span_outcome(span)}</td>
+              <td class="cx-mono">{span["duration_us"] && div(span["duration_us"], 1000)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </section>
     """
   end
+
+  defp span_outcome(%{"event" => "exception"}), do: "exception"
+  defp span_outcome(%{"ok" => false}), do: "failed"
+  defp span_outcome(span), do: span["outcome"] || span["reason"] || "ok"
 
   defp outcome_class("ok"), do: "ok"
   defp outcome_class(outcome) when outcome in ["error", "failed", "GATE_REFUSAL"], do: "bad"

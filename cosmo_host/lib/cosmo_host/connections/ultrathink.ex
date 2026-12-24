@@ -124,7 +124,17 @@ defmodule CosmoHost.Connections.Ultrathink do
   server provides it, else a truncated text form — the server's own
   answer, labelled with the tool that produced it.
   """
-  def call_tool(name, arguments) when is_binary(name) and is_map(arguments) do
+  def call_tool(name, arguments) when is_binary(name) and is_map(arguments),
+    do: invoke(name, arguments, &parse_call/2)
+
+  @doc """
+  `call_tool/2` with the text form never cut: for planning prompts and plans,
+  which must arrive whole.
+  """
+  def call_tool_full(name, arguments) when is_binary(name) and is_map(arguments),
+    do: invoke(name, arguments, &parse_call_full/2)
+
+  defp invoke(name, arguments, parse) do
     payload =
       Jason.encode!(%{
         jsonrpc: "2.0",
@@ -134,7 +144,7 @@ defmodule CosmoHost.Connections.Ultrathink do
       })
 
     case post(payload) do
-      {:ok, out} -> parse_call(name, out)
+      {:ok, out} -> parse.(name, out)
       {:error, e} -> {:error, "#{name} exec exit #{e.exit}: #{e.output}"}
     end
   end
@@ -215,32 +225,41 @@ defmodule CosmoHost.Connections.Ultrathink do
   end
 
   @doc "Parse a generic tools/call response (pure). Prefers structured content."
-  def parse_call(name, body) do
+  def parse_call(name, body), do: parse_call(name, body, &String.slice(&1, 0, 1000))
+
+  @doc "`parse_call/2` keeping the whole text (pure)."
+  def parse_call_full(name, body), do: parse_call(name, body, & &1)
+
+  defp parse_call(name, body, cut) do
     with {:ok, rpc} <- decode_rpc(body),
          :ok <- check_rpc_error(rpc) do
-      summarise_call(name, rpc)
+      summarise_call(name, rpc, cut)
     end
   end
 
-  defp summarise_call(name, %{
-         "result" => %{"structuredContent" => %{"error" => error} = structured}
-       }) do
+  defp summarise_call(
+         name,
+         %{"result" => %{"structuredContent" => %{"error" => error} = structured}},
+         _cut
+       ) do
     {:error,
      "#{name}: tool error #{inspect(error)} — #{inspect(structured["errors"] || structured["detail"] || "")}"}
   end
 
-  defp summarise_call(name, %{"result" => %{"structuredContent" => structured}})
+  defp summarise_call(name, %{"result" => %{"structuredContent" => structured}}, _cut)
        when is_map(structured) do
     {:ok, Map.put(structured, "tool", name)}
   end
 
-  defp summarise_call(name, %{
-         "result" => %{"content" => [%{"type" => "text", "text" => text} | _]}
-       }) do
-    {:ok, %{"tool" => name, "text" => String.slice(text, 0, 1000)}}
+  defp summarise_call(
+         name,
+         %{"result" => %{"content" => [%{"type" => "text", "text" => text} | _]}},
+         cut
+       ) do
+    {:ok, %{"tool" => name, "text" => cut.(text)}}
   end
 
-  defp summarise_call(name, _other), do: {:error, "#{name}: unexpected result shape"}
+  defp summarise_call(name, _other, _cut), do: {:error, "#{name}: unexpected result shape"}
 
   @doc """
   Parse the `ultrathink_sessions` MCP response (plain JSON or

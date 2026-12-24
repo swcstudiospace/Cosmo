@@ -8,7 +8,13 @@ defmodule CosmoHost.Agent.Provider do
   stop (on cancel) returns `{:started, pid}` instead of `:ok`; the session
   terminates that pid when the turn is cancelled or ends.
   A `{:capacity, message}` reason means "try later": the engine holds the turn
-  and retries with backoff. Any other reason is a model error.
+  and retries with backoff. A transient failure (`:timeout`, `:unavailable`,
+  `{:submit_failed, :transport}` or a 5xx `{:submit_failed | :http_error, status}`)
+  is waited out the same way for at most `:agent_outage_max_ms`. Any other
+  reason is a model error.
+
+  A `purpose: :planning` request carries only `system` and `user` texts, which
+  go to the model as they are.
   """
 
   @type call :: %{id: String.t(), name: String.t(), args: map()}
@@ -23,11 +29,15 @@ defmodule CosmoHost.Agent.Provider do
         }
 
   @type request :: %{
-          session_id: String.t(),
-          turn: pos_integer(),
-          messages: [message()],
-          tools: [CosmoHost.Agent.Tools.tool()],
-          nudge: boolean()
+          required(:session_id) => String.t(),
+          required(:turn) => pos_integer(),
+          optional(:messages) => [message()],
+          optional(:tools) => [CosmoHost.Agent.Tools.tool()],
+          optional(:nudge) => boolean(),
+          optional(:mode) => String.t(),
+          optional(:purpose) => :summary | :planning,
+          optional(:system) => String.t(),
+          optional(:user) => String.t()
         }
 
   @type response :: %{
