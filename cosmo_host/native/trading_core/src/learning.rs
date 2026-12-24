@@ -73,12 +73,16 @@ pub enum EvidenceOrigin {
 
 /// The tag a provenance contributes to the lesson id: provenance
 /// is content, so flipping it breaks the id like any other edit.
-fn origin_tag(origin: EvidenceOrigin) -> &'static [u8] {
+fn origin_name(origin: EvidenceOrigin) -> &'static str {
     match origin {
-        EvidenceOrigin::Backtest => b"backtest",
-        EvidenceOrigin::PaperRun => b"paper_run",
-        EvidenceOrigin::ArchiveReplay => b"archive_replay",
+        EvidenceOrigin::Backtest => "backtest",
+        EvidenceOrigin::PaperRun => "paper_run",
+        EvidenceOrigin::ArchiveReplay => "archive_replay",
     }
+}
+
+fn origin_tag(origin: EvidenceOrigin) -> &'static [u8] {
+    origin_name(origin).as_bytes()
 }
 
 /// The evidence a lesson cites. All parts are mandatory: `run_id`
@@ -524,6 +528,16 @@ pub fn capture_from_backtest(result: &BacktestResult, keyring: &LessonKeyring) -
     )
 }
 
+/// Evidence retained for one run: its receipts, plus the origin
+/// the run was captured under. The origin lives with the evidence
+/// (fix round 4, F-33) so a lesson's claimed origin is checked
+/// against what the capturing run attested, not against itself.
+#[derive(Debug, Clone)]
+struct RetainedEvidence {
+    origin: EvidenceOrigin,
+    receipts: Vec<HaltReceipt>,
+}
+
 /// The in-crate lesson ledger. In-memory, insertion-ordered,
 /// deduplicated by lesson id. The ledger holds the
 /// [`LessonKeyring`] its lessons are minted and verified under —
@@ -542,11 +556,11 @@ pub struct LessonLedger {
     /// full TTL after the governor has re-admitted the scope.
     superseded: std::collections::BTreeSet<String>,
     /// Run evidence retained at capture: `(run_id, data_hash)` →
-    /// the run's halt receipts. The gate verifies against this —
-    /// a lesson whose run evidence was never retained cannot be
-    /// verified at gate time and fails the gate closed (see
-    /// [`lesson_gate`]).
-    evidence: std::collections::BTreeMap<(String, String), Vec<HaltReceipt>>,
+    /// the run's halt receipts and the origin the run was captured
+    /// under. The gate verifies against this — a lesson whose run
+    /// evidence was never retained cannot be verified at gate time
+    /// and fails the gate closed (see [`lesson_gate`]).
+    evidence: std::collections::BTreeMap<(String, String), RetainedEvidence>,
 }
 
 impl Default for LessonLedger {
@@ -676,18 +690,81 @@ impl LessonLedger {
         &self.keyring
     }
 
-    /// Retain one run's halt receipts as gate evidence.
-    /// [`LessonLedger::capture_into`] does this automatically for
-    /// every run it captures; flows that record lessons directly
-    /// (`record` / `record_all`) must retain the run's evidence
-    /// themselves, or the gate will refuse their lessons as
-    /// unverifiable — that asymmetry is deliberate: the gate never
-    /// blocks on trust.
-    pub fn retain_evidence(&mut self, run_id: &str, data_hash: &str, receipts: &[HaltReceipt]) {
-        self.evidence
-            .entry((run_id.to_string(), data_hash.to_string()))
-            .or_default()
-            .extend(receipts.iter().cloned());
+    /// Retain one run's halt receipts as gate evidence, attested
+    /// under `origin`. [`LessonLedger::capture_into`] does this
+    /// automatically for every run it captures; flows that record
+    /// lessons directly (`record` / `record_all`) must retain the
+    /// run's evidence themselves, or the gate will refuse their
+    /// lessons as unverifiable — that asymmetry is deliberate: the
+    /// gate never blocks on trust.
+    ///
+    /// Retention is conservative (fix round 4, F-34/F-40): exact
+    /// duplicates are deduplicated (re-capturing a run no longer
+    /// duplicates its evidence), and anything that would make the
+    /// bucket ambiguous is refused without mutating it — a receipt
+    /// whose `seq` already exists with different content, or an
+    /// attempt to retain a run under a different origin than it
+    /// was first retained under. Ambiguity is refused rather than
+    /// resolved because `verify_lesson` fails closed on same-seq
+    /// ambiguity by design (F-6): unauthenticated appends must not
+    /// be able to poison a genuine lesson's evidence into a
+    /// permanent refusal. Returns the number of receipts newly
+    /// retained.
+    pub fn retain_evidence(
+        &mut self,
+        run_id: &str,
+        data_hash: &str,
+        origin: EvidenceOrigin,
+        receipts: &[HaltReceipt],
+    ) -> Result<usize, String> {
+        // Internal consistency of the incoming batch first: two
+        // different receipts sharing a seq can never both be
+        // evidence for one run.
+        for (i, receipt) in receipts.iter().enumerate() {
+            for other in &receipts[..i] {
+                if other.seq == receipt.seq && other != receipt {
+                    return Err(format!(
+                        "evidence for run {run_id}: receipts with seq {} conflict within the batch — refused",
+                        receipt.seq
+                    ));
+                }
+            }
+        }
+        let key = (run_id.to_string(), data_hash.to_string());
+        if let Some(bucket) = self.evidence.get(&key) {
+            if bucket.origin != origin {
+                return Err(format!(
+                    "evidence for run {run_id}: already retained under origin {} — refusing to relabel as {}",
+                    origin_name(bucket.origin),
+                    origin_name(origin)
+                ));
+            }
+            for receipt in receipts {
+                if let Some(prior) = bucket.receipts.iter().find(|r| r.seq == receipt.seq) {
+                    if prior != receipt {
+                        return Err(format!(
+                            "evidence for run {run_id}: a different receipt with seq {} is already retained — conflicting evidence refused",
+                            receipt.seq
+                        ));
+                    }
+                }
+            }
+        }
+        let bucket = self
+            .evidence
+            .entry(key)
+            .or_insert_with(|| RetainedEvidence {
+                origin,
+                receipts: Vec::new(),
+            });
+        let mut added = 0;
+        for receipt in receipts {
+            if !bucket.receipts.contains(receipt) {
+                bucket.receipts.push(receipt.clone());
+                added += 1;
+            }
+        }
+        Ok(added)
     }
 
     /// Record one lesson. Refuses — with the reason — any lesson
@@ -731,6 +808,13 @@ impl LessonLedger {
         }
         let mut newly = 0;
         for lesson in &self.lessons {
+            // A clearing can only supersede lessons recorded at or
+            // before it (fix round 4, F-35): a reset replayed out
+            // of order, or dated before the halt it names, must not
+            // clear a later lesson.
+            if lesson.recorded_ts > receipt.timestamp {
+                continue;
+            }
             let hit = match receipt.kind {
                 HaltKind::DrawdownReset => {
                     lesson.scope.instrument == BOOK_INSTRUMENT && lesson.scope.regime == "drawdown"
@@ -774,7 +858,9 @@ impl LessonLedger {
         for lesson in &lessons {
             validate_lesson(lesson, &self.keyring)?;
         }
-        self.retain_evidence(run_id, data_hash, receipts);
+        // Retention is part of the atomic pre-check: conflicting
+        // evidence fails the batch before any effect (F-34/F-40).
+        self.retain_evidence(run_id, data_hash, origin, receipts)?;
         let count = lessons.len();
         for receipt in receipts {
             if is_clearing_receipt(receipt.kind) {
@@ -840,6 +926,10 @@ impl LessonLedger {
 pub struct EvidenceSource<'a> {
     pub run_id: &'a str,
     pub data_hash: &'a str,
+    /// The origin this source attests for its run (fix round 4,
+    /// F-33): checked against the lesson's claimed origin, never
+    /// taken from the lesson itself.
+    pub origin: EvidenceOrigin,
     pub receipts: &'a [HaltReceipt],
     pub keyring: LessonKeyring,
 }
@@ -851,6 +941,14 @@ pub fn verify_lesson(lesson: &Lesson, source: &EvidenceSource<'_>) -> Result<(),
         return Err(format!(
             "lesson {}: id does not match its content",
             lesson.lesson_id
+        ));
+    }
+    if lesson.evidence.origin != source.origin {
+        return Err(format!(
+            "lesson {}: evidence origin {} does not match the source's attested origin {}",
+            lesson.lesson_id,
+            origin_name(lesson.evidence.origin),
+            origin_name(source.origin)
         ));
     }
     // Verify is not weaker than record: a lesson citing no halt
@@ -1156,12 +1254,13 @@ pub fn lesson_gate(
                 lesson.evidence.run_id.clone(),
                 lesson.evidence.data_hash.clone(),
             )) {
-            Some(receipts) => verify_lesson(
+            Some(bucket) => verify_lesson(
                 lesson,
                 &EvidenceSource {
                     run_id: &lesson.evidence.run_id,
                     data_hash: &lesson.evidence.data_hash,
-                    receipts,
+                    origin: bucket.origin,
+                    receipts: &bucket.receipts,
                     keyring: ledger.keyring,
                 },
             ),
@@ -1339,6 +1438,7 @@ mod tests {
     fn exam_b_recall_verifies_against_evidence() {
         let (ledger, receipts) = trained_ledger();
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -1367,6 +1467,7 @@ mod tests {
         let mut tampered = ledger.lessons()[0].clone();
         tampered.evidence.data_hash = "datahash-other".to_string();
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -1376,6 +1477,7 @@ mod tests {
         assert!(verify_lesson(&tampered, &source).is_err());
         // …and a wrong-run source fails an intact lesson too.
         let wrong_run = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-other",
             data_hash: "datahash-training",
@@ -1490,6 +1592,7 @@ mod tests {
     fn tampering_any_content_field_breaks_id_and_record_and_verify() {
         let (ledger, receipts) = trained_ledger();
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -1645,7 +1748,9 @@ mod tests {
             .unwrap();
         // record_all does not retain evidence; the gate needs the
         // run's receipts retained to verify against (F-18/F-20).
-        ledger.retain_evidence("run-x", "hash-x", &book);
+        ledger
+            .retain_evidence("run-x", "hash-x", EvidenceOrigin::PaperRun, &book)
+            .unwrap();
         assert_eq!(ledger.lessons()[0].scope.instrument, BOOK_INSTRUMENT);
         assert!(matches!(
             lesson_gate(
@@ -1695,6 +1800,7 @@ mod tests {
         let mut source_receipts = train_receipts.clone();
         source_receipts.push(book[0].clone());
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -1778,6 +1884,7 @@ mod tests {
     fn fix_f2_verify_binds_lesson_content_to_cited_receipt() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -1805,6 +1912,7 @@ mod tests {
     fn fix_f6_verify_requires_candidate_events_cited() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -2126,6 +2234,7 @@ mod tests {
     fn fix2_f2_verify_rejects_lesson_citing_no_halt_receipt() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -2156,6 +2265,7 @@ mod tests {
     fn fix2_f14_verify_requires_exact_source_reproduction() {
         let (trained, receipts) = trained_ledger();
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -2419,6 +2529,7 @@ mod tests {
         let mut ledger = LessonLedger::new();
         assert!(ledger.record(forged[0].clone()).is_err());
         let source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: dev_key(),
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -2427,6 +2538,7 @@ mod tests {
         assert!(verify_lesson(&forged[0], &source).is_err());
         // And a genuine lesson does not verify under the wrong key.
         let wrong_key_source = EvidenceSource {
+            origin: EvidenceOrigin::PaperRun,
             keyring: attacker_key,
             run_id: "run-training-1",
             data_hash: "datahash-training",
@@ -2467,7 +2579,9 @@ mod tests {
             }
             other => panic!("expected Refuse, got {other:?}"),
         }
-        ledger.retain_evidence("run-x", "hash-x", &book);
+        ledger
+            .retain_evidence("run-x", "hash-x", EvidenceOrigin::PaperRun, &book)
+            .unwrap();
         assert!(matches!(
             lesson_gate(
                 &ledger,
@@ -2567,5 +2681,147 @@ mod tests {
         // the key is the trust root, not a formality.
         let mut dev_ledger = LessonLedger::new();
         assert!(dev_ledger.record(ledger.lessons()[0].clone()).is_err());
+    }
+
+    // ---------- fix round 4 (remainder): F-34 / F-40 / F-33 / F-35 ----------
+
+    /// F-34: retaining the same run's receipts twice does not
+    /// duplicate them — the second retain adds nothing.
+    #[test]
+    fn fix4_f34_retention_dedupes() {
+        let receipt = w4_receipt(1, HaltKind::DailyLoss, None, NOW);
+        let mut ledger = LessonLedger::new();
+        let first = ledger
+            .retain_evidence(
+                "run-x",
+                "hash-x",
+                EvidenceOrigin::PaperRun,
+                std::slice::from_ref(&receipt),
+            )
+            .unwrap();
+        let second = ledger
+            .retain_evidence("run-x", "hash-x", EvidenceOrigin::PaperRun, &[receipt])
+            .unwrap();
+        assert_eq!((first, second), (1, 0));
+    }
+
+    /// F-40: a conflicting receipt (same run, same seq, different
+    /// content) is refused at retention, so it cannot poison the
+    /// genuine lesson's verification into a permanent refusal.
+    #[test]
+    fn fix4_f40_conflicting_evidence_refused() {
+        let receipt = w4_receipt(1, HaltKind::DailyLoss, None, NOW);
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                std::slice::from_ref(&receipt),
+                "run-1",
+                "data-1",
+                EvidenceOrigin::PaperRun,
+            )
+            .unwrap();
+        let mut poisoned = receipt.clone();
+        poisoned.detail = "conflicting detail".to_string();
+        let refused =
+            ledger.retain_evidence("run-1", "data-1", EvidenceOrigin::PaperRun, &[poisoned]);
+        assert!(refused.is_err(), "conflicting evidence must be refused");
+        // The genuine lesson still verifies and blocks.
+        assert!(matches!(
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
+            GateDecision::Block { .. }
+        ));
+        // And a batch that is internally conflicted fails atomically.
+        let mut ledger2 = LessonLedger::new();
+        let r1 = w4_receipt(7, HaltKind::DailyLoss, None, NOW);
+        let mut r2 = r1.clone();
+        r2.detail = "other".to_string();
+        assert!(ledger2
+            .capture_into(&[r1, r2], "run-9", "data-9", EvidenceOrigin::PaperRun)
+            .is_err());
+        assert!(ledger2.lessons().is_empty());
+    }
+
+    /// F-33 (in-crate half): a lesson whose claimed origin differs
+    /// from the origin its evidence was retained under is refused
+    /// at the gate — relabelling a backtest lesson as a paper
+    /// lesson does not sneak it past a paper-only policy. (The
+    /// capture path's origin remains the capturing run's own
+    /// attestation; independent attestation is a host act, W5.)
+    #[test]
+    fn fix4_f33_gate_refuses_relabelled_origin() {
+        let receipt = w4_receipt(1, HaltKind::DailyLoss, None, NOW);
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(&[receipt], "run-1", "data-1", EvidenceOrigin::Backtest)
+            .unwrap();
+        let genuine = ledger.lessons()[0].clone();
+        // Relabel: same content, origin flipped to PaperRun, id
+        // re-keyed with the (dev) key.
+        let mut relabelled = genuine.clone();
+        relabelled.evidence.origin = EvidenceOrigin::PaperRun;
+        reid(&mut relabelled);
+        ledger.record_all(vec![relabelled]).unwrap();
+        // Paper-only: the genuine backtest lesson is filtered out;
+        // the relabelled one is a candidate but cannot verify
+        // against evidence retained under Backtest → Refuse.
+        match lesson_gate(
+            &ledger,
+            "PLUME",
+            "daily_loss",
+            NOW + 60,
+            &GatePolicy::paper_only(),
+        ) {
+            GateDecision::Refuse { reason, .. } => {
+                assert!(reason.contains("origin"), "{reason}");
+            }
+            other => panic!("expected Refuse, got {other:?}"),
+        }
+        // Trust-all: the genuine backtest lesson verifies and blocks.
+        assert!(matches!(
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "daily_loss",
+                NOW + 60,
+                &GatePolicy::trust_all()
+            ),
+            GateDecision::Block { .. }
+        ));
+    }
+
+    /// F-35: a clearing receipt dated before a lesson was recorded
+    /// does not supersede it; a later one does.
+    #[test]
+    fn fix4_f35_stale_clearing_does_not_supersede() {
+        let mut ledger = LessonLedger::new();
+        ledger
+            .capture_into(
+                &[w4_receipt(1, HaltKind::MaxDrawdown, None, NOW + 100)],
+                "run-1",
+                "hash-1",
+                EvidenceOrigin::PaperRun,
+            )
+            .unwrap();
+        assert_eq!(ledger.lessons().len(), 1);
+        let stale_reset = w4_receipt(2, HaltKind::DrawdownReset, None, NOW + 50);
+        assert_eq!(ledger.apply_clearing(&stale_reset), 0);
+        assert!(matches!(
+            lesson_gate(
+                &ledger,
+                "PLUME",
+                "drawdown",
+                NOW + 300,
+                &GatePolicy::trust_all()
+            ),
+            GateDecision::Block { .. }
+        ));
+        let fresh_reset = w4_receipt(3, HaltKind::DrawdownReset, None, NOW + 250);
+        assert_eq!(ledger.apply_clearing(&fresh_reset), 1);
     }
 }
