@@ -461,8 +461,6 @@ defmodule Mix.Tasks.Skills.Build do
     Regex.match?(~r/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/, segment)
   end
 
-  defp valid_segment?(_segment), do: false
-
   defp existing_manifest(manifest_path) do
     with {:ok, raw} <- File.read(manifest_path), {:ok, decoded} <- Jason.decode(raw) do
       decoded
