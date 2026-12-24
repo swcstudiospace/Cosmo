@@ -258,9 +258,7 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
                         // An overflowing latency can never land on a tick
                         // in this replay; clamp to usize::MAX so the
                         // order expires via the pending drain below.
-                        execute_at: index
-                            .checked_add(spec.latency_events)
-                            .unwrap_or(usize::MAX),
+                        execute_at: index.saturating_add(spec.latency_events),
                     });
                 }
             }
