@@ -672,7 +672,7 @@ defmodule CosmoHost.DataMesh.CertifierTest do
 
   test "F-1/F-2: certify_and_land pass path returns revoke error tuple (landed) instead of raising" do
     m = active_machine()
-    opts = memory_seams() |> Keyword.put(:revoke_fun, fn _id -> {:error, :revoke_failed} end)
+    opts = memory_seams() |> Keyword.put(:revoke_fun, fn _id -> {:error, :revoke_failed} end) |> Keyword.put(:at, "2026-12-24T00:00:00.000Z")
     assert {:error, {:error, :revoke_failed}, landed} = Certifier.certify_and_land(m, input(), opts)
     assert Machine.state(landed) == "landed"
   end
