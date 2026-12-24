@@ -19,11 +19,11 @@ defmodule CosmoHost.Harness.Relay do
       `answer/3`, which writes the `hitl.answer` receipt and returns
       the decision the harness then drives into the machine.
 
-  A question is *pending* while the newest relay receipt for its node
-  is a question with no answer after it.
+  A question is *pending* while its node is gated: the machine is the
+  record, the receipts are its trace.
   """
 
-  alias CosmoHost.Continuum.Ledger
+  alias CosmoHost.Continuum.{Ledger, Machine, Node}
 
   @doc """
   Raise a gate question for a node onto the relay. Returns
@@ -40,22 +40,31 @@ defmodule CosmoHost.Harness.Relay do
   end
 
   @doc """
-  The node's pending gate question: `{:ok, receipt}` when the newest
-  relay receipt for the node is an unanswered question, `:none` when
-  no question is outstanding, `{:error, reason}` on ledger failure.
+  The node's pending gate question: `{:ok, receipt}` while the node is
+  gated (`"receipt_id"` is nil when the question's receipt cannot be
+  found), `:none` when it is not, `{:error, reason}` when the node's
+  state cannot be read.
   """
   def pending(node_id) do
-    case Ledger.receipts_for_correlation(node_id, 200) do
-      {:ok, rows} ->
-        relay_rows = Enum.filter(rows, &(&1["tool"] in ["hitl.question", "hitl.answer"]))
+    with {:ok, _pid} <- Node.ensure_node(node_id),
+         {:ok, machine} <- Node.read(node_id) do
+      if Machine.state(machine) == "gated" do
+        receipt_id =
+          case Ledger.latest_receipt(node_id, "hitl.question") do
+            {:ok, %{"receipt_id" => id}} -> id
+            _ -> nil
+          end
 
-        case relay_rows do
-          [%{"tool" => "hitl.question"} = question | _] -> {:ok, question}
-          _ -> :none
-        end
-
-      {:error, _} = error ->
-        error
+        {:ok,
+         %{
+           "receipt_id" => receipt_id,
+           "correlation_id" => node_id,
+           "tool" => "hitl.question",
+           "detail" => Machine.context(machine)["gateQuestion"]
+         }}
+      else
+        :none
+      end
     end
   end
 

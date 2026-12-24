@@ -173,16 +173,32 @@ defmodule CosmoHost.Learning.Store do
 
   @doc "A graph's declared evidence policy, or nil (the existence policy — every pre-existing graph)."
   def policy(graph_id) do
+    case fetch_policy(graph_id) do
+      {:ok, policy} -> policy
+      {:error, _} -> nil
+    end
+  end
+
+  @doc "`policy/1` for guards: a failed read is `{:error, reason}`, never \"no policy\"."
+  def fetch_policy(graph_id) do
     if Ledger.enabled?() do
       case Ledger.query(
              "SELECT evidence_policy FROM continuum_graph_policies WHERE graph_id = #{lit(graph_id)}"
            ) do
-        {:ok, [[policy] | _]} -> policy
-        _ -> nil
+        {:ok, [[policy] | _]} -> {:ok, policy}
+        {:ok, []} -> {:ok, nil}
+        {:error, reason} -> missing_table(reason)
       end
     else
-      nil
+      {:ok, nil}
     end
+  end
+
+  # Until the learning migration has run, no graph has declared a policy.
+  defp missing_table(reason) do
+    if is_binary(reason) and Regex.match?(~r/unknown ?table/i, reason),
+      do: {:ok, nil},
+      else: {:error, reason}
   end
 
   # ------------------------------------------------------------------

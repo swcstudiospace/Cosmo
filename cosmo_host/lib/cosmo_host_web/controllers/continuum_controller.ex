@@ -66,8 +66,11 @@ defmodule CosmoHostWeb.ContinuumController do
               source: "snapshot"
             })
 
-          _ ->
+          :none ->
             conn |> put_status(404) |> json(%{error: "no such node: #{node_id}"})
+
+          {:error, reason} ->
+            conn |> put_status(503) |> json(%{ok: false, error: inspect(reason)})
         end
     end
   end

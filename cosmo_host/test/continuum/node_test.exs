@@ -65,6 +65,15 @@ defmodule CosmoHost.Continuum.NodeTest do
     assert Node.machine(id)["context"]["nodeId"] == id
   end
 
+  test "an idle node stops and is not restarted" do
+    id = unique_id("idle")
+    pid = start_supervised!({Node, {id, id, "", %{idle_ms: 10}}})
+    ref = Process.monitor(pid)
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    assert Node.whereis(id) == nil
+  end
+
   test "a node restored from a persisted snapshot carries state and history" do
     id = unique_id("restore")
     {:ok, _pid} = Node.ensure_node(id, "Restore test", "w3-tests")

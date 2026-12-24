@@ -36,16 +36,26 @@ defmodule CosmoHost.Learning.LandGuard do
   injected (the K11 test does), defaulting to the ledger store.
   """
   def check(node_id, evidence_ref, opts \\ []) do
-    policy_fun = Keyword.get(opts, :policy_fun, &Store.policy/1)
+    policy_fun = Keyword.get(opts, :policy_fun, &Store.fetch_policy/1)
     outcome_fun = Keyword.get(opts, :outcome_fun, &Store.fetch_outcome/1)
     graph_id = Continuum.graph_of(node_id)
 
-    if policy_fun.(graph_id) == "outcome-typed" do
-      check_outcome(evidence_ref, outcome_fun)
-    else
-      :ok
+    case policy_fun.(graph_id) do
+      {:ok, policy} ->
+        check_policy(policy, evidence_ref, outcome_fun)
+
+      {:error, reason} ->
+        {:refused, "A-1 outcome-typed guard: policy lookup failed: #{inspect(reason)}"}
+
+      policy ->
+        check_policy(policy, evidence_ref, outcome_fun)
     end
   end
+
+  defp check_policy("outcome-typed", evidence_ref, outcome_fun),
+    do: check_outcome(evidence_ref, outcome_fun)
+
+  defp check_policy(_policy, _evidence_ref, _outcome_fun), do: :ok
 
   defp check_outcome(evidence_ref, outcome_fun) do
     case outcome_id_from_ref(evidence_ref) do

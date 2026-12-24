@@ -12,7 +12,7 @@ defmodule CosmoHost.Agent.Journal.Ledger do
   @tool "agent.journal"
   @id_prefix "rcpt-agent-"
   @correlation_prefix "agent/"
-  # Below the transport's page size, so each statement is one page.
+  # Rows per statement.
   @page 10_000
 
   @impl true
@@ -76,7 +76,7 @@ defmodule CosmoHost.Agent.Journal.Ledger do
               hit
             end
 
-        if length(hits) >= limit or length(rows) < limit * 3 do
+        if length(hits) >= limit or rows == [] do
           {:ok, Enum.take(hits, limit)}
         else
           collect(query, limit, offset + length(rows), hits)
@@ -136,11 +136,11 @@ defmodule CosmoHost.Agent.Journal.Ledger do
     _ -> {:error, :corrupt_journal}
   end
 
-  # Keyset pages: a ledger answer holds one page only, so a larger LIMIT would
-  # silently drop journal history.
+  # Keyset pages until an empty one: a short page does not prove the end, and
+  # dropped history would have its seqs assigned again.
   defp pages(read, key, last \\ "", acc \\ []) do
     case read.(last) do
-      {:ok, rows} when length(rows) < @page -> {:ok, Enum.concat(Enum.reverse([rows | acc]))}
+      {:ok, []} -> {:ok, Enum.concat(Enum.reverse(acc))}
       {:ok, rows} -> pages(read, key, key.(List.last(rows)), [rows | acc])
       {:error, _} = error -> error
     end

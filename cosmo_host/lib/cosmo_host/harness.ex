@@ -35,9 +35,12 @@ defmodule CosmoHost.Harness do
     * every operation writes invocation telemetry (K13).
   """
 
+  alias CosmoHost.Continuum
   alias CosmoHost.Continuum.{Driver, Flow, Ledger, Machine, Node}
   alias CosmoHost.Harness.Relay
   alias CosmoHost.Telemetry
+
+  require Logger
 
   @seam_version "omega-host-harness/1.0.0"
 
@@ -51,9 +54,10 @@ defmodule CosmoHost.Harness do
   absent). Idempotent: an existing node is returned as it stands.
   """
   def propose(graph_id, node_name, title, owner, opts \\ []) do
-    node_id = graph_id <> "/" <> node_name
-
-    with :ok <- require_operator("propose", node_id, opts) do
+    with :ok <- require_id("graph_id", graph_id),
+         :ok <- require_id("node_name", node_name),
+         node_id = graph_id <> "/" <> node_name,
+         :ok <- require_operator("propose", node_id, opts) do
       result =
         with :ok <- Ledger.register_graph(graph_id, title, owner),
              {:ok, _pid} <- Node.ensure_node(node_id, title, owner) do
@@ -94,7 +98,8 @@ defmodule CosmoHost.Harness do
   carries the relay receipt id the answer will answer.
   """
   def gate(node_id, question, opts \\ []) do
-    with :ok <- require_operator("gate", node_id, opts) do
+    with :ok <- require_id("node_id", node_id),
+         :ok <- require_operator("gate", node_id, opts) do
       result =
         case Driver.transition(node_id, %{"type" => "GATE", "question" => question}) do
           {:ok, record} ->
@@ -129,54 +134,62 @@ defmodule CosmoHost.Harness do
   Consume a gate answer delivered through the relay surface:
   `"approve"` drives GATE_APPROVE (gated → active), `"reject"`
   drives GATE_REJECT (gated → held, origin gated, question
-  preserved in the relay record). Refused when no question is
-  pending for the node.
+  preserved in the relay record). Refused when the node is not
+  gated. The answer is receipted once the transition has been taken,
+  so a failed transition leaves the question answerable.
   """
   def answer_gate(node_id, decision, note \\ "", opts \\ [])
-      when decision in ["approve", "reject"] do
-    with :ok <- require_operator("answer_gate", node_id, opts),
+
+  def answer_gate(node_id, decision, note, opts) when decision in ["approve", "reject"] do
+    with :ok <- require_id("node_id", node_id),
+         :ok <- require_operator("answer_gate", node_id, opts),
          :ok <- require_gate_owner(node_id, opts) do
       result =
         case Relay.pending(node_id) do
-          {:ok, _question} ->
-            with {:ok, _answer_id} <- Relay.answer(node_id, decision, note) do
-              event =
-                if decision == "approve" do
-                  %{"type" => "GATE_APPROVE", "note" => note}
-                else
-                  %{
-                    "type" => "GATE_REJECT",
-                    "reason" => if(note == "", do: "gate rejected", else: note)
-                  }
-                end
-
-              case Driver.transition(node_id, event) do
-                {:ok, record} ->
-                  {:ok,
-                   %{
-                     "node_id" => node_id,
-                     "decision" => decision,
-                     "state" => current_state(node_id),
-                     "record" => record
-                   }}
-
-                {:refused, why} ->
-                  record_refusal("answer_gate", node_id, why, "REFUSED")
-                  {:refused, why}
-
-                {:error, _} = error ->
-                  error
-              end
-            end
-
-          :none ->
-            {:refused, "no pending gate question for #{node_id}"}
-
-          {:error, _} = error ->
-            error
+          {:ok, _question} -> take_answer(node_id, decision, note)
+          :none -> {:refused, "no pending gate question for #{node_id}"}
+          {:error, _} = error -> error
         end
 
       finish("answer_gate", node_id, result)
+    end
+  end
+
+  def answer_gate(_node_id, _decision, _note, _opts),
+    do: {:error, ~s(decision must be "approve" or "reject")}
+
+  defp take_answer(node_id, decision, note) do
+    event =
+      if decision == "approve" do
+        %{"type" => "GATE_APPROVE", "note" => note}
+      else
+        %{"type" => "GATE_REJECT", "reason" => if(note == "", do: "gate rejected", else: note)}
+      end
+
+    case Driver.transition(node_id, event) do
+      {:ok, record} ->
+        case Relay.answer(node_id, decision, note) do
+          {:ok, _answer_id} ->
+            :ok
+
+          {:error, reason} ->
+            Logger.error("harness: answer receipt for #{node_id} failed: #{inspect(reason)}")
+        end
+
+        {:ok,
+         %{
+           "node_id" => node_id,
+           "decision" => decision,
+           "state" => current_state(node_id),
+           "record" => record
+         }}
+
+      {:refused, why} ->
+        record_refusal("answer_gate", node_id, why, "REFUSED")
+        {:refused, why}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -194,52 +207,49 @@ defmodule CosmoHost.Harness do
   GATE_REFUSAL receipt.
   """
   def land(node_id, evidence_ref, opts \\ []) do
-    with :ok <- require_operator("land", node_id, opts) do
+    with :ok <- require_id("node_id", node_id),
+         :ok <- require_operator("land", node_id, opts) do
       result =
-        cond do
-          not is_binary(evidence_ref) or evidence_ref == "" ->
-            why = "empty evidence ref"
-            record_refusal("land", node_id, why, "GATE_REFUSAL")
-            {:refused, why}
+        if is_binary(evidence_ref) and evidence_ref != "" do
+          case Ledger.receipt_check(evidence_ref) do
+            {:ok, _receipt} ->
+              land_checked(node_id, evidence_ref)
 
-          true ->
-            case Ledger.receipt_check(evidence_ref) do
-              {:ok, _receipt} ->
-                case CosmoHost.Learning.LandGuard.check(node_id, evidence_ref) do
-                  :ok ->
-                    case Driver.transition(node_id, %{
-                           "type" => "LAND",
-                           "evidenceRef" => evidence_ref
-                         }) do
-                      {:ok, record} ->
-                        {:ok,
-                         %{
-                           "node_id" => node_id,
-                           "state" => "landed",
-                           "evidence_ref" => evidence_ref,
-                           "record" => record
-                         }}
+            {:error, {:ledger_unavailable, _} = reason} ->
+              {:error, reason}
 
-                      {:refused, why} ->
-                        record_refusal("land", node_id, why, "GATE_REFUSAL")
-                        {:refused, why}
-
-                      {:error, _} = error ->
-                        error
-                    end
-
-                  {:refused, why} ->
-                    record_refusal("land", node_id, why, "GATE_REFUSAL")
-                    {:refused, why}
-                end
-
-              {:error, why} ->
-                record_refusal("land", node_id, why, "GATE_REFUSAL")
-                {:refused, why}
-            end
+            {:error, why} ->
+              record_refusal("land", node_id, why, "GATE_REFUSAL")
+              {:refused, why}
+          end
+        else
+          why = "empty evidence ref"
+          record_refusal("land", node_id, why, "GATE_REFUSAL")
+          {:refused, why}
         end
 
       finish("land", node_id, result)
+    end
+  end
+
+  # Layer 3 (the graph's evidence policy) is the driver's.
+  defp land_checked(node_id, evidence_ref) do
+    case Driver.transition(node_id, %{"type" => "LAND", "evidenceRef" => evidence_ref}) do
+      {:ok, record} ->
+        {:ok,
+         %{
+           "node_id" => node_id,
+           "state" => "landed",
+           "evidence_ref" => evidence_ref,
+           "record" => record
+         }}
+
+      {:refused, why} ->
+        record_refusal("land", node_id, why, "GATE_REFUSAL")
+        {:refused, why}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -249,7 +259,8 @@ defmodule CosmoHost.Harness do
   pushed into a running turn. Not a transition.
   """
   def steer_intent(node_id, intent, opts \\ []) do
-    with :ok <- require_operator("steer", node_id, opts) do
+    with :ok <- require_id("node_id", node_id),
+         :ok <- require_operator("steer", node_id, opts) do
       id =
         "steer-" <>
           Integer.to_string(:os.system_time(:millisecond)) <>
@@ -291,8 +302,11 @@ defmodule CosmoHost.Harness do
             machine = Machine.from_persisted_snapshot(snapshot)
             {:ok, node_view(node_id, machine, "snapshot")}
 
-          _ ->
+          :none ->
             {:error, "no such node: #{node_id}"}
+
+          {:error, reason} ->
+            {:error, "ledger unavailable: #{inspect(reason)}"}
         end
     end
   end
@@ -315,8 +329,15 @@ defmodule CosmoHost.Harness do
   # ------------------------------------------------------------------
   # Internals
 
+  defp require_id(name, id) do
+    if Continuum.valid_id?(id),
+      do: :ok,
+      else: {:error, "#{name} must be a non-empty string without whitespace"}
+  end
+
   defp steer(op, node_id, event, opts) do
-    with :ok <- require_operator(op, node_id, opts) do
+    with :ok <- require_id("node_id", node_id),
+         :ok <- require_operator(op, node_id, opts) do
       result =
         case Driver.transition(node_id, event) do
           {:ok, record} ->
@@ -375,8 +396,6 @@ defmodule CosmoHost.Harness do
           {:ok, id}
 
         {:error, reason} ->
-          require Logger
-
           Logger.error(
             "harness refusal recording failed for #{node_id} #{op}: #{inspect(reason)}"
           )
@@ -405,8 +424,6 @@ defmodule CosmoHost.Harness do
           :ok
 
         {:error, reason} ->
-          require Logger
-
           Logger.error(
             "telemetry write failed for continuum.#{op} on #{node_id}: #{inspect(reason)}"
           )
