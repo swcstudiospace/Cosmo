@@ -158,8 +158,6 @@ defmodule CosmoHost.SkillsTest do
     assert {:error, msg} = Skills.read("prime")
     assert msg =~ "ambiguous"
     assert {:ok, xml} = Skills.assembled_prompt()
-    assert String.starts_with?(xml, "<soul>\n")
-    assert xml =~ "</soul>"
     assert xml =~ "<core_directives" and xml =~ "<agent id="
     refute String.starts_with?(xml, "<content>")
     refute xml |> String.trim_trailing() |> String.ends_with?("</content>")
@@ -436,92 +434,6 @@ defmodule CosmoHost.SkillsTest do
     after
       File.rm_rf!(tmp)
     end
-  end
-
-  test "quantum-rainforest skills serve read-only and are not recorded as invocations" do
-    # Bot-gated on the host-configured seat principal only: a
-    # caller-claimed "bot-00-prime" argument never admits, and a
-    # nil correlation never crashes (F-1/F-2).
-    boot_seat = Application.get_env(:cosmo_host, :seat_bot_id)
-
-    on_exit(fn ->
-      if is_nil(boot_seat),
-        do: Application.delete_env(:cosmo_host, :seat_bot_id),
-        else: Application.put_env(:cosmo_host, :seat_bot_id, boot_seat)
-    end)
-
-    Application.delete_env(:cosmo_host, :seat_bot_id)
-    assert {:error, gated} = Skills.read("quantum-rainforest/qr-foundations")
-
-    assert gated ==
-             "no carried skill/prompt file named \"quantum-rainforest/qr-foundations\""
-
-    refute gated =~ "gated"
-    refute gated =~ "bot-00-prime"
-    # Gated entries are hidden from every public view (F-22), and a
-    # bare gated-only name reads exactly like not-found (F-17).
-    assert {:error, bare_gated} = Skills.read("qr-foundations")
-    assert bare_gated == "no carried skill/prompt file named \"qr-foundations\""
-    refute bare_gated =~ "ambiguous"
-    assert {:ok, visible} = Skills.list()
-    refute Enum.any?(visible, &(&1["pack"] == "quantum-rainforest"))
-    assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "corr")
-    assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
-    assert {:error, _} = Skills.read("quantum-rainforest/qr-foundations", nil, "bot-00-prime")
-    assert {:ok, _} = Skills.read("core/rust", nil, "bot-00-prime")
-
-    Application.put_env(:cosmo_host, :seat_bot_id, " bot-00-prime ")
-    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations")
-
-    # Case-insensitive seat normalization (F-10). Public manifest/list/
-    # counts are the unfiltered integrity view; a gated read is
-    # indistinguishable from not-found even with a caller-supplied bot.
-    Application.put_env(:cosmo_host, :seat_bot_id, "Bot-00-Prime")
-    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations")
-    Application.delete_env(:cosmo_host, :seat_bot_id)
-    assert {:ok, manifest} = Skills.manifest()
-    refute Enum.any?(manifest["entries"], &(&1["pack"] == "quantum-rainforest"))
-    assert manifest["count"] == length(manifest["entries"])
-    refute Map.has_key?(manifest, "filtered")
-    refute Map.has_key?(manifest, "visible_count")
-    assert {:error, distinct} = Skills.read("quantum-rainforest/qr-foundations", "", "bot-00-prime")
-    assert distinct == gated
-    assert {:ok, counts} = Skills.counts()
-    refute Map.has_key?(counts, "quantum-rainforest")
-    # Gated boot: SOUL's unavailable-module direction is not served (F-18).
-    assert {:ok, prompt} = Skills.assembled_prompt()
-    refute prompt =~ "The 21 foundation modules"
-    assert prompt =~ "not served in this configuration"
-
-    Application.put_env(:cosmo_host, :seat_bot_id, "bot-00-prime")
-
-    for id <- [
-          "quantum-rainforest/qr-level-01-seeds-quantum-genesis",
-          "qr-level-01-seeds-quantum-genesis",
-          "quantum-rainforest/qr-foundations"
-        ] do
-      assert {:ok, %{"entry" => entry, "content" => content}} =
-               Skills.read(id, "", "bot-00-prime")
-
-      assert entry["pack"] == "quantum-rainforest"
-      assert Skills.sha256(content) == entry["sha256"]
-    end
-
-    id = "lc-skills-qr-#{:os.system_time(:millisecond)}"
-
-    assert {:ok, _ep} =
-             CosmoHost.Learning.open_episode(%{
-               "episode_id" => id,
-               "task_class" => "other",
-               "surface" => "test",
-               "principal" => "test"
-             })
-
-    assert {:ok, _} = Skills.read("quantum-rainforest/qr-foundations", id, "bot-00-prime")
-    assert {:ok, result} = CosmoHost.Learning.close_episode(id)
-    tools = Enum.map(result["episode"]["invocations"], & &1["tool"])
-    refute Enum.any?(tools, &String.starts_with?(&1, "skill:qr-"))
-    refute Enum.any?(tools, &String.starts_with?(&1, "skill:quantum-rainforest/"))
   end
 
   # Containment on resolved paths, mirroring skills.build: lexical

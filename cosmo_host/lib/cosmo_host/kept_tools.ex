@@ -37,8 +37,6 @@ defmodule CosmoHost.KeptTools do
   returns — the census defect (no usage evidence) is not repeated.
   """
 
-  require Logger
-
   alias CosmoHost.Connections
   alias CosmoHost.Connections.{Exec, Ultrathink}
   alias CosmoHost.Continuum.{Ledger, Reconciler}
@@ -401,36 +399,7 @@ defmodule CosmoHost.KeptTools do
     id = args["id"]
 
     if is_binary(id) and String.trim(id) != "" do
-      # Never forward a caller-supplied "bot" argument: gated-pack
-      # identity is the host-configured seat principal only.
-      if args["bot"] not in [nil, ""] do
-        bot = args["bot"] |> inspect(limit: 20) |> String.slice(0, 200)
-        Logger.warning(
-          "CosmoHost.KeptTools: ignoring caller-supplied bot #{bot} for skill_read; gate identity comes from host configuration"
-        )
-      end
-
-      correlation =
-        case args["correlation"] do
-          value when is_binary(value) ->
-            value
-
-          nil ->
-            ""
-
-          other ->
-            # Do not silently drop structured correlation: log and keep a
-            # bounded (sliced before logging) inspected form only.
-            inspected = other |> inspect(limit: 20) |> String.slice(0, 200)
-
-            Logger.warning(
-              "CosmoHost.KeptTools: non-binary correlation #{inspected} for skill_read; preserving inspected form"
-            )
-
-            inspected
-        end
-
-      case CosmoHost.Skills.read(id, correlation, nil) do
+      case CosmoHost.Skills.read(id, args["correlation"] || "") do
         {:ok, %{"entry" => entry, "content" => content}} ->
           {:ok,
            %{
@@ -445,8 +414,8 @@ defmodule CosmoHost.KeptTools do
              "sha256_verified" => CosmoHost.Skills.sha256(content) == entry["sha256"]
            }}
 
-        {:error, reason} ->
-          {:error, reason}
+        {:error, _} = error ->
+          error
       end
     else
       {:error,
