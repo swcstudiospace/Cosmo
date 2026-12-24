@@ -753,7 +753,9 @@ defmodule CosmoHost.Dispatch do
     # pin plus the exact inner-document pin in full_render?/1 and
     # fallback_note_inner?/2 still reject forged markup: a header
     # alone proves nothing, the whole body must match the render.
-    re = ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="[^"]+" seq="-?[0-9]+" author="[^"]*" ts="[^"]*">/
+    re =
+      ~r/\A<event class="#{Regex.escape(xattr(SafeText.xml_safe_text(tool)))}" dispatch_id="[^"]+" seq="-?[0-9]+" author="[^"]*" ts="[^"]*">/
+
     suffix = "</event>"
 
     case Regex.run(re, xml) do
