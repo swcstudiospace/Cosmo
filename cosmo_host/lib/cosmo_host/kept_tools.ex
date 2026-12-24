@@ -1049,8 +1049,28 @@ defmodule CosmoHost.KeptTools do
         {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
       end
 
-    ok = mix["exit"] == 0 and cargo["exit"] == 0
-    {:ok, %{"tool" => "qua_gates_run", "ok" => ok, "mix_test" => mix, "cargo_test" => cargo}}
+    cargo_trading =
+      case Exec.cmd("cargo", ["test", "--release"], 240,
+             cd: Path.join(root, "native/trading_core"),
+             env: [
+               {"PATH",
+                System.get_env("HOME") <> "/.cargo/bin:" <> (System.get_env("PATH") || "")}
+             ]
+           ) do
+        {:ok, out} -> %{"exit" => 0, "summary" => last_lines(out, 3)}
+        {:error, e} -> %{"exit" => e.exit, "summary" => e.output}
+      end
+
+    ok = mix["exit"] == 0 and cargo["exit"] == 0 and cargo_trading["exit"] == 0
+
+    {:ok,
+     %{
+       "tool" => "qua_gates_run",
+       "ok" => ok,
+       "mix_test" => mix,
+       "cargo_test" => cargo,
+       "cargo_test_trading" => cargo_trading
+     }}
   end
 
   defp dispatch("qua_secret_scan", _args) do
