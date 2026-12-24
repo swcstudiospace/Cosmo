@@ -29,7 +29,7 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
 **Worked example (PLUME, end-to-end):** test `worked_example_plume_end_to_end` — a 9-tick PLUME path produces one buy (signal ts 103 @ 12, executed next tick ts 104 @ 14 — no lookahead, asserted for every fill) and one sell (executed @ 16), gross realised PnL 200, total fees 3, final position flat, ledger trial balance zero.
 
 **Suites (Texas, this worktree):**
-- `cargo test` (trading_core): **exit 0 — 66 lib + 3 bin passed** (44 W1 lib + 22 new W2 tests across money/ledger/broker/backtest: 5+2+7+8; plus 3 W1 bin tests = 69 total).
+- `cargo test` (trading_core): **78 lib + 3 bin** (recomputed by enumerating `#[test]` in this diff, F-11: 44 W1 lib + 2 archive F-6 lib tests + 32 new W2 lib tests across money/ledger/broker/backtest/archive-F-6 path: money 6 + ledger 4 + broker 12 + backtest 10 = 32; plus 3 W1 bin tests = 81 total). Earlier counts in this receipt (66/67 lib) were wrong and are superseded by this enumeration.
 - `cargo clippy --all-targets -- -D warnings`: clean.
 - New files are `rustfmt`-clean (the W1 files predate a fmt pass; untouched).
 - `mix test` (full host suite): **exit 0 — 616 passed**.
@@ -73,5 +73,5 @@ All in the Rust crate `cosmo_host/native/trading_core/`:
   - F-3: backtest_demo refuses archives over 64 MiB / 1,000,000
     events before replay; run_backtest now clones the event set
     once (one ordered copy serves the input hash and the ticks).
-- After the fixes: cargo 67 lib + 3 bin passed; sample-archive run
+- After the fixes: cargo 78 lib + 3 bin (see F-11 recount above); sample-archive run
   unchanged — input 4b9ec16c...8146, run hash 779341a7..., reproducible.

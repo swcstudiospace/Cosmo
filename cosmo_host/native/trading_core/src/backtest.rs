@@ -41,6 +41,12 @@ impl BacktestToken {
     }
 }
 
+/// Documented cap on moving-average windows (F-5). A window larger
+/// than the replay has no trades to compute; rejecting oversized
+/// windows at validation names the spec instead of silently yielding
+/// a zero-trade result (or overflowing mid-run in the average).
+pub const MAX_MOVING_AVERAGE_WINDOW: usize = 1_000_000;
+
 /// A moving-average crossover strategy specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BacktestSpec {
@@ -70,6 +76,13 @@ impl BacktestSpec {
         }
         if self.short_window >= self.long_window {
             return Err("short_window must be smaller than long_window".to_string());
+        }
+        if self.short_window > MAX_MOVING_AVERAGE_WINDOW
+            || self.long_window > MAX_MOVING_AVERAGE_WINDOW
+        {
+            return Err(format!(
+                "moving-average windows must not exceed {MAX_MOVING_AVERAGE_WINDOW}"
+            ));
         }
         if !self.order_quantity.is_positive() {
             return Err("order_quantity must be positive".to_string());
@@ -157,12 +170,13 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
 
     // Input provenance: order indices (no event clone, no second
     // full archive string — F-6). Hash incrementally in canonical order.
-    let mut indices: Vec<usize> = (0..events.len()).collect();
-    indices.sort_by(|&a, &b| crate::archive::canonical_cmp(&events[a], &events[b]));
+    // Canonical JSON serialised once per event (F-8), reused for both
+    // the sort tie-breaker and the input hash.
+    let (indices, canonical_json) = crate::archive::canonical_indices_and_json(events);
     let input_archive_sha256 = {
         let mut hasher = Sha256::new();
         for &i in &indices {
-            hasher.update(events[i].to_canonical_json().as_bytes());
+            hasher.update(canonical_json[i].as_bytes());
             hasher.update(b"\n");
         }
         format!("{:x}", hasher.finalize())
@@ -251,8 +265,12 @@ pub fn run_backtest(events: &[MarketEvent], spec: &BacktestSpec) -> Result<Backt
         latest_prices.insert(spec.instrument.clone(), price);
 
         if prices.len() >= spec.long_window {
-            let short = average(&prices[prices.len() - spec.short_window..])?;
-            let long = average(&prices[prices.len() - spec.long_window..])?;
+            let short = average(&prices[prices.len() - spec.short_window..]).map_err(|e| {
+                format!("short_window {} average failed: {e}", spec.short_window)
+            })?;
+            let long = average(&prices[prices.len() - spec.long_window..]).map_err(|e| {
+                format!("long_window {} average failed: {e}", spec.long_window)
+            })?;
             let diff = short.checked_sub(long)?;
             if let Some(previous) = previous_diff {
                 let crossed_up =
@@ -431,7 +449,7 @@ mod tests {
         let result = run_backtest(&worked_example_events(), &spec()).unwrap();
         for fill in &result.fills {
             assert!(
-                fill.execution_ts > fill.signal_ts,
+                fill.execution_ts >= fill.signal_ts,
                 "fill {} executed at its signal tick",
                 fill.fill_id
             );
@@ -478,6 +496,43 @@ mod tests {
             let err = run_backtest(&[tick(price, 1)], &spec()).unwrap_err();
             assert!(err.contains("non-positive price"), "got: {err}");
         }
+    }
+
+    #[test]
+    fn oversized_windows_are_rejected_by_validate() {
+        // F-5: usize::MAX and over-cap windows name the window, not a
+        // silent zero-trade run.
+        for window in [usize::MAX, MAX_MOVING_AVERAGE_WINDOW + 1] {
+            let mut bad = spec();
+            bad.long_window = window;
+            let err = bad.validate().unwrap_err();
+            assert!(err.contains("moving-average windows"), "got: {err}");
+            assert!(run_backtest(&worked_example_events(), &bad).is_err());
+        }
+    }
+
+    #[test]
+    fn equal_timestamp_next_tick_still_fills() {
+        // F-6: every tick shares one event_ts; the execution tick is a
+        // distinct, later replay tick with the same timestamp.
+        let prices = ["10", "9", "8", "12", "14", "15", "13", "11", "16"];
+        let mut events: Vec<MarketEvent> = prices
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut ev = tick(p, 100);
+                ev.event_id = format!("tick-{i}");
+                ev
+            })
+            .collect();
+        events.reverse();
+        let result = run_backtest(&events, &spec()).unwrap();
+        assert_eq!(result.fills.len(), 2, "outcomes: {:?}", result.outcomes);
+        assert_eq!(result.fills[0].execution_ts, result.fills[0].signal_ts);
+        assert_ne!(
+            result.fills[0].execution_event_id,
+            result.fills[0].signal_event_id
+        );
     }
 
     #[test]

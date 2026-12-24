@@ -22,22 +22,33 @@ pub enum Account {
     RealizedPnl,
 }
 
-/// One posting line.
+/// One posting line. Fields are private (F-10): entries are created
+/// only by [`Ledger::append_transaction`], so callers cannot edit or
+/// delete history and break the append-only/balanced invariants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LedgerEntry {
-    pub sequence: u64,
-    pub transaction_id: String,
-    pub account: Account,
-    pub amount: Decimal,
-    pub instrument: Option<String>,
+    sequence: u64,
+    transaction_id: String,
+    account: Account,
+    amount: Decimal,
+    instrument: Option<String>,
     /// The fill (or other evidence) this posting belongs to.
-    pub reference: String,
+    reference: String,
+}
+
+impl LedgerEntry {
+    pub fn sequence(&self) -> u64 { self.sequence }
+    pub fn transaction_id(&self) -> &str { &self.transaction_id }
+    pub fn account(&self) -> Account { self.account }
+    pub fn amount(&self) -> Decimal { self.amount }
+    pub fn instrument(&self) -> Option<&str> { self.instrument.as_deref() }
+    pub fn reference(&self) -> &str { &self.reference }
 }
 
 /// An append-only ledger whose transactions must balance to zero.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ledger {
-    pub entries: Vec<LedgerEntry>,
+    entries: Vec<LedgerEntry>,
     next_sequence: u64,
 }
 
@@ -54,6 +65,11 @@ impl Ledger {
             entries: Vec::new(),
             next_sequence: 1,
         }
+    }
+
+    /// Read-only view of the append-only entries (F-10).
+    pub fn entries(&self) -> &[LedgerEntry] {
+        &self.entries
     }
 
     /// Append one balanced transaction. Rejects an unbalanced set: the

@@ -248,17 +248,40 @@ pub struct Manifest {
 /// only in volume), and without a final total tie-breaker their
 /// relative order (and thus the archive bytes and hash) would depend
 /// on the input permutation.
-pub(crate) fn canonical_cmp(a: &MarketEvent, b: &MarketEvent) -> std::cmp::Ordering {
-    a.event_ts
-        .cmp(&b.event_ts)
-        .then_with(|| a.source.cmp(&b.source))
-        .then_with(|| a.instrument.cmp(&b.instrument))
-        .then_with(|| a.event_id.cmp(&b.event_id))
-        .then_with(|| a.to_canonical_json().cmp(&b.to_canonical_json()))
+/// Canonical indices plus each event's canonical JSON, serialised
+/// once per event (F-8). Comparing precomputed JSON strings avoids
+/// re-serialising both operands on every sort comparison — with
+/// near-duplicate events sharing every named key, that cost is
+/// O(n log n) serialisations in the naive comparator.
+pub(crate) fn canonical_indices_and_json(
+    events: &[MarketEvent],
+) -> (Vec<usize>, Vec<String>) {
+    let canonical_json: Vec<String> = events.iter().map(|e| e.to_canonical_json()).collect();
+    let mut indices: Vec<usize> = (0..events.len()).collect();
+    indices.sort_by(|&a, &b| {
+        let (ea, eb) = (&events[a], &events[b]);
+        ea.event_ts
+            .cmp(&eb.event_ts)
+            .then_with(|| ea.source.cmp(&eb.source))
+            .then_with(|| ea.instrument.cmp(&eb.instrument))
+            .then_with(|| ea.event_id.cmp(&eb.event_id))
+            .then_with(|| canonical_json[a].cmp(&canonical_json[b]))
+    });
+    (indices, canonical_json)
 }
 
 pub fn canonical_order(events: &mut [MarketEvent]) {
-    events.sort_by(canonical_cmp);
+    // Cached key: the canonical JSON tie-breaker is built once per
+    // event, not per comparison (F-8).
+    events.sort_by_cached_key(|e| {
+        (
+            e.event_ts,
+            e.source.clone(),
+            e.instrument.clone(),
+            e.event_id.clone(),
+            e.to_canonical_json(),
+        )
+    });
 }
 
 /// SHA-256 of the canonical archive bytes, hashed incrementally per

@@ -147,7 +147,7 @@ pub struct PaperBroker {
     config: BrokerConfig,
     cash: Decimal,
     positions: BTreeMap<String, Position>,
-    pub ledger: Ledger,
+    ledger: Ledger,
     realized_pnl: Decimal,
     total_fees: Decimal,
     next_fill: u64,
@@ -200,6 +200,11 @@ impl PaperBroker {
         })
     }
 
+    /// Read-only view of the ledger (F-10); mutations go through fills.
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
     pub fn cash(&self) -> Decimal {
         self.cash
     }
@@ -244,7 +249,14 @@ impl PaperBroker {
                 "order quantity must be positive".to_string(),
             ));
         }
-        if execution.event_ts <= intent.signal_ts {
+        // Ordering is by replay identity, not strictly by timestamp
+        // (F-6): a distinct tick later in the replay may share the
+        // signal's event_ts. Reject only a strictly earlier tick, or
+        // the signal tick itself.
+        if execution.event_ts < intent.signal_ts
+            || (execution.event_ts == intent.signal_ts
+                && execution.event_id == intent.signal_event_id)
+        {
             return Err(reject(
                 "execution_before_signal",
                 format!(
@@ -296,6 +308,14 @@ impl PaperBroker {
                 let adjusted = raw_price
                     .mul_ratio(10_000 - self.config.slippage_bps, 10_000)
                     .map_err(|e| reject("arithmetic", e))?;
+                // F-7: slippage truncating a tiny sell price to zero
+                // would remove the position for nothing; reject it.
+                if adjusted.is_zero() {
+                    return Err(reject(
+                        "invalid_price",
+                        "sell slippage truncates the adjusted price to zero".to_string(),
+                    ));
+                }
                 let notional = adjusted
                     .checked_mul(intent.quantity)
                     .map_err(|e| reject("arithmetic", e))?;
@@ -630,7 +650,7 @@ mod tests {
         assert_eq!(fill.fee.to_string(), "10.005");
         assert_eq!(fill.cash_after.to_string(), "89984.995");
         assert_eq!(fill.position_after.to_string(), "1000");
-        assert_eq!(broker.ledger.trial_balance().unwrap(), Decimal::ZERO);
+        assert_eq!(broker.ledger().trial_balance().unwrap(), Decimal::ZERO);
     }
 
     #[test]
@@ -655,7 +675,7 @@ mod tests {
         // (fees expensed separately: net = 1989 - 21.999 total fees).
         assert_eq!(fill.realized_pnl.to_string(), "1989");
         assert_eq!(fill.position_after.to_string(), "0");
-        assert_eq!(broker.ledger.trial_balance().unwrap(), Decimal::ZERO);
+        assert_eq!(broker.ledger().trial_balance().unwrap(), Decimal::ZERO);
         let report = broker.report(&BTreeMap::new()).unwrap();
         assert_eq!(report.realized_pnl.to_string(), "1989");
         assert_eq!(report.total_fees.to_string(), "21.999");
@@ -670,24 +690,43 @@ mod tests {
             .execute(&ExecutionPermit::for_backtest(), &intent(Side::Buy, "1", 1), &t)
             .unwrap_err();
         assert_eq!(err.code, "unsupported_quote");
-        assert!(broker.ledger.entries.is_empty());
+        assert!(broker.ledger().entries().is_empty());
     }
 
     #[test]
     fn execution_at_or_before_signal_is_rejected() {
         let mut broker = broker();
-        // intent() stamps signal_ts 0; ticks at 0 and before it look ahead.
-        for ts in [0, -1] {
-            let err = broker
-                .execute(
-                    &ExecutionPermit::for_backtest(),
-                    &intent(Side::Buy, "1", 1),
-                    &tick("PLUME", "10", ts),
-                )
-                .unwrap_err();
-            assert_eq!(err.code, "execution_before_signal");
-        }
-        assert!(broker.ledger.entries.is_empty());
+        // intent() stamps signal_ts 0 / signal_event_id "signal".
+        // Strictly earlier ticks, and the signal tick itself, look ahead.
+        let err = broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1", 1),
+                &tick("PLUME", "10", -1),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "execution_before_signal");
+        let mut same_tick = tick("PLUME", "10", 0);
+        same_tick.event_id = "signal".to_string();
+        let err = broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1", 1),
+                &same_tick,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "execution_before_signal");
+        assert!(broker.ledger().entries().is_empty());
+        // F-6: a distinct next tick at the same event_ts fills.
+        let fill = broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1", 1),
+                &tick("PLUME", "10", 0),
+            )
+            .unwrap();
+        assert_eq!(fill.execution_ts, fill.signal_ts);
+        assert_ne!(fill.execution_event_id, fill.signal_event_id);
     }
 
     #[test]
@@ -716,7 +755,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "insufficient_cash");
         assert_eq!(broker.cash().to_string(), "100000");
-        assert!(broker.ledger.entries.is_empty());
+        assert!(broker.ledger().entries().is_empty());
     }
 
     #[test]
@@ -746,7 +785,7 @@ mod tests {
             )
             .unwrap();
         let cash_before = broker.cash();
-        let entries_before = broker.ledger.entries.len();
+        let entries_before = broker.ledger().entries().len();
         // Quantity addition would overflow — after the ledger post in
         // the old code. It must now fail before any state moves.
         let err = broker
@@ -758,7 +797,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "arithmetic");
         assert_eq!(broker.cash(), cash_before);
-        assert_eq!(broker.ledger.entries.len(), entries_before);
+        assert_eq!(broker.ledger().entries().len(), entries_before);
         assert_eq!(broker.position_quantity("PLUME").to_string(), huge);
     }
 
@@ -788,7 +827,7 @@ mod tests {
             )
             .unwrap();
         let cash_before = broker.cash();
-        let entries_before = broker.ledger.entries.len();
+        let entries_before = broker.ledger().entries().len();
         // Cash/realised-PnL addition would overflow — after the ledger
         // post in the old code. It must now fail before any state moves.
         let err = broker
@@ -800,7 +839,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "arithmetic");
         assert_eq!(broker.cash(), cash_before);
-        assert_eq!(broker.ledger.entries.len(), entries_before);
+        assert_eq!(broker.ledger().entries().len(), entries_before);
         assert_eq!(broker.position_quantity("PLUME").to_string(), "1");
     }
 
@@ -836,6 +875,34 @@ mod tests {
             report.positions[0].cost_basis.to_string(),
             "0.000000000000000001"
         );
+    }
+
+    #[test]
+    fn sell_slippage_truncating_tiny_price_to_zero_is_rejected() {
+        // F-7: 1 scaled unit at >5000 bps sell slippage adjusts to 0.
+        let mut broker = PaperBroker::new(
+            BrokerConfig { fee_bps: 10, slippage_bps: 6000 },
+            Decimal::parse("100000").unwrap(),
+        )
+        .unwrap();
+        broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Buy, "1", 1),
+                &tick("PLUME", "0.000000000000000001", 10),
+            )
+            .unwrap();
+        let entries_before = broker.ledger().entries().len();
+        let err = broker
+            .execute(
+                &ExecutionPermit::for_backtest(),
+                &intent(Side::Sell, "1", 2),
+                &tick("PLUME", "0.000000000000000001", 20),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_price");
+        assert_eq!(broker.position_quantity("PLUME").to_string(), "1");
+        assert_eq!(broker.ledger().entries().len(), entries_before);
     }
 
     #[test]

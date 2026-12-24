@@ -30,19 +30,31 @@ impl Decimal {
     /// Parse a plain decimal string (`-123`, `0.0088`, `42.5`). Rejects
     /// exponent notation, empty digit runs, and more than 18 fractional
     /// digits — the stored form must be exact.
+    ///
+    /// Only the `Display` normal form is accepted (F-9): optional `-`,
+    /// digits with no leading zero beyond a single `0`, and an optional
+    /// `.` followed by digits not ending in `0`. No whitespace, `+`,
+    /// bare fractions (`.5`), trailing dot (`1.`), or negative zero.
+    /// `parse` is also the serde wire deserializer, so accepting
+    /// multiple spellings would let untrusted archives encode one
+    /// value many ways while hashing differently.
     pub fn parse(text: &str) -> Result<Decimal, String> {
-        let text = text.trim();
         if text.is_empty() {
             return Err("decimal is empty".to_string());
         }
         let (negative, unsigned) = match text.strip_prefix('-') {
             Some(rest) => (true, rest),
-            None => (false, text.strip_prefix('+').unwrap_or(text)),
+            None => (false, text),
         };
         let mut parts = unsigned.splitn(2, '.');
         let int_part = parts.next().unwrap_or("");
         let frac_part = parts.next().unwrap_or("");
-        if int_part.is_empty() && frac_part.is_empty() {
+        let has_dot = unsigned.contains('.');
+        if int_part.is_empty()
+            || (has_dot && frac_part.is_empty())
+            || (int_part.len() > 1 && int_part.starts_with('0'))
+            || (!frac_part.is_empty() && frac_part.ends_with('0'))
+        {
             return Err(format!("invalid decimal: {text:?}"));
         }
         if !int_part.chars().all(|c| c.is_ascii_digit())
@@ -83,6 +95,9 @@ impl Decimal {
         };
         if magnitude > limit {
             return Err(format!("decimal out of range: {text:?}"));
+        }
+        if negative && magnitude == 0 {
+            return Err(format!("invalid decimal: {text:?}"));
         }
         if negative && magnitude == (1u128 << 127) {
             return Ok(Decimal(i128::MIN));
@@ -400,7 +415,7 @@ mod tests {
             "0",
             "100000",
             "0.0088",
-            "42.5000",
+            "42.5",
             "-3.25",
             "0.000000000000000001",
         ] {
@@ -408,8 +423,7 @@ mod tests {
             let rendered = parsed.to_string();
             assert_eq!(Decimal::parse(&rendered).unwrap(), parsed, "for {text}");
         }
-        assert_eq!(Decimal::parse("42.5000").unwrap().to_string(), "42.5");
-        assert_eq!(Decimal::parse("-0").unwrap().to_string(), "0");
+        assert_eq!(Decimal::parse("42.5").unwrap().to_string(), "42.5");
         // i128::MIN scaled: Display emits magnitude 2^127, which must
         // re-parse (unsigned accumulation) rather than overflow.
         let min = Decimal(i128::MIN);
@@ -427,6 +441,14 @@ mod tests {
             ".",
             "1..2",
             "--1",
+            "+1.0",
+            "01.00",
+            " 1 ",
+            ".5",
+            "1.",
+            "-0",
+            "42.5000",
+            "0.0",
         ] {
             assert!(
                 Decimal::parse(text).is_err(),
